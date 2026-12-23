@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { isCustomShopBannerId, type PublicBannerId, type ShopBannerId } from '@/sync/apiHonors';
+import { isCustomShopBannerId, isMemberCustomBannerId, type PublicBannerId, type ShopBannerId } from '@/sync/apiHonors';
 import { resolveSvgFactory, type SvgFactory } from '../christmasSkinArt';
 import { CustomImageBanner, type CosmeticPreviewOverride } from './CustomCosmeticImage';
 import { BANNER_PALETTES, type BannerPalette } from './honorFramePalettes';
@@ -135,15 +135,17 @@ const SCENES: Record<ShopBannerId, (h: SvgFactory, c: BannerPalette) => Art[]> =
 };
 
 /** Header backdrop for a shop or uploaded banner. Fills its parent's width at `height`. */
-export const ProfileBannerArt = React.memo(function ProfileBannerArt({ bannerId, height = H, testID = 'profile-banner', previewOverride }: {
+export const ProfileBannerArt = React.memo(function ProfileBannerArt({ bannerId, height = H, testID = 'profile-banner', previewOverride, assetUrl }: {
     bannerId: PublicBannerId;
     height?: number;
     testID?: string;
     /** Unsaved artwork from the admin studio. */
     previewOverride?: CosmeticPreviewOverride;
+    /** The member's own uploaded picture, for `banner:member_custom`. */
+    assetUrl?: string | null;
 }) {
-    if (previewOverride || isCustomShopBannerId(bannerId)) {
-        return <CustomImageBanner bannerId={bannerId} height={height} testID={testID} previewOverride={previewOverride} />;
+    if (previewOverride || isCustomShopBannerId(bannerId) || isMemberCustomBannerId(bannerId)) {
+        return <CustomImageBanner bannerId={bannerId} height={height} testID={testID} previewOverride={previewOverride} assetUrl={isMemberCustomBannerId(bannerId) ? assetUrl : null} />;
     }
     // A newer server may name a banner this build has no art for.
     return bannerId in BANNER_PALETTES ? <VectorBanner bannerId={bannerId as ShopBannerId} height={height} testID={testID} /> : null;

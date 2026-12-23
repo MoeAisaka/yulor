@@ -1,11 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
-import { Text } from '@/components/StyledText';
-import { Typography } from '@/constants/Typography';
 import { isCustomAvatarFrameId, isPublicBannerId, type PointsShopItemDef } from '@/sync/apiHonors';
 import { SHOP_RARITY_PALETTES } from './honorFramePalettes';
+import { HonorTitleBadge } from './HonorTitleBadge';
 import { MemberFramedAvatar } from './MemberFramedAvatar';
 import { ProfileBannerArt } from './ProfileBannerArt';
 
@@ -29,12 +27,7 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
             {item.kind === 'frame' && isCustomAvatarFrameId(item.cosmeticId) ? (
                 <MemberFramedAvatar name={name} avatarUrl={avatarUrl} level={level} size={compact ? 32 : 72} frameId={item.cosmeticId} />
             ) : (
-                <View style={{ maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: compact ? 6 : 12, paddingVertical: compact ? 2 : 8, borderRadius: 18, borderWidth: 1, borderColor: tint.border, backgroundColor: theme.colors.surface }}>
-                    {compact ? null : <Ionicons name="ribbon" size={14} color={tint.ink} />}
-                    <Text numberOfLines={compact ? 1 : 2} style={{ fontSize: compact ? 11 : 14, lineHeight: compact ? 16 : 20, color: tint.ink, flexShrink: 1, textAlign: 'center', ...Typography.default('semiBold') }}>
-                        {zh ? item.titleZh || item.nameZh : item.titleEn || item.nameEn}
-                    </Text>
-                </View>
+                <HonorTitleBadge titleId={item.cosmeticId} label={zh ? item.titleZh || item.nameZh : item.titleEn || item.nameEn} size={compact ? 'sm' : 'md'} centered wrap={!compact} />
             )}
         </View>
     );

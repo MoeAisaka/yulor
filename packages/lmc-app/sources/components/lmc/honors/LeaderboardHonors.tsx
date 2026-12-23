@@ -10,6 +10,7 @@ import { resolveHonorBadgeMeta } from '@/sync/apiHonors';
 import { useMemberHonor } from '@/sync/useMemberHonors';
 import { HonorBadgePill, HonorBadgeTile } from './HonorBadgePill';
 import { honorCopy, honorZh } from './honorCopy';
+import { HonorTitleBadge } from './HonorTitleBadge';
 import { ProfileBannerArt } from './ProfileBannerArt';
 
 /** The leaderboard avatar wearing the member's equipped public frame. */
@@ -48,13 +49,11 @@ export function ProfileHonorBlock({ accountId, isMe, compact, onOpenCommunity }:
         <View testID={`leaderboard-honors-${accountId}`} style={{ gap: 8 }}>
             {member.equippedBannerId ? (
                 <View style={{ borderRadius: 12, overflow: 'hidden' }}>
-                    <ProfileBannerArt bannerId={member.equippedBannerId} height={compact ? 48 : 64} />
+                    <ProfileBannerArt bannerId={member.equippedBannerId} assetUrl={member.equippedBannerAssetUrl} height={compact ? 48 : 64} />
                 </View>
             ) : null}
             {member.equippedTitle ? (
-                <Text testID="leaderboard-honor-title" numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                    {zh ? member.equippedTitle.zh : member.equippedTitle.en}
-                </Text>
+                <HonorTitleBadge testID="leaderboard-honor-title" titleId={member.equippedTitle.id} label={zh ? member.equippedTitle.zh : member.equippedTitle.en} />
             ) : null}
             {badges.map((badge) => {
                 const meta = resolveHonorBadgeMeta(badge.id, directory);

@@ -14,6 +14,7 @@ import {
     MissionPauseReasonSchema,
     MissionScheduleConfigSchema,
     MissionWorkspaceModeSchema,
+    type AutopilotMission,
 } from 'lmc-wire';
 import { AccessError, isFullAdmin } from '../access/policy';
 import { isPendingApprovalBlocked } from '../access/pendingApproval';
@@ -26,6 +27,8 @@ export interface MissionRouteDeps {
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: any } | null>;
     loadAccount: (userId: string) => Promise<{ id: string; role: string; enabled: boolean } | null>;
     verifySessionOwnership?: (accountId: string, sessionId: string) => Promise<boolean>;
+    /** Best-effort notification hook when a mission parks on Red-Gate `awaiting_approval`. */
+    onApprovalParked?: (input: { accountId: string; mission: AutopilotMission }) => Promise<void> | void;
 }
 
 const createDraftBodySchema = z.object({
@@ -599,6 +602,11 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             const { id } = req.params as { id: string };
             const body = parkApprovalBodySchema.parse(req.body ?? {});
             const mission = missionStore.parkForApproval(account.id, id, body, Date.now(), runtimeBinding(tokenKind, extras));
+            if (deps.onApprovalParked) {
+                void Promise.resolve()
+                    .then(() => deps.onApprovalParked!({ accountId: account.id, mission }))
+                    .catch(() => undefined);
+            }
             return { ok: true, mission };
         });
 

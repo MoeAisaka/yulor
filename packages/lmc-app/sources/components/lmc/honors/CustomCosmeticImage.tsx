@@ -26,9 +26,10 @@ export function customFrameBox(outerSize: number, frameScale?: number | null, fr
 }
 
 /** Resolves the picture for a cosmetic: the unsaved preview first, then the uploaded asset. */
-function useCosmeticSource(cosmeticId: string | null | undefined, preview?: CosmeticPreviewOverride) {
-    const item = useCustomShopCosmetic(preview?.assetSrc ? null : cosmeticId);
-    const uploaded = useHonorAssetUrl(item?.assetUrl);
+function useCosmeticSource(cosmeticId: string | null | undefined, preview?: CosmeticPreviewOverride, assetUrl?: string | null) {
+    // A member's own upload arrives with its URL; shop uploads are looked up by cosmetic id.
+    const item = useCustomShopCosmetic(preview?.assetSrc || assetUrl ? null : cosmeticId);
+    const uploaded = useHonorAssetUrl(assetUrl || item?.assetUrl);
     const src = preview?.assetSrc || uploaded;
     const [failed, setFailed] = React.useState<string | null>(null);
     return { item, src: src && failed !== src ? src : null, onError: () => setFailed(src) };
@@ -59,15 +60,17 @@ export const CustomImageAvatarFrame = React.memo(function CustomImageAvatarFrame
 });
 
 /** An uploaded banner, cropped to fill, with a scrim that keeps controls readable in both themes. */
-export function CustomImageBanner({ bannerId, height, previewOverride, testID }: {
+export function CustomImageBanner({ bannerId, height, previewOverride, assetUrl, testID }: {
     bannerId: string;
+    /** The picture of a per-member banner (`banner:member_custom`), which no shop item describes. */
+    assetUrl?: string | null;
     height: number;
     previewOverride?: CosmeticPreviewOverride;
     testID: string;
 }) {
     const { theme } = useUnistyles();
     const tokens = CUSTOM_BANNER_TOKENS[theme.dark ? 'dark' : 'light'];
-    const { src, onError } = useCosmeticSource(bannerId, previewOverride);
+    const { src, onError } = useCosmeticSource(bannerId, previewOverride, assetUrl);
     const fill = { position: 'absolute' as const, top: 0, right: 0, bottom: 0, left: 0 };
     return (
         <View testID={testID} style={{ height, width: '100%', overflow: 'hidden', backgroundColor: tokens.base }}>

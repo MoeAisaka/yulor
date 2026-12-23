@@ -178,3 +178,66 @@ export const RARE_BADGE_TOKENS = {
 } as const;
 
 export const HONOR_AVATAR_INK = '#FFFFFF';
+
+/** One title plaque: background gradient, rim, text ink and the motif's accent. */
+export interface TitlePlaqueInk {
+    from: string;
+    to: string;
+    border: string;
+    ink: string;
+    accent: string;
+}
+
+export type TitlePlaqueKey =
+    | 'banned' | 'bigFish' | 'bayBun' | 'mint' | 'apologies' | 'correct' | 'soon' | 'deepThink' | 'quota'
+    | 'token' | 'night' | 'pixel' | 'fire' | 'builder' | 'custom' | 'achievement' | 'special' | 'tier' | 'plain';
+
+type PlaqueInks = [from: string, to: string, border: string, ink: string, accent: string];
+const plaqueInk = ([from, to, border, ink, accent]: PlaqueInks): TitlePlaqueInk => ({ from, to, border, ink, accent });
+const plaque = (light: PlaqueInks, dark: PlaqueInks) => ({ light: plaqueInk(light), dark: plaqueInk(dark) });
+
+export const TITLE_PLAQUE_PALETTES: Record<TitlePlaqueKey, { light: TitlePlaqueInk; dark: TitlePlaqueInk }> = {
+    banned: plaque(['#FEE2E2', '#FECACA', '#DC2626', '#991B1B', '#EF4444'], ['#3B0D0D', '#5A1313', '#F87171', '#FECACA', '#EF4444']),
+    bigFish: plaque(['#E0F2FE', '#BAE6FD', '#0284C7', '#075985', '#38BDF8'], ['#0B2A3D', '#0E3A54', '#38BDF8', '#BAE6FD', '#0EA5E9']),
+    bayBun: plaque(['#FFF7ED', '#FDE6C8', '#D9A066', '#8A4B14', '#F59E0B'], ['#33230F', '#4A3115', '#E0B27A', '#FDE6C8', '#F59E0B']),
+    mint: plaque(['#ECFDF5', '#CCFBF1', '#14B8A6', '#0F766E', '#5EEAD4'], ['#0A2A27', '#0F3D38', '#2DD4BF', '#CCFBF1', '#14B8A6']),
+    apologies: plaque(['#EEF2FF', '#E0E7FF', '#6366F1', '#3730A3', '#818CF8'], ['#1A1B3F', '#25276B', '#818CF8', '#E0E7FF', '#6366F1']),
+    correct: plaque(['#FEFCE8', '#FEF08A', '#EAB308', '#854D0E', '#F59E0B'], ['#33290A', '#4A3B0C', '#FACC15', '#FEF9C3', '#EAB308']),
+    soon: plaque(['#FFF1F2', '#FFE4E6', '#F43F5E', '#9F1239', '#FB7185'], ['#3A0F1B', '#541626', '#FB7185', '#FFE4E6', '#F43F5E']),
+    deepThink: plaque(['#F5F3FF', '#EDE9FE', '#8B5CF6', '#5B21B6', '#A78BFA'], ['#221540', '#30205C', '#A78BFA', '#EDE9FE', '#8B5CF6']),
+    quota: plaque(['#F0FDF4', '#DCFCE7', '#22C55E', '#166534', '#F59E0B'], ['#0D2A17', '#123D21', '#4ADE80', '#DCFCE7', '#FBBF24']),
+    token: plaque(['#FFF7ED', '#FFEDD5', '#F97316', '#9A3412', '#FB923C'], ['#3A1A08', '#52260B', '#FB923C', '#FFEDD5', '#F97316']),
+    night: plaque(['#EEF2FF', '#DBEAFE', '#3B82F6', '#1E3A8A', '#FBBF24'], ['#0F1A3A', '#162652', '#60A5FA', '#DBEAFE', '#FCD34D']),
+    pixel: plaque(['#FDF4FF', '#FAE8FF', '#D946EF', '#86198F', '#22D3EE'], ['#30103A', '#451752', '#E879F9', '#FAE8FF', '#22D3EE']),
+    fire: plaque(['#FEF2F2', '#FFE4D6', '#EA580C', '#9A3412', '#DC2626'], ['#3A1408', '#541D0B', '#FB923C', '#FFE4D6', '#EF4444']),
+    builder: plaque(['#FEFCE8', '#FEF3C7', '#D97706', '#78350F', '#0EA5E9'], ['#33260A', '#4A360C', '#FBBF24', '#FEF3C7', '#38BDF8']),
+    custom: plaque(['#FFF8E1', '#F3E8FF', '#D4A017', '#7A4E00', '#A855F7'], ['#2E2408', '#2A1740', '#F5C451', '#FDE9A8', '#C084FC']),
+    achievement: plaque(['#FEF7E2', '#FDECC0', '#E2BE5C', '#92600A', '#D4A017'], ['#251E0C', '#3A2E10', '#C9A53A', '#FCD34D', '#F5C451']),
+    special: plaque(['#FAF5FF', '#F3E8FF', '#C084FC', '#6B21A8', '#D4A017'], ['#1F1430', '#2D1B47', '#A46BD8', '#E9D5FF', '#F5C451']),
+    tier: plaque(['#F1F5F9', '#E2E8F0', '#64748B', '#334155', '#0EA5E9'], ['#1B1F27', '#262C38', '#94A3B8', '#E2E8F0', '#38BDF8']),
+    plain: plaque(['#F8FAFC', '#F1F5F9', '#94A3B8', '#475569', '#64748B'], ['#1B1F27', '#232833', '#64748B', '#CBD5E1', '#94A3B8']),
+};
+
+/** The sculpted body of a medal: gradient stops, rim, and its two ribbon tails. */
+export interface MedalMetal {
+    hi: string;
+    mid: string;
+    lo: string;
+    rim: string;
+    ribbonA: string;
+    ribbonB: string;
+}
+
+const metalOf = ([hi, mid, lo, rim, ribbonA, ribbonB]: [string, string, string, string, string, string]): MedalMetal => ({ hi, mid, lo, rim, ribbonA, ribbonB });
+
+export const MEDAL_METALS: Record<AchievementMetal | SpecialMedalStyle, MedalMetal> = {
+    bronze: metalOf(['#F3C9A5', '#C9824F', '#8A4B22', '#6E3A18', '#B45309', '#7C2D12']),
+    silver: metalOf(['#F8FAFC', '#B8C2D0', '#6B7788', '#4B5565', '#64748B', '#334155']),
+    gold: metalOf(['#FFF1B8', '#E8B93A', '#A8780F', '#7A5608', '#DC2626', '#991B1B']),
+    obsidian_gold: metalOf(['#F6D365', '#3A3A44', '#15151B', '#C9A227', '#1F2937', '#C9A227']),
+    azure_gold: metalOf(['#DBEAFE', '#3B82F6', '#1E3A8A', '#D4A017', '#1D4ED8', '#D4A017']),
+    crimson_gold: metalOf(['#FECACA', '#DC2626', '#7F1D1D', '#D4A017', '#B91C1C', '#D4A017']),
+    emerald_jade: metalOf(['#D1FAE5', '#10B981', '#065F46', '#0F766E', '#047857', '#A7F3D0']),
+    amethyst_prism: metalOf(['#F3E8FF', '#A855F7', '#581C87', '#7E22CE', '#7E22CE', '#F0ABFC']),
+    champagne_gold: metalOf(['#FFF7D6', '#E7C873', '#A88A2E', '#86703A', '#92600A', '#E7C873']),
+};

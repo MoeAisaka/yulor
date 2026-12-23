@@ -55,7 +55,7 @@ import {
 import { leaderboardTierName, TierBadge } from './leaderboard/ChaseBar';
 import { dimensionCardInfo } from './leaderboard/DimensionCards';
 import { FlexCardModal } from './leaderboard/FlexCardModal';
-import { honorCopy } from '@/components/lmc/honors/honorCopy';
+import { honorCopy, honorZh } from '@/components/lmc/honors/honorCopy';
 import { useHonorDirectory } from '@/sync/useMemberHonors';
 import { HonorMemberAvatar, HonorNameBadge } from '@/components/lmc/honors/LeaderboardHonors';
 import { Podium } from './leaderboard/Podium';
@@ -580,6 +580,20 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                     </>
                 )}
             </View>
+
+            {data?.viewerExcludedAsAdmin ? (
+                <View
+                    testID="leaderboard-admin-excluded-note"
+                    style={[styles.notice, { borderColor: theme.colors.divider, backgroundColor: colors.subtle, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, paddingHorizontal: 12 }]}
+                >
+                    <Ionicons name="shield-checkmark-outline" size={14} color={theme.colors.textSecondary} />
+                    <Text style={[styles.noticeText, { color: theme.colors.textSecondary, flex: 1 }]}>
+                        {honorZh()
+                            ? '管理员账号默认不参与天梯排名与周冠结算（保留个人积分与荣誉装扮），可在设置 → 社区功能中调整。'
+                            : 'Admin accounts are excluded from leaderboard rankings by default (personal points and cosmetics still work). Adjust in Settings → Community.'}
+                    </Text>
+                </View>
+            ) : null}
 
             {departments.length > 1 ? (
                 <HorizontalScrollRail testID="leaderboard-departments" containerStyle={styles.horizontalScroll} style={styles.horizontalScroll} contentContainerStyle={styles.chips} activeTestID={`leaderboard-department-${topDeptId ?? 'all'}`}>

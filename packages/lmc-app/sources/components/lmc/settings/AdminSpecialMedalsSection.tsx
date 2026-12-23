@@ -27,8 +27,9 @@ import { honorBadgeInk } from '../honors/HonorBadgePill';
 import { honorCopy, honorZh, type HonorCopy } from '../honors/honorCopy';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from './settingsPrimitives';
 
-const SWITCHES: Array<{ key: keyof CommunityFeaturesConfig; label: (copy: HonorCopy) => string }> = [
+const SWITCHES: Array<{ key: keyof CommunityFeaturesConfig; label: (copy: HonorCopy, zh: boolean) => string }> = [
     { key: 'leaderboardEnabled', label: (copy) => copy.switchLeaderboard },
+    { key: 'excludeAdminsFromLeaderboard', label: (_copy, zh) => (zh ? '管理员不参与天梯榜' : 'Exclude admins from leaderboard') },
     { key: 'honorsEnabled', label: (copy) => copy.switchHonors },
     { key: 'pointsShopEnabled', label: (copy) => copy.switchShop },
     { key: 'holidayFramesEnabled', label: (copy) => copy.switchHoliday },
@@ -38,6 +39,7 @@ const SWITCHES: Array<{ key: keyof CommunityFeaturesConfig; label: (copy: HonorC
 
 const allSwitches = (on: boolean): CommunityFeaturesConfig => ({
     leaderboardEnabled: on,
+    excludeAdminsFromLeaderboard: true,
     honorsEnabled: on,
     pointsShopEnabled: on,
     holidayFramesEnabled: on,
@@ -93,10 +95,10 @@ export function AdminSpecialMedalsSection({ children }: { children?: React.React
                 <Text style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>{copy.switchesHint}</Text>
                 {SWITCHES.map(({ key, label }) => (
                     <View key={key} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 36 }}>
-                        <Text style={{ ...uiSettingsFont.body, color: colors.text, flex: 1, ...Typography.default() }}>{label(copy)}</Text>
+                        <Text style={{ ...uiSettingsFont.body, color: colors.text, flex: 1, ...Typography.default() }}>{label(copy, zh)}</Text>
                         <Switch
                             testID={`community-switch-${key}`}
-                            accessibilityLabel={label(copy)}
+                            accessibilityLabel={label(copy, zh)}
                             value={communityConfig[key]}
                             disabled={busy}
                             onValueChange={(value) => { void run(() => saveAdminCommunityConfig({ [key]: value })); }}

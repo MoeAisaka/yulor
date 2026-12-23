@@ -14,7 +14,7 @@ export interface NotificationRouteDeps {
         bound: boolean;
         userId: string | null;
     }>;
-    sendDingtalkTestDm: (input: { userId: string; title: string; text: string }) => Promise<boolean>;
+    sendDingtalkTestDm: (input: { accountId?: string; userId: string; title: string; text: string }) => Promise<boolean>;
     now?: () => number;
 }
 
@@ -198,6 +198,7 @@ export function registerNotificationRoutes(app: FastifyInstance, deps: Notificat
                     : `随时可在 ${escapeDingtalkMarkdown('Yulor 设置 → 通知与提醒')} 中按需微调每一项提醒开关。`,
             ].join('\n');
             const ok = await deps.sendDingtalkTestDm({
+                accountId: actor.id,
                 userId: dtStatus.userId,
                 title: 'Yulor 钉钉通知测试',
                 text,

@@ -5,9 +5,16 @@ import { analyzeContextAnatomy, buildHandoffSummaryPrompt, evaluateContextHealth
 describe('contextHealth', () => {
     it('classifies healthy, warn (>=75%), and critical (>=85%)', () => {
         expect(evaluateContextHealth(0, 200_000)).toBeNull();
-        expect(evaluateContextHealth(100_000, 200_000)?.level).toBe('healthy');
-        expect(evaluateContextHealth(150_000, 200_000)).toMatchObject({ level: 'warn', percent: 75 });
-        expect(evaluateContextHealth(172_000, 200_000)).toMatchObject({ level: 'critical', percent: 86 });
+        expect(evaluateContextHealth(100_000, 200_000)).toMatchObject({ level: 'healthy', reason: null });
+        expect(evaluateContextHealth(150_000, 200_000)).toMatchObject({ level: 'warn', reason: 'capacity', percent: 75 });
+        expect(evaluateContextHealth(172_000, 200_000)).toMatchObject({ level: 'critical', reason: 'capacity', percent: 86 });
+    });
+
+    it('flags large-window latency slowdowns at >=180k (warn) and >=350k (critical) without affecting 200k models', () => {
+        expect(evaluateContextHealth(179_999, 1_000_000)).toMatchObject({ level: 'healthy', reason: null, percent: 18 });
+        expect(evaluateContextHealth(180_000, 1_000_000)).toMatchObject({ level: 'warn', reason: 'latency', percent: 18 });
+        expect(evaluateContextHealth(350_000, 1_000_000)).toMatchObject({ level: 'critical', reason: 'latency', percent: 35 });
+        expect(evaluateContextHealth(850_000, 1_000_000)).toMatchObject({ level: 'critical', reason: 'capacity', percent: 85 });
     });
 
     it('builds chronological handoff prompt from newest-first store messages', () => {

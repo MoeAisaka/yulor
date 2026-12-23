@@ -23,8 +23,10 @@ import { purchasePointsShopItem, refreshMyHonors, saveMyHonorCosmetics, useHonor
 import { SEASONAL_SKIN_CATALOG, type SeasonalSkinPreference } from '@/utils/lmc/seasonalSkin';
 import { HonorBadgePill, HonorBadgeTile } from '../honors/HonorBadgePill';
 import { honorCopy, honorZh, type HonorCopy } from '../honors/honorCopy';
+import { HonorTitleBadge } from '../honors/HonorTitleBadge';
 import { MemberFramedAvatar } from '../honors/MemberFramedAvatar';
 import { ProfileBannerArt } from '../honors/ProfileBannerArt';
+import { PersonalCustomShop, type PersonalCustomKind } from '../honors/PersonalCustomShop';
 import { ShopItemPreview } from '../honors/ShopItemPreview';
 import { ShopRarityPill } from '../honors/ShopRarityPill';
 import { AdminCustomShopSection } from './AdminCustomShopSection';
@@ -136,7 +138,7 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
     return (
         <SettingsCard padded={false} testID="community-hero">
             {cosmetics?.bannerId && isPublicBannerId(cosmetics.bannerId) && communityConfig.honorsEnabled
-                ? <ProfileBannerArt bannerId={cosmetics.bannerId} height={72} testID="community-hero-banner" />
+                ? <ProfileBannerArt bannerId={cosmetics.bannerId} assetUrl={cosmetics.bannerAssetUrl ?? myHonors?.customSlots?.customBanner?.assetUrl} height={72} testID="community-hero-banner" />
                 : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16, padding: 16 }}>
                 <View style={{ padding: 8 }}>
@@ -156,9 +158,11 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
                         <Text numberOfLines={1} style={{ ...uiSettingsFont.page, color: colors.text, ...Typography.default('semiBold') }}>{name}</Text>
                         {badge ? <HonorBadgePill look={badge} label={zh ? badge.nameZh : badge.nameEn} /> : null}
                     </View>
-                    <Text style={{ ...uiSettingsFont.body, color: colors.textSecondary, ...Typography.default() }}>
-                        {(communityConfig.honorsEnabled && cosmetics?.title ? (zh ? cosmetics.title.zh : cosmetics.title.en) : copy.heroPreview)}
-                    </Text>
+                    {communityConfig.honorsEnabled && cosmetics?.title ? (
+                        <HonorTitleBadge testID="community-hero-title" titleId={cosmetics.title.id} label={zh ? cosmetics.title.zh : cosmetics.title.en} />
+                    ) : (
+                        <Text style={{ ...uiSettingsFont.body, color: colors.textSecondary, ...Typography.default() }}>{copy.heroPreview}</Text>
+                    )}
                     {myHonors && communityConfig.pointsShopEnabled && communityConfig.honorsEnabled ? (
                         <View style={{ flexDirection: 'row' }}>
                             <SettingsBadge tone="accent" icon="wallet-outline" label={copy.wallet(myHonors.wallet.availablePoints)} testID="community-hero-wallet" />
@@ -351,7 +355,7 @@ function Chip({ testID, label, selected, order, onPress }: { testID: string; lab
 }
 
 /** A banner is picked by its picture, so an uploaded one is recognisable at a glance. */
-function BannerChoice({ bannerId, label, selected, onPress }: { bannerId: PublicBannerId; label: string; selected: boolean; onPress: () => void }) {
+function BannerChoice({ bannerId, assetUrl, label, selected, onPress }: { bannerId: PublicBannerId; assetUrl?: string | null; label: string; selected: boolean; onPress: () => void }) {
     const tokens = useSettingsTokens();
     return (
         <Pressable
@@ -362,7 +366,7 @@ function BannerChoice({ bannerId, label, selected, onPress }: { bannerId: Public
             onPress={onPress}
             style={{ width: 152, maxWidth: '100%', borderRadius: tokens.radius.control, borderWidth: 1, borderColor: selected ? tokens.accent : tokens.border, backgroundColor: selected ? tokens.tones.accent.bg : tokens.cardElevatedBg, overflow: 'hidden' }}
         >
-            <ProfileBannerArt bannerId={bannerId} height={40} />
+            <ProfileBannerArt bannerId={bannerId} assetUrl={assetUrl} height={40} />
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 6 }}>
                 {selected ? <Ionicons name="checkmark" size={13} color={tokens.tones.accent.fg} /> : null}
                 <Text numberOfLines={1} style={{ ...uiSettingsFont.meta, color: tokens.theme.colors.text, flexShrink: 1, ...Typography.default() }}>{label}</Text>
@@ -421,7 +425,7 @@ function BadgeShowcase({ myHonors, save, copy, zh }: { myHonors: MyHonorsRespons
             <Picker testID="community-banner-picker" title={copy.banner} hint={copy.bannerHint}>
                 <Chip testID="community-banner-none" label={copy.none} selected={!cosmetics.bannerId} onPress={() => { void save({ bannerId: null }); }} />
                 {banners.map((banner) => (
-                    <BannerChoice key={banner.id} bannerId={banner.id} label={zh ? banner.nameZh : banner.nameEn} selected={cosmetics.bannerId === banner.id} onPress={() => { void save({ bannerId: banner.id }); }} />
+                    <BannerChoice key={banner.id} bannerId={banner.id} assetUrl={banner.assetUrl ?? myHonors.customSlots?.customBanner?.assetUrl} label={zh ? banner.nameZh : banner.nameEn} selected={cosmetics.bannerId === banner.id} onPress={() => { void save({ bannerId: banner.id }); }} />
                 ))}
             </Picker>
             <View testID="community-medal-hall" style={{ gap: uiSpace.sm }}>
@@ -464,6 +468,8 @@ const SHELVES: ReadonlyArray<{ kind: PointsShopItemKind; min: number; max: numbe
     { kind: 'title', min: 168, max: 4, least: 2 },
 ];
 
+const PERSONAL_KINDS: readonly PersonalCustomKind[] = ['title', 'banner'];
+
 const EQUIP: Record<PointsShopItemKind, (cosmeticId: string) => UpdateMyCosmeticsInput> = {
     frame: (frameId) => ({ frameId }),
     banner: (bannerId) => ({ bannerId }),
@@ -482,7 +488,9 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
     const { colors } = tokens.theme;
     const [filter, setFilter] = React.useState<'all' | PointsShopItemKind>('all');
     const [busy, setBusy] = React.useState<string | null>(null);
+    const own = useOwnTierAvatar();
     const { wallet, cosmetics } = myHonors;
+    const personal = PERSONAL_KINDS.filter((kind) => filter === 'all' || filter === kind);
     const shelfLabel: Record<PointsShopItemKind, string> = { frame: copy.shopFrame, banner: copy.shopBanner, title: copy.shopTitle };
     const shelves = SHELVES
         .filter(({ kind }) => filter === 'all' || filter === kind)
@@ -523,6 +531,7 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                     { value: 'title', label: copy.shopTitle },
                 ]}
             />
+            <PersonalCustomShop kinds={personal} myHonors={myHonors} zh={zh} run={run} save={save} avatar={{ name: own.fallbackInitial, avatarUrl: own.avatarUrl }} />
             <View testID="community-shop-items" style={{ gap: uiSpace.lg }}>
                 {shelves.length === 0 ? <Text style={{ ...uiSettingsFont.body, color: colors.textSecondary, ...Typography.default() }}>{copy.shopEmpty}</Text> : null}
                 {shelves.map(({ kind, min, max, least, items }) => (

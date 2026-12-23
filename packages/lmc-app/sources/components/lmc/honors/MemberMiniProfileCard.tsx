@@ -12,6 +12,7 @@ import { patchHonorDirectoryCheer, useMemberHonor } from '@/sync/useMemberHonors
 import { lmcColors } from '../lmcColors';
 import { HonorBadgeTile } from './HonorBadgePill';
 import { honorCopy, honorZh } from './honorCopy';
+import { HonorTitleBadge } from './HonorTitleBadge';
 import { MemberFramedAvatar } from './MemberFramedAvatar';
 import { ProfileBannerArt } from './ProfileBannerArt';
 
@@ -82,7 +83,7 @@ export function MemberMiniProfileCard({ accountId, onClose }: { accountId: strin
         >
             <ScrollView style={{ flexGrow: 0 }} showsVerticalScrollIndicator={Platform.OS !== 'web'}>
                 {member?.equippedBannerId
-                    ? <ProfileBannerArt bannerId={member.equippedBannerId} height={88} />
+                    ? <ProfileBannerArt bannerId={member.equippedBannerId} assetUrl={member.equippedBannerAssetUrl} height={88} />
                     : <View style={{ height: 56, backgroundColor: colors.subtle }} />}
                 <View style={{ paddingHorizontal: 16, paddingBottom: 16, gap: 10 }}>
                     {member ? (
@@ -109,9 +110,7 @@ export function MemberMiniProfileCard({ accountId, onClose }: { accountId: strin
                                 </View>
                             </View>
                             {member.equippedTitle ? (
-                                <Text testID="member-mini-title" numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: colors.brandInk, ...Typography.default('semiBold') }}>
-                                    {zh ? member.equippedTitle.zh : member.equippedTitle.en}
-                                </Text>
+                                <HonorTitleBadge testID="member-mini-title" titleId={member.equippedTitle.id} label={zh ? member.equippedTitle.zh : member.equippedTitle.en} />
                             ) : null}
                             <View testID="member-mini-showcase" style={{ gap: 8 }}>
                                 {member.showcaseBadges.slice(0, 3).map((badge) => {

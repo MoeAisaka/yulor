@@ -137,6 +137,8 @@ export interface LeaderboardResponse {
     axisLeaders?: Record<LeaderboardAxisKey, LeaderboardAxisLeader | null>;
     /** v3: epoch ms of the next local Monday 00:00. */
     nextSettlementAt?: number;
+    /** True when the signed-in full admin is excluded from rankings by community config. */
+    viewerExcludedAsAdmin?: boolean;
 }
 
 /** Query string for the board. `tzOffsetMinutes` follows `Date#getTimezoneOffset()`. */

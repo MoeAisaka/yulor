@@ -140,6 +140,7 @@ import {
   closeSync,
   constants as fsConstants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -158,6 +159,7 @@ import http from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import { inflateRawSync } from 'node:zlib';
 
@@ -182,7 +184,23 @@ const MAX_EXEC_OUTPUT_BYTES = 256 * 1024;
 const MAX_BG_JOBS = 16;
 const MAX_AUDIT_BYTES = 5 * 1024 * 1024;
 const BG_JOB_RETENTION_MS = 30 * 60 * 1000;
-const IGNORED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', '.venv', '__pycache__', '.cache']);
+const IGNORED_DIRS = new Set([
+  '.git', 'node_modules', '.next', 'dist', 'build', '.venv', 'venv', '__pycache__', '.cache',
+  'target', '.gradle', '.idea', '.vs', 'coverage', '.nuxt', '.output', '.turbo', '.parcel-cache',
+  'bower_components', 'vendor', 'out',
+]);
+const BINARY_SEARCH_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.icns', '.tif', '.tiff', '.psd', '.ai', '.svgz',
+  '.mp4', '.mov', '.avi', '.mkv', '.webm', '.mp3', '.wav', '.flac', '.ogg',
+  '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.rar', '.dmg', '.pkg', '.iso', '.msi',
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.o', '.a', '.pyc', '.class', '.jar', '.war', '.wasm',
+  '.obj', '.fbx', '.max', '.blend', '.c4d', '.glb', '.gltf', '.usdz', '.stl', '.3ds', '.uasset', '.umap', '.pak',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot', '.db', '.sqlite', '.sqlite3', '.map', '.lockb',
+]);
+const ALLOWED_EXEC_SHELLS = new Set(['auto', 'powershell', 'pwsh', 'cmd', 'bash', 'node', 'python']);
+let cachedWinPwshPath;
+let cachedRgBinaryPath;
 
 const BUILTIN_DANGEROUS_COMMAND_RULES = [
   { id: 'destructive_rm', label: 'Destructive recursive deletion on root, drive, or home directory', re: /(?:^|[;&|()\\s])(?:rm\\s+(?:-[a-z]*[rf][a-z]*\\s+)+(?:--no-preserve-root\\s+)?(?:\\/|~|\\$HOME|\\$\\{HOME\\}|\\*|\\.\\/?)(?:\\s|$|[;&|])|(?:rmdir|rd)\\s+(?:\\/s|\\/q|\\s)+(?:[a-z]:\\\\|\\\\|~|%userprofile%)|del\\s+(?:\\/[fsq]\\s+)+(?:[a-z]:\\\\|\\\\|%userprofile%)|remove-item\\s+[^\\n]*-recurse[^\\n]*(?:[a-z]:\\\\(?:\\s|["';|&]|$)|~|\\$home|\\$env:userprofile))/i },
@@ -1434,6 +1452,28 @@ async function handleFsList(body, policy) {
   return { ok: true, path: target, count: items.length, truncated: entries.length > items.length, items };
 }
 
+function readBoundedFileSync(filePath, maxBytes) {
+  let fd = null;
+  try {
+    fd = openSync(filePath, 'r');
+    const st = fstatSync(fd);
+    const targetLen = Math.min(st.size, maxBytes);
+    if (targetLen <= 0) return Buffer.alloc(0);
+    const buf = Buffer.allocUnsafe(targetLen);
+    let offset = 0;
+    while (offset < targetLen) {
+      const n = readSync(fd, buf, offset, targetLen - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return offset === targetLen ? buf : buf.subarray(0, offset);
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
 async function handleFsRead(body, config) {
   const target = resolveUserPath(body.path);
   assertAllowedClientRoot(config, target);
@@ -1449,7 +1489,7 @@ async function handleFsRead(body, config) {
   if (st.size > maxBytes && encoding === 'base64') {
     return { ok: false, error: 'Binary file exceeds maxBytes limit (' + st.size + ' > ' + maxBytes + ')' };
   }
-  const buf = readFileSync(target);
+  const buf = readBoundedFileSync(target, maxBytes);
   if (encoding === 'base64') {
     return {
       ok: true,
@@ -1459,7 +1499,7 @@ async function handleFsRead(body, config) {
       content: buf.toString('base64'),
     };
   }
-  const text = buf.slice(0, maxBytes).toString('utf8');
+  const text = buf.toString('utf8');
   const lines = text.split(/\\r?\\n/);
   const startLine = Math.max(1, Number(body.startLine) || 1);
   const endLine = Math.min(lines.length, Number(body.endLine) || Math.min(lines.length, startLine + 799));
@@ -1472,6 +1512,7 @@ async function handleFsRead(body, config) {
     startLine,
     endLine,
     truncated: st.size > maxBytes || endLine < lines.length,
+    eol: text.includes('\\r\\n') ? 'crlf' : 'lf',
     encoding: 'utf8',
     content: slice,
   };
@@ -1523,11 +1564,35 @@ async function handleFsEdit(body, policy) {
     return { ok: false, error: 'Refused: modifying sensitive credential files is blocked by Yulor Companion.' };
   }
   const original = readFileSync(filePath, 'utf8');
-  let count = 0;
-  let idx = original.indexOf(body.target);
-  while (idx >= 0) {
-    count += 1;
-    idx = original.indexOf(body.target, idx + body.target.length);
+  const countMatches = (haystack, needle) => {
+    let n = 0;
+    let i = haystack.indexOf(needle);
+    while (i >= 0) {
+      n += 1;
+      i = haystack.indexOf(needle, i + needle.length);
+    }
+    return n;
+  };
+  let effectiveTarget = body.target;
+  let effectiveReplacement = body.replacement;
+  let eolNormalized = false;
+  const fileEol = original.includes('\\r\\n') ? '\\r\\n' : '\\n';
+  let count = countMatches(original, effectiveTarget);
+  if (count === 0 && (body.target.includes('\\n') || body.target.includes('\\r'))) {
+    // fs_read normalizes CRLF -> LF; match against the file's real EOL and preserve it on write.
+    const normalizedTarget = body.target.replace(/\\r\\n/g, '\\n').replace(/\\n/g, fileEol);
+    if (normalizedTarget !== body.target) {
+      const altCount = countMatches(original, normalizedTarget);
+      if (altCount > 0) {
+        effectiveTarget = normalizedTarget;
+        effectiveReplacement = body.replacement.replace(/\\r\\n/g, '\\n').replace(/\\n/g, fileEol);
+        count = altCount;
+        eolNormalized = true;
+      }
+    }
+  } else if (count > 0 && fileEol === '\\r\\n' && effectiveReplacement.includes('\\n') && !effectiveReplacement.includes('\\r\\n')) {
+    effectiveReplacement = effectiveReplacement.replace(/\\n/g, '\\r\\n');
+    eolNormalized = true;
   }
   if (count === 0) {
     return { ok: false, error: 'Target text not found in file: ' + filePath };
@@ -1536,12 +1601,145 @@ async function handleFsEdit(body, policy) {
     return { ok: false, error: 'Target text matched ' + count + ' times; provide more context or set replaceAll=true' };
   }
   const updated = body.replaceAll === true
-    ? original.split(body.target).join(body.replacement)
-    : original.replace(body.target, () => body.replacement);
+    ? original.split(effectiveTarget).join(effectiveReplacement)
+    : original.replace(effectiveTarget, () => effectiveReplacement);
   const tmpPath = filePath + '.yulor-tmp-' + process.pid + '-' + Date.now();
   writeFileSync(tmpPath, updated, 'utf8');
   renameSync(tmpPath, filePath);
-  return { ok: true, path: filePath, replacements: body.replaceAll === true ? count : 1 };
+  return {
+    ok: true,
+    path: filePath,
+    replacements: body.replaceAll === true ? count : 1,
+    ...(eolNormalized ? { eolNormalized: true } : {}),
+  };
+}
+
+function detectRgBinary() {
+  if (cachedRgBinaryPath !== undefined) return cachedRgBinaryPath;
+  const candidates = process.platform === 'win32'
+    ? [resolveWindowsBinaryPath('rg.exe')]
+    : [
+      '/opt/homebrew/bin/rg',
+      '/usr/local/bin/rg',
+      '/usr/bin/rg',
+      ...String(buildExecChildEnv(true).PATH || '').split(path.delimiter).filter(Boolean).map((d) => path.join(d, 'rg')),
+    ];
+  for (const cand of candidates) {
+    try {
+      if (cand && path.isAbsolute(cand) && existsSync(cand) && statSync(cand).isFile()) {
+        cachedRgBinaryPath = cand;
+        return cachedRgBinaryPath;
+      }
+    } catch {}
+  }
+  cachedRgBinaryPath = null;
+  return null;
+}
+
+async function tryRgSearch(rgBin, root, query, nameFilter, maxResults, maxDepth, maxDurationMs) {
+  const canonicalRoot = resolveCanonicalPath(root);
+  const rootNorm = process.platform === 'win32' ? canonicalRoot.toLowerCase() : canonicalRoot;
+  const rootPrefix = rootNorm.endsWith(path.sep) ? rootNorm : rootNorm + path.sep;
+  const rgArgs = [
+    '--no-config',
+    '--no-heading',
+    '--with-filename',
+    '--null',
+    '--line-number',
+    '--color=never',
+    '--ignore-case',
+    '--fixed-strings',
+    '--no-ignore-vcs',
+    '--hidden',
+    '--max-filesize',
+    '512K',
+    '--max-depth',
+    String(maxDepth + 1),
+  ];
+  for (const dir of IGNORED_DIRS) {
+    rgArgs.push('--glob', '!' + dir, '--glob', '!' + dir + '/**');
+  }
+  rgArgs.push('--', query, root);
+  return new Promise((resolveRg) => {
+    let proc;
+    try {
+      const rgEnv = buildExecChildEnv(true);
+      delete rgEnv.RIPGREP_CONFIG_PATH;
+      proc = spawn(rgBin, rgArgs, {
+        env: rgEnv,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+    } catch {
+      resolveRg(null);
+      return;
+    }
+    const matches = [];
+    let timedOut = false;
+    let stoppedEarly = false;
+    let buf = '';
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { proc.kill('SIGKILL'); } catch {}
+    }, maxDurationMs);
+    const parseLine = (line) => {
+      if (!line || matches.length >= maxResults) return;
+      // With --null, rg emits "<path>\\0<line>:<text>", completely unambiguous even for paths with colons.
+      const nulIdx = line.indexOf('\\0');
+      if (nulIdx <= 0) return;
+      const rawPath = line.slice(0, nulIdx);
+      const rest = line.slice(nulIdx + 1);
+      const colonIdx = rest.indexOf(':');
+      if (colonIdx <= 0) return;
+      const lineNum = Number(rest.slice(0, colonIdx));
+      if (!Number.isInteger(lineNum) || lineNum <= 0) return;
+      const full = path.resolve(root, rawPath);
+      const canonicalFull = resolveCanonicalPath(full);
+      const fullNorm = process.platform === 'win32' ? canonicalFull.toLowerCase() : canonicalFull;
+      if (fullNorm !== rootNorm && !fullNorm.startsWith(rootPrefix)) return;
+      const base = path.basename(full);
+      if (isSensitiveCredentialPath(full) || isSensitiveCredentialPath(canonicalFull)) return;
+      if (BINARY_SEARCH_EXTS.has(path.extname(base).toLowerCase())) return;
+      if (nameFilter && !base.toLowerCase().includes(nameFilter)) return;
+      matches.push({ path: full, line: lineNum, text: rest.slice(colonIdx + 1).slice(0, 240) });
+      if (matches.length >= maxResults && !stoppedEarly) {
+        stoppedEarly = true;
+        try { proc.kill('SIGTERM'); } catch {}
+      }
+    };
+    proc.stdout?.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl = buf.indexOf('\\n');
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).replace(/\\r$/, '');
+        buf = buf.slice(nl + 1);
+        parseLine(line);
+        nl = buf.indexOf('\\n');
+      }
+    });
+    proc.on('error', () => {
+      clearTimeout(timer);
+      resolveRg(null);
+    });
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      if (buf.trim()) parseLine(buf.replace(/\\r$/, ''));
+      if (!stoppedEarly && !timedOut && code !== 0 && code !== 1) {
+        resolveRg(null);
+        return;
+      }
+      resolveRg({
+        ok: true,
+        engine: 'rg',
+        root,
+        scannedFiles: matches.length,
+        count: matches.length,
+        truncated: matches.length >= maxResults || timedOut,
+        timedOut,
+        matches,
+      });
+    });
+  });
 }
 
 async function handleFsSearch(body, config) {
@@ -1551,12 +1749,30 @@ async function handleFsSearch(body, config) {
   const nameFilter = typeof body.filename === 'string' ? body.filename.trim().toLowerCase() : '';
   const maxResults = Math.min(200, Math.max(1, Number(body.maxResults) || 50));
   const maxDepth = Math.min(10, Math.max(1, Number(body.maxDepth) || 6));
+  const maxDurationMs = Math.min(25_000, Math.max(1000, Number(body.maxDurationMs) || 8_000));
+
+  if (query) {
+    const rgBin = detectRgBinary();
+    if (rgBin) {
+      const rgRes = await tryRgSearch(rgBin, root, query, nameFilter, maxResults, maxDepth, maxDurationMs);
+      if (rgRes) return rgRes;
+    }
+  }
+
   const queryLower = query.toLowerCase();
   const matches = [];
+  const deadline = Date.now() + maxDurationMs;
   let scannedFiles = 0;
+  let skippedBinary = 0;
+  let timedOut = false;
+  let opsSinceYield = 0;
 
-  function walk(dir, depth) {
-    if (depth > maxDepth || matches.length >= maxResults || scannedFiles > 5000) return;
+  async function walk(dir, depth) {
+    if (depth > maxDepth || matches.length >= maxResults || scannedFiles >= 5000) return;
+    if (Date.now() >= deadline) {
+      timedOut = true;
+      return;
+    }
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -1564,10 +1780,18 @@ async function handleFsSearch(body, config) {
       return;
     }
     for (const ent of entries) {
-      if (matches.length >= maxResults || scannedFiles > 5000) return;
+      if (matches.length >= maxResults || scannedFiles >= 5000) return;
+      if (++opsSinceYield >= 80) {
+        opsSinceYield = 0;
+        await new Promise((r) => setImmediate(r));
+        if (Date.now() >= deadline) {
+          timedOut = true;
+          return;
+        }
+      }
       if (ent.isDirectory()) {
         if (IGNORED_DIRS.has(ent.name)) continue;
-        walk(path.join(dir, ent.name), depth + 1);
+        await walk(path.join(dir, ent.name), depth + 1);
       } else if (ent.isFile()) {
         scannedFiles += 1;
         const full = path.join(dir, ent.name);
@@ -1575,6 +1799,10 @@ async function handleFsSearch(body, config) {
         if (nameFilter && !ent.name.toLowerCase().includes(nameFilter)) continue;
         if (!query) {
           matches.push({ path: full });
+          continue;
+        }
+        if (BINARY_SEARCH_EXTS.has(path.extname(ent.name).toLowerCase())) {
+          skippedBinary += 1;
           continue;
         }
         try {
@@ -1593,8 +1821,18 @@ async function handleFsSearch(body, config) {
       }
     }
   }
-  walk(root, 0);
-  return { ok: true, root, scannedFiles, count: matches.length, truncated: matches.length >= maxResults, matches };
+  await walk(root, 0);
+  return {
+    ok: true,
+    engine: 'walk',
+    root,
+    scannedFiles,
+    skippedBinary,
+    count: matches.length,
+    truncated: matches.length >= maxResults || timedOut,
+    timedOut,
+    matches,
+  };
 }
 
 function readHeadUtf8(filePath, maxBytes) {
@@ -1946,8 +2184,19 @@ function buildExecChildEnv(enrichPosixPath = false) {
       path.join(HOME_DIR, '.cargo', 'bin'),
       path.join(HOME_DIR, '.bun', 'bin'),
       path.join(HOME_DIR, '.volta', 'bin'),
+      path.join(HOME_DIR, '.fnm', 'current', 'bin'),
+      path.join(HOME_DIR, '.pyenv', 'shims'),
+      path.join(HOME_DIR, '.asdf', 'shims'),
+      path.join(HOME_DIR, '.local', 'share', 'mise', 'shims'),
       path.join(HOME_DIR, '.npm-global', 'bin'),
     ];
+    try {
+      const nvmBase = path.join(HOME_DIR, '.nvm', 'versions', 'node');
+      if (existsSync(nvmBase)) {
+        const versions = readdirSync(nvmBase).filter((v) => v.startsWith('v')).sort();
+        if (versions.length > 0) extras.push(path.join(nvmBase, versions[versions.length - 1], 'bin'));
+      }
+    } catch {}
     for (const dir of extras) {
       if (dir && !seen.has(dir) && existsSync(dir)) {
         existing.push(dir);
@@ -2020,38 +2269,245 @@ function spawnArgvCommand(argvExec, cwd) {
   return { proc, detached };
 }
 
-function spawnShellCommand(command, cwd) {
+function stripPowerShellClixml(raw) {
+  if (!raw || !raw.includes('#< CLIXML')) return raw;
+  return raw.replace(/#< CLIXML\\r?\\n<Objs[\\s\\S]*?<\\/Objs>\\r?\\n?/g, (block) => {
+    const msgs = [];
+    const re = /<S\\s+S="(?:Error|Warning|Verbose)">([\\s\\S]*?)<\\/S>/g;
+    let m;
+    while ((m = re.exec(block)) !== null) {
+      const clean = m[1]
+        .replace(/_x000D__x000A_/g, '\\n')
+        .replace(/_x000A_/g, '\\n')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&amp;/g, '&');
+      if (clean.trim()) msgs.push(clean);
+    }
+    return msgs.length > 0 ? msgs.join('') : '';
+  });
+}
+
+function decodeProcessChunks(chunks) {
+  if (!chunks || chunks.length === 0) return '';
+  const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+  let text = buf.toString('utf8');
+  if (process.platform === 'win32' && text.includes('\\uFFFD')) {
+    try {
+      const alt = new TextDecoder('gb18030').decode(buf);
+      const countBad = (s) => (s.match(/\\uFFFD/g) || []).length;
+      if (countBad(alt) < countBad(text)) text = alt;
+    } catch {}
+  }
+  return stripPowerShellClixml(text);
+}
+
+function appendBoundedChunk(chunks, currentBytes, chunk, maxBytes) {
+  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+  const room = maxBytes - currentBytes;
+  if (room <= 0) return { bytes: currentBytes, truncated: true };
+  if (buf.length > room) {
+    chunks.push(buf.subarray(0, room));
+    return { bytes: maxBytes, truncated: true };
+  }
+  chunks.push(buf);
+  return { bytes: currentBytes + buf.length, truncated: false };
+}
+
+function detectWinPwsh() {
+  if (cachedWinPwshPath !== undefined) return cachedWinPwshPath;
+  if (process.platform !== 'win32') {
+    cachedWinPwshPath = null;
+    return null;
+  }
+  const cand = resolveWindowsBinaryPath('pwsh.exe');
+  try {
+    if (cand && path.isAbsolute(cand) && existsSync(cand) && statSync(cand).isFile()) {
+      cachedWinPwshPath = cand;
+      return cachedWinPwshPath;
+    }
+  } catch {}
+  const defaultLocations = [
+    'C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe',
+    'C:\\\\Program Files\\\\PowerShell\\\\7-preview\\\\pwsh.exe',
+  ];
+  for (const loc of defaultLocations) {
+    try {
+      if (existsSync(loc) && statSync(loc).isFile()) {
+        cachedWinPwshPath = loc;
+        return cachedWinPwshPath;
+      }
+    } catch {}
+  }
+  cachedWinPwshPath = null;
+  return null;
+}
+
+function makeTempScriptFile(fileName, content) {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'yulor-exec-'));
+  try { chmodSync(tmpDir, 0o700); } catch {}
+  const filePath = path.join(tmpDir, fileName);
+  writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
+  const cleanup = () => {
+    try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  };
+  return { filePath, cleanup };
+}
+
+function spawnShellCommand(command, cwd, requestedShell = 'auto') {
   const detached = process.platform !== 'win32';
-  const env = buildExecChildEnv();
+  const env = buildExecChildEnv(true);
+  const shell = typeof requestedShell === 'string' && requestedShell.trim()
+    ? requestedShell.trim().toLowerCase()
+    : 'auto';
+
+  if (shell === 'node') {
+    const tmp = makeTempScriptFile('run.cjs', command + '\\n');
+    try {
+      const proc = spawn(process.execPath, [tmp.filePath], {
+        cwd,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached,
+        windowsHide: true,
+      });
+      return { proc, detached, shellUsed: 'node', cleanup: tmp.cleanup };
+    } catch (err) {
+      tmp.cleanup();
+      throw err;
+    }
+  }
+
+  if (shell === 'python') {
+    const pyBin = process.platform === 'win32'
+      ? (resolveWindowsBinaryPath('python.exe') || 'python')
+      : 'python3';
+    const tmp = makeTempScriptFile('run.py', command + '\\n');
+    try {
+      const proc = spawn(pyBin, ['-X', 'utf8', tmp.filePath], {
+        cwd,
+        env: { ...env, PYTHONIOENCODING: 'utf-8' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached,
+        windowsHide: true,
+      });
+      return { proc, detached, shellUsed: 'python', cleanup: tmp.cleanup };
+    } catch (err) {
+      tmp.cleanup();
+      throw err;
+    }
+  }
+
   if (process.platform === 'win32') {
-    const psScript = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ' + command;
-    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-    const psArgs = encoded.length <= 24_000
-      ? ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
-      : ['-NoProfile', '-NonInteractive', '-Command', psScript];
-    const proc = spawn('powershell.exe', psArgs, {
+    if (shell === 'cmd') {
+      const cmdContent = '@echo off\\r\\nchcp 65001 >nul\\r\\n' + command.replace(/\\r?\\n/g, '\\r\\n') + '\\r\\n';
+      const tmp = makeTempScriptFile('run.cmd', cmdContent);
+      try {
+        const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+        const proc = spawn(comspec, ['/d', '/c', tmp.filePath], {
+          cwd,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        return { proc, detached: false, shellUsed: 'cmd', cleanup: tmp.cleanup };
+      } catch (err) {
+        tmp.cleanup();
+        throw err;
+      }
+    }
+    if (shell === 'bash') {
+      const gitBashCandidates = [
+        'C:\\\\Program Files\\\\Git\\\\bin\\\\bash.exe',
+        'C:\\\\Program Files\\\\Git\\\\usr\\\\bin\\\\bash.exe',
+        resolveWindowsBinaryPath('bash.exe'),
+      ];
+      const bashExe = gitBashCandidates.find((p) => {
+        try { return p && path.isAbsolute(p) && existsSync(p) && statSync(p).isFile(); } catch { return false; }
+      });
+      if (!bashExe) {
+        throw new Error('Git Bash (bash.exe) was not found on this Windows PC; use shell="auto", "pwsh", "cmd", or "node".');
+      }
+      const tmp = makeTempScriptFile('run.sh', command.replace(/\\r\\n/g, '\\n') + '\\n');
+      try {
+        const proc = spawn(bashExe, [tmp.filePath], {
+          cwd,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        return { proc, detached: false, shellUsed: 'bash', cleanup: tmp.cleanup };
+      } catch (err) {
+        tmp.cleanup();
+        throw err;
+      }
+    }
+    const pwshBin = shell === 'powershell' ? null : detectWinPwsh();
+    const psExe = pwshBin || 'powershell.exe';
+    const psBody = [
+      "$ProgressPreference = 'SilentlyContinue'",
+      'try { [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}',
+      command,
+      '',
+    ].join('\\r\\n');
+    // UTF-8 with BOM + -File avoids Windows PowerShell 5.1 -EncodedCommand #< CLIXML stderr spam & 24KB limit.
+    const tmp = makeTempScriptFile('run.ps1', '\\uFEFF' + psBody);
+    try {
+      const proc = spawn(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-OutputFormat', 'Text', '-File', tmp.filePath], {
+        cwd,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      return { proc, detached: false, shellUsed: pwshBin ? 'pwsh' : 'powershell', cleanup: tmp.cleanup };
+    } catch (err) {
+      tmp.cleanup();
+      throw err;
+    }
+  }
+
+  if (shell === 'cmd' || shell === 'powershell') {
+    throw new Error('shell="' + shell + '" is only supported on Windows.');
+  }
+  if (shell === 'pwsh') {
+    const proc = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command], {
       cwd,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
+      detached,
     });
-    return { proc, detached: false };
+    return { proc, detached, shellUsed: 'pwsh' };
   }
-  const sh = existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh';
+  const sh = shell === 'bash'
+    ? (existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh')
+    : (existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh');
   const proc = spawn(sh, ['-lc', command], {
     cwd,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
     detached,
   });
-  return { proc, detached };
+  return { proc, detached, shellUsed: path.basename(sh) };
 }
 
 async function handleExec(body, policy, memberId) {
   const command = typeof body.command === 'string' ? body.command : '';
   if (!command.trim()) return { ok: false, error: 'Missing command' };
+  const requestedShell = typeof body.shell === 'string' && body.shell.trim()
+    ? body.shell.trim().toLowerCase()
+    : 'auto';
+  if (!ALLOWED_EXEC_SHELLS.has(requestedShell)) {
+    return { ok: false, error: 'Unsupported shell: ' + requestedShell + '. Allowed: auto, powershell, pwsh, cmd, bash, node, python.' };
+  }
   const cwd = resolveUserPath(body.cwd);
   assertAllowedClientRoot(policy, cwd);
+  if (policy.execMode === 'argv-allowlist' && requestedShell !== 'auto') {
+    const reason = 'Explicit shell="' + requestedShell + '" is blocked when execMode is argv-allowlist.';
+    appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'blocked', ruleId: 'argv_allowlist_shell_forbidden', reason, summary: command.slice(0, 260), cwd }, memberId);
+    return { ok: false, blocked: true, ruleId: 'argv_allowlist_shell_forbidden', cwd, error: reason };
+  }
   const verdict = evaluateExecPolicy(command, policy, cwd);
   if (!verdict.allowed) {
     appendAuditEntry(policy, {
@@ -2069,57 +2525,74 @@ async function handleExec(body, policy, memberId) {
   return new Promise((resolveExec) => {
     let proc;
     let detached;
+    let shellUsed = verdict.argvExec ? 'argv' : requestedShell;
+    let cleanup = null;
     try {
-      const spawned = verdict.argvExec ? spawnArgvCommand(verdict.argvExec, cwd) : spawnShellCommand(command, cwd);
+      const spawned = verdict.argvExec ? spawnArgvCommand(verdict.argvExec, cwd) : spawnShellCommand(command, cwd, requestedShell);
       proc = spawned.proc;
       detached = spawned.detached;
+      if (spawned.shellUsed) shellUsed = spawned.shellUsed;
+      cleanup = spawned.cleanup || null;
     } catch (spawnErr) {
       const reason = String(spawnErr?.message || spawnErr);
       appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'blocked', ruleId: 'argv_spawn_blocked', reason, summary: command.slice(0, 260), cwd }, memberId);
       resolveExec({ ok: false, blocked: true, ruleId: 'argv_spawn_blocked', cwd, error: reason });
       return;
     }
-    let stdout = '';
-    let stderr = '';
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let truncated = false;
     let timedOut = false;
+    let settled = false;
+    const finishCleanup = () => {
+      if (cleanup) {
+        const fn = cleanup;
+        cleanup = null;
+        fn();
+      }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(proc.pid, detached);
       try { proc.kill('SIGKILL'); } catch {}
     }, timeoutMs);
     proc.stdout?.on('data', (d) => {
-      const s = String(d);
-      if (stdout.length + s.length > MAX_EXEC_OUTPUT_BYTES) {
-        stdout += s.slice(0, Math.max(0, MAX_EXEC_OUTPUT_BYTES - stdout.length));
-        truncated = true;
-      } else {
-        stdout += s;
-      }
+      const res = appendBoundedChunk(stdoutChunks, stdoutBytes, d, MAX_EXEC_OUTPUT_BYTES);
+      stdoutBytes = res.bytes;
+      if (res.truncated) truncated = true;
     });
     proc.stderr?.on('data', (d) => {
-      const s = String(d);
-      if (stderr.length + s.length > MAX_EXEC_OUTPUT_BYTES) {
-        stderr += s.slice(0, Math.max(0, MAX_EXEC_OUTPUT_BYTES - stderr.length));
-        truncated = true;
-      } else {
-        stderr += s;
-      }
+      const res = appendBoundedChunk(stderrChunks, stderrBytes, d, MAX_EXEC_OUTPUT_BYTES);
+      stderrBytes = res.bytes;
+      if (res.truncated) truncated = true;
     });
     proc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      finishCleanup();
       const durationMs = Date.now() - started;
-      appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'error', reason: String(err.message || err), summary: command.slice(0, 260), cwd, exitCode: 1, durationMs }, memberId);
-      resolveExec({ ok: false, cwd, exitCode: 1, stdout, stderr: String(err.message || err), durationMs });
+      const stdout = decodeProcessChunks(stdoutChunks);
+      const stderr = String(err.message || err);
+      appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'error', reason: stderr, summary: command.slice(0, 260), cwd, exitCode: 1, durationMs }, memberId);
+      resolveExec({ ok: false, cwd, shellUsed, exitCode: 1, stdout, stderr, durationMs });
     });
     proc.on('close', (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      finishCleanup();
       const durationMs = Date.now() - started;
       const exitCode = typeof code === 'number' ? code : (timedOut ? 124 : 1);
+      const stdout = decodeProcessChunks(stdoutChunks);
+      const stderr = decodeProcessChunks(stderrChunks);
       appendAuditEntry(policy, { endpoint: '/rpc/exec', decision: 'allow', summary: command.slice(0, 260), cwd, exitCode, durationMs }, memberId);
       resolveExec({
         ok: !timedOut && code === 0,
         cwd,
+        shellUsed,
         exitCode,
         timedOut,
         truncated,
@@ -2146,8 +2619,19 @@ async function handleExecStart(body, policy, memberId) {
   pruneBgJobs();
   const command = typeof body.command === 'string' ? body.command : '';
   if (!command.trim()) return { ok: false, error: 'Missing command' };
+  const requestedShell = typeof body.shell === 'string' && body.shell.trim()
+    ? body.shell.trim().toLowerCase()
+    : 'auto';
+  if (!ALLOWED_EXEC_SHELLS.has(requestedShell)) {
+    return { ok: false, error: 'Unsupported shell: ' + requestedShell + '. Allowed: auto, powershell, pwsh, cmd, bash, node, python.' };
+  }
   const cwd = resolveUserPath(body.cwd);
   assertAllowedClientRoot(policy, cwd);
+  if (policy.execMode === 'argv-allowlist' && requestedShell !== 'auto') {
+    const reason = 'Explicit shell="' + requestedShell + '" is blocked when execMode is argv-allowlist.';
+    appendAuditEntry(policy, { endpoint: '/rpc/exec/start', decision: 'blocked', ruleId: 'argv_allowlist_shell_forbidden', reason, summary: command.slice(0, 260), cwd }, memberId);
+    return { ok: false, blocked: true, ruleId: 'argv_allowlist_shell_forbidden', cwd, error: reason };
+  }
   const verdict = evaluateExecPolicy(command, policy, cwd);
   if (!verdict.allowed) {
     appendAuditEntry(policy, {
@@ -2171,10 +2655,14 @@ async function handleExecStart(body, policy, memberId) {
   const jobId = 'job-' + randomUUID().slice(0, 12);
   let proc;
   let detached;
+  let shellUsed = verdict.argvExec ? 'argv' : requestedShell;
+  let cleanup = null;
   try {
-    const spawned = verdict.argvExec ? spawnArgvCommand(verdict.argvExec, cwd) : spawnShellCommand(command, cwd);
+    const spawned = verdict.argvExec ? spawnArgvCommand(verdict.argvExec, cwd) : spawnShellCommand(command, cwd, requestedShell);
     proc = spawned.proc;
     detached = spawned.detached;
+    if (spawned.shellUsed) shellUsed = spawned.shellUsed;
+    cleanup = spawned.cleanup || null;
   } catch (spawnErr) {
     const reason = String(spawnErr?.message || spawnErr);
     appendAuditEntry(policy, { endpoint: '/rpc/exec/start', decision: 'blocked', ruleId: 'argv_spawn_blocked', reason, summary: command.slice(0, 260), cwd }, memberId);
@@ -2186,6 +2674,7 @@ async function handleExecStart(body, policy, memberId) {
     ownerId: memberId || 'legacy',
     pid: proc.pid,
     detached,
+    shellUsed,
     command: command.slice(0, 400),
     cwd,
     startedAt: Date.now(),
@@ -2195,9 +2684,21 @@ async function handleExecStart(body, policy, memberId) {
     timedOut: false,
     killed: false,
     truncated: false,
+    stdoutDecoder: new StringDecoder('utf8'),
+    stderrDecoder: new StringDecoder('utf8'),
+    stdoutBytes: 0,
+    stderrBytes: 0,
     stdout: '',
     stderr: '',
+    stderrPolled: false,
     timer: null,
+  };
+  const finishCleanup = () => {
+    if (cleanup) {
+      const fn = cleanup;
+      cleanup = null;
+      fn();
+    }
   };
   job.timer = setTimeout(() => {
     if (!job.running) return;
@@ -2208,38 +2709,53 @@ async function handleExecStart(body, policy, memberId) {
   job.timer.unref?.();
 
   proc.stdout?.on('data', (d) => {
-    const s = String(d);
-    if (job.stdout.length + s.length > MAX_EXEC_OUTPUT_BYTES) {
-      job.stdout += s.slice(0, Math.max(0, MAX_EXEC_OUTPUT_BYTES - job.stdout.length));
+    const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d), 'utf8');
+    const room = MAX_EXEC_OUTPUT_BYTES - job.stdoutBytes;
+    if (room <= 0) {
       job.truncated = true;
-    } else {
-      job.stdout += s;
+      return;
     }
+    const slice = buf.length > room ? buf.subarray(0, room) : buf;
+    if (buf.length > room) job.truncated = true;
+    job.stdoutBytes += slice.length;
+    job.stdout += job.stdoutDecoder.write(slice);
   });
   proc.stderr?.on('data', (d) => {
-    const s = String(d);
-    if (job.stderr.length + s.length > MAX_EXEC_OUTPUT_BYTES) {
-      job.stderr += s.slice(0, Math.max(0, MAX_EXEC_OUTPUT_BYTES - job.stderr.length));
+    const buf = Buffer.isBuffer(d) ? d : Buffer.from(String(d), 'utf8');
+    const room = MAX_EXEC_OUTPUT_BYTES - job.stderrBytes;
+    if (room <= 0) {
       job.truncated = true;
-    } else {
-      job.stderr += s;
+      return;
     }
+    const slice = buf.length > room ? buf.subarray(0, room) : buf;
+    if (buf.length > room) job.truncated = true;
+    job.stderrBytes += slice.length;
+    job.stderr += job.stderrDecoder.write(slice);
   });
   proc.on('error', (err) => {
     if (job.timer) clearTimeout(job.timer);
+    finishCleanup();
     job.running = false;
     job.endedAt = Date.now();
+    job.stdout += job.stdoutDecoder.end();
+    job.stderr += job.stderrDecoder.end();
     job.exitCode = 1;
-    job.stderr += (job.stderr ? '\\n' : '') + String(err.message || err);
+    job.stderr = (job.stderr ? job.stderr + '\\n' : '') + String(err.message || err);
   });
   proc.on('close', (code) => {
     if (job.timer) clearTimeout(job.timer);
+    finishCleanup();
     job.running = false;
     job.endedAt = Date.now();
+    job.stdout += job.stdoutDecoder.end();
+    job.stderr += job.stderrDecoder.end();
+    if (!job.stderrPolled && job.stderr.includes('#< CLIXML')) {
+      job.stderr = stripPowerShellClixml(job.stderr);
+    }
     job.exitCode = typeof code === 'number' ? code : (job.timedOut ? 124 : (job.killed ? 137 : 1));
   });
   BG_JOBS.set(jobId, job);
-  return { ok: true, jobId, pid: job.pid, cwd, startedAt: job.startedAt, timeoutMs };
+  return { ok: true, jobId, pid: job.pid, cwd, shellUsed, startedAt: job.startedAt, timeoutMs };
 }
 
 async function handleExecPoll(body, memberId) {
@@ -2268,6 +2784,7 @@ async function handleExecPoll(body, memberId) {
   if (!job || job.ownerId !== owner) return { ok: false, error: 'Background job not found: ' + jobId };
   const stdoutOffset = Math.max(0, Number(body.stdoutOffset) || 0);
   const stderrOffset = Math.max(0, Number(body.stderrOffset) || 0);
+  if (job.stderr.length > 0) job.stderrPolled = true;
   return {
     ok: true,
     jobId: job.jobId,
@@ -2582,10 +3099,29 @@ async function handlePreviewInspect(body) {
 
   const browserBin = detectBrowserBinary();
   const includeScreenshot = body.includeScreenshot !== false;
+  const shotFormat = body.format === 'png' ? 'png' : 'jpeg';
+  const shotQuality = Math.min(95, Math.max(40, Number(body.quality) || 82));
   const width = body.viewport === 'mobile' ? 390 : 1280;
   const height = body.viewport === 'mobile' ? 844 : 800;
   let screenshotBase64;
   const consoleErrors = [];
+  const networkFailures = [];
+  const sanitizePreviewUrl = (rawUrl) => {
+    try {
+      const u = new URL(String(rawUrl || ''));
+      u.username = '';
+      u.password = '';
+      u.hash = '';
+      for (const key of Array.from(u.searchParams.keys())) {
+        if (/token|key|secret|pass|auth|sig|cookie/i.test(key)) {
+          u.searchParams.set(key, '***');
+        }
+      }
+      return u.toString().slice(0, 240);
+    } catch {
+      return String(rawUrl || '').slice(0, 240);
+    }
+  };
   if (browserBin && includeScreenshot && typeof globalThis.WebSocket === 'function') {
     const cdpPort = await getFreePort();
     const tmpProfile = path.join(os.tmpdir(), 'yulor-comp-cdp-' + process.pid + '-' + Date.now());
@@ -2625,6 +3161,7 @@ async function handlePreviewInspect(body) {
         });
         let msgId = 1;
         const pending = new Map();
+        const requestUrls = new Map();
         ws.addEventListener('message', (ev) => {
           let msg;
           try { msg = JSON.parse(String(ev.data)); } catch { return; }
@@ -2638,6 +3175,24 @@ async function handlePreviewInspect(body) {
           } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error' && consoleErrors.length < 20) {
             const txt = (msg.params?.args || []).map((a) => a?.value ?? a?.description ?? '').join(' ');
             if (txt) consoleErrors.push(txt.slice(0, 300));
+          } else if (msg.method === 'Network.requestWillBeSent' && msg.params?.requestId && requestUrls.size < 200) {
+            requestUrls.set(msg.params.requestId, sanitizePreviewUrl(msg.params.request?.url || ''));
+          } else if (msg.method === 'Network.responseReceived' && networkFailures.length < 15) {
+            const status = Number(msg.params?.response?.status || 0);
+            if (status >= 400) {
+              networkFailures.push({
+                url: sanitizePreviewUrl(msg.params?.response?.url || requestUrls.get(msg.params?.requestId) || ''),
+                status,
+                statusText: String(msg.params?.response?.statusText || '').slice(0, 80),
+                resourceType: String(msg.params?.type || '').slice(0, 40),
+              });
+            }
+          } else if (msg.method === 'Network.loadingFailed' && networkFailures.length < 15 && !msg.params?.canceled) {
+            networkFailures.push({
+              url: requestUrls.get(msg.params?.requestId) || '',
+              errorText: String(msg.params?.errorText || 'Network loading failed').slice(0, 120),
+              resourceType: String(msg.params?.type || '').slice(0, 40),
+            });
           }
         });
         const send = (method, params = {}) => new Promise((res, rej) => {
@@ -2648,9 +3203,12 @@ async function handlePreviewInspect(body) {
         });
         await send('Page.enable');
         await send('Runtime.enable');
+        try { await send('Network.enable'); } catch {}
         await send('Page.navigate', { url: targetUrl });
         await new Promise((r) => setTimeout(r, 1200));
-        const shot = await send('Page.captureScreenshot', { format: 'png' });
+        const shot = await send('Page.captureScreenshot', shotFormat === 'png'
+          ? { format: 'png' }
+          : { format: 'jpeg', quality: shotQuality });
         if (shot?.data) screenshotBase64 = shot.data;
         const titleEval = await send('Runtime.evaluate', { expression: 'document.title', returnByValue: true });
         if (typeof titleEval?.result?.value === 'string' && titleEval.result.value) {
@@ -2686,7 +3244,10 @@ async function handlePreviewInspect(body) {
     pageTitle,
     latencyMs: Date.now() - started,
     consoleErrors,
-    ...(screenshotBase64 ? { screenshotBase64, screenshotMime: 'image/png' } : { htmlExcerpt }),
+    networkFailures,
+    ...(screenshotBase64
+      ? { screenshotBase64, screenshotMime: shotFormat === 'png' ? 'image/png' : 'image/jpeg' }
+      : { htmlExcerpt }),
   };
 }
 
@@ -8601,7 +9162,10 @@ interface ActiveCompanionTunnel {
     closed: boolean;
     inFlight: number;
     pendingClose: boolean;
+    lastOkAt: number;
 }
+
+const WARM_TUNNEL_SKIP_PROBE_MS = 5_000;
 
 const activeCompanionTunnels = new Map<string, ActiveCompanionTunnel>();
 const inFlightCompanionTunnels = new Map<string, Promise<ActiveCompanionTunnel>>();
@@ -8934,7 +9498,7 @@ async function ensureCompanionSshTunnel(opts: {
     const key = companionTunnelKey(opts.userSshDir, opts.device.alias, opts.device.host, opts.device.port, opts.remoteCompanionPort);
     const existing = activeCompanionTunnels.get(key);
     if (existing && !existing.closed && !existing.pendingClose && existing.child.exitCode === null && !existing.child.killed) {
-        if (await probeLocalTcpPort(existing.localPort, 250)) {
+        if (Date.now() - existing.lastOkAt < WARM_TUNNEL_SKIP_PROBE_MS || await probeLocalTcpPort(existing.localPort, 250)) {
             touchCompanionTunnel(existing);
             return { ok: true, localPort: existing.localPort, tunnel: existing };
         }
@@ -9016,6 +9580,7 @@ async function ensureCompanionSshTunnel(opts: {
                     closed: false,
                     inFlight: 0,
                     pendingClose: false,
+                    lastOkAt: Date.now(),
                 };
                 activeCompanionTunnels.set(key, tunnel);
                 touchCompanionTunnel(tunnel);
@@ -10401,7 +10966,9 @@ export async function invokeLanCompanionAction(opts: {
     ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> => {
         if (tunnel) tunnel.inFlight += 1;
         try {
-            return await executeOnce(baseUrl);
+            const res = await executeOnce(baseUrl);
+            if (tunnel) tunnel.lastOkAt = Date.now();
+            return res;
         } finally {
             releaseCompanionTunnelLease(tunnel);
         }

@@ -39,6 +39,8 @@ vi.mock('./settingsPrimitives', () => ({
 }));
 vi.mock('./AdminSpecialMedalsSection', () => ({ AdminSpecialMedalsSection: 'AdminSection' }));
 vi.mock('./AdminCustomShopSection', () => ({ AdminCustomShopSection: 'AdminShop' }));
+vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge' }));
+vi.mock('../honors/PersonalCustomShop', () => ({ PersonalCustomShop: 'PersonalCustomShop' }));
 vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview' }));
 vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
 vi.mock('../honors/HonorBadgePill', () => ({ HonorBadgePill: 'HonorBadgePill', HonorBadgeTile: 'HonorBadgeTile' }));
@@ -148,6 +150,38 @@ describe('CommunityFeaturesPane', () => {
         const wardrobe = render();
         expect(byId(wardrobe, 'community-frame-shop:custom_frame_mascot')).toHaveLength(1);
         expect(byId(wardrobe, 'community-frame-shop:custom_frame_gone')).toHaveLength(0);
+    });
+
+    it('offers the personal custom cards under All, Titles and Banners only', () => {
+        const tree = render('shop');
+        const kinds = () => tree.root.findAll((n: any) => n.type === 'PersonalCustomShop')[0].props.kinds;
+        const filter = tree.root.findAll((n: any) => n.type === 'Segmented' && n.props.testID === 'community-shop-filter')[0];
+        expect(kinds()).toEqual(['title', 'banner']);
+        act(() => filter.props.onChange('title'));
+        expect(kinds()).toEqual(['title']);
+        act(() => filter.props.onChange('banner'));
+        expect(kinds()).toEqual(['banner']);
+        act(() => filter.props.onChange('frame'));
+        expect(kinds()).toEqual([]);
+    });
+
+    it('hands the member custom banner its picture in the hero and the banner picker', () => {
+        const data: any = honors();
+        data.cosmetics = { ...data.cosmetics, bannerId: 'banner:member_custom', bannerAssetUrl: '/mine.png' };
+        data.banners = [{ id: 'banner:member_custom', nameZh: 'm', nameEn: 'Mine', unlocked: true, assetUrl: null }];
+        data.customSlots = { customBanner: { assetUrl: '/mine.png', updatedAt: 1 }, customTitle: null };
+        state.store = { ...state.store, myHonors: data };
+        const banners = (tree: any) => tree.root.findAll((n: any) => n.type === 'ProfileBannerArt').map((n: any) => [n.props.bannerId, n.props.assetUrl]);
+        expect(banners(render())).toEqual([['banner:member_custom', '/mine.png']]);
+        expect(banners(render('badges'))).toEqual([['banner:member_custom', '/mine.png'], ['banner:member_custom', '/mine.png']]);
+    });
+
+    it('shows the equipped title in the hero as a plaque, never as bare text', () => {
+        const data: any = honors();
+        data.cosmetics = { ...data.cosmetics, titleId: 'title:member_custom', title: { id: 'title:member_custom', zh: 'z', en: 'Keyboard bard' } };
+        state.store = { ...state.store, myHonors: data };
+        const plaque = render().root.findAll((n: any) => n.type === 'HonorTitleBadge');
+        expect(plaque.map((n: any) => [n.props.titleId, n.props.label])).toEqual([['title:member_custom', 'Keyboard bard']]);
     });
 
     it('puts the shop studio in the admin tab', () => {

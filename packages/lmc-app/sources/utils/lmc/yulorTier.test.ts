@@ -96,14 +96,14 @@ describe('resolveYulorTier', () => {
     });
 
     it('counts companions older than the latest version and offers the update', () => {
-        const summary = resolveYulorTier([device('a', '1.4.1'), device('b', '1.8.0'), device('c', '')]);
+        const summary = resolveYulorTier([device('a', '1.4.1'), device('b', LATEST_COMPANION_VERSION), device('c', '')]);
         expect(summary.tier).toBe('pro');
         expect(summary.outdatedCompanionCount).toBe(2);
         expect(summary.primaryAction).toBe('upgrade_companion');
     });
 
     it('compares versions numerically', () => {
-        expect(LATEST_COMPANION_VERSION).toBe('1.8.0');
+        expect(LATEST_COMPANION_VERSION).toBe('1.9.0');
         expect(isCompanionOutdated(undefined)).toBe(true);
         expect(isCompanionOutdated('  ')).toBe(true);
         expect(isCompanionOutdated('1.3.9')).toBe(true);
@@ -112,7 +112,8 @@ describe('resolveYulorTier', () => {
         expect(isCompanionOutdated('1.6.0')).toBe(true);
         expect(isCompanionOutdated('1.7.0')).toBe(true);
         expect(isCompanionOutdated('1.7.1')).toBe(true);
-        expect(isCompanionOutdated('1.8.0')).toBe(false);
+        expect(isCompanionOutdated('1.8.0')).toBe(true);
+        expect(isCompanionOutdated('1.9.0')).toBe(false);
         expect(isCompanionOutdated('1.10.0')).toBe(false);
     });
 });
@@ -161,8 +162,8 @@ describe('yulorTierCopy', () => {
         const copy = YULOR_TIER_COPY.en;
         expect(formatYulorTierStatus(copy, resolveYulorTier([]))).toBe('No PC bound yet');
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a')]))).toBe('PCs bound: 1');
-        expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.8.0'), device('b')]))).toBe('Companion on 1/2 PCs');
-        expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.8.0'), device('b', '1.8.0')]))).toBe('Companion on 2/2 PCs');
+        expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', LATEST_COMPANION_VERSION), device('b')]))).toBe('Companion on 1/2 PCs');
+        expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', LATEST_COMPANION_VERSION), device('b', LATEST_COMPANION_VERSION)]))).toBe('Companion on 2/2 PCs');
         expect(formatYulorTierStatus(copy, resolveYulorTier([device('a', '1.0.0')]))).toBe('Companion updates: 1');
     });
 

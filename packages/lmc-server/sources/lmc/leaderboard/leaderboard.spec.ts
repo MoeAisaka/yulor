@@ -420,7 +420,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         expect(res.headers['cache-control']).toBe('no-store');
         const body = res.json();
         expect(Object.keys(body).sort()).toEqual([
-            'axisCounts', 'axisLeaders', 'departments', 'entries', 'generatedAt', 'knowledgeSnapshotAt', 'me', 'nextSettlementAt', 'period', 'tiers', 'topDeptId', 'totalMembers', 'tzOffsetMinutes', 'window',
+            'axisCounts', 'axisLeaders', 'departments', 'entries', 'generatedAt', 'knowledgeSnapshotAt', 'me', 'nextSettlementAt', 'period', 'tiers', 'topDeptId', 'totalMembers', 'tzOffsetMinutes', 'viewerExcludedAsAdmin', 'window',
         ]);
         expect(body).toMatchObject({ period: 'week', tzOffsetMinutes: 0, topDeptId: null, totalMembers: 4, knowledgeSnapshotAt: null, generatedAt: nowMs });
         expect(body.nextSettlementAt).toBe(resolveNextWeeklySettlementMs(nowMs, 0));
@@ -1023,5 +1023,158 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         const corruptBoardRes = await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web');
         expect(corruptBoardRes.statusCode).toBe(200);
         expect(corruptBoardRes.json().entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(0);
+    });
+
+    it('excludes full admins from leaderboard rankings and weeklyChampion by default while preserving admin shop points and toggle', async () => {
+        const { registerHonorRoutes, resetHonorRateLimitsForTests } = await import('../honors/routes');
+        const { resetHonorsStoreCacheForTests } = await import('../honors/store');
+        const prevHonorsPath = process.env.LMC_MEMBER_HONORS_PATH;
+        process.env.LMC_MEMBER_HONORS_PATH = join(tempDir, 'lmc-honors-admin-excl.json');
+        resetHonorsStoreCacheForTests();
+        resetHonorRateLimitsForTests();
+        try {
+            const app = Fastify();
+            const closedWeekStart = Date.UTC(2026, 5, 8, 10, 0, 0); // Mon June 8 2026 (closed week before Mon June 15)
+            const testNow = Date.UTC(2026, 5, 17, 10, 0, 0); // Wed June 17 2026
+            const membersWithRoles = [
+                { id: 'acct_admin', displayName: 'Boss Admin', department: { topDeptId: 'eng', topDeptName: 'Engineering' }, role: 'admin' as const },
+                { id: 'acct_alice', displayName: 'Alice Lin', department: { topDeptId: 'prod', topDeptName: 'Product' }, role: 'member' as const },
+                { id: 'acct_bob', displayName: 'Bob Chen', department: { topDeptId: 'eng', topDeptName: 'Engineering' }, role: 'co_admin' as const },
+            ];
+            const lb = registerLeaderboardRoutes(app, {
+                origin: ORIGIN,
+                verifyToken: async (token) => TOKENS[token] ?? null,
+                loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+                listMembers: async () => membersWithRoles,
+                loadUsageEvents: async () => [
+                    // Admin has massive usage in closed week & current week — should NOT appear on board or steal weeklyChampion!
+                    ...Array.from({ length: 7 }, (_, i) => ({
+                        accountId: 'acct_admin',
+                        timestampMs: closedWeekStart + i * DAY,
+                        requests: 300,
+                        tokens: 5_000_000,
+                        channel: 'web',
+                    })),
+                    { accountId: 'acct_admin', timestampMs: testNow - HOUR, requests: 200, tokens: 3_000_000, channel: 'web' },
+                    // Alice is #1 among non-admin members
+                    ...Array.from({ length: 5 }, (_, i) => ({
+                        accountId: 'acct_alice',
+                        timestampMs: closedWeekStart + i * DAY,
+                        requests: 50,
+                        tokens: 500_000,
+                        channel: 'web',
+                    })),
+                    { accountId: 'acct_alice', timestampMs: testNow - HOUR, requests: 20, tokens: 100_000, channel: 'web' },
+                ],
+                now: () => testNow,
+            });
+            registerHonorRoutes(app, {
+                origin: ORIGIN,
+                verifyToken: async (token) => TOKENS[token] ?? null,
+                loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+                listMembers: async () => membersWithRoles,
+                ensureSynced: () => lb.warmHonors(),
+                now: () => testNow,
+            });
+            await app.ready();
+
+            // 1. Default excludeAdminsFromLeaderboard=true hides full admin (keeps member & co_admin)
+            const adminBoardRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/leaderboard?period=week',
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+            });
+            expect(adminBoardRes.statusCode).toBe(200);
+            const adminBoard = adminBoardRes.json();
+            expect(adminBoard.viewerExcludedAsAdmin).toBe(true);
+            expect(adminBoard.me).toBeNull();
+            expect(adminBoard.entries.map((e: any) => e.accountId)).not.toContain('acct_admin');
+            expect(adminBoard.entries.map((e: any) => e.accountId)).toContain('acct_alice');
+            expect(adminBoard.entries.map((e: any) => e.accountId)).toContain('acct_bob');
+            expect(adminBoard.entries[0].accountId).toBe('acct_alice');
+            expect(adminBoard.entries[0].rank).toBe(1);
+
+            // 2. Cheering an excluded admin is rejected (404), while admin can still cheer Alice (200)
+            const cheerAdmin = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/leaderboard/cheer',
+                headers: { authorization: 'Bearer alice-web', origin: ORIGIN },
+                payload: { targetAccountId: 'acct_admin', period: 'week' },
+            });
+            expect(cheerAdmin.statusCode).toBe(404);
+            const cheerAlice = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/leaderboard/cheer',
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+                payload: { targetAccountId: 'acct_alice', period: 'week' },
+            });
+            expect(cheerAlice.statusCode).toBe(200);
+
+            // 3. weeklyChampion goes to Alice (#1 non-admin), NOT admin; yet admin still retains spendable shop earnedPoints!
+            const aliceHonors = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/honors/me',
+                headers: { authorization: 'Bearer alice-web', origin: ORIGIN },
+            })).json();
+            expect(aliceHonors.achievements.find((a: any) => a.id === 'ach:weeklyChampion').unlocked).toBe(true);
+
+            const adminHonors = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/honors/me',
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+            })).json();
+            expect(adminHonors.achievements.find((a: any) => a.id === 'ach:weeklyChampion').unlocked).toBe(false);
+            expect(adminHonors.wallet.earnedPoints).toBeGreaterThan(100);
+
+            // 4. Toggling excludeAdminsFromLeaderboard=false includes admin back on the board immediately
+            const toggleRes = await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/honors/admin/community-config',
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+                payload: { excludeAdminsFromLeaderboard: false },
+            });
+            expect(toggleRes.statusCode).toBe(200);
+            const includedBoard = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/leaderboard?period=week',
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+            })).json();
+            expect(includedBoard.viewerExcludedAsAdmin).toBe(false);
+            expect(includedBoard.entries[0].accountId).toBe('acct_admin');
+            expect(includedBoard.me?.accountId).toBe('acct_admin');
+
+            await app.close();
+
+            // 5. Single-account / admin-only install never renders an empty board even with excludeAdminsFromLeaderboard=true
+            resetLeaderboardCacheForTests();
+            const soloApp = Fastify();
+            registerLeaderboardRoutes(soloApp, {
+                origin: ORIGIN,
+                verifyToken: async (token) => TOKENS[token] ?? null,
+                loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+                listMembers: async () => [
+                    { id: 'acct_admin', displayName: 'Solo Owner', department: null, role: 'admin' as const },
+                ],
+                loadUsageEvents: async () => [
+                    { accountId: 'acct_admin', timestampMs: testNow - HOUR, requests: 25, tokens: 120_000, channel: 'web' },
+                ],
+                now: () => testNow,
+            });
+            await soloApp.ready();
+            const soloBoard = (await soloApp.inject({
+                method: 'GET',
+                url: '/v1/lmc/leaderboard?period=week',
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+            })).json();
+            expect(soloBoard.viewerExcludedAsAdmin).toBe(false);
+            expect(soloBoard.entries).toHaveLength(1);
+            expect(soloBoard.entries[0].accountId).toBe('acct_admin');
+            expect(soloBoard.me?.accountId).toBe('acct_admin');
+            await soloApp.close();
+        } finally {
+            if (prevHonorsPath === undefined) delete process.env.LMC_MEMBER_HONORS_PATH;
+            else process.env.LMC_MEMBER_HONORS_PATH = prevHonorsPath;
+            resetHonorsStoreCacheForTests();
+        }
     });
 });

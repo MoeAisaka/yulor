@@ -134,17 +134,26 @@ export async function replyViaSessionWebhook(deps: { fetch: FetchLike; timeoutMs
  * It is the way out when a turn outlives its webhook, and it carries every message after the first
  * of a long answer. Single chat only: nothing here can address a group.
  */
-export async function sendProactiveDmMarkdown(deps: { fetch: FetchLike; getAppToken: () => Promise<string>; timeoutMs?: number }, input: {
-    robotCode: string;
-    userId: string;
-    title: string;
-    text: string;
-}): Promise<boolean> {
+export async function sendProactiveDmMarkdown(
+    deps: {
+        fetch: FetchLike;
+        getAppToken: () => Promise<string>;
+        timeoutMs?: number;
+        onFailure?: (detail: { stage: 'token' | 'http' | 'network'; status?: number; code?: string }) => void;
+    },
+    input: {
+        robotCode: string;
+        userId: string;
+        title: string;
+        text: string;
+    },
+): Promise<boolean> {
     if (!input.robotCode || !input.userId) return false;
     let token: string;
     try {
         token = await deps.getAppToken();
     } catch {
+        deps.onFailure?.({ stage: 'token' });
         return false;
     }
     const result = await postJson(deps.fetch, DINGTALK_PROACTIVE_DM_URL, 'POST', {
@@ -153,7 +162,25 @@ export async function sendProactiveDmMarkdown(deps: { fetch: FetchLike; getAppTo
         msgKey: 'sampleMarkdown',
         msgParam: JSON.stringify({ title: input.title, text: input.text }),
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
-    return Boolean(result && result.status === 200);
+    if (!result) {
+        deps.onFailure?.({ stage: 'network' });
+        return false;
+    }
+    const body = result.body as { code?: unknown; errcode?: unknown } | null;
+    const errcode = body?.errcode;
+    const hasErrcodeFailure = errcode !== undefined && errcode !== null && errcode !== 0 && errcode !== '0';
+    if (result.status !== 200 || hasErrcodeFailure) {
+        const rawCode = typeof body?.code === 'string'
+            ? body.code
+            : (hasErrcodeFailure ? String(errcode) : undefined);
+        deps.onFailure?.({
+            stage: 'http',
+            status: result.status,
+            ...(rawCode ? { code: rawCode.slice(0, 64) } : {}),
+        });
+        return false;
+    }
+    return true;
 }
 
 export type AiCardTarget = { isGroup: boolean; conversationId: string; senderStaffId: string; robotCode: string };

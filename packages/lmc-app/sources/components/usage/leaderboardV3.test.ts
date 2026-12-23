@@ -81,7 +81,7 @@ vi.mock('@/utils/lmc/flexCardExport', async (importOriginal) => ({ ...(await imp
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: (...args: any[]) => mocks.accountRequest(...args) }));
 
 import { TierCrest } from './leaderboard/TierCrest';
-import { AxisMedal } from './leaderboard/AxisMedal';
+import { AXIS_MEDAL_ART, AxisMedal } from './leaderboard/AxisMedal';
 import { MemberAvatar, safeAvatarUrl } from './leaderboard/MemberAvatar';
 import { FlexCardModal, flexCardInputFor } from './leaderboard/FlexCardModal';
 import { ProfileCard } from './leaderboard/ProfileCard';
@@ -138,14 +138,41 @@ describe('leaderboard v3 craft components', () => {
         expect(clamped.root.findAllByProps({ testID: 'leaderboard-crest-5' }).length).toBeGreaterThan(0);
     });
 
+    it('gives each podium place its own heraldic shape, and keeps 18px medals to the body', async () => {
+        const drawn = async (place: number, size: 18 | 28 | 36) => {
+            const tree = await mount(React.createElement(AxisMedal, { medal: { axis: 'purity', place } as any, size }));
+            return tree.root.findAll((n: any) => n.type === 'Path').map((n: any) => n.props.d);
+        };
+        expect(new Set([1, 2, 3].map((place) => AXIS_MEDAL_ART[place].body)).size).toBe(3);
+        // Rosette: 24 alternating points. Octagon: 8. Shield: curves down to a point.
+        expect(AXIS_MEDAL_ART[1].body.split('L')).toHaveLength(24);
+        expect(AXIS_MEDAL_ART[2].body.split('L')).toHaveLength(8);
+        expect(AXIS_MEDAL_ART[3].body).toMatch(/C.*16 30\.8/);
+        expect(AXIS_MEDAL_ART[2].crown).toBeUndefined();
+        expect(AXIS_MEDAL_ART[3].behind).toBeUndefined();
+        for (const place of [1, 2, 3]) {
+            const art = AXIS_MEDAL_ART[place];
+            const large = await drawn(place, 36);
+            const small = await drawn(place, 18);
+            expect(large, `place ${place}`).toContain(art.body);
+            expect(small, `place ${place}`).toContain(art.body);
+            if (art.behind) expect(large).toContain(art.behind);
+            if (art.behind) expect(small).not.toContain(art.behind);
+            if (art.facets) expect(small).not.toContain(art.facets);
+            if (art.crown) expect(small).toContain(art.crown);
+            expect([...large, ...small].join(' ')).not.toMatch(/NaN|undefined/);
+        }
+    });
+
     it('stamps axis medals in metal with the existing testID and tooltip contract', async () => {
         const tree = await mount(React.createElement(AxisMedal, { medal: { axis: 'purity', place: 1 }, size: 28 }));
         const button = tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-medal-purity-1')[0];
         expect(button.props.accessibilityLabel).toBe('lmc.leaderboard.medalTooltip:lmc.leaderboard.axisPurity,1');
         const gold = leaderboardV3Palette({ dark: false }).metals.gold;
         expect(tree.root.findAll((n: any) => n.type === 'Stop').map((n: any) => n.props.stopColor)).toEqual([gold.hi, gold.mid, gold.lo]);
-        // Dotted coin bezel at 28px.
-        expect(tree.root.findAll((n: any) => n.type === 'Circle' && n.props.strokeDasharray).length).toBe(1);
+        // First place wears a crown over its rosette, with laurels behind at 28px.
+        const paths = tree.root.findAll((n: any) => n.type === 'Path').map((n: any) => n.props.d);
+        expect(paths).toEqual(expect.arrayContaining([AXIS_MEDAL_ART[1].body, AXIS_MEDAL_ART[1].crown, AXIS_MEDAL_ART[1].behind]));
         await act(async () => button.props.onPress({ stopPropagation: () => {} }));
         expect(textOf(tree.root)).toContain('lmc.leaderboard.medalTooltip');
     });

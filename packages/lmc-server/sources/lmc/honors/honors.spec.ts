@@ -251,7 +251,7 @@ describe('honors catalog, store, and routes', () => {
         expect(alicePub.featuredBadgeId).toBe('ach:weeklyChampion');
         expect(alicePub.featuredBadge.isRare).toBe(true);
         expect(alicePub.showcaseBadges).toHaveLength(3);
-        expect(alicePub.equippedTitle).toEqual({ id: 'title:ach_weeklyChampion', zh: '周榜王者', en: 'Weekly Champion' });
+        expect(alicePub.equippedTitle).toEqual({ id: 'title:ach_weeklyChampion', zh: '本周夯爆了', en: 'Peak S-Tier' });
         await app.close();
     });
 
@@ -435,6 +435,7 @@ describe('honors catalog, store, and routes', () => {
         expect(readCorrupt.statusCode).toBe(200);
         expect(readCorrupt.json().communityConfig).toEqual({
             leaderboardEnabled: false,
+            excludeAdminsFromLeaderboard: true,
             honorsEnabled: false,
             pointsShopEnabled: false,
             holidayFramesEnabled: false,
@@ -777,6 +778,228 @@ describe('honors catalog, store, and routes', () => {
             headers: { authorization: 'Bearer acct_alice' },
         });
         expect(gifGone.statusCode).toBe(404);
+
+        await app.close();
+    });
+
+    it('supports 1000-pt single-slot custom title and custom card background with replacement, public rendering, and admin moderation', async () => {
+        const VALID_PNG = Buffer.from([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        ]);
+        const VALID_GIF = Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.from([0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])]);
+        const app = createApp();
+        await app.ready();
+
+        // Seed Alice with 4,500 lifetime earnedPoints and Bob with 500 earnedPoints
+        writeFileSync(process.env.LMC_MEMBER_HONORS_PATH!, JSON.stringify({
+            version: 1,
+            updatedAt: NOW,
+            communityConfig: {
+                leaderboardEnabled: true,
+                honorsEnabled: true,
+                pointsShopEnabled: true,
+                holidayFramesEnabled: true,
+                feedbackBoardEnabled: true,
+                marketplaceCommentsEnabled: true,
+            },
+            customMedals: {},
+            customShopItems: {},
+            hiddenBuiltinShopItemIds: [],
+            members: {
+                acct_alice: {
+                    achievements: {},
+                    specialGrants: {},
+                    highestTierLevel: 4,
+                    earnedPoints: 4500,
+                    spentPoints: 0,
+                    redeemedItems: {},
+                    cosmetics: { frameId: 'auto', featuredBadgeId: null, showcaseBadgeIds: [], titleId: null, bannerId: null },
+                },
+                acct_bob: {
+                    achievements: {},
+                    specialGrants: {},
+                    highestTierLevel: 2,
+                    earnedPoints: 500,
+                    spentPoints: 0,
+                    redeemedItems: {},
+                    cosmetics: { frameId: 'auto', featuredBadgeId: null, showcaseBadgeIds: [], titleId: null, bannerId: null },
+                },
+            },
+            auditLog: [],
+        }), 'utf8');
+        resetHonorsStoreCacheForTests();
+
+        // Insufficient points for Bob (500 < 1000) -> 400
+        const bobPoorTitle = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { text: '摸鱼界天花板' },
+        });
+        expect(bobPoorTitle.statusCode).toBe(400);
+        expect(bobPoorTitle.json().code).toBe('insufficient_points');
+
+        // Control/bidi stripping leaves <2 chars -> 400
+        const badTitle = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { text: 'A\u200b\u202e' },
+        });
+        expect(badTitle.statusCode).toBe(400);
+        expect(badTitle.json().code).toBe('invalid_custom_title');
+
+        // Alice redeems her first custom title (1,000 pts)
+        const title1 = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { text: '全栈搬砖战神', autoEquip: true },
+        });
+        expect(title1.statusCode).toBe(200);
+        expect(title1.json().replaced).toBe(false);
+        expect(title1.json().cost).toBe(1000);
+        expect(title1.json().wallet).toEqual({ earnedPoints: 4500, spentPoints: 1000, availablePoints: 3500 });
+        expect(title1.json().cosmetics.title).toEqual({ id: 'title:member_custom', zh: '全栈搬砖战神', en: '全栈搬砖战神' });
+
+        // Accidental identical resubmit -> 409 without charging points
+        const dupTitle = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { text: '全栈搬砖战神' },
+        });
+        expect(dupTitle.statusCode).toBe(409);
+        expect(dupTitle.json().code).toBe('same_custom_title');
+
+        // Modifying custom title replaces the single slot and spends another 1,000 pts (earnedPoints untouched!)
+        const title2 = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { text: '需求终结者', autoEquip: true },
+        });
+        expect(title2.statusCode).toBe(200);
+        expect(title2.json().replaced).toBe(true);
+        expect(title2.json().wallet).toEqual({ earnedPoints: 4500, spentPoints: 2000, availablePoints: 2500 });
+        expect(title2.json().cosmetics.title).toEqual({ id: 'title:member_custom', zh: '需求终结者', en: '需求终结者' });
+
+        // Spoofed SVG disguised as PNG for custom banner -> rejected 400 without deducting points
+        const spoofBanner = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-banner',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { image: { mimeType: 'image/png', base64: Buffer.from('<svg onload=alert(1)>').toString('base64') } },
+        });
+        expect(spoofBanner.statusCode).toBe(400);
+        expect(spoofBanner.json().code).toBe('invalid_asset');
+
+        // Alice uploads her first custom card background (1,000 pts)
+        const banner1 = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-banner',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { image: { mimeType: 'image/png', base64: VALID_PNG.toString('base64') }, autoEquip: true },
+        });
+        expect(banner1.statusCode).toBe(200);
+        expect(banner1.json().replaced).toBe(false);
+        expect(banner1.json().wallet).toEqual({ earnedPoints: 4500, spentPoints: 3000, availablePoints: 1500 });
+        expect(banner1.json().cosmetics.bannerId).toBe('banner:member_custom');
+        const banner1Url = banner1.json().customBanner.assetUrl as string;
+        expect(banner1Url).toMatch(/^\/v1\/lmc\/honors\/assets\/[a-f0-9]{32}\.png$/);
+        expect(banner1.json().cosmetics.bannerAssetUrl).toBe(banner1Url);
+
+        // Bob reads public directory and sees Alice's replaced custom title + custom banner URL, and can load the image
+        const dir1 = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(dir1.statusCode).toBe(200);
+        expect(dir1.json().members.acct_alice.equippedTitle).toEqual({ id: 'title:member_custom', zh: '需求终结者', en: '需求终结者' });
+        expect(dir1.json().members.acct_alice.equippedBannerId).toBe('banner:member_custom');
+        expect(dir1.json().members.acct_alice.equippedBannerAssetUrl).toBe(banner1Url);
+        const asset1Ok = await app.inject({
+            method: 'GET',
+            url: banner1Url,
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(asset1Ok.statusCode).toBe(200);
+        expect(asset1Ok.headers['content-type']).toBe('image/png');
+
+        // Replacing custom banner (1,000 pts) unlinks old PNG and serves new GIF
+        const banner2 = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-banner',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { image: { mimeType: 'image/gif', base64: VALID_GIF.toString('base64') }, autoEquip: true },
+        });
+        expect(banner2.statusCode).toBe(200);
+        expect(banner2.json().replaced).toBe(true);
+        expect(banner2.json().wallet).toEqual({ earnedPoints: 4500, spentPoints: 4000, availablePoints: 500 });
+        const banner2Url = banner2.json().customBanner.assetUrl as string;
+        expect(banner2Url).toMatch(/\.gif$/);
+        const oldGone = await app.inject({ method: 'GET', url: banner1Url, headers: { authorization: 'Bearer acct_bob' } });
+        expect(oldGone.statusCode).toBe(404);
+        const newOk = await app.inject({ method: 'GET', url: banner2Url, headers: { authorization: 'Bearer acct_bob' } });
+        expect(newOk.statusCode).toBe(200);
+
+        // Switching cosmetics freely (unequip and re-equip personal custom title & banner) costs 0 points
+        const unequip = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { titleId: null, bannerId: null },
+        });
+        expect(unequip.statusCode).toBe(200);
+        const reequip = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { titleId: 'title:member_custom', bannerId: 'banner:member_custom' },
+        });
+        expect(reequip.statusCode).toBe(200);
+        expect(reequip.json().cosmetics.bannerAssetUrl).toBe(banner2Url);
+
+        // /me exposes customSlots, custom title in titles list, and custom banner in banners list
+        const meRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/me',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(meRes.statusCode).toBe(200);
+        expect(meRes.json().customSlots).toMatchObject({
+            titleCost: 1000,
+            bannerCost: 1000,
+            customTitle: { text: '需求终结者' },
+            customBanner: { assetUrl: banner2Url },
+        });
+        expect(meRes.json().titles[0]).toMatchObject({ id: 'title:member_custom', zh: '需求终结者', source: 'custom', unlocked: true });
+        expect(meRes.json().banners[0]).toMatchObject({ id: 'banner:member_custom', assetUrl: banner2Url, unlocked: true });
+
+        // Non-admin cannot clear another member's custom cosmetics
+        const nonAdminClear = await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/honors/admin/members/acct_alice/custom-cosmetics',
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(nonAdminClear.statusCode).toBe(403);
+
+        // Admin moderation clear removes custom title + custom banner, unlinks GIF, resets equipped cosmetics
+        const adminClear = await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/honors/admin/members/acct_alice/custom-cosmetics',
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        expect(adminClear.statusCode).toBe(200);
+        expect(adminClear.json()).toMatchObject({ success: true, clearedTitle: true, clearedBanner: true });
+        const gifCleared = await app.inject({ method: 'GET', url: banner2Url, headers: { authorization: 'Bearer acct_bob' } });
+        expect(gifCleared.statusCode).toBe(404);
+        const dirCleared = await app.inject({ method: 'GET', url: '/v1/lmc/honors/directory', headers: { authorization: 'Bearer acct_bob' } });
+        expect(dirCleared.json().members.acct_alice.equippedTitle).toBeNull();
+        expect(dirCleared.json().members.acct_alice.equippedBannerId).toBeNull();
+        expect(dirCleared.json().members.acct_alice.equippedBannerAssetUrl).toBeNull();
 
         await app.close();
     });

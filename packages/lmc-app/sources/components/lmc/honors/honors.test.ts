@@ -9,10 +9,10 @@ const state = vi.hoisted(() => ({
     shop: {} as Record<string, any>,
     config: { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true },
 }));
-const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn() }));
+const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn(), buyTitle: vi.fn(), buyBanner: vi.fn(), picked: null as any }));
 
 vi.mock('react-native', () => ({
-    Image: 'Image', View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 390, height: 800 }),
+    Image: 'Image', TextInput: 'TextInput', View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 390, height: 800 }),
 }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: { dark: false, colors: { surface: 'white', surfaceHigh: 'gainsboro', divider: 'silver', text: 'black', textSecondary: 'gray', textDestructive: 'red' } } }),
@@ -35,9 +35,12 @@ vi.mock('../christmasSkinArt', () => ({ resolveSvgFactory: () => (tag: string, p
 vi.mock('@/sync/useMemberHonors', () => ({
     useCustomShopCosmetic: (id: string | null) => (id ? state.shop[id] ?? null : null),
     useHonorAssetUrl: (url: string | null | undefined) => (url ? `blob:${url}` : null),
+    purchaseCustomTitle: spies.buyTitle,
+    purchaseCustomBanner: spies.buyBanner,
     useMemberHonor: () => ({ member: state.member, directory: { viewer: { accountId: state.viewerId } }, communityConfig: state.config }),
     patchHonorDirectoryCheer: spies.patch,
 }));
+vi.mock('./shopImagePicker', () => ({ pickShopImage: async (done: (result: unknown) => void) => done(spies.picked) }));
 vi.mock('./MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
 vi.mock('../ChristmasAvatarFrame', () => ({ ChristmasAvatarFrame: 'ChristmasAvatarFrame' }));
 vi.mock('../NewYearAvatarFrame', () => ({ NewYearAvatarFrame: 'NewYearAvatarFrame' }));
@@ -50,6 +53,10 @@ import { HONOR_FRAME_IDS, SHOP_BANNER_IDS, SHOP_FRAME_IDS, type ShopFrameId } fr
 import { AvatarFrameOverlay } from './AvatarFrameOverlay';
 import { HonorAvatarFrame } from './HonorAvatarFrame';
 import { honorFrameShapes } from './honorFrameGeometry';
+import { HonorBadgePill, HonorBadgeTile } from './HonorBadgePill';
+import { HonorMedalArt, medalOutline, medalSilhouette } from './HonorMedalArt';
+import { HonorTitleBadge, TITLE_PLAQUE_MOTIFS, titlePlaqueKey } from './HonorTitleBadge';
+import { PersonalCustomShop } from './PersonalCustomShop';
 import { ProfileBannerArt } from './ProfileBannerArt';
 import { ShopRarityPill } from './ShopRarityPill';
 import { MemberIdentityChip } from './MemberIdentityChip';
@@ -192,6 +199,207 @@ describe('uploaded cosmetics', () => {
         expect(label({ rarityTag: 'collab', badgeTextZh: null })).toBe('联名限定');
         expect(label({ rarityTag: 'limited' }, false)).toBe('Limited');
         expect(label({})).toBeNull();
+    });
+});
+
+describe('per-member custom banner', () => {
+    it('draws banner:member_custom from the asset URL it is given, on the card and in the ladder', () => {
+        const art = render(React.createElement(ProfileBannerArt, { bannerId: 'banner:member_custom', assetUrl: '/mine.png' }));
+        expect(art.root.findByType('Image').props).toMatchObject({ resizeMode: 'cover', source: { uri: 'blob:/mine.png' } });
+        expect(render(React.createElement(ProfileBannerArt, { bannerId: 'banner:member_custom' })).root.findAllByType('Image')).toHaveLength(0);
+        // A stray URL never replaces built-in art.
+        expect(render(React.createElement(ProfileBannerArt, { bannerId: 'banner:shop_aurora', assetUrl: '/mine.png' })).root.findAllByType('Image')).toHaveLength(0);
+        state.member = { ...member(), equippedBannerId: 'banner:member_custom', equippedBannerAssetUrl: '/mine.png' };
+        const card = render(React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }));
+        expect(card.root.findByType('Image').props.source).toEqual({ uri: 'blob:/mine.png' });
+        const ladder = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false, compact: true }));
+        expect(ladder.root.findByType('Image').props.source).toEqual({ uri: 'blob:/mine.png' });
+    });
+});
+
+describe('PersonalCustomShop', () => {
+    const honors = (points: number, slots: object = {}, cosmetics: object = {}) => ({
+        highestTierLevel: 2,
+        wallet: { availablePoints: points, earnedPoints: points, spentPoints: 0 },
+        cosmetics: { frameId: 'auto', titleId: null, bannerId: null, ...cosmetics },
+        customSlots: { titleCost: 1000, bannerCost: 1000, titleMinLen: 2, titleMaxLen: 16, customTitle: null, customBanner: null, ...slots },
+    });
+    const run = async (action: () => Promise<unknown>) => { try { await action(); } catch { /* the pane shows the error */ } };
+    const shop = (myHonors: object, extra: object = {}) => {
+        const save = vi.fn().mockResolvedValue(undefined);
+        const tree = render(React.createElement(PersonalCustomShop, { kinds: ['title', 'banner'], myHonors, zh: false, run, save, avatar: { name: 'A' }, ...extra } as any));
+        return {
+            tree,
+            save,
+            node: (id: string) => byId(tree, id)[0],
+            press: (id: string) => act(async () => { await byId(tree, id)[0].props.onPress(); }),
+            type: (value: string) => act(async () => byId(tree, 'community-custom-title-input')[0].props.onChangeText(value)),
+        };
+    };
+
+    beforeEach(() => {
+        spies.buyTitle.mockResolvedValue({});
+        spies.buyBanner.mockResolvedValue({});
+        spies.picked = { mimeType: 'image/png', base64: 'AAAA', src: 'data:image/png;base64,AAAA' };
+    });
+
+    it('prices both cards at 1,000 points and asks twice before buying a title', async () => {
+        const ui = shop(honors(1500));
+        expect(ui.node('community-custom-title-buy').props).toMatchObject({ accessibilityLabel: 'Customize · 1000 pts', disabled: true });
+        await ui.type(' N ');
+        expect(ui.node('community-custom-title-buy').props.disabled).toBe(true);
+        await ui.type('  Night   pilot ');
+        expect(ui.node('community-custom-title-preview').props.children).toBe('Night pilot');
+        await ui.press('community-custom-title-buy');
+        expect(spies.buyTitle).not.toHaveBeenCalled();
+        await ui.press('community-custom-title-confirm-cancel');
+        expect(byId(ui.tree, 'community-custom-title-confirm')).toHaveLength(0);
+        await ui.press('community-custom-title-buy');
+        await ui.press('community-custom-title-confirm-buy');
+        expect(spies.buyTitle).toHaveBeenCalledWith('Night pilot');
+        expect(ui.node('community-custom-title-input').props.value).toBe('');
+    });
+
+    it('rejects a title that is too long or unchanged', async () => {
+        const ui = shop(honors(1500, { customTitle: { text: 'Night pilot', updatedAt: 1 } }));
+        await ui.type('x'.repeat(17));
+        expect(ui.node('community-custom-title-buy').props.disabled).toBe(true);
+        await ui.type('Night pilot');
+        expect(ui.node('community-custom-title-buy').props.disabled).toBe(true);
+        expect(ui.node('community-custom-title-count').props.children).toBe('Same as your current custom title');
+    });
+
+    it('warns that the single slot is replaced, and keeps the draft when the purchase fails', async () => {
+        spies.buyTitle.mockRejectedValue(new Error('refused'));
+        const ui = shop(honors(1000, { customTitle: { text: 'Old', updatedAt: 1 } }));
+        await ui.type('Brand new');
+        expect(ui.node('community-custom-title-buy').props.accessibilityLabel).toBe('Replace · 1000 pts');
+        await ui.press('community-custom-title-buy');
+        expect(ui.node('community-custom-title-confirm').findByProps({ accessibilityRole: 'alert' }).props.children).toContain('replaces your current one');
+        await ui.press('community-custom-title-confirm-buy');
+        expect(spies.buyTitle).toHaveBeenCalledTimes(1);
+        expect(ui.node('community-custom-title-input').props.value).toBe('Brand new');
+    });
+
+    it('blocks both purchases when points are short, but still lets an owned slot be equipped for free', async () => {
+        const ui = shop(honors(999, { customTitle: { text: 'Old', updatedAt: 1 }, customBanner: { assetUrl: '/mine.png', updatedAt: 1 } }, { titleId: 'title:member_custom' }));
+        await ui.type('Brand new');
+        await ui.press('community-custom-banner-pick');
+        for (const id of ['community-custom-title-buy', 'community-custom-banner-buy']) {
+            expect(ui.node(id).props).toMatchObject({ accessibilityLabel: '1 pts short', disabled: true });
+        }
+        await ui.press('community-custom-title-equip');
+        await ui.press('community-custom-banner-equip');
+        expect(ui.save.mock.calls).toEqual([[{ titleId: null }], [{ bannerId: 'banner:member_custom' }]]);
+        expect(spies.buyTitle).not.toHaveBeenCalled();
+        expect(spies.buyBanner).not.toHaveBeenCalled();
+    });
+
+    it('previews a picked banner at 96 high, then buys it after a second confirmation', async () => {
+        const ui = shop(honors(1000));
+        expect(ui.node('community-custom-banner-buy').props.disabled).toBe(true);
+        spies.picked = 'size';
+        await ui.press('community-custom-banner-pick');
+        expect(ui.node('community-custom-banner-error').props.children).toContain('4 MB');
+        expect(ui.node('community-custom-banner-buy').props.disabled).toBe(true);
+        spies.picked = { mimeType: 'image/png', base64: 'AAAA', src: 'data:image/png;base64,AAAA' };
+        await ui.press('community-custom-banner-pick');
+        expect(byId(ui.tree, 'community-custom-banner-error')).toHaveLength(0);
+        const art = ui.node('community-custom-banner-art');
+        expect(art.props.style.height).toBe(96);
+        expect(art.findByType('Image').props.source).toEqual({ uri: 'data:image/png;base64,AAAA' });
+        await ui.press('community-custom-banner-buy');
+        expect(spies.buyBanner).not.toHaveBeenCalled();
+        await ui.press('community-custom-banner-confirm-buy');
+        expect(spies.buyBanner).toHaveBeenCalledWith({ mimeType: 'image/png', base64: 'AAAA' });
+    });
+
+    it('shows only the cards its filter asks for, and nothing on a server without custom slots', () => {
+        const titles = shop(honors(1000), { kinds: ['title'] });
+        expect(byId(titles.tree, 'community-custom-title')).toHaveLength(1);
+        expect(byId(titles.tree, 'community-custom-banner')).toHaveLength(0);
+        expect(shop(honors(1000), { kinds: [] }).tree.toJSON()).toBeNull();
+        expect(shop({ ...honors(1000), customSlots: undefined }).tree.toJSON()).toBeNull();
+    });
+});
+
+describe('HonorTitleBadge', () => {
+    const MEME_TITLES = [
+        'title:shop_meme_banned', 'title:shop_meme_big_fish', 'title:shop_meme_bay_bun', 'title:shop_meme_no_heartburn', 'title:shop_meme_apologies',
+        'title:shop_prompt_wizard', 'title:shop_meme_soon', 'title:shop_meme_deepthink', 'title:shop_meme_quota_reset', 'title:shop_coffee_coder',
+        'title:shop_night_owl', 'title:shop_pixel_artisan', 'title:shop_bug_hunter', 'title:shop_star_voyager',
+    ];
+
+    it('gives every built-in shop title its own plaque and motif', () => {
+        const keys = MEME_TITLES.map(titlePlaqueKey);
+        expect(keys).not.toContain('plain');
+        expect(new Set(keys).size).toBe(MEME_TITLES.length);
+        expect(new Set(keys.map((key) => JSON.stringify(TITLE_PLAQUE_MOTIFS[key]))).size).toBe(MEME_TITLES.length);
+        expect(keys.slice(0, 9)).toEqual(['banned', 'bigFish', 'bayBun', 'mint', 'apologies', 'correct', 'soon', 'deepThink', 'quota']);
+    });
+
+    it('maps custom, achievement, special and tier titles, and falls back to a plain ribbon', () => {
+        expect(titlePlaqueKey('title:member_custom')).toBe('custom');
+        expect(titlePlaqueKey('title:ach_weeklyChampion')).toBe('achievement');
+        expect(titlePlaqueKey('title:special:alpha_pioneer')).toBe('special');
+        expect(titlePlaqueKey('title:tier_explorer')).toBe('tier');
+        expect(titlePlaqueKey('title:shop_custom_anything')).toBe('plain');
+        expect(titlePlaqueKey(null)).toBe('plain');
+    });
+
+    it('draws the motif twice around the label and keeps the test id on the text', () => {
+        const tree = render(React.createElement(HonorTitleBadge, { titleId: 'title:shop_meme_soon', label: 'Shipping next week', testID: 't' }));
+        expect(byId(tree, 't')[0].props.children).toBe('Shipping next week');
+        expect(byId(tree, 't-plaque')[0].props.style.borderStyle).toBe('dashed');
+        expect(tree.root.findAllByType('svg')).toHaveLength(2);
+        expect(tree.root.findAllByType('path')).toHaveLength(TITLE_PLAQUE_MOTIFS.soon.length * 2);
+        expect(JSON.stringify(tree.toJSON())).not.toMatch(/NaN|undefined/);
+    });
+
+    it('shows the equipped title as a plaque on the mini card and the ladder profile', () => {
+        state.member = { ...member(), equippedTitle: { id: 'title:member_custom', zh: 'z', en: 'Keyboard bard' } };
+        for (const [element, id] of [
+            [React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }), 'member-mini-title'],
+            [React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false, compact: true }), 'leaderboard-honor-title'],
+        ] as const) {
+            const tree = render(element);
+            expect(byId(tree, id)[0].props.children).toBe('Keyboard bard');
+            expect(byId(tree, `${id}-plaque`)).toHaveLength(1);
+        }
+    });
+});
+
+describe('HonorMedalArt', () => {
+    it('gives each category and each special style a different silhouette', () => {
+        const shapes = [
+            ...['usage', 'knowledge', 'ecosystem', 'prestige'].map((category) => medalSilhouette({ category })),
+            ...(['obsidian_gold', 'azure_gold', 'crimson_gold', 'emerald_jade', 'amethyst_prism', 'champagne_gold'] as const).map((style) => medalSilhouette({ style })),
+        ];
+        expect(new Set(shapes).size).toBe(10);
+        // The winged shield shares the shield outline and adds wings; every other outline is unique.
+        const outlines = shapes.filter((shape) => shape !== 'wingShield').map((shape) => medalOutline(shape));
+        expect(new Set(outlines).size).toBe(9);
+        expect(outlines.join(' ')).not.toMatch(/NaN|undefined/);
+        expect(medalSilhouette({ category: 'unknown' })).toBe('disc');
+    });
+
+    it('sculpts a large medal in layers and keeps a small one to its body', () => {
+        const keys = (props: object) => render(React.createElement(HonorMedalArt, props as any)).root.findAllByType('path').map((n: any) => n.props['data-part']);
+        const large = keys({ look: { icon: 'trophy', style: 'azure_gold' }, size: 44, isRare: true });
+        expect(large).toEqual(['ribbon-a', 'ribbon-b', 'wings', 'body', 'face', 'specular', 'glint']);
+        const small = keys({ look: { icon: 'trophy', metal: 'gold', category: 'usage' }, size: 16 });
+        expect(small).toEqual(['body', 'face', 'specular']);
+        expect(keys({ look: { icon: 'trophy', metal: 'gold' }, size: 44, isRare: true, locked: true })).not.toContain('glint');
+    });
+
+    it('shows a lock on a locked medal, and puts the medal inside the name pill and the tile', () => {
+        const locked = render(React.createElement(HonorMedalArt, { look: { icon: 'trophy', metal: 'gold' }, locked: true }));
+        expect(locked.root.findByType('Ionicons' as any).props.name).toBe('lock-closed');
+        const pill = render(React.createElement(HonorBadgePill, { look: { icon: 'flame', metal: 'silver', category: 'knowledge' }, label: 'Streak' }));
+        expect(pill.root.findByType('svg').props['data-yulor-medal']).toBe('shield');
+        const tile = render(React.createElement(HonorBadgeTile, { look: { icon: 'flame', style: 'crimson_gold' }, name: 'Year one', rarityPercent: 5, isRare: true, testID: 'tile' }));
+        expect(tile.root.findByType('svg').props['data-yulor-medal']).toBe('rosette');
+        expect(tile.root.findAllByType('path').map((n: any) => n.props['data-part'])).toContain('glint');
     });
 });
 

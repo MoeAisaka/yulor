@@ -918,6 +918,9 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             },
             sharedTerminalEnv: host?.sharedTerminalEnv,
             isGroupBot: host?.isGroupBot === true,
+            ...(host?.isGroupBot !== true && sessionAuthToken
+                ? { notifyAttention: (event) => yulor.sendPushEvent(client.sessionId, event) }
+                : {}),
             ...(host?.getPermissionMode ? { getPermissionMode: host.getPermissionMode } : {}),
             ...(host?.missionHookRunner ? { missionHookRunner: host.missionHookRunner } : {}),
             ...(host?.missionId ? { missionId: host.missionId } : {}),

@@ -45,6 +45,7 @@ import {
     notifyMarketplaceComment,
     notifyMarketplacePendingReview,
     notifyMarketplaceReviewOutcome,
+    notifyMissionApprovalRequired,
     notifyNewProductFeedback,
     notifyPendingMemberApproval,
     notifySessionEventDingtalk,
@@ -139,6 +140,35 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         return dingtalkClient.client;
     };
 
+    const personalBotAccess = async (accountId: string) => {
+        const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true, enabled: true } });
+        if (!account) return null;
+        const role = (multiAccountEnabled() ? account.role : 'admin') as AccountRole;
+        return {
+            role,
+            enabled: account.enabled,
+            approvalPending: role !== 'admin' && memberPolicyStore.isApprovalPending(accountId),
+            personalBot: resolveDingtalkBotAccess(role, memberPolicyStore.getDingtalkBotAccess(accountId)).personalBot,
+        };
+    };
+    const personalBotClients = new Map<string, { key: string; client: DingtalkClient }>();
+    const personalBotAppTokenFor = (credentials: { appKey: string; appSecret: string; corpId: string }) => {
+        const key = digest(`${credentials.appKey}\u0000${credentials.appSecret}`);
+        let entry = personalBotClients.get(credentials.appKey);
+        if (entry?.key !== key) {
+            entry = { key, client: createDingtalkClient({ credentials, fetch: fetch as unknown as FetchLike }) };
+            if (personalBotClients.size >= 500) personalBotClients.clear();
+            personalBotClients.set(credentials.appKey, entry);
+        }
+        return entry.client.getAppToken();
+    };
+    const resolvePersonalBotCredentialsForAccount = async (accountId: string): Promise<DingtalkCredentials | null> => {
+        const access = await personalBotAccess(accountId).catch(() => null);
+        if (!access?.enabled || access.approvalPending || !access.personalBot) return null;
+        const runtime = personalBotStore.runtime(accountId, true);
+        return runtime.botActive && runtime.credentials ? runtime.credentials : null;
+    };
+
     const hydrateNotificationRecipients = async (
         rows: Array<{ id: string; role: string }>,
         dtCorpId: string | null,
@@ -153,12 +183,34 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 select: { accountId: true, userId: true },
             });
             userByAccount = new Map(bindings.map((b) => [b.accountId, b.userId]));
+        } else {
+            // Fallback when the company robot is off: match bindings only for accounts with an active personal robot.
+            const bindings = await db.lmcDingtalkBinding.findMany({
+                where: { accountId: { in: ids }, offboardedAt: null },
+                select: { accountId: true, corpId: true, userId: true },
+            });
+            const resolved = await Promise.all(bindings.map(async (b) => {
+                const creds = await resolvePersonalBotCredentialsForAccount(b.accountId);
+                if (!creds) return null;
+                if (creds.corpId && b.corpId !== creds.corpId) return null;
+                return [b.accountId, b.userId] as const;
+            }));
+            for (const entry of resolved) {
+                if (entry) userByAccount.set(entry[0], entry[1]);
+            }
         }
         return rows.map((r) => ({
             accountId: r.id,
             role: (multi ? r.role : 'admin') as AccountRole,
             dingtalkUserId: userByAccount.get(r.id) ?? null,
         }));
+    };
+
+    const logDingtalkDmFailure = (scope: string, detail: { stage: 'token' | 'http' | 'network'; status?: number; code?: string }) => {
+        const parts = [`stage=${detail.stage}`];
+        if (detail.status !== undefined) parts.push(`status=${detail.status}`);
+        if (detail.code) parts.push(`code=${detail.code}`);
+        console.warn(`[lmc-notifications] DingTalk proactive DM failed (${scope}): ${parts.join(' ')}`);
     };
 
     const createUnifiedNotifierDeps = (): UnifiedNotifierDeps => {
@@ -169,6 +221,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             deliverWebPush: (accountId, message) => deliverWebPush(prismaWebPushRepo, accountId, message),
             notifyRealtime: (accountIds) => notifyAccountAccessChanged(accountIds),
             isUserActive,
+            log: (message) => console.warn(`[lmc-notifications] ${message}`),
             loadRecipient: async (accountId) => {
                 const acct = await db.account.findUnique({
                     where: { id: accountId },
@@ -197,20 +250,39 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     : await db.account.findMany({ where: { enabled: true }, select: { id: true, role: true }, take: 10 });
                 return hydrateNotificationRecipients(rows, dtCredentials?.corpId ?? null);
             },
-            deliverDingtalkDm: dtCredentials
-                ? (input) => sendProactiveDmMarkdown(
+            deliverDingtalkDm: async (input) => {
+                if (dtCredentials) {
+                    return sendProactiveDmMarkdown(
+                        {
+                            fetch: fetch as unknown as FetchLike,
+                            getAppToken: () => dingtalkClientFor(dtCredentials).getAppToken(),
+                            onFailure: (detail) => logDingtalkDmFailure('company-bot', detail),
+                        },
+                        {
+                            robotCode: dtCredentials.appKey,
+                            userId: input.userId,
+                            title: input.title,
+                            text: input.text,
+                        },
+                    );
+                }
+                if (!input.accountId) return false;
+                const personalCreds = await resolvePersonalBotCredentialsForAccount(input.accountId);
+                if (!personalCreds) return false;
+                return sendProactiveDmMarkdown(
                     {
                         fetch: fetch as unknown as FetchLike,
-                        getAppToken: () => dingtalkClientFor(dtCredentials).getAppToken(),
+                        getAppToken: () => personalBotAppTokenFor(personalCreds),
+                        onFailure: (detail) => logDingtalkDmFailure('personal-bot', detail),
                     },
                     {
-                        robotCode: dtCredentials.appKey,
+                        robotCode: personalCreds.appKey,
                         userId: input.userId,
                         title: input.title,
                         text: input.text,
                     },
-                )
-                : undefined,
+                );
+            },
         };
     };
 
@@ -251,6 +323,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         resolveDingtalkStatus: async (accountId: string) => {
             const runtime = resolveDingtalkRuntime();
             const dtCredentials = runtime.botActive && runtime.credentials ? runtime.credentials : null;
+            const effectiveCreds = dtCredentials ?? await resolvePersonalBotCredentialsForAccount(accountId);
             const binding = await db.lmcDingtalkBinding.findUnique({
                 where: { accountId },
                 select: { corpId: true, userId: true, offboardedAt: true },
@@ -259,10 +332,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 binding
                 && !binding.offboardedAt
                 && binding.userId
-                && (!dtCredentials || binding.corpId === dtCredentials.corpId),
+                && (!effectiveCreds?.corpId || binding.corpId === effectiveCreds.corpId),
             );
             return {
-                botActive: Boolean(dtCredentials),
+                botActive: Boolean(effectiveCreds),
                 bound: validBinding,
                 userId: validBinding ? binding!.userId : null,
             };
@@ -270,14 +343,32 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         sendDingtalkTestDm: async (input) => {
             const runtime = resolveDingtalkRuntime();
             const dtCredentials = runtime.botActive && runtime.credentials ? runtime.credentials : null;
-            if (!dtCredentials) return false;
+            if (dtCredentials) {
+                return sendProactiveDmMarkdown(
+                    {
+                        fetch: fetch as unknown as FetchLike,
+                        getAppToken: () => dingtalkClientFor(dtCredentials).getAppToken(),
+                        onFailure: (detail) => logDingtalkDmFailure('test-company-bot', detail),
+                    },
+                    {
+                        robotCode: dtCredentials.appKey,
+                        userId: input.userId,
+                        title: input.title,
+                        text: input.text,
+                    },
+                );
+            }
+            if (!input.accountId) return false;
+            const personalCreds = await resolvePersonalBotCredentialsForAccount(input.accountId);
+            if (!personalCreds) return false;
             return sendProactiveDmMarkdown(
                 {
                     fetch: fetch as unknown as FetchLike,
-                    getAppToken: () => dingtalkClientFor(dtCredentials).getAppToken(),
+                    getAppToken: () => personalBotAppTokenFor(personalCreds),
+                    onFailure: (detail) => logDingtalkDmFailure('test-personal-bot', detail),
                 },
                 {
-                    robotCode: dtCredentials.appKey,
+                    robotCode: personalCreds.appKey,
                     userId: input.userId,
                     title: input.title,
                     text: input.text,
@@ -327,6 +418,20 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         verifySessionOwnership: async (accountId: string, sessionId: string) => {
             const row = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true } });
             return Boolean(row);
+        },
+        onApprovalParked: async ({ accountId, mission }) => {
+            const pending = mission.pendingApproval;
+            if (!pending) return;
+            await notifyMissionApprovalRequired(createUnifiedNotifierDeps(), {
+                accountId,
+                missionId: mission.id,
+                missionTitle: mission.title,
+                approvalId: pending.approvalId,
+                toolName: pending.toolName,
+                displaySummary: pending.displaySummary,
+                reason: pending.reason,
+                sessionId: mission.sessionId ?? null,
+            });
         },
     });
     registerVoiceRoutes(app, {
@@ -577,7 +682,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     const listTeamBoardMembers = async () => {
         const rows = (await db.account.findMany({
             where: { enabled: true },
-            select: { id: true, username: true, avatar: true },
+            select: { id: true, username: true, avatar: true, role: true },
             orderBy: { createdAt: 'asc' },
         })).filter((acct) => !memberPolicyStore.isApprovalPending(acct.id));
         const departments = await resolveAccountDepartments(rows.map((acct) => acct.id)).catch(() => null);
@@ -588,6 +693,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || acct.id.slice(0, 8),
                 avatarUrl: (() => { const avatarObj = acct.avatar && typeof acct.avatar === 'object' ? acct.avatar as { path?: unknown; url?: unknown } : null; return typeof avatarObj?.path === 'string' && avatarObj.path.trim() ? getPublicUrl(avatarObj.path.trim()) : typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null; })(),
                 department: department ? { topDeptId: department.topDeptId, topDeptName: department.topDeptName } : null,
+                role: multiAccountEnabled() ? acct.role : 'member',
             };
         });
     };
@@ -1272,35 +1378,13 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
     });
     // Personal independent robots (v2.10.50): one per permitted member, on that member's own app credentials.
-    const personalBotAccess = async (accountId: string) => {
-        const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true, enabled: true } });
-        if (!account) return null;
-        const role = account.role as AccountRole;
-        return {
-            role,
-            enabled: account.enabled,
-            approvalPending: role !== 'admin' && memberPolicyStore.isApprovalPending(accountId),
-            personalBot: resolveDingtalkBotAccess(role, memberPolicyStore.getDingtalkBotAccess(accountId)).personalBot,
-        };
-    };
-    const personalBotClients = new Map<string, { key: string; client: DingtalkClient }>();
     const personalBots = createPersonalBotManager({
         backend: dingtalkBotBackend,
         isPermitted: async (accountId: string) => {
             const access = await personalBotAccess(accountId);
             return Boolean(access?.enabled && !access.approvalPending && access.personalBot);
         },
-        // One cached client per app key, so each personal app token is fetched once per validity period.
-        appTokenFor: (credentials) => {
-            const key = digest(`${credentials.appKey}\u0000${credentials.appSecret}`);
-            let entry = personalBotClients.get(credentials.appKey);
-            if (entry?.key !== key) {
-                entry = { key, client: createDingtalkClient({ credentials, fetch: fetch as unknown as FetchLike }) };
-                if (personalBotClients.size >= 500) personalBotClients.clear();
-                personalBotClients.set(credentials.appKey, entry);
-            }
-            return entry.client.getAppToken();
-        },
+        appTokenFor: personalBotAppTokenFor,
         fetch: fetch as unknown as FetchLike,
         origin,
         log: (message: string) => console.log(message),

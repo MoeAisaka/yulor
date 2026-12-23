@@ -44,6 +44,13 @@ export type BuiltinCustomAvatarFrameId = HonorFrameId | ShopFrameId;
 export type CustomShopFrameId = `shop:custom_frame_${string}`;
 export type CustomAvatarFrameId = BuiltinCustomAvatarFrameId | CustomShopFrameId;
 
+export const CUSTOM_MEMBER_TITLE_ID = 'title:member_custom' as const;
+export const CUSTOM_MEMBER_BANNER_ID = 'banner:member_custom' as const;
+export const CUSTOM_MEMBER_TITLE_COST = 1000;
+export const CUSTOM_MEMBER_BANNER_COST = 1000;
+export const CUSTOM_MEMBER_TITLE_MIN_LEN = 2;
+export const CUSTOM_MEMBER_TITLE_MAX_LEN = 16;
+
 export const SHOP_BANNER_IDS = [
     'banner:shop_pixel_sunset',
     'banner:shop_zen_garden',
@@ -54,7 +61,8 @@ export const SHOP_BANNER_IDS = [
 ] as const;
 export type ShopBannerId = (typeof SHOP_BANNER_IDS)[number];
 export type CustomShopBannerId = `banner:custom_${string}`;
-export type PublicBannerId = ShopBannerId | CustomShopBannerId;
+export type MemberCustomBannerId = typeof CUSTOM_MEMBER_BANNER_ID;
+export type PublicBannerId = ShopBannerId | CustomShopBannerId | MemberCustomBannerId;
 
 export const SHOP_RARITY_TAGS = ['common', 'featured', 'limited', 'collab'] as const;
 export type ShopRarityTag = (typeof SHOP_RARITY_TAGS)[number];
@@ -102,6 +110,7 @@ export type PointsShopItemKind = 'frame' | 'title' | 'banner';
 
 export interface CommunityFeaturesConfig {
     leaderboardEnabled: boolean;
+    excludeAdminsFromLeaderboard: boolean;
     honorsEnabled: boolean;
     pointsShopEnabled: boolean;
     holidayFramesEnabled: boolean;
@@ -111,6 +120,7 @@ export interface CommunityFeaturesConfig {
 
 export const DEFAULT_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig> = {
     leaderboardEnabled: true,
+    excludeAdminsFromLeaderboard: true,
     honorsEnabled: true,
     pointsShopEnabled: true,
     holidayFramesEnabled: true,
@@ -235,6 +245,7 @@ export interface PublicMemberHonorView {
     showcaseBadges: PublicShowcaseBadgeView[];
     equippedTitle: { id: string; zh: string; en: string } | null;
     equippedBannerId: PublicBannerId | null;
+    equippedBannerAssetUrl?: string | null;
     totalUnlockedCount: number;
     cheerCount: number;
     cheeredByMe: boolean;
@@ -264,6 +275,16 @@ export interface ResolvedMemberCosmetics {
     titleId: string | null;
     title: { id: string; zh: string; en: string } | null;
     bannerId: PublicBannerId | null;
+    bannerAssetUrl?: string | null;
+}
+
+export interface MyHonorCustomSlots {
+    titleCost: number;
+    bannerCost: number;
+    titleMinLen: number;
+    titleMaxLen: number;
+    customTitle: { text: string; updatedAt: number } | null;
+    customBanner: { assetUrl: string; updatedAt: number } | null;
 }
 
 export interface MyHonorAchievementItem extends PermanentAchievementDef {
@@ -291,7 +312,7 @@ export interface MyHonorTitleItem {
     id: string;
     zh: string;
     en: string;
-    source: 'tier' | 'achievement' | 'special' | 'shop';
+    source: 'tier' | 'achievement' | 'special' | 'shop' | 'custom';
     unlockHintZh: string;
     unlockHintEn: string;
     unlocked: boolean;
@@ -305,6 +326,7 @@ export interface MyHonorsResponse {
     totalMembers: number;
     wallet: MemberPointsWallet;
     cosmetics: ResolvedMemberCosmetics;
+    customSlots?: MyHonorCustomSlots;
     achievements: MyHonorAchievementItem[];
     specialMedals: MyHonorSpecialMedalItem[];
     honorFrames: MyHonorFrameItem[];
@@ -468,8 +490,12 @@ export function isCustomShopBannerId(value: string | null | undefined): value is
     return typeof value === 'string' && CUSTOM_SHOP_BANNER_RE.test(value);
 }
 
+export function isMemberCustomBannerId(value: string | null | undefined): value is MemberCustomBannerId {
+    return value === CUSTOM_MEMBER_BANNER_ID;
+}
+
 export function isPublicBannerId(value: string | null | undefined): value is PublicBannerId {
-    return isShopBannerId(value) || isCustomShopBannerId(value);
+    return isShopBannerId(value) || isCustomShopBannerId(value) || isMemberCustomBannerId(value);
 }
 
 export function isHonorAssetUrl(value: string | null | undefined): value is string {
@@ -589,6 +615,79 @@ export async function redeemPointsShopItem(
         {
             method: 'POST',
             body: JSON.stringify({ itemId, autoEquip }),
+            signal: AbortSignal.timeout(15_000),
+        },
+    );
+}
+
+export async function redeemCustomTitle(
+    text: string,
+    autoEquip = true,
+): Promise<{
+    success: boolean;
+    customTitle: { text: string; updatedAt: number };
+    replaced: boolean;
+    cost: number;
+    wallet: MemberPointsWallet;
+    cosmetics: ResolvedMemberCosmetics;
+}> {
+    return accountRequest<{
+        success: boolean;
+        customTitle: { text: string; updatedAt: number };
+        replaced: boolean;
+        cost: number;
+        wallet: MemberPointsWallet;
+        cosmetics: ResolvedMemberCosmetics;
+    }>(
+        '/v1/lmc/honors/me/shop/custom-title',
+        {
+            method: 'POST',
+            body: JSON.stringify({ text, autoEquip }),
+            signal: AbortSignal.timeout(15_000),
+        },
+    );
+}
+
+export async function redeemCustomBanner(
+    image: ShopAssetUploadInput,
+    autoEquip = true,
+): Promise<{
+    success: boolean;
+    customBanner: { assetUrl: string; updatedAt: number };
+    replaced: boolean;
+    cost: number;
+    wallet: MemberPointsWallet;
+    cosmetics: ResolvedMemberCosmetics;
+}> {
+    return accountRequest<{
+        success: boolean;
+        customBanner: { assetUrl: string; updatedAt: number };
+        replaced: boolean;
+        cost: number;
+        wallet: MemberPointsWallet;
+        cosmetics: ResolvedMemberCosmetics;
+    }>(
+        '/v1/lmc/honors/me/shop/custom-banner',
+        {
+            method: 'POST',
+            body: JSON.stringify({ image, autoEquip }),
+            signal: AbortSignal.timeout(30_000),
+        },
+    );
+}
+
+export async function adminClearMemberCustomCosmetics(
+    accountId: string,
+    opts?: { clearTitle?: boolean; clearBanner?: boolean },
+): Promise<{ success: boolean; clearedTitle: boolean; clearedBanner: boolean }> {
+    return accountRequest<{ success: boolean; clearedTitle: boolean; clearedBanner: boolean }>(
+        `/v1/lmc/honors/admin/members/${encodeURIComponent(accountId)}/custom-cosmetics`,
+        {
+            method: 'DELETE',
+            body: JSON.stringify({
+                clearTitle: opts?.clearTitle ?? true,
+                clearBanner: opts?.clearBanner ?? true,
+            }),
             signal: AbortSignal.timeout(15_000),
         },
     );

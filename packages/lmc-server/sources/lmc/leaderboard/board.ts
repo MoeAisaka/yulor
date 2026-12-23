@@ -33,6 +33,8 @@ export interface LeaderboardMember {
     displayName: string;
     department: { topDeptId: string; topDeptName: string } | null;
     avatarUrl?: string | null;
+    /** Optional account role; full `'admin'` accounts are excluded from rankings when `excludeAdminsFromLeaderboard` is enabled. */
+    role?: 'admin' | 'co_admin' | 'member';
 }
 
 export type LeaderboardRankDelta = {

@@ -1,17 +1,19 @@
 import * as React from 'react';
 import { Platform, View, type ViewStyle } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import type { AchievementMetal, SpecialMedalIcon, SpecialMedalStyle } from '@/sync/apiHonors';
 import { ACHIEVEMENT_METAL_PALETTES, RARE_BADGE_TOKENS, SPECIAL_MEDAL_PALETTES, type MedalInk } from './honorFramePalettes';
 import { honorCopy } from './honorCopy';
+import { HonorMedalArt } from './HonorMedalArt';
 
 export interface HonorBadgeLook {
     icon: SpecialMedalIcon;
     metal?: AchievementMetal;
     style?: SpecialMedalStyle;
+    /** Achievement category; picks the medal's silhouette. */
+    category?: string;
 }
 
 export function honorBadgeInk(look: HonorBadgeLook, dark: boolean): MedalInk {
@@ -38,8 +40,9 @@ export const HonorBadgePill = React.memo(function HonorBadgePill({ look, label, 
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 3,
-                height: 18,
-                paddingHorizontal: 6,
+                height: 20,
+                paddingLeft: 2,
+                paddingRight: 7,
                 borderRadius: 999,
                 borderWidth: 1,
                 borderColor: isRare ? rare.rim : ink.border,
@@ -48,7 +51,7 @@ export const HonorBadgePill = React.memo(function HonorBadgePill({ look, label, 
                 minWidth: 0,
             }}
         >
-            <Ionicons name={look.icon} size={10} color={ink.ink} />
+            <HonorMedalArt look={look} size={16} isRare={isRare} />
             <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: ink.ink, flexShrink: 1, ...Typography.default('semiBold') }}>
                 {label}
             </Text>
@@ -69,7 +72,6 @@ export const HonorBadgeTile = React.memo(function HonorBadgeTile({ look, name, d
 }) {
     const { theme } = useUnistyles();
     const copy = honorCopy();
-    const ink = honorBadgeInk(look, Boolean(theme.dark));
     const rare = RARE_BADGE_TOKENS[theme.dark ? 'dark' : 'light'];
     const glow = isRare && !locked;
     return (
@@ -90,9 +92,7 @@ export const HonorBadgeTile = React.memo(function HonorBadgeTile({ look, name, d
                     : null),
             }}
         >
-            <View style={{ width: 36, height: 36, borderRadius: 18, borderWidth: 1, borderColor: ink.border, backgroundColor: ink.bg, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                <Ionicons name={locked ? 'lock-closed' : look.icon} size={18} color={ink.ink} />
-            </View>
+            <HonorMedalArt look={look} size={44} locked={locked} isRare={isRare} />
             <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                 <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{name}</Text>
                 {description ? (

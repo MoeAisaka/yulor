@@ -11,6 +11,8 @@ import {
     isHonorsEndpointUnsupportedError,
     parseSeasonalFrameId,
     peekHonorAssetBlobUrl,
+    redeemCustomBanner,
+    redeemCustomTitle,
     redeemPointsShopItem,
     resolveHonorAssetBlobUrl,
     updateMyHonorsCosmetics,
@@ -21,6 +23,7 @@ import {
     type PointsShopItemDef,
     type PublicMemberHonorView,
     type ResolvedMemberCosmetics,
+    type ShopAssetUploadInput,
     type UpdateMyCosmeticsInput,
 } from './apiHonors';
 import { isSeasonalSkin, setSeasonalSkinPreference } from '@/utils/lmc/seasonalSkin';
@@ -258,6 +261,52 @@ export async function purchasePointsShopItem(itemId: string, autoEquip = true) {
                     shopItems: snapshot.myHonors.shopItems.map((it) =>
                         it.id === itemId ? { ...it, owned: true, redeemedAt: Date.now() } : it,
                     ),
+                }
+                : snapshot.myHonors,
+        };
+        emit();
+        void Promise.all([refreshMyHonors(), refreshHonorDirectory(true)]);
+    }
+    return res;
+}
+
+export async function purchaseCustomTitle(text: string, autoEquip = true) {
+    const scope = ensureScopeCurrent();
+    const res = await redeemCustomTitle(text, autoEquip);
+    if (resolveScope() === scope) {
+        snapshot = {
+            ...snapshot,
+            myHonors: snapshot.myHonors
+                ? {
+                    ...snapshot.myHonors,
+                    wallet: res.wallet,
+                    cosmetics: res.cosmetics,
+                    customSlots: snapshot.myHonors.customSlots
+                        ? { ...snapshot.myHonors.customSlots, customTitle: res.customTitle }
+                        : snapshot.myHonors.customSlots,
+                }
+                : snapshot.myHonors,
+        };
+        emit();
+        void Promise.all([refreshMyHonors(), refreshHonorDirectory(true)]);
+    }
+    return res;
+}
+
+export async function purchaseCustomBanner(image: ShopAssetUploadInput, autoEquip = true) {
+    const scope = ensureScopeCurrent();
+    const res = await redeemCustomBanner(image, autoEquip);
+    if (resolveScope() === scope) {
+        snapshot = {
+            ...snapshot,
+            myHonors: snapshot.myHonors
+                ? {
+                    ...snapshot.myHonors,
+                    wallet: res.wallet,
+                    cosmetics: res.cosmetics,
+                    customSlots: snapshot.myHonors.customSlots
+                        ? { ...snapshot.myHonors.customSlots, customBanner: res.customBanner }
+                        : snapshot.myHonors.customSlots,
                 }
                 : snapshot.myHonors,
         };

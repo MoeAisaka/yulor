@@ -1008,7 +1008,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
     }, 25_000);
 
     it('exposes v1.4.1 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.8.0');
+        expect(YULOR_COMPANION_VERSION).toBe('1.9.0');
         const generated = buildYulorCompanionScript();
         // Verify PowerShell -LiteralPath is used for Windows file open (never cmd.exe /c start)
         expect(generated).toContain('Start-Process -LiteralPath $env:YULOR_OPEN_TARGET');
@@ -1993,7 +1993,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.8.0');
+        expect(health.data?.version).toBe('1.9.0');
         expect(health.data?.capabilities).toContain('local_http_request');
 
         // 3. Allowed port GET + POST succeed
@@ -2430,7 +2430,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         });
         expect(oldReject.ok).toBe(false);
         expect(oldReject.statusCode).toBe(409);
-        expect(oldReject.error).toContain('1.8.0');
+        expect(oldReject.error).toContain('1.9.0');
     }, 25_000);
 
     it('supports v1.8.0 Codex-parity capabilities: desktop_displays, desktop_ocr, desktop_smart_act zero-interference routing, browser launch guards, and showVisualOverlay policy', async () => {
@@ -2514,7 +2514,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.8.0');
+        expect(health.data?.version).toBe('1.9.0');
         expect((health.data?.policy as any)?.showVisualOverlay).toBe(true);
         const caps = (health.data?.capabilities ?? []) as string[];
         expect(caps).toContain('desktop_displays');
@@ -2636,5 +2636,94 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(endpoints.has('/rpc/desktop/displays')).toBe(true);
         expect(endpoints.has('/rpc/desktop/ocr')).toBe(true);
         expect(endpoints.has('/rpc/desktop/smart_act')).toBe(true);
+
+        // 6. v1.9.0 runtime efficiency: CRLF fs_edit preservation, bounded fs_read, binary-skip fs_search,
+        //    and zero-quoting exec shell="node" (+ argv-allowlist rejection for explicit shells)
+        const v19Dir = join(root, 'v19-tests');
+        mkdirSync(v19Dir, { recursive: true });
+        const crlfFile = join(v19Dir, 'win-crlf.txt');
+        writeFileSync(crlfFile, 'line one\r\nline two\r\nline three\r\n', 'utf8');
+        const readCrlf = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'fs_read',
+            params: { path: crlfFile },
+        });
+        expect(readCrlf.ok).toBe(true);
+        expect(readCrlf.data?.eol).toBe('crlf');
+
+        // Pass LF target/replacement against CRLF disk file -> succeeds AND preserves CRLF!
+        const editCrlf = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'fs_edit',
+            params: {
+                path: crlfFile,
+                target: 'line one\nline two',
+                replacement: 'LINE ONE\nLINE TWO',
+            },
+        });
+        expect(editCrlf.ok).toBe(true);
+        expect(editCrlf.data?.eolNormalized).toBe(true);
+        expect(readFileSync(crlfFile, 'utf8')).toBe('LINE ONE\r\nLINE TWO\r\nline three\r\n');
+
+        // Binary/3D asset extension (.fbx) skipped during text search while text file matches
+        writeFileSync(join(v19Dir, 'scene.fbx'), 'NEEDLE_TOKEN_V190', 'utf8');
+        writeFileSync(join(v19Dir, 'notes.ts'), 'export const marker = "NEEDLE_TOKEN_V190";\n', 'utf8');
+        const searchRes = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'fs_search',
+            params: { root: v19Dir, query: 'NEEDLE_TOKEN_V190' },
+        });
+        expect(searchRes.ok).toBe(true);
+        const searchPaths = ((searchRes.data?.matches ?? []) as Array<{ path: string }>).map((m) => m.path);
+        expect(searchPaths.some((p) => p.endsWith('notes.ts'))).toBe(true);
+        expect(searchPaths.some((p) => p.endsWith('scene.fbx'))).toBe(false);
+
+        // exec shell="node" executes multi-line JS cleanly without shell quoting bugs
+        const nodeExec = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'exec',
+            params: {
+                cwd: v19Dir,
+                shell: 'node',
+                command: 'const msg = "你好 Yulor v1.9.0";\nconsole.log(JSON.stringify({ ok: true, msg }));',
+            },
+        });
+        expect(nodeExec.ok).toBe(true);
+        expect(nodeExec.data?.shellUsed).toBe('node');
+        expect(String(nodeExec.data?.stdout ?? '')).toContain('你好 Yulor v1.9.0');
+
+        // Unsupported shell rejected cleanly
+        const badShell = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'exec',
+            params: { cwd: v19Dir, shell: 'ruby', command: 'puts 1' },
+        });
+        expect(badShell.ok).toBe(false);
+
+        // argv-allowlist mode blocks explicit shell="node"
+        await fetch(`http://127.0.0.1:${port}/rpc/policy/update`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ policy: { execMode: 'argv-allowlist' } }),
+        });
+        const blockedShell = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'exec',
+            params: { cwd: v19Dir, shell: 'node', command: 'console.log(1)' },
+        });
+        expect(blockedShell.ok).toBe(false);
+        expect(blockedShell.error).toContain('argv-allowlist');
     }, 25_000);
 });

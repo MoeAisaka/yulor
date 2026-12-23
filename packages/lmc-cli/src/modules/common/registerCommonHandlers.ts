@@ -483,13 +483,18 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
                 exitCode: typeof execError.code === 'number' ? execError.code : 1,
                 error: execError.message || 'Command failed'
             };
-            logger.debug('Shell command failed:', {
-                success: false,
-                exitCode: result.exitCode,
-                error: result.error,
-                stdoutLen: result.stdout.length,
-                stderrLen: result.stderr.length
-            });
+            const isExpectedGitRepoProbe = data.command.trim() === 'git rev-parse --is-inside-work-tree' && result.exitCode === 128;
+            if (isExpectedGitRepoProbe) {
+                logger.debug('Git work-tree probe: not a git repository');
+            } else {
+                logger.debug('Shell command failed:', {
+                    success: false,
+                    exitCode: result.exitCode,
+                    error: result.error,
+                    stdoutLen: result.stdout.length,
+                    stderrLen: result.stderr.length
+                });
+            }
             return result;
         }
     });

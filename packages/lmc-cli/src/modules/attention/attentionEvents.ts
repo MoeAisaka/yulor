@@ -34,7 +34,7 @@ import axios from 'axios';
 import { logger } from '@/ui/logger';
 import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
 
-export type AttentionWhat = 'tool_permission' | 'owner_question' | 'desktop_approval';
+export type AttentionWhat = 'tool_permission' | 'owner_question' | 'desktop_approval' | 'plan_review' | 'interactive_handoff';
 export type AttentionKind = 'permission' | 'question';
 export interface AttentionEvent { kind: AttentionKind; title: string; body: string }
 export interface AttentionNotifierOptions {
@@ -50,8 +50,20 @@ export interface AttentionNotifierOptions {
 }
 
 const labels = {
-  en: { tool_permission: 'This session is waiting for tool approval', owner_question: 'This session has a question for you', desktop_approval: 'This session is waiting for desktop control approval' },
-  zh: { tool_permission: '此会话正在等待工具授权', owner_question: '此会话有问题需要您回答', desktop_approval: '此会话正在等待桌面控制授权' },
+  en: {
+    tool_permission: 'This session is waiting for tool approval',
+    owner_question: 'This session has a question for you',
+    desktop_approval: 'This session is waiting for desktop control approval',
+    plan_review: 'This session submitted a plan for your approval',
+    interactive_handoff: 'This session is waiting for your confirmation or handoff',
+  },
+  zh: {
+    tool_permission: '此会话正在等待工具授权',
+    owner_question: '此会话有问题需要您回答',
+    desktop_approval: '此会话正在等待桌面控制授权',
+    plan_review: '此会话提交了方案等待您审批',
+    interactive_handoff: '此会话正在等待您的界面确认或接管操作',
+  },
 } as const;
 
 export class AttentionNotifier {

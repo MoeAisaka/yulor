@@ -1,6 +1,7 @@
 import { openMachineDetails } from '@/components/lmc/MachineDialog';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { openContextHealthDialog } from '@/components/lmc/ContextHealthBanner';
+import { evaluateContextHealth } from '@/utils/lmc/contextHealth';
 import { Text } from '@/components/StyledText';
 import { TurnElapsedLabel } from './TurnElapsedLabel';
 import type { TurnElapsed } from '@/utils/turnElapsed';
@@ -653,28 +654,27 @@ const getContextStatus = (contextSize: number, alwaysShow: boolean = false, them
     if (typeof contextWindow !== 'number' || !Number.isFinite(contextWindow) || contextWindow <= 0) {
         return null;
     }
-    const percentageUsed = Math.max(0, Math.min(100, (contextSize / contextWindow) * 100));
+    const evaluation = evaluateContextHealth(contextSize, contextWindow);
+    const percent = evaluation?.percent ?? Math.max(0, Math.min(100, Math.round((contextSize / contextWindow) * 100)));
+    const level = evaluation?.level ?? 'healthy';
 
     let color: string;
-    let level: 'healthy' | 'warn' | 'critical';
-    if (percentageUsed >= 85) {
+    if (level === 'critical') {
         color = theme.colors.warningCritical;
-        level = 'critical';
-    } else if (percentageUsed >= 75) {
+    } else if (level === 'warn') {
         color = theme.colors.warning;
-        level = 'warn';
     } else if (alwaysShow) {
         color = theme.colors.textSecondary;
-        level = 'healthy';
     } else {
         return null; // No display needed
     }
 
     return {
-        percent: Math.round(percentageUsed),
+        percent,
         contextSize,
         contextWindow,
         level,
+        reason: evaluation?.reason ?? null,
         detailText: t('agentInput.context.detailContext', {
             used: formatTokenCount(contextSize),
             total: formatTokenCount(contextWindow),

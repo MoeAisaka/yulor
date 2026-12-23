@@ -53,6 +53,7 @@ import {
     unstageGitFile,
     type GitWorkflowContext,
 } from './gitWorkflowHandlers';
+import { AttentionNotifier, type AttentionEvent } from '@/modules/attention/attentionEvents';
 import type { DeterministicHookRunner } from '@/modules/missions/deterministicHooks';
 import type { WorkspaceMutatingToolName } from './workspaceToolSchemas';
 
@@ -259,6 +260,10 @@ export function createWorkspaceSessionHub(
         missionHookRunner?: DeterministicHookRunner | null;
         /** Bound Autopilot Mission ID when this session is mission-gated. */
         missionId?: string | null;
+        /** Optional attention push emitter for blocking plan approvals, handoffs, and review items. */
+        notifyAttention?: (event: AttentionEvent) => Promise<unknown> | unknown;
+        /** Override delay (ms) before emitting a blocking workspace attention notice; defaults to 5000 ms. */
+        attentionDelayMs?: number;
     } = {},
 ): WorkspaceSessionHub {
     const storageRoot = options.storageRoot ?? configuration.lmcHomeDir;
@@ -270,6 +275,13 @@ export function createWorkspaceSessionHub(
     });
     const readMachineId = options.machineId ?? (() => client.getMetadata()?.machineId ?? null);
     const readScope = options.scope ?? (() => 'default');
+    const attention = options.notifyAttention && options.isGroupBot !== true
+        ? new AttentionNotifier({
+            title: () => readSessionTitle() || undefined,
+            send: async (event) => options.notifyAttention!(event),
+            delayMs: options.attentionDelayMs ?? 5_000,
+        })
+        : null;
     const panelHtmlMemory = new Map<string, string>();
     const previewManager = new WorkspacePreviewManager(cwd, options.sharedTerminalEnv ? { extraEnv: options.sharedTerminalEnv } : {});
     const syncTerminalMeta = (meta: ActiveTerminalMeta | null) => {
@@ -483,6 +495,8 @@ export function createWorkspaceSessionHub(
         async awaitUiAction(args) {
             const timeoutSec = Math.min(600, Math.max(5, args.timeout_seconds ?? 120));
             const targetPanelId = args.panel_id?.trim() || undefined;
+            const attentionKey = `ui-action:${targetPanelId ?? 'any'}:${randomUUID()}`;
+            attention?.pending(attentionKey, { kind: 'question', what: 'interactive_handoff', coalesce: 'interactive_handoff' });
             const receipt = await new Promise<InteractivePanelActionReceipt | null>((resolve) => {
                 const entry = {
                     panelId: targetPanelId,
@@ -499,6 +513,7 @@ export function createWorkspaceSessionHub(
                 timer.unref?.();
                 uiActionWaiters.push(entry);
             });
+            attention?.settled(attentionKey);
 
             if (!receipt) {
                 return {
@@ -600,6 +615,13 @@ export function createWorkspaceSessionHub(
                 return { ...m, activePlan: nextPlan };
             });
 
+            attention?.pending(`plan:${planId}`, {
+                kind: 'permission',
+                what: 'plan_review',
+                coalesce: 'plan_review',
+                confirm: () => ((client.getMetadata() as any)?.activePlan as SessionActivePlanMeta | undefined)?.status === 'pending_review',
+            });
+
             return {
                 text: JSON.stringify({
                     ok: true,
@@ -616,6 +638,8 @@ export function createWorkspaceSessionHub(
         async awaitPlanReview(args) {
             const timeoutSec = Math.min(600, Math.max(5, args.timeout_seconds ?? 180));
             const targetPlanId = args.plan_id?.trim() || undefined;
+            const attentionKey = `plan-await:${targetPlanId ?? 'any'}:${randomUUID()}`;
+            attention?.pending(attentionKey, { kind: 'permission', what: 'plan_review', coalesce: 'plan_review' });
             const receipt = await new Promise<PlanReviewDecisionReceipt | null>((resolve) => {
                 const entry = {
                     planId: targetPlanId,
@@ -632,6 +656,7 @@ export function createWorkspaceSessionHub(
                 timer.unref?.();
                 planReviewWaiters.push(entry);
             });
+            attention?.settled(attentionKey);
 
             if (!receipt) {
                 return {
@@ -692,6 +717,7 @@ export function createWorkspaceSessionHub(
             }
 
             let awaited = false;
+            attention?.settled(`plan:${planId}`);
             const idx = planReviewWaiters.findIndex((w) => !w.planId || w.planId === planId);
             if (idx >= 0) {
                 const [waiter] = planReviewWaiters.splice(idx, 1);
@@ -773,10 +799,18 @@ export function createWorkspaceSessionHub(
             if (!kvClient) {
                 return { text: 'Review queue unavailable: session has no account KV connection.', isError: true };
             }
-            return runPostReviewItem(
+            const res = await runPostReviewItem(
                 { kv: kvClient, sessionId: client.sessionId, sessionTitle: readSessionTitle, machineId: readMachineId, scope: readScope },
                 args,
             );
+            if (!res.isError && (args.kind === 'approval' || args.kind === 'plan')) {
+                attention?.pending(`review:${randomUUID()}`, {
+                    kind: 'permission',
+                    what: 'plan_review',
+                    coalesce: 'review_queue',
+                });
+            }
+            return res;
         },
 
         async listReviewItems(args) {
@@ -872,7 +906,14 @@ export function createWorkspaceSessionHub(
             }
 
             const timeoutSec = Math.min(600, Math.max(5, args.timeout_seconds ?? 180));
-            const receipt = await terminalManager.awaitHandoff(opened.terminal.id, timeoutSec);
+            const attentionKey = `terminal:${opened.terminal.id}:${randomUUID()}`;
+            attention?.pending(attentionKey, { kind: 'question', what: 'interactive_handoff', coalesce: 'interactive_handoff' });
+            let receipt;
+            try {
+                receipt = await terminalManager.awaitHandoff(opened.terminal.id, timeoutSec);
+            } finally {
+                attention?.settled(attentionKey);
+            }
             if (!receipt) {
                 return {
                     text: JSON.stringify({
@@ -933,7 +974,14 @@ export function createWorkspaceSessionHub(
             // The isolated browser remains locked open in awaiting_handoff state when the wait slice elapses.
             const requestedSec = args.timeout_seconds ?? 45;
             const timeoutSec = Math.min(50, Math.max(15, requestedSec));
-            const receipt = await browserManager.waitForHandoff(timeoutSec);
+            const attentionKey = `browser:${randomUUID()}`;
+            attention?.pending(attentionKey, { kind: 'question', what: 'interactive_handoff', coalesce: 'interactive_handoff' });
+            let receipt;
+            try {
+                receipt = await browserManager.waitForHandoff(timeoutSec);
+            } finally {
+                attention?.settled(attentionKey);
+            }
             if (!receipt) {
                 return {
                     text: JSON.stringify({
@@ -974,6 +1022,7 @@ export function createWorkspaceSessionHub(
         },
 
         dispose() {
+            attention?.stop();
             uiActionWaiters.length = 0;
             planReviewWaiters.length = 0;
             previewManager.dispose();

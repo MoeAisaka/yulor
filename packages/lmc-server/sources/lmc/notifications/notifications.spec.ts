@@ -12,6 +12,7 @@ import {
     notifyMarketplaceComment,
     notifyMarketplacePendingReview,
     notifyMarketplaceReviewOutcome,
+    notifyMissionApprovalRequired,
     notifyNewProductFeedback,
     notifyPendingMemberApproval,
     notifySessionEventDingtalk,
@@ -247,19 +248,31 @@ describe('unified notifications store, service & routes', () => {
             userId: 'm1', sessionId: 's1', kind: 'done', title: '任务A', body: '已完成',
         })).toEqual({ sent: false, reason: 'session_done_disabled' });
 
-        // Permission is ON by default, skipped when active + onlyWhenAway=true
+        // Blocking permission & question ALWAYS send even while userActive=true + onlyWhenAway=true
         userActive = true;
         expect(await notifySessionEventDingtalk(deps, {
             userId: 'm1', sessionId: 's1', kind: 'permission', title: '任务A', body: '等待确认',
+        })).toEqual({ sent: true, reason: 'sent' });
+        expect(await notifySessionEventDingtalk(deps, {
+            userId: 'm1', sessionId: 's1', kind: 'question', title: '任务A', body: '请确认方案',
+        })).toEqual({ sent: true, reason: 'sent' });
+        expect(sentDms).toHaveLength(2);
+        expect(sentDms[0].title).toContain('等待审批确认');
+        expect(sentDms[1].title).toContain('等待你的回答');
+
+        // Done IS suppressed while userActive=true + onlyWhenAway=true
+        notificationPrefsStore.updateAccountPrefs('m1', { dingtalkSessionDone: true, dingtalkOnlyWhenAway: true });
+        expect(await notifySessionEventDingtalk(deps, {
+            userId: 'm1', sessionId: 's1', kind: 'done', title: '任务A', body: '已完成',
         })).toEqual({ sent: false, reason: 'user_active' });
 
-        // Turning off dingtalkOnlyWhenAway sends even while active
-        notificationPrefsStore.updateAccountPrefs('m1', { dingtalkSessionDone: true, dingtalkOnlyWhenAway: false });
+        // Turning off dingtalkOnlyWhenAway sends done even while active
+        notificationPrefsStore.updateAccountPrefs('m1', { dingtalkOnlyWhenAway: false });
         expect(await notifySessionEventDingtalk(deps, {
             userId: 'm1', sessionId: 's1', kind: 'done', title: '任务A', body: '已完成',
         })).toEqual({ sent: true, reason: 'sent' });
-        expect(sentDms).toHaveLength(1);
-        expect(sentDms[0].text).toContain(`${ORIGIN}/session/s1`);
+        expect(sentDms).toHaveLength(3);
+        expect(sentDms[2].text).toContain(`${ORIGIN}/session/s1`);
 
         // 15s cooldown blocks immediate duplicate, passes after 15s
         nowMs += 5_000;
@@ -276,6 +289,67 @@ describe('unified notifications store, service & routes', () => {
             userId: 'm1', sessionId: 's2', kind: 'permission', title: '钉钉会话', body: '确认',
             data: { channel: 'dingtalk-dm' },
         })).toEqual({ sent: false, reason: 'dingtalk_origin_skipped' });
+    });
+
+    it('delivers Autopilot Mission Red-Gate approval via both lock-screen-safe Web Push and proactive DingTalk DM', async () => {
+        let nowMs = 3_000_000;
+        const webPushes: Array<{ accountId: string; title: string; body: string; kind: string; url: string }> = [];
+        const sentDms: Array<{ accountId?: string; userId: string; title: string; text: string }> = [];
+        const deps: UnifiedNotifierDeps = {
+            origin: ORIGIN,
+            deliverWebPush: async (accountId, msg) => {
+                webPushes.push({ accountId, title: msg.title, body: msg.body, kind: msg.kind, url: msg.url });
+            },
+            deliverDingtalkDm: async (input) => {
+                sentDms.push(input);
+                return true;
+            },
+            loadRecipient: async (id) => ({ accountId: id, role: 'admin', dingtalkUserId: `dt_${id}` }),
+            isUserActive: async () => true,
+            now: () => nowMs,
+        };
+
+        const r1 = await notifyMissionApprovalRequired(deps, {
+            accountId: 'admin1',
+            missionId: 'mis_001',
+            missionTitle: '发布流水线',
+            approvalId: 'apr_001',
+            toolName: 'git_push',
+            displaySummary: 'git push origin main --force',
+            reason: '命中高危推送红灯规则',
+            sessionId: 'sess_42',
+        });
+        expect(r1).toEqual({ webPushAttempted: 1, dingtalkAttempted: 1 });
+        expect(webPushes[0]).toMatchObject({ kind: 'permission', url: '/session/sess_42' });
+        expect(webPushes[0].body).not.toContain('git push');
+        expect(sentDms[0].accountId).toBe('admin1');
+        expect(sentDms[0].title).toContain('自主任务待审批');
+        expect(sentDms[0].text).toContain('git\\_push');
+        expect(sentDms[0].text).not.toContain('--force');
+        expect(sentDms[0].text).toContain(`${ORIGIN}/session/sess_42`);
+
+        // Duplicate approval within 15s is deduplicated
+        nowMs += 3_000;
+        const rDup = await notifyMissionApprovalRequired(deps, {
+            accountId: 'admin1',
+            missionId: 'mis_001',
+            missionTitle: '发布流水线',
+            approvalId: 'apr_001',
+            toolName: 'git_push',
+        });
+        expect(rDup).toEqual({ webPushAttempted: 0, dingtalkAttempted: 0 });
+
+        // Respects dingtalkSessionAttention=false (still sends Web Push, skips DingTalk DM)
+        notificationPrefsStore.updateAccountPrefs('admin1', { dingtalkSessionAttention: false });
+        nowMs += 20_000;
+        const rMuted = await notifyMissionApprovalRequired(deps, {
+            accountId: 'admin1',
+            missionId: 'mis_001',
+            missionTitle: '发布流水线',
+            approvalId: 'apr_002',
+            toolName: 'run_command',
+        });
+        expect(rMuted).toEqual({ webPushAttempted: 1, dingtalkAttempted: 0 });
     });
 
     it('invokes DingTalk session hook from dispatchSessionEventPush even when Web/Expo push is suppressed', async () => {

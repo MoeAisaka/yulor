@@ -10,8 +10,15 @@ import {
     MAX_SHOP_ASSET_BASE64_LEN,
     SAFE_SHOP_ASSET_NAME_RE,
     SHOP_ASSET_MIMES,
+    shopAssetUrl,
 } from './assets';
 import {
+    CUSTOM_MEMBER_BANNER_COST,
+    CUSTOM_MEMBER_BANNER_ID,
+    CUSTOM_MEMBER_TITLE_COST,
+    CUSTOM_MEMBER_TITLE_ID,
+    CUSTOM_MEMBER_TITLE_MAX_LEN,
+    CUSTOM_MEMBER_TITLE_MIN_LEN,
     HONOR_FRAME_IDS,
     HONOR_FRAMES,
     MAX_CUSTOM_FRAME_OFFSET_Y,
@@ -88,6 +95,7 @@ export interface PublicMemberHonorView {
     showcaseBadges: PublicShowcaseBadgeView[];
     equippedTitle: { id: string; zh: string; en: string } | null;
     equippedBannerId: PublicBannerId | null;
+    equippedBannerAssetUrl: string | null;
     totalUnlockedCount: number;
     cheerCount: number;
     cheeredByMe: boolean;
@@ -144,8 +152,19 @@ const redeemShopSchema = z.object({
     autoEquip: z.boolean().optional().default(true),
 }).strict();
 
+const redeemCustomTitleSchema = z.object({
+    text: z.string().trim().min(CUSTOM_MEMBER_TITLE_MIN_LEN).max(CUSTOM_MEMBER_TITLE_MAX_LEN),
+    autoEquip: z.boolean().optional().default(true),
+}).strict();
+
+const adminClearCustomCosmeticsSchema = z.object({
+    clearTitle: z.boolean().optional().default(true),
+    clearBanner: z.boolean().optional().default(true),
+}).strict();
+
 const updateCommunityConfigSchema = z.object({
     leaderboardEnabled: z.boolean().optional(),
+    excludeAdminsFromLeaderboard: z.boolean().optional(),
     honorsEnabled: z.boolean().optional(),
     pointsShopEnabled: z.boolean().optional(),
     holidayFramesEnabled: z.boolean().optional(),
@@ -192,6 +211,11 @@ const grantMedalSchema = z.object({
 const shopAssetInputSchema = z.object({
     mimeType: z.enum(SHOP_ASSET_MIMES),
     base64: z.string().min(8).max(MAX_SHOP_ASSET_BASE64_LEN),
+}).strict();
+
+const redeemCustomBannerSchema = z.object({
+    image: shopAssetInputSchema,
+    autoEquip: z.boolean().optional().default(true),
 }).strict();
 
 const createShopItemSchema = z.object({
@@ -392,6 +416,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                     showcaseBadges,
                     equippedTitle: resolved.title,
                     equippedBannerId: resolved.bannerId,
+                    equippedBannerAssetUrl: resolved.bannerAssetUrl,
                     totalUnlockedCount: unlockedCount,
                     cheerCount: cheer?.totalCount ?? 0,
                     cheeredByMe: member.id !== actor.id && Boolean(cheer?.currentWeekFromIds.includes(actor.id)),
@@ -454,6 +479,13 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                     };
                 });
 
+            const customTitleObj = record?.customTitle?.text
+                ? { text: record.customTitle.text, updatedAt: record.customTitle.updatedAt }
+                : null;
+            const customBannerObj = record?.customBanner?.assetFileName
+                ? { assetUrl: shopAssetUrl(record.customBanner.assetFileName), updatedAt: record.customBanner.updatedAt }
+                : null;
+
             return {
                 accountId: actor.id,
                 canManage: actor.role === 'admin',
@@ -462,6 +494,14 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 totalMembers: members.length,
                 wallet,
                 cosmetics: resolved,
+                customSlots: {
+                    titleCost: CUSTOM_MEMBER_TITLE_COST,
+                    bannerCost: CUSTOM_MEMBER_BANNER_COST,
+                    titleMinLen: CUSTOM_MEMBER_TITLE_MIN_LEN,
+                    titleMaxLen: CUSTOM_MEMBER_TITLE_MAX_LEN,
+                    customTitle: customTitleObj,
+                    customBanner: customBannerObj,
+                },
                 achievements: PERMANENT_ACHIEVEMENTS.map((def) => {
                     const unlock = record?.achievements[def.id];
                     const r = rarity[def.id];
@@ -492,21 +532,44 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                     unlocked: unlockedFrames.has(def.id),
                 })),
                 shopItems: visibleOrOwnedShopItems,
-                banners: visibleOrOwnedShopItems.filter((item) => item.kind === 'banner').map((item) => ({
-                    id: item.cosmeticId as PublicBannerId,
-                    shopItemId: item.id,
-                    nameZh: item.nameZh,
-                    nameEn: item.nameEn,
-                    cost: item.cost,
-                    custom: Boolean(item.custom),
-                    assetUrl: item.assetUrl ?? null,
-                    unlocked: unlockedBanners.has(item.cosmeticId as PublicBannerId),
-                })),
+                banners: [
+                    ...(customBannerObj ? [{
+                        id: CUSTOM_MEMBER_BANNER_ID as PublicBannerId,
+                        shopItemId: 'custom_slot:member_banner',
+                        nameZh: '专属自定义背景',
+                        nameEn: 'Personal Custom Banner',
+                        cost: CUSTOM_MEMBER_BANNER_COST,
+                        custom: true,
+                        assetUrl: customBannerObj.assetUrl,
+                        unlocked: true,
+                    }] : []),
+                    ...visibleOrOwnedShopItems.filter((item) => item.kind === 'banner').map((item) => ({
+                        id: item.cosmeticId as PublicBannerId,
+                        shopItemId: item.id,
+                        nameZh: item.nameZh,
+                        nameEn: item.nameEn,
+                        cost: item.cost,
+                        custom: Boolean(item.custom),
+                        assetUrl: item.assetUrl ?? null,
+                        unlocked: unlockedBanners.has(item.cosmeticId as PublicBannerId),
+                    })),
+                ],
                 seasonalFrameSkins: SEASONAL_FRAME_SKINS,
-                titles: listAllTitles(medals, visibleOrOwnedShopItems).map((def) => ({
-                    ...def,
-                    unlocked: unlockedTitles.has(def.id),
-                })),
+                titles: [
+                    ...(customTitleObj ? [{
+                        id: CUSTOM_MEMBER_TITLE_ID,
+                        zh: customTitleObj.text,
+                        en: customTitleObj.text,
+                        source: 'custom' as const,
+                        unlockHintZh: `在积分商店花费 ${CUSTOM_MEMBER_TITLE_COST} 积分定制，单槽位修改会替换`,
+                        unlockHintEn: `Customize in Points Shop for ${CUSTOM_MEMBER_TITLE_COST} pts (single slot, editing replaces)`,
+                        unlocked: true,
+                    }] : []),
+                    ...listAllTitles(medals, visibleOrOwnedShopItems).map((def) => ({
+                        ...def,
+                        unlocked: unlockedTitles.has(def.id),
+                    })),
+                ],
             };
         });
 
@@ -559,6 +622,66 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 accountId: actor.id,
                 itemId: body.itemId,
                 autoEquip: body.autoEquip,
+                nowMs: now(),
+            });
+            return { success: true, ...result };
+        });
+
+        /** Redeems or replaces the member's single personal custom title slot for 1,000 spendable points. */
+        scope.post('/v1/lmc/honors/me/shop/custom-title', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            const body = redeemCustomTitleSchema.parse(req.body ?? {});
+            if (deps.ensureSynced) {
+                try {
+                    await deps.ensureSynced();
+                } catch {
+                    // Use persisted earnedPoints high-water mark if board warmup fails.
+                }
+            }
+            const result = honorStore.redeemCustomTitle({
+                accountId: actor.id,
+                text: body.text,
+                autoEquip: body.autoEquip,
+                nowMs: now(),
+            });
+            return { success: true, ...result };
+        });
+
+        /** Redeems or replaces the member's single personal custom card background slot for 1,000 spendable points. */
+        scope.post('/v1/lmc/honors/me/shop/custom-banner', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            const body = redeemCustomBannerSchema.parse(req.body ?? {});
+            if (deps.ensureSynced) {
+                try {
+                    await deps.ensureSynced();
+                } catch {
+                    // Use persisted earnedPoints high-water mark if board warmup fails.
+                }
+            }
+            const result = honorStore.redeemCustomBanner({
+                accountId: actor.id,
+                image: body.image,
+                autoEquip: body.autoEquip,
+                nowMs: now(),
+            });
+            return { success: true, ...result };
+        });
+
+        /** Admin moderation: clears a member's custom title and/or custom banner and removes the replaced asset file. */
+        scope.delete('/v1/lmc/honors/admin/members/:accountId/custom-cosmetics', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const { accountId } = req.params as { accountId: string };
+            const body = adminClearCustomCosmeticsSchema.parse(req.body ?? {});
+            const result = honorStore.adminClearMemberCustomCosmetics({
+                actorId: actor.id,
+                targetAccountId: accountId,
+                clearTitle: body.clearTitle,
+                clearBanner: body.clearBanner,
                 nowMs: now(),
             });
             return { success: true, ...result };

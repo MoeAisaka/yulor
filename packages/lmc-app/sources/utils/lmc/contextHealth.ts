@@ -2,9 +2,11 @@ import type { Message } from '@/sync/typesMessage';
 import type { Metadata } from '@/sync/storageTypes';
 
 export type ContextHealthLevel = 'healthy' | 'warn' | 'critical';
+export type ContextHealthReason = 'capacity' | 'latency';
 
 export interface ContextHealthEvaluation {
     level: ContextHealthLevel;
+    reason: ContextHealthReason | null;
     percent: number;
     contextSize: number;
     contextWindow: number;
@@ -12,6 +14,14 @@ export interface ContextHealthEvaluation {
 
 export const CONTEXT_WARN_PERCENT = 75;
 export const CONTEXT_CRITICAL_PERCENT = 85;
+/**
+ * For large-window models (e.g. 1M context), waiting until 75% (750k tokens) lets sessions silently
+ * sit at 200k-400k tokens with severe prefill latency. Warn at 180k and mark critical at 350k so
+ * users get a timely prompt to compact or lower reasoning effort while keeping default effort unchanged.
+ */
+export const CONTEXT_LARGE_WINDOW_MIN = 400_000;
+export const CONTEXT_SLOW_WARN_TOKENS = 180_000;
+export const CONTEXT_SLOW_CRITICAL_TOKENS = 350_000;
 const FALLBACK_CONTEXT_WINDOW = 200_000;
 
 export function evaluateContextHealth(
@@ -27,14 +37,29 @@ export function evaluateContextHealth(
     if (!resolvedWindow) return null;
 
     const percent = Math.min(100, Math.round((contextSize / resolvedWindow) * 100));
-    const level: ContextHealthLevel = percent >= CONTEXT_CRITICAL_PERCENT
+    const capacityLevel: ContextHealthLevel = percent >= CONTEXT_CRITICAL_PERCENT
         ? 'critical'
         : percent >= CONTEXT_WARN_PERCENT
             ? 'warn'
             : 'healthy';
+    const largeWindow = resolvedWindow >= CONTEXT_LARGE_WINDOW_MIN;
+    const latencyLevel: ContextHealthLevel = !largeWindow
+        ? 'healthy'
+        : contextSize >= CONTEXT_SLOW_CRITICAL_TOKENS
+            ? 'critical'
+            : contextSize >= CONTEXT_SLOW_WARN_TOKENS
+                ? 'warn'
+                : 'healthy';
+
+    const rank: Record<ContextHealthLevel, number> = { healthy: 0, warn: 1, critical: 2 };
+    const level: ContextHealthLevel = rank[capacityLevel] >= rank[latencyLevel] ? capacityLevel : latencyLevel;
+    const reason: ContextHealthReason | null = level === 'healthy'
+        ? null
+        : (rank[capacityLevel] >= rank[latencyLevel] ? 'capacity' : 'latency');
 
     return {
         level,
+        reason,
         percent,
         contextSize,
         contextWindow: resolvedWindow,

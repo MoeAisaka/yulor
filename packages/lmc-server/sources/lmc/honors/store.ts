@@ -18,6 +18,12 @@ import {
     clampFrameOffsetY,
     clampFrameScale,
     cleanHonorText,
+    CUSTOM_MEMBER_BANNER_COST,
+    CUSTOM_MEMBER_BANNER_ID,
+    CUSTOM_MEMBER_TITLE_COST,
+    CUSTOM_MEMBER_TITLE_ID,
+    CUSTOM_MEMBER_TITLE_MAX_LEN,
+    CUSTOM_MEMBER_TITLE_MIN_LEN,
     DEFAULT_COMMUNITY_FEATURES_CONFIG,
     HONOR_FRAME_ID_SET,
     HONOR_FRAMES,
@@ -97,6 +103,16 @@ export interface MemberCosmetics {
     bannerId: string | null;
 }
 
+export interface StoredCustomMemberTitle {
+    text: string;
+    updatedAt: number;
+}
+
+export interface StoredCustomMemberBanner {
+    assetFileName: string;
+    updatedAt: number;
+}
+
 export interface StoredMemberHonorRecord {
     achievements: Record<string, StoredAchievementUnlock>;
     specialGrants: Record<string, StoredSpecialMedalGrant>;
@@ -106,6 +122,10 @@ export interface StoredMemberHonorRecord {
     /** Total points redeemed in the Points Shop (strictly decoupled from leaderboard scoring). */
     spentPoints: number;
     redeemedItems: Record<string, StoredShopRedemption>;
+    /** Single personal custom title slot (1,000 pts per set/replace). */
+    customTitle?: StoredCustomMemberTitle | null;
+    /** Single personal custom profile card background slot (1,000 pts per upload/replace). */
+    customBanner?: StoredCustomMemberBanner | null;
     cosmetics: MemberCosmetics;
 }
 
@@ -147,7 +167,10 @@ export interface StoredHonorAuditEvent {
         | 'create_shop_item'
         | 'update_shop_item'
         | 'delete_shop_item'
-        | 'toggle_builtin_shop_item';
+        | 'toggle_builtin_shop_item'
+        | 'redeem_custom_title'
+        | 'redeem_custom_banner'
+        | 'admin_clear_custom_cosmetics';
     medalId: string;
     targetAccountIds?: string[];
     note?: string;
@@ -181,6 +204,8 @@ export interface ResolvedMemberCosmetics {
     titleId: string | null;
     title: { id: string; zh: string; en: string } | null;
     bannerId: PublicBannerId | null;
+    /** Authenticated asset URL when `bannerId` is an uploaded custom shop banner or personal custom banner. */
+    bannerAssetUrl: string | null;
 }
 
 export interface MemberPointsWallet {
@@ -195,6 +220,7 @@ export interface MemberPointsWallet {
 const MAX_AUDIT_LOG = 500;
 const DISABLED_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig> = {
     leaderboardEnabled: false,
+    excludeAdminsFromLeaderboard: true,
     honorsEnabled: false,
     pointsShopEnabled: false,
     holidayFramesEnabled: false,
@@ -253,6 +279,7 @@ function sanitizeCommunityConfig(raw: unknown): CommunityFeaturesConfig {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
     const obj = raw as Record<string, unknown>;
     if (typeof obj.leaderboardEnabled === 'boolean') base.leaderboardEnabled = obj.leaderboardEnabled;
+    if (typeof obj.excludeAdminsFromLeaderboard === 'boolean') base.excludeAdminsFromLeaderboard = obj.excludeAdminsFromLeaderboard;
     if (typeof obj.honorsEnabled === 'boolean') base.honorsEnabled = obj.honorsEnabled;
     if (typeof obj.pointsShopEnabled === 'boolean') base.pointsShopEnabled = obj.pointsShopEnabled;
     if (typeof obj.holidayFramesEnabled === 'boolean') base.holidayFramesEnabled = obj.holidayFramesEnabled;
@@ -465,6 +492,30 @@ function sanitizeStoredMember(raw: unknown): StoredMemberHonorRecord {
     base.spentPoints = typeof obj.spentPoints === 'number' && Number.isFinite(obj.spentPoints) && obj.spentPoints >= recomputedSpent
         ? Math.floor(obj.spentPoints)
         : recomputedSpent;
+
+    if (obj.customTitle && typeof obj.customTitle === 'object' && !Array.isArray(obj.customTitle)) {
+        const ct = obj.customTitle as Record<string, unknown>;
+        const text = typeof ct.text === 'string' ? cleanHonorText(ct.text, CUSTOM_MEMBER_TITLE_MAX_LEN) : '';
+        if (text.length >= CUSTOM_MEMBER_TITLE_MIN_LEN) {
+            base.customTitle = {
+                text,
+                updatedAt: typeof ct.updatedAt === 'number' && Number.isFinite(ct.updatedAt) && ct.updatedAt >= 0
+                    ? Math.floor(ct.updatedAt)
+                    : 0,
+            };
+        }
+    }
+    if (obj.customBanner && typeof obj.customBanner === 'object' && !Array.isArray(obj.customBanner)) {
+        const cb = obj.customBanner as Record<string, unknown>;
+        if (typeof cb.assetFileName === 'string' && SAFE_SHOP_ASSET_NAME_RE.test(cb.assetFileName)) {
+            base.customBanner = {
+                assetFileName: cb.assetFileName,
+                updatedAt: typeof cb.updatedAt === 'number' && Number.isFinite(cb.updatedAt) && cb.updatedAt >= 0
+                    ? Math.floor(cb.updatedAt)
+                    : 0,
+            };
+        }
+    }
 
     if (obj.cosmetics && typeof obj.cosmetics === 'object' && !Array.isArray(obj.cosmetics)) {
         const c = obj.cosmetics as Record<string, unknown>;
@@ -713,6 +764,9 @@ export function computeUnlockedBannerIds(
 ): Set<PublicBannerId> {
     const unlocked = new Set<PublicBannerId>();
     if (!record) return unlocked;
+    if (record.customBanner?.assetFileName && SAFE_SHOP_ASSET_NAME_RE.test(record.customBanner.assetFileName)) {
+        unlocked.add(CUSTOM_MEMBER_BANNER_ID);
+    }
     for (const itemId of Object.keys(record.redeemedItems)) {
         const item = shopItemMap.get(itemId);
         if (
@@ -741,6 +795,9 @@ export function computeUnlockedTitleIds(
         if (ach.titleId && badges.has(ach.id)) unlocked.add(ach.titleId);
     }
     if (record) {
+        if (record.customTitle?.text) {
+            unlocked.add(CUSTOM_MEMBER_TITLE_ID);
+        }
         for (const medalId of Object.keys(record.specialGrants)) {
             const medal = medalMap.get(medalId);
             if (medal && (medal.titleZh || medal.titleEn)) {
@@ -796,17 +853,31 @@ export function resolveMemberCosmetics(
             if (showcaseBadgeIds.length >= MAX_SHOWCASE_BADGES) break;
         }
     }
-    const titleDef = raw.titleId && unlockedTitles.has(raw.titleId) ? titleMap.get(raw.titleId) ?? null : null;
+    let resolvedTitle: { id: string; zh: string; en: string } | null = null;
+    if (raw.titleId === CUSTOM_MEMBER_TITLE_ID && record?.customTitle?.text) {
+        resolvedTitle = { id: CUSTOM_MEMBER_TITLE_ID, zh: record.customTitle.text, en: record.customTitle.text };
+    } else if (raw.titleId && unlockedTitles.has(raw.titleId)) {
+        const titleDef = titleMap.get(raw.titleId) ?? null;
+        if (titleDef) resolvedTitle = { id: titleDef.id, zh: titleDef.zh, en: titleDef.en };
+    }
     const bannerId = raw.bannerId && unlockedBanners.has(raw.bannerId as PublicBannerId)
         ? raw.bannerId as PublicBannerId
         : null;
+    let bannerAssetUrl: string | null = null;
+    if (bannerId === CUSTOM_MEMBER_BANNER_ID && record?.customBanner?.assetFileName) {
+        bannerAssetUrl = shopAssetUrl(record.customBanner.assetFileName);
+    } else if (bannerId) {
+        const matchedShopBanner = shopItems.find((item) => item.kind === 'banner' && item.cosmeticId === bannerId);
+        bannerAssetUrl = matchedShopBanner?.assetUrl ?? null;
+    }
     return {
         frameId,
         featuredBadgeId,
         showcaseBadgeIds,
-        titleId: titleDef?.id ?? null,
-        title: titleDef ? { id: titleDef.id, zh: titleDef.zh, en: titleDef.en } : null,
+        titleId: resolvedTitle?.id ?? null,
+        title: resolvedTitle,
         bannerId,
+        bannerAssetUrl,
     };
 }
 
@@ -931,6 +1002,9 @@ export const honorStore = {
         for (const item of Object.values(state.customShopItems)) {
             if (item.assetFileName === fileName) return true;
         }
+        for (const member of Object.values(state.members)) {
+            if (member.customBanner?.assetFileName === fileName) return true;
+        }
         return false;
     },
 
@@ -1037,6 +1111,195 @@ export const honorStore = {
             wallet: computeMemberWallet(record),
             cosmetics: resolveMemberCosmetics(record, medals, record.highestTierLevel, nextShopItems),
         };
+    },
+
+    /**
+     * Spends 1,000 available points to set or replace the member's single personal custom title slot.
+     * Modifying an existing custom title replaces the previous text in place; historical earnedPoints never decrease.
+     */
+    redeemCustomTitle(input: {
+        accountId: string;
+        text: string;
+        autoEquip?: boolean;
+        nowMs: number;
+    }): {
+        customTitle: StoredCustomMemberTitle;
+        replaced: boolean;
+        cost: number;
+        wallet: MemberPointsWallet;
+        cosmetics: ResolvedMemberCosmetics;
+    } {
+        const existing = readStrict();
+        if (!existing.communityConfig.honorsEnabled || !existing.communityConfig.pointsShopEnabled) {
+            throw new AccessError(403, 'feature_disabled', '管理员已关闭积分兑换商店');
+        }
+        const cleaned = cleanHonorText(input.text, CUSTOM_MEMBER_TITLE_MAX_LEN);
+        if (cleaned.length < CUSTOM_MEMBER_TITLE_MIN_LEN || cleaned.length > CUSTOM_MEMBER_TITLE_MAX_LEN) {
+            throw new AccessError(
+                400,
+                'invalid_custom_title',
+                `自定义头衔长度需为 ${CUSTOM_MEMBER_TITLE_MIN_LEN} 至 ${CUSTOM_MEMBER_TITLE_MAX_LEN} 个字符`,
+            );
+        }
+        const next = structuredClone(existing);
+        const record = next.members[input.accountId] ?? emptyMemberRecord();
+        if (record.customTitle?.text === cleaned) {
+            throw new AccessError(409, 'same_custom_title', '新头衔与当前自定义头衔相同，无需重复兑换');
+        }
+        const wallet = computeMemberWallet(record);
+        if (wallet.availablePoints < CUSTOM_MEMBER_TITLE_COST) {
+            throw new AccessError(
+                400,
+                'insufficient_points',
+                `可用积分不足，定制专属头衔需要 ${CUSTOM_MEMBER_TITLE_COST} 积分，当前可用 ${wallet.availablePoints} 积分`,
+            );
+        }
+        const replaced = Boolean(record.customTitle?.text);
+        record.spentPoints = wallet.spentPoints + CUSTOM_MEMBER_TITLE_COST;
+        record.customTitle = { text: cleaned, updatedAt: input.nowMs };
+        if (input.autoEquip !== false) {
+            record.cosmetics.titleId = CUSTOM_MEMBER_TITLE_ID;
+        }
+        next.members[input.accountId] = record;
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.accountId,
+            action: 'redeem_custom_title',
+            medalId: CUSTOM_MEMBER_TITLE_ID,
+            note: replaced ? 'replaced' : 'created',
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        writeAtomic(next);
+        const medals = listAllSpecialMedals(next);
+        const nextShopItems = listAllShopItems(next);
+        return {
+            customTitle: record.customTitle,
+            replaced,
+            cost: CUSTOM_MEMBER_TITLE_COST,
+            wallet: computeMemberWallet(record),
+            cosmetics: resolveMemberCosmetics(record, medals, record.highestTierLevel, nextShopItems),
+        };
+    },
+
+    /**
+     * Spends 1,000 available points to upload or replace the member's single personal custom card background slot.
+     * Validates magic bytes (PNG/WebP/GIF/JPEG), rolls back on commit failure, and unlinks replaced assets after commit.
+     */
+    redeemCustomBanner(input: {
+        accountId: string;
+        image: { mimeType: ShopAssetMime; base64: string };
+        autoEquip?: boolean;
+        nowMs: number;
+    }): {
+        customBanner: { assetUrl: string; updatedAt: number };
+        replaced: boolean;
+        cost: number;
+        wallet: MemberPointsWallet;
+        cosmetics: ResolvedMemberCosmetics;
+    } {
+        const existing = readStrict();
+        if (!existing.communityConfig.honorsEnabled || !existing.communityConfig.pointsShopEnabled) {
+            throw new AccessError(403, 'feature_disabled', '管理员已关闭积分兑换商店');
+        }
+        const currentRecord = existing.members[input.accountId];
+        const currentWallet = computeMemberWallet(currentRecord);
+        if (currentWallet.availablePoints < CUSTOM_MEMBER_BANNER_COST) {
+            throw new AccessError(
+                400,
+                'insufficient_points',
+                `可用积分不足，定制名片背景需要 ${CUSTOM_MEMBER_BANNER_COST} 积分，当前可用 ${currentWallet.availablePoints} 积分`,
+            );
+        }
+        const writtenAsset = writeShopAssetFile(input.image);
+        const oldAssetFileName = currentRecord?.customBanner?.assetFileName ?? null;
+        const next = structuredClone(existing);
+        const record = next.members[input.accountId] ?? emptyMemberRecord();
+        const replaced = Boolean(oldAssetFileName);
+        record.spentPoints = computeMemberWallet(record).spentPoints + CUSTOM_MEMBER_BANNER_COST;
+        record.customBanner = { assetFileName: writtenAsset.fileName, updatedAt: input.nowMs };
+        if (input.autoEquip !== false) {
+            record.cosmetics.bannerId = CUSTOM_MEMBER_BANNER_ID;
+        }
+        next.members[input.accountId] = record;
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.accountId,
+            action: 'redeem_custom_banner',
+            medalId: CUSTOM_MEMBER_BANNER_ID,
+            note: replaced ? 'replaced' : 'created',
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        try {
+            writeAtomic(next);
+        } catch (err) {
+            unlinkShopAssetFile(writtenAsset.fileName);
+            throw err;
+        }
+        if (oldAssetFileName && oldAssetFileName !== writtenAsset.fileName) {
+            unlinkShopAssetFile(oldAssetFileName);
+        }
+        const medals = listAllSpecialMedals(next);
+        const nextShopItems = listAllShopItems(next);
+        return {
+            customBanner: { assetUrl: shopAssetUrl(writtenAsset.fileName), updatedAt: input.nowMs },
+            replaced,
+            cost: CUSTOM_MEMBER_BANNER_COST,
+            wallet: computeMemberWallet(record),
+            cosmetics: resolveMemberCosmetics(record, medals, record.highestTierLevel, nextShopItems),
+        };
+    },
+
+    /** Admin moderation helper: clears a member's personal custom title and/or custom banner asset cleanly. */
+    adminClearMemberCustomCosmetics(input: {
+        actorId: string;
+        targetAccountId: string;
+        clearTitle?: boolean;
+        clearBanner?: boolean;
+        nowMs: number;
+    }): { clearedTitle: boolean; clearedBanner: boolean } {
+        const existing = readStrict();
+        const current = existing.members[input.targetAccountId];
+        if (!current) {
+            return { clearedTitle: false, clearedBanner: false };
+        }
+        const doTitle = input.clearTitle !== false && Boolean(current.customTitle);
+        const doBanner = input.clearBanner !== false && Boolean(current.customBanner);
+        if (!doTitle && !doBanner) {
+            return { clearedTitle: false, clearedBanner: false };
+        }
+        const oldBannerFile = doBanner ? (current.customBanner?.assetFileName ?? null) : null;
+        const next = structuredClone(existing);
+        const record = next.members[input.targetAccountId]!;
+        if (doTitle) delete record.customTitle;
+        if (doBanner) delete record.customBanner;
+        const medals = listAllSpecialMedals(next);
+        const shopItems = listAllShopItems(next);
+        const resolved = resolveMemberCosmetics(record, medals, record.highestTierLevel, shopItems);
+        record.cosmetics = {
+            frameId: resolved.frameId,
+            featuredBadgeId: resolved.featuredBadgeId,
+            showcaseBadgeIds: resolved.showcaseBadgeIds,
+            titleId: resolved.titleId,
+            bannerId: resolved.bannerId,
+        };
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.actorId,
+            action: 'admin_clear_custom_cosmetics',
+            medalId: 'member_custom_cosmetics',
+            targetAccountIds: [input.targetAccountId],
+            note: [doTitle ? 'title' : '', doBanner ? 'banner' : ''].filter(Boolean).join(','),
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        writeAtomic(next);
+        if (oldBannerFile) unlinkShopAssetFile(oldBannerFile);
+        return { clearedTitle: doTitle, clearedBanner: doBanner };
     },
 
     updateMemberCosmetics(input: {

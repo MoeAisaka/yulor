@@ -26,12 +26,13 @@ export interface UnifiedNotifierDeps {
         accountId: string,
         message: { title: string; body: string; kind: string; sessionId: string | null; url: string },
     ) => Promise<unknown>;
-    deliverDingtalkDm?: (input: { userId: string; title: string; text: string }) => Promise<boolean>;
+    deliverDingtalkDm?: (input: { userId: string; title: string; text: string; accountId?: string }) => Promise<boolean>;
     loadRecipient?: (accountId: string) => Promise<NotificationRecipient | null>;
     listAdmins?: () => Promise<NotificationRecipient[]>;
     listManagers?: () => Promise<NotificationRecipient[]>;
     notifyRealtime?: (accountIds: string[]) => void;
     isUserActive?: (userId: string) => Promise<boolean>;
+    log?: (message: string) => void;
     now?: () => number;
 }
 
@@ -178,10 +179,19 @@ async function fanOutToRecipients(
             dingtalkAttempted += 1;
             tasks.push(
                 deps.deliverDingtalkDm({
+                    accountId: recipient.accountId,
                     userId: dtUserId,
                     title: options.dingtalkTitle,
                     text: options.dingtalkMarkdown,
-                }).catch(() => false),
+                }).then((ok) => {
+                    if (!ok) {
+                        deps.log?.(`DingTalk notification delivery returned false for account=${recipient.accountId.slice(0, 12)}`);
+                    }
+                    return ok;
+                }).catch(() => {
+                    deps.log?.(`DingTalk notification delivery threw for account=${recipient.accountId.slice(0, 12)}`);
+                    return false;
+                }),
             );
         }
     }
@@ -527,10 +537,10 @@ export async function notifySpecialMedalGranted(
 
 /**
  * 7. Session event alert via proactive DingTalk DM (`done` | `permission` | `question`).
- * - `done` defaults OFF (opt-in per member)
- * - `permission` / `question` default ON
- * - Respects `dingtalkOnlyWhenAway` (default ON), 15s cooldown per (user, session, kind),
- *   and skips DingTalk-bot-originated sessions to avoid echo notifications.
+ * - `done` defaults OFF (opt-in per member) and respects `dingtalkOnlyWhenAway`
+ * - `permission` / `question` default ON and are NEVER suppressed by `dingtalkOnlyWhenAway`
+ *   (matching Web Push: an open tab on another device must never swallow a blocking approval/question)
+ * - 15s cooldown per (user, session, kind), and skips DingTalk-bot-originated sessions to avoid echo loops.
  */
 export async function notifySessionEventDingtalk(
     deps: UnifiedNotifierDeps,
@@ -564,11 +574,12 @@ export async function notifySessionEventDingtalk(
     if (input.kind === 'done' && !prefs.dingtalkSessionDone) {
         return { sent: false, reason: 'session_done_disabled' };
     }
-    if ((input.kind === 'permission' || input.kind === 'question') && !prefs.dingtalkSessionAttention) {
+    const blocking = input.kind === 'permission' || input.kind === 'question';
+    if (blocking && !prefs.dingtalkSessionAttention) {
         return { sent: false, reason: 'session_attention_disabled' };
     }
 
-    if (prefs.dingtalkOnlyWhenAway && deps.isUserActive) {
+    if (!blocking && prefs.dingtalkOnlyWhenAway && deps.isUserActive) {
         try {
             if (await deps.isUserActive(input.userId)) {
                 return { sent: false, reason: 'user_active' };
@@ -611,13 +622,81 @@ export async function notifySessionEventDingtalk(
     lines.push(`点击 ${markdownLink('回到该会话处理', sessionUrl, '打开 Yulor 查看该会话')}。`);
 
     const ok = await deps.deliverDingtalkDm({
+        accountId: recipient.accountId,
         userId: dtUserId,
         title: `${kindLabel} · ${titleText}`,
         text: lines.join('\n'),
     }).catch(() => false);
     if (!ok) {
         sessionDmCooldowns.delete(cooldownKey);
+        deps.log?.(`Session-event DingTalk DM failed for account=${recipient.accountId.slice(0, 12)} kind=${input.kind}`);
         return { sent: false, reason: 'send_failed' };
     }
     return { sent: true, reason: 'sent' };
+}
+
+/**
+ * 8. Autopilot Mission Red-Gate approval alert (Web Push + proactive DingTalk DM).
+ * Blocking human-in-the-loop approval: never suppressed by `dingtalkOnlyWhenAway`.
+ */
+export async function notifyMissionApprovalRequired(
+    deps: UnifiedNotifierDeps,
+    input: {
+        accountId: string;
+        missionId: string;
+        missionTitle: string;
+        approvalId: string;
+        toolName: string;
+        displaySummary?: string | null;
+        reason?: string | null;
+        sessionId?: string | null;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.accountId || !deps.loadRecipient) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const nowMs = (deps.now ?? Date.now)();
+    const cooldownKey = `mission|${input.accountId}|${input.missionId}|${input.approvalId}`;
+    const lastSent = sessionDmCooldowns.get(cooldownKey) ?? 0;
+    if (nowMs - lastSent < SESSION_DM_COOLDOWN_MS) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    if (sessionDmCooldowns.size >= SESSION_COOLDOWN_MAX) {
+        for (const [k, ts] of sessionDmCooldowns.entries()) {
+            if (nowMs - ts >= SESSION_DM_COOLDOWN_MS) sessionDmCooldowns.delete(k);
+        }
+        if (sessionDmCooldowns.size >= SESSION_COOLDOWN_MAX) sessionDmCooldowns.clear();
+    }
+    sessionDmCooldowns.set(cooldownKey, nowMs);
+
+    const recipient = await deps.loadRecipient(input.accountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const titleText = sanitizeNotificationLine(input.missionTitle, 80) || '自主任务';
+    const toolText = sanitizeNotificationLine(input.toolName, 60) || '高风险操作';
+    const reasonText = sanitizeNotificationLine(input.reason, 160);
+    const targetPath = input.sessionId ? `/session/${encodeURIComponent(input.sessionId)}` : '/';
+    const targetUrl = safeOriginUrl(deps.origin, targetPath);
+
+    // Keep raw shell/command summaries inside authenticated Yulor Web so secrets in command args never leave the center.
+    const lines = [
+        '### Yulor · 自主任务等待红灯审批',
+        '',
+        `- **任务**：${escapeDingtalkMarkdown(titleText)}`,
+        `- **操作**：${escapeDingtalkMarkdown(toolText)}`,
+    ];
+    if (reasonText) lines.push(`- **原因**：${escapeDingtalkMarkdown(reasonText)}`);
+    lines.push('');
+    lines.push(`请前往 ${markdownLink('Yulor 自主任务审批', targetUrl, 'Yulor 自主任务')} 查看详情并批准或拒绝。`);
+
+    return fanOutToRecipients(deps, [recipient], {
+        pushTitle: '自主任务待审批',
+        pushBody: '有自主任务触发红灯审批，请打开 Yulor 确认',
+        pushKind: 'permission',
+        pushUrl: targetPath,
+        dingtalkTitle: `自主任务待审批 · ${titleText}`,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkSessionAttention,
+    });
 }

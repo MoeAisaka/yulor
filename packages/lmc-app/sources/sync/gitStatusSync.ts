@@ -13,6 +13,9 @@ import { parseCurrentBranch } from './git-parsers/parseBranch';
 import { parseNumStat, mergeDiffSummaries } from './git-parsers/parseDiff';
 
 
+const GIT_STATUS_DEBOUNCE_MS = 1200;
+const NON_GIT_CACHE_TTL_MS = 60_000;
+
 export class GitStatusSync {
     // Map project keys to sync instances
     private projectSyncMap = new Map<string, InvalidateSync>();
@@ -20,6 +23,8 @@ export class GitStatusSync {
     private sessionToProjectKey = new Map<string, string>();
     // Debounce timers to coalesce rapid invalidations (e.g. new-message + update-session arriving together)
     private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    // Negative cache for non-git workspaces to prevent repeated remote shell / bwrap probes on every message
+    private nonGitUntil = new Map<string, number>();
 
     /**
      * Get project key string for a session
@@ -56,11 +61,15 @@ export class GitStatusSync {
     /**
      * Invalidate git status for a session (triggers refresh for the entire project).
      * Debounces rapid calls (e.g. new-message + update-session arriving together)
-     * to avoid duplicate RPC round-trips.
+     * and skips negative-cached non-git workspaces to avoid redundant remote shell probes.
      */
     invalidate(sessionId: string): void {
         const projectKey = this.sessionToProjectKey.get(sessionId);
         if (projectKey) {
+            const skipUntil = this.nonGitUntil.get(projectKey);
+            if (skipUntil && Date.now() < skipUntil) {
+                return;
+            }
             const existing = this.debounceTimers.get(projectKey);
             if (existing) clearTimeout(existing);
 
@@ -70,7 +79,24 @@ export class GitStatusSync {
                 if (sync) {
                     sync.invalidate();
                 }
-            }, 300));
+            }, GIT_STATUS_DEBOUNCE_MS));
+        }
+    }
+
+    /** Clears negative cache and triggers an immediate re-probe (e.g. after `git init`). */
+    forceInvalidate(sessionId: string): void {
+        const projectKey = this.sessionToProjectKey.get(sessionId);
+        if (projectKey) {
+            this.nonGitUntil.delete(projectKey);
+            const existing = this.debounceTimers.get(projectKey);
+            if (existing) {
+                clearTimeout(existing);
+                this.debounceTimers.delete(projectKey);
+            }
+            const sync = this.projectSyncMap.get(projectKey);
+            if (sync) {
+                sync.invalidate();
+            }
         }
     }
 
@@ -92,6 +118,7 @@ export class GitStatusSync {
                     clearTimeout(timer);
                     this.debounceTimers.delete(projectKey);
                 }
+                this.nonGitUntil.delete(projectKey);
                 const sync = this.projectSyncMap.get(projectKey);
                 if (sync) {
                     sync.stop();
@@ -131,6 +158,11 @@ export class GitStatusSync {
                 return;
             }
 
+            const skipUntil = this.nonGitUntil.get(projectKey);
+            if (skipUntil && Date.now() < skipUntil) {
+                return;
+            }
+
             // First check if we're in a git repository
             const gitCheckResult = await sessionBash(sessionId, {
                 command: 'git rev-parse --is-inside-work-tree',
@@ -139,10 +171,14 @@ export class GitStatusSync {
             });
 
             if (!gitCheckResult.success || gitCheckResult.exitCode !== 0) {
-                // Not a git repository, clear any existing status
-                storage.getState().applyGitStatus(projectKey, null);
+                // Only negative-cache genuine "not a git repository" (exit 128); transient RPC/timeout errors must retry.
+                if (gitCheckResult.exitCode === 128) {
+                    this.nonGitUntil.set(projectKey, Date.now() + NON_GIT_CACHE_TTL_MS);
+                    storage.getState().applyGitStatus(projectKey, null);
+                }
                 return;
             }
+            this.nonGitUntil.delete(projectKey);
 
             // Get git status in porcelain v2 format (includes branch info)
             // --untracked-files=all ensures we get individual files, not directories
@@ -157,19 +193,28 @@ export class GitStatusSync {
                 return;
             }
 
-            // Get git diff statistics for unstaged changes
-            const diffStatResult = await sessionBash(sessionId, {
-                command: 'git -c core.quotepath=false diff --numstat',
-                cwd: session.metadata.path,
-                timeout: 10000
-            });
+            // Inspect porcelain v2 summary first: skip diff RPCs completely when clean,
+            // and run unstaged + staged numstat in parallel only when tracked changes exist.
+            const statusSummary = parseStatusSummaryV2(statusResult.stdout);
+            const hasUnstagedChanges = statusSummary.files.some((f) => f.working_dir !== ' ' && f.working_dir !== '.');
+            const hasStagedChanges = statusSummary.staged.length > 0;
 
-            // Get git diff statistics for staged changes
-            const stagedDiffStatResult = await sessionBash(sessionId, {
-                command: 'git -c core.quotepath=false diff --cached --numstat',
-                cwd: session.metadata.path,
-                timeout: 10000
-            });
+            const [diffStatResult, stagedDiffStatResult] = await Promise.all([
+                hasUnstagedChanges
+                    ? sessionBash(sessionId, {
+                        command: 'git -c core.quotepath=false diff --numstat',
+                        cwd: session.metadata.path,
+                        timeout: 10000
+                    })
+                    : Promise.resolve({ success: true, stdout: '', stderr: '', exitCode: 0 }),
+                hasStagedChanges
+                    ? sessionBash(sessionId, {
+                        command: 'git -c core.quotepath=false diff --cached --numstat',
+                        cwd: session.metadata.path,
+                        timeout: 10000
+                    })
+                    : Promise.resolve({ success: true, stdout: '', stderr: '', exitCode: 0 }),
+            ]);
 
             // Parse the git status output with diff statistics
             const gitStatus = this.parseGitStatusV2(

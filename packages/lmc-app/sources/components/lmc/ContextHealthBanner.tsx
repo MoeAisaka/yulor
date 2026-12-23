@@ -170,9 +170,20 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
         })();
     };
 
-    const title = level === 'critical'
-        ? t('lmc.workspace.contextCriticalTitle', { pct: percent })
-        : t('lmc.workspace.contextWarnTitle', { pct: percent });
+    const isZh = String(getCurrentLanguage()).toLowerCase().startsWith('zh');
+    const isLatencyWarning = evaluation?.reason === 'latency';
+    const title = isLatencyWarning
+        ? (isZh
+            ? `上下文较长 · ${formatCompactTokens(props.contextSize)}`
+            : `Long context · ${formatCompactTokens(props.contextSize)}`)
+        : (level === 'critical'
+            ? t('lmc.workspace.contextCriticalTitle', { pct: percent })
+            : t('lmc.workspace.contextWarnTitle', { pct: percent }));
+    const warnBody = isLatencyWarning
+        ? (isZh
+            ? `当前上下文已达 ${formatCompactTokens(props.contextSize)}，虽然大窗口尚未满载，但继续堆叠会显著拖慢思考与响应速度。建议一键压缩上下文、开新承接会话，或在底部切换至较低思考档以提速。`
+            : `Context has reached ${formatCompactTokens(props.contextSize)} tokens. Even with window headroom remaining, long contexts noticeably slow replies. Compact now, start a fresh handoff, or switch to a lighter reasoning effort to speed up.`)
+        : t('lmc.workspace.contextWarnBody');
 
     const detailLabel = t('agentInput.context.detailContext', {
         used: formatCompactTokens(props.contextSize),
@@ -270,7 +281,7 @@ export const ContextHealthDialog = React.memo(function ContextHealthDialog(props
                             style={{ marginTop: 1 }}
                         />
                         <Text style={{ flex: 1, fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() }}>
-                            {t('lmc.workspace.contextWarnBody')}
+                            {warnBody}
                         </Text>
                     </View>
                 )}

@@ -87,6 +87,16 @@ function bearerToken(req: FastifyRequest): string {
     return header?.startsWith('Bearer ') ? header.slice(7) : '';
 }
 
+function shouldExcludeAdmins(allMembers: readonly LeaderboardMember[], excludeAdmins: boolean): boolean {
+    return excludeAdmins && allMembers.some((m) => m.role && m.role !== 'admin');
+}
+
+function filterRankedMembers(allMembers: LeaderboardMember[], excludeAdmins: boolean): LeaderboardMember[] {
+    return shouldExcludeAdmins(allMembers, excludeAdmins)
+        ? allMembers.filter((m) => m.role !== 'admin')
+        : allMembers;
+}
+
 export function registerLeaderboardRoutes(
     app: FastifyInstance,
     deps: LeaderboardRouteDeps,
@@ -134,7 +144,8 @@ export function registerLeaderboardRoutes(
 
         const loadBoard = (period: (typeof LEADERBOARD_PERIODS)[number], tzOffsetMinutes: number): Promise<LeaderboardBoard> => {
             const nowMs = now();
-            const key = `${period}|${tzOffsetMinutes}`;
+            const excludeAdmins = honorStore.getCommunityConfig().excludeAdminsFromLeaderboard;
+            const key = `${period}|${tzOffsetMinutes}|${excludeAdmins ? 'noadmin' : 'all'}`;
             const cached = boardCache.get(key);
             if (cached && nowMs - cached.at < LEADERBOARD_CACHE_TTL_MS) return cached.board;
             const board = (async () => {
@@ -148,7 +159,8 @@ export function registerLeaderboardRoutes(
                         sinceMs: Math.min(window.sinceMs - spanMs, todayStart - (HISTORY_LOOKBACK_DAYS - 1) * DAY_MS),
                         untilMs: window.untilMs,
                     };
-                const [members, localUsageEvents] = await Promise.all([deps.listMembers(), deps.loadUsageEvents(historyWindow)]);
+                const [allMembers, localUsageEvents] = await Promise.all([deps.listMembers(), deps.loadUsageEvents(historyWindow)]);
+                const members = filterRankedMembers(allMembers, excludeAdmins);
                 const externalUsageEvents = externalUsageStore.listEvents(historyWindow);
                 const usageEvents = externalUsageEvents.length > 0
                     ? [...localUsageEvents, ...externalUsageEvents]
@@ -198,19 +210,27 @@ export function registerLeaderboardRoutes(
          */
         scope.get('/v1/lmc/leaderboard', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
-            if (!honorStore.getCommunityConfig().leaderboardEnabled) {
+            const cfg = honorStore.getCommunityConfig();
+            if (!cfg.leaderboardEnabled) {
                 throw new AccessError(403, 'feature_disabled', '管理员已关闭团队贡献榜');
             }
             if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
                 throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看团队贡献榜');
             }
             const query = querySchema.parse(req.query ?? {});
-            const board = await loadBoard(query.period, query.tzOffsetMinutes);
-            return presentLeaderboard(
+            const [board, allMembers] = await Promise.all([
+                loadBoard(query.period, query.tzOffsetMinutes),
+                actor.role === 'admin' && cfg.excludeAdminsFromLeaderboard ? deps.listMembers() : Promise.resolve<LeaderboardMember[]>([]),
+            ]);
+            const presented = presentLeaderboard(
                 board,
                 { accountId: actor.id, canSeeAllInputs: true },
                 query.topDeptId ?? null,
             );
+            return {
+                ...presented,
+                viewerExcludedAsAdmin: actor.role === 'admin' && shouldExcludeAdmins(allMembers, cfg.excludeAdminsFromLeaderboard),
+            };
         });
 
         /**
@@ -228,7 +248,9 @@ export function registerLeaderboardRoutes(
             }
             const nowMs = now();
             assertCheerRateLimit(actor.id, nowMs);
-            const members = await deps.listMembers();
+            const cfg = honorStore.getCommunityConfig();
+            const allMembers = await deps.listMembers();
+            const members = filterRankedMembers(allMembers, cfg.excludeAdminsFromLeaderboard);
             if (!members.some((m) => m.id === body.targetAccountId)) {
                 throw new AccessError(404, 'member_not_found', '找不到该团队成员');
             }
@@ -318,28 +340,18 @@ export function registerLeaderboardRoutes(
         const runner = (async () => {
             // Permanent awards always evaluate at one authoritative server timezone so callers cannot game tz offsets.
             const canonicalTz = resolveHonorTzOffsetMinutes();
-            const allBoard = await loadBoardRef!('all', canonicalTz);
-            honorStore.syncFromLeaderboardBoard(allBoard, nowMs, { closedPeriod: false });
-
-            // Period-bound awards (weeklyChampion, fullAttendance) settle strictly from CLOSED periods.
-            const nextMonday = resolveNextWeeklySettlementMs(nowMs, canonicalTz);
-            const thisMonday = nextMonday - 7 * DAY_MS;
-            const prevMonday = thisMonday - 7 * DAY_MS;
-            const closedWeekWindow: LeaderboardWindow = { sinceMs: prevMonday, untilMs: thisMonday };
-
-            const shiftMs = canonicalTz * 60_000;
-            const todayStart = Math.floor((nowMs - shiftMs) / DAY_MS) * DAY_MS + shiftMs;
-            const closedMonthWindow: LeaderboardWindow = { sinceMs: todayStart - 30 * DAY_MS, untilMs: todayStart };
-
-            const fetchWindow: LeaderboardWindow = {
-                sinceMs: Math.min(closedWeekWindow.sinceMs!, closedMonthWindow.sinceMs!),
-                untilMs: Math.max(closedWeekWindow.untilMs, closedMonthWindow.untilMs),
-            };
-            const [members, localUsageEvents] = await Promise.all([deps.listMembers(), deps.loadUsageEvents(fetchWindow)]);
-            const externalUsageEvents = externalUsageStore.listEvents(fetchWindow);
-            const usageEvents = externalUsageEvents.length > 0
-                ? [...localUsageEvents, ...externalUsageEvents]
-                : localUsageEvents;
+            const excludeAdmins = honorStore.getCommunityConfig().excludeAdminsFromLeaderboard;
+            const allWindow = resolveLeaderboardWindow('all', nowMs, canonicalTz);
+            const [allMembers, allLocalUsageEvents] = await Promise.all([
+                deps.listMembers(),
+                deps.loadUsageEvents(allWindow),
+            ]);
+            const excludeActive = shouldExcludeAdmins(allMembers, excludeAdmins);
+            const members = excludeActive ? allMembers.filter((m) => m.role !== 'admin') : allMembers;
+            const allExternalUsageEvents = externalUsageStore.listEvents(allWindow);
+            const allUsageEvents = allExternalUsageEvents.length > 0
+                ? [...allLocalUsageEvents, ...allExternalUsageEvents]
+                : allLocalUsageEvents;
             const communityItems = marketplaceStore.listCommunityContributions();
             const knowledge = knowledgeSnapshotStore.read();
             let feedbackItems: ReturnType<typeof feedbackStore.list> = [];
@@ -349,13 +361,58 @@ export function registerLeaderboardRoutes(
                 // Fail safe if feedback store is unreadable.
             }
 
+            // Build ranked all-time board and (if needed) admin-only wallet board from the SAME single all-time fetch.
+            const allInvocations = invocationStore.summarize({ untilMs: allWindow.untilMs });
+            const allBoard = buildLeaderboardBoard({
+                period: 'all',
+                tzOffsetMinutes: canonicalTz,
+                nowMs,
+                members,
+                usageEvents: allUsageEvents,
+                communityItems,
+                feedbackItems,
+                invocations: allInvocations,
+                knowledge,
+            });
+            honorStore.syncFromLeaderboardBoard(allBoard, nowMs, { closedPeriod: false });
+
+            // Keep excluded admins' personal all-time wallet & non-rank milestones synced without putting them on the ranked board.
+            if (excludeActive) {
+                const adminMembers = allMembers.filter((m) => m.role === 'admin');
+                if (adminMembers.length > 0) {
+                    const adminAllBoard = buildLeaderboardBoard({
+                        period: 'all',
+                        tzOffsetMinutes: canonicalTz,
+                        nowMs,
+                        members: adminMembers,
+                        usageEvents: allUsageEvents,
+                        communityItems,
+                        feedbackItems,
+                        invocations: allInvocations,
+                        knowledge,
+                    });
+                    honorStore.syncFromLeaderboardBoard(adminAllBoard, nowMs, { closedPeriod: false });
+                }
+            }
+
+            // Period-bound awards (weeklyChampion, fullAttendance) settle strictly from CLOSED periods
+            // and exclude full admins when `excludeActive` so #1 belongs strictly to ranked members.
+            const nextMonday = resolveNextWeeklySettlementMs(nowMs, canonicalTz);
+            const thisMonday = nextMonday - 7 * DAY_MS;
+            const prevMonday = thisMonday - 7 * DAY_MS;
+            const closedWeekWindow: LeaderboardWindow = { sinceMs: prevMonday, untilMs: thisMonday };
+
+            const shiftMs = canonicalTz * 60_000;
+            const todayStart = Math.floor((nowMs - shiftMs) / DAY_MS) * DAY_MS + shiftMs;
+            const closedMonthWindow: LeaderboardWindow = { sinceMs: todayStart - 30 * DAY_MS, untilMs: todayStart };
+
             const closedWeekBoard = buildLeaderboardBoard({
                 period: 'week',
                 tzOffsetMinutes: canonicalTz,
                 nowMs: thisMonday - 1,
                 windowOverride: closedWeekWindow,
                 members,
-                usageEvents,
+                usageEvents: allUsageEvents,
                 communityItems,
                 feedbackItems,
                 invocations: invocationStore.summarize({ sinceMs: closedWeekWindow.sinceMs!, untilMs: closedWeekWindow.untilMs }),
@@ -369,7 +426,7 @@ export function registerLeaderboardRoutes(
                 nowMs: todayStart - 1,
                 windowOverride: closedMonthWindow,
                 members,
-                usageEvents,
+                usageEvents: allUsageEvents,
                 communityItems,
                 feedbackItems,
                 invocations: invocationStore.summarize({ sinceMs: closedMonthWindow.sinceMs!, untilMs: closedMonthWindow.untilMs }),
