@@ -9,7 +9,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { LeaderboardBoardKey, RankedLeaderboardEntry } from '@/sync/apiLeaderboard';
 import { leaderboardV3Palette, metalForPlace } from '@/utils/lmc/leaderboardV3Tokens';
-import { MemberAvatar } from './MemberAvatar';
+import { HonorMemberAvatar, HonorNameBadge } from '@/components/lmc/honors/LeaderboardHonors';
 import { formatBoardValue, leaderboardBoardLabel } from './leaderboardTheme';
 
 const ENTRANCE = { duration: 240, easing: Easing.bezier(0.16, 1, 0.3, 1) };
@@ -127,9 +127,10 @@ export const Podium = React.memo(function Podium({ top, board, narrow, selectedI
                                     </View>
                                 ) : null}
                                 <View style={[styles.avatarHalo, selected && { borderColor: metal.rim }]}>
-                                    <MemberAvatar name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={avatarSize} testID={`leaderboard-podium-avatar-${entry.accountId}`} />
+                                    <HonorMemberAvatar accountId={entry.accountId} name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={avatarSize} testID={`leaderboard-podium-avatar-${entry.accountId}`} />
                                 </View>
                                 <Text numberOfLines={1} style={[styles.name, first && !narrow && styles.nameFirst, { color: theme.colors.text }]}>{entry.displayName}</Text>
+                                {!narrow ? <HonorNameBadge accountId={entry.accountId} /> : null}
                                 <Text numberOfLines={1} style={[styles.value, first && !narrow && styles.valueFirst, { color: first ? metal.ink : theme.colors.text }]}>
                                     {formatBoardValue(board, points)}
                                     {!narrow ? <Text style={[styles.unit, { color: theme.colors.textSecondary }]}>{` ${board === 'total' ? t('lmc.leaderboard.pointsUnit') : leaderboardBoardLabel(board)}`}</Text> : null}

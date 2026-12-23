@@ -7,6 +7,10 @@ const themeRef = vi.hoisted(() => ({
     current: { dark: false, colors: { surface: '#FFFFFF', text: '#111827', textSecondary: '#6B7280', divider: '#E5E7EB' } },
 }));
 
+vi.mock('@/sync/useMemberHonors', () => ({
+    useOwnHonorFrame: () => null,
+    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true }),
+}));
 vi.mock('react-native', () => ({
     Platform: { OS: 'web', select: (map: Record<string, unknown>) => map.web ?? map.default },
     View: 'View',

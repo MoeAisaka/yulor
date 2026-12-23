@@ -26,7 +26,7 @@ const account = (patch: object = {}) => resolveWikiPermissions({ loaded: true, a
 const visible = (permissions: ReturnType<typeof account>) => filterWikiArticles(WIKI_ARTICLES, permissions).map((article) => article.id);
 const governance = (permissions: ReturnType<typeof account>) => filterWikiArticles(WIKI_ARTICLES, permissions).filter((article) => article.category === 'governance').map((article) => article.id);
 const CO_ADMIN = ['marketplace-policy', 'team-usage', 'feedback-triage'];
-const ADMIN = ['members', 'pools', 'hosts'];
+const ADMIN = ['members', 'pools', 'hosts', 'community-switches'];
 
 describe('who the guide is for', () => {
     it('resolves the role, and falls back to the least one', () => {

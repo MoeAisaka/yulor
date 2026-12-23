@@ -1,6 +1,7 @@
 import { openUsage } from '@/components/lmc/UsageDialog';
 import { openLeaderboard } from '@/components/lmc/LeaderboardDialog';
 import { openFeedback } from '@/components/lmc/FeedbackDialog';
+import { useCommunityFeatures } from '@/sync/useMemberHonors';
 import { openWiki } from '@/components/lmc/wiki/WikiDialog';
 import { formatFeedbackBadgeCount, useOpenFeedbackCount } from '@/sync/apiFeedback';
 import * as React from 'react';
@@ -133,10 +134,11 @@ export function AccountMenu({
     const tierState = useYulorTier({ enabled: !currentAccount.showQuota });
     const showQuota = currentAccount.showQuota;
     const canOpenDashboard = currentAccount.role !== 'member';
-    const canOpenLeaderboard = currentAccount.accountId !== null;
+    const community = useCommunityFeatures(currentAccount.accountId !== null);
+    const canOpenLeaderboard = currentAccount.accountId !== null && community.leaderboardEnabled;
     // Fail-closed while hydrating: only admins, co-admins, or single-account owners poll feedback summary.
     const canManageFeedback = currentAccount.isAdmin === true || currentAccount.role === 'co_admin' || showQuota;
-    const openFeedbackCount = useOpenFeedbackCount(canManageFeedback);
+    const openFeedbackCount = useOpenFeedbackCount(canManageFeedback && community.feedbackBoardEnabled);
     const displayName = getDisplayName(profile) || currentAccount.username || 'Yulor';
     const avatarUrl = getAvatarUrl(profile);
     const { width: windowWidth, height } = useWindowDimensions();
@@ -272,7 +274,9 @@ export function AccountMenu({
                     <AccountMenuItem icon="trophy-outline" label={t('lmc.leaderboard.tab')} onPress={go(() => openLeaderboard())} />
                 )}
                 <AccountMenuItem icon="book-outline" label="Yulor Wiki" onPress={go(() => openWiki())} />
-                <AccountMenuItem icon="chatbox-ellipses-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} />
+                {community.feedbackBoardEnabled && (
+                    <AccountMenuItem icon="chatbox-ellipses-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} />
+                )}
                 <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={open('marketplace')} />
                 <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" />
                 <View style={styles.divider} />

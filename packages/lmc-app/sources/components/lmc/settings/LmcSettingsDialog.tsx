@@ -12,8 +12,8 @@ import AgentsSettingsScreen from '@/app/(app)/settings/agents';
 import AccountSettings from '@/app/(app)/settings/account';
 import {
     LazyChangelogDialog,
+    LazyCommunityFeaturesPane,
     LazyDevicesUpgradePane,
-    LazyHolidayFrameMenu,
     LazyLanSshGuideDialog,
     LazyMachineDialog,
     LazyMarketplacePane,
@@ -29,7 +29,6 @@ import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useSetting } from '@/sync/storage';
 import { lmcElevation, lmcSurfaceBorder, touchSlop, uiDialog, uiFont, uiHeight, uiMotion, uiRadius, uiSpace, uiStableGutter, uiSettingsFont } from '@/components/ui/tokens';
 import { FlatSettingsContext, PaneFillContext, PaneInsetContext } from './flatSettings';
-import { holidayFrameCopy } from './holidayFrameCopy';
 import {
     SettingsNavigationContext,
     type SettingsNavigationController,
@@ -38,7 +37,7 @@ import {
 import { getCurrentLanguage, isChineseLanguage, SUPPORTED_LANGUAGES, t } from '@/text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-export type LmcSettingsSection = 'general' | 'appearance' | 'access' | 'devices' | 'agents' | 'marketplace' | 'members' | 'account' | 'about';
+export type LmcSettingsSection = 'general' | 'appearance' | 'access' | 'devices' | 'agents' | 'marketplace' | 'community' | 'members' | 'account' | 'about';
 
 const accessCopy = (zh: string, en: string) => (isChineseLanguage(getCurrentLanguage()) ? zh : en);
 
@@ -54,6 +53,7 @@ export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; ic
     { key: 'devices', get label() { return t('lmc.settings.devices'); }, icon: 'laptop', get keywords() { return t('lmc.settings.devicesKeywords'); } },
     { key: 'agents', get label() { return t('lmc.settings.agents'); }, icon: 'sliders', get keywords() { return t('lmc.settings.agentsKeywords'); } },
     { key: 'marketplace', get label() { return t('lmc.settings.marketplace'); }, icon: 'blocks-plus', get keywords() { return t('lmc.settings.marketplaceKeywords'); } },
+    { key: 'community', get label() { return accessCopy('社区功能', 'Community'); }, icon: 'shield', get keywords() { return accessCopy('社区 荣誉 勋章 成就 头像框 积分 商店 称号 名片 排行榜 节日', 'community honors badges medals achievements avatar frame points shop titles profile card leaderboard holiday'); } },
     // Admin-only: hidden from every navigation surface for everyone else.
     { key: 'members', get label() { return t('lmc.account.members'); }, icon: 'users', get keywords() { return `${t('lmc.account.membersSubtitle')} members permissions invite roles governance DingTalk`; } },
     { key: 'account', get label() { return t('lmc.settings.account'); }, icon: 'user-circle', get keywords() { return t('lmc.settings.accountKeywords'); } },
@@ -62,7 +62,7 @@ export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; ic
 
 const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = [
     { key: 'preferences', sections: ['general', 'appearance'] },
-    { key: 'workspace', sections: ['access', 'devices', 'agents', 'marketplace'] },
+    { key: 'workspace', sections: ['access', 'devices', 'agents', 'marketplace', 'community'] },
     { key: 'account', sections: ['members', 'account', 'about'] },
 ];
 
@@ -260,6 +260,7 @@ export function LmcSettingsDialog({
             : [t('lmc.devices.section'), t('lmc.lanSsh.title'), 'SSH'],
         agents: [t('localFeatures.model'), t('localFeatures.effort'), t('localFeatures.permission'), 'Claude Code', 'Codex'],
         marketplace: [t('lmc.settings.marketplace'), 'MCP', 'Skills', 'Workflows', 'DingTalk', '钉钉', '云效', 'Figma', 'GitHub'],
+        community: [accessCopy('头像框衣柜', 'Frame wardrobe'), accessCopy('勋章与展示', 'Badges & showcase'), accessCopy('积分商店', 'Points shop'), accessCopy('社区功能开关', 'Community switches'), ...HOLIDAY_FRAME_TERMS],
         members: [t('lmc.account.members'), t('lmc.account.membersSubtitle'), t('lmc.sharing.inviteMember'), t('lmc.sharing.inviteHistory'), t('lmc.sharing.onboardingTitle')],
         account: [
             t('lmc.profile.section'),
@@ -344,12 +345,8 @@ export function LmcSettingsDialog({
                 title: t('lmc.lanSsh.title'),
                 render: () => <LazyLanSshGuideDialog onClose={popSubpage} />,
             }),
-        openHolidayFrames: () =>
-            pushSubpage({
-                key: 'holiday-frames',
-                title: holidayFrameCopy(isChineseLanguage(getCurrentLanguage())).menuTitle,
-                render: () => <LazyHolidayFrameMenu />,
-            }),
+        // Holiday frames live in the community wardrobe, beside the honor and shop frames.
+        openHolidayFrames: () => selectRef.current('community'),
         openResourceSharingList: (ownerId?: string, ownerLabel?: string) =>
             pushSubpage({
                 key: `sharing-list:${ownerId ?? 'self'}`,
@@ -430,6 +427,7 @@ export function LmcSettingsDialog({
         : section === 'access' ? <LazyMultiAccessPane />
         : section === 'agents' ? <AgentsSettingsScreen onNavigate={close} />
         : section === 'marketplace' ? <LazyMarketplacePane onCloseSettings={close} />
+        : section === 'community' ? <LazyCommunityFeaturesPane />
         : section === 'members' ? <LazyMembersDialog />
         : section === 'account' ? <AccountSettings onNavigate={close} />
         : section === 'devices' ? <ScrollView style={webGutter} contentContainerStyle={styles.scrollPaneContent}><LazyDevicesUpgradePane onNavigate={close} /></ScrollView>

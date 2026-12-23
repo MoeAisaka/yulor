@@ -17,6 +17,9 @@ import { HolidayAvatarFrame } from './HolidayAvatarFrame';
 import { isExtendedHolidaySkin } from './holidaySkinArt';
 import { useSeasonalSkin, type SeasonalSkin } from '@/utils/lmc/seasonalSkin';
 import { YULOR_TIER_ICON, YULOR_TIER_TONE } from './yulorTierMeta';
+import { useCommunityFeatures, useOwnHonorFrame } from '@/sync/useMemberHonors';
+import type { CustomAvatarFrameId } from '@/sync/apiHonors';
+import { HonorAvatarFrame } from './honors/HonorAvatarFrame';
 import {
     avatarRingSurfaceStyle,
     ctaSurfaceStyle,
@@ -94,6 +97,7 @@ export const TierAvatar = React.memo(function TierAvatar({
     hasCompanionUpdate = false,
     testID = 'tier-avatar',
     seasonalSkin = 'auto',
+    customFrameId = 'auto',
 }: {
     size?: number;
     avatarUrl?: string | null;
@@ -104,10 +108,17 @@ export const TierAvatar = React.memo(function TierAvatar({
     testID?: string;
     /** `'auto'` follows the holiday calendar and the user's setting; pass a value to force or `null` to opt out. */
     seasonalSkin?: SeasonalSkin | null | 'auto';
+    /** `'auto'` wears the signed-in member's equipped honor or shop frame; a forced holiday preview stays a preview. */
+    customFrameId?: CustomAvatarFrameId | null | 'auto';
 }) {
     const { theme } = useUnistyles();
     const autoSkin = useSeasonalSkin(seasonalSkin === 'auto');
-    const skin = seasonalSkin === 'auto' ? autoSkin : seasonalSkin;
+    const followsOwnFrame = customFrameId === 'auto' && seasonalSkin === 'auto';
+    const ownFrame = useOwnHonorFrame(followsOwnFrame);
+    const community = useCommunityFeatures(followsOwnFrame);
+    const honorFrame = customFrameId === 'auto' ? (followsOwnFrame ? ownFrame : null) : customFrameId;
+    const effectiveAutoSkin = community.holidayFramesEnabled ? autoSkin : null;
+    const skin = honorFrame ? null : seasonalSkin === 'auto' ? effectiveAutoSkin : seasonalSkin;
     const ring = tierAvatarRingVisual(tier, theme.dark ? 'dark' : 'light');
     const initialFontSize = Math.max(11, Math.round(size * 0.43));
     const innerAvatar = (
@@ -133,7 +144,9 @@ export const TierAvatar = React.memo(function TierAvatar({
     );
 
     const outerSize = size + 6;
-    const seasonalFrame = skin === 'christmas'
+    const seasonalFrame = honorFrame
+        ? <HonorAvatarFrame frameId={honorFrame} outerSize={outerSize} testID={`${testID}-honor-frame`} />
+        : skin === 'christmas'
         ? <ChristmasAvatarFrame outerSize={outerSize} ringed={Boolean(ring)} testID={`${testID}-xmas-frame`} />
         : skin === 'newyear'
             ? <NewYearAvatarFrame outerSize={outerSize} ringed={Boolean(ring)} testID={`${testID}-ny-frame`} />

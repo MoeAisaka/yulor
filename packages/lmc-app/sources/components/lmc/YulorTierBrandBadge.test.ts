@@ -20,6 +20,10 @@ const mockTierState = vi.hoisted(() => ({
 const openTierDialogSpy = vi.hoisted(() => vi.fn());
 const env = vi.hoisted(() => ({ platform: { OS: 'web' as string, select: (map: Record<string, any>) => map.web ?? map.default }, dark: false }));
 
+vi.mock('@/sync/useMemberHonors', () => ({
+    useOwnHonorFrame: () => null,
+    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true }),
+}));
 vi.mock('react-native', () => ({
     Platform: env.platform,
     View: 'View',

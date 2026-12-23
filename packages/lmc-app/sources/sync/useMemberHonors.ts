@@ -1,0 +1,329 @@
+import * as React from 'react';
+import * as apiAccounts from './apiAccounts';
+import {
+    adminUpdateCommunityConfig,
+    DEFAULT_COMMUNITY_FEATURES_CONFIG,
+    fetchHonorDirectory,
+    fetchMyHonors,
+    isCustomAvatarFrameId,
+    isHonorsEndpointUnsupportedError,
+    parseSeasonalFrameId,
+    redeemPointsShopItem,
+    updateMyHonorsCosmetics,
+    type CommunityFeaturesConfig,
+    type CustomAvatarFrameId,
+    type HonorDirectoryResponse,
+    type MyHonorsResponse,
+    type PublicMemberHonorView,
+    type ResolvedMemberCosmetics,
+    type UpdateMyCosmeticsInput,
+} from './apiHonors';
+import { isSeasonalSkin, setSeasonalSkinPreference } from '@/utils/lmc/seasonalSkin';
+
+/**
+ * Shared client store for public member honors, own active custom avatar frame,
+ * points shop redemption, and live admin-controlled community feature flags.
+ * Scope-isolated per server + account so switching accounts or signing out never leaks state.
+ */
+
+export interface HonorStoreSnapshot {
+    directory: HonorDirectoryResponse | null;
+    myHonors: MyHonorsResponse | null;
+    communityConfig: CommunityFeaturesConfig;
+    loading: boolean;
+    supported: boolean;
+    lastFetchedAt: number;
+    ownCustomFrameId: CustomAvatarFrameId | null;
+}
+
+const DIRECTORY_TTL_MS = 60_000;
+
+let activeScope: string | null = null;
+let snapshot: HonorStoreSnapshot = {
+    directory: null,
+    myHonors: null,
+    communityConfig: { ...DEFAULT_COMMUNITY_FEATURES_CONFIG },
+    loading: false,
+    supported: true,
+    lastFetchedAt: 0,
+    ownCustomFrameId: null,
+};
+let inflightDirectory: Promise<HonorDirectoryResponse | null> | null = null;
+let inflightMyHonors: Promise<MyHonorsResponse | null> | null = null;
+const listeners = new Set<() => void>();
+
+function emit(): void {
+    for (const listener of listeners) listener();
+}
+
+function resolveScope(): string | null {
+    try {
+        const fn = apiAccounts.getAccountRequestScopeKey;
+        if (typeof fn !== 'function') return null;
+        return fn() || null;
+    } catch {
+        return null;
+    }
+}
+
+function resetSnapshot(): void {
+    snapshot = {
+        directory: null,
+        myHonors: null,
+        communityConfig: { ...DEFAULT_COMMUNITY_FEATURES_CONFIG },
+        loading: false,
+        supported: true,
+        lastFetchedAt: 0,
+        ownCustomFrameId: null,
+    };
+    inflightDirectory = null;
+    inflightMyHonors = null;
+}
+
+function ensureScopeCurrent(silent = false): string | null {
+    const scope = resolveScope();
+    if (scope !== activeScope) {
+        activeScope = scope;
+        resetSnapshot();
+        if (!silent) emit();
+    }
+    return scope;
+}
+
+function syncOwnFrameLocalStore(
+    frameId: string | null | undefined,
+    config: CommunityFeaturesConfig,
+): CustomAvatarFrameId | null {
+    if (!frameId) return null;
+    if (isCustomAvatarFrameId(frameId)) {
+        return config.honorsEnabled ? frameId : null;
+    }
+    if (config.holidayFramesEnabled) {
+        if (frameId === 'auto' || frameId === 'off') {
+            setSeasonalSkinPreference(frameId);
+            return null;
+        }
+        const seasonal = parseSeasonalFrameId(frameId);
+        if (seasonal && isSeasonalSkin(seasonal)) {
+            setSeasonalSkinPreference(seasonal);
+            return null;
+        }
+    }
+    return null;
+}
+
+export function getHonorStoreSnapshot(): HonorStoreSnapshot {
+    ensureScopeCurrent(true);
+    return snapshot;
+}
+
+export function resetMemberHonorsStoreForTests(): void {
+    activeScope = null;
+    resetSnapshot();
+    emit();
+}
+
+export function subscribeHonorStore(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+export async function refreshHonorDirectory(force = false): Promise<HonorDirectoryResponse | null> {
+    const scope = ensureScopeCurrent();
+    if (!scope) return null;
+    if (!force && !snapshot.supported) return null;
+    if (!force && snapshot.directory && Date.now() - snapshot.lastFetchedAt < DIRECTORY_TTL_MS) {
+        return snapshot.directory;
+    }
+    if (inflightDirectory) return inflightDirectory;
+
+    snapshot = { ...snapshot, loading: true };
+    emit();
+
+    const run = fetchHonorDirectory()
+        .then((data) => {
+            if (resolveScope() !== scope) return null;
+            const cfg = data.communityConfig ?? { ...DEFAULT_COMMUNITY_FEATURES_CONFIG };
+            const viewerEntry = data.members[data.viewer.accountId];
+            const ownCustomFrameId = viewerEntry
+                ? syncOwnFrameLocalStore(viewerEntry.equippedFrameId, cfg)
+                : (cfg.honorsEnabled ? snapshot.ownCustomFrameId : null);
+            snapshot = {
+                ...snapshot,
+                directory: data,
+                communityConfig: cfg,
+                loading: false,
+                supported: true,
+                lastFetchedAt: Date.now(),
+                ownCustomFrameId,
+            };
+            emit();
+            return data;
+        })
+        .catch((error) => {
+            if (resolveScope() !== scope) return null;
+            snapshot = {
+                ...snapshot,
+                loading: false,
+                supported: isHonorsEndpointUnsupportedError(error) ? false : snapshot.supported,
+            };
+            emit();
+            return null;
+        })
+        .finally(() => {
+            if (inflightDirectory === run) inflightDirectory = null;
+        });
+    inflightDirectory = run;
+    return run;
+}
+
+export async function refreshMyHonors(): Promise<MyHonorsResponse | null> {
+    const scope = ensureScopeCurrent();
+    if (!scope) return null;
+    if (inflightMyHonors) return inflightMyHonors;
+
+    const run = fetchMyHonors()
+        .then((data) => {
+            if (resolveScope() !== scope) return null;
+            const cfg = data.communityConfig ?? { ...DEFAULT_COMMUNITY_FEATURES_CONFIG };
+            const ownCustomFrameId = syncOwnFrameLocalStore(data.cosmetics.frameId, cfg);
+            snapshot = {
+                ...snapshot,
+                myHonors: data,
+                communityConfig: cfg,
+                supported: true,
+                ownCustomFrameId,
+            };
+            emit();
+            return data;
+        })
+        .catch((error) => {
+            if (resolveScope() !== scope) return null;
+            if (isHonorsEndpointUnsupportedError(error)) {
+                snapshot = { ...snapshot, supported: false };
+                emit();
+            }
+            return null;
+        })
+        .finally(() => {
+            if (inflightMyHonors === run) inflightMyHonors = null;
+        });
+    inflightMyHonors = run;
+    return run;
+}
+
+export async function saveMyHonorCosmetics(input: UpdateMyCosmeticsInput): Promise<ResolvedMemberCosmetics> {
+    const scope = ensureScopeCurrent();
+    const res = await updateMyHonorsCosmetics(input);
+    if (resolveScope() === scope) {
+        const ownCustomFrameId = syncOwnFrameLocalStore(res.cosmetics.frameId, snapshot.communityConfig);
+        snapshot = {
+            ...snapshot,
+            ownCustomFrameId,
+            myHonors: snapshot.myHonors ? { ...snapshot.myHonors, cosmetics: res.cosmetics } : snapshot.myHonors,
+        };
+        emit();
+        void refreshHonorDirectory(true);
+    }
+    return res.cosmetics;
+}
+
+export async function purchasePointsShopItem(itemId: string, autoEquip = true) {
+    const scope = ensureScopeCurrent();
+    const res = await redeemPointsShopItem(itemId, autoEquip);
+    if (resolveScope() === scope) {
+        const ownCustomFrameId = syncOwnFrameLocalStore(res.cosmetics.frameId, snapshot.communityConfig);
+        snapshot = {
+            ...snapshot,
+            ownCustomFrameId,
+            myHonors: snapshot.myHonors
+                ? {
+                    ...snapshot.myHonors,
+                    wallet: res.wallet,
+                    cosmetics: res.cosmetics,
+                    shopItems: snapshot.myHonors.shopItems.map((it) =>
+                        it.id === itemId ? { ...it, owned: true, redeemedAt: Date.now() } : it,
+                    ),
+                }
+                : snapshot.myHonors,
+        };
+        emit();
+        void Promise.all([refreshMyHonors(), refreshHonorDirectory(true)]);
+    }
+    return res;
+}
+
+export async function saveAdminCommunityConfig(patch: Partial<CommunityFeaturesConfig>): Promise<CommunityFeaturesConfig> {
+    const scope = ensureScopeCurrent();
+    const res = await adminUpdateCommunityConfig(patch);
+    if (resolveScope() === scope) {
+        const cfg = res.communityConfig;
+        const frameId = snapshot.myHonors?.cosmetics.frameId
+            ?? (snapshot.directory ? snapshot.directory.members[snapshot.directory.viewer.accountId]?.equippedFrameId : null);
+        const ownCustomFrameId = syncOwnFrameLocalStore(frameId, cfg);
+        snapshot = {
+            ...snapshot,
+            communityConfig: cfg,
+            ownCustomFrameId,
+            myHonors: snapshot.myHonors ? { ...snapshot.myHonors, communityConfig: cfg } : snapshot.myHonors,
+            directory: snapshot.directory ? { ...snapshot.directory, communityConfig: cfg } : snapshot.directory,
+        };
+        emit();
+        void refreshHonorDirectory(true);
+    }
+    return res.communityConfig;
+}
+
+export function patchHonorDirectoryCheer(targetAccountId: string, cheeredByMe: boolean, cheerCount: number): void {
+    const dir = snapshot.directory;
+    if (!dir) return;
+    const target = dir.members[targetAccountId];
+    if (!target) return;
+    snapshot = {
+        ...snapshot,
+        directory: {
+            ...dir,
+            members: {
+                ...dir.members,
+                [targetAccountId]: {
+                    ...target,
+                    cheeredByMe,
+                    cheerCount,
+                },
+            },
+        },
+    };
+    emit();
+}
+
+export function useHonorDirectory(enabled = true): HonorStoreSnapshot {
+    const state = React.useSyncExternalStore(subscribeHonorStore, getHonorStoreSnapshot, getHonorStoreSnapshot);
+    React.useEffect(() => {
+        if (!enabled) return;
+        void refreshHonorDirectory(false);
+    }, [enabled]);
+    return state;
+}
+
+export function useCommunityFeatures(enabled = true): CommunityFeaturesConfig {
+    return useHonorDirectory(enabled).communityConfig;
+}
+
+export function useMemberHonor(accountId: string | null | undefined, enabled = true): {
+    member: PublicMemberHonorView | null;
+    directory: HonorDirectoryResponse | null;
+    communityConfig: CommunityFeaturesConfig;
+} {
+    const state = useHonorDirectory(enabled && Boolean(accountId));
+    const member = accountId && state.communityConfig.honorsEnabled && state.directory
+        ? (state.directory.members[accountId] ?? null)
+        : null;
+    return { member, directory: state.directory, communityConfig: state.communityConfig };
+}
+
+export function useOwnHonorFrame(enabled = true): CustomAvatarFrameId | null {
+    const state = useHonorDirectory(enabled);
+    return state.communityConfig.honorsEnabled ? state.ownCustomFrameId : null;
+}

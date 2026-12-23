@@ -25,7 +25,7 @@ import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { PurityGauge, TrophyCabinet } from './AchievementBadge';
 import { AxisMedal } from './AxisMedal';
 import { ArchetypePill, TierBadge } from './ChaseBar';
-import { MemberAvatar } from './MemberAvatar';
+import { HonorMemberAvatar, HonorNameBadge, ProfileHonorBlock } from '@/components/lmc/honors/LeaderboardHonors';
 import { RadarChart } from './RadarChart';
 import { StreakFlame } from './ArenaParts';
 import { TierCrest } from './TierCrest';
@@ -252,7 +252,7 @@ export const ProfileCard = React.memo(function ProfileCard({
             ) : null}
             <View style={styles.head}>
                 {inline
-                    ? <MemberAvatar name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={38} />
+                    ? <HonorMemberAvatar accountId={entry.accountId} name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={38} />
                     : <CrestProgressRing entry={entry} />}
                 <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
                     <Text numberOfLines={1} style={[styles.name, { color: theme.colors.text }]}>{entry.displayName}</Text>
@@ -260,6 +260,7 @@ export const ProfileCard = React.memo(function ProfileCard({
                         <ArchetypePill axes={axes} />
                         <TierBadge entry={entry} />
                         <StreakFlame entry={entry} />
+                        <HonorNameBadge accountId={entry.accountId} />
                     </View>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 2 }}>
@@ -282,6 +283,7 @@ export const ProfileCard = React.memo(function ProfileCard({
                     </Pressable>
                 </View>
             ) : null}
+            <ProfileHonorBlock accountId={entry.accountId} isMe={Boolean(entry.isMe)} compact={inline} />
             <View style={inline ? styles.inlineTop : undefined}>
                 <RadarChart
                     axes={axes}

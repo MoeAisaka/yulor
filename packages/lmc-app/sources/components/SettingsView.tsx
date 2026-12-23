@@ -27,6 +27,8 @@ const ROUTES: Record<LmcSettingsSection, string> = {
     devices: '/settings/devices',
     agents: '/settings/agents',
     marketplace: '/settings/marketplace',
+    // No route either; the dialog opens from the row.
+    community: '/settings/general',
     // Phone has no members route; the row below opens the settings dialog.
     members: '/settings/account',
     account: '/settings/account',
@@ -66,6 +68,7 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
         agents: t('lmc.settings.agentsSubtitle'),
         marketplace: 'MCP · Skills · Workflows',
         members: t('lmc.account.membersSubtitle'),
+        community: isChineseLanguage(getCurrentLanguage()) ? '头像框、勋章与积分商店' : 'Frames, badges and points shop',
         account: getServerUrl(),
         about: t('lmc.settings.aboutSubtitle'),
     };

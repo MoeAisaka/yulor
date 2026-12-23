@@ -16,6 +16,7 @@ import { getCurrentLanguage, t } from '@/text';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useOpenFeedbackCount } from '@/sync/apiFeedback';
+import { useCommunityFeatures } from '@/sync/useMemberHonors';
 import { uiTones } from '@/components/ui/tokens';
 import { useYulorTier } from '@/sync/useYulorTier';
 import { getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
@@ -66,7 +67,8 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     const isAdminView = currentAccount.isAdmin === true || currentAccount.role === 'co_admin' || showQuota;
     const quota = useAccountQuota({ enabled: showQuota });
     // Admins and co-admins get a quiet dot when product feedback is waiting for triage.
-    const openFeedbackCount = useOpenFeedbackCount(isAdminView);
+    const community = useCommunityFeatures(currentAccount.accountId !== null);
+    const openFeedbackCount = useOpenFeedbackCount(isAdminView && community.feedbackBoardEnabled);
     const tierState = useYulorTier();
     const tierCopy = getYulorTierCopy(getCurrentLanguage());
     const hiddenQuotaProviders = useSetting('hiddenQuotaProviders');

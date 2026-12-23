@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
 import { parseRuntimeScope } from '../access/runtimeScope';
 import { feedbackStore } from '../feedback/store';
+import { honorStore, resolveHonorTzOffsetMinutes } from '../honors/store';
 import { invocationStore } from '../marketplace/invocations';
 import { marketplaceStore } from '../marketplace/store';
 import {
@@ -11,6 +12,7 @@ import {
     LEADERBOARD_PERIODS,
     presentLeaderboard,
     resolveLeaderboardWindow,
+    resolveNextWeeklySettlementMs,
     type LeaderboardBoard,
     type LeaderboardMember,
     type LeaderboardUsageEvent,
@@ -85,8 +87,15 @@ function bearerToken(req: FastifyRequest): string {
     return header?.startsWith('Bearer ') ? header.slice(7) : '';
 }
 
-export function registerLeaderboardRoutes(app: FastifyInstance, deps: LeaderboardRouteDeps): void {
+export function registerLeaderboardRoutes(
+    app: FastifyInstance,
+    deps: LeaderboardRouteDeps,
+): { warmHonors: () => Promise<void> } {
     const now = deps.now ?? (() => Date.now());
+    let loadBoardRef: ((period: (typeof LEADERBOARD_PERIODS)[number], tzOffsetMinutes: number) => Promise<LeaderboardBoard>) | null = null;
+    let lastWarmAt = 0;
+    let inflightWarm: Promise<void> | null = null;
+    const HONOR_WARM_TTL_MS = 120_000;
 
     app.register(async (scope) => {
         scope.addHook('onRequest', async (req, reply) => {
@@ -155,7 +164,7 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
                 } catch {
                     // Fail safe on read-only board view if feedback file is unreadable.
                 }
-                return buildLeaderboardBoard({
+                const built = buildLeaderboardBoard({
                     period,
                     tzOffsetMinutes,
                     nowMs,
@@ -171,6 +180,7 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
                     cheers,
                     knowledge: knowledgeSnapshotStore.read(),
                 });
+                return built;
             })();
             if (boardCache.size >= LEADERBOARD_CACHE_MAX) boardCache.clear();
             boardCache.set(key, { at: nowMs, board });
@@ -180,6 +190,7 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
             });
             return board;
         };
+        loadBoardRef = loadBoard;
 
         /**
          * The whole team's contribution board. Open to every enabled account with full
@@ -187,6 +198,9 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
          */
         scope.get('/v1/lmc/leaderboard', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (!honorStore.getCommunityConfig().leaderboardEnabled) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭团队贡献榜');
+            }
             if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
                 throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看团队贡献榜');
             }
@@ -205,6 +219,9 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
          */
         scope.post('/v1/lmc/leaderboard/cheer', { bodyLimit: 16 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device']);
+            if (!honorStore.getCommunityConfig().leaderboardEnabled) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭团队贡献榜');
+            }
             const body = cheerBodySchema.parse(req.body ?? {});
             if (actor.id === body.targetAccountId) {
                 throw new AccessError(400, 'self_cheer_forbidden', '不能给自己喝彩');
@@ -292,4 +309,80 @@ export function registerLeaderboardRoutes(app: FastifyInstance, deps: Leaderboar
             return { success: true, ...result };
         });
     });
+
+    const warmHonors = async (): Promise<void> => {
+        if (!loadBoardRef) return;
+        const nowMs = now();
+        if (nowMs - lastWarmAt < HONOR_WARM_TTL_MS) return;
+        if (inflightWarm) return inflightWarm;
+        const runner = (async () => {
+            // Permanent awards always evaluate at one authoritative server timezone so callers cannot game tz offsets.
+            const canonicalTz = resolveHonorTzOffsetMinutes();
+            const allBoard = await loadBoardRef!('all', canonicalTz);
+            honorStore.syncFromLeaderboardBoard(allBoard, nowMs, { closedPeriod: false });
+
+            // Period-bound awards (weeklyChampion, fullAttendance) settle strictly from CLOSED periods.
+            const nextMonday = resolveNextWeeklySettlementMs(nowMs, canonicalTz);
+            const thisMonday = nextMonday - 7 * DAY_MS;
+            const prevMonday = thisMonday - 7 * DAY_MS;
+            const closedWeekWindow: LeaderboardWindow = { sinceMs: prevMonday, untilMs: thisMonday };
+
+            const shiftMs = canonicalTz * 60_000;
+            const todayStart = Math.floor((nowMs - shiftMs) / DAY_MS) * DAY_MS + shiftMs;
+            const closedMonthWindow: LeaderboardWindow = { sinceMs: todayStart - 30 * DAY_MS, untilMs: todayStart };
+
+            const fetchWindow: LeaderboardWindow = {
+                sinceMs: Math.min(closedWeekWindow.sinceMs!, closedMonthWindow.sinceMs!),
+                untilMs: Math.max(closedWeekWindow.untilMs, closedMonthWindow.untilMs),
+            };
+            const [members, localUsageEvents] = await Promise.all([deps.listMembers(), deps.loadUsageEvents(fetchWindow)]);
+            const externalUsageEvents = externalUsageStore.listEvents(fetchWindow);
+            const usageEvents = externalUsageEvents.length > 0
+                ? [...localUsageEvents, ...externalUsageEvents]
+                : localUsageEvents;
+            const communityItems = marketplaceStore.listCommunityContributions();
+            const knowledge = knowledgeSnapshotStore.read();
+            let feedbackItems: ReturnType<typeof feedbackStore.list> = [];
+            try {
+                feedbackItems = feedbackStore.list();
+            } catch {
+                // Fail safe if feedback store is unreadable.
+            }
+
+            const closedWeekBoard = buildLeaderboardBoard({
+                period: 'week',
+                tzOffsetMinutes: canonicalTz,
+                nowMs: thisMonday - 1,
+                windowOverride: closedWeekWindow,
+                members,
+                usageEvents,
+                communityItems,
+                feedbackItems,
+                invocations: invocationStore.summarize({ sinceMs: closedWeekWindow.sinceMs!, untilMs: closedWeekWindow.untilMs }),
+                knowledge,
+            });
+            honorStore.syncFromLeaderboardBoard(closedWeekBoard, nowMs, { closedPeriod: true });
+
+            const closedMonthBoard = buildLeaderboardBoard({
+                period: 'month',
+                tzOffsetMinutes: canonicalTz,
+                nowMs: todayStart - 1,
+                windowOverride: closedMonthWindow,
+                members,
+                usageEvents,
+                communityItems,
+                feedbackItems,
+                invocations: invocationStore.summarize({ sinceMs: closedMonthWindow.sinceMs!, untilMs: closedMonthWindow.untilMs }),
+                knowledge,
+            });
+            honorStore.syncFromLeaderboardBoard(closedMonthBoard, nowMs, { closedPeriod: true });
+            lastWarmAt = now();
+        })().finally(() => {
+            if (inflightWarm === runner) inflightWarm = null;
+        });
+        inflightWarm = runner;
+        return runner;
+    };
+
+    return { warmHonors };
 }

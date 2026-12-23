@@ -205,6 +205,7 @@ vi.mock('@/app/(app)/settings/appearance', () => ({
     default: () => React.createElement('View', { testID: 'appearance-pane' }, React.createElement(ItemList),
         React.createElement('Open', { onPress: useSettingsNavigation()!.openHolidayFrames })),
 }));
+vi.mock('./CommunityFeaturesPane', () => ({ CommunityFeaturesPane: () => React.createElement('View', { testID: 'community-pane' }, React.createElement(ItemList)) }));
 vi.mock('./HolidayFrameMenu', () => ({ HolidayFrameMenu: () => React.createElement('View', { testID: 'holiday-frame-menu' }) }));
 vi.mock('@/app/(app)/settings/agents', () => ({
     default: () => React.createElement('View', { testID: 'agents-pane' }, React.createElement(ItemList)),
@@ -702,12 +703,12 @@ describe('LmcSettingsDialog single-window navigation', () => {
         await act(async () => tree.unmount());
     });
 
-    it('merges chat into General: nine tabs for admins, eight for members, and old conversation links still land', async () => {
+    it('merges chat into General: ten tabs for admins, nine for members, and old conversation links still land', async () => {
         const tabIds = (tree: any) =>
             tree.root.findAll((n: any) => typeof n.props?.testID === 'string' && n.props.testID.startsWith('settings-tab-') && n.type === 'Pressable')
                 .map((n: any) => n.props.testID);
         const original = mockCurrentAccount.current;
-        for (const [account, count] of [[original, 9], [{ ...original, isAdmin: false, role: 'member' }, 8]] as const) {
+        for (const [account, count] of [[original, 10], [{ ...original, isAdmin: false, role: 'member' }, 9]] as const) {
             mockCurrentAccount.current = account;
             let tree: any;
             try {
@@ -820,19 +821,15 @@ describe('LmcSettingsDialog single-window navigation', () => {
         vi.unstubAllGlobals();
     });
 
-    it.each([['zh-Hans', '节日头像框与 Logo'], ['en', 'Holiday Frames & Logo']])('opens Holiday Frames as a page of the same window (%s)', async (code, title) => {
+    it.each(['zh-Hans', 'en'])('opens the Community wardrobe for Holiday Frames (%s)', async (code) => {
         mockLanguage.current = code;
         let tree: any;
         await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section: 'appearance', onClose: vi.fn() })); });
-        // A second press while it is open must not stack a second page.
         await act(async () => tree.root.findByType('Open').props.onPress());
-        await act(async () => tree.root.findByType('Open').props.onPress());
-        expect(tree.root.findAll((n: any) => n.props.testID === 'holiday-frame-menu' && n.type === 'View')).toHaveLength(1);
-        expect(modalShow).not.toHaveBeenCalled();
-        const header = tree.root.findAll((n: any) => n.type === 'Text' && n.props.accessibilityRole === 'header').map((n: any) => n.children.join(''));
-        expect(header).toContain(title);
-        await act(async () => tree.root.findByProps({ testID: 'settings-back-button' }).props.onPress());
+        expect(tree.root.findByProps({ testID: 'settings-tab-community' }).props.accessibilityState.selected).toBe(true);
+        expect(tree.root.findAll((n: any) => n.props.testID === 'community-pane' && n.type === 'View')).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'holiday-frame-menu' })).toHaveLength(0);
+        expect(modalShow).not.toHaveBeenCalled();
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });

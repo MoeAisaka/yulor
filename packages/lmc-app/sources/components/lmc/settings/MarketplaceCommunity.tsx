@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { MemberIdentityChip } from '../honors/MemberIdentityChip';
 import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -152,18 +153,12 @@ export function CommunityCardMeta({ item, zh, indent = 56 }: { item: Marketplace
             style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 10, rowGap: 4, paddingLeft: indent, paddingRight: 8, paddingBottom: 8 }}
         >
             {meta ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, minWidth: 0, flexShrink: 1 }}>
-                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.text, flexShrink: 1, ...Typography.default('semiBold') }}>
-                        {meta.authorName || (zh ? '团队成员' : 'Teammate')}
-                    </Text>
-                    {meta.authorDepartment ? (
-                        <View style={{ paddingHorizontal: 5, borderRadius: 5, backgroundColor: colors.subtle, flexShrink: 1 }}>
-                            <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                {meta.authorDepartment}
-                            </Text>
-                        </View>
-                    ) : null}
-                </View>
+                <MemberIdentityChip
+                    testID={`marketplace-author-${item.id}`}
+                    accountId={meta.authorAccountId}
+                    name={meta.authorName || (zh ? '团队成员' : 'Teammate')}
+                    department={meta.authorDepartment}
+                />
             ) : null}
             <Stat icon="people-outline" value={stats.subscriberCount} label={zh ? '订阅人数' : 'Subscribers'} />
             <Stat icon="flash-outline" value={stats.invocationCount} label={zh ? '调用次数' : 'Uses'} />

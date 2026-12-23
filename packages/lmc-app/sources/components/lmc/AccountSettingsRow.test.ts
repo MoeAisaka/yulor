@@ -133,6 +133,10 @@ vi.mock('@/sync/useAccountQuota', () => ({
     useAccountQuota: () => ({ snapshot: null, now: Date.now() }),
 }));
 
+vi.mock('@/sync/useMemberHonors', () => ({
+    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true }),
+    useOwnHonorFrame: () => null,
+}));
 vi.mock('@/sync/apiFeedback', () => ({
     useOpenFeedbackCount: (enabled: boolean) => {
         state.feedbackEnabled.push(enabled);

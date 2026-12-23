@@ -9,6 +9,7 @@ const { promoteMock, refreshMock, createMock } = vi.hoisted(() => ({
     createMock: vi.fn(),
 }));
 
+vi.mock('../honors/MemberIdentityChip', () => ({ MemberIdentityChip: (props: { name: string }) => props.name }));
 vi.mock('react-native', () => ({
     ActivityIndicator: (props: Record<string, unknown>) => React.createElement('ActivityIndicator', props),
     Modal: (props: Record<string, unknown>) => React.createElement('Modal', props, props.children as React.ReactNode),

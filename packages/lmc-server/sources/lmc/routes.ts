@@ -32,6 +32,7 @@ import { deliverWebPush } from '@/app/push/webPushSend';
 import { loadAccountAudienceContext } from './marketplace/audienceContext';
 import { registerMarketplaceRoutes } from './marketplace/routes';
 import { registerLeaderboardRoutes } from './leaderboard/routes';
+import { registerHonorRoutes } from './honors/routes';
 import { createLeaderboardUsageBucketLoader, setLeaderboardUsageCacheInvalidator } from './leaderboard/usageBucketLoader';
 import { registerFeedbackRoutes } from './feedback/routes';
 import { registerMissionRoutes } from './missions/routes';
@@ -419,32 +420,41 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     if (allowWarmup) {
         cancelPendingWarmup = leaderboardUsageLoader.scheduleWarmup(3_000);
     }
-    registerLeaderboardRoutes(app, {
+    const listTeamBoardMembers = async () => {
+        const rows = (await db.account.findMany({
+            where: { enabled: true },
+            select: { id: true, username: true, avatar: true },
+            orderBy: { createdAt: 'asc' },
+        })).filter((acct) => !memberPolicyStore.isApprovalPending(acct.id));
+        const departments = await resolveAccountDepartments(rows.map((acct) => acct.id)).catch(() => null);
+        return rows.map((acct) => {
+            const department = departments?.get(acct.id) ?? null;
+            return {
+                id: acct.id,
+                displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || acct.id.slice(0, 8),
+                avatarUrl: (() => { const avatarObj = acct.avatar && typeof acct.avatar === 'object' ? acct.avatar as { path?: unknown; url?: unknown } : null; return typeof avatarObj?.path === 'string' && avatarObj.path.trim() ? getPublicUrl(avatarObj.path.trim()) : typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null; })(),
+                department: department ? { topDeptId: department.topDeptId, topDeptName: department.topDeptName } : null,
+            };
+        });
+    };
+    const loadHonorAccountRole = async (userId: string) => {
+        const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
+        if (!acct) return null;
+        return { id: acct.id, role: multiAccountEnabled() ? acct.role : 'admin', enabled: acct.enabled };
+    };
+    const leaderboardHandle = registerLeaderboardRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
-        loadAccountRole: async (userId: string) => {
-            const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
-            if (!acct) return null;
-            return { id: acct.id, role: multiAccountEnabled() ? acct.role : 'admin', enabled: acct.enabled };
-        },
-        listMembers: async () => {
-            const rows = (await db.account.findMany({
-                where: { enabled: true },
-                select: { id: true, username: true, avatar: true },
-                orderBy: { createdAt: 'asc' },
-            })).filter((acct) => !memberPolicyStore.isApprovalPending(acct.id));
-            const departments = await resolveAccountDepartments(rows.map((acct) => acct.id)).catch(() => null);
-            return rows.map((acct) => {
-                const department = departments?.get(acct.id) ?? null;
-                return {
-                    id: acct.id,
-                    displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || acct.id.slice(0, 8),
-                    avatarUrl: (() => { const avatarObj = acct.avatar && typeof acct.avatar === 'object' ? acct.avatar as { path?: unknown; url?: unknown } : null; return typeof avatarObj?.path === 'string' && avatarObj.path.trim() ? getPublicUrl(avatarObj.path.trim()) : typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null; })(),
-                    department: department ? { topDeptId: department.topDeptId, topDeptName: department.topDeptName } : null,
-                };
-            });
-        },
+        loadAccountRole: loadHonorAccountRole,
+        listMembers: listTeamBoardMembers,
         loadUsageEvents: (window) => leaderboardUsageLoader.loadWindow(window),
+    });
+    registerHonorRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccountRole: loadHonorAccountRole,
+        listMembers: listTeamBoardMembers,
+        ensureSynced: () => leaderboardHandle.warmHonors(),
     });
     const loadHostAccount = async (userId: string) => {
         const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
 import { isPendingApprovalBlocked, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '../access/pendingApproval';
 import { parseRuntimeScope } from '../access/runtimeScope';
+import { honorStore } from '../honors/store';
 import { invalidateLeaderboardBoardCache } from '../leaderboard/routes';
 import {
     feedbackStore,
@@ -308,6 +309,9 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
                 throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看产品反馈板');
             }
+            if (!honorStore.getCommunityConfig().feedbackBoardEnabled) {
+                return { openCount: 0, total: 0, canManage: false };
+            }
             const canManage = canManageFeedback(actor.role);
             if (!canManage) {
                 return { openCount: 0, total: 0, canManage: false };
@@ -322,6 +326,9 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
 
         scope.get('/v1/lmc/feedback', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (!honorStore.getCommunityConfig().feedbackBoardEnabled) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭产品反馈板');
+            }
             if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
                 throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看产品反馈板');
             }

@@ -315,6 +315,19 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         tips: { zh: ['分数怎么算，可以在榜单的「积分规则」里查看。'], en: ['The leaderboard shows exactly how points are calculated.'] },
     },
     {
+        id: 'community-honors', category: 'team', audience: 'multi_account', icon: 'ribbon-outline',
+        title: { zh: '社区功能：勋章、头像框与积分商店', en: 'Community: badges, frames and the points shop' },
+        summary: { zh: '永久成就与纪念勋章、统一头像框衣柜、迷你名片和积分商店，都在「设置 → 社区功能」。', en: 'Permanent achievements, commemorative medals, one frame wardrobe, mini profile cards and a points shop, all in Settings → Community.' },
+        steps: {
+            zh: ['打开「设置 → 社区功能」。「头像框衣柜」里可以选跟随节日、不使用、荣誉与纪念框、已兑换的商店框，或任意一款全员免费的节日框。', '在「勋章与展示」挑 1 枚显示在名字旁的勋章、最多 3 枚名片展示勋章、1 个称号和 1 张名片背景。永久成就解锁后一直保留；内测、公测等特别与纪念勋章由管理员授予。', '在能力市场、产品反馈和天梯榜点成员的名字或头像行可以打开迷你名片，查看展示勋章与全队解锁比例，并直接点赞鼓励。', '在「积分商店」用可用积分兑换头像框、称号和名片背景。'],
+            en: ['Open Settings → Community. The frame wardrobe offers follow-holidays, no frame, honor and commemorative frames, redeemed shop frames, or any of the holiday frames that are free for everyone.', 'Under Badges & showcase pick 1 badge beside your name, up to 3 card badges, 1 title and 1 card banner. Permanent achievements stay once unlocked; special and commemorative medals such as alpha or beta are granted by an admin.', 'In Marketplace, feedback and the leaderboard, open a member’s mini profile card to see their badges with the share of the team that holds them, and cheer them on.', 'Redeem frames, titles and banners in the Points shop with your available points.'],
+        },
+        tips: {
+            zh: ['兑换只扣可用积分，不会减少天梯历史积分、等级或排名。', '持有人数不超过 15% 的勋章带金色边框。'],
+            en: ['Redeeming spends available points only; ladder points, tier and rank never go down.', 'Badges held by 15% of the team or fewer get a gold rim.'],
+        },
+    },
+    {
         id: 'feedback', category: 'team', audience: 'multi_account', icon: 'chatbox-ellipses-outline', action: 'feedback',
         title: { zh: '提交产品反馈', en: 'Send feedback' },
         summary: { zh: '遇到问题或有想法，直接在产品里提，还能看到处理进度。', en: 'Report a problem or an idea inside the app, and follow what happens to it.' },
@@ -404,6 +417,19 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             macos: { steps: { zh: ['主机离线时，在那台机器上检查 `launchd` 服务：`launchctl list | grep com.yulor.agent`。'], en: ['If a host is offline, check its `launchd` service: `launchctl list | grep com.yulor.agent`.'] } },
             windows: { steps: { zh: ['主机离线时，在那台机器的「任务计划程序」里检查 `YulorAgentDaemon` 任务是否在运行。'], en: ['If a host is offline, check in its Task Scheduler that the scheduled task `YulorAgentDaemon` is running.'] } },
             linux: { steps: { zh: ['主机离线时，在那台机器上检查 `systemd` 服务：`systemctl --user status yulor-agent`。'], en: ['If a host is offline, check its `systemd` service: `systemctl --user status yulor-agent`.'] } },
+        },
+    },
+    {
+        id: 'community-switches', category: 'governance', audience: 'admin_only', icon: 'shield-checkmark-outline',
+        title: { zh: '管理社区开关与纪念勋章', en: 'Manage community switches and medals' },
+        summary: { zh: '按团队需要开关社区功能，授予内测、公测和周年等勋章。', en: 'Turn community features on or off and grant alpha, beta and anniversary medals.' },
+        steps: {
+            zh: ['打开「设置 → 社区功能 → 社区管理」。', '五个开关分别控制天梯排行榜、勋章与荣誉名片、积分商店、节日头像框和产品反馈，也可以一键全部开启或切到极简模式。', '在「特别与纪念勋章」里给成员授予或撤销勋章，也可以新建、编辑或删除自定义勋章。'],
+            en: ['Open Settings → Community → Manage.', 'Five switches control the leaderboard, badges and profile cards, the points shop, holiday frames and product feedback, with one-press enable-all and minimal mode.', 'Under Special & commemorative medals grant or revoke medals, and create, edit or delete custom ones.'],
+        },
+        tips: {
+            zh: ['关闭功能只隐藏入口，不删除已有数据。'],
+            en: ['Turning a feature off hides it and keeps its data.'],
         },
     },
 ];

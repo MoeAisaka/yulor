@@ -1,0 +1,596 @@
+import Fastify from 'fastify';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AccountRole } from '../access/policy';
+import { buildLeaderboardBoard, type LeaderboardMember } from '../leaderboard/board';
+import { registerLeaderboardRoutes, resetCheerRateLimitForTests, resetLeaderboardCacheForTests } from '../leaderboard/routes';
+import { BUILTIN_SPECIAL_MEDALS, cleanHonorText } from './catalog';
+import { registerHonorRoutes, resetHonorRateLimitsForTests } from './routes';
+import { honorStore, resetHonorsStoreCacheForTests } from './store';
+
+const ORIGIN = 'https://yulor.example';
+const NOW = Date.UTC(2026, 11, 23, 8, 0, 0);
+
+const MEMBERS: LeaderboardMember[] = [
+    { id: 'acct_admin', displayName: 'Alex Admin', department: { topDeptId: 'eng', topDeptName: 'Engineering' }, avatarUrl: null },
+    { id: 'acct_alice', displayName: 'Alice Lin', department: { topDeptId: 'prod', topDeptName: 'Product' }, avatarUrl: 'https://yulor.example/a.png' },
+    { id: 'acct_bob', displayName: 'Bob Chen', department: { topDeptId: 'eng', topDeptName: 'Engineering' }, avatarUrl: null },
+    { id: 'acct_cara', displayName: 'Cara Wu', department: { topDeptId: 'ops', topDeptName: 'Operations' }, avatarUrl: null },
+    { id: 'acct_dan', displayName: 'Dan Zhou', department: { topDeptId: 'ops', topDeptName: 'Operations' }, avatarUrl: null },
+    { id: 'acct_eva', displayName: 'Eva Sun', department: { topDeptId: 'ops', topDeptName: 'Operations' }, avatarUrl: null },
+    { id: 'acct_frank', displayName: 'Frank Li', department: { topDeptId: 'ops', topDeptName: 'Operations' }, avatarUrl: null },
+];
+
+const ROLES: Record<string, AccountRole> = {
+    acct_admin: 'admin',
+    acct_alice: 'member',
+    acct_bob: 'co_admin',
+    acct_cara: 'member',
+    acct_dan: 'member',
+    acct_eva: 'member',
+    acct_frank: 'member',
+};
+
+describe('honors catalog, store, and routes', () => {
+    let dir: string;
+    const savedEnv: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'yulor-honors-spec-'));
+        savedEnv.LMC_MEMBER_HONORS_PATH = process.env.LMC_MEMBER_HONORS_PATH;
+        savedEnv.LMC_LEADERBOARD_CHEERS_PATH = process.env.LMC_LEADERBOARD_CHEERS_PATH;
+        savedEnv.LMC_HONOR_TZ_OFFSET_MINUTES = process.env.LMC_HONOR_TZ_OFFSET_MINUTES;
+        process.env.LMC_MEMBER_HONORS_PATH = join(dir, 'honors.json');
+        process.env.LMC_LEADERBOARD_CHEERS_PATH = join(dir, 'cheers.json');
+        process.env.LMC_HONOR_TZ_OFFSET_MINUTES = '0';
+        resetHonorsStoreCacheForTests();
+        resetHonorRateLimitsForTests();
+        resetLeaderboardCacheForTests();
+        resetCheerRateLimitForTests();
+    });
+
+    afterEach(() => {
+        for (const [k, v] of Object.entries(savedEnv)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+        resetHonorsStoreCacheForTests();
+        rmSync(dir, { recursive: true, force: true });
+    });
+
+    function createApp(opts?: { withLeaderboardSync?: boolean }) {
+        const app = Fastify();
+        const verifyToken = async (token: string) => {
+            if (token === 'group-session') {
+                return { userId: 'acct_alice', kind: 'session', extras: { sessionId: 's2', machineId: 'm1', botMode: 'group' } };
+            }
+            if (token === 'member-session') {
+                return { userId: 'acct_alice', kind: 'session' };
+            }
+            if (ROLES[token]) return { userId: token, kind: 'web' };
+            return null;
+        };
+        const loadAccountRole = async (userId: string) => {
+            const role = ROLES[userId];
+            return role ? { id: userId, role, enabled: true } : null;
+        };
+        let ensureSynced: (() => Promise<void>) | undefined;
+        if (opts?.withLeaderboardSync) {
+            // NOW = Wed Dec 23 2026 08:00 UTC -> previous closed calendar week is Mon Dec 14 00:00 .. Mon Dec 21 00:00 UTC.
+            const closedWeekStart = Date.UTC(2026, 11, 14, 10, 0, 0);
+            const lb = registerLeaderboardRoutes(app, {
+                origin: ORIGIN,
+                verifyToken,
+                loadAccountRole,
+                listMembers: async () => MEMBERS,
+                loadUsageEvents: async () => [
+                    // Alice was active all 7 days of the CLOSED previous week across 3 channels -> earns weeklyChampion + fullAttendance + triChannel
+                    ...Array.from({ length: 7 }, (_, i) => ({
+                        accountId: 'acct_alice',
+                        timestampMs: closedWeekStart + i * 86_400_000,
+                        requests: 40,
+                        tokens: 500_000,
+                        channel: i % 3 === 0 ? 'web' : i % 3 === 1 ? 'dingtalk_dm' : 'mobile',
+                    })),
+                    // Bob leads ONLY the IN-PROGRESS current week (Dec 23) -> must NOT prematurely earn weeklyChampion!
+                    {
+                        accountId: 'acct_bob',
+                        timestampMs: NOW - 60_000,
+                        requests: 180,
+                        tokens: 2_000_000,
+                        channel: 'web',
+                    },
+                ],
+                now: () => NOW,
+            });
+            ensureSynced = () => lb.warmHonors();
+        }
+        registerHonorRoutes(app, {
+            origin: ORIGIN,
+            verifyToken,
+            loadAccountRole,
+            listMembers: async () => MEMBERS,
+            ensureSynced,
+            now: () => NOW,
+        });
+        return app;
+    }
+
+    it('cleans control/bidi chars and truncates safely on UTF-16 boundary', () => {
+        expect(cleanHonorText('  内测\u200b纪念\u202e版  ', 32)).toBe('内测 纪念 版');
+        // Surrogate pair at boundary must not be split into an orphan high surrogate.
+        const out = cleanHonorText('A'.repeat(31) + '🚀B', 32);
+        expect(out.length).toBeLessThanOrEqual(32);
+        expect(out).toBe('A'.repeat(31));
+    });
+
+    it('permanently persists leaderboard achievements, tier high-water marks, and computes Steam rarity', async () => {
+        const app = createApp({ withLeaderboardSync: true });
+        await app.ready();
+
+        const meRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/me?tzOffsetMinutes=0',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(meRes.statusCode).toBe(200);
+        const me = meRes.json();
+        const unlockedAch = new Set(me.achievements.filter((a: { unlocked: boolean }) => a.unlocked).map((a: { id: string }) => a.id));
+        expect(unlockedAch.has('ach:fullAttendance')).toBe(true);
+        expect(unlockedAch.has('ach:triChannel')).toBe(true);
+        expect(unlockedAch.has('ach:weeklyChampion')).toBe(true);
+
+        // 1 out of 7 members = 14.3% <= 15% => marked as Steam rare achievement!
+        const champ = me.achievements.find((a: { id: string }) => a.id === 'ach:weeklyChampion');
+        expect(champ.rarityPercent).toBe(14.3);
+        expect(champ.isRare).toBe(true);
+
+        // Champion laurel frame unlocked via weeklyChampion achievement!
+        const champFrame = me.honorFrames.find((f: { id: string }) => f.id === 'honor:champion_laurel');
+        expect(champFrame.unlocked).toBe(true);
+
+        // Bob leads only the IN-PROGRESS current week and tries a spoofed tzOffsetMinutes -> must NOT earn weeklyChampion!
+        const bobRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/me?tzOffsetMinutes=-840',
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(bobRes.statusCode).toBe(200);
+        const bobChamp = bobRes.json().achievements.find((a: { id: string }) => a.id === 'ach:weeklyChampion');
+        expect(bobChamp.unlocked).toBe(false);
+
+        // Permanent persistence: syncing an empty board later NEVER erases already unlocked achievements!
+        const emptyBoard = buildLeaderboardBoard({
+            period: 'week',
+            tzOffsetMinutes: 0,
+            nowMs: NOW + 14 * 86_400_000,
+            members: MEMBERS,
+            usageEvents: [],
+            communityItems: [],
+            invocations: new Map(),
+            knowledge: { updatedAt: null, accounts: {} },
+        });
+        expect(honorStore.syncFromLeaderboardBoard(emptyBoard)).toBe(false);
+        const afterRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/me?tzOffsetMinutes=0',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        const afterUnlocked = afterRes.json().achievements.filter((a: { unlocked: boolean }) => a.unlocked);
+        expect(afterUnlocked.length).toBeGreaterThanOrEqual(3);
+        await app.close();
+    });
+
+    it('enforces lock validation on cosmetics and allows equipping free seasonal + unlocked honor cosmetics', async () => {
+        const app = createApp({ withLeaderboardSync: true });
+        await app.ready();
+
+        // Trigger sync first
+        await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_alice' } });
+
+        // Alice tries to equip Alpha Spark frame without Alpha Pioneer medal -> 403
+        const lockedFrame = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { frameId: 'honor:alpha_spark' },
+        });
+        expect(lockedFrame.statusCode).toBe(403);
+        expect(lockedFrame.json().code).toBe('cosmetic_locked');
+
+        // Alice tries to equip locked achievement as featured badge -> 403
+        const lockedBadge = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { featuredBadgeId: 'ach:hundredCrystals' },
+        });
+        expect(lockedBadge.statusCode).toBe(403);
+
+        // Alice equips free public seasonal frame (visible to all!)
+        const seasonalOk = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { frameId: 'seasonal:midautumn' },
+        });
+        expect(seasonalOk.statusCode).toBe(200);
+        expect(seasonalOk.json().cosmetics.frameId).toBe('seasonal:midautumn');
+
+        // Alice equips her unlocked Champion Laurel frame, featured badge, showcase (up to 3), and title
+        const honorOk = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: {
+                frameId: 'honor:champion_laurel',
+                featuredBadgeId: 'ach:weeklyChampion',
+                showcaseBadgeIds: ['ach:weeklyChampion', 'ach:fullAttendance', 'ach:triChannel'],
+                titleId: 'title:ach_weeklyChampion',
+            },
+        });
+        expect(honorOk.statusCode).toBe(200);
+        expect(honorOk.json().cosmetics).toMatchObject({
+            frameId: 'honor:champion_laurel',
+            featuredBadgeId: 'ach:weeklyChampion',
+            showcaseBadgeIds: ['ach:weeklyChampion', 'ach:fullAttendance', 'ach:triChannel'],
+            titleId: 'title:ach_weeklyChampion',
+        });
+
+        // Bob reads public directory and sees Alice's equipped frame, featured badge, showcase, and title!
+        const dirRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(dirRes.statusCode).toBe(200);
+        const alicePub = dirRes.json().members.acct_alice;
+        expect(alicePub.equippedFrameId).toBe('honor:champion_laurel');
+        expect(alicePub.featuredBadgeId).toBe('ach:weeklyChampion');
+        expect(alicePub.featuredBadge.isRare).toBe(true);
+        expect(alicePub.showcaseBadges).toHaveLength(3);
+        expect(alicePub.equippedTitle).toEqual({ id: 'title:ach_weeklyChampion', zh: '周榜王者', en: 'Weekly Champion' });
+        await app.close();
+    });
+
+    it('supports built-in alpha/beta medals, custom anniversary medals, grant/revoke cleanup, and strict admin RBAC', async () => {
+        const app = createApp();
+        await app.ready();
+
+        // Co-admin and member are forbidden from admin medal routes
+        const coAdminDenied = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/admin/medals',
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(coAdminDenied.statusCode).toBe(403);
+
+        // Admin sees built-in Alpha & Beta Pioneer medals out of the box
+        const listRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/admin/medals',
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        expect(listRes.statusCode).toBe(200);
+        expect(listRes.json().medals.map((m: { id: string }) => m.id)).toEqual(
+            BUILTIN_SPECIAL_MEDALS.map((m) => m.id),
+        );
+
+        // Admin grants Alpha Pioneer (encoded :medalId) to Alice & Cara with a note
+        const grantRes = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/medals/${encodeURIComponent('special:alpha_pioneer')}/grants`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { accountIds: ['acct_alice', 'acct_cara'], note: '感谢参与早期内测' },
+        });
+        expect(grantRes.statusCode).toBe(200);
+
+        // Alice can now equip Alpha Spark frame, Alpha Pioneer badge, and Alpha Pioneer title
+        const equipRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: {
+                frameId: 'honor:alpha_spark',
+                featuredBadgeId: 'special:alpha_pioneer',
+                showcaseBadgeIds: ['special:alpha_pioneer'],
+                titleId: 'title:special:alpha_pioneer',
+            },
+        });
+        expect(equipRes.statusCode).toBe(200);
+
+        // Built-in medal cannot be deleted or edited
+        const delBuiltIn = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/honors/admin/medals/${encodeURIComponent('special:alpha_pioneer')}`,
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        expect(delBuiltIn.statusCode).toBe(400);
+        expect(delBuiltIn.json().code).toBe('builtin_medal_immutable');
+
+        // Revoking Alpha Pioneer from Alice automatically clears her Alpha cosmetics!
+        const revokeRes = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/honors/admin/medals/${encodeURIComponent('special:alpha_pioneer')}/grants/acct_alice`,
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        expect(revokeRes.statusCode).toBe(200);
+        const dirAfterRevoke = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(dirAfterRevoke.json().members.acct_alice).toMatchObject({
+            equippedFrameId: 'auto',
+            featuredBadgeId: null,
+            showcaseBadges: [],
+            equippedTitle: null,
+        });
+
+        // Admin creates a custom 1st Anniversary medal with Anniversary Crown frame
+        const createRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/medals',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: {
+                slug: 'anniversary_1st',
+                category: 'anniversary',
+                icon: 'gift',
+                style: 'crimson_gold',
+                nameZh: '一周年纪念',
+                nameEn: '1st Anniversary',
+                descriptionZh: '与 Yulor 共度第一个周年',
+                descriptionEn: 'Celebrated the first anniversary with Yulor',
+                grantsFrameId: 'honor:anniversary_crown',
+                titleZh: '一周年同行者',
+                titleEn: '1st Anniversary Companion',
+            },
+        });
+        expect(createRes.statusCode).toBe(200);
+        expect(createRes.json().medal.id).toBe('special:anniversary_1st');
+
+        // Grant to Bob, Bob equips anniversary frame & title, then admin deletes custom medal -> cleans up cleanly
+        await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/medals/special:anniversary_1st/grants',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { accountIds: ['acct_bob'] },
+        });
+        const bobEquip = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: {
+                frameId: 'honor:anniversary_crown',
+                featuredBadgeId: 'special:anniversary_1st',
+                titleId: 'title:special:anniversary_1st',
+            },
+        });
+        expect(bobEquip.statusCode).toBe(200);
+
+        const delCustom = await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/honors/admin/medals/special:anniversary_1st',
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        expect(delCustom.statusCode).toBe(200);
+
+        const dirAfterDel = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(dirAfterDel.json().members.acct_bob).toMatchObject({
+            equippedFrameId: 'auto',
+            featuredBadgeId: null,
+            equippedTitle: null,
+        });
+        await app.close();
+    });
+
+    it('blocks group-bot sessions, invalid origins, unknown grant members, and fails closed on corrupt JSON writes', async () => {
+        const app = createApp();
+        await app.ready();
+
+        const groupRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer group-session' },
+        });
+        expect(groupRes.statusCode).toBe(403);
+
+        const sessionWriteRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer member-session' },
+            payload: { frameId: 'off' },
+        });
+        expect(sessionWriteRes.statusCode).toBe(403);
+
+        const badOrigin = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer acct_alice', origin: 'https://evil.example' },
+        });
+        expect(badOrigin.statusCode).toBe(403);
+
+        const unknownMember = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/medals/special:beta_pioneer/grants',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { accountIds: ['acct_nonexistent'] },
+        });
+        expect(unknownMember.statusCode).toBe(404);
+
+        // Corrupt JSON on disk: communityConfig fails CLOSED (never re-enables disabled toggles), write fails closed (500).
+        writeFileSync(process.env.LMC_MEMBER_HONORS_PATH!, '{not-valid-json', 'utf8');
+        resetHonorsStoreCacheForTests();
+        const readCorrupt = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(readCorrupt.statusCode).toBe(200);
+        expect(readCorrupt.json().communityConfig).toEqual({
+            leaderboardEnabled: false,
+            honorsEnabled: false,
+            pointsShopEnabled: false,
+            holidayFramesEnabled: false,
+            feedbackBoardEnabled: false,
+        });
+        const writeCorrupt = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { frameId: 'off' },
+        });
+        expect(writeCorrupt.statusCode).toBe(403);
+        expect(writeCorrupt.json().code).toBe('feature_disabled');
+
+        // Rollback preservation: unknown future ach:* and shop_item:* IDs survive subsequent writes intact.
+        writeFileSync(process.env.LMC_MEMBER_HONORS_PATH!, JSON.stringify({
+            version: 1,
+            updatedAt: NOW,
+            communityConfig: {
+                leaderboardEnabled: true,
+                honorsEnabled: true,
+                pointsShopEnabled: true,
+                holidayFramesEnabled: true,
+                feedbackBoardEnabled: true,
+            },
+            customMedals: {},
+            members: {
+                acct_alice: {
+                    achievements: { 'ach:future_2027': { unlockedAt: NOW } },
+                    specialGrants: {},
+                    highestTierLevel: 1,
+                    earnedPoints: 500,
+                    spentPoints: 120,
+                    redeemedItems: { 'shop_item:future_cape': { redeemedAt: NOW, cost: 120 } },
+                    cosmetics: { frameId: 'auto', featuredBadgeId: null, showcaseBadgeIds: [], titleId: null, bannerId: null },
+                },
+            },
+            auditLog: [],
+        }), 'utf8');
+        resetHonorsStoreCacheForTests();
+        const saveRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { frameId: 'off' },
+        });
+        expect(saveRes.statusCode).toBe(200);
+        const persisted = JSON.parse(readFileSync(process.env.LMC_MEMBER_HONORS_PATH!, 'utf8'));
+        expect(persisted.members.acct_alice.achievements['ach:future_2027']).toEqual({ unlockedAt: NOW });
+        expect(persisted.members.acct_alice.redeemedItems['shop_item:future_cape']).toEqual({ redeemedAt: NOW, cost: 120 });
+        await app.close();
+    });
+
+    it('redeems Points Shop items without ever reducing historical leaderboard points and enforces community feature toggles', async () => {
+        const app = createApp({ withLeaderboardSync: true });
+        await app.ready();
+
+        // Check Alice's all-time leaderboard score BEFORE redemption
+        const lbBefore = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/leaderboard?period=all&tzOffsetMinutes=0',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(lbBefore.statusCode).toBe(200);
+        const aliceAllBefore = lbBefore.json().entries.find((e: { accountId: string }) => e.accountId === 'acct_alice');
+        expect(aliceAllBefore.totalPoints).toBeGreaterThanOrEqual(150);
+
+        const meBefore = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/me?tzOffsetMinutes=0',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(meBefore.json().wallet.earnedPoints).toBe(aliceAllBefore.totalPoints);
+        expect(meBefore.json().wallet.spentPoints).toBe(0);
+        expect(meBefore.json().wallet.availablePoints).toBe(aliceAllBefore.totalPoints);
+
+        // Redeem an 80-pt playful title with autoEquip
+        const redeemRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { itemId: 'shop_item:title_coffee_coder', autoEquip: true },
+        });
+        expect(redeemRes.statusCode).toBe(200);
+        expect(redeemRes.json().wallet).toEqual({
+            earnedPoints: aliceAllBefore.totalPoints,
+            spentPoints: 80,
+            availablePoints: aliceAllBefore.totalPoints - 80,
+        });
+        expect(redeemRes.json().cosmetics.titleId).toBe('title:shop_coffee_coder');
+
+        // Duplicate redeem -> 409 already_owned
+        const dupRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { itemId: 'shop_item:title_coffee_coder' },
+        });
+        expect(dupRes.statusCode).toBe(409);
+
+        // Expensive item beyond balance -> 400 insufficient_points
+        const poorRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { itemId: 'shop_item:frame_galaxy_halo' },
+        });
+        expect(poorRes.statusCode).toBe(400);
+        expect(poorRes.json().code).toBe('insufficient_points');
+
+        // Historical leaderboard all-time points MUST remain identical after spending!
+        const lbAfter = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/leaderboard?period=all&tzOffsetMinutes=0',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        const aliceAllAfter = lbAfter.json().entries.find((e: { accountId: string }) => e.accountId === 'acct_alice');
+        expect(aliceAllAfter.totalPoints).toBe(aliceAllBefore.totalPoints);
+
+        // Non-admin cannot toggle community features
+        const memberCfg = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/admin/community-config',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { pointsShopEnabled: false },
+        });
+        expect(memberCfg.statusCode).toBe(403);
+
+        // Admin disables pointsShop & leaderboard -> enforced immediately
+        const disableRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/admin/community-config',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { pointsShopEnabled: false, leaderboardEnabled: false },
+        });
+        expect(disableRes.statusCode).toBe(200);
+        expect(disableRes.json().communityConfig.pointsShopEnabled).toBe(false);
+        expect(disableRes.json().communityConfig.leaderboardEnabled).toBe(false);
+
+        const blockedShop = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { itemId: 'shop_item:title_night_owl' },
+        });
+        expect(blockedShop.statusCode).toBe(403);
+        expect(blockedShop.json().code).toBe('feature_disabled');
+
+        const blockedLb = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/leaderboard?period=week&tzOffsetMinutes=0',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(blockedLb.statusCode).toBe(403);
+        expect(blockedLb.json().code).toBe('feature_disabled');
+
+        await app.close();
+    });
+});

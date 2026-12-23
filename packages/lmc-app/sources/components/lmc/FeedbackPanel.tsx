@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { MemberIdentityChip } from './honors/MemberIdentityChip';
+import { useMemberHonor } from '@/sync/useMemberHonors';
 import { ActivityIndicator, Image, Modal as RNModal, Platform, ScrollView, TextInput, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
@@ -719,6 +721,25 @@ function FeedbackList(props: {
     );
 }
 
+/** Who reported it: an identity chip once the honor directory knows them, else the plain meta line. */
+function FeedbackAuthorLine({ accountId, name, department, createdAt, meta, nested }: {
+    accountId: string;
+    name: string;
+    department?: string | null;
+    createdAt: number;
+    meta: string;
+    nested?: boolean;
+}) {
+    const { member } = useMemberHonor(accountId);
+    if (!member) return <Text numberOfLines={1} style={[styles.metaText, styles.flexShrink]}>{meta}</Text>;
+    return (
+        <View style={styles.authorLine}>
+            <MemberIdentityChip accountId={accountId} name={name} department={department} nested={nested} />
+            <Text numberOfLines={1} style={styles.metaText}>{feedbackRelativeTime(createdAt)}</Text>
+        </View>
+    );
+}
+
 const FeedbackCard = React.memo(function FeedbackCard({ item, selected, onSelect, onVote }: { item: FeedbackItemView; selected: boolean; onSelect: (id: string) => void; onVote: (item: FeedbackItemView) => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -740,7 +761,7 @@ const FeedbackCard = React.memo(function FeedbackCard({ item, selected, onSelect
                 <Text numberOfLines={2} style={styles.cardTitle}>{item.title}</Text>
                 {item.description ? <Text numberOfLines={2} style={styles.cardDescription}>{item.description}</Text> : null}
                 <View style={styles.cardMeta}>
-                    <Text numberOfLines={1} style={[styles.metaText, styles.flexShrink]}>{meta}</Text>
+                    <FeedbackAuthorLine accountId={item.authorAccountId} name={item.authorName} department={item.authorDepartment} createdAt={item.createdAt} meta={meta} nested />
                     {item.attachments.length > 0 ? (
                         <View style={styles.metaBadge}>
                             <Ionicons name="image-outline" size={12} color={theme.colors.textSecondary} />
@@ -889,7 +910,7 @@ function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUp
             </View>
             <Text selectable style={styles.detailTitle}>{item.title}</Text>
             <View style={styles.detailMetaRow}>
-                <Text numberOfLines={1} style={[styles.metaText, styles.flexShrink]}>{meta}</Text>
+                <FeedbackAuthorLine accountId={item.authorAccountId} name={item.authorName} department={item.authorDepartment} createdAt={item.createdAt} meta={meta} />
                 <VoteButton item={item} onVote={onVote} large />
             </View>
             {item.description ? <Text selectable style={styles.detailBody}>{item.description}</Text> : null}
@@ -917,7 +938,7 @@ function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUp
             {item.comments.map((entry) => (
                 <View key={entry.id} testID={`feedback-comment-${entry.id}`} {...(openedWith.comments.has(entry.id) ? {} : ITEM_ENTER)} style={[styles.comment, { borderColor: colors.border }]}>
                     <View style={styles.commentHead}>
-                        <Text numberOfLines={1} style={styles.commentAuthor}>{entry.authorName}</Text>
+                        <MemberIdentityChip accountId={entry.authorAccountId} name={entry.authorName} nameSize={13} testID={`feedback-comment-author-${entry.id}`} />
                         {entry.isOfficial ? (
                             <View testID="feedback-official-badge" style={[styles.pill, { backgroundColor: tones.accent.bg, borderColor: tones.accent.border }]}>
                                 <Text style={[styles.pillText, { color: tones.accent.fg }]}>{t('lmc.feedback.officialReply')}</Text>
@@ -1337,6 +1358,7 @@ const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, minHeight: 0 },
     flex: { flex: 1, minHeight: 0 },
     flexShrink: { flexShrink: 1, minWidth: 0 },
+    authorLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 4, rowGap: 2, flexShrink: 1, minWidth: 0 },
     alignEnd: { alignSelf: 'flex-end' },
     split: { flex: 1, minHeight: 0, flexDirection: 'row' },
     listPane: { width: '42%', minWidth: 320, maxWidth: 460, borderRightWidth: 1, minHeight: 0 },
@@ -1373,7 +1395,7 @@ const styles = StyleSheet.create((theme) => ({
     cardTags: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
     cardTitle: { fontSize: 14, fontWeight: '600', color: theme.colors.text, lineHeight: 20 },
     cardDescription: { fontSize: 13, color: theme.colors.textSecondary, lineHeight: 18 },
-    cardMeta: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    cardMeta: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 10, rowGap: 4 },
     metaBadge: { flexDirection: 'row', alignItems: 'center', gap: 3 },
     metaText: { fontSize: 12, color: theme.colors.textSecondary, lineHeight: 16 },
     pill: { height: 22, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
@@ -1382,7 +1404,7 @@ const styles = StyleSheet.create((theme) => ({
     voteText: { fontSize: 12, fontWeight: '600' },
     detailContent: { padding: 20, gap: 12 },
     detailTitle: { fontSize: 18, fontWeight: '600', color: theme.colors.text, lineHeight: 26 },
-    detailMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 10, justifyContent: 'space-between' },
+    detailMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 10, justifyContent: 'space-between', flexWrap: 'wrap' },
     detailBody: { fontSize: 14, color: theme.colors.text, lineHeight: 21 },
     thumbRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     thumb: { width: 96, height: 72, borderRadius: 8, borderWidth: 1, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
@@ -1396,7 +1418,6 @@ const styles = StyleSheet.create((theme) => ({
     sectionTitle: { fontSize: 13, fontWeight: '600', color: theme.colors.text },
     comment: { paddingVertical: 10, borderTopWidth: 1, gap: 4 },
     commentHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    commentAuthor: { fontSize: 13, fontWeight: '600', color: theme.colors.text, flexShrink: 1 },
     commentComposer: { gap: 8 },
     input: { minHeight: 36, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 14 },
     commentInput: { minHeight: 64, textAlignVertical: 'top' },

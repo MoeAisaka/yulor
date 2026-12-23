@@ -116,6 +116,8 @@ vi.mock('@/hooks/useConnectTerminal', () => ({ useConnectTerminal: () => ({ conn
 vi.mock('@/sync/apiServices', () => ({ disconnectService: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: { refreshProfile: vi.fn(), getCredentials: () => (tierSession.token ? { token: tierSession.token } : null) } }));
 vi.mock('@/components/lmc/UsageDialog', () => ({ openUsage }));
+const communityFlags = { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true };
+vi.mock('@/sync/useMemberHonors', () => ({ useCommunityFeatures: () => communityFlags, useOwnHonorFrame: () => null }));
 vi.mock('@/components/lmc/LeaderboardDialog', () => ({ openLeaderboard }));
 vi.mock('@/components/lmc/FeedbackDialog', () => ({ openFeedback }));
 vi.mock('@/components/lmc/ChangelogDialog', () => ({ openChangelog }));
@@ -535,6 +537,35 @@ describe('Unified Switch component', () => {
 });
 
 describe('AccountMenu feedback badge', () => {
+    it('hides the leaderboard and feedback entries when an admin turns them off', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const before = { ...communityFlags };
+        tierSession.token = 'tok';
+        mockCurrentAccount.current = { accountId: 'co-1', username: 'lead', role: 'co_admin', showQuota: false, isAdmin: false };
+        const menuLabels = async () => {
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
+            });
+            const labels = tree.root.findAllByType('Text').map((node: any) => node.children.join(''));
+            await act(async () => tree.unmount());
+            return labels;
+        };
+        try {
+            const on = await menuLabels();
+            expect(on).toContain('天梯榜');
+            expect(on).toContain('产品反馈');
+            Object.assign(communityFlags, { leaderboardEnabled: false, feedbackBoardEnabled: false });
+            feedbackSummaryRequest.mockClear();
+            const off = await menuLabels();
+            expect(off).not.toContain('天梯榜');
+            expect(off).not.toContain('产品反馈');
+            expect(feedbackSummaryRequest).not.toHaveBeenCalled();
+        } finally {
+            Object.assign(communityFlags, before);
+        }
+    });
+
     it('shows a capped open-feedback count for admins and co-admins only', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const { setOpenFeedbackCount } = await import('@/sync/apiFeedback');

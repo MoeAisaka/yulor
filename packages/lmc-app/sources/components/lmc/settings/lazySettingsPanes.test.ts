@@ -10,7 +10,7 @@ const loads = vi.hoisted(() => ({ marketplace: 0, holidayFrames: 0, changelog: 0
 vi.mock('react-native', () => ({ Platform: { OS: 'web' }, View: 'View' }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: { textSecondary: '#5B6472' } } }) }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
-vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
 vi.mock('./settingsPrimitives', () => ({ SettingsButton: 'SettingsButton' }));
 vi.mock('./MarketplacePane', () => ({
     get MarketplacePane() { loads.marketplace += 1; return (props: any) => React.createElement('MarketplacePane', props); },

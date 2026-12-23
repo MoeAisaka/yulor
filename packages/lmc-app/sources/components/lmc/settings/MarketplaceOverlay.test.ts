@@ -12,6 +12,7 @@ const { updateSubscriptionMock, createAdminItemMock, updatePersonalMock, updateA
     updateSubscriptionMock: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
+vi.mock('../honors/MemberIdentityChip', () => ({ MemberIdentityChip: (props: { name: string }) => props.name }));
 vi.mock('react-native', () => ({
     ActivityIndicator: (props: Record<string, unknown>) => React.createElement('ActivityIndicator', props),
     Modal: (props: Record<string, unknown>) => React.createElement('Modal', props, props.children as React.ReactNode),

@@ -8,6 +8,7 @@ import { MarkdownView } from './markdown/MarkdownView';
 import { canCopyImage } from './markdown/tableCopy';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { handleStaleChunkError } from '@/utils/lmc/chunkLoadRecovery';
 import { showToast } from './lmc/Toast';
 
 export function MessageImageCopyButton(props: { text: string; sessionId: string }) {
@@ -44,10 +45,23 @@ export function MessageImageCopyButton(props: { text: string; sessionId: string 
                     const blob = await image;
                     Modal.alert(t('lmc.messageImage.generatedTitle'), t('lmc.messageImage.generatedBody'), [
                         { text: t('common.cancel'), style: 'cancel' },
-                        { text: t('lmc.messageImage.saveImage'), onPress: () => { void import('@/utils/messageImage.web').then(module => module.downloadMessageImage(blob)); } },
+                        {
+                            text: t('lmc.messageImage.saveImage'),
+                            onPress: () => {
+                                void import('@/utils/messageImage.web')
+                                    .then((module) => module.downloadMessageImage(blob))
+                                    .catch((err) => {
+                                        if (!handleStaleChunkError(err, Modal.alert)) {
+                                            Modal.alert(t('lmc.messageImage.failedTitle'), err instanceof Error ? err.message : t('lmc.messageImage.retryLater'));
+                                        }
+                                    });
+                            },
+                        },
                     ]);
                 } catch (error) {
-                    Modal.alert(t('lmc.messageImage.failedTitle'), error instanceof Error ? error.message : t('lmc.messageImage.retryLater'));
+                    if (!handleStaleChunkError(error, Modal.alert)) {
+                        Modal.alert(t('lmc.messageImage.failedTitle'), error instanceof Error ? error.message : t('lmc.messageImage.retryLater'));
+                    }
                 }
             } finally {
                 busy.current = false;

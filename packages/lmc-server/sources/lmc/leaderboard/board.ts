@@ -349,9 +349,11 @@ export function buildLeaderboardBoard(input: {
     previousInvocations?: ReadonlyMap<string, ItemInvocationSummary>;
     /** Viewer-agnostic cheer summaries for the active window & current week. */
     cheers?: ReadonlyMap<string, CheerTargetSummary>;
+    /** Optional explicit `[sinceMs, untilMs)` window override (used for closed-period honor settlement). */
+    windowOverride?: LeaderboardWindow;
     knowledge: { updatedAt: number | null; accounts: Readonly<Record<string, StoredKnowledgeSnapshot>> };
 }): LeaderboardBoard {
-    const window = resolveLeaderboardWindow(input.period, input.nowMs, input.tzOffsetMinutes);
+    const window = input.windowOverride ?? resolveLeaderboardWindow(input.period, input.nowMs, input.tzOffsetMinutes);
     const memberIds = new Set(input.members.map((m) => m.id));
     const memberById = new Map(input.members.map((m) => [m.id, m]));
     const feedbackItems = input.feedbackItems ?? [];

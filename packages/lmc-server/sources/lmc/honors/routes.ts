@@ -1,0 +1,640 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { isPendingApprovalBlocked, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '../access/pendingApproval';
+import { AccessError, type AccountRole } from '../access/policy';
+import { parseRuntimeScope } from '../access/runtimeScope';
+import { resolveCheerWeekKey, summarizeCheers } from '../leaderboard/cheerStore';
+import { resolveLeaderboardWindow, type LeaderboardMember } from '../leaderboard/board';
+import { invalidateLeaderboardBoardCache } from '../leaderboard/routes';
+import {
+    HONOR_FRAME_IDS,
+    HONOR_FRAMES,
+    MAX_SHOWCASE_BADGES,
+    PERMANENT_ACHIEVEMENTS,
+    POINTS_SHOP_ITEMS,
+    SAFE_MEDAL_SLUG_RE,
+    SEASONAL_FRAME_SKINS,
+    SPECIAL_MEDAL_CATEGORIES,
+    SPECIAL_MEDAL_ICONS,
+    SPECIAL_MEDAL_STYLES,
+    type CommunityFeaturesConfig,
+    type HonorFrameId,
+    type PointsShopItemDef,
+    type ShopBannerId,
+    type SpecialMedalDef,
+} from './catalog';
+import {
+    buildSpecialMedalMap,
+    computeGlobalRarity,
+    computeMemberWallet,
+    computeUnlockedBadgeIds,
+    computeUnlockedBannerIds,
+    computeUnlockedCustomFrameIds,
+    computeUnlockedTitleIds,
+    honorStore,
+    listAllSpecialMedals,
+    listAllTitles,
+    resolveMemberCosmetics,
+    type BadgeRaritySummary,
+    type MemberPointsWallet,
+} from './store';
+
+export interface HonorRouteDeps {
+    origin: string;
+    verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
+    loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
+    listMembers: () => Promise<LeaderboardMember[]>;
+    ensureSynced?: () => Promise<void>;
+    now?: () => number;
+}
+
+export interface PublicShowcaseBadgeView {
+    id: string;
+    kind: 'achievement' | 'special';
+    unlockedAt: number;
+    rarityPercent: number;
+    isRare: boolean;
+    note?: string;
+}
+
+export interface PublicMemberHonorView {
+    accountId: string;
+    displayName: string;
+    avatarUrl: string | null;
+    department: { topDeptId: string; topDeptName: string } | null;
+    highestTierLevel: number;
+    equippedFrameId: string;
+    featuredBadgeId: string | null;
+    featuredBadge: PublicShowcaseBadgeView | null;
+    showcaseBadges: PublicShowcaseBadgeView[];
+    equippedTitle: { id: string; zh: string; en: string } | null;
+    equippedBannerId: ShopBannerId | null;
+    totalUnlockedCount: number;
+    cheerCount: number;
+    cheeredByMe: boolean;
+}
+
+export interface HonorDirectoryResponse {
+    generatedAt: number;
+    totalMembers: number;
+    communityConfig: CommunityFeaturesConfig;
+    achievements: typeof PERMANENT_ACHIEVEMENTS;
+    specialMedals: SpecialMedalDef[];
+    honorFrames: typeof HONOR_FRAMES;
+    shopItems: ReadonlyArray<PointsShopItemDef>;
+    seasonalFrameSkins: typeof SEASONAL_FRAME_SKINS;
+    rarity: Record<string, BadgeRaritySummary>;
+    members: Record<string, PublicMemberHonorView>;
+    viewer: {
+        accountId: string;
+        canManage: boolean;
+    };
+}
+
+const COSMETICS_RATE_WINDOW_MS = 60_000;
+const COSMETICS_RATE_LIMIT = 30;
+const cosmeticsRateBuckets = new Map<string, number[]>();
+
+export function resetHonorRateLimitsForTests(): void {
+    cosmeticsRateBuckets.clear();
+}
+
+function assertCosmeticsRateLimit(actorId: string, nowMs: number): void {
+    const cutoff = nowMs - COSMETICS_RATE_WINDOW_MS;
+    const recent = (cosmeticsRateBuckets.get(actorId) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length >= COSMETICS_RATE_LIMIT) {
+        cosmeticsRateBuckets.set(actorId, recent);
+        throw new AccessError(429, 'rate_limited', '装扮保存过于频繁，请稍后再试');
+    }
+    recent.push(nowMs);
+    cosmeticsRateBuckets.set(actorId, recent);
+}
+
+const updateCosmeticsSchema = z.object({
+    frameId: z.string().trim().min(1).max(64).optional(),
+    featuredBadgeId: z.union([z.string().trim().min(1).max(64), z.null()]).optional(),
+    showcaseBadgeIds: z.array(z.string().trim().min(1).max(64)).max(MAX_SHOWCASE_BADGES).optional(),
+    titleId: z.union([z.string().trim().min(1).max(64), z.null()]).optional(),
+    bannerId: z.union([z.string().trim().min(1).max(64), z.null()]).optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one cosmetic field must be provided',
+});
+
+const redeemShopSchema = z.object({
+    itemId: z.string().trim().min(1).max(80),
+    autoEquip: z.boolean().optional().default(true),
+}).strict();
+
+const updateCommunityConfigSchema = z.object({
+    leaderboardEnabled: z.boolean().optional(),
+    honorsEnabled: z.boolean().optional(),
+    pointsShopEnabled: z.boolean().optional(),
+    holidayFramesEnabled: z.boolean().optional(),
+    feedbackBoardEnabled: z.boolean().optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one community feature flag must be provided',
+});
+
+const createMedalSchema = z.object({
+    slug: z.string().trim().toLowerCase().regex(SAFE_MEDAL_SLUG_RE),
+    category: z.enum(SPECIAL_MEDAL_CATEGORIES).default('special'),
+    icon: z.enum(SPECIAL_MEDAL_ICONS).default('sparkles'),
+    style: z.enum(SPECIAL_MEDAL_STYLES).default('champagne_gold'),
+    nameZh: z.string().trim().min(1).max(32),
+    nameEn: z.string().trim().max(48).optional().default(''),
+    descriptionZh: z.string().trim().max(160).optional().default(''),
+    descriptionEn: z.string().trim().max(200).optional().default(''),
+    grantsFrameId: z.union([z.enum(HONOR_FRAME_IDS), z.null()]).optional().default(null),
+    titleZh: z.union([z.string().trim().max(20), z.null()]).optional().default(null),
+    titleEn: z.union([z.string().trim().max(32), z.null()]).optional().default(null),
+}).strict();
+
+const updateMedalSchema = z.object({
+    category: z.enum(SPECIAL_MEDAL_CATEGORIES).optional(),
+    icon: z.enum(SPECIAL_MEDAL_ICONS).optional(),
+    style: z.enum(SPECIAL_MEDAL_STYLES).optional(),
+    nameZh: z.string().trim().min(1).max(32).optional(),
+    nameEn: z.string().trim().min(1).max(48).optional(),
+    descriptionZh: z.string().trim().max(160).optional(),
+    descriptionEn: z.string().trim().max(200).optional(),
+    grantsFrameId: z.union([z.enum(HONOR_FRAME_IDS), z.null()]).optional(),
+    titleZh: z.union([z.string().trim().max(20), z.null()]).optional(),
+    titleEn: z.union([z.string().trim().max(32), z.null()]).optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one field must be provided',
+});
+
+const grantMedalSchema = z.object({
+    accountIds: z.array(z.string().trim().min(1).max(191)).min(1).max(500),
+    note: z.union([z.string().trim().max(160), z.null()]).optional().default(null),
+}).strict();
+
+const directoryQuerySchema = z.object({
+    tzOffsetMinutes: z.coerce.number().int().min(-840).max(840).default(0),
+}).strict();
+
+function bearerToken(req: FastifyRequest): string {
+    const header = req.headers.authorization;
+    return header?.startsWith('Bearer ') ? header.slice(7) : '';
+}
+
+function toBadgeView(
+    badgeId: string,
+    record: ReturnType<typeof honorStore.readForDisplay>['members'][string] | undefined,
+    rarity: Record<string, BadgeRaritySummary>,
+): PublicShowcaseBadgeView | null {
+    const r = rarity[badgeId];
+    if (badgeId.startsWith('ach:')) {
+        const ach = record?.achievements[badgeId];
+        if (!ach) return null;
+        return {
+            id: badgeId,
+            kind: 'achievement',
+            unlockedAt: ach.unlockedAt,
+            rarityPercent: r?.rarityPercent ?? 0,
+            isRare: Boolean(r?.isRare),
+        };
+    }
+    if (badgeId.startsWith('special:')) {
+        const grant = record?.specialGrants[badgeId];
+        if (!grant) return null;
+        return {
+            id: badgeId,
+            kind: 'special',
+            unlockedAt: grant.grantedAt,
+            rarityPercent: r?.rarityPercent ?? 0,
+            isRare: Boolean(r?.isRare),
+            ...(grant.note ? { note: grant.note } : {}),
+        };
+    }
+    return null;
+}
+
+export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps): void {
+    const now = deps.now ?? (() => Date.now());
+
+    app.register(async (scope) => {
+        scope.addHook('onRequest', async (req, reply) => {
+            reply.header('Cache-Control', 'no-store');
+            if (req.headers.origin && req.headers.origin !== deps.origin) {
+                return reply.code(403).send({ error: '请求来源无效', code: 'invalid_origin' });
+            }
+        });
+
+        scope.setErrorHandler((error, _req, reply) => {
+            if (error instanceof AccessError) {
+                return reply.code(error.status).send({ error: error.message, code: error.code, ...(error.details ?? {}) });
+            }
+            if (error instanceof z.ZodError) {
+                return reply.code(400).send({ error: '输入参数格式无效', code: 'invalid_input' });
+            }
+            const statusCode = (error as { statusCode?: number } | null)?.statusCode;
+            if (statusCode && statusCode >= 400 && statusCode < 500) {
+                return reply.code(statusCode).send({ error: '输入无效', code: 'invalid_input' });
+            }
+            return reply.code(500).send({ error: '社区荣誉服务暂时不可用，请稍后重试', code: 'honors_error' });
+        });
+
+        const requireAuth = async (req: FastifyRequest, allowedKinds: readonly string[]) => {
+            const verified = await deps.verifyToken(bearerToken(req));
+            if (!verified) throw new AccessError(401, 'auth_required', '请先登录 Yulor');
+            if (!allowedKinds.includes(verified.kind)) {
+                throw new AccessError(403, 'web_required', '此操作仅允许通过 Yulor 网页端或管理员设备凭据执行');
+            }
+            const account = await deps.loadAccountRole(verified.userId);
+            if (!account || !account.enabled) {
+                throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
+            }
+            if (account.role !== 'admin' && await isPendingApprovalBlocked(account.id, async () => account.role)) {
+                throw new AccessError(403, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE);
+            }
+            return { ...account, tokenKind: verified.kind, tokenExtras: verified.extras };
+        };
+
+        /**
+         * Compact public honor directory & community feature switches powering avatars, badges,
+         * Steam mini cards, and navigation visibility across the app.
+         */
+        scope.get('/v1/lmc/honors/directory', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看成员荣誉目录');
+            }
+            const query = directoryQuerySchema.parse(req.query ?? {});
+            const stateBefore = honorStore.readForDisplay();
+            const communityConfig = stateBefore.communityConfig;
+            const nowMs = now();
+            if (!communityConfig.honorsEnabled) {
+                return {
+                    generatedAt: nowMs,
+                    totalMembers: 0,
+                    communityConfig,
+                    achievements: PERMANENT_ACHIEVEMENTS,
+                    specialMedals: listAllSpecialMedals(stateBefore),
+                    honorFrames: HONOR_FRAMES,
+                    shopItems: POINTS_SHOP_ITEMS,
+                    seasonalFrameSkins: SEASONAL_FRAME_SKINS,
+                    rarity: {},
+                    members: {},
+                    viewer: {
+                        accountId: actor.id,
+                        canManage: actor.role === 'admin',
+                    },
+                } satisfies HonorDirectoryResponse;
+            }
+            if (deps.ensureSynced) {
+                try {
+                    await deps.ensureSynced();
+                } catch {
+                    // Display persisted honors even if board warmup is temporarily unavailable.
+                }
+            }
+            const members = await deps.listMembers();
+            const state = honorStore.readForDisplay();
+            const medals = listAllSpecialMedals(state);
+            const medalMap = buildSpecialMedalMap(medals);
+            const rarity = computeGlobalRarity(state, members.map((m) => m.id), medals);
+            const currentWeekKey = resolveCheerWeekKey(nowMs, query.tzOffsetMinutes);
+            const cheers = summarizeCheers({
+                window: resolveLeaderboardWindow('all', nowMs, query.tzOffsetMinutes),
+                currentWeekKey,
+            });
+
+            const memberViews: Record<string, PublicMemberHonorView> = {};
+            for (const member of members) {
+                const record = state.members[member.id];
+                const resolved = resolveMemberCosmetics(record, medals, record?.highestTierLevel ?? 1);
+                const unlockedCount = computeUnlockedBadgeIds(record, medalMap).size;
+                const featuredBadge = resolved.featuredBadgeId ? toBadgeView(resolved.featuredBadgeId, record, rarity) : null;
+                const showcaseBadges = resolved.showcaseBadgeIds
+                    .map((id) => toBadgeView(id, record, rarity))
+                    .filter((item): item is PublicShowcaseBadgeView => Boolean(item));
+                const cheer = cheers.get(member.id);
+                memberViews[member.id] = {
+                    accountId: member.id,
+                    displayName: member.displayName,
+                    avatarUrl: typeof member.avatarUrl === 'string' && member.avatarUrl.trim() ? member.avatarUrl.trim() : null,
+                    department: member.department,
+                    highestTierLevel: record?.highestTierLevel ?? 1,
+                    equippedFrameId: resolved.frameId,
+                    featuredBadgeId: resolved.featuredBadgeId,
+                    featuredBadge,
+                    showcaseBadges,
+                    equippedTitle: resolved.title,
+                    equippedBannerId: resolved.bannerId,
+                    totalUnlockedCount: unlockedCount,
+                    cheerCount: cheer?.totalCount ?? 0,
+                    cheeredByMe: member.id !== actor.id && Boolean(cheer?.currentWeekFromIds.includes(actor.id)),
+                };
+            }
+
+            const response: HonorDirectoryResponse = {
+                generatedAt: nowMs,
+                totalMembers: members.length,
+                communityConfig: state.communityConfig,
+                achievements: PERMANENT_ACHIEVEMENTS,
+                specialMedals: medals,
+                honorFrames: HONOR_FRAMES,
+                shopItems: POINTS_SHOP_ITEMS,
+                seasonalFrameSkins: SEASONAL_FRAME_SKINS,
+                rarity,
+                members: memberViews,
+                viewer: {
+                    accountId: actor.id,
+                    canManage: actor.role === 'admin',
+                },
+            };
+            return response;
+        });
+
+        /** Full personal wardrobe, achievement hall, points wallet, shop ownership, and community config. */
+        scope.get('/v1/lmc/honors/me', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (deps.ensureSynced) {
+                try {
+                    await deps.ensureSynced();
+                } catch {
+                    // Best-effort sync before personal wardrobe view.
+                }
+            }
+            const members = await deps.listMembers();
+            const state = honorStore.readForDisplay();
+            const medals = listAllSpecialMedals(state);
+            const medalMap = buildSpecialMedalMap(medals);
+            const rarity = computeGlobalRarity(state, members.map((m) => m.id), medals);
+            const record = state.members[actor.id];
+            const highestTierLevel = record?.highestTierLevel ?? 1;
+            const resolved = resolveMemberCosmetics(record, medals, highestTierLevel);
+            const unlockedFrames = computeUnlockedCustomFrameIds(record, medalMap, highestTierLevel);
+            const unlockedTitles = computeUnlockedTitleIds(record, medalMap, highestTierLevel);
+            const unlockedBanners = computeUnlockedBannerIds(record);
+            const wallet: MemberPointsWallet = computeMemberWallet(record);
+
+            return {
+                accountId: actor.id,
+                canManage: actor.role === 'admin',
+                communityConfig: state.communityConfig,
+                highestTierLevel,
+                totalMembers: members.length,
+                wallet,
+                cosmetics: resolved,
+                achievements: PERMANENT_ACHIEVEMENTS.map((def) => {
+                    const unlock = record?.achievements[def.id];
+                    const r = rarity[def.id];
+                    return {
+                        ...def,
+                        unlocked: Boolean(unlock),
+                        unlockedAt: unlock?.unlockedAt ?? null,
+                        rarityPercent: r?.rarityPercent ?? 0,
+                        unlockedCount: r?.unlockedCount ?? 0,
+                        isRare: Boolean(r?.isRare),
+                    };
+                }),
+                specialMedals: medals.map((def) => {
+                    const grant = record?.specialGrants[def.id];
+                    const r = rarity[def.id];
+                    return {
+                        ...def,
+                        unlocked: Boolean(grant),
+                        grantedAt: grant?.grantedAt ?? null,
+                        note: grant?.note ?? null,
+                        rarityPercent: r?.rarityPercent ?? 0,
+                        unlockedCount: r?.unlockedCount ?? 0,
+                        isRare: Boolean(r?.isRare),
+                    };
+                }),
+                honorFrames: HONOR_FRAMES.map((def) => ({
+                    ...def,
+                    unlocked: unlockedFrames.has(def.id),
+                })),
+                shopItems: POINTS_SHOP_ITEMS.map((item) => {
+                    const owned = record?.redeemedItems[item.id];
+                    return {
+                        ...item,
+                        owned: Boolean(owned),
+                        redeemedAt: owned?.redeemedAt ?? null,
+                    };
+                }),
+                banners: POINTS_SHOP_ITEMS.filter((item) => item.kind === 'banner').map((item) => ({
+                    id: item.cosmeticId as ShopBannerId,
+                    shopItemId: item.id,
+                    nameZh: item.nameZh,
+                    nameEn: item.nameEn,
+                    cost: item.cost,
+                    unlocked: unlockedBanners.has(item.cosmeticId as ShopBannerId),
+                })),
+                seasonalFrameSkins: SEASONAL_FRAME_SKINS,
+                titles: listAllTitles(medals).map((def) => ({
+                    ...def,
+                    unlocked: unlockedTitles.has(def.id),
+                })),
+            };
+        });
+
+        /** Updates the signed-in member's public avatar frame, featured badge, showcase badges, title, and banner. */
+        scope.put('/v1/lmc/honors/me/cosmetics', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const cfg = honorStore.getCommunityConfig();
+            if (!cfg.honorsEnabled && !cfg.holidayFramesEnabled) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭社区装扮功能');
+            }
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            const body = updateCosmeticsSchema.parse(req.body ?? {});
+            if (!cfg.honorsEnabled && (body.featuredBadgeId !== undefined || body.showcaseBadgeIds !== undefined || body.titleId !== undefined || body.bannerId !== undefined || (body.frameId !== undefined && (body.frameId.startsWith('honor:') || body.frameId.startsWith('shop:'))))) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭成就与荣誉装扮功能');
+            }
+            if (deps.ensureSynced) {
+                try {
+                    await deps.ensureSynced();
+                } catch {
+                    // Proceed with persisted unlocks.
+                }
+            }
+            const cosmetics = honorStore.updateMemberCosmetics({
+                accountId: actor.id,
+                ...(body.frameId !== undefined ? { frameId: body.frameId } : {}),
+                ...(body.featuredBadgeId !== undefined ? { featuredBadgeId: body.featuredBadgeId } : {}),
+                ...(body.showcaseBadgeIds !== undefined ? { showcaseBadgeIds: body.showcaseBadgeIds } : {}),
+                ...(body.titleId !== undefined ? { titleId: body.titleId } : {}),
+                ...(body.bannerId !== undefined ? { bannerId: body.bannerId } : {}),
+                nowMs: now(),
+            });
+            return { success: true, cosmetics };
+        });
+
+        /** Redeems a Points Shop cosmetic using spendable points (never decreases historical leaderboard points). */
+        scope.post('/v1/lmc/honors/me/shop/redeem', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            const body = redeemShopSchema.parse(req.body ?? {});
+            if (deps.ensureSynced) {
+                try {
+                    await deps.ensureSynced();
+                } catch {
+                    // Use persisted earnedPoints high-water mark if board warmup fails.
+                }
+            }
+            const result = honorStore.redeemShopItem({
+                accountId: actor.id,
+                itemId: body.itemId,
+                autoEquip: body.autoEquip,
+                nowMs: now(),
+            });
+            return { success: true, ...result };
+        });
+
+        /** Admin: updates community feature toggles (leaderboard, honors, points shop, holiday frames, feedback board). */
+        scope.put('/v1/lmc/honors/admin/community-config', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const patch = updateCommunityConfigSchema.parse(req.body ?? {});
+            const communityConfig = honorStore.updateCommunityConfig({
+                actorId: actor.id,
+                patch,
+                nowMs: now(),
+            });
+            invalidateLeaderboardBoardCache();
+            return { success: true, communityConfig };
+        });
+
+        /** Admin: lists all special/anniversary medals, recipients, team member options, and recent audit events. */
+        scope.get('/v1/lmc/honors/admin/medals', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const members = await deps.listMembers();
+            const memberById = new Map(members.map((m) => [m.id, m]));
+            const state = honorStore.readForDisplay();
+            const medals = listAllSpecialMedals(state);
+
+            return {
+                communityConfig: state.communityConfig,
+                medals: medals.map((medal) => {
+                    const recipients: Array<{
+                        accountId: string;
+                        displayName: string;
+                        department: string | null;
+                        grantedAt: number;
+                        note: string | null;
+                    }> = [];
+                    for (const [accountId, rec] of Object.entries(state.members)) {
+                        const grant = rec.specialGrants[medal.id];
+                        if (!grant) continue;
+                        const m = memberById.get(accountId);
+                        if (!m) continue;
+                        recipients.push({
+                            accountId,
+                            displayName: m.displayName,
+                            department: m.department?.topDeptName ?? null,
+                            grantedAt: grant.grantedAt,
+                            note: grant.note ?? null,
+                        });
+                    }
+                    recipients.sort((a, b) => b.grantedAt - a.grantedAt || a.displayName.localeCompare(b.displayName));
+                    return { ...medal, recipients };
+                }),
+                members: members.map((m) => ({
+                    id: m.id,
+                    displayName: m.displayName,
+                    avatarUrl: m.avatarUrl ?? null,
+                    department: m.department?.topDeptName ?? null,
+                })),
+                honorFrames: HONOR_FRAMES,
+                auditLog: state.auditLog.slice(-50).reverse(),
+            };
+        });
+
+        /** Admin: creates a new custom special or anniversary medal definition. */
+        scope.post('/v1/lmc/honors/admin/medals', { bodyLimit: 32 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const body = createMedalSchema.parse(req.body ?? {});
+        const createMedalRes = honorStore.createSpecialMedal({
+                actorId: actor.id,
+                slug: body.slug,
+                category: body.category,
+                icon: body.icon,
+                style: body.style,
+                nameZh: body.nameZh,
+                nameEn: body.nameEn,
+                descriptionZh: body.descriptionZh,
+                descriptionEn: body.descriptionEn,
+                grantsFrameId: body.grantsFrameId as HonorFrameId | null,
+                titleZh: body.titleZh,
+                titleEn: body.titleEn,
+                nowMs: now(),
+            });
+            return { success: true, medal: createMedalRes };
+        });
+
+        /** Admin: edits a custom special/anniversary medal definition. */
+        scope.patch('/v1/lmc/honors/admin/medals/:medalId', { bodyLimit: 32 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const { medalId } = req.params as { medalId: string };
+            const body = updateMedalSchema.parse(req.body ?? {});
+            const medal = honorStore.updateSpecialMedal({
+                actorId: actor.id,
+                medalId,
+                ...(body.category !== undefined ? { category: body.category } : {}),
+                ...(body.icon !== undefined ? { icon: body.icon } : {}),
+                ...(body.style !== undefined ? { style: body.style } : {}),
+                ...(body.nameZh !== undefined ? { nameZh: body.nameZh } : {}),
+                ...(body.nameEn !== undefined ? { nameEn: body.nameEn } : {}),
+                ...(body.descriptionZh !== undefined ? { descriptionZh: body.descriptionZh } : {}),
+                ...(body.descriptionEn !== undefined ? { descriptionEn: body.descriptionEn } : {}),
+                ...(body.grantsFrameId !== undefined ? { grantsFrameId: body.grantsFrameId as HonorFrameId | null } : {}),
+                ...(body.titleZh !== undefined ? { titleZh: body.titleZh } : {}),
+                ...(body.titleEn !== undefined ? { titleEn: body.titleEn } : {}),
+                nowMs: now(),
+            });
+            return { success: true, medal };
+        });
+
+        /** Admin: deletes a custom special/anniversary medal and cleans up member grants/cosmetics. */
+        scope.delete('/v1/lmc/honors/admin/medals/:medalId', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const { medalId } = req.params as { medalId: string };
+            honorStore.deleteSpecialMedal({ actorId: actor.id, medalId, nowMs: now() });
+            return { success: true };
+        });
+
+        /** Admin: batch-grants a built-in or custom special medal to one or more active members. */
+        scope.post('/v1/lmc/honors/admin/medals/:medalId/grants', { bodyLimit: 64 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const { medalId } = req.params as { medalId: string };
+            const body = grantMedalSchema.parse(req.body ?? {});
+            const members = await deps.listMembers();
+            const activeIds = new Set(members.map((m) => m.id));
+            const unknown = body.accountIds.filter((id) => !activeIds.has(id));
+            if (unknown.length > 0) {
+                throw new AccessError(404, 'member_not_found', '包含无效或已停用的团队成员');
+            }
+            const result = honorStore.grantSpecialMedal({
+                actorId: actor.id,
+                medalId,
+                accountIds: body.accountIds,
+                note: body.note,
+                nowMs: now(),
+            });
+            return { success: true, ...result };
+        });
+
+        /** Admin: revokes a special medal from one member and cleans up locked cosmetics. */
+        scope.delete('/v1/lmc/honors/admin/medals/:medalId/grants/:accountId', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const { medalId, accountId } = req.params as { medalId: string; accountId: string };
+            const result = honorStore.revokeSpecialMedal({
+                actorId: actor.id,
+                medalId,
+                accountId,
+                nowMs: now(),
+            });
+            return { success: true, ...result };
+        });
+    });
+}

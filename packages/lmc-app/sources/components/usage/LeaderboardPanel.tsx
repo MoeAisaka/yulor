@@ -55,7 +55,7 @@ import {
 import { leaderboardTierName, TierBadge } from './leaderboard/ChaseBar';
 import { dimensionCardInfo } from './leaderboard/DimensionCards';
 import { FlexCardModal } from './leaderboard/FlexCardModal';
-import { MemberAvatar } from './leaderboard/MemberAvatar';
+import { HonorMemberAvatar, HonorNameBadge } from '@/components/lmc/honors/LeaderboardHonors';
 import { Podium } from './leaderboard/Podium';
 import { ProfileCard, type ProfileMode } from './leaderboard/ProfileCard';
 import { formatBoardValue, leaderboardArchetypeLabel, leaderboardAxisColors, leaderboardBoardColor } from './leaderboard/leaderboardTheme';
@@ -283,10 +283,11 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
                     <Text style={[styles.rowRank, { color: rankColor }]}>{rank}</Text>
                     <RankDeltaBadge delta={entry.rankDelta} testID={`leaderboard-delta-${entry.accountId}`} />
                 </View>
-                <MemberAvatar name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={38} testID={`leaderboard-avatar-${entry.accountId}`} />
+                <HonorMemberAvatar accountId={entry.accountId} name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={38} testID={`leaderboard-avatar-${entry.accountId}`} />
                 <View style={styles.nameCol}>
                     <View style={styles.rowTitle}>
                         <Text numberOfLines={1} style={[styles.rowName, { color: theme.colors.text }]}>{entry.displayName}</Text>
+                        {!narrow ? <HonorNameBadge accountId={entry.accountId} /> : null}
                         {entry.isMe ? (
                             <View style={[styles.meTag, { borderColor: palette.champagneBorder }]}>
                                 <Text style={[styles.meTagText, { color: palette.champagneInk }]}>{t('lmc.leaderboard.me')}</Text>

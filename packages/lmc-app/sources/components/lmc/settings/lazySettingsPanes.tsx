@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { uiFont, uiSpace, uiSettingsFont, uiSettingsCardRadius } from '@/components/ui/tokens';
 import { t } from '@/text';
+import { isStaleChunkLoadError, reloadForFreshBundle, staleChunkCopy } from '@/utils/lmc/chunkLoadRecovery';
 import { usePaneInset } from './flatSettings';
 import { SettingsButton } from './settingsPrimitives';
 
@@ -71,16 +72,22 @@ class PaneErrorBoundary extends React.Component<{ onRetry: () => void; children:
         if (error === null) return this.props.children;
         // Only a failed download is ours to explain; a crash inside the pane is a real bug.
         if (!(error instanceof PaneLoadError)) throw error;
-        return <PaneLoadFailed onRetry={this.props.onRetry} />;
+        return <PaneLoadFailed stale={isStaleChunkLoadError(error)} onRetry={this.props.onRetry} />;
     }
 }
 
-function PaneLoadFailed({ onRetry }: { onRetry: () => void }) {
+function PaneLoadFailed({ stale, onRetry }: { stale: boolean; onRetry: () => void }) {
     const { theme } = useUnistyles();
+    const copy = staleChunkCopy();
     return (
         <View testID="settings-pane-load-failed" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: uiSpace.md, padding: uiSpace.xl }}>
-            <Text style={{ ...uiSettingsFont.body, color: theme.colors.textSecondary, textAlign: 'center' }}>{t('lmc.menu.retryHint')}</Text>
-            <SettingsButton label={t('common.retry')} onPress={onRetry} testID="settings-pane-retry" />
+            <Text style={{ ...uiSettingsFont.body, color: theme.colors.textSecondary, textAlign: 'center' }}>
+                {stale ? copy.body : t('lmc.menu.retryHint')}
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
+                {stale ? <SettingsButton label={copy.reload} onPress={reloadForFreshBundle} testID="settings-pane-reload" /> : null}
+                <SettingsButton label={t('common.retry')} onPress={onRetry} testID="settings-pane-retry" />
+            </View>
         </View>
     );
 }
@@ -109,6 +116,7 @@ const loaders = {
     sharing: paneLoader<React.ComponentProps<typeof import('../ResourceSharingDialog').ResourceSharingDialog>>(() => import('../ResourceSharingDialog').then((m) => m.ResourceSharingDialog)),
     sharingList: paneLoader<{ ownerId?: string; onClose?: () => void }>(() => import('../ResourceSharingDialog').then((m) => m.ResourceSharingList)),
     holidayFrames: paneLoader<{ embedded?: boolean }>(() => import('./HolidayFrameMenu').then((m) => m.HolidayFrameMenu)),
+    community: paneLoader<object>(() => import('./CommunityFeaturesPane').then((m) => m.CommunityFeaturesPane)),
     changelog: paneLoader<{ onClose?: () => void }>(() => import('../ChangelogDialog').then((m) => m.ChangelogDialog)),
     machine: paneLoader<{ machineId: string; onClose?: () => void }>(() => import('../MachineDialog').then((m) => m.MachineDialog)),
 };
@@ -121,6 +129,7 @@ export const LazyLanSshGuideDialog = lazyPane(loaders.lanSsh);
 export const LazyResourceSharingDialog = lazyPane(loaders.sharing);
 export const LazyResourceSharingList = lazyPane(loaders.sharingList);
 export const LazyHolidayFrameMenu = lazyPane(loaders.holidayFrames);
+export const LazyCommunityFeaturesPane = lazyPane(loaders.community);
 export const LazyChangelogDialog = lazyPane(loaders.changelog);
 export const LazyMachineDialog = lazyPane(loaders.machine);
 
@@ -128,6 +137,7 @@ export const LazyMachineDialog = lazyPane(loaders.machine);
 const SECTION_PANES: Record<string, Array<keyof typeof loaders>> = {
     access: ['access'],
     marketplace: ['marketplace'],
+    community: ['community'],
     members: ['members', 'sharingList'],
     devices: ['devices', 'lanSsh', 'machine'],
     account: ['sharingList', 'sharing', 'holidayFrames'],

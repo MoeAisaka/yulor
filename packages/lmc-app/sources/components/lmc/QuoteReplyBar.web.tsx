@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
 import { t } from '@/text';
 import { Modal } from '@/modal';
+import { handleStaleChunkError } from '@/utils/lmc/chunkLoadRecovery';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { canCopyImage } from '@/components/markdown/tableCopy';
 import {
@@ -390,15 +391,26 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                         {
                             text: t('lmc.messageImage.saveImage'),
                             onPress: () => {
-                                void import('@/utils/messageImage.web').then((mod) => mod.downloadMessageImage(blob));
+                                void import('@/utils/messageImage.web')
+                                    .then((mod) => mod.downloadMessageImage(blob))
+                                    .catch((err) => {
+                                        if (!handleStaleChunkError(err, Modal.alert)) {
+                                            Modal.alert(
+                                                t('lmc.messageImage.failedTitle'),
+                                                err instanceof Error ? err.message : t('lmc.messageImage.retryLater'),
+                                            );
+                                        }
+                                    });
                             },
                         },
                     ]);
                 } catch (error) {
-                    Modal.alert(
-                        t('lmc.messageImage.failedTitle'),
-                        error instanceof Error ? error.message : t('lmc.messageImage.retryLater'),
-                    );
+                    if (!handleStaleChunkError(error, Modal.alert)) {
+                        Modal.alert(
+                            t('lmc.messageImage.failedTitle'),
+                            error instanceof Error ? error.message : t('lmc.messageImage.retryLater'),
+                        );
+                    }
                 }
             } finally {
                 imageBusyRef.current = false;

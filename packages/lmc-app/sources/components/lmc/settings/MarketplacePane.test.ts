@@ -256,6 +256,7 @@ const {
 });
 
 const mockPlatform = vi.hoisted(() => ({ OS: 'ios' }));
+vi.mock('../honors/MemberIdentityChip', () => ({ MemberIdentityChip: (props: { name: string }) => props.name }));
 vi.mock('react-native', () => ({
     View: 'View',
     ScrollView: 'ScrollView',

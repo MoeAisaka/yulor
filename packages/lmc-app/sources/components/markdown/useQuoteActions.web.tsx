@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { useUnistyles } from 'react-native-unistyles';
 import { showToast } from '../lmc/Toast';
 import { t } from '@/text';
+import { isStaleChunkLoadError, staleChunkCopy } from '@/utils/lmc/chunkLoadRecovery';
 import { writePlainTextToClipboard, writeRichTextToClipboard } from '@/utils/lmc/richClipboard';
 import { quoteImageName, quoteMarkdown, quotePlainText, quoteRichHtml, type CopyAction, type QuoteActions, type QuoteSource } from './quoteCopy';
 import { canCopyImage, copyTableImage, saveImageFile } from './tableCopy';
@@ -98,8 +99,12 @@ export function useQuoteActions(source: QuoteSource, enabled: boolean, renderCar
                 await image;
                 if (!mounted.current) return;
                 if (await saveImageFile(image, quoteImageName(source))) report('image', true, t('markdown.imageSaved'), t('markdown.imageSaved'));
-            } catch {
-                report('image', false, '', '');
+            } catch (error) {
+                if (isStaleChunkLoadError(error)) {
+                    showToast(staleChunkCopy().toast, 'error');
+                } else {
+                    report('image', false, '', '');
+                }
             } finally {
                 busy.current = false;
                 if (mounted.current) setJob(null);
