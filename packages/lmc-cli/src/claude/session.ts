@@ -29,7 +29,9 @@ export class Session {
     /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
     marketplaceCatalogPrompt?: string;
     /** Optional throttled turn-start Marketplace delta check (returns one-shot notice only when changed). */
-    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>;
+    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean; isRoutineTurn?: boolean }) => Promise<string | null>;
+    /** Optional one-shot startup peer awareness prompt for native PTY launches. */
+    resolveStartupPeerPrompt?: () => Promise<string | null>;
     /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
     readonly isSharedAccount: boolean;
     /** Optional live Autopilot Mission runtime attached strictly for mission-gated sessions. */
@@ -94,7 +96,9 @@ export class Session {
         /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
         marketplaceCatalogPrompt?: string,
         /** Optional throttled turn-start Marketplace delta check (returns one-shot notice only when changed). */
-        checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>,
+        checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean; isRoutineTurn?: boolean }) => Promise<string | null>,
+        /** Optional one-shot startup peer awareness prompt for native PTY launches. */
+        resolveStartupPeerPrompt?: () => Promise<string | null>,
         /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
         isSharedAccount?: boolean,
         /** Optional live Autopilot Mission runtime attached strictly for mission-gated sessions. */
@@ -119,6 +123,7 @@ export class Session {
         this.jsRuntime = opts.jsRuntime ?? 'node';
         this.marketplaceCatalogPrompt = opts.marketplaceCatalogPrompt;
         this.checkMarketplaceDelta = opts.checkMarketplaceDelta;
+        this.resolveStartupPeerPrompt = opts.resolveStartupPeerPrompt;
         this.isSharedAccount = Boolean(opts.isSharedAccount);
         this.missionRuntime = opts.missionRuntime ?? null;
         this.dynamicMission = opts.dynamicMission ?? null;

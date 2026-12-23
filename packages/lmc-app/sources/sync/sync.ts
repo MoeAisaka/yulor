@@ -87,6 +87,7 @@ import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
 import { resolveControlHandoffDirection } from './controlHandoff';
 import { resolveMessageModeMeta, UnsupportedPermissionModeError } from './messageMeta';
+import { resolveOutboundPeerMeta, setSessionPeerCollaborationLocked, syncLockedSessionPeerIsolation } from './peerCollaboration';
 import { getSessionPolicyContext } from './accountPolicyContext';
 import { applyPlatformNotice, configurePlatformStatus, reportPlatformConnection, reportSessionsSynced } from './platformNotice';
 import { checkWebReleaseNow } from '@/utils/lmc/webRelease';
@@ -1166,6 +1167,12 @@ class Sync {
             sentFrom = 'web'; // fallback
         }
 
+        const currentSettings = storage.getState().settings;
+        if (currentSettings.lockedSessionIds.includes(sessionId) && session.metadata?.peerCollaborationLocked !== true) {
+            void setSessionPeerCollaborationLocked(sessionId, true).catch(() => {});
+        }
+        const outboundPeerMeta = resolveOutboundPeerMeta(session, currentSettings);
+
         // Create user message content with metadata
         const content: RawRecord = {
             role: 'user',
@@ -1182,7 +1189,7 @@ class Sync {
                 // turning it off stops costing tokens from the next message on.
                 appendSystemPrompt: [
                     systemPrompt,
-                    interactiveAnswersPrompt(storage.getState().settings.interactiveAnswers),
+                    interactiveAnswersPrompt(currentSettings.interactiveAnswers),
                     '# Inline Image Previews\nWhen referencing a generated image, chart, or screenshot for the user to inspect, embed it directly with Markdown image syntax (`![brief caption](/absolute/path/to/image.png)` or an HTTPS/saved-file URL) so the client displays an inline preview automatically.',
                 ].filter(Boolean).join('\n\n'),
                 ...(modeMeta.permissionMode !== undefined ? { permissionMode: modeMeta.permissionMode } : {}),
@@ -1193,7 +1200,8 @@ class Sync {
                 ...(intent ? { intent } : {}),
                 ...(queueKey ? { queueKey } : {}),
                 ...(options?.routineId ? { routineId: options.routineId } : {}),
-                ...(options?.nativeQuestionAnswer ? { nativeQuestionAnswer: options.nativeQuestionAnswer } : {})
+                ...(options?.nativeQuestionAnswer ? { nativeQuestionAnswer: options.nativeQuestionAnswer } : {}),
+                ...outboundPeerMeta,
             }
         };
         const encryptedRawRecord = await encryption.encryptRawRecord(content);
@@ -1231,12 +1239,21 @@ class Sync {
     }
 
     /** Server sent us settings — merge any pending local changes on top, then apply as one update. */
+    private serverSettingsHydrated = false;
     private applyServerSettings = (serverSettings: Settings, version: number) => {
+        this.serverSettingsHydrated = true;
         const merged = Object.keys(this.pendingSettings).length > 0
             ? applySettings(serverSettings, this.pendingSettings)
             : serverSettings;
         storage.getState().applySettings(merged, version);
         this.scheduleOwnedSessionNameBackfill();
+        this.scheduleLockedPeerIsolationBackfill();
+    }
+
+    private scheduleLockedPeerIsolationBackfill = () => {
+        if (!this.serverSettingsHydrated) return;
+        const latest = storage.getState();
+        void syncLockedSessionPeerIsolation(latest.sessions, latest.settings?.lockedSessionIds).catch(() => {});
     }
 
     private scheduleOwnedSessionNameBackfill = () => {
@@ -1649,6 +1666,7 @@ class Sync {
             thinkingAt: s.active ? (current[s.id]?.thinkingAt ?? 0) : 0,
         })));
         this.scheduleOwnedSessionNameBackfill();
+        this.scheduleLockedPeerIsolationBackfill();
         log.log(`📥 fetchSessions completed - processed ${decryptedSessions.length} sessions`);
 
     }

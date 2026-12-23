@@ -319,6 +319,8 @@ export const zhHans: TranslationStructure = {
     },
 
     settingsFeatures: {
+        peerAwareness: '跨会话协同感知',
+        peerAwarenessSubtitle: '让会话了解你的其他会话在做什么，并在两个会话处理同一文件夹时提醒。',
         // Features settings screen
         experiments: '实验功能',
         experimentsDescription: '启用仍在开发中的实验功能。这些功能可能不稳定或会在没有通知的情况下改变。',
@@ -3253,6 +3255,12 @@ export const zhHans: TranslationStructure = {
             searchNoMatch: '0 / 0',
             lockSession: '锁定会话',
             unlockSession: '取消锁定',
+            peerIsolate: '设为私密隔离',
+            peerRejoin: '取消私密隔离',
+            peerIsolatedToast: '已私密隔离，其他会话不再感知它',
+            peerRejoinedToast: '其他会话可以重新感知它',
+            peerStillLockedToast: '会话仍处于锁定状态，继续保持隐藏',
+            peerIsolatedBadge: '已对其他会话私密',
             lockedChatsTitle: ({ count }: { count: number }) => `已锁定会话（${count}）`,
             lockedChatsUnlocked: '已解锁私密会话',
             lockedChatsRelock: '立即上锁',

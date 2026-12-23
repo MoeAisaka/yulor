@@ -55,7 +55,9 @@ interface LoopOptions {
     /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
     marketplaceCatalogPrompt?: string
     /** Optional throttled turn-start Marketplace delta check (returns one-shot notice only when changed). */
-    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>
+    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean; isRoutineTurn?: boolean }) => Promise<string | null>
+    /** Optional one-shot startup peer awareness prompt for native PTY launches. */
+    resolveStartupPeerPrompt?: () => Promise<string | null>
     /** True when this session belongs to a shared member account (native runtime OR legacy session override). */
     isSharedAccount?: boolean
     /** Optional live Autopilot Mission runtime attached strictly for mission-gated sessions. */
@@ -88,6 +90,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
         jsRuntime: opts.jsRuntime,
         marketplaceCatalogPrompt: opts.marketplaceCatalogPrompt,
         checkMarketplaceDelta: opts.checkMarketplaceDelta,
+        resolveStartupPeerPrompt: opts.resolveStartupPeerPrompt,
         isSharedAccount: opts.isSharedAccount,
         missionRuntime: opts.missionRuntime,
         dynamicMission: opts.dynamicMission,

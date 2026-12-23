@@ -128,6 +128,7 @@ describe('session action shortcuts', () => {
             'open-split',
             'open-new-tab',
             'lock-session',
+            'toggle-peer-isolation',
             'archive',
         ]);
     });

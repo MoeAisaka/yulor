@@ -228,6 +228,7 @@ describe('settings', () => {
                 voiceBypassToken: false,
                 preferredLanguage: null,
                 interactiveAnswers: 'auto',
+                peerSessionAwareness: true,
                 recentMachinePaths: [],
                 lastUsedAgent: null,
                 lastUsedPermissionMode: null,

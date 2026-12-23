@@ -102,6 +102,7 @@ import {
 import { migrateCodexThreadIfAbsent } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import { createBoundLanWorkspacePromptTracker } from '@/daemon/boundLanWorkspace';
+import { createPeerSessionAwarenessPromptTracker, normalizeExcludedSessionIds } from '@/daemon/peerSessionAwareness';
 import {
     applyLastKnownGoodMcpSnapshot,
     applyManagedMarketplaceEnv,
@@ -507,6 +508,8 @@ export async function runCodex(opts: {
             : 'Codex 已接收补充回复，将在当前工作中处理。';
     };
     let currentAppendSystemPrompt: string | undefined = undefined;
+    let currentPeerAwareness = true;
+    let currentPeerExcludedSessionIds: string[] = [];
 
     const resetCurrentModeDefaults = () => {
         // Reset permission mode and prompts to what the session was launched
@@ -554,6 +557,14 @@ export async function runCodex(opts: {
         }
 
         let messageAppendSystemPrompt = currentAppendSystemPrompt;
+        if (message.meta && typeof message.meta.peerAwareness === 'boolean') {
+            currentPeerAwareness = message.meta.peerAwareness;
+            if (message.meta.peerAwareness) {
+                currentPeerExcludedSessionIds = normalizeExcludedSessionIds(message.meta.peerExcludedSessionIds);
+            }
+        } else if (message.meta && Array.isArray(message.meta.peerExcludedSessionIds)) {
+            currentPeerExcludedSessionIds = normalizeExcludedSessionIds(message.meta.peerExcludedSessionIds);
+        }
         if (message.meta?.hasOwnProperty('appendSystemPrompt')) {
             messageAppendSystemPrompt = message.meta.appendSystemPrompt || undefined;
             currentAppendSystemPrompt = messageAppendSystemPrompt;
@@ -1635,7 +1646,7 @@ export async function runCodex(opts: {
         return {
             machine: meta?.name || meta?.host || machineId,
             engine: 'Codex',
-            title: meta?.summary?.text || meta?.path?.split('/').pop() || 'session',
+            title: meta?.summary?.text || meta?.path?.split(/[\\/]/).pop() || 'session',
             path: meta?.path,
         };
     }, async (config, metadata) => {
@@ -1649,6 +1660,7 @@ export async function runCodex(opts: {
         }
     }, {
         isBusy: () => thinking,
+        isGroupBot: marketplaceBundle?.groupSafeOnly === true,
         onTaskDelivered: (task) => {
             failures?.noteTaskDelivered(task);
             unreportedTurnGuard?.noteTaskDelivered(task);
@@ -1812,6 +1824,11 @@ export async function runCodex(opts: {
     let fileDeliveryInstructionsInjected = false;
     let marketplaceCatalogInjected = false;
     const boundLanWorkspaceTracker = createBoundLanWorkspacePromptTracker();
+    const peerSessionTracker = createPeerSessionAwarenessPromptTracker({
+        currentSessionId: session.sessionId,
+        currentMachine: machineId,
+        listPeers: () => agentMail.mail.list(),
+    });
 
     try {
         logger.debug('[codex]: client.connect begin');
@@ -1932,6 +1949,7 @@ export async function runCodex(opts: {
                 fileDeliveryInstructionsInjected = false;
                 marketplaceCatalogInjected = false;
                 boundLanWorkspaceTracker.reset();
+                peerSessionTracker.reset();
             }
         }
 
@@ -1997,7 +2015,7 @@ export async function runCodex(opts: {
             }));
         }
 
-        let pending: { message: string; mode: EnhancedMode; isolate: boolean; hash: string; attachments?: PendingAttachment[] } | null = null;
+        let pending: { message: string; mode: EnhancedMode; isolate: boolean; hash: string; attachments?: PendingAttachment[]; isRoutineTurn?: boolean } | null = null;
         let recoveryNoticeSent = false;
 
         while (!shouldExit) {
@@ -2094,7 +2112,7 @@ export async function runCodex(opts: {
                 continue;
             }
 
-            let message: { message: string; mode: EnhancedMode; isolate: boolean; hash: string; attachments?: PendingAttachment[] } | null = pending;
+            let message: { message: string; mode: EnhancedMode; isolate: boolean; hash: string; attachments?: PendingAttachment[]; isRoutineTurn?: boolean } | null = pending;
             pending = null;
             if (!message) {
                 // Capture the current signal to distinguish idle-abort from queue close
@@ -2135,6 +2153,7 @@ export async function runCodex(opts: {
                 fileDeliveryInstructionsInjected = false;
                 marketplaceCatalogInjected = false;
                 boundLanWorkspaceTracker.reset();
+                peerSessionTracker.reset();
                 thinking = false;
                 session.keepAlive(thinking, 'remote');
                 messageBuffer.addMessage('Context was reset', 'status');
@@ -2252,9 +2271,18 @@ export async function runCodex(opts: {
                 const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(session.getMetadata()?.boundLanWorkspace, {
                     allowPromptNotice: !isSlashCommand,
                 });
+                const peerAwarenessNotice = await peerSessionTracker.consumeTurnNotice({
+                    allowPromptNotice: !isSlashCommand,
+                    isRoutineTurn: message.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, message.message)),
+                    enabled: currentPeerAwareness,
+                    metadata: session.getMetadata(),
+                    isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+                    excludedSessionIds: currentPeerExcludedSessionIds,
+                });
                 const combinedPromptParts = [
                     shouldInjectInitialCatalog ? ownerMarketplaceCatalogPrompt : catalogDeltaNotice,
                     boundLanNotice,
+                    peerAwarenessNotice,
                 ].filter((part): part is string => Boolean(part && part.trim()));
                 const turnPrompt = buildCodexTurnPrompt({
                     message: message.message,

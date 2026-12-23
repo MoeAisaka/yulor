@@ -395,7 +395,7 @@ export class MessageQueue2<T> {
      * Wait for messages and return all messages with the same mode as a single string
      * Returns { message: string, mode: T } or null if aborted/closed
      */
-    async waitForMessagesAndGetAsString(abortSignal?: AbortSignal): Promise<{ message: string, mode: T, isolate: boolean, hash: string, attachments?: PendingAttachment[] } | null> {
+    async waitForMessagesAndGetAsString(abortSignal?: AbortSignal): Promise<{ message: string, mode: T, isolate: boolean, hash: string, attachments?: PendingAttachment[], isRoutineTurn?: boolean } | null> {
         while (true) {
             if (abortSignal?.aborted) return null;
             const head = this.queue[0];
@@ -525,7 +525,7 @@ export class MessageQueue2<T> {
     /**
      * Collect a batch of messages with the same mode, respecting isolation requirements
      */
-    private collectBatch(): { message: string, mode: T, hash: string, isolate: boolean, attachments?: PendingAttachment[] } | null {
+    private collectBatch(): { message: string, mode: T, hash: string, isolate: boolean, attachments?: PendingAttachment[], isRoutineTurn?: boolean } | null {
         if (this.queue.length === 0 || this.queue[0].editing) {
             return null;
         }
@@ -533,6 +533,7 @@ export class MessageQueue2<T> {
         const firstItem = this.queue[0];
         const sameModeMessages: string[] = [];
         const collectedAttachments: PendingAttachment[] = [];
+        let isRoutineTurn = false;
         let mode = firstItem.mode;
         let isolate = firstItem.isolate ?? false;
         const targetModeHash = firstItem.modeHash;
@@ -549,6 +550,7 @@ export class MessageQueue2<T> {
         // queue is sequential.
         if (firstItem.isolate || this.queueMode === 'sequential') {
             const item = this.queue.shift()!;
+            if (item.coalesceKey?.startsWith('routine:')) isRoutineTurn = true;
             sameModeMessages.push(item.message + (item.attachmentNote ?? ''));
             if (item.attachments) collectedAttachments.push(...item.attachments);
             logger.debug(`[MessageQueue2] Collected single message (${firstItem.isolate ? 'isolated' : 'sequential'}) with mode hash: ${targetModeHash}`);
@@ -559,6 +561,7 @@ export class MessageQueue2<T> {
                 !this.queue[0].isolate &&
                 !this.queue[0].editing) {
                 const item = this.queue.shift()!;
+                if (item.coalesceKey?.startsWith('routine:')) isRoutineTurn = true;
                 sameModeMessages.push(item.message + (item.attachmentNote ?? ''));
                 if (item.attachments) collectedAttachments.push(...item.attachments);
             }
@@ -575,6 +578,7 @@ export class MessageQueue2<T> {
             hash: targetModeHash,
             isolate,
             attachments: collectedAttachments.length > 0 ? collectedAttachments : undefined,
+            ...(isRoutineTurn ? { isRoutineTurn: true } : {}),
         };
     }
 

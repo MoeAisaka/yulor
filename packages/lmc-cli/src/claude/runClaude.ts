@@ -88,6 +88,7 @@ import {
 import { migrateClaudeSessionIfAbsent } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import { createBoundLanWorkspacePromptTracker } from '@/daemon/boundLanWorkspace';
+import { createPeerSessionAwarenessPromptTracker, normalizeExcludedSessionIds } from '@/daemon/peerSessionAwareness';
 import {
     applyLastKnownGoodMcpSnapshot,
     applyManagedMarketplaceEnv,
@@ -853,11 +854,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         return {
             machine: meta?.name || meta?.host || machineId,
             engine: 'Claude',
-            title: meta?.summary?.text || meta?.path?.split('/').pop() || 'session',
+            title: meta?.summary?.text || meta?.path?.split(/[\\/]/).pop() || 'session',
             path: meta?.path,
         };
     }, undefined, {
         isBusy: () => Boolean(currentSession?.thinking),
+        isGroupBot: marketplaceBundle?.groupSafeOnly === true,
         onTaskDelivered: (task) => {
             failures?.noteTaskDelivered(task);
             unreportedTurnGuard?.noteTaskDelivered(task);
@@ -1212,9 +1214,24 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     });
 
     const boundLanWorkspaceTracker = createBoundLanWorkspacePromptTracker();
+    const peerSessionTracker = createPeerSessionAwarenessPromptTracker({
+        currentSessionId: session.sessionId,
+        currentMachine: machineId,
+        listPeers: () => agentMail.mail.list(),
+    });
+    let currentPeerAwareness = true;
+    let currentPeerExcludedSessionIds: string[] = [];
 
     session.onUserMessage(async (message) => {
         hadUserInteraction = true;
+        if (message.meta && typeof message.meta.peerAwareness === 'boolean') {
+            currentPeerAwareness = message.meta.peerAwareness;
+            if (message.meta.peerAwareness) {
+                currentPeerExcludedSessionIds = normalizeExcludedSessionIds(message.meta.peerExcludedSessionIds);
+            }
+        } else if (message.meta && Array.isArray(message.meta.peerExcludedSessionIds)) {
+            currentPeerExcludedSessionIds = normalizeExcludedSessionIds(message.meta.peerExcludedSessionIds);
+        }
         if (currentSession?.nativeComputer && /^\s*\//.test(message.content.text) && !/^\s*\/goal(?:\s|$)/.test(message.content.text)) {
             session.sendSessionEvent({ type: 'message', message: '原生模式下请在原生控制窗口输入斜杠命令；聊天框仅接收普通消息。' });
             return;
@@ -1368,6 +1385,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         if (specialCommand.type === 'clear') {
             logger.debug('[start] Detected /clear command');
             boundLanWorkspaceTracker.reset();
+            peerSessionTracker.reset();
             messageQueue.pushIsolateAndClear(specialCommand.originalMessage || message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: message.localKey });
             logger.debugLargeJson('[start] /clear command pushed to queue:', message);
             return;
@@ -1728,8 +1746,25 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 deltaOpts,
             );
             if (boundLanNotice) blocks.push(boundLanNotice);
+            const peerAwarenessNotice = await peerSessionTracker.consumeTurnNotice({
+                allowPromptNotice: deltaOpts?.allowPromptNotice,
+                isRoutineTurn: deltaOpts?.isRoutineTurn === true,
+                enabled: currentPeerAwareness,
+                metadata: session.getMetadata(),
+                isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+                excludedSessionIds: currentPeerExcludedSessionIds,
+            });
+            if (peerAwarenessNotice) blocks.push(peerAwarenessNotice);
             return blocks.length > 0 ? blocks.join('\n\n') : null;
         },
+        resolveStartupPeerPrompt: () => peerSessionTracker.consumeStartupNotice({
+            allowPromptNotice: true,
+            isRoutineTurn: false,
+            enabled: currentPeerAwareness,
+            metadata: session.getMetadata(),
+            isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+            excludedSessionIds: currentPeerExcludedSessionIds,
+        }),
         isSharedAccount: effectiveIsolatedSharedAccount,
         missionRuntime: liveMissionRuntime,
         dynamicMission,

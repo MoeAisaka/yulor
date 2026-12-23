@@ -1295,9 +1295,10 @@ export async function runGetWorkspaceRecap(
         ]);
 
         const isNonAdmin = port.actorRole === 'member' || port.isSharedRuntime;
-        const directory = sessions.filter((entry) => entry.active !== false);
+        const visibleSessions = sessions.filter((entry) => entry.descriptor?.isolated !== true || entry.sessionId === port.sessionId);
+        const directory = visibleSessions.filter((entry) => entry.active !== false);
         const windowStart = now - hours * 3600_000;
-        const inactive = sessions.filter((entry) => entry.active === false && !(Date.parse(entry.updatedAt) < windowStart));
+        const inactive = visibleSessions.filter((entry) => entry.active === false && !(Date.parse(entry.updatedAt) < windowStart));
         const describeSession = (e: DirectoryEntry) => ({
             sessionId: e.sessionId,
             machine: e.descriptor.machine,
@@ -1558,6 +1559,7 @@ export async function runGetReflectRecap(
         const isNonAdmin = port.actorRole === 'member' || port.isSharedRuntime;
         const persisted = isNonAdmin ? {} : readPersistedSessions();
         const items = rawEntries
+            .filter((entry) => entry.descriptor?.isolated !== true || entry.sessionId === port.sessionId)
             .map((entry) => {
                 const local = persisted && typeof persisted === 'object' ? (persisted as Record<string, any>)[entry.sessionId] : undefined;
                 const parsedEntryTime = entry.updatedAt ? Date.parse(entry.updatedAt) : NaN;
@@ -1610,6 +1612,7 @@ export async function runSearchSessions(
         const rawEntries = await port.listDirectorySessions({ includeInactive: args.include_inactive !== false });
         const matched = rawEntries
             .filter((entry) => {
+                if (entry.descriptor?.isolated === true && entry.sessionId !== port.sessionId) return false;
                 if (args.machine_id && entry.descriptor?.machine !== args.machine_id) return false;
                 if (!q) return true;
                 const haystack = [

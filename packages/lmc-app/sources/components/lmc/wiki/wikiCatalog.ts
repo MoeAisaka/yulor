@@ -186,7 +186,10 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             zh: ['在会话菜单里选择「协作…」，把当前会话设为总控，它就是中枢。', '直接对中枢说「起一个执行单元」，或在协作页绑定已有会话。', '中枢会派发任务、等待回报并逐项验收，你在中枢里看进度即可。', '重要改动可以要求换一个模型独立复审。'],
             en: ['Open the session menu, choose Collaboration… and make this session the controller. It is now a hub.', 'Ask the hub to start a worker, or link an existing session on the same page.', 'The hub hands out tasks, waits for reports and checks each one. You follow progress there.', 'For important changes, ask for a review by a different model.'],
         },
-        tips: { zh: ['小改动直接在一个会话里做更快，任务能真正并行时再用中枢。'], en: ['Small changes are quicker in one session. Use a hub when work can really run in parallel.'] },
+        tips: {
+            zh: ['小改动直接在一个会话里做更快，任务能真正并行时再用中枢。', '你的会话默认能感知彼此在做什么，并提示同一文件夹的冲突；可在「设置 → 通用与对话」关闭，单个会话也能在会话菜单里设为私密隔离。'],
+            en: ['Small changes are quicker in one session. Use a hub when work can really run in parallel.', 'Your sessions are aware of each other and flag work in the same folder. Turn this off in Settings → General & Chat, or keep one session private from its menu.'],
+        },
     },
     {
         id: 'autopilot', category: 'autonomy', audience: 'all', formFactor: 'phone', icon: 'paper-plane-outline', action: 'missions',

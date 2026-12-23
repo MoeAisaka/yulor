@@ -180,3 +180,18 @@ describe('useSessionQuickActions open-new-tab', () => {
         expect(await actionIds()).not.toContain('open-new-tab');
     });
 });
+
+describe('useSessionQuickActions peer isolation', () => {
+    const own = (metadata: Record<string, unknown> = {}): any => ({ id: 's3', shared: false, active: false, metadata });
+
+    it('sits right after lock-session on an own session', async () => {
+        const ids = await actionIds(own());
+        expect(ids.indexOf('toggle-peer-isolation')).toBe(ids.indexOf('lock-session') + 1);
+    });
+
+    it('is absent on shared sessions, side chats and workers', async () => {
+        expect(await actionIds({ ...own(), shared: true })).not.toContain('toggle-peer-isolation');
+        expect(await actionIds(own({ isSideChat: true }))).not.toContain('toggle-peer-isolation');
+        expect(await actionIds(own({ orchestration: { role: 'worker' } }))).not.toContain('toggle-peer-isolation');
+    });
+});

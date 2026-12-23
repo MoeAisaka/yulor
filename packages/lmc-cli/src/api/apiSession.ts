@@ -1253,6 +1253,44 @@ export class ApiSessionClient extends EventEmitter {
         return (opts) => this.readRemoteTranscript(sessionId, opts);
     }
 
+    /**
+     * Checks live encrypted metadata for a same-machine session (even when offline or running an
+     * older Agent) so privacy isolation flags written by the Web/App take effect immediately.
+     */
+    async inspectPeerIsolation(targetSessionId: string): Promise<'isolated' | 'allowed' | 'error'> {
+        if (targetSessionId === this.sessionId) {
+            return (this.metadata?.peerCollaborationIsolated === true || this.metadata?.peerCollaborationLocked === true)
+                ? 'isolated'
+                : 'allowed';
+        }
+        const persisted = readPersistedSessions()[targetSessionId];
+        if (!persisted) return 'allowed';
+        try {
+            const response = await axios.get<{ session?: { metadata?: unknown } }>(
+                `${configuration.serverUrl}/v1/sessions/${encodeURIComponent(targetSessionId)}`,
+                { headers: this.authHeaders(), timeout: 5_000 },
+            );
+            const rawMeta = response.data?.session?.metadata;
+            if (typeof rawMeta !== 'string' || !rawMeta) return 'allowed';
+            const key = decodeBase64(persisted.encryptionKey);
+            const meta = decrypt(key, persisted.encryptionVariant, decodeBase64(rawMeta)) as Metadata | null;
+            if (!meta || typeof meta !== 'object') return 'error';
+            return (meta.peerCollaborationIsolated === true || meta.peerCollaborationLocked === true)
+                ? 'isolated'
+                : 'allowed';
+        } catch (error) {
+            if (axios.isAxiosError(error)) {
+                const status = error.response?.status;
+                // 404: session absent (downstream handles). 403: runtime-scoped session token cannot
+                // GET another session's metadata; defer to the directory check already completed above.
+                if (status === 404 || status === 403) {
+                    return 'allowed';
+                }
+            }
+            return 'error';
+        }
+    }
+
     private async readRemoteTranscript(sessionId: string, opts: { limit: number; beforeSeq?: number }): Promise<{ entries: { seq: number; body: unknown }[]; hasMore: boolean }> {
         const limit = Math.max(1, Math.min(200, Math.floor(opts.limit)));
         const params: Record<string, number> = { limit };

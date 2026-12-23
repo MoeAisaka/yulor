@@ -323,6 +323,8 @@ export const MessageMetaSchema = z.object({
   displayText: z.string().optional(),
   routineId: z.string().optional(),
   missionDispatch: z.boolean().optional(),
+  peerAwareness: z.boolean().optional(),
+  peerExcludedSessionIds: z.array(z.string()).max(64).optional(),
 })
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>
@@ -502,6 +504,10 @@ export type Metadata = {
   canonicalProjectPath?: string;
   /** Agent-to-agent mail; on unless this is explicitly false. */
   agentMail?: boolean;
+  /** When true, this session stays bidirectionally isolated from cross-session peer awareness, directory listings, and peer messaging. */
+  peerCollaborationIsolated?: boolean;
+  /** Mirror of PIN-lock privacy so CLI agents and encrypted directory entries enforce isolation even before a Web message arrives. */
+  peerCollaborationLocked?: boolean;
   /** Optional personal PC folder bound to this session (e.g. via Companion picker). */
   boundLanWorkspace?: {
     alias: string;

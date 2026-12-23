@@ -33,6 +33,8 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         hasActiveScheduledTask?: () => boolean | Promise<boolean>;
         onArchiveExit?: () => void;
         onTaskDelivered?: (task: { id: string; attempt?: number; dispatchId?: string }) => void;
+        /** True for shared group-bot sessions so peers never treat them as personal collaborators. */
+        isGroupBot?: boolean;
         /** Optional idle auto-detach for daemon-spawned regular (non-worker) sessions. */
         idleDetach?: {
             enabled: boolean;
@@ -198,7 +200,25 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
             if (await accepting() && !stopped) {
                 const reliable = await mail.supportsReceipts();
                 if (reliable) await acknowledgeProcessedMail(session, mail, () => !stopped);
-                const descriptor = describe();
+                const rawDescriptor = describe();
+                const currentMeta = session.getMetadata();
+                const derivedRole: AgentDescriptor['role'] | undefined =
+                    currentMeta?.orchestration?.role === 'worker'
+                        ? 'worker'
+                        : autoArchiveOptions?.isGroupBot === true
+                            ? 'group'
+                            : currentMeta?.isSideChat === true
+                                ? 'sidechat'
+                                : rawDescriptor.role;
+                const isIsolated =
+                    currentMeta?.peerCollaborationIsolated === true
+                    || currentMeta?.peerCollaborationLocked === true
+                    || rawDescriptor.isolated === true;
+                const descriptor: AgentDescriptor = {
+                    ...rawDescriptor,
+                    ...(derivedRole ? { role: derivedRole } : {}),
+                    ...(isIsolated ? { isolated: true } : {}),
+                };
                 const fingerprint = JSON.stringify(descriptor);
                 if (fingerprint !== published) {
                     await mail.publish(descriptor);

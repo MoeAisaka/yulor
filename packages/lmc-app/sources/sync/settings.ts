@@ -123,6 +123,7 @@ export const SettingsSchema = z.object({
     voiceBypassToken: z.boolean().describe('Bypass Happy server token and connect directly to ElevenLabs (requires custom agent ID)'),
     preferredLanguage: z.string().nullable().describe('Preferred UI language (null for auto-detect from device locale)'),
     interactiveAnswers: z.enum(['off', 'ask', 'auto']).describe('Whether engines may answer with sandboxed interactive pages (D30): never, only when asked, or at their own judgement'),
+    peerSessionAwareness: z.boolean().describe('Whether normal conversations may be aware of other live non-isolated sessions on this account to offer cross-session coordination'),
     recentMachinePaths: z.array(z.object({
         machineId: z.string(),
         path: z.string()
@@ -241,6 +242,7 @@ export const settingsDefaults: Settings = {
     voiceBypassToken: false,
     preferredLanguage: null,
     interactiveAnswers: 'auto',
+    peerSessionAwareness: true,
     recentMachinePaths: [],
     lastUsedAgent: null,
     lastUsedPermissionMode: null,

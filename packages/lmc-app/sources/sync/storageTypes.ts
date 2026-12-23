@@ -286,6 +286,10 @@ export const MetadataSchema = z.object({
     })).optional(),
     /** Agent-to-agent mail; on unless this is explicitly false. */
     agentMail: z.boolean().optional(),
+    /** When true, this session stays bidirectionally invisible to cross-session peer awareness and directory listings. */
+    peerCollaborationIsolated: z.boolean().optional().catch(undefined),
+    /** Mirror of PIN-lock privacy so CLI agents and encrypted directory entries enforce isolation even before a Web message arrives. */
+    peerCollaborationLocked: z.boolean().optional().catch(undefined),
     tools: z.array(z.string()).optional(),
     slashCommands: z.array(z.string()).optional(),
     mcpServers: z.array(z.object({ name: z.string(), status: z.string() })).optional(),

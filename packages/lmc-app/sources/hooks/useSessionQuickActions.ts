@@ -37,6 +37,7 @@ import { isMachineOnline } from '@/utils/machineUtils';
 import { getSessionForkSource, supportsRewindDuplicate } from '@/utils/sessionFork';
 import { useRouter } from 'expo-router';
 import { useSession } from '@/sync/storage';
+import { canToggleSessionPeerIsolation, setSessionPeerCollaborationIsolated, setSessionPeerCollaborationLocked } from '@/sync/peerCollaboration';
 import { DuplicateSheet } from '@/components/DuplicateSheet';
 import type { SessionActionShortcutId } from '@/keyboard/shortcuts';
 import { buildResumeCommand } from '@/utils/resumeCommand';
@@ -448,9 +449,11 @@ export function useSessionQuickActions(
     const toggleLockSession = React.useCallback(() => {
         const applyToggle = () => {
             const current = storage.getState().settings.lockedSessionIds;
+            const willLock = !current.includes(session.id);
             const next = toggleLockedSessionId(current, session.id);
             sync.applySettings({ lockedSessionIds: next });
-            if (!current.includes(session.id) && storage.getState().localSettings.splitSessionId === session.id) {
+            void setSessionPeerCollaborationLocked(session.id, willLock).catch(() => {});
+            if (willLock && storage.getState().localSettings.splitSessionId === session.id) {
                 closeSplitView();
             }
         };
@@ -464,6 +467,18 @@ export function useSessionQuickActions(
         }
         applyToggle();
     }, [isLocked, lockedChatsPinHash, session.id]);
+
+    const isPeerIsolated = session.metadata?.peerCollaborationIsolated === true;
+    const togglePeerIsolation = React.useCallback(async () => {
+        const next = !isPeerIsolated;
+        try {
+            await setSessionPeerCollaborationIsolated(session.id, next);
+            // A locked chat stays hidden from peers either way; say so rather than suggest it is now visible.
+            showToast(t(next ? 'lmc.workspace.peerIsolatedToast' : isLocked ? 'lmc.workspace.peerStillLockedToast' : 'lmc.workspace.peerRejoinedToast'), 'success');
+        } catch (error) {
+            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('localFeatures.configFailed'));
+        }
+    }, [isLocked, isPeerIsolated, session.id]);
 
     const actionItems = React.useMemo<SessionActionItem[]>(() => {
         const items: SessionActionItem[] = [
@@ -493,6 +508,14 @@ export function useSessionQuickActions(
                 icon: isLocked ? 'lock-open-outline' : 'lock-closed-outline',
                 label: isLocked ? t('lmc.workspace.unlockSession') : t('lmc.workspace.lockSession'),
                 onPress: toggleLockSession,
+            });
+        }
+        if (canToggleSessionPeerIsolation(session)) {
+            items.push({
+                id: 'toggle-peer-isolation',
+                icon: isPeerIsolated ? 'eye-outline' : 'eye-off-outline',
+                label: t(isPeerIsolated ? 'lmc.workspace.peerRejoin' : 'lmc.workspace.peerIsolate'),
+                onPress: togglePeerIsolation,
             });
         }
 
@@ -567,6 +590,8 @@ export function useSessionQuickActions(
         windowWidth,
         isLocked,
         toggleLockSession,
+        isPeerIsolated,
+        togglePeerIsolation,
     ]);
 
     const showActionAlert = React.useCallback(() => {

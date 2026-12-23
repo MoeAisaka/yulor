@@ -29,6 +29,7 @@ export default function GeneralSettingsScreen() {
     const [fileDiffsSidebar, setFileDiffsSidebar] = useSettingMutable('fileDiffsSidebar');
     const [groupToolCalls, setGroupToolCalls] = useSettingMutable('groupToolCalls');
     const [workspaceViewMode, setWorkspaceViewMode] = useSettingMutable('workspaceViewMode');
+    const [peerSessionAwareness, setPeerSessionAwareness] = useSettingMutable('peerSessionAwareness');
     const [interactiveAnswers, setInteractiveAnswers] = useSettingMutable('interactiveAnswers');
     const viewCopy = getV280CopyA(getCurrentLanguage()).viewMode;
     // No automatic option: a center serves English until someone picks a
@@ -193,6 +194,20 @@ export default function GeneralSettingsScreen() {
                             <Switch
                                 value={showLineNumbersInToolViews}
                                 onValueChange={setShowLineNumbersInToolViews}
+                            />
+                        }
+                        showDivider={false}
+                    />
+                </ItemGroup>
+                <ItemGroup>
+                    <Item
+                        title={t('settingsFeatures.peerAwareness')}
+                        subtitle={t('settingsFeatures.peerAwarenessSubtitle')}
+                        icon={<SettingsRowIcon name="people-outline" />}
+                        rightElement={
+                            <Switch
+                                value={peerSessionAwareness !== false}
+                                onValueChange={setPeerSessionAwareness}
                             />
                         }
                         showDivider={false}

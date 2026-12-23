@@ -316,6 +316,8 @@ export const en = {
     },
 
     settingsFeatures: {
+        peerAwareness: 'Cross-session awareness',
+        peerAwarenessSubtitle: 'Lets sessions know what your other sessions are doing and warns when two work in the same folder.',
         // Features settings screen
         experiments: 'Experimental',
         experimentsDescription: 'Enable experimental features that are still in development. These features may be unstable or change without notice.',
@@ -3298,6 +3300,12 @@ export const en = {
             searchNoMatch: '0 / 0',
             lockSession: 'Lock chat',
             unlockSession: 'Unlock chat',
+            peerIsolate: 'Keep private from other sessions',
+            peerRejoin: 'Allow peer awareness again',
+            peerIsolatedToast: 'Private: other sessions no longer see it',
+            peerRejoinedToast: 'Other sessions can see it again',
+            peerStillLockedToast: 'Still hidden while the chat is locked',
+            peerIsolatedBadge: 'Private from other sessions',
             lockedChatsTitle: ({ count }: { count: number }) => `Locked chats (${count})`,
             lockedChatsUnlocked: 'Locked chats unlocked',
             lockedChatsRelock: 'Lock now',

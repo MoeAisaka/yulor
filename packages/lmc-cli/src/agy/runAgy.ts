@@ -55,6 +55,7 @@ import {
 } from '@/daemon/sharedAccountIsolation';
 import { applySharedRuntimeProcessEnv } from '@/daemon/sharedUserEnv';
 import { createBoundLanWorkspacePromptTracker } from '@/daemon/boundLanWorkspace';
+import { createPeerSessionAwarenessPromptTracker, normalizeExcludedSessionIds } from '@/daemon/peerSessionAwareness';
 import {
   applyLastKnownGoodMcpSnapshot,
   applyManagedMarketplaceEnv,
@@ -629,6 +630,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     : '';
   let marketplaceCatalogInjected = Boolean(activeConversationId);
   const boundLanWorkspaceTracker = createBoundLanWorkspacePromptTracker();
+  let currentPeerAwareness = true;
+  let currentPeerExcludedSessionIds: string[] = [];
   const agyIsolation = policyAccountId
     ? prepareAgySharedAccountIsolation({
         accountId: policyAccountId,
@@ -1100,6 +1103,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
   }, {
     isBusy: () => turnActive || autonomousTurnActive,
+    isGroupBot: marketplaceBundle?.groupSafeOnly === true,
     hasActiveScheduledTask: () => nativeSchedules.hasActiveSchedules(),
     onTaskDelivered: (task) => {
       workerFailures?.noteTaskDelivered(task);
@@ -1191,11 +1195,25 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     notifyAutonomousTurnSettled();
   }
 
+  const peerSessionTracker = createPeerSessionAwarenessPromptTracker({
+    currentSessionId: session.sessionId,
+    currentMachine: settings.machineId,
+    listPeers: () => agentMail.mail.list(),
+  });
+
   // Register user message handler strictly AFTER agentMail & handleAbort are initialized
   // so buffered initial messages flushed synchronously by onUserMessage never hit a TDZ ReferenceError.
   session.onUserMessage(async (message) => {
     clearIdleAcpHibernateTimer();
     agentMail.autoArchive.touchActivity();
+    if (message.meta && typeof message.meta.peerAwareness === 'boolean') {
+      currentPeerAwareness = message.meta.peerAwareness;
+      if (message.meta.peerAwareness) {
+        currentPeerExcludedSessionIds = normalizeExcludedSessionIds(message.meta.peerExcludedSessionIds);
+      }
+    } else if (message.meta && Array.isArray(message.meta.peerExcludedSessionIds)) {
+      currentPeerExcludedSessionIds = normalizeExcludedSessionIds(message.meta.peerExcludedSessionIds);
+    }
     const mode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
     const parts = await prepareAgyAttachmentParts(session, message.content.text ?? '', process.cwd());
     if (!parts.text.trim() && !parts.attachmentNote) return;
@@ -1435,6 +1453,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                 });
                 marketplaceCatalogInjected = false;
                 marketplaceNeedsRecovery = false;
+                if (!activeConversationId) peerSessionTracker.reset();
                 marketplaceFreshness?.syncKnownBundle(recovered.bundle);
                 void publishMarketplaceSummaryToSession(session, recovered.bundle);
               } else if (sharedRuntime) {
@@ -1486,6 +1505,17 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         });
         if (boundLanNotice) {
           systemBlocks.push(boundLanNotice);
+        }
+        const peerAwarenessNotice = await peerSessionTracker.consumeTurnNotice({
+          allowPromptNotice: !isSlashCommand,
+          isRoutineTurn: batch.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, batch.message)),
+          enabled: currentPeerAwareness,
+          metadata: session.getMetadata(),
+          isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+          excludedSessionIds: currentPeerExcludedSessionIds,
+        });
+        if (peerAwarenessNotice) {
+          systemBlocks.push(peerAwarenessNotice);
         }
         const shouldPrependAutoTitle = Boolean(
           !isSlashCommand

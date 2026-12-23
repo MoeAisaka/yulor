@@ -697,13 +697,15 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                     message: contentBlocks,
                                     goalText: msg.message,
                                     mode: msg.mode,
+                                    ...(msg.isRoutineTurn ? { isRoutineTurn: true } : {}),
                                 };
                             }
 
                             return {
                                 message: msg.message,
                                 goalText: msg.message,
-                                mode: msg.mode
+                                mode: msg.mode,
+                                ...(msg.isRoutineTurn ? { isRoutineTurn: true } : {}),
                             }
                         }
 

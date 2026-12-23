@@ -31,14 +31,18 @@ import { resolveSharedAccountOverrideForSession } from "@/daemon/sharedAccountPo
  */
 export async function applyMarketplaceDeltaToClaudeMessage(
     message: MessageParam['content'],
-    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>,
+    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean; isRoutineTurn?: boolean }) => Promise<string | null>,
+    extraOpts?: { isRoutineTurn?: boolean },
 ): Promise<MessageParam['content']> {
     if (!checkMarketplaceDelta) return message;
     const leadingText = typeof message === 'string'
         ? message
         : (message.find((b) => b.type === 'text') as { type: 'text'; text: string } | undefined)?.text ?? '';
     const isSlashOrGoal = leadingText.trimStart().startsWith('/');
-    const delta = await checkMarketplaceDelta({ allowPromptNotice: !isSlashOrGoal });
+    const delta = await checkMarketplaceDelta({
+        allowPromptNotice: !isSlashOrGoal,
+        ...(extraOpts?.isRoutineTurn ? { isRoutineTurn: true } : {}),
+    });
     if (!delta) return message;
     const prefix = `<yulor-system>\n${delta}\n</yulor-system>\n\n`;
     if (typeof message === 'string') {
@@ -86,10 +90,10 @@ export async function claudeRemote(opts: {
     /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
     marketplaceCatalogPrompt?: string,
     /** Optional throttled turn-start Marketplace delta check applied after automatic-goal preparation. */
-    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>,
+    checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean; isRoutineTurn?: boolean }) => Promise<string | null>,
 
     // Dynamic parameters
-    nextMessage: () => Promise<{ message: MessageParam['content'], mode: EnhancedMode, goalText?: string } | null>,
+    nextMessage: () => Promise<{ message: MessageParam['content'], mode: EnhancedMode, goalText?: string, isRoutineTurn?: boolean } | null>,
     prepareGoalMessage?: (input: ClaudeGoalMessage, commands: string[]) => Promise<ClaudeGoalMessage>,
     onReady: () => void | Promise<void>,
     isAborted: (toolCallId: string) => boolean,
@@ -281,7 +285,9 @@ export async function claudeRemote(opts: {
         await applyFastMode(initial.mode.fastMode);
     }
     const preparedInitial = await prepare(initial);
-    const initialContent = await applyMarketplaceDeltaToClaudeMessage(preparedInitial.message, opts.checkMarketplaceDelta);
+    const initialContent = await applyMarketplaceDeltaToClaudeMessage(preparedInitial.message, opts.checkMarketplaceDelta, {
+        isRoutineTurn: Boolean(initial.isRoutineTurn),
+    });
     messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: initialContent } });
 
     // Expose query control methods to permission handler
@@ -502,7 +508,9 @@ export async function claudeRemote(opts: {
                         await applyFastMode(next.mode.fastMode);
                         updateThinking(true);
                         const prepared = await prepare(next);
-                        const nextContent = await applyMarketplaceDeltaToClaudeMessage(prepared.message, opts.checkMarketplaceDelta);
+                        const nextContent = await applyMarketplaceDeltaToClaudeMessage(prepared.message, opts.checkMarketplaceDelta, {
+                            isRoutineTurn: Boolean(next.isRoutineTurn),
+                        });
                         messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: nextContent } });
                     }
                 }).catch(() => {

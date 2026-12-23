@@ -20,5 +20,9 @@ export const MessageMetaSchema = z.object({
   // What to do with a message that arrives while the engine is busy;
   // absent from older apps. See docs/plans/turn-queue-and-interrupt.md.
   intent: z.enum(['queue', 'steer', 'interrupt']).optional(),
+  // Account-synced peer session collaboration awareness control (default on).
+  peerAwareness: z.boolean().optional(),
+  // Additional session IDs (such as PIN-locked chats) excluded from peer rosters.
+  peerExcludedSessionIds: z.array(z.string()).max(64).optional(),
 });
 export type MessageMeta = z.infer<typeof MessageMetaSchema>;

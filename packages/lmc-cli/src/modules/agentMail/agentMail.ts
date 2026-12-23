@@ -26,6 +26,10 @@ export interface AgentDescriptor {
     engine: string;
     title: string;
     path?: string;
+    /** Optional session role hint for peer collaboration filtering (backward-compatible). */
+    role?: 'worker' | 'group' | 'sidechat' | 'peer';
+    /** True when the user privately isolated this session from cross-session collaboration. */
+    isolated?: boolean;
 }
 
 const PROTOCOL_RECHECK_MS = 10 * 60_000;
@@ -172,17 +176,20 @@ export class AgentMailClient {
         }
     }
 
-    /** Live sessions only, unless `includeInactive` also asks for ended and archived ones. */
-    async list(options: { includeInactive?: boolean } = {}): Promise<DirectoryEntry[]> {
+    /**
+     * Live sessions only, unless `includeInactive` also asks for ended and archived ones.
+     * Returns `{ ok: false }` when the directory could not be fetched so privacy gates can fail closed.
+     */
+    async listChecked(options: { includeInactive?: boolean } = {}): Promise<{ ok: true; entries: DirectoryEntry[] } | { ok: false }> {
         const includeInactive = options.includeInactive === true;
         const key = await this.channelKey();
-        if (!key) return [];
+        if (!key) return { ok: false };
         try {
             const response = await axios.get<{ entries: { sessionId: string; body: string; updatedAt: string; active?: boolean }[] }>(
                 `${configuration.serverUrl}/v1/lmc/agent/directory${includeInactive ? '?includeInactive=1' : ''}`,
                 { headers: this.headers(), timeout: 15_000 },
             );
-            return response.data.entries.flatMap((entry) => {
+            const entries = response.data.entries.flatMap((entry) => {
                 if (entry.sessionId === this.sessionId) return [];
                 const active = entry.active !== false;
                 if (!active && !includeInactive) return [];
@@ -191,10 +198,17 @@ export class AgentMailClient {
                 // error worth failing the call for; it is simply not listed.
                 return descriptor ? [{ sessionId: entry.sessionId, descriptor, updatedAt: entry.updatedAt, active }] : [];
             });
+            return { ok: true, entries };
         } catch (error) {
             logger.debug(`[agent-mail] Could not read the directory (${describeAgentMailError(error)})`);
-            return [];
+            return { ok: false };
         }
+    }
+
+    /** Live sessions only, unless `includeInactive` also asks for ended and archived ones. */
+    async list(options: { includeInactive?: boolean } = {}): Promise<DirectoryEntry[]> {
+        const res = await this.listChecked(options);
+        return res.ok ? res.entries : [];
     }
 
     async send(

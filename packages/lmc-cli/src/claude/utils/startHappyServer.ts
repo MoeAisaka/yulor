@@ -21,6 +21,7 @@ import { isInsideRoot, resolveSharedAccountWorkspacePaths } from '@/daemon/share
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { startSessionRoutineRunner } from '@/daemon/routineRunner';
 import { isRoutinePendingInQueue } from '@/modules/yulor/routines';
+import { isMetadataPeerIsolated } from '@/daemon/peerSessionAwareness';
 import { startSessionMissionLoop } from '@/daemon/missionLoop';
 import { formatConcurrencyLimitError, isCanonicalSharedPermissionMode } from '@/daemon/concurrencyLimits';
 import type { TaskMeter } from '@/modules/orchestration/meter';
@@ -184,6 +185,7 @@ export function createMcpServer(
         directSqlAuditLog?: DirectSqlAuditLog;
         isGroupBot?: boolean;
         missionPort?: MissionToolPort | null;
+        inspectTargetIsolation?: (targetSessionId: string) => Promise<'isolated' | 'allowed' | 'error'>;
     },
 ): McpServer {
     const mcp = new McpServer({
@@ -192,6 +194,33 @@ export function createMcpServer(
     });
     const groupBot = actorOptions?.isGroupBot === true;
     const offered = (name: string): boolean => !groupBot || !GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name);
+    const isCallerIsolated = (): boolean => isMetadataPeerIsolated(orchestration?.metadata());
+    const checkCrossSessionAccess = async (targetId: string): Promise<string | null> => {
+        if (relation(targetId) !== null) return null;
+        if (isCallerIsolated()) {
+            return 'This session is privately isolated from cross-session collaboration.';
+        }
+        if (mail) {
+            const listed = await mail.listChecked({ includeInactive: true });
+            if (!listed.ok) {
+                return 'Could not verify target session privacy status; refusing cross-session access.';
+            }
+            const targetEntry = listed.entries.find((entry) => entry.sessionId === targetId);
+            if (targetEntry?.descriptor.isolated === true) {
+                return `Session ${targetId} is privately isolated from cross-session collaboration.`;
+            }
+        }
+        if (actorOptions?.inspectTargetIsolation) {
+            const localStatus = await actorOptions.inspectTargetIsolation(targetId).catch(() => 'error' as const);
+            if (localStatus === 'isolated') {
+                return `Session ${targetId} is privately isolated from cross-session collaboration.`;
+            }
+            if (localStatus === 'error') {
+                return 'Could not verify local session privacy metadata; refusing cross-session access.';
+            }
+        }
+        return null;
+    };
     if (shareFile && offered('share_file')) mcp.registerTool('share_file', FILE_SHARE_TOOL, async (args) => {
         try { return { content: [{ type: 'text' as const, text: JSON.stringify(await shareFile(args)) }] }; }
         catch (error) { return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : 'File sharing failed' }] }; }
@@ -221,6 +250,10 @@ export function createMcpServer(
                 const targetId = args.session_id?.trim();
                 let reader = transcript;
                 if (targetId && targetId !== yulor?.sessionId) {
+                    const denied = await checkCrossSessionAccess(targetId);
+                    if (denied) {
+                        return { content: [{ type: 'text', text: denied }], isError: true };
+                    }
                     const other = transcriptOf?.(targetId) ?? null;
                     if (!other) {
                         return { content: [{ type: 'text', text: `Session ${targetId} is not held on this machine, so its transcript cannot be read here.` }], isError: true };
@@ -252,7 +285,14 @@ export function createMcpServer(
             },
         }, async (args) => {
             try {
-                const reader = args.session_id ? transcriptOf?.(args.session_id) ?? null : transcript;
+                const targetId = args.session_id?.trim();
+                if (targetId && targetId !== yulor?.sessionId) {
+                    const denied = await checkCrossSessionAccess(targetId);
+                    if (denied) {
+                        return { content: [{ type: 'text', text: denied }], isError: true };
+                    }
+                }
+                const reader = targetId ? transcriptOf?.(targetId) ?? null : transcript;
                 if (!reader) return { content: [{ type: 'text', text: `Session ${args.session_id} is not held on this machine, so its record cannot be read here.` }], isError: true };
                 const block = await recallInteractiveBlock(reader, args.id);
                 if (!block) return { content: [{ type: 'text', text: `No complete interactive block with id "${args.id}" was found.` }], isError: true };
@@ -327,7 +367,15 @@ export function createMcpServer(
     if (mail) {
         if (offered('list_sessions')) mcp.registerTool('list_sessions', LIST_SESSIONS_TOOL_DEF, async (args) => {
             const includeInactive = args.include_inactive === true;
-            const entries = await mail.list({ includeInactive });
+            const callerIsolated = isCallerIsolated();
+            const rawEntries = await mail.list({ includeInactive });
+            const entries = rawEntries.filter((entry) => {
+                const bound = relation(entry.sessionId) !== null;
+                if (bound) return true;
+                if (callerIsolated) return false;
+                if (entry.descriptor.isolated === true) return false;
+                return true;
+            });
             const listedIds = new Set(entries.map((entry) => entry.sessionId));
             const mark = (entry: DirectoryEntry) => {
                 const r = relation(entry.sessionId);
@@ -372,6 +420,12 @@ export function createMcpServer(
             // apply: a hub and its worker may go back and forth as many times
             // as a task needs.
             const bound = relation(args.sessionId) !== null;
+            if (!bound) {
+                const denied = await checkCrossSessionAccess(args.sessionId);
+                if (denied) {
+                    return { content: [{ type: 'text', text: denied }], isError: true };
+                }
+            }
             const result = await mail.send(args.sessionId, args.text, bound ? 1 : (args.hop ?? 1));
             // A task or report that went out moves the board.
             if (result.ok && bound) { const update = boardUpdate(args.text, args.sessionId); if (update) await onBoard?.(update); }
@@ -408,9 +462,24 @@ export function createMcpServer(
         if (offered('get_quota_status')) mcp.registerTool('get_quota_status', YULOR_PLATFORM_TOOL_DEFS.get_quota_status, (args) => wrapYulor(() => runGetQuotaStatus(yulor, args as any))());
         if (offered('list_machines')) mcp.registerTool('list_machines', YULOR_PLATFORM_TOOL_DEFS.list_machines, (args) => wrapYulor(() => runListMachines(yulor, args as any))());
         if (offered('send_notification')) mcp.registerTool('send_notification', YULOR_PLATFORM_TOOL_DEFS.send_notification, (args) => wrapYulor(() => runSendNotification(yulor, args as any))());
-        if (offered('get_workspace_recap')) mcp.registerTool('get_workspace_recap', YULOR_PLATFORM_TOOL_DEFS.get_workspace_recap, (args) => wrapYulor(() => runGetWorkspaceRecap(yulor, args as any))());
-        if (offered('get_reflect_recap')) mcp.registerTool('get_reflect_recap', YULOR_PLATFORM_TOOL_DEFS.get_reflect_recap, (args) => wrapYulor(() => runGetReflectRecap(yulor, args as any))());
-        if (offered('search_sessions')) mcp.registerTool('search_sessions', YULOR_PLATFORM_TOOL_DEFS.search_sessions, (args) => wrapYulor(() => runSearchSessions(yulor, args as any))());
+        if (offered('get_workspace_recap')) mcp.registerTool('get_workspace_recap', YULOR_PLATFORM_TOOL_DEFS.get_workspace_recap, async (args) => {
+            if (isCallerIsolated()) {
+                return { content: [{ type: 'text', text: 'This session is privately isolated and cannot inspect other sessions.' }], isError: true };
+            }
+            return wrapYulor(() => runGetWorkspaceRecap(yulor, args as any))();
+        });
+        if (offered('get_reflect_recap')) mcp.registerTool('get_reflect_recap', YULOR_PLATFORM_TOOL_DEFS.get_reflect_recap, async (args) => {
+            if (isCallerIsolated()) {
+                return { content: [{ type: 'text', text: 'This session is privately isolated and cannot inspect other sessions.' }], isError: true };
+            }
+            return wrapYulor(() => runGetReflectRecap(yulor, args as any))();
+        });
+        if (offered('search_sessions')) mcp.registerTool('search_sessions', YULOR_PLATFORM_TOOL_DEFS.search_sessions, async (args) => {
+            if (isCallerIsolated()) {
+                return { content: [{ type: 'text', text: 'This session is privately isolated and cannot search other sessions.' }], isError: true };
+            }
+            return wrapYulor(() => runSearchSessions(yulor, args as any))();
+        });
         if (offered('list_published_files')) mcp.registerTool('list_published_files', YULOR_PLATFORM_TOOL_DEFS.list_published_files, (args) => wrapYulor(() => runListPublishedFiles(yulor, args as any))());
         if (offered('manage_routines')) mcp.registerTool('manage_routines', YULOR_PLATFORM_TOOL_DEFS.manage_routines, (args) => wrapYulor(() => runManageRoutines(yulor, args as any))());
         if (!excludeAccountTools) {
@@ -884,6 +953,9 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 directSqlServers: host?.directSqlServers,
                 directSqlAuditLog,
                 isGroupBot: host?.isGroupBot === true,
+                inspectTargetIsolation: (other) => typeof (client as Partial<ApiSessionClient>).inspectPeerIsolation === 'function'
+                    ? client.inspectPeerIsolation(other)
+                    : Promise.resolve('allowed' as const),
                 missionPort: host?.missionPort ?? {
                     getMissionId: () => {
                         const meta = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;

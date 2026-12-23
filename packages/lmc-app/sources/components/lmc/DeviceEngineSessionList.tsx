@@ -422,6 +422,7 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     const showRing = tone === 'working' || tone === 'attention' || tone === 'done';
     const outerProps = Platform.OS === 'web' ? (outerMenuProps as any) : {};
     const title = getSessionName(session);
+    const isPeerIsolated = session.metadata?.peerCollaborationIsolated === true;
     const secondLine = meta && (meta.device || meta.engine || (meta.extras && meta.extras.length) || meta.toggle);
     const hasNestedToggle = Platform.OS === 'web' && !!meta?.toggle;
     const tabProps = Platform.OS === 'web' ? {
@@ -439,7 +440,7 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
             <Pressable
                 {...(Platform.OS === 'web' && selected ? { dataSet: { lmcTourAnchor: 'active-session-row' } } : {})}
                 accessibilityRole="button"
-                accessibilityLabel={`${title}，${line.text}`}
+                accessibilityLabel={`${title}，${line.text}${isPeerIsolated ? `，${t('lmc.workspace.peerIsolatedBadge')}` : ''}`}
                 onPress={(e: any) => {
                     if (Platform.OS === 'web' && e?.nativeEvent?.altKey) {
                         e.preventDefault?.();
@@ -464,6 +465,12 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                         <Text numberOfLines={1} style={[styles.title, { flexShrink: 1 }, bracketTrim(title), tone === 'attention' && styles.titleStrong, tone === 'offline' && { color: colors.placeholder }]}>{title}</Text>
                         {isSplitTarget && (
                             <Ionicons name="browsers-outline" size={13} color={colors.brandInk} testID="session-row-split-badge" />
+                        )}
+                        {isPeerIsolated && (
+                            // react-native-web drops `title`, so the hover text is set on the node.
+                            <View ref={(node: any) => { if (Platform.OS === 'web' && node) node.title = t('lmc.workspace.peerIsolatedBadge'); }} accessibilityLabel={t('lmc.workspace.peerIsolatedBadge')} testID="session-row-peer-isolated">
+                                <Ionicons name="eye-off-outline" size={12} color={colors.tertiary} />
+                            </View>
                         )}
                         <View style={{ flex: 1 }} />
                         {!!suffix && !meta && <Text numberOfLines={1} style={[styles.suffix, { color: colors.tertiary }]}>{suffix}</Text>}

@@ -19,6 +19,8 @@ export const MessageMetaSchema = z.object({
     intent: z.enum(['queue', 'steer', 'interrupt']).optional(), // What to do when the engine is busy; see docs/plans/turn-queue-and-interrupt.md
     queueKey: z.string().optional(), // Hide this prompt/attachment until a durable queue receipt arrives.
     routineId: z.string().optional(), // Identifies scheduled routine dispatches so busy queues coalesce duplicates.
+    peerAwareness: z.boolean().optional(), // Whether this turn allows cross-session collaborative awareness.
+    peerExcludedSessionIds: z.array(z.string()).max(64).optional(), // Locked or private session IDs excluded from peer rosters.
     // Identifies a normal user reply chosen from a native Antigravity question.
     nativeQuestionAnswer: z.object({
         toolCallId: z.string(),

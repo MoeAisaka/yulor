@@ -38,6 +38,7 @@ export type SessionActionShortcutId =
     | 'open-split'
     | 'open-new-tab'
     | 'lock-session'
+    | 'toggle-peer-isolation'
     | 'archive';
 
 export type SidebarPickerShortcutId = 'changes' | 'allFiles' | 'search' | 'problems' | 'newSideChat';
@@ -67,6 +68,7 @@ export const SESSION_ACTION_SHORTCUTS: Readonly<Record<SessionActionShortcutId, 
     'open-split': { key: 'v', code: 'KeyV', keyLabel: 'V', altKey: true },
     'open-new-tab': { key: 'b', code: 'KeyB', keyLabel: 'B', altKey: true, shiftKey: true },
     'lock-session': { key: 'l', code: 'KeyL', keyLabel: 'L', altKey: true, shiftKey: true },
+    'toggle-peer-isolation': { key: 'p', code: 'KeyP', keyLabel: 'P', altKey: true, shiftKey: true },
     archive: { key: 'a', code: 'KeyA', keyLabel: 'A', shiftKey: true },
 };
 

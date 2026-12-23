@@ -806,8 +806,10 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             : '';
         const corePrompt = basePrompt + desktopGuidance + '\n\n' + LMC_OPTIONS_SYSTEM_PROMPT;
         const rawCatalog = session.marketplaceCatalogPrompt?.trim() ?? '';
+        const peerStartupPrompt = (await session.resolveStartupPeerPrompt?.().catch(() => null))?.trim() ?? '';
+        const combinedCatalog = [rawCatalog, peerStartupPrompt].filter(Boolean).join('\n\n');
         const userAppend = settings.appendSystemPrompt ? '\n' + settings.appendSystemPrompt : '';
-        const fullAppendedPrompt = corePrompt + (rawCatalog ? '\n\n' + rawCatalog : '') + userAppend;
+        const fullAppendedPrompt = corePrompt + (combinedCatalog ? '\n\n' + combinedCatalog : '') + userAppend;
         const args: string[] = [];
         if (customTmp) mkdirSync(baseTmp, { recursive: true, mode: 0o700 });
         const candidateAppendPath = join(baseTmp, `lmc-claude-native-prompt-${globalThis.process.pid}-${randomUUID()}.md`);
@@ -820,9 +822,9 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             tempAppendPromptPath = null;
             // Fallback stays safely under Windows' 32K CreateProcess cap while preserving core + settings.appendSystemPrompt.
             const maxCatalog = globalThis.process.platform === 'win32' ? 10_000 : 28_000;
-            const cappedCatalog = rawCatalog.length > maxCatalog
-                ? `${rawCatalog.slice(0, maxCatalog - 20).trimEnd()}\n…(truncated)`
-                : rawCatalog;
+            const cappedCatalog = combinedCatalog.length > maxCatalog
+                ? `${combinedCatalog.slice(0, maxCatalog - 20).trimEnd()}\n…(truncated)`
+                : combinedCatalog;
             args.push('--append-system-prompt', corePrompt + (cappedCatalog ? '\n\n' + cappedCatalog : '') + userAppend);
         }
         if (settings.customSystemPrompt) args.push('--system-prompt', settings.customSystemPrompt);

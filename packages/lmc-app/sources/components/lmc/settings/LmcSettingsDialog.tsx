@@ -232,6 +232,7 @@ export function LmcSettingsDialog({
             t('settingsAppearance.display'), t('settingsAppearance.groupSessionsByEngine'), t('settingsAppearance.compactToolCalls'),
             t('settingsFeatures.fileDiffsSidebar'), t('settingsFeatures.groupToolCalls'), t('settingsAppearance.showLineNumbersInToolViews'),
             t('lmc.interactive.settingTitle'), t('lmc.interactive.settingSubtitle'),
+            t('settingsFeatures.peerAwareness'), '跨会话协同感知', '协同', 'peer session awareness', 'collaboration',
         ],
         access: [
             accessCopy('电脑网页端', 'PC Web'), accessCopy('手机网页端与推送', 'Mobile Web & Push'), accessCopy('钉钉机器人', 'DingTalk Bot'),

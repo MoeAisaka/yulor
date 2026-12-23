@@ -1112,6 +1112,23 @@ describe('ended sessions in the Yulor tools', () => {
         expect(machines.currentAccountConcurrency.totalActiveSessions).toBe(2);
         expect(JSON.stringify(machines)).not.toContain('ended');
     });
+
+    it('hides privately isolated peer sessions from search_sessions, workspace recap, and reflect recap', async () => {
+        const nowIso = new Date().toISOString();
+        const isolatedEntries = [
+            { sessionId: 'normal-peer', active: true, updatedAt: nowIso, descriptor: { machine: 'm1', engine: 'Antigravity', title: 'Normal Work Chat', path: '/a' } },
+            { sessionId: 'private-peer', active: true, updatedAt: nowIso, descriptor: { machine: 'm1', engine: 'Antigravity', title: 'Private Secret Chat', path: '/b', isolated: true } },
+        ];
+        const port = makePort({
+            listDirectorySessions: vi.fn(async () => isolatedEntries as any),
+        });
+        const search = JSON.parse((await runSearchSessions(port, {})).text);
+        expect(search.sessions.map((r: any) => r.sessionId)).toEqual(['normal-peer']);
+        const workspace = JSON.parse((await runGetWorkspaceRecap(port, { hours: 24 })).text);
+        expect(workspace.activeSessions.map((s: any) => s.sessionId)).toEqual(['normal-peer']);
+        const reflect = JSON.parse((await runGetReflectRecap(port, { range_days: '7' })).text);
+        expect(reflect.sessions.map((s: any) => s.sessionId)).toEqual(['normal-peer']);
+    });
 });
 
 describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missions, feedback)', () => {
