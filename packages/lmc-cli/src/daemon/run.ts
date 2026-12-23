@@ -1018,11 +1018,16 @@ export async function startDaemon(): Promise<void> {
       // The daemon replaces itself when its bundle changes, and sessions are
       // spawned detached — so a session running under a previous daemon is
       // absent from the tracking map but very much alive. See sessionSpawnGuard.
+      // Memoize the process table snapshot across both checks to avoid scanning
+      // OS processes twice sequentially on every resume (especially costly on Windows).
+      let cachedProcessesPromise: ReturnType<typeof listSessionProcesses> | null = null;
+      const getSessionProcesses = () => (cachedProcessesPromise ??= listSessionProcesses());
+
       let orphanPid: number | undefined;
       try {
         orphanPid = await findOrphanedSessionPid(
           sessionIdToFinishedSession.get(happySessionId),
-          () => listSessionProcesses(),
+          getSessionProcesses,
           sessionBoot(happySessionId),
         );
       } catch (error) {
@@ -1038,7 +1043,7 @@ export async function startDaemon(): Promise<void> {
       const providerSessionId = resumeMetadata?.flavor === 'agy' ? resumeMetadata.agyConversationId : resumeMetadata?.flavor === 'codex' ? resumeMetadata.codexThreadId : resumeMetadata?.claudeSessionId;
       let providerPid: number | undefined;
       try {
-        providerPid = findProviderSessionPid(await listSessionProcesses(), providerSessionId ?? undefined, pid => {
+        providerPid = findProviderSessionPid(await getSessionProcesses(), providerSessionId ?? undefined, pid => {
           const owner = pidToTrackedSession.get(pid);
           return !!owner && owner.happySessionId !== happySessionId;
         });

@@ -1754,7 +1754,8 @@ export function syncSharedUserRulesFiles(opts: {
         includeCatalog = includePersonalBlocks,
     ) => {
         mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-        let content = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
+        const existingContent = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
+        let content = existingContent ?? '';
         if (!content.trim()) {
             content = [
                 `# ${title}`,
@@ -1799,8 +1800,10 @@ export function syncSharedUserRulesFiles(opts: {
             }
             if (!content.endsWith('\n')) content += '\n';
         }
-        writeFileSync(filePath, content, { mode: 0o600 });
-        safeChmod(filePath, 0o600);
+        if (existingContent !== content) {
+            writeFileSync(filePath, content, { mode: 0o600 });
+            safeChmod(filePath, 0o600);
+        }
     };
 
     const agentsMdPath = join(opts.userRoot, 'AGENTS.md');
@@ -1833,8 +1836,11 @@ export function syncSharedUserRulesFiles(opts: {
                 '',
             ].join('\n');
             mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-            writeFileSync(target, engineDoc, { mode: 0o600 });
-            safeChmod(target, 0o600);
+            const existingTarget = existsSync(target) ? readFileSync(target, 'utf8') : null;
+            if (existingTarget !== engineDoc) {
+                writeFileSync(target, engineDoc, { mode: 0o600 });
+                safeChmod(target, 0o600);
+            }
         }
     }
 

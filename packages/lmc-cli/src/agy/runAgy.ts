@@ -325,6 +325,21 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     throw new Error('No machine ID found in settings');
   }
 
+  // Overlap Marketplace bundle fetch with machine/session/daemon startup round-trips.
+  // Strict shared-member isolation: NEVER prefetch with the owner's token when a legacy
+  // shared-account override exists for the reconnecting session.
+  const startupSharedRuntime = getSharedRuntime();
+  const startupReconnectId = process.env.HAPPY_RECONNECT_SESSION_ID;
+  const startupPreOverrideAccountId = !startupSharedRuntime
+    ? resolveSharedAccountOverrideForSession(startupReconnectId, configuration.lmcHomeDir)
+    : null;
+  const prefetchedMarketplaceToken = startupSharedRuntime
+    ? startupSharedRuntime.token
+    : (startupPreOverrideAccountId ? null : opts.credentials.token);
+  const prefetchedMarketplacePromise = prefetchedMarketplaceToken
+    ? fetchMarketplaceRuntimeBundleWithStatus(prefetchedMarketplaceToken).catch(() => ({ bundle: null, fetchFailed: true }))
+    : null;
+
   await api.getOrCreateMachine({
     machineId: settings.machineId,
     metadata: initialMachineMetadata,
@@ -556,11 +571,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     : (transferProvenance?.agyConversationId ?? undefined);
   // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
   // is the host owner's token — never fetch the owner's Marketplace bundle for a shared member session.
+  const effectiveMarketplaceToken = typeof session.getAuthToken === 'function' ? session.getAuthToken() : null;
   const initialMarketplaceFetch = (policyAccountId && !sharedRuntime)
     ? { bundle: null, fetchFailed: false }
-    : await fetchMarketplaceRuntimeBundleWithStatus(
-      typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
-    );
+    : (prefetchedMarketplacePromise && effectiveMarketplaceToken === prefetchedMarketplaceToken
+        ? await prefetchedMarketplacePromise
+        : await fetchMarketplaceRuntimeBundleWithStatus(effectiveMarketplaceToken));
   const rawMarketplaceBundle = initialMarketplaceFetch.bundle;
   const lkgMcpSnapshot = process.env.HAPPY_MCP_USE_LKG_SNAPSHOT === '1'
     ? loadLastKnownGoodMcpSnapshot(session.sessionId)
@@ -1490,30 +1506,34 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         const isSlashCommand = batch.message.trimStart().startsWith('/');
         const systemBlocks: string[] = [];
         const shouldPrependMarketplace = Boolean(!isSlashCommand && !marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
-        if (shouldPrependMarketplace) {
-          systemBlocks.push(ownerMarketplaceCatalogPrompt);
-        } else {
-          const catalogDeltaNotice = await marketplaceFreshness?.checkForTurnDelta({
-            allowPromptNotice: !isSlashCommand,
-          });
-          if (catalogDeltaNotice) {
-            systemBlocks.push(catalogDeltaNotice);
-          }
-        }
         const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(session.getMetadata()?.boundLanWorkspace, {
           allowPromptNotice: !isSlashCommand,
         });
+        const isRoutineTurn = batch.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, batch.message));
+        const missionTurnStartedAt = Date.now();
+        // Run independent pre-turn checks concurrently to trim per-turn TTFT overhead.
+        const [catalogDeltaNotice, peerAwarenessNotice] = await Promise.all([
+          shouldPrependMarketplace
+            ? Promise.resolve<string | null>(null)
+            : (marketplaceFreshness?.checkForTurnDelta({ allowPromptNotice: !isSlashCommand }) ?? Promise.resolve(null)),
+          peerSessionTracker.consumeTurnNotice({
+            allowPromptNotice: !isSlashCommand,
+            isRoutineTurn,
+            enabled: currentPeerAwareness,
+            metadata: session.getMetadata(),
+            isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+            excludedSessionIds: currentPeerExcludedSessionIds,
+          }),
+          dynamicMission?.onTurnStart(batch.message) ?? Promise.resolve(),
+        ]);
+        if (shouldPrependMarketplace) {
+          systemBlocks.push(ownerMarketplaceCatalogPrompt);
+        } else if (catalogDeltaNotice) {
+          systemBlocks.push(catalogDeltaNotice);
+        }
         if (boundLanNotice) {
           systemBlocks.push(boundLanNotice);
         }
-        const peerAwarenessNotice = await peerSessionTracker.consumeTurnNotice({
-          allowPromptNotice: !isSlashCommand,
-          isRoutineTurn: batch.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, batch.message)),
-          enabled: currentPeerAwareness,
-          metadata: session.getMetadata(),
-          isGroupBot: marketplaceBundle?.groupSafeOnly === true,
-          excludedSessionIds: currentPeerExcludedSessionIds,
-        });
         if (peerAwarenessNotice) {
           systemBlocks.push(peerAwarenessNotice);
         }
@@ -1531,8 +1551,6 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         const promptToSend = systemBlocks.length > 0
           ? `<yulor-system>\n${systemBlocks.join('\n\n')}\n</yulor-system>\n\n${batch.message}`
           : batch.message;
-        const missionTurnStartedAt = Date.now();
-        await dynamicMission?.onTurnStart(batch.message);
         await backend.sendPrompt(process.cwd(), promptToSend);
         if (shouldPrependMarketplace) marketplaceCatalogInjected = true;
         if (shouldPrependAutoTitle) autoTitleAttempted = true;

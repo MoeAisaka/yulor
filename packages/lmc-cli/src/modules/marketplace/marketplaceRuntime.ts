@@ -10,6 +10,7 @@ import {
     openSync,
     readdirSync,
     readFileSync,
+    readSync,
     realpathSync,
     renameSync,
     rmSync,
@@ -491,20 +492,38 @@ function ensureRealDirWithin(baseReal: string, dirPath: string): string {
  * a symlink or non-file, it is unlinked first so an attacker cannot redirect writes outside the dir.
  */
 function writeFileNoFollow(filePath: string, content: string, mode = 0o600): void {
+    const buf = Buffer.from(content, 'utf8');
+    const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
     try {
         const st = lstatSync(filePath);
         if (st.isSymbolicLink()) {
             unlinkSync(filePath);
         } else if (st.isDirectory()) {
             rmSync(filePath, { recursive: true, force: true });
+        } else if (st.isFile() && st.size === buf.length) {
+            // Skip redundant writes when content is already byte-for-byte identical
+            // (avoids disk churn & AV rescans on every session launch or hot refresh).
+            const rfd = openSync(filePath, fsConstants.O_RDONLY | noFollow);
+            try {
+                const existing = Buffer.allocUnsafe(buf.length);
+                let readTotal = 0;
+                while (readTotal < buf.length) {
+                    const n = readSync(rfd, existing, readTotal, buf.length - readTotal, readTotal);
+                    if (n <= 0) break;
+                    readTotal += n;
+                }
+                if (readTotal === buf.length && existing.equals(buf)) {
+                    return;
+                }
+            } finally {
+                closeSync(rfd);
+            }
         }
     } catch (err: any) {
         if (err?.code !== 'ENOENT') throw err;
     }
-    const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
     const fd = openSync(filePath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | noFollow, mode);
     try {
-        const buf = Buffer.from(content, 'utf8');
         let offset = 0;
         while (offset < buf.length) {
             offset += writeSync(fd, buf, offset, buf.length - offset);

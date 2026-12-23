@@ -188,6 +188,16 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Create session service
     const api = await ApiClient.create(credentials);
 
+    // Overlap Marketplace runtime bundle fetch with machine/session/daemon registration.
+    // Strict shared-member isolation: never prefetch owner bundle for legacy override sessions.
+    const startupSharedRuntime = getSharedRuntime();
+    const prefetchedMarketplaceToken = startupSharedRuntime
+        ? startupSharedRuntime.token
+        : (preSessionOverride ? null : credentials.token);
+    const prefetchedMarketplacePromise = prefetchedMarketplaceToken
+        ? fetchMarketplaceRuntimeBundle(prefetchedMarketplaceToken).catch(() => null)
+        : null;
+
     // Create a new session
     let state: AgentState = {};
 
@@ -585,11 +595,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     });
     // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
     // is the host owner's token — NEVER fetch the owner's Marketplace bundle and apply it to a shared member!
+    const effectiveMarketplaceToken = typeof session.getAuthToken === 'function' ? session.getAuthToken() : null;
     const rawMarketplaceBundle = (effectiveIsolatedSharedAccount && !sharedRuntime)
         ? null
-        : await fetchMarketplaceRuntimeBundle(
-            typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
-        );
+        : (prefetchedMarketplacePromise && effectiveMarketplaceToken === prefetchedMarketplaceToken
+            ? await prefetchedMarketplacePromise
+            : await fetchMarketplaceRuntimeBundle(effectiveMarketplaceToken));
     const lkgMcpSnapshot = process.env.HAPPY_MCP_USE_LKG_SNAPSHOT === '1'
         ? loadLastKnownGoodMcpSnapshot(session.sessionId)
         : null;
@@ -1737,23 +1748,25 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         marketplaceCatalogPrompt: ownerMarketplaceCatalogPrompt,
         checkMarketplaceDelta: async (deltaOpts) => {
             const blocks: string[] = [];
-            const catalogDelta = marketplaceFreshness
-                ? await marketplaceFreshness.checkForTurnDelta(deltaOpts)
-                : null;
-            if (catalogDelta) blocks.push(catalogDelta);
             const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(
                 session.getMetadata()?.boundLanWorkspace,
                 deltaOpts,
             );
+            const [catalogDelta, peerAwarenessNotice] = await Promise.all([
+                marketplaceFreshness
+                    ? marketplaceFreshness.checkForTurnDelta(deltaOpts)
+                    : Promise.resolve(null),
+                peerSessionTracker.consumeTurnNotice({
+                    allowPromptNotice: deltaOpts?.allowPromptNotice,
+                    isRoutineTurn: deltaOpts?.isRoutineTurn === true,
+                    enabled: currentPeerAwareness,
+                    metadata: session.getMetadata(),
+                    isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+                    excludedSessionIds: currentPeerExcludedSessionIds,
+                }),
+            ]);
+            if (catalogDelta) blocks.push(catalogDelta);
             if (boundLanNotice) blocks.push(boundLanNotice);
-            const peerAwarenessNotice = await peerSessionTracker.consumeTurnNotice({
-                allowPromptNotice: deltaOpts?.allowPromptNotice,
-                isRoutineTurn: deltaOpts?.isRoutineTurn === true,
-                enabled: currentPeerAwareness,
-                metadata: session.getMetadata(),
-                isGroupBot: marketplaceBundle?.groupSafeOnly === true,
-                excludedSessionIds: currentPeerExcludedSessionIds,
-            });
             if (peerAwarenessNotice) blocks.push(peerAwarenessNotice);
             return blocks.length > 0 ? blocks.join('\n\n') : null;
         },

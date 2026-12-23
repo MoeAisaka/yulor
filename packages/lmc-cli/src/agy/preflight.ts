@@ -1,11 +1,115 @@
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { configuration } from '@/configuration';
 import { findAgyBin } from './constants';
 
+export type AgyCliInspection = {
+  installed: boolean;
+  binary: string | null;
+  version: string | null;
+  readyForSignIn: boolean;
+  supportsAcp: boolean;
+  missingFlags?: string[];
+  reason?: string;
+  authentication: 'not_checked';
+};
+
+type CachedAgyPreflightRecord = {
+  schemaVersion: 1;
+  binary: string;
+  fingerprint: string;
+  version: string;
+  supportsAcp: boolean;
+};
+
+let memoryPreflightCache: { fingerprint: string; binary: string; result: AgyCliInspection } | null = null;
+
+export function clearAgyPreflightCacheForTests(): void {
+  memoryPreflightCache = null;
+}
+
+function statBinaryFingerprint(binary: string): string | null {
+  try {
+    const st = statSync(binary, { bigint: true });
+    if (!st.isFile()) return null;
+    return `${st.ino}:${st.size}:${st.mtimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
+function defaultPreflightCachePath(): string | null {
+  if (process.env.VITEST) return null;
+  return join(configuration.lmcHomeDir, '.cache', 'agy-preflight-v1.json');
+}
+
+function readDiskPreflightCache(cacheFile: string, binary: string, fingerprint: string): AgyCliInspection | null {
+  try {
+    const raw = JSON.parse(readFileSync(cacheFile, 'utf8')) as Partial<CachedAgyPreflightRecord> | null;
+    if (
+      raw?.schemaVersion === 1
+      && raw.binary === binary
+      && raw.fingerprint === fingerprint
+      && typeof raw.version === 'string'
+      && raw.version.length > 0
+      && typeof raw.supportsAcp === 'boolean'
+    ) {
+      return {
+        installed: true,
+        binary,
+        version: raw.version,
+        readyForSignIn: true,
+        supportsAcp: raw.supportsAcp,
+        missingFlags: [],
+        authentication: 'not_checked',
+      };
+    }
+  } catch {
+    // Ignore missing or corrupt cache; fall through to live probe.
+  }
+  return null;
+}
+
+function writeDiskPreflightCache(cacheFile: string, binary: string, fingerprint: string, version: string, supportsAcp: boolean): void {
+  try {
+    mkdirSync(dirname(cacheFile), { recursive: true, mode: 0o700 });
+    const record: CachedAgyPreflightRecord = {
+      schemaVersion: 1,
+      binary,
+      fingerprint,
+      version,
+      supportsAcp,
+    };
+    const tmp = `${cacheFile}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
+    renameSync(tmp, cacheFile);
+  } catch {
+    // Best-effort cache write; never fail preflight.
+  }
+}
+
 /** Local, non-authenticating checks only. Never launches an agent or queries quota. */
-export function inspectAgyCli() {
+export function inspectAgyCli(opts: { cacheFile?: string | null; bypassCache?: boolean } = {}): AgyCliInspection {
   const binary = findAgyBin();
-  const missing = { installed: false, binary: binary ?? null, version: null as string | null, readyForSignIn: false, supportsAcp: false, authentication: 'not_checked' as const };
+  const missing: AgyCliInspection = { installed: false, binary: binary ?? null, version: null, readyForSignIn: false, supportsAcp: false, authentication: 'not_checked' };
   if (!binary) return { ...missing, reason: 'Install the official Antigravity CLI, or correct LMC_AGY_PATH.' };
+
+  const cacheFile = opts.cacheFile !== undefined ? opts.cacheFile : defaultPreflightCachePath();
+  const fingerprint = !opts.bypassCache ? statBinaryFingerprint(binary) : null;
+  if (fingerprint) {
+    if (memoryPreflightCache && memoryPreflightCache.binary === binary && memoryPreflightCache.fingerprint === fingerprint) {
+      return { ...memoryPreflightCache.result };
+    }
+    if (cacheFile) {
+      const fromDisk = readDiskPreflightCache(cacheFile, binary, fingerprint);
+      if (fromDisk) {
+        memoryPreflightCache = { binary, fingerprint, result: fromDisk };
+        return { ...fromDisk };
+      }
+    }
+  }
+
   try {
     const run = (flag: string) => {
       const result = spawnSync(binary, [flag], { encoding: 'utf8', timeout: 15_000, maxBuffer: 256 * 1024, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -18,7 +122,22 @@ export function inspectAgyCli() {
     const requiredFlags = ['--output-format', '--conversation', '--mode', '--print'];
     const missingFlags = requiredFlags.filter(flag => !help.includes(flag));
     const supportsAcp = /\bacp\b/.test(help);
-    return { installed: true, binary, version, readyForSignIn: missingFlags.length === 0 && help.includes('stream-json'), supportsAcp, missingFlags, authentication: 'not_checked' as const };
+    const inspected: AgyCliInspection = {
+      installed: true,
+      binary,
+      version,
+      readyForSignIn: missingFlags.length === 0 && help.includes('stream-json'),
+      supportsAcp,
+      missingFlags,
+      authentication: 'not_checked',
+    };
+    if (fingerprint && inspected.readyForSignIn && version) {
+      memoryPreflightCache = { binary, fingerprint, result: inspected };
+      if (cacheFile) {
+        writeDiskPreflightCache(cacheFile, binary, fingerprint, version, supportsAcp);
+      }
+    }
+    return inspected;
   } catch {
     return { ...missing, installed: true, reason: 'The CLI could not be inspected. Run agy --version and agy --help locally; no login or model request was started.' };
   }

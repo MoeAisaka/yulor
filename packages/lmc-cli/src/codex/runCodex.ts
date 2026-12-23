@@ -335,6 +335,13 @@ export async function runCodex(opts: {
     const preSessionOverrideAccountId = !sharedRuntime
         ? resolveSharedAccountOverrideForSession(process.env.HAPPY_RECONNECT_SESSION_ID, configuration.lmcHomeDir)
         : null;
+    // Overlap Marketplace bundle fetch with skill discovery, session creation, and daemon registration.
+    const prefetchedMarketplaceToken = sharedRuntime
+        ? sharedRuntime.token
+        : (preSessionOverrideAccountId ? null : opts.credentials.token);
+    const prefetchedMarketplacePromise = prefetchedMarketplaceToken
+        ? fetchMarketplaceRuntimeBundle(prefetchedMarketplaceToken).catch(() => null)
+        : null;
     const skillCommands = preSessionOverrideAccountId
         ? []
         : await discoverCodexSkillCommands(
@@ -1079,11 +1086,12 @@ export async function runCodex(opts: {
     const hostCodexHomeDir = process.env.CODEX_HOME || join(os.homedir(), '.codex');
     // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
     // is the host owner's token — never fetch the owner's Marketplace bundle for a shared member session.
+    const effectiveMarketplaceToken = typeof session.getAuthToken === 'function' ? session.getAuthToken() : null;
     const rawMarketplaceBundle = (policyAccountId && !sharedRuntime)
         ? null
-        : await fetchMarketplaceRuntimeBundle(
-            typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
-        );
+        : (prefetchedMarketplacePromise && effectiveMarketplaceToken === prefetchedMarketplaceToken
+            ? await prefetchedMarketplacePromise
+            : await fetchMarketplaceRuntimeBundle(effectiveMarketplaceToken));
     const lkgMcpSnapshot = process.env.HAPPY_MCP_USE_LKG_SNAPSHOT === '1'
         ? loadLastKnownGoodMcpSnapshot(session.sessionId)
         : null;
@@ -2263,22 +2271,24 @@ export async function runCodex(opts: {
                 }
                 const isSlashCommand = message.message.trimStart().startsWith('/');
                 const shouldInjectInitialCatalog = Boolean(!isSlashCommand && !marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
-                const catalogDeltaNotice = shouldInjectInitialCatalog
-                    ? null
-                    : await marketplaceFreshness?.checkForTurnDelta({
-                        allowPromptNotice: !isSlashCommand,
-                    });
                 const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(session.getMetadata()?.boundLanWorkspace, {
                     allowPromptNotice: !isSlashCommand,
                 });
-                const peerAwarenessNotice = await peerSessionTracker.consumeTurnNotice({
-                    allowPromptNotice: !isSlashCommand,
-                    isRoutineTurn: message.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, message.message)),
-                    enabled: currentPeerAwareness,
-                    metadata: session.getMetadata(),
-                    isGroupBot: marketplaceBundle?.groupSafeOnly === true,
-                    excludedSessionIds: currentPeerExcludedSessionIds,
-                });
+                const [catalogDeltaNotice, peerAwarenessNotice] = await Promise.all([
+                    shouldInjectInitialCatalog
+                        ? Promise.resolve<string | null>(null)
+                        : (marketplaceFreshness?.checkForTurnDelta({
+                            allowPromptNotice: !isSlashCommand,
+                        }) ?? Promise.resolve(null)),
+                    peerSessionTracker.consumeTurnNotice({
+                        allowPromptNotice: !isSlashCommand,
+                        isRoutineTurn: message.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, message.message)),
+                        enabled: currentPeerAwareness,
+                        metadata: session.getMetadata(),
+                        isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+                        excludedSessionIds: currentPeerExcludedSessionIds,
+                    }),
+                ]);
                 const combinedPromptParts = [
                     shouldInjectInitialCatalog ? ownerMarketplaceCatalogPrompt : catalogDeltaNotice,
                     boundLanNotice,
