@@ -8,7 +8,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { useUnistyles } from 'react-native-unistyles';
 import type { AutopilotMission } from 'lmc-wire';
 import { uiTones } from '@/components/ui/tokens';
-import { MISSION_STATUS_KEYS, missionProgress, missionStatusTone, pendingRedGate } from '@/components/lmc/missionsViewModel';
+import { MISSION_STATUS_KEYS, missionStatusTone, pendingRedGate } from '@/components/lmc/missionsViewModel';
 
 export type AgentGoalAction = 'clear' | 'stop' | 'edit';
 
@@ -53,7 +53,6 @@ export function AgentGoalBar(props: AgentGoalBarProps) {
     const openMission = mission && props.onOpenMission ? () => props.onOpenMission!(mission.id) : undefined;
     const onPress = props.onPressDetails ?? (props.goal ? undefined : openMission);
     const approval = pendingRedGate(mission);
-    const progress = mission ? missionProgress(mission.budget) : null;
     const tone = mission ? uiTones(theme)[missionStatusTone(mission.status)] : null;
 
     return (
@@ -98,7 +97,7 @@ export function AgentGoalBar(props: AgentGoalBarProps) {
                 >
                     {title}
                 </Text>
-                {mission && tone && progress ? (
+                {mission && tone ? (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4 }}>
                         <Pressable
                             testID="goal-bar-mission"
@@ -111,9 +110,6 @@ export function AgentGoalBar(props: AgentGoalBarProps) {
                             <View style={{ paddingHorizontal: 8, borderRadius: 999, borderWidth: 1, borderColor: tone.border, backgroundColor: tone.bg }}>
                                 <Text style={{ color: tone.fg, fontSize: 11, lineHeight: 16, fontWeight: '600' }}>{t(MISSION_STATUS_KEYS[mission.status])}</Text>
                             </View>
-                            <Text style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 16 }}>
-                                {t('lmc.missions.turnsValue', { value: progress.turns })} · {t('lmc.missions.tokensValue', { value: progress.tokens })}
-                            </Text>
                         </Pressable>
                         {approval && openMission && !props.approvalInline ? (
                             <Pressable

@@ -104,7 +104,7 @@ describe('starting from a chat', () => {
     it('builds a draft bound to this chat', () => {
         expect(toInChatDraftBody({ goal: ' Fix the build \nand test ' }, SESSION)).toEqual({
             title: 'Fix the build', goal: 'Fix the build \nand test', workspaceMode: 'current_session', sessionId: 'session-1', machineId: 'machine-1', engine: 'claude',
-            model: 'some-model', repoPath: '/work/demo', worktreePath: '/work/demo', autonomyLevel: 'balanced', budget: { maxTurns: 30, maxActiveWallMinutes: 120 },
+            model: 'some-model', repoPath: '/work/demo', worktreePath: '/work/demo', autonomyLevel: 'balanced', budget: { maxTurns: 200, maxTotalTokens: 20_000_000, maxActiveWallMinutes: 720 },
         });
         expect(toInChatDraftBody({ goal: 'x', autonomyLevel: 'conservative', budget: 'overnight' }, { sessionId: 's', flavor: 'other', model: 'default' })).toEqual({
             title: 'x', goal: 'x', workspaceMode: 'current_session', sessionId: 's', engine: 'codex', autonomyLevel: 'conservative', budget: { maxTurns: 60, maxActiveWallMinutes: 360 },
@@ -127,18 +127,18 @@ describe('starting from a chat', () => {
         expect(env.request).not.toHaveBeenCalled();
     });
 
-    it('sends what was chosen in the strip', async () => {
+    it('starts with just a goal and shows no turns or autonomy knobs in the strip', async () => {
         const onStart = vi.fn();
         render(h(InChatAutopilotStrip, { initialGoal: '', busy: false, errorKey: null, onStart, onClose: vi.fn() }));
         expect(get('inchat-autopilot-start').props.disabled).toBe(true);
+        expect(has('inchat-autonomy-balanced')).toBe(false);
+        expect(has('inchat-budget-standard')).toBe(false);
         act(() => { get('inchat-autopilot-goal').props.onChangeText('Do it'); });
         await press('inchat-autopilot-start');
-        await press('inchat-autonomy-conservative');
-        await press('inchat-budget-short');
         act(() => { get('inchat-autopilot-goal').props.onSubmitEditing(); });
         expect(onStart.mock.calls).toEqual([
-            [{ goal: 'Do it', autonomyLevel: 'balanced', budget: 'standard' }],
-            [{ goal: 'Do it', autonomyLevel: 'conservative', budget: 'short' }],
+            [{ goal: 'Do it' }],
+            [{ goal: 'Do it' }],
         ]);
     });
 });
@@ -261,9 +261,9 @@ describe('the proposal card', () => {
         answers = { '/mis_0001/start': mission(), '/mis_0001/cancel': mission({ status: 'cancelled' }) };
         render(h(InChatMissionPrompts, { mission: mission({ status: 'draft', goal: 'line\n'.repeat(9) }) }));
         expect(has('inchat-mission-proposal')).toBe(true);
-        // The proposal names the engine that would run it.
+        // The proposal names the engine that would run it without budget noise.
         expect(has('mission-proposal-engine')).toBe(true);
-        expect(texts()).toContain('lmc.missions.budgetSummary 30 lmc.missions.durationHours 2');
+        expect(texts()).not.toContain('lmc.missions.budgetSummary');
         await press('inchat-proposal-expand');
         await press('inchat-proposal-start');
         await press('inchat-proposal-dismiss');

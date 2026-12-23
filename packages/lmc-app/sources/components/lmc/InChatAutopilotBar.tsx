@@ -19,9 +19,7 @@ import { applyMission, refreshSessionMission } from '@/sync/missionsStore';
 import { lmcColors, touchTarget, uiFont, uiRadius, uiTones } from '@/components/ui/tokens';
 import { t } from '@/text';
 import {
-    IN_CHAT_BUDGETS,
     MAX_GOAL_LENGTH,
-    MISSION_AUTONOMY_KEYS,
     MISSION_ENGINE_LABELS,
     MISSION_PAUSE_REASON_KEYS,
     canSubmitResume,
@@ -29,8 +27,6 @@ import {
     missionErrorKey,
     pendingRedGate,
     toInChatDraftBody,
-    type InChatAutonomy,
-    type InChatBudget,
     type InChatLaunch,
     type InChatSession,
     type MissionErrorKey,
@@ -132,46 +128,6 @@ const cardStyle = (theme: ReturnType<typeof useUnistyles>['theme'], borderColor?
     backgroundColor: theme.colors.surfaceHigh,
 });
 
-function budgetDuration(minutes: number): string {
-    return minutes % 60 === 0
-        ? t('lmc.missions.durationHours', { count: minutes / 60 })
-        : t('lmc.missions.durationMinutes', { count: minutes });
-}
-
-function PresetChip({ label, active, disabled, onPress, testID }: {
-    label: string;
-    active: boolean;
-    disabled: boolean;
-    onPress: () => void;
-    testID: string;
-}) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    return (
-        <Pressable
-            testID={testID}
-            accessibilityRole="radio"
-            accessibilityLabel={label}
-            accessibilityState={{ checked: active, disabled }}
-            aria-checked={active}
-            disabled={disabled}
-            onPress={onPress}
-            {...touchTarget(28, 6)}
-            style={{
-                minHeight: 28,
-                justifyContent: 'center',
-                paddingHorizontal: 10,
-                borderRadius: uiRadius.pill,
-                borderWidth: 1,
-                borderColor: active ? colors.brandInk : colors.border,
-                backgroundColor: active ? colors.brandSoft : 'transparent',
-            }}
-        >
-            <Text numberOfLines={1} style={{ ...uiFont.caption, color: active ? colors.brandInk : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{label}</Text>
-        </Pressable>
-    );
-}
-
 export function InChatAutopilotStrip({ initialGoal, busy, errorKey, onStart, onClose }: {
     initialGoal: string;
     busy: boolean;
@@ -182,8 +138,6 @@ export function InChatAutopilotStrip({ initialGoal, busy, errorKey, onStart, onC
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const [goal, setGoal] = React.useState(initialGoal);
-    const [autonomyLevel, setAutonomy] = React.useState<InChatAutonomy>('balanced');
-    const [budget, setBudget] = React.useState<InChatBudget>('standard');
     const inputRef = React.useRef<TextInput>(null);
     React.useEffect(() => {
         // A focused textarea starts with its caret before the prefilled goal.
@@ -191,11 +145,7 @@ export function InChatAutopilotStrip({ initialGoal, busy, errorKey, onStart, onC
         field?.setSelectionRange?.(initialGoal.length, initialGoal.length);
     }, [initialGoal]);
     const ready = goal.trim().length > 0 && !busy;
-    const start = () => { if (ready) onStart({ goal, autonomyLevel, budget }); };
-    const budgetLabel = (preset: InChatBudget) => t('lmc.missions.budgetSummary', {
-        count: IN_CHAT_BUDGETS[preset].maxTurns,
-        duration: preset === 'overnight' ? t('lmc.missions.durationOvernight') : budgetDuration(IN_CHAT_BUDGETS[preset].maxActiveWallMinutes),
-    });
+    const start = () => { if (ready) onStart({ goal }); };
     return (
         <View testID="inchat-autopilot-strip" style={cardStyle(theme, colors.brandInk)}>
             <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
@@ -241,20 +191,8 @@ export function InChatAutopilotStrip({ initialGoal, busy, errorKey, onStart, onC
                 </Pressable>
             </View>
             {errorKey ? <MissionNotice testID="inchat-autopilot-error" tone="danger" icon="alert-circle-outline">{t(errorKey)}</MissionNotice> : null}
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16, rowGap: 6 }}>
-                <View accessibilityRole="radiogroup" accessibilityLabel={t('lmc.missions.fieldAutonomy')} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flexShrink: 1, maxWidth: '100%' }}>
-                    {(['conservative', 'balanced'] as const).map((level) => (
-                        <PresetChip key={level} testID={`inchat-autonomy-${level}`} label={t(MISSION_AUTONOMY_KEYS[level])} active={autonomyLevel === level} disabled={busy} onPress={() => setAutonomy(level)} />
-                    ))}
-                </View>
-                <View accessibilityRole="radiogroup" accessibilityLabel={t('lmc.missions.editBudget')} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flexShrink: 1, maxWidth: '100%' }}>
-                    {(['short', 'standard', 'overnight'] as const).map((preset) => (
-                        <PresetChip key={preset} testID={`inchat-budget-${preset}`} label={budgetLabel(preset)} active={budget === preset} disabled={busy} onPress={() => setBudget(preset)} />
-                    ))}
-                </View>
-                <View style={{ flexGrow: 1, alignItems: 'flex-end' }}>
-                    <MissionButton testID="inchat-autopilot-start" kind="primary" icon="play" label={t('lmc.missions.startAutopilot')} disabled={!ready} busy={busy} onPress={start} />
-                </View>
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+                <MissionButton testID="inchat-autopilot-start" kind="primary" icon="play" label={t('lmc.missions.startAutopilot')} disabled={!ready} busy={busy} onPress={start} />
             </View>
         </View>
     );
@@ -306,8 +244,6 @@ export function MissionProposalCard({ mission }: { mission: AutopilotMission }) 
                 <Ionicons name="rocket-outline" size={16} color={colors.brandInk} />
                 <MissionBadge tone="accent" label={t('lmc.missions.proposalBadge')} />
                 <MissionBadge testID="mission-proposal-engine" tone="neutral" label={MISSION_ENGINE_LABELS[mission.engine]} />
-                <MissionBadge tone="neutral" label={t(MISSION_AUTONOMY_KEYS[mission.autonomyLevel])} />
-                <MissionBadge tone="neutral" label={t('lmc.missions.budgetSummary', { count: mission.budget.maxTurns, duration: budgetDuration(mission.budget.maxActiveWallMinutes) })} />
             </View>
             <Text selectable style={{ ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>{mission.title}</Text>
             {expanded ? <ScrollView style={{ maxHeight: Math.round(height * 0.3) }} nestedScrollEnabled>{goal}</ScrollView> : goal}

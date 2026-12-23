@@ -145,11 +145,13 @@ describe('mission view model', () => {
         expect(isProcessIsolationOnly(mission({ hostAttestedIsolationTier: 'tier_a_linux_bwrap' }))).toBe(false);
     });
 
-    it('validates the draft and budget against server limits', () => {
+    it('validates the draft and derives title from goal when omitted', () => {
         expect(toDraftBody(emptyMissionDraft())).toBeNull();
         const body = toDraftBody({ ...emptyMissionDraft(), title: ' T ', goal: ' G ', repoPath: ' /repo ' });
         expect(body).toMatchObject({ title: 'T', goal: 'G', repoPath: '/repo', engine: 'codex', autonomyLevel: 'balanced' });
         expect(body).not.toHaveProperty('branch');
+        const goalOnly = toDraftBody({ ...emptyMissionDraft(), goal: '  Optimize latency\nwith benchmarks ' });
+        expect(goalOnly).toMatchObject({ title: 'Optimize latency', goal: 'Optimize latency\nwith benchmarks' });
         expect(parseBudgetForm({ maxTurns: '0', maxTotalTokens: '10000', maxActiveWallMinutes: '5' })).toBeNull();
         expect(parseBudgetForm({ maxTurns: '500', maxTotalTokens: '10000', maxActiveWallMinutes: '1440' })).toEqual({ maxTurns: 500, maxTotalTokens: 10_000, maxActiveWallMinutes: 1440 });
     });
@@ -255,12 +257,12 @@ describe('AgentGoalBar mission mode', () => {
         return React.Children.toArray(node.props.children).map(text).join('');
     };
 
-    it('shows status, progress and a one-tap approval shortcut', () => {
+    it('shows status and a one-tap approval shortcut without turns or token clutter', () => {
         const onOpenMission = vi.fn();
         const element = AgentGoalBar({ mission: mission({ status: 'awaiting_approval', pendingApproval: approval }), onOpenMission })!;
         expect(text(element)).toContain('lmc.missions.statusAwaitingApproval');
-        expect(text(element)).toContain('lmc.missions.turnsValue 10/40');
-        expect(text(element)).toContain('lmc.missions.tokensValue 500K/2M');
+        expect(text(element)).not.toContain('lmc.missions.turnsValue');
+        expect(text(element)).not.toContain('lmc.missions.tokensValue');
         find(element, 'goal-bar-approval').props.onPress();
         expect(onOpenMission).toHaveBeenCalledWith('mis_0001');
     });

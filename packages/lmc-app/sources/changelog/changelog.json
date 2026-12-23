@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.127 — 个人自定义称号上限收紧至 6 字以内",
+  "latestTitle": "Yulor 2.10.128 — 极简自主推进交互：输入目标即可一键开跑，隐藏轮次与 Token 配置",
   "entries": [
+    {
+      "title": "Yulor 2.10.128 — 极简自主推进交互：输入目标即可一键开跑，隐藏轮次与 Token 配置",
+      "summary": "2026-12-23 · 全面精简「自主推进」的前端启动与展示交互，让持续推进回到「输入目标 → 直接开跑」的极简体验（纯前端 `lmc-app` 更新，零服务端与数据库变更）：（1）对话内火箭条与总览新建表单统一去旋钮：移除自主程度切换、轮次/时长/Token 预算档位与手动预算输入框，新建表单不再要求单独填写标题（自动由目标首行生成），主按钮直接升级为「开始自主推进」一键创建并立即启动，底层自动采用宽裕安全默认配额；（2）精简提议卡、运行栏与任务卡视觉噪音：隐藏提议卡、输入框上方运行栏、任务卡片及早报摘要中的原始轮次、Token 数字与预算进度条，只保留清晰的状态、挂载中枢会话、引擎标签与关键控制按钮，并同步更新双语使用指南。",
+      "markdown": "- **极简一键启动表单与对话内启动条（`lmc-app/sources/components/lmc/{MissionsDashboard.tsx,InChatAutopilotBar.tsx,missionsViewModel.ts,InChatAutopilot.test.ts,missionsPhaseB1.test.ts}`）**：\n  - `InChatAutopilotStrip` 仅保留目标输入框与「开始自主推进」按钮，移除自主程度与轮次/时长胶囊；`MissionsDashboard` 新建表单自动由目标派生标题、隐藏轮次/Token/时长/自主程度与复核开关，一键完成创建并启动（若启动受阻自动保留草稿）。\n  - 新增 `DEFAULT_AUTOPILOT_BUDGET`（200 轮 / 20M Token / 12 小时宽裕默认配额），用户无需手动干预预算参数。\n- **精简运行栏、提议卡与任务卡展示（`lmc-app/sources/components/{AgentGoalBar.tsx,lmc/MissionsDashboard.tsx,lmc/InChatAutopilotBar.tsx,lmc/wiki/wikiCatalog.ts}`）**：\n  - 移除提议卡、运行状态条、任务卡片与早报中的原始轮次/Token 数字、预算进度条及「编辑预算」按钮，同步更新双语 Wiki。\n- **验证**：`lmc-app`（`tsc --noEmit` + `InChatAutopilot` / `missionsPhaseB1` / `wikiCatalog` / `webPerformanceGuards` 单测全绿）与隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.127 — 个人自定义称号上限收紧至 6 字以内",
       "summary": "2026-12-23 · 将积分商店「个人定制」称号的长度上限由 16 字收紧至 6 字以内（2–6 字），确保在名片、天梯榜、社区帖子与评论区里始终单行紧凑美观（`lmc-server` + `lmc-app` 同步更新，零数据库迁移）：服务端 `CUSTOM_MEMBER_TITLE_MAX_LEN` 调整为 `6`，并在接口校验与存储写路径双重拒绝超长提交（同时保留 `LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN = 16` 无损兼容已落盘的历史定制称号）；前端计数器、占位提示与双语使用指南自动同步为 2–6 字。",

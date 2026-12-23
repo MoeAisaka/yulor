@@ -177,10 +177,16 @@ export function selectSessionMission(missions: readonly AutopilotMission[], sess
     return sortMissions(missions.filter((m) => m.sessionId === sessionId && !isTerminalMission(m)))[0] ?? null;
 }
 
+export const DEFAULT_AUTOPILOT_BUDGET = {
+    maxTurns: 200,
+    maxTotalTokens: 20_000_000,
+    maxActiveWallMinutes: 720,
+} as const;
+
 export const MISSION_BUDGET_LIMITS = {
-    maxTurns: { min: 1, max: 500, fallback: 40 },
-    maxTotalTokens: { min: 10_000, max: 50_000_000, fallback: 2_000_000 },
-    maxActiveWallMinutes: { min: 5, max: 1_440, fallback: 180 },
+    maxTurns: { min: 1, max: 500, fallback: DEFAULT_AUTOPILOT_BUDGET.maxTurns },
+    maxTotalTokens: { min: 10_000, max: 50_000_000, fallback: DEFAULT_AUTOPILOT_BUDGET.maxTotalTokens },
+    maxActiveWallMinutes: { min: 5, max: 1_440, fallback: DEFAULT_AUTOPILOT_BUDGET.maxActiveWallMinutes },
 } as const;
 
 export interface MissionBudgetForm {
@@ -250,8 +256,8 @@ export function emptyMissionDraft(): MissionDraftForm {
 }
 
 export function toDraftBody(form: MissionDraftForm): CreateMissionDraftBody | null {
-    const title = form.title.trim();
     const goal = form.goal.trim();
+    const title = form.title.trim() || (goal ? missionTitleFromGoal(goal) : '');
     const budget = parseBudgetForm(form);
     if (!title || title.length > 160 || !goal || goal.length > MAX_GOAL_LENGTH || !budget) return null;
     if (form.workspaceMode === 'current_session') {
@@ -385,7 +391,7 @@ export function toInChatDraftBody(launch: InChatLaunch, session: InChatSession):
         sessionId: session.sessionId,
         engine: missionEngineFromFlavor(session.flavor),
         autonomyLevel: launch.autonomyLevel ?? 'balanced',
-        budget: { ...IN_CHAT_BUDGETS[launch.budget ?? 'standard'] },
+        budget: launch.budget ? { ...IN_CHAT_BUDGETS[launch.budget] } : { ...DEFAULT_AUTOPILOT_BUDGET },
         ...(session.machineId ? { machineId: session.machineId } : {}),
         ...(session.model && session.model !== 'default' ? { model: session.model } : {}),
         ...(path ? { repoPath: path, worktreePath: path } : {}),

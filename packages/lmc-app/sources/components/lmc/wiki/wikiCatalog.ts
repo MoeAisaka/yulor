@@ -203,10 +203,10 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
     {
         id: 'autopilot', category: 'autonomy', audience: 'all', formFactor: 'phone', icon: 'paper-plane-outline', action: 'missions',
         title: { zh: '自主推进（Autopilot）', en: 'Autopilot' },
-        summary: { zh: '给出目标和预算，Agent 会在当前会话里一轮轮推进，遇到高风险操作会停下来等你批准。', en: 'Give a goal and a budget. The agent keeps going in this session and stops for your approval before risky actions.' },
+        summary: { zh: '写下目标即可一键开始，Agent 会在当前会话里持续推进，遇到高风险操作会停下来等你批准。', en: 'Enter a goal and start in one tap. The agent keeps working in this session and stops for your approval before risky actions.' },
         steps: {
-            zh: ['点输入框里的火箭按钮，或输入 `/autopilot`；写成 `/autopilot 目标` 会直接开始。', '选择自主程度和预算，例如 30 轮、2 小时，然后点「开始自主推进」。', '运行时在输入框上方查看进度，随时暂停、恢复或停止。', '遇到推送代码等高风险操作会弹出审批卡，看清命令后再批准或拒绝。'],
-            en: ['Press the rocket in the message box or type `/autopilot`. With a goal, as in `/autopilot fix the tests`, it starts at once.', 'Choose how independent it may be and a budget, such as 30 turns and 2 hours, then press Start Autopilot.', 'Follow progress above the message box, and pause, resume or stop whenever you like.', 'Risky actions such as pushing code show an approval card. Read the command, then approve or reject.'],
+            zh: ['点输入框里的火箭按钮，或输入 `/autopilot`；写成 `/autopilot 目标` 会直接开始。', '输入你想持续推进的目标，直接点「开始自主推进」，无需手动配轮次或 Token。', '运行时在输入框上方查看状态，随时暂停、恢复或停止。', '遇到推送代码等高风险操作会弹出审批卡，看清命令后再批准或拒绝。'],
+            en: ['Press the rocket in the message box or type `/autopilot`. With a goal, as in `/autopilot fix the tests`, it starts at once.', 'Enter your goal and press Start Autopilot—no turns, tokens, or budget knobs required.', 'Follow status above the message box, and pause, resume or stop whenever you like.', 'Risky actions such as pushing code show an approval card. Read the command, then approve or reject.'],
         },
         tips: {
             zh: ['Agent 也可以在对话中提议自主推进，只有你点开始才会运行。', '启动、暂停和审批需要在网页端操作。', '在「自主任务」面板点「新建自主任务」，默认挂载到一个已有的中枢会话：选好会话后，引擎、设备和目录都沿用它；已经有任务的会话不能再选。', '想在独立工作区里运行，在同一个表单里切到「独立 Worktree」。'],
