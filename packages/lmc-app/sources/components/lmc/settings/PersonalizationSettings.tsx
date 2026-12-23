@@ -12,10 +12,153 @@ import { clearUIFontRetryCooldown, loadUIFont } from '@/utils/personalizationFon
 import { SettingsSelect, type SelectOption } from '../SettingsSelect';
 import { YulorLogo } from '../YulorLogo';
 import { useSetting, useSettingMutable } from '@/sync/storage';
-import { PERSONALIZATION_PRESETS, matchingPersonalizationPreset, accentColors, type Personalization, type PersonalizationPreset } from '@/sync/personalization';
+import {
+    BASE_CODE_FONT_SIZE,
+    MAX_CHAT_FONT_SIZE,
+    MAX_CODE_FONT_SIZE,
+    MIN_CHAT_FONT_SIZE,
+    MIN_CODE_FONT_SIZE,
+    PERSONALIZATION_PRESETS,
+    TEXT_SIZE_PRESET_PX,
+    accentColors,
+    clampChatFontSize,
+    clampCodeFontSize,
+    matchingPersonalizationPreset,
+    personalizationMetrics,
+    type Personalization,
+    type PersonalizationPreset,
+} from '@/sync/personalization';
 import { resolveUserMessageBubbleColor } from '@/utils/userMessageBubbleColor';
 import { runSidebarTransition } from '@/utils/sidebarMotion';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
+
+function PxFontSizeStepper({
+    testID,
+    value,
+    min,
+    max,
+    label,
+    onChange,
+}: {
+    testID: string;
+    value: number;
+    min: number;
+    max: number;
+    label: string;
+    onChange: (next: number) => void;
+}) {
+    const { theme } = useUnistyles();
+    const rounded = Math.round(value);
+    const [draft, setDraft] = React.useState(String(rounded));
+    React.useEffect(() => {
+        setDraft(String(Math.round(value)));
+    }, [value]);
+
+    const commit = React.useCallback((raw: string) => {
+        const parsed = Number.parseInt(raw.trim(), 10);
+        if (!Number.isFinite(parsed)) {
+            setDraft(String(Math.round(value)));
+            return;
+        }
+        const clamped = Math.max(min, Math.min(max, parsed));
+        setDraft(String(clamped));
+        if (clamped !== Math.round(value)) {
+            onChange(clamped);
+        }
+    }, [value, min, max, onChange]);
+
+    const canDec = rounded > min;
+    const canInc = rounded < max;
+
+    return (
+        <View
+            testID={testID}
+            style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: theme.colors.divider,
+                backgroundColor: theme.colors.surfaceHigh,
+                paddingHorizontal: 4,
+                height: 34,
+                gap: 2,
+            }}
+        >
+            <Pressable
+                testID={`${testID}-dec`}
+                accessibilityRole="button"
+                accessibilityLabel={`${label} -1px`}
+                disabled={!canDec}
+                onPress={() => onChange(Math.max(min, rounded - 1))}
+                style={({ pressed }) => ({
+                    width: 26,
+                    height: 26,
+                    borderRadius: 7,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: !canDec ? 0.35 : pressed ? 0.65 : 1,
+                })}
+            >
+                <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: '600', color: theme.colors.text }}>−</Text>
+            </Pressable>
+            <input
+                data-testid={`${testID}-input`}
+                type="text"
+                inputMode="numeric"
+                aria-label={`${label} (px)`}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
+                onBlur={() => commit(draft)}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                        commit(draft);
+                        (e.currentTarget as HTMLInputElement).blur();
+                    } else if (e.key === 'Escape') {
+                        setDraft(String(Math.round(value)));
+                        (e.currentTarget as HTMLInputElement).blur();
+                    } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        onChange(Math.min(max, rounded + 1));
+                    } else if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        onChange(Math.max(min, rounded - 1));
+                    }
+                }}
+                style={{
+                    width: 30,
+                    height: 24,
+                    border: 0,
+                    outline: 'none',
+                    background: 'transparent',
+                    color: theme.colors.text,
+                    textAlign: 'center',
+                    fontSize: 13,
+                    fontWeight: 600,
+                    fontFamily: 'inherit',
+                }}
+            />
+            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, marginRight: 2 }}>px</Text>
+            <Pressable
+                testID={`${testID}-inc`}
+                accessibilityRole="button"
+                accessibilityLabel={`${label} +1px`}
+                disabled={!canInc}
+                onPress={() => onChange(Math.min(max, rounded + 1))}
+                style={({ pressed }) => ({
+                    width: 26,
+                    height: 26,
+                    borderRadius: 7,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    opacity: !canInc ? 0.35 : pressed ? 0.65 : 1,
+                })}
+            >
+                <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: '600', color: theme.colors.text }}>+</Text>
+            </Pressable>
+        </View>
+    );
+}
 
 type LabelKey = keyof typeof import('@/text/_default').en.personalization;
 const label = (key: LabelKey) => t(`personalization.${key}`);
@@ -45,6 +188,30 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
         : fontStatus === 'fallback' ? t('personalization.fontFallback')
         : fontDescription(font);
     const update = <K extends keyof Personalization>(key: K, next: Personalization[K]) => setValue({ ...value, [key]: next });
+    const metrics = personalizationMetrics(value);
+    const isZh = getCurrentLanguage().toLowerCase().startsWith('zh');
+    const handleTextSizePreset = (next: Personalization['textSize']) => {
+        setValue({ ...value, textSize: next, chatFontSize: null });
+    };
+    const handleChatFontSizePx = (raw: number) => {
+        const next = clampChatFontSize(raw);
+        const matchedPreset = (Object.keys(TEXT_SIZE_PRESET_PX) as Array<Personalization['textSize']>)
+            .find((key) => TEXT_SIZE_PRESET_PX[key] === next);
+        if (matchedPreset) {
+            setValue({ ...value, textSize: matchedPreset, chatFontSize: null });
+        } else {
+            const nearest: Personalization['textSize'] = next <= 14 ? 'small' : next >= 18 ? 'large' : 'normal';
+            setValue({ ...value, textSize: nearest, chatFontSize: next });
+        }
+    };
+    const handleCodeFontSizePx = (raw: number) => {
+        const next = clampCodeFontSize(raw);
+        if (value.chatFontSize === null && value.textSize === 'normal' && next === BASE_CODE_FONT_SIZE) {
+            setValue({ ...value, codeFontSize: null });
+        } else {
+            setValue({ ...value, codeFontSize: next });
+        }
+    };
     const assets = { uiFont: value.uiFont as AssetFont, codeFont: codeAssetFont(value.codeFont, value.uiFont) };
     const latestAssets = React.useRef(assets);
     latestAssets.current = assets;
@@ -66,7 +233,7 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
         void loadUIFont(asset).then(publish, () => publish('fallback'));
     };
     const option = <T extends keyof typeof import('@/text/_default').en.personalization>(key: T): SelectOption<T> => ({ value: key, label: label(key) });
-    const row = <K extends keyof Personalization>(key: K, options: SelectOption<Personalization[K]>[], subtitle?: string) => (
+    const row = <K extends Exclude<keyof Personalization, 'chatFontSize' | 'codeFontSize'>>(key: K, options: SelectOption<Personalization[K]>[], subtitle?: string) => (
         <Item key={key} title={label(key)} subtitle={subtitle} subtitleLines={key === 'uiFont' || key === 'codeFont' ? 0 : 2} showChevron={false}
             rightElement={<SettingsSelect title={label(key)} value={value[key]} options={options} onChange={next => { if (key === 'uiFont' || key === 'codeFont') chooseFont(key, next as Personalization['uiFont' | 'codeFont']); else update(key, next); }} />} />
     );
@@ -110,7 +277,53 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
         <ItemGroup title={t('personalization.typography')}>
             {row('uiFont', UI_FONT_CHOICES.map(key => ({ ...option(key), description: fontDescription(key) })), fontHint(value.uiFont, fontStatus))}
             {row('codeFont', CODE_FONT_CHOICES.map(key => ({ ...option(key), description: fontDescription(key) })), fontHint(codeAssetFont(value.codeFont, value.uiFont), codeFontStatus))}
-            {row('textSize', ['small', 'normal', 'large'].map(key => option(key as Personalization['textSize'])))}
+            <Item
+                key="textSize"
+                title={label('textSize')}
+                showChevron={false}
+                rightElement={
+                    <SettingsSelect
+                        title={label('textSize')}
+                        value={value.textSize}
+                        options={['small', 'normal', 'large'].map(key => option(key as Personalization['textSize']))}
+                        onChange={handleTextSizePreset}
+                    />
+                }
+            />
+            <Item
+                key="chatFontSize"
+                title={isZh ? '对话基础字号' : 'Chat font size'}
+                subtitle={isZh ? '精确调整对话正文基础字号，范围 12–22 px' : 'Adjust base font size for chat prose (12–22 px)'}
+                subtitleLines={2}
+                showChevron={false}
+                rightElement={
+                    <PxFontSizeStepper
+                        testID="personalization-chat-font-size"
+                        value={metrics.chatFontSize}
+                        min={MIN_CHAT_FONT_SIZE}
+                        max={MAX_CHAT_FONT_SIZE}
+                        label={isZh ? '对话基础字号' : 'Chat font size'}
+                        onChange={handleChatFontSizePx}
+                    />
+                }
+            />
+            <Item
+                key="codeFontSize"
+                title={isZh ? '代码字体大小' : 'Code font size'}
+                subtitle={isZh ? '独立调整代码块、编辑器与差异视图字号，范围 11–20 px' : 'Adjust font size for code blocks, editor, and diffs (11–20 px)'}
+                subtitleLines={2}
+                showChevron={false}
+                rightElement={
+                    <PxFontSizeStepper
+                        testID="personalization-code-font-size"
+                        value={metrics.codeFontSize}
+                        min={MIN_CODE_FONT_SIZE}
+                        max={MAX_CODE_FONT_SIZE}
+                        label={isZh ? '代码字体大小' : 'Code font size'}
+                        onChange={handleCodeFontSizePx}
+                    />
+                }
+            />
             {row('lineHeight', ['compact', 'normal', 'relaxed'].map(key => option(key as Personalization['lineHeight'])))}
         </ItemGroup>
         <ItemGroup title={t('personalization.colors')}>

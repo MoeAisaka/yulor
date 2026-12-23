@@ -82,7 +82,34 @@ export function useTauriZoom() {
             }
         };
 
+        let wheelAccum = 0;
+        let lastWheelAt = 0;
+        const WHEEL_ZOOM_THRESHOLD = 60;
+        const onWheel = (e: WheelEvent) => {
+            // Only ctrlKey signals zoom (Windows/Linux Ctrl+wheel & macOS trackpad pinch).
+            // Never treat metaKey+wheel as zoom: pressing Command during trackpad coasting must not zoom.
+            if (!e.ctrlKey || e.altKey || e.deltaY === 0) return;
+            e.preventDefault();
+            const now = Date.now();
+            const unitPx = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
+            const delta = e.deltaY * unitPx;
+            if (now - lastWheelAt > 250 || (wheelAccum !== 0 && Math.sign(wheelAccum) !== Math.sign(delta))) {
+                wheelAccum = 0;
+            }
+            lastWheelAt = now;
+            wheelAccum += delta;
+            if (Math.abs(wheelAccum) >= WHEEL_ZOOM_THRESHOLD) {
+                const direction = wheelAccum < 0 ? 1 : -1;
+                wheelAccum = 0;
+                apply(Math.round((zoom + direction * 0.1) * 10) / 10);
+            }
+        };
+
         window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
+        window.addEventListener('wheel', onWheel, { capture: true, passive: false });
+        return () => {
+            window.removeEventListener('keydown', onKey);
+            window.removeEventListener('wheel', onWheel, true);
+        };
     }, []);
 }

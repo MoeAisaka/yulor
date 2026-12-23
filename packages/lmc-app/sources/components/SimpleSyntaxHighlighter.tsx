@@ -300,14 +300,17 @@ export const SimpleSyntaxHighlighter: React.FC<SimpleSyntaxHighlighterProps> = (
     }
   };
 
+  const codeScale = theme.personalization?.codeScale ?? theme.personalization?.textScale ?? 1;
+  const lineScale = theme.personalization?.lineScale ?? 1;
+
   return (
     <View>
       <Text 
         selectable={selectable}
         style={{ 
           fontFamily: Typography.mono().fontFamily,
-          fontSize: 14 * theme.personalization.textScale,
-          lineHeight: 21 * theme.personalization.textScale * theme.personalization.lineScale,
+          fontSize: 14 * codeScale,
+          lineHeight: 21 * codeScale * lineScale,
         }}
       >
         {tokens.map((token, index) => (

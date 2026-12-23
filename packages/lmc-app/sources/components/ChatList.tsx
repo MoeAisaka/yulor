@@ -623,20 +623,35 @@ const ChatListInternal = React.memo((props: {
         if (!pendingPrompt.current) void loadOlder();
     }, [loadOlder, pendingPrompt]);
 
-    // On macOS/web, Shift+wheel swaps deltaX/deltaY — restore vertical scrolling
+    // 1. Capture-phase zoom passthrough: react-native-web's inverted FlatList wheel
+    //    handler (react-native-web#995) unconditionally calls preventDefault() in the
+    //    bubble phase, swallowing browser Ctrl+wheel and trackpad pinch-zoom. Stopping
+    //    propagation in capture (without calling preventDefault) lets native browser
+    //    per-tab zoom work anywhere over the transcript.
+    // 2. On macOS/web, Shift+wheel swaps deltaX/deltaY — restore vertical scrolling.
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
         const node = (flatListRef.current as any)?.getScrollableNode?.() as HTMLElement | undefined;
         if (!node) return;
+        const passZoomWheel = (e: WheelEvent) => {
+            if (e.ctrlKey) {
+                e.stopImmediatePropagation();
+            }
+        };
         const handler = (e: WheelEvent) => {
+            if (e.ctrlKey) return;
             cancelPromptJump();
             if (e.shiftKey && Math.abs(e.deltaX) > 0 && Math.abs(e.deltaY) < 1) {
                 node.scrollTop += e.deltaX;
                 e.preventDefault();
             }
         };
+        node.addEventListener('wheel', passZoomWheel, { capture: true, passive: true });
         node.addEventListener('wheel', handler, { passive: false });
-        return () => node.removeEventListener('wheel', handler);
+        return () => {
+            node.removeEventListener('wheel', passZoomWheel, true);
+            node.removeEventListener('wheel', handler);
+        };
     }, [cancelPromptJump, handoffListRevision]);
 
     return (

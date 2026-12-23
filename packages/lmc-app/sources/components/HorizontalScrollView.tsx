@@ -37,6 +37,7 @@ function useHorizontalWheelScroll() {
         if (!node || !node.addEventListener) return;
 
         const handler = (e: WheelEvent) => {
+            if (e.ctrlKey) return;
             const el = node as HTMLElement;
             const maxScroll = el.scrollWidth - el.clientWidth;
             if (maxScroll <= 0) return;

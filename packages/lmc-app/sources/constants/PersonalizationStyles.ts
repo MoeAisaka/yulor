@@ -8,6 +8,10 @@ export const conversationFontSize = (base: number): number => Platform.OS === 'w
     ? `calc(${base}px * var(--lmc-text-scale, 1))` as unknown as number : base;
 export const conversationLineHeight = (base: number): number => Platform.OS === 'web'
     ? `calc(${base}px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1))` as unknown as number : base;
+export const conversationCodeFontSize = (base: number): number => Platform.OS === 'web'
+    ? `calc(${base}px * var(--lmc-code-text-scale, var(--lmc-text-scale, 1)))` as unknown as number : base;
+export const conversationCodeLineHeight = (base: number): number => Platform.OS === 'web'
+    ? `calc(${base}px * var(--lmc-code-text-scale, var(--lmc-text-scale, 1)) * var(--lmc-line-scale, 1))` as unknown as number : base;
 export const conversationRowPadding = (): number => Platform.OS === 'web'
     ? 'var(--lmc-row-padding, 8px)' as unknown as number : 8;
 export const conversationMessagePadding = (): number => Platform.OS === 'web'

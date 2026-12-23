@@ -8,6 +8,7 @@ require('../patches/force-preact-cjs.cjs');
 require('../patches/fix-pierre-trees-preact-hooks.cjs');
 require('../patches/fix-react-native-audio-api-size-t.cjs');
 require('../patches/fix-unistyles-detached-refs.cjs');
+require('../patches/fix-rnw-inverted-wheel-zoom.cjs');
 
 if (process.env.SKIP_LMC_WIRE_BUILD === '1') {
   console.log('[postinstall] SKIP_LMC_WIRE_BUILD=1, skipping lmc-wire build');

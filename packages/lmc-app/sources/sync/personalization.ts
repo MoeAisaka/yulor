@@ -1,5 +1,23 @@
 import * as z from 'zod';
 
+export const BASE_CHAT_FONT_SIZE = 16;
+export const MIN_CHAT_FONT_SIZE = 12;
+export const MAX_CHAT_FONT_SIZE = 22;
+export const BASE_CODE_FONT_SIZE = 14;
+export const MIN_CODE_FONT_SIZE = 11;
+export const MAX_CODE_FONT_SIZE = 20;
+export const TEXT_SIZE_PRESET_PX = { small: 14, normal: 16, large: 18 } as const;
+
+export function clampChatFontSize(value: number): number {
+    if (!Number.isFinite(value)) return BASE_CHAT_FONT_SIZE;
+    return Math.max(MIN_CHAT_FONT_SIZE, Math.min(MAX_CHAT_FONT_SIZE, Math.round(value)));
+}
+
+export function clampCodeFontSize(value: number): number {
+    if (!Number.isFinite(value)) return BASE_CODE_FONT_SIZE;
+    return Math.max(MIN_CODE_FONT_SIZE, Math.min(MAX_CODE_FONT_SIZE, Math.round(value)));
+}
+
 // Device-local presentation only. Never sent to an Agent or used as execution settings.
 export const PersonalizationSchema = z.object({
     chrome: z.enum(['standard', 'terminal']).catch('standard'),
@@ -8,6 +26,8 @@ export const PersonalizationSchema = z.object({
     codeFont: z.enum(['plex', 'system', 'inherit', 'serif', 'songti', 'magazine', 'claude', 'misans', 'wenkai', 'newsreader', 'sourceSerif', 'sarasa', 'jetbrains']).catch('system'),
     readingStyle: z.enum(['standard', 'editorial', 'academic']).catch('standard'),
     textSize: z.enum(['small', 'normal', 'large']).catch('normal'),
+    chatFontSize: z.number().int().min(MIN_CHAT_FONT_SIZE).max(MAX_CHAT_FONT_SIZE).nullable().catch(null),
+    codeFontSize: z.number().int().min(MIN_CODE_FONT_SIZE).max(MAX_CODE_FONT_SIZE).nullable().catch(null),
     lineHeight: z.enum(['compact', 'normal', 'relaxed']).catch('normal'),
     accent: z.enum(['blue', 'green', 'purple', 'rose', 'amber']).catch('blue'),
     density: z.enum(['compact', 'comfortable']).catch('comfortable'),
@@ -40,9 +60,17 @@ export function matchingPersonalizationPreset(value: Personalization): Personali
     ) ?? 'custom';
 }
 export function personalizationMetrics(value: Personalization) {
+    const chatFontSize = value.chatFontSize ?? TEXT_SIZE_PRESET_PX[value.textSize];
+    const textScale = chatFontSize / BASE_CHAT_FONT_SIZE;
+    const codeFontSize = value.codeFontSize ?? Math.round(BASE_CODE_FONT_SIZE * textScale * 100) / 100;
+    const codeScale = codeFontSize / BASE_CODE_FONT_SIZE;
     return {
         accent: value.accent,
-        textScale: { small: 0.875, normal: 1, large: 1.125 }[value.textSize],
+        textScale,
+        chatFontSize,
+        codeScale,
+        codeFontSize,
+        customCodeFontSize: value.codeFontSize,
         lineScale: { compact: 0.9, normal: 1, relaxed: 1.2 }[value.lineHeight],
         rowPadding: value.density === 'compact' ? 4 : 8,
         messageGap: value.density === 'compact' ? 0 : 4,

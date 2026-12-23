@@ -50,4 +50,23 @@ describe('useTauriZoom browser defaults', () => {
         expect(css.match(/scrollbar-width/g)).toHaveLength(2);
         expect(css.slice(0, css.indexOf('@media (min-resolution: 2dppx)'))).not.toContain('font-smoothing');
     });
+
+    it('never swallows browser Ctrl+wheel or trackpad pinch-zoom over the inverted chat list', () => {
+        const chatList = readFileSync(resolve(__dirname, '../components/ChatList.tsx'), 'utf8');
+        expect(chatList).toContain('e.stopImmediatePropagation()');
+        expect(chatList).toContain("{ capture: true, passive: true }");
+        expect(chatList).toContain('if (e.ctrlKey)');
+        expect(chatList).not.toContain('e.ctrlKey || e.metaKey');
+
+        const hScroll = readFileSync(resolve(__dirname, '../components/HorizontalScrollView.tsx'), 'utf8');
+        expect(hScroll).toContain('if (e.ctrlKey) return;');
+
+        const zoomHook = readFileSync(resolve(__dirname, './useTauriZoom.ts'), 'utf8');
+        expect(zoomHook).toContain('WHEEL_ZOOM_THRESHOLD');
+        expect(zoomHook).toContain("window.addEventListener('wheel', onWheel, { capture: true, passive: false })");
+        expect(zoomHook).toContain("window.removeEventListener('wheel', onWheel, true)");
+
+        const postinstall = readFileSync(resolve(__dirname, '../../../../scripts/postinstall.cjs'), 'utf8');
+        expect(postinstall).toContain('fix-rnw-inverted-wheel-zoom.cjs');
+    });
 });

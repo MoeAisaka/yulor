@@ -188,7 +188,7 @@ function buildYulorTheme(darkMode: boolean, fontFamily: string): Extension {
         {
             '&': {
                 height: '100%',
-                fontSize: '13.5px',
+                fontSize: 'var(--lmc-code-font-size, 13.5px)',
                 fontFamily,
                 backgroundColor: 'transparent',
                 color: darkMode ? '#E5E7EB' : '#1F2937',

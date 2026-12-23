@@ -1,4 +1,9 @@
-import { conversationFontSize, conversationLineHeight } from '@/constants/PersonalizationStyles';
+import {
+    conversationCodeFontSize,
+    conversationCodeLineHeight,
+    conversationFontSize,
+    conversationLineHeight,
+} from '@/constants/PersonalizationStyles';
 import {
     CalloutKind,
     MarkdownBlock,
@@ -1288,8 +1293,8 @@ const style = StyleSheet.create((theme) => ({
     },
     code: {
         ...Typography.mono(),
-        fontSize: conversationFontSize(14),
-        lineHeight: conversationLineHeight(22),
+        fontSize: conversationCodeFontSize(14),
+        lineHeight: conversationCodeLineHeight(22),
         color: theme.colors.text,
         ...(Platform.OS !== 'web' ? {
             backgroundColor: theme.colors.surfaceHighest,
@@ -1514,14 +1519,14 @@ const style = StyleSheet.create((theme) => ({
     codeLanguage: {
         ...Typography.mono(),
         color: theme.colors.textSecondary,
-        fontSize: conversationFontSize(12),
-        lineHeight: conversationLineHeight(18),
+        fontSize: conversationCodeFontSize(12),
+        lineHeight: conversationCodeLineHeight(18),
     },
     codeText: {
         ...Typography.mono(),
         color: theme.colors.text,
-        fontSize: conversationFontSize(14),
-        lineHeight: conversationLineHeight(21),
+        fontSize: conversationCodeFontSize(14),
+        lineHeight: conversationCodeLineHeight(21),
     },
     copyButton: {
         flexDirection: 'row',

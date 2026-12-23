@@ -249,6 +249,7 @@ export function LmcSettingsDialog({
             t('personalization.chrome'), t('personalization.terminal'),
             t('personalization.readingStyle'), t('personalization.motion'), t('personalization.typography'),
             t('personalization.uiFont'), t('personalization.codeFont'), t('personalization.textSize'), t('personalization.lineHeight'),
+            '对话字号', '界面字号', '代码字号', '代码字体大小', '字体大小', 'Font size', 'Code font size', 'px',
             t('personalization.colors'), t('personalization.accent'), t('settingsAppearance.userMessageBubbleColor'),
             t('personalization.layout'), t('personalization.density'), t('personalization.sidebarWidth'),
             t('personalization.contentWidth'), t('personalization.zen'), t('personalization.reset'),

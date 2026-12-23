@@ -24,7 +24,7 @@ vi.mock('../YulorLogo', () => ({ YulorLogo: 'YulorLogo' }));
 vi.mock('@/utils/sidebarMotion', () => ({ runSidebarTransition: (run: () => void) => run() }));
 vi.mock('@/utils/userMessageBubbleColor', () => ({ resolveUserMessageBubbleColor: () => ({ background: '', border: '' }) }));
 vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont, clearUIFontRetryCooldown }));
-vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }));
 vi.mock('@/sync/storage', () => ({
     useSetting: () => 'default',
     useSettingMutable: (key: string) => key === 'personalization' ? [store.value, store.setValue] : [false, vi.fn()],
@@ -79,6 +79,20 @@ describe('choosing a font', () => {
         // A font that works is left alone.
         await pick('codeFont', 'jetbrains');
         expect(loadUIFont).toHaveBeenCalledTimes(1);
+        act(() => tree.unmount());
+    });
+
+    it('adjusts chat and code px font sizes independently and syncs matching presets', () => {
+        store.value = { ...Object.values(PERSONALIZATION_PRESETS)[0], textSize: 'normal', chatFontSize: null, codeFontSize: null };
+        const { tree } = render();
+        const chatDec = tree.root.findByProps({ testID: 'personalization-chat-font-size-dec' });
+        act(() => { chatDec.props.onPress(); });
+        expect(store.setValue).toHaveBeenLastCalledWith(expect.objectContaining({ chatFontSize: 15 }));
+
+        const codeDec = tree.root.findByProps({ testID: 'personalization-code-font-size-dec' });
+        act(() => { codeDec.props.onPress(); });
+        expect(store.setValue).toHaveBeenLastCalledWith(expect.objectContaining({ codeFontSize: 13 }));
+
         act(() => tree.unmount());
     });
 });

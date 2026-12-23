@@ -85,6 +85,12 @@ function applyWebPersonalizationCssVars(
     root.style.setProperty('--lmc-motion-distance', motion === 'gentle' ? '2px' : '8px');
     const metrics = personalizationMetrics(value);
     root.style.setProperty('--lmc-text-scale', String(metrics.textScale));
+    root.style.setProperty('--lmc-code-text-scale', String(metrics.codeScale));
+    if (typeof metrics.customCodeFontSize === 'number') {
+        root.style.setProperty('--lmc-code-font-size', `${metrics.customCodeFontSize}px`);
+    } else {
+        root.style.removeProperty('--lmc-code-font-size');
+    }
     root.style.setProperty('--lmc-line-scale', String(metrics.lineScale));
     root.style.setProperty('--lmc-row-padding', `${metrics.rowPadding}px`);
     root.style.setProperty('--lmc-message-padding', `${metrics.messageGap / 2}px`);

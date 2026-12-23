@@ -64,6 +64,28 @@ describe('device-local personalization compatibility', () => {
         expect(motionDuration(effectiveMotion('gentle', false), 260)).toBe(140);
         expect(motionDuration(effectiveMotion('full', false), 260)).toBe(260);
     });
+    it('supports independent px chatFontSize and codeFontSize with safe bounds and backward compatibility', () => {
+        // Legacy defaults preserve proportional scaling when custom px fields are omitted.
+        const smallMetrics = personalizationMetrics(PersonalizationSchema.parse({ textSize: 'small' }));
+        expect(smallMetrics.chatFontSize).toBe(14);
+        expect(smallMetrics.textScale).toBeCloseTo(0.875);
+        expect(smallMetrics.codeFontSize).toBeCloseTo(12.25);
+        expect(smallMetrics.customCodeFontSize).toBeNull();
+
+        // Explicit px values scale chat prose and code independently.
+        const custom = PersonalizationSchema.parse({ chatFontSize: 13, codeFontSize: 12 });
+        const customMetrics = personalizationMetrics(custom);
+        expect(customMetrics.chatFontSize).toBe(13);
+        expect(customMetrics.textScale).toBeCloseTo(13 / 16);
+        expect(customMetrics.codeFontSize).toBe(12);
+        expect(customMetrics.codeScale).toBeCloseTo(12 / 14);
+        expect(customMetrics.customCodeFontSize).toBe(12);
+
+        // Out-of-range or non-integer values safely fall back to null.
+        const invalid = PersonalizationSchema.parse({ chatFontSize: 99, codeFontSize: 3 });
+        expect(invalid.chatFontSize).toBeNull();
+        expect(invalid.codeFontSize).toBeNull();
+    });
 });
 
 it('persists code fonts independently and resolves live inheritance for every weight', () => {

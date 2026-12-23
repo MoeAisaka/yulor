@@ -18,6 +18,7 @@ import { Text } from '@/components/StyledText';
 
 import * as React from 'react';
 import { LayoutChangeEvent, Platform, View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { HorizontalScrollView } from '@/components/HorizontalScrollView';
 import { Typography } from '@/constants/Typography';
@@ -85,7 +86,7 @@ function lineCommentKey(side: 'old' | 'new', lineNumber: number | null | undefin
 
 export const DiffFileView = React.memo(function DiffFileView({
     file,
-    fontSize = DEFAULT_DIFF_FONT_SIZE,
+    fontSize,
     showLineNumbers = true,
     wrap = false,
     split = false,
@@ -99,8 +100,18 @@ export const DiffFileView = React.memo(function DiffFileView({
     onLineComment,
     onRevertHunk,
 }: DiffFileViewProps) {
+    const { theme } = useUnistyles();
     const palette = useDiffPalette();
-    const metrics = useDiffMetrics(fontSize);
+    const effectiveFontSize = React.useMemo(() => {
+        if (typeof fontSize === 'number') return fontSize;
+        if (Platform.OS !== 'web') return DEFAULT_DIFF_FONT_SIZE;
+        const personalization = (theme as { personalization?: { customCodeFontSize?: number | null } } | undefined)?.personalization;
+        if (typeof personalization?.customCodeFontSize === 'number') {
+            return personalization.customCodeFontSize;
+        }
+        return DEFAULT_DIFF_FONT_SIZE;
+    }, [fontSize, theme]);
+    const metrics = useDiffMetrics(effectiveFontSize);
     const [expanded, setExpanded] = React.useState(false);
     const [viewportWidth, setViewportWidth] = React.useState(0);
 
@@ -186,7 +197,7 @@ export const DiffFileView = React.memo(function DiffFileView({
 
     return (
         <View style={{ backgroundColor: palette.surface }} onLayout={onLayout}>
-            <MonoProbe fontSize={fontSize} />
+            <MonoProbe fontSize={effectiveFontSize} />
             {body}
             {hiddenRowCount > 0 ? (
                 <Pressable dataSet={{ yulorHover: 'inset' }}
