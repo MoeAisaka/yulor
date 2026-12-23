@@ -24,4 +24,14 @@ describe('ChatList scroll-to-bottom overlay hit-area regression guard', () => {
         expect(block).toMatch(/width\s*:\s*32\b/);
         expect(block).toMatch(/height\s*:\s*32\b/);
     });
+
+    it('animates vertical lift via GPU translateY after first-paint arming and never reads sibling composer layout.y', () => {
+        const source = fs.readFileSync(chatListPath, 'utf8');
+        expect(source).toContain('translateY: -props.bottomOffset');
+        expect(source).toContain("transitionProperty: armed && duration > 0 ? 'transform' : 'none'");
+
+        const sessionViewSource = fs.readFileSync(path.resolve(__dirname, '../-session/SessionView.tsx'), 'utf8');
+        expect(sessionViewSource).toContain('computeVisibleBottomDockHeight');
+        expect(sessionViewSource).not.toContain('setComposerY');
+    });
 });

@@ -152,6 +152,7 @@ import {
 } from '@/sync/rig';
 import { RigActivityBar } from '@/components/RigActivityBar';
 import { AnimatedFade } from '@/components/AnimatedOverlay';
+import { computeVisibleBottomDockHeight } from '@/utils/lmc/bottomDockMetrics';
 import { QuoteReplyBar } from '@/components/lmc/QuoteReplyBar';
 import { SplitSessionPane } from '@/components/lmc/SplitSessionPane';
 import { openLivePreviewDialog } from '@/components/lmc/LivePreviewPane';
@@ -1637,11 +1638,14 @@ export function SessionViewLoaded({
         && (Platform.OS === 'web'
             || (deviceType === 'phone' && !isRunningOnMac() && !isLandscape));
     const [bottomDockInset, setBottomDockInset] = React.useState(() => (usesFloatingMobileDock ? 116 : 0));
-    const [composerY, setComposerY] = React.useState(0);
-    // Offset of the composer card inside AgentInput — the faded status rows
-    // above it keep their space, so anchoring to the dock top floats the
-    // scroll button over a visually empty band.
-    const [composerCardOffset, setComposerCardOffset] = React.useState(0);
+    const [dockBaseInset, setDockBaseInset] = React.useState(0);
+    const [composerHeight, setComposerHeight] = React.useState(0);
+    const [composerTopStatusHeight, setComposerTopStatusHeight] = React.useState(0);
+    const [pinnedOverlaysHeight, setPinnedOverlaysHeight] = React.useState(0);
+    const [fadedOverlaysHeight, setFadedOverlaysHeight] = React.useState(0);
+    // Offset of the composer card inside AgentInput (CONTAINER_TOP_PADDING + context chips height).
+    const COMPOSER_TOP_PADDING = 8;
+    const [composerCardOffset, setComposerCardOffset] = React.useState(COMPOSER_TOP_PADDING);
     const [composerBottomSpacing, setComposerBottomSpacing] = React.useState<number | null>(null);
     useFocusEffect(React.useCallback(() => {
         if (embedded || !usesFloatingMobileDock || composerBottomSpacing === null) return;
@@ -1656,17 +1660,58 @@ export function SessionViewLoaded({
     }, [embedded, usesFloatingMobileDock, sessionId, composerBottomSpacing]));
     const [isChatAtBottom, setIsChatAtBottom] = React.useState(true);
     const showBottomDockDetails = !usesFloatingMobileDock || isChatAtBottom || isTablet;
-    const scrollButtonInset = Math.max(0, bottomDockInset - composerY - composerCardOffset);
+    const visibleDockHeight = React.useMemo(() => computeVisibleBottomDockHeight({
+        composerHeight,
+        composerTopStatusHeight,
+        composerTopPadding: COMPOSER_TOP_PADDING,
+        composerContextChipsHeight: Math.max(0, composerCardOffset - COMPOSER_TOP_PADDING),
+        pinnedOverlaysHeight,
+        fadedOverlaysHeight,
+        showBottomDockDetails,
+    }), [
+        composerHeight,
+        composerTopStatusHeight,
+        composerCardOffset,
+        pinnedOverlaysHeight,
+        fadedOverlaysHeight,
+        showBottomDockDetails,
+    ]);
+    const scrollButtonInset = composerHeight > 0
+        ? Math.max(0, dockBaseInset + visibleDockHeight)
+        : Math.max(0, bottomDockInset - COMPOSER_TOP_PADDING);
 
     const handleBottomDockInsetChange = React.useCallback((nextInset: number) => {
         setBottomDockInset((currentInset) => (
             Math.abs(currentInset - nextInset) < 1 ? currentInset : nextInset
         ));
     }, []);
+    const handleDockBaseInsetChange = React.useCallback((nextBaseInset: number) => {
+        setDockBaseInset((currentBase) => (
+            Math.abs(currentBase - nextBaseInset) < 1 ? currentBase : nextBaseInset
+        ));
+    }, []);
     const handleComposerLayout = React.useCallback((event: LayoutChangeEvent) => {
-        const nextY = Math.ceil(event.nativeEvent.layout.y);
-        setComposerY((currentY) => (
-            Math.abs(currentY - nextY) < 1 ? currentY : nextY
+        const nextHeight = Math.ceil(event.nativeEvent.layout.height);
+        setComposerHeight((currentHeight) => (
+            Math.abs(currentHeight - nextHeight) < 1 ? currentHeight : nextHeight
+        ));
+    }, []);
+    const handleComposerTopStatusLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const nextHeight = Math.ceil(event.nativeEvent.layout.height);
+        setComposerTopStatusHeight((currentHeight) => (
+            Math.abs(currentHeight - nextHeight) < 1 ? currentHeight : nextHeight
+        ));
+    }, []);
+    const handlePinnedOverlaysLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const nextHeight = Math.ceil(event.nativeEvent.layout.height);
+        setPinnedOverlaysHeight((currentHeight) => (
+            Math.abs(currentHeight - nextHeight) < 1 ? currentHeight : nextHeight
+        ));
+    }, []);
+    const handleFadedOverlaysLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const nextHeight = Math.ceil(event.nativeEvent.layout.height);
+        setFadedOverlaysHeight((currentHeight) => (
+            Math.abs(currentHeight - nextHeight) < 1 ? currentHeight : nextHeight
         ));
     }, []);
     const handleComposerCardOffsetChange = React.useCallback((offset: number) => {
@@ -1682,7 +1727,12 @@ export function SessionViewLoaded({
     React.useEffect(() => {
         if (!usesFloatingMobileDock) {
             setBottomDockInset(0);
-            setComposerY(0);
+            setDockBaseInset(0);
+            setComposerHeight(0);
+            setComposerTopStatusHeight(0);
+            setPinnedOverlaysHeight(0);
+            setFadedOverlaysHeight(0);
+            setComposerCardOffset(COMPOSER_TOP_PADDING);
         }
     }, [usesFloatingMobileDock]);
 
@@ -2726,9 +2776,18 @@ export function SessionViewLoaded({
     ) : null;
 
     const composer = (
-        <View onLayout={usesFloatingMobileDock ? handleComposerLayout : undefined} {...({ dataSet: { lmcComposer: 'true' } } as object)}>
-            <McpSyncStatusRow sessionId={sessionId} maxWidth={chatColumnWidth} onCancel={cancelMcpSync} />
-            <VoiceDictationStatus dictation={voiceDictation} maxWidth={chatColumnWidth} />
+        <View
+            onLayout={usesFloatingMobileDock ? handleComposerLayout : undefined}
+            pointerEvents="box-none"
+            {...({ dataSet: { lmcComposer: 'true' } } as object)}
+        >
+            <View
+                onLayout={usesFloatingMobileDock ? handleComposerTopStatusLayout : undefined}
+                pointerEvents="box-none"
+            >
+                <McpSyncStatusRow sessionId={sessionId} maxWidth={chatColumnWidth} onCancel={cancelMcpSync} />
+                <VoiceDictationStatus dictation={voiceDictation} maxWidth={chatColumnWidth} />
+            </View>
             <ChatComposer
                 composerHandleRef={composerHandleRef}
                 placeholder={!sharedCanSend ? t('lmc.sharing.sharedComposerReadOnlyHint') : t('session.inputPlaceholder')}
@@ -2809,90 +2868,97 @@ export function SessionViewLoaded({
     // session is disconnected — but it is being restarted, not dead, and a
     // Resume button there would start a second relaunch on top of the first.
     const relaunching = isRefreshPending(session.metadata?.sessionConfigState);
-    const inactiveHint = isDisconnected && !isRig && !relaunching ? (
-        <AnimatedFade visible={showBottomDockDetails}>
-            <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
-                <InactiveArchivedHint
-                    resumeCommandBlock={resumeCommandBlock}
-                    canResume={canResume}
-                    resuming={resumingSession}
-                    onResume={resumeSession}
-                    concurrencyWarning={resumeConcurrency?.atLimit ? {
-                        current: resumeConcurrency.activeCount,
-                        limit: resumeConcurrency.limit,
-                        onOpenGuide: () => openConcurrencyLimitDialog({
-                            machineId,
-                            machineName: catalogMachine?.metadata?.displayName
-                                || catalogMachine?.metadata?.host
-                                || sharedMachineRecord?.name
-                                || undefined,
-                            isSharedMachine: Boolean(session.metadata?.sharedDevice),
-                            actionKind: 'resume',
-                            onContinue: resumeSession,
-                        }),
-                    } : null}
-                />
-            </CenteredInputWidth>
-        </AnimatedFade>
+    const showAccessNotice = policySelection.access.kind !== 'ok' && sharedCanSend && !relaunching;
+    const inactiveHint = isDisconnected && !isRig && !relaunching && !showAccessNotice ? (
+        <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+            <InactiveArchivedHint
+                resumeCommandBlock={resumeCommandBlock}
+                canResume={canResume}
+                resuming={resumingSession}
+                onResume={resumeSession}
+                concurrencyWarning={resumeConcurrency?.atLimit ? {
+                    current: resumeConcurrency.activeCount,
+                    limit: resumeConcurrency.limit,
+                    onOpenGuide: () => openConcurrencyLimitDialog({
+                        machineId,
+                        machineName: catalogMachine?.metadata?.displayName
+                            || catalogMachine?.metadata?.host
+                            || sharedMachineRecord?.name
+                            || undefined,
+                        isSharedMachine: Boolean(session.metadata?.sharedDevice),
+                        actionKind: 'resume',
+                        onContinue: resumeSession,
+                    }),
+                } : null}
+            />
+        </CenteredInputWidth>
     ) : null;
 
     // A draft is only a proposal: it gets its own card, not the live bar.
     const liveMission = sessionMission?.status === 'draft' ? null : sessionMission;
     const input = (
         <>
-            {policySelection.access.kind !== 'ok' && sharedCanSend && !relaunching ? (
-                <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
-                    <SessionAccessNotice access={policySelection.access} moving={movingSession} onContinue={handleContinueWhereAllowed} />
-                </CenteredInputWidth>
-            ) : inactiveHint}
-            {((visibleAgentGoal && sharedCanConfigure) || liveMission) && (
+            {/* Scroll-faded overlays stay stacked above pinned overlays so that
+                when mobile scrolling fades them out, visible pinned strips still
+                rest directly against the composer with no invisible gap. */}
+            <View
+                onLayout={usesFloatingMobileDock ? handleFadedOverlaysLayout : undefined}
+                pointerEvents="box-none"
+            >
                 <AnimatedFade visible={showBottomDockDetails}>
+                    {inactiveHint}
+                    {((visibleAgentGoal && sharedCanConfigure) || liveMission) && (
+                        <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+                            <AgentGoalBar
+                                goal={sharedCanConfigure ? visibleAgentGoal ?? undefined : undefined}
+                                onAction={handleGoalAction}
+                                inFlightAction={goalActionInFlight}
+                                mission={liveMission}
+                                onOpenMission={openMissionsDashboard}
+                                approvalInline
+                                missionControls={liveMission && <MissionInlineControls key={liveMission.id} mission={liveMission} onOpenDetails={() => openMissionsDashboard(liveMission.id)} />}
+                            />
+                        </CenteredInputWidth>
+                    )}
+                    {sessionMission && (
+                        <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+                            <InChatMissionPrompts mission={sessionMission} />
+                        </CenteredInputWidth>
+                    )}
                     <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
-                        <AgentGoalBar
-                            goal={sharedCanConfigure ? visibleAgentGoal ?? undefined : undefined}
-                            onAction={handleGoalAction}
-                            inFlightAction={goalActionInFlight}
-                            mission={liveMission}
-                            onOpenMission={openMissionsDashboard}
-                            approvalInline
-                            missionControls={liveMission && <MissionInlineControls key={liveMission.id} mission={liveMission} onOpenDetails={() => openMissionsDashboard(liveMission.id)} />}
+                        <AgentQuestionBanner sessionId={sessionId} />
+                    </CenteredInputWidth>
+                    <RigActivityBar metadata={session.metadata} />
+                </AnimatedFade>
+            </View>
+            <View
+                onLayout={usesFloatingMobileDock ? handlePinnedOverlaysLayout : undefined}
+                pointerEvents="box-none"
+            >
+                {showAccessNotice && (
+                    <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+                        <SessionAccessNotice access={policySelection.access} moving={movingSession} onContinue={handleContinueWhereAllowed} />
+                    </CenteredInputWidth>
+                )}
+                {!sessionMission && autopilot.draft ? (
+                    <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
+                        <InChatAutopilotStrip
+                            key={autopilot.draft.key}
+                            initialGoal={autopilot.draft.goal}
+                            busy={autopilot.busy}
+                            errorKey={autopilot.errorKey}
+                            onStart={startFromStrip}
+                            onClose={autopilot.close}
                         />
                     </CenteredInputWidth>
-                </AnimatedFade>
-            )}
-            {sessionMission && (
-                <AnimatedFade visible={showBottomDockDetails}>
+                ) : autopilot.errorKey && (!liveMission || autopilot.errorKey === 'lmc.missions.errorSessionBusy') ? (
                     <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
-                        <InChatMissionPrompts mission={sessionMission} />
+                        <View style={{ marginBottom: 8 }}>
+                            <MissionNotice testID="inchat-autopilot-error" tone="danger" icon="alert-circle-outline">{t(autopilot.errorKey)}</MissionNotice>
+                        </View>
                     </CenteredInputWidth>
-                </AnimatedFade>
-            )}
-            {!sessionMission && autopilot.draft ? (
-                <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
-                    <InChatAutopilotStrip
-                        key={autopilot.draft.key}
-                        initialGoal={autopilot.draft.goal}
-                        busy={autopilot.busy}
-                        errorKey={autopilot.errorKey}
-                        onStart={startFromStrip}
-                        onClose={autopilot.close}
-                    />
-                </CenteredInputWidth>
-            ) : autopilot.errorKey && (!liveMission || autopilot.errorKey === 'lmc.missions.errorSessionBusy') ? (
-                <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
-                    <View style={{ marginBottom: 8 }}>
-                        <MissionNotice testID="inchat-autopilot-error" tone="danger" icon="alert-circle-outline">{t(autopilot.errorKey)}</MissionNotice>
-                    </View>
-                </CenteredInputWidth>
-            ) : null}
-            <AnimatedFade visible={showBottomDockDetails}>
-                <CenteredInputWidth horizontalPadding={sessionInputHorizontalPadding}>
-                    <AgentQuestionBanner sessionId={sessionId} />
-                </CenteredInputWidth>
-            </AnimatedFade>
-            <AnimatedFade visible={showBottomDockDetails}>
-                <RigActivityBar metadata={session.metadata} />
-            </AnimatedFade>
+                ) : null}
+            </View>
             {composer}
         </>
     );
@@ -2925,6 +2991,8 @@ export function SessionViewLoaded({
                     placeholder={placeholder}
                     floatingDock={usesFloatingMobileDock}
                     onDockInsetChange={handleBottomDockInsetChange}
+                    onDockBaseInsetChange={handleDockBaseInsetChange}
+                    visibleDockHeight={usesFloatingMobileDock && visibleDockHeight > 0 ? visibleDockHeight : undefined}
                     placeholderTopInset={topBannerInset}
                 />
             </View >

@@ -16,6 +16,10 @@ interface AgentContentViewProps {
     floatingDock?: boolean;
     /** Measured visual inset that the inverted chat list reserves at its bottom. */
     onDockInsetChange?: (inset: number) => void;
+    /** Base inset below the floating dock (safe area + native keyboard offset). */
+    onDockBaseInsetChange?: (baseInset: number) => void;
+    /** Visible dock height used for the bottom fade veil (excludes faded-out overlays). */
+    visibleDockHeight?: number;
     /** Extra top clearance for floating status banners on narrow viewports so empty states never collide. */
     placeholderTopInset?: number;
 }
@@ -26,6 +30,8 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
     placeholder,
     floatingDock = false,
     onDockInsetChange,
+    onDockBaseInsetChange,
+    visibleDockHeight,
     placeholderTopInset = 0,
 }) => {
     const { theme } = useUnistyles();
@@ -59,8 +65,12 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
     }, []);
 
     React.useEffect(() => {
-        onDockInsetChange?.(floatingDock ? dockHeight + keyboardInset + safeArea.bottom : 0);
-    }, [dockHeight, floatingDock, keyboardInset, onDockInsetChange, safeArea.bottom]);
+        const baseInset = floatingDock ? keyboardInset + safeArea.bottom : 0;
+        onDockBaseInsetChange?.(baseInset);
+        onDockInsetChange?.(floatingDock ? dockHeight + baseInset : 0);
+    }, [dockHeight, floatingDock, keyboardInset, onDockBaseInsetChange, onDockInsetChange, safeArea.bottom]);
+
+    const fadeDockHeight = visibleDockHeight != null && visibleDockHeight > 0 ? visibleDockHeight : dockHeight;
 
     if (floatingDock) {
         return (
@@ -86,7 +96,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                         {placeholder}
                     </ScrollView>
                 )}
-                {dockHeight > 0 && (
+                {fadeDockHeight > 0 && (
                     <View
                         {...(webDock ? {dataSet: {lmcChromeFade: 'true', lmcComposerFade: 'true'}} : {})}
                         pointerEvents="none"
@@ -95,7 +105,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                             left: 0,
                             right: 0,
                             bottom: dockBottom(0),
-                            height: dockHeight + safeArea.bottom + 28,
+                            height: fadeDockHeight + safeArea.bottom + 28,
                             zIndex: 1,
                         }}
                     >

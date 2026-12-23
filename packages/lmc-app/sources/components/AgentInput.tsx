@@ -1320,8 +1320,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     );
 
     const onActionAreaOffsetChange = props.onActionAreaOffsetChange;
-    const handleActionAreaLayout = React.useCallback((event: LayoutChangeEvent) => {
-        onActionAreaOffsetChange?.(CONTAINER_TOP_PADDING + event.nativeEvent.layout.y);
+    const handleContextChipsLayout = React.useCallback((event: LayoutChangeEvent) => {
+        onActionAreaOffsetChange?.(CONTAINER_TOP_PADDING + Math.ceil(event.nativeEvent.layout.height));
     }, [onActionAreaOffsetChange]);
     const onBottomSpacingChange = props.onBottomSpacingChange;
     const handleUsageLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -2165,19 +2165,22 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     </>
                 )}
 
-                <AnimatedFade visible={props.showStatusDetails !== false}>
-                    <AgentInputContextChips
-                        machineName={props.machineName}
-                        onMachineClick={props.onMachineClick}
-                        currentPath={props.currentPath}
-                        onPathClick={props.onPathClick}
-                    />
-                </AnimatedFade>
+                {/* Measure the context-chips wrapper's own height instead of the
+                    action area's y-offset: react-native-web's ResizeObserver only
+                    fires on size changes, not sibling y shifts. */}
+                <View onLayout={onActionAreaOffsetChange ? handleContextChipsLayout : undefined}>
+                    <AnimatedFade visible={props.showStatusDetails !== false}>
+                        <AgentInputContextChips
+                            machineName={props.machineName}
+                            onMachineClick={props.onMachineClick}
+                            currentPath={props.currentPath}
+                            onPathClick={props.onPathClick}
+                        />
+                    </AnimatedFade>
+                </View>
 
-                {/* Waiting prompts + Action Area share one measured top anchor so
-                    scrollButtonInset sits cleanly above QueueStrip whenever prompts
-                    are queued, while still skipping faded status chips above. */}
-                <View onLayout={handleActionAreaLayout}>
+                {/* Waiting prompts + Action Area */}
+                <View>
                     {/* Waiting prompts, above the card and outside the working glow. */}
                     {props.queue && (
                         <View style={styles.composerGutter}>

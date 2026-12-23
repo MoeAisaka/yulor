@@ -6,7 +6,10 @@ import { useHasWorkingHubWorkers } from '@/hooks/useHubWorkerActivity';
 import { TurnLivenessRow } from './lmc/TurnLivenessRow';
 import { sync } from '@/sync/sync';
 import { ActivityIndicator, AppState, FlatList, NativeScrollEvent, NativeSyntheticEvent, Platform, View } from 'react-native';
+import Animated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
+import { motionDuration } from '@/sync/personalization';
 import { useCallback } from 'react';
 import { useHeaderHeight } from '@/utils/responsive';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -50,6 +53,90 @@ const SCROLL_BUTTON_COMPOSER_GAP = 16;
 // Fallback for non-floating layouts (tablet/web/landscape), where the list
 // already ends at the input's top edge.
 const SCROLL_BUTTON_DOCK_GAP = 4;
+const SCROLL_BUTTON_MOVE_DURATION_MS = 220;
+const SCROLL_BUTTON_MOVE_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
+
+const ChatScrollToBottomButton = React.memo(function ChatScrollToBottomButton(props: {
+    bottomOffset: number;
+    onPress: () => void;
+}) {
+    const { theme } = useUnistyles();
+    const motion = usePersonalizationMotion();
+    const duration = motionDuration(motion, SCROLL_BUTTON_MOVE_DURATION_MS);
+    const [armed, setArmed] = React.useState(false);
+
+    // Arm the glide transition only after initial paint commits so first mount
+    // lands directly above the dock instead of flying up from the bottom edge.
+    React.useEffect(() => {
+        if (typeof requestAnimationFrame !== 'function') {
+            setArmed(true);
+            return;
+        }
+        let raf2: number | null = null;
+        const raf1 = requestAnimationFrame(() => {
+            raf2 = requestAnimationFrame(() => setArmed(true));
+        });
+        return () => {
+            cancelAnimationFrame(raf1);
+            if (raf2 !== null) cancelAnimationFrame(raf2);
+        };
+    }, []);
+
+    const animatedOffset = useSharedValue(props.bottomOffset);
+    React.useEffect(() => {
+        if (Platform.OS === 'web') return;
+        if (!armed || duration <= 0) {
+            animatedOffset.value = props.bottomOffset;
+            return;
+        }
+        animatedOffset.value = withTiming(props.bottomOffset, {
+            duration,
+            easing: Easing.bezier(0.16, 1, 0.3, 1),
+            reduceMotion: ReduceMotion.System,
+        });
+    }, [animatedOffset, armed, duration, props.bottomOffset]);
+
+    const nativePositionStyle = useAnimatedStyle(() => ({
+        transform: [{ translateY: -animatedOffset.value }],
+    }));
+
+    const webPositionStyle = Platform.OS === 'web'
+        ? ({
+            transform: [{ translateY: -props.bottomOffset }],
+            transitionProperty: armed && duration > 0 ? 'transform' : 'none',
+            transitionDuration: armed && duration > 0 ? `${duration}ms` : '0ms',
+            transitionTimingFunction: SCROLL_BUTTON_MOVE_EASING,
+            willChange: armed && duration > 0 ? 'transform' : 'auto',
+        } as object)
+        : null;
+
+    const Container = Platform.OS === 'web' ? View : Animated.View;
+
+    return (
+        <Container
+            pointerEvents="box-none"
+            testID="chat-scroll-to-bottom-container"
+            style={[
+                styles.scrollButtonContainer,
+                Platform.OS === 'web' ? webPositionStyle : nativePositionStyle,
+            ]}
+        >
+            <Pressable
+                testID="chat-scroll-to-bottom-button"
+                accessibilityRole="button"
+                accessibilityLabel={t('lmc.workspace.scrollToLatest')}
+                {...touchTarget(32)}
+                style={({ pressed }) => [
+                    styles.scrollButton,
+                    pressed ? styles.scrollButtonPressed : styles.scrollButtonDefault,
+                ]}
+                onPress={props.onPress}
+            >
+                <Octicons name="arrow-down" size={14} color={theme.colors.text} />
+            </Pressable>
+        </Container>
+    );
+});
 
 export const ChatList = React.memo((props: {
     session: Session;
@@ -764,32 +851,14 @@ const ChatListInternal = React.memo((props: {
                 />
             )}
             {showScrollButton && (
-                <View
-                    pointerEvents="box-none"
-                    testID="chat-scroll-to-bottom-container"
-                    style={[
-                        styles.scrollButtonContainer,
-                        {
-                            bottom: props.scrollButtonInset != null
-                                ? SCROLL_BUTTON_COMPOSER_GAP + props.scrollButtonInset
-                                : SCROLL_BUTTON_DOCK_GAP + (props.bottomContentInset ?? 0),
-                        },
-                    ]}
-                >
-                    <Pressable
-                        testID="chat-scroll-to-bottom-button"
-                        accessibilityRole="button"
-                        accessibilityLabel={t('lmc.workspace.scrollToLatest')}
-                        {...touchTarget(32)}
-                        style={({ pressed }) => [
-                            styles.scrollButton,
-                            pressed ? styles.scrollButtonPressed : styles.scrollButtonDefault
-                        ]}
-                        onPress={scrollToBottom}
-                    >
-                        <Octicons name="arrow-down" size={14} color={theme.colors.text} />
-                    </Pressable>
-                </View>
+                <ChatScrollToBottomButton
+                    bottomOffset={
+                        props.scrollButtonInset != null
+                            ? SCROLL_BUTTON_COMPOSER_GAP + props.scrollButtonInset
+                            : SCROLL_BUTTON_DOCK_GAP + (props.bottomContentInset ?? 0)
+                    }
+                    onPress={scrollToBottom}
+                />
             )}
         </View>
         </MessageEngineProvider>
@@ -807,7 +876,7 @@ const styles = StyleSheet.create((theme) => ({
         position: 'absolute',
         left: '50%',
         marginLeft: -16,
-        bottom: SCROLL_BUTTON_DOCK_GAP,
+        bottom: 0,
         width: 32,
         height: 32,
         alignItems: 'center',

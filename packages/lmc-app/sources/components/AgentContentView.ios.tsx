@@ -15,6 +15,10 @@ interface AgentContentViewProps {
     floatingDock?: boolean;
     /** Measured visual inset that the inverted chat list reserves at its bottom. */
     onDockInsetChange?: (inset: number) => void;
+    /** Base inset below the floating dock (safe area bottom on iOS). */
+    onDockBaseInsetChange?: (baseInset: number) => void;
+    /** Visible dock height used for the bottom fade veil (excludes faded-out overlays). */
+    visibleDockHeight?: number;
 }
 
 export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
@@ -23,6 +27,8 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
     placeholder,
     floatingDock = false,
     onDockInsetChange,
+    onDockBaseInsetChange,
+    visibleDockHeight,
 }) => {
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
@@ -39,8 +45,12 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
     }, []);
 
     React.useEffect(() => {
-        onDockInsetChange?.(floatingDock ? dockHeight + safeArea.bottom : 0);
-    }, [dockHeight, floatingDock, onDockInsetChange, safeArea.bottom]);
+        const baseInset = floatingDock ? safeArea.bottom : 0;
+        onDockBaseInsetChange?.(baseInset);
+        onDockInsetChange?.(floatingDock ? dockHeight + baseInset : 0);
+    }, [dockHeight, floatingDock, onDockBaseInsetChange, onDockInsetChange, safeArea.bottom]);
+
+    const fadeDockHeight = visibleDockHeight != null && visibleDockHeight > 0 ? visibleDockHeight : dockHeight;
 
     useKeyboardHandler({
         onEnd(e) {
@@ -91,7 +101,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                         {placeholder}
                     </Animated.ScrollView>
                 )}
-                {dockHeight > 0 && (
+                {fadeDockHeight > 0 && (
                     <Animated.View
                         pointerEvents="none"
                         style={[
@@ -100,7 +110,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                                 left: 0,
                                 right: 0,
                                 bottom: 0,
-                                height: dockHeight + safeArea.bottom + 28,
+                                height: fadeDockHeight + safeArea.bottom + 28,
                                 zIndex: 1,
                             },
                             animatedInputStyle,
