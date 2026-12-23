@@ -421,6 +421,62 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             const row = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true } });
             return Boolean(row);
         },
+        resolveSessionBinding: async (accountId: string, sessionId: string) => {
+            const row = await db.session.findFirst({
+                where: { id: sessionId, accountId },
+                select: { id: true, metadata: true, dataEncryptionKey: true },
+            });
+            if (!row) return null;
+            let meta: Record<string, unknown> | null = null;
+            let metadataUnreadable = false;
+            try {
+                if (row.dataEncryptionKey) {
+                    meta = await db.$transaction((tx) =>
+                        lmcAuth.withResourceKey(
+                            tx,
+                            { accountId, ownerKey: row.dataEncryptionKey!, keyMode: 'sealed' },
+                            (key) => decryptResourceJson(key, row.metadata),
+                        ),
+                    ) as Record<string, unknown> | null;
+                    if (!meta || typeof meta !== 'object') metadataUnreadable = true;
+                } else if (typeof row.metadata === 'string' && row.metadata.trim()) {
+                    if (row.metadata.trim().startsWith('{')) {
+                        meta = JSON.parse(row.metadata) as Record<string, unknown>;
+                    } else {
+                        metadataUnreadable = true;
+                    }
+                }
+            } catch {
+                meta = null;
+                metadataUnreadable = true;
+            }
+            if (metadataUnreadable) {
+                return { sessionId: row.id, metadataUnreadable: true };
+            }
+            const rawFlavor = typeof meta?.flavor === 'string' ? meta.flavor.trim().toLowerCase() : '';
+            const engine: 'claude' | 'codex' | 'agy' | undefined =
+                rawFlavor === 'agy' || rawFlavor === 'antigravity' || rawFlavor === 'gemini'
+                    ? 'agy'
+                    : rawFlavor === 'claude' || rawFlavor === 'claude-code'
+                        ? 'claude'
+                        : rawFlavor === 'codex'
+                            ? 'codex'
+                            : undefined;
+            const rawModel = typeof meta?.modelMode === 'string' ? meta.modelMode.trim() : '';
+            const rawMachineId = typeof meta?.machineId === 'string' ? meta.machineId.trim() : '';
+            const rawPath = typeof meta?.path === 'string' ? meta.path.trim() : '';
+            const orch = meta?.orchestration as { role?: unknown } | undefined;
+            const dtBot = meta?.dingtalkBot as { mode?: unknown } | undefined;
+            return {
+                sessionId: row.id,
+                ...(engine ? { engine } : {}),
+                ...(rawModel && rawModel !== 'default' ? { model: rawModel.slice(0, 128) } : {}),
+                ...(rawMachineId ? { machineId: rawMachineId.slice(0, 128) } : {}),
+                ...(rawPath && rawPath.length <= 512 ? { path: rawPath } : {}),
+                isWorker: orch?.role === 'worker',
+                isGroupBot: dtBot?.mode === 'group',
+            };
+        },
         onApprovalParked: async ({ accountId, mission }) => {
             const pending = mission.pendingApproval;
             if (!pending) return;

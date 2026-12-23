@@ -209,8 +209,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             en: ['Press the rocket in the message box or type `/autopilot`. With a goal, as in `/autopilot fix the tests`, it starts at once.', 'Choose how independent it may be and a budget, such as 30 turns and 2 hours, then press Start Autopilot.', 'Follow progress above the message box, and pause, resume or stop whenever you like.', 'Risky actions such as pushing code show an approval card. Read the command, then approve or reject.'],
         },
         tips: {
-            zh: ['Agent 也可以在对话中提议自主推进，只有你点开始才会运行。', '启动、暂停和审批需要在网页端操作。', '想在独立工作区里运行，可以从「自主任务」面板新建。'],
-            en: ['The agent may propose Autopilot itself. Nothing runs until you press start.', 'Starting, pausing and approving happen in the web app.', 'To work in a separate worktree, create the mission in the Missions panel.'],
+            zh: ['Agent 也可以在对话中提议自主推进，只有你点开始才会运行。', '启动、暂停和审批需要在网页端操作。', '在「自主任务」面板点「新建自主任务」，默认挂载到一个已有的中枢会话：选好会话后，引擎、设备和目录都沿用它；已经有任务的会话不能再选。', '想在独立工作区里运行，在同一个表单里切到「独立 Worktree」。'],
+            en: ['The agent may propose Autopilot itself. Nothing runs until you press start.', 'Starting, pausing and approving happen in the web app.', 'In the Missions panel, New Mission mounts on an existing hub session by default: pick the session and the mission takes its engine, machine and folder. A session that already has a mission cannot be picked.', 'To work in a separate worktree, switch to Isolated worktree in the same form.'],
         },
     },
     {

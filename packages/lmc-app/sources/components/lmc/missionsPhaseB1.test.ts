@@ -61,6 +61,9 @@ import {
     selectSessionMission,
     sortMissions,
     toDraftBody,
+    hubTargetOf,
+    missionEngineFromFlavor,
+    selectEligibleHubSessions,
 } from './missionsViewModel';
 import { isDesktopBrowser, pickRecorderMimeType, startSpeechDictation, startVoiceRecording } from './voiceRecorder';
 import { useVoiceDictation } from './useVoiceDictation';
@@ -454,5 +457,61 @@ describe('red-gate approval stays voice free', () => {
             const source = readFileSync(resolve(__dirname, file), 'utf8');
             expect(source, file).not.toMatch(/^import[^;]*(?:Voice|voice|Dictation)[^;]*;/m);
         }
+    });
+});
+
+describe('mounting a mission on a hub session', () => {
+    const session = (id: string, extra: Record<string, unknown> = {}, metadata: Record<string, unknown> = {}) => ({ id, active: false, updatedAt: 1, metadata: { flavor: 'codex', machineId: 'm1', path: `/repo/${id}`, ...metadata }, ...extra });
+    const mission = (sessionId: string, status: string) => ({ sessionId, status }) as any;
+
+    it('maps agent flavors to mission engines', () => {
+        expect(['agy', 'antigravity', 'Gemini', 'claude', 'codex', 'other', null].map((flavor) => missionEngineFromFlavor(flavor))).toEqual(['agy', 'agy', 'agy', 'claude', 'codex', 'codex', 'codex']);
+    });
+
+    it('leaves out worker, side-chat and group-bot sessions', () => {
+        const picked = selectEligibleHubSessions([
+            session('hub'),
+            session('worker', {}, { orchestration: { role: 'worker' } }),
+            session('controller', {}, { orchestration: { role: 'controller' } }),
+            session('side', {}, { isSideChat: true }),
+            session('group', {}, { dingtalkBot: { mode: 'group' } }),
+            session('dm', {}, { dingtalkBot: { mode: 'dm' } }),
+        ], []);
+        expect(picked.map((choice) => choice.session.id).sort()).toEqual(['controller', 'dm', 'hub']);
+    });
+
+    it('lists active sessions first, then the most recently updated', () => {
+        const picked = selectEligibleHubSessions([session('old', { updatedAt: 5 }), session('live-old', { active: true, updatedAt: 2 }), session('new', { updatedAt: 9 }), session('live-new', { active: true, updatedAt: 7 })], []);
+        expect(picked.map((choice) => choice.session.id)).toEqual(['live-new', 'live-old', 'new', 'old']);
+    });
+
+    it('marks a session busy only while its mission is open', () => {
+        const picked = selectEligibleHubSessions([session('a'), session('b'), session('c')], [mission('a', 'running'), mission('b', 'completed'), mission('c', 'draft'), mission('gone', 'paused')]);
+        expect(Object.fromEntries(picked.map((choice) => [choice.session.id, choice.busy]))).toEqual({ a: true, b: false, c: true });
+    });
+
+    it('inherits engine, machine, model and path from the picked session', () => {
+        const [choice] = selectEligibleHubSessions([session('hub', { modelMode: 'opus' }, { flavor: 'gemini' })], []);
+        expect(choice.engine).toBe('agy');
+        expect(hubTargetOf(choice)).toEqual({ sessionId: 'hub', engine: 'agy', machineId: 'm1', model: 'opus', path: '/repo/hub' });
+    });
+
+    it('builds a hub-bound draft, and keeps the isolated draft as it was', () => {
+        const base = { ...emptyMissionDraft(), title: ' T ', goal: ' G ', repoPath: '/typed', branch: 'typed' };
+        expect(toDraftBody({ ...base, workspaceMode: 'current_session' })).toBeNull();
+        const body = toDraftBody({ ...base, workspaceMode: 'current_session', hub: { sessionId: 'hub', engine: 'claude', machineId: 'm1', model: 'default', path: '/repo/hub' } });
+        expect(body).toMatchObject({ title: 'T', goal: 'G', workspaceMode: 'current_session', sessionId: 'hub', engine: 'claude', machineId: 'm1', repoPath: '/repo/hub', worktreePath: '/repo/hub' });
+        // The typed repo and branch belong to the worktree mode, and a default model is not pinned.
+        expect(body).not.toHaveProperty('branch');
+        expect(body).not.toHaveProperty('model');
+        expect(toDraftBody({ ...base, workspaceMode: 'current_session', hub: { sessionId: 'hub', engine: 'codex', path: 'x'.repeat(600) } })).not.toHaveProperty('repoPath');
+        const isolated = toDraftBody(base)!;
+        expect(isolated).toMatchObject({ engine: 'codex', repoPath: '/typed', branch: 'typed' });
+        expect(isolated).not.toHaveProperty('workspaceMode');
+        expect(isolated).not.toHaveProperty('sessionId');
+    });
+
+    it('explains a worker session refusal', () => {
+        expect(missionErrorKey({ code: 'worker_session_not_supported' })).toBe('lmc.missions.errorWorkerSession');
     });
 });

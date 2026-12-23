@@ -261,6 +261,8 @@ describe('the proposal card', () => {
         answers = { '/mis_0001/start': mission(), '/mis_0001/cancel': mission({ status: 'cancelled' }) };
         render(h(InChatMissionPrompts, { mission: mission({ status: 'draft', goal: 'line\n'.repeat(9) }) }));
         expect(has('inchat-mission-proposal')).toBe(true);
+        // The proposal names the engine that would run it.
+        expect(has('mission-proposal-engine')).toBe(true);
         expect(texts()).toContain('lmc.missions.budgetSummary 30 lmc.missions.durationHours 2');
         await press('inchat-proposal-expand');
         await press('inchat-proposal-start');

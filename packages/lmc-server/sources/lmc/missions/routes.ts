@@ -22,11 +22,24 @@ import { readSessionCookies } from '../sessionCookies';
 import { managedMissionHooksStore } from './hooksStore';
 import { missionStore } from './store';
 
+export interface ResolvedMissionSessionBinding {
+    sessionId: string;
+    engine?: 'claude' | 'codex' | 'agy';
+    model?: string;
+    machineId?: string;
+    path?: string;
+    isWorker?: boolean;
+    isGroupBot?: boolean;
+    metadataUnreadable?: boolean;
+}
+
 export interface MissionRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: any } | null>;
     loadAccount: (userId: string) => Promise<{ id: string; role: string; enabled: boolean } | null>;
     verifySessionOwnership?: (accountId: string, sessionId: string) => Promise<boolean>;
+    /** Resolves an account-owned Hub session's live binding (engine/model/machineId/path/role) for `current_session` missions. */
+    resolveSessionBinding?: (accountId: string, sessionId: string) => Promise<ResolvedMissionSessionBinding | null>;
     /** Best-effort notification hook when a mission parks on Red-Gate `awaiting_approval`. */
     onApprovalParked?: (input: { accountId: string; mission: AutopilotMission }) => Promise<void> | void;
 }
@@ -405,6 +418,45 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             return { ok: true, mission: missionStore.getLatestForSession(account.id, cleanSid) };
         });
 
+        const resolveOwnedHubSession = async (
+            accountId: string,
+            sessionId: string,
+        ): Promise<ResolvedMissionSessionBinding | null> => {
+            if (deps.resolveSessionBinding) {
+                const binding = await deps.resolveSessionBinding(accountId, sessionId);
+                if (!binding) {
+                    throw new AccessError(404, 'session_not_found', '目标会话不存在或不属于当前账号');
+                }
+                if (binding.metadataUnreadable) {
+                    throw new AccessError(409, 'session_metadata_unreadable', '无法读取目标会话元数据，请刷新会话后重试');
+                }
+                if (binding.isGroupBot) {
+                    throw new AccessError(403, 'group_bot_forbidden', '群聊机器人会话不可挂载自主任务');
+                }
+                if (binding.isWorker) {
+                    throw new AccessError(400, 'worker_session_not_supported', '自主任务需挂载在中枢会话上，不能挂载在子 Worker 会话中');
+                }
+                return binding;
+            }
+            if (deps.verifySessionOwnership) {
+                const owned = await deps.verifySessionOwnership(accountId, sessionId);
+                if (!owned) {
+                    throw new AccessError(404, 'session_not_found', '目标会话不存在或不属于当前账号');
+                }
+            }
+            return null;
+        };
+
+        const resolveCurrentSessionModel = (
+            binding: ResolvedMissionSessionBinding | null,
+            bodyEngine: 'claude' | 'codex' | 'agy' | undefined,
+            bodyModel: string | undefined,
+        ): string | undefined => {
+            if (binding?.model) return binding.model;
+            if (binding?.engine && bodyEngine && bodyEngine !== binding.engine) return undefined;
+            return bodyModel;
+        };
+
         scope.post('/v1/lmc/missions/session-draft', { bodyLimit: 16 * 1024 }, async (req, reply) => {
             const body = sessionDraftBodySchema.parse(req.body ?? {});
             const rawToken = bearerToken(req);
@@ -421,13 +473,18 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
                 if (body.sessionId && body.sessionId !== callerSessionId) {
                     throw new AccessError(403, 'mission_session_mismatch', '会话令牌仅可为当前会话创建持续推进草稿');
                 }
+                const binding = await resolveOwnedHubSession(account.id, callerSessionId);
                 const callerMachineId = typeof extras?.machineId === 'string' && extras.machineId.trim()
                     ? extras.machineId.trim()
-                    : body.machineId;
+                    : (binding?.machineId ?? body.machineId);
+                const resolvedPath = binding?.path ?? body.worktreePath;
                 const mission = missionStore.upsertSessionDraft(account.id, {
                     ...body,
                     sessionId: callerSessionId,
-                    machineId: callerMachineId,
+                    engine: binding?.engine ?? body.engine,
+                    model: resolveCurrentSessionModel(binding, body.engine, body.model),
+                    machineId: binding?.machineId ?? callerMachineId,
+                    ...(resolvedPath ? { worktreePath: resolvedPath, repoPath: body.repoPath ?? resolvedPath } : {}),
                     workspaceMode: 'current_session',
                     createdByChannel: 'session',
                 });
@@ -437,15 +494,15 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             if (!body.sessionId) {
                 throw new AccessError(400, 'invalid_input', '必须提供有效会话 ID');
             }
-            if (deps.verifySessionOwnership) {
-                const owned = await deps.verifySessionOwnership(account.id, body.sessionId);
-                if (!owned) {
-                    throw new AccessError(404, 'session_not_found', '目标会话不存在或不属于当前账号');
-                }
-            }
+            const binding = await resolveOwnedHubSession(account.id, body.sessionId);
+            const resolvedPath = binding?.path ?? body.worktreePath;
             const mission = missionStore.upsertSessionDraft(account.id, {
                 ...body,
                 sessionId: body.sessionId,
+                engine: binding?.engine ?? body.engine,
+                model: resolveCurrentSessionModel(binding, body.engine, body.model),
+                machineId: binding?.machineId ?? body.machineId,
+                ...(resolvedPath ? { worktreePath: resolvedPath, repoPath: body.repoPath ?? resolvedPath } : {}),
                 workspaceMode: 'current_session',
                 createdByChannel: tokenKind === 'web' ? 'web' : 'session',
             });
@@ -491,8 +548,28 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             const channel: 'web' | 'dingtalk_dm' | 'api' = tokenKind === 'web'
                 ? 'web'
                 : (body.createdByChannel === 'dingtalk_dm' ? 'dingtalk_dm' : 'api');
+            let binding: ResolvedMissionSessionBinding | null = null;
+            if (body.workspaceMode === 'current_session') {
+                if (!body.sessionId) {
+                    throw new AccessError(400, 'invalid_input', '挂载中枢会话模式必须指定目标会话');
+                }
+                binding = await resolveOwnedHubSession(account.id, body.sessionId);
+            } else if (body.sessionId) {
+                binding = await resolveOwnedHubSession(account.id, body.sessionId);
+            }
+            const isCurrentSession = body.workspaceMode === 'current_session';
+            const resolvedPath = isCurrentSession ? (binding?.path ?? body.worktreePath) : body.worktreePath;
+            const resolvedModel = isCurrentSession
+                ? resolveCurrentSessionModel(binding, body.engine, body.model)
+                : (body.model ?? binding?.model);
             const mission = missionStore.createDraft(account.id, {
                 ...body,
+                ...(binding?.engine ? { engine: isCurrentSession ? binding.engine : (body.engine ?? binding.engine) } : {}),
+                model: resolvedModel,
+                machineId: isCurrentSession ? (binding?.machineId ?? body.machineId) : (body.machineId ?? binding?.machineId),
+                ...(resolvedPath && isCurrentSession
+                    ? { worktreePath: resolvedPath, repoPath: body.repoPath ?? resolvedPath }
+                    : {}),
                 createdByChannel: channel,
             });
             return { ok: true, mission };

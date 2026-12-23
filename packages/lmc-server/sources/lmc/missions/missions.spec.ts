@@ -1172,5 +1172,143 @@ describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
         } finally {
             await app2.close();
         }
+
+        // Hub-session binding auto-inherits real engine/model/machineId/path and blocks worker/group-bot sessions
+        const app3 = Fastify();
+        const sessHubTok = 'tok_sess_agy_hub';
+        registerMissionRoutes(app3, {
+            origin,
+            verifyToken: async (tok) => {
+                if (tok === webTok) return { userId: 'acct_b', kind: 'web' };
+                if (tok === sessHubTok) return { userId: 'acct_b', kind: 'session', extras: { sessionId: 'sess_agy_hub', machineId: 'mac_mini' } };
+                return null;
+            },
+            loadAccount: async (id) => ({ id, role: 'admin', enabled: true }),
+            resolveSessionBinding: async (_acct, sid) => {
+                if (sid === 'sess_agy_hub') {
+                    return {
+                        sessionId: sid,
+                        engine: 'agy',
+                        model: 'gemini-4-neon',
+                        machineId: 'mac_mini',
+                        path: '/workspace/yulor',
+                        isWorker: false,
+                        isGroupBot: false,
+                    };
+                }
+                if (sid === 'sess_claude_hub') {
+                    return {
+                        sessionId: sid,
+                        engine: 'claude',
+                        model: 'claude-fable-5-2',
+                        machineId: 'mac_mini',
+                        path: '/workspace/ui',
+                        isWorker: false,
+                        isGroupBot: false,
+                    };
+                }
+                if (sid === 'sess_worker_1') return { sessionId: sid, engine: 'claude', isWorker: true };
+                if (sid === 'sess_group_1') return { sessionId: sid, engine: 'agy', isGroupBot: true };
+                if (sid === 'sess_corrupt_1') return { sessionId: sid, metadataUnreadable: true };
+                return null;
+            },
+        });
+        await app3.ready();
+        try {
+            // 1. Session-draft omits engine/path -> server inherits agy/gemini-4-neon/mac_mini/path instead of defaulting to codex
+            const res1 = await app3.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions/session-draft',
+                headers: { authorization: `Bearer ${sessHubTok}` },
+                payload: { title: 'Hub Efficiency Sprint', goal: 'Speed up by 50%' },
+            });
+            expect(res1.statusCode).toBe(201);
+            expect(res1.json().mission).toMatchObject({
+                workspaceMode: 'current_session',
+                sessionId: 'sess_agy_hub',
+                engine: 'agy',
+                model: 'gemini-4-neon',
+                machineId: 'mac_mini',
+                worktreePath: '/workspace/yulor',
+                repoPath: '/workspace/yulor',
+            });
+
+            // 2. Web POST /v1/lmc/missions in current_session mode inherits authoritative engine/model/machineId even if caller passed stale codex values
+            const res2 = await app3.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions',
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: {
+                    title: 'Web-created Hub mission',
+                    goal: 'Attach from overview',
+                    workspaceMode: 'current_session',
+                    sessionId: 'sess_claude_hub',
+                    engine: 'codex',
+                    model: 'gpt-5-codex',
+                    machineId: 'wrong_host',
+                },
+            });
+            expect(res2.statusCode).toBe(200);
+            expect(res2.json().mission).toMatchObject({
+                workspaceMode: 'current_session',
+                sessionId: 'sess_claude_hub',
+                engine: 'claude',
+                model: 'claude-fable-5-2',
+                machineId: 'mac_mini',
+                worktreePath: '/workspace/ui',
+            });
+
+            // 2b. Duplicate POST /v1/lmc/missions on a session that already has a draft returns 409
+            const resDup = await app3.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions',
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: {
+                    title: 'Dup on busy hub',
+                    goal: 'Should reject',
+                    workspaceMode: 'current_session',
+                    sessionId: 'sess_agy_hub',
+                },
+            });
+            expect(resDup.statusCode).toBe(409);
+
+            // 3. Rejects mounting onto child worker session (400) or group-bot session (403) or unknown session (404)
+            const resWorker = await app3.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions',
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { title: 'No worker', goal: 'x', workspaceMode: 'current_session', sessionId: 'sess_worker_1' },
+            });
+            expect(resWorker.statusCode).toBe(400);
+            expect(resWorker.json().code).toBe('worker_session_not_supported');
+
+            const resGroup = await app3.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions',
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { title: 'No group', goal: 'x', workspaceMode: 'current_session', sessionId: 'sess_group_1' },
+            });
+            expect(resGroup.statusCode).toBe(403);
+            expect(resGroup.json().code).toBe('group_bot_forbidden');
+
+            const resCorrupt = await app3.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions',
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { title: 'No corrupt', goal: 'x', workspaceMode: 'current_session', sessionId: 'sess_corrupt_1' },
+            });
+            expect(resCorrupt.statusCode).toBe(409);
+            expect(resCorrupt.json().code).toBe('session_metadata_unreadable');
+
+            const resMissing = await app3.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions',
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { title: 'No missing', goal: 'x', workspaceMode: 'current_session', sessionId: 'sess_nope' },
+            });
+            expect(resMissing.statusCode).toBe(404);
+        } finally {
+            await app3.close();
+        }
     });
 });

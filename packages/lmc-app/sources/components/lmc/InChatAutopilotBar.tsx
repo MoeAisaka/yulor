@@ -22,6 +22,7 @@ import {
     IN_CHAT_BUDGETS,
     MAX_GOAL_LENGTH,
     MISSION_AUTONOMY_KEYS,
+    MISSION_ENGINE_LABELS,
     MISSION_PAUSE_REASON_KEYS,
     canSubmitResume,
     missionControls,
@@ -304,6 +305,7 @@ export function MissionProposalCard({ mission }: { mission: AutopilotMission }) 
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                 <Ionicons name="rocket-outline" size={16} color={colors.brandInk} />
                 <MissionBadge tone="accent" label={t('lmc.missions.proposalBadge')} />
+                <MissionBadge testID="mission-proposal-engine" tone="neutral" label={MISSION_ENGINE_LABELS[mission.engine]} />
                 <MissionBadge tone="neutral" label={t(MISSION_AUTONOMY_KEYS[mission.autonomyLevel])} />
                 <MissionBadge tone="neutral" label={t('lmc.missions.budgetSummary', { count: mission.budget.maxTurns, duration: budgetDuration(mission.budget.maxActiveWallMinutes) })} />
             </View>

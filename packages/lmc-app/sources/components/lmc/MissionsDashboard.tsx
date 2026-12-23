@@ -24,7 +24,8 @@ import {
     updateMissionBudget,
 } from '@/sync/apiMissions';
 import { applyMission, refreshMissions, useMissions } from '@/sync/missionsStore';
-import { useLocalSettingMutable } from '@/sync/storage';
+import { useAllSessions, useLocalSettingMutable } from '@/sync/storage';
+import { getSessionName } from '@/utils/sessionUtils';
 import { lmcColors, uiFont, uiRadius, uiStableGutter, uiTones } from '@/components/ui/tokens';
 import { t } from '@/text';
 import {
@@ -35,6 +36,8 @@ import {
     budgetForm,
     canSubmitResume,
     emptyMissionDraft,
+    hubTargetOf,
+    selectEligibleHubSessions,
     formatTokenCount,
     isProcessIsolationOnly,
     missionControls,
@@ -50,6 +53,7 @@ import {
 } from './missionsViewModel';
 import { MissionBadge, MissionButton, MissionCheckbox, MissionField, MissionNotice, MissionSegmented } from './missionUi';
 import { RedGateApprovalCard } from './RedGateApprovalCard';
+import { SettingsSegmentedControl } from './settings/settingsPrimitives';
 
 const TIMELINE_LIMIT = 20;
 
@@ -82,10 +86,19 @@ function BudgetFields({ form, onChange }: { form: MissionBudgetForm; onChange: (
 function CreateMissionForm({ onDone, onError }: { onDone: () => void; onError: (error: unknown) => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const [form, setForm] = React.useState<MissionDraftForm>(emptyMissionDraft);
+    // A new mission mounts on a hub chat unless the person asks for its own worktree.
+    const [form, setForm] = React.useState<MissionDraftForm>(() => ({ ...emptyMissionDraft(), workspaceMode: 'current_session' }));
     const [saving, setSaving] = React.useState(false);
+    const [pickedId, setPickedId] = React.useState<string | null>(null);
     const update = (patch: Partial<MissionDraftForm>) => setForm((current) => ({ ...current, ...patch }));
-    const body = toDraftBody(form);
+    const sessions = useAllSessions();
+    const { missions } = useMissions();
+    const choices = React.useMemo(() => selectEligibleHubSessions(sessions, missions), [sessions, missions]);
+    const free = choices.filter((choice) => !choice.busy);
+    // The pick holds while that chat stays free; otherwise the first free one is taken.
+    const picked = free.find((choice) => choice.session.id === pickedId) ?? free[0] ?? null;
+    const mounted = form.workspaceMode === 'current_session';
+    const body = toDraftBody(mounted ? { ...form, hub: picked ? hubTargetOf(picked) : null } : form);
     const caption = { ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') };
 
     const submit = async () => {
@@ -103,15 +116,76 @@ function CreateMissionForm({ onDone, onError }: { onDone: () => void; onError: (
 
     return (
         <View testID="mission-create-form" style={{ gap: 10, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: colors.brand, backgroundColor: theme.colors.surfaceHigh }}>
+            <View style={{ flexDirection: 'row' }}>
+                <SettingsSegmentedControl
+                    testID="mission-mode"
+                    testIDPrefix="mission-mode"
+                    role="tab"
+                    scrollable
+                    value={form.workspaceMode}
+                    onChange={(workspaceMode) => update({ workspaceMode })}
+                    options={[
+                        { value: 'current_session', label: t('lmc.missions.modeHub'), icon: 'chatbubbles-outline' },
+                        { value: 'isolated_worktree', label: t('lmc.missions.modeIsolated'), icon: 'git-branch-outline' },
+                    ]}
+                />
+            </View>
+            {mounted ? (
+                <View testID="mission-hub-picker" style={{ gap: 6 }}>
+                    <Text style={caption}>{t('lmc.missions.hubPickerLabel')}</Text>
+                    {free.length === 0 ? (
+                        <View style={{ gap: 8, alignItems: 'flex-start' }}>
+                            <MissionNotice testID="mission-hub-none" icon="chatbubbles-outline">{t('lmc.missions.hubNone')}</MissionNotice>
+                            <MissionButton testID="mission-hub-use-isolated" icon="git-branch-outline" label={t('lmc.missions.hubUseIsolated')} onPress={() => update({ workspaceMode: 'isolated_worktree' })} />
+                        </View>
+                    ) : null}
+                    {choices.length > 0 ? (
+                        <ScrollView style={{ maxHeight: 216 }} contentContainerStyle={{ gap: 6 }} nestedScrollEnabled>
+                            {choices.map(({ session, engine, busy }) => {
+                                const selected = picked?.session.id === session.id;
+                                const name = getSessionName(session);
+                                return (
+                                    <Pressable
+                                        key={session.id}
+                                        testID={`mission-hub-option-${session.id}`}
+                                        accessibilityRole="radio"
+                                        accessibilityLabel={[name, MISSION_ENGINE_LABELS[engine], busy ? t('lmc.missions.hubBusy') : ''].filter(Boolean).join(', ')}
+                                        accessibilityState={{ checked: selected, disabled: busy }}
+                                        disabled={busy}
+                                        onPress={() => setPickedId(session.id)}
+                                        style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: selected ? colors.brand : colors.border, backgroundColor: selected ? colors.rowSelected : 'transparent', opacity: busy ? 0.55 : 1 }}
+                                    >
+                                        <View accessibilityLabel={session.active ? t('lmc.missions.hubOnline') : undefined} style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: session.active ? uiTones(theme).success.fg : theme.colors.divider, flexShrink: 0 }} />
+                                        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                                            <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{name}</Text>
+                                            {session.metadata?.path ? <Text numberOfLines={1} ellipsizeMode="head" style={{ ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>{session.metadata.path}</Text> : null}
+                                        </View>
+                                        {busy ? <MissionBadge tone="warning" label={t('lmc.missions.hubBusy')} /> : null}
+                                        <MissionBadge tone="neutral" label={MISSION_ENGINE_LABELS[engine]} />
+                                    </Pressable>
+                                );
+                            })}
+                        </ScrollView>
+                    ) : null}
+                    {picked ? (
+                        <View testID="mission-hub-target" style={{ flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', maxWidth: '100%', paddingHorizontal: 10, minHeight: 28, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>
+                            <Ionicons name="link-outline" size={13} color={theme.colors.textSecondary} />
+                            <Text numberOfLines={1} style={{ ...uiFont.caption, color: theme.colors.text, flexShrink: 1, ...Typography.default() }}>
+                                {[t('lmc.missions.hubTargetLabel'), getSessionName(picked.session), MISSION_ENGINE_LABELS[picked.engine]].join(' · ')}
+                            </Text>
+                        </View>
+                    ) : null}
+                </View>
+            ) : null}
             <MissionField testID="mission-title-input" label={t('lmc.missions.fieldTitle')} value={form.title} maxLength={160} onChangeText={(title) => update({ title })} />
             <MissionField testID="mission-goal-input" label={t('lmc.missions.fieldGoal')} value={form.goal} maxLength={4000} multiline onChangeText={(goal) => update({ goal })} style={{ minHeight: 88 }} />
-            <Text style={caption}>{t('lmc.missions.fieldEngine')}</Text>
-            <MissionSegmented
+            {mounted ? null : <Text style={caption}>{t('lmc.missions.fieldEngine')}</Text>}
+            {mounted ? null : <MissionSegmented
                 testID="mission-engine"
                 value={form.engine}
                 onChange={(engine) => update({ engine })}
                 options={(['codex', 'claude', 'agy'] as const).map((value) => ({ value, label: MISSION_ENGINE_LABELS[value] }))}
-            />
+            />}
             <Text style={caption}>{t('lmc.missions.fieldAutonomy')}</Text>
             <MissionSegmented
                 testID="mission-autonomy"
@@ -125,14 +199,14 @@ function CreateMissionForm({ onDone, onError }: { onDone: () => void; onError: (
                 }))}
             />
             <MissionNotice icon="shield-outline" testID="mission-tier-b-draft">{t('lmc.missions.tierBNotice')}</MissionNotice>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {mounted ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                 <View style={{ flexGrow: 2, flexBasis: 220, minWidth: 0 }}>
                     <MissionField label={t('lmc.missions.fieldRepo')} value={form.repoPath} maxLength={512} autoCapitalize="none" autoCorrect={false} onChangeText={(repoPath) => update({ repoPath })} />
                 </View>
                 <View style={{ flexGrow: 1, flexBasis: 140, minWidth: 0 }}>
                     <MissionField label={t('lmc.missions.fieldBranch')} value={form.branch} maxLength={128} autoCapitalize="none" autoCorrect={false} onChangeText={(branch) => update({ branch })} />
                 </View>
-            </View>
+            </View>}
             <BudgetFields form={form} onChange={update} />
             <MissionCheckbox testID="mission-cross-review" checked={form.requireCrossModelReview} label={t('lmc.missions.requireCrossReview')} onToggle={() => update({ requireCrossModelReview: !form.requireCrossModelReview })} />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
@@ -202,6 +276,9 @@ function MissionCard({ mission, expanded, onToggle, onOpenSession, onError, canC
     const progress = missionProgress(mission.budget);
     const budgetPatch = budget ? parseBudgetForm(budget) : null;
     const secondary = { ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() };
+    const sessions = useAllSessions();
+    const hub = mission.sessionId ? sessions.find((session) => session.id === mission.sessionId) ?? null : null;
+    const showHub = Boolean(mission.sessionId) && (mission.workspaceMode === 'current_session' || hub !== null);
 
     const run = async (name: string, action: () => Promise<AutopilotMission>, after?: () => void) => {
         setBusy(name);
@@ -233,6 +310,24 @@ function MissionCard({ mission, expanded, onToggle, onOpenSession, onError, canC
                 <MissionBadge testID="mission-workspace-mode" tone="neutral" label={t(mission.workspaceMode === 'current_session' ? 'lmc.missions.modeCurrentChat' : 'lmc.missions.modeWorktree')} />
                 <MissionBadge tone={missionStatusTone(mission.status)} label={t(MISSION_STATUS_KEYS[mission.status])} />
             </View>
+            {showHub ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                    <Pressable
+                        testID={`mission-hub-chip-${mission.id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('lmc.missions.mountedHub', { title: hub ? getSessionName(hub) : t('lmc.missions.modeCurrentChat') })}
+                        onPress={() => onOpenSession(mission.sessionId!)}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%', flexShrink: 1, minHeight: 28, paddingHorizontal: 10, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}
+                    >
+                        <Ionicons name="chatbubbles-outline" size={13} color={colors.brandInk} />
+                        <Text numberOfLines={1} style={{ ...uiFont.caption, color: theme.colors.text, flexShrink: 1, ...Typography.default('semiBold') }}>
+                            {t('lmc.missions.mountedHub', { title: hub ? getSessionName(hub) : t('lmc.missions.modeCurrentChat') })}
+                        </Text>
+                        {hub?.active ? <View testID={`mission-hub-live-${mission.id}`} accessibilityLabel={t('lmc.missions.hubOnline')} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: uiTones(theme).success.fg }} /> : null}
+                    </Pressable>
+                    <MissionBadge testID={`mission-engine-${mission.id}`} tone="accent" label={MISSION_ENGINE_LABELS[mission.engine]} />
+                </View>
+            ) : null}
             <Text numberOfLines={expanded ? undefined : 2} style={secondary}>{mission.goal}</Text>
             <Text style={secondary}>
                 {MISSION_ENGINE_LABELS[mission.engine]} · {t(MISSION_AUTONOMY_KEYS[mission.autonomyLevel])} · {t('lmc.missions.turnsValue', { value: progress.turns })} · {t('lmc.missions.tokensValue', { value: progress.tokens })}
@@ -445,7 +540,7 @@ export function MissionsDashboard({ focusMissionId, onOpenSession }: {
                     <CreateMissionForm onDone={() => setCreating(false)} onError={onError} />
                 ) : (
                     <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-                        <MissionButton testID="mission-new" kind="primary" icon="add" label={t('lmc.missions.createIsolatedDraft')} onPress={() => setCreating(true)} />
+                        <MissionButton testID="mission-new" kind="primary" icon="add" label={t('lmc.missions.newMission')} onPress={() => setCreating(true)} />
                     </View>
                 )}
                 <MorningBriefSection />

@@ -9,6 +9,7 @@ import type {
     MissionEngine,
     MissionPauseReason,
     MissionStatus,
+    MissionWorkspaceMode,
     PendingApproval,
 } from 'lmc-wire';
 import type { CreateMissionDraftBody, MissionBudgetPatch } from '@/sync/apiMissions';
@@ -211,7 +212,19 @@ export function parseBudgetForm(form: MissionBudgetForm): Required<MissionBudget
 
 export const MAX_GOAL_LENGTH = 4000;
 
+/** The hub chat a mission mounts on, with what the mission inherits from it. */
+export interface MissionHubTarget {
+    sessionId: string;
+    engine: MissionEngine;
+    machineId?: string | null;
+    model?: string | null;
+    path?: string | null;
+}
+
 export interface MissionDraftForm extends MissionBudgetForm {
+    /** `current_session` mounts on `hub`; `isolated_worktree` uses the manual engine, repo and branch. */
+    workspaceMode: MissionWorkspaceMode;
+    hub: MissionHubTarget | null;
     title: string;
     goal: string;
     engine: MissionEngine;
@@ -224,6 +237,8 @@ export interface MissionDraftForm extends MissionBudgetForm {
 export function emptyMissionDraft(): MissionDraftForm {
     return {
         ...budgetForm(),
+        workspaceMode: 'isolated_worktree',
+        hub: null,
         title: '',
         goal: '',
         engine: 'codex',
@@ -239,6 +254,25 @@ export function toDraftBody(form: MissionDraftForm): CreateMissionDraftBody | nu
     const goal = form.goal.trim();
     const budget = parseBudgetForm(form);
     if (!title || title.length > 160 || !goal || goal.length > MAX_GOAL_LENGTH || !budget) return null;
+    if (form.workspaceMode === 'current_session') {
+        const hub = form.hub;
+        if (!hub?.sessionId) return null;
+        // A path cut short would name another folder, so an overlong one is left out.
+        const path = hub.path && hub.path.length <= 512 ? hub.path : undefined;
+        return {
+            title,
+            goal,
+            workspaceMode: 'current_session',
+            sessionId: hub.sessionId,
+            engine: hub.engine,
+            autonomyLevel: form.autonomyLevel,
+            budget,
+            requireCrossModelReview: form.requireCrossModelReview,
+            ...(hub.machineId ? { machineId: hub.machineId } : {}),
+            ...(hub.model && hub.model !== 'default' ? { model: hub.model } : {}),
+            ...(path ? { repoPath: path, worktreePath: path } : {}),
+        };
+    }
     return {
         title,
         goal,
@@ -289,8 +323,53 @@ export function missionTitleFromGoal(goal: string): string {
     return line.length > TITLE_LENGTH ? `${line.slice(0, TITLE_LENGTH - 1).join('').trimEnd()}…` : line.join('');
 }
 
-function missionEngine(flavor: string | null | undefined): MissionEngine {
-    return flavor === 'claude' || flavor === 'agy' ? flavor : 'codex';
+/** The mission engine behind a session's agent flavor; anything unknown runs as Codex. */
+export function missionEngineFromFlavor(flavor: string | null | undefined): MissionEngine {
+    const name = (flavor ?? '').toLowerCase();
+    if (name === 'agy' || name === 'antigravity' || name === 'gemini') return 'agy';
+    return name === 'claude' ? 'claude' : 'codex';
+}
+
+/** The parts of a session the hub picker reads. */
+export interface HubSessionLike {
+    id: string;
+    active?: boolean;
+    updatedAt?: number;
+    modelMode?: string | null;
+    metadata?: {
+        modelMode?: string | null;
+        flavor?: string | null;
+        machineId?: string | null;
+        path?: string | null;
+        isSideChat?: boolean;
+        orchestration?: { role?: string } | null;
+        dingtalkBot?: { mode?: string } | null;
+    } | null;
+}
+
+export interface HubSessionChoice<S extends HubSessionLike> {
+    session: S;
+    engine: MissionEngine;
+    /** Already hosts an open mission; the server would answer 409. */
+    busy: boolean;
+}
+
+/**
+ * Sessions a mission may mount on: no worker children, side chats or group-bot chats.
+ * Active ones come first, then the most recently updated; busy ones stay listed but marked.
+ */
+export function selectEligibleHubSessions<S extends HubSessionLike>(sessions: readonly S[], missions: readonly Pick<AutopilotMission, 'sessionId' | 'status'>[]): HubSessionChoice<S>[] {
+    const busy = new Set(missions.filter((mission) => mission.sessionId && !isTerminalMission(mission)).map((mission) => mission.sessionId));
+    return sessions
+        .filter((session) => session.metadata?.orchestration?.role !== 'worker' && !session.metadata?.isSideChat && session.metadata?.dingtalkBot?.mode !== 'group')
+        .map((session) => ({ session, engine: missionEngineFromFlavor(session.metadata?.flavor), busy: busy.has(session.id) }))
+        .sort((a, b) => Number(Boolean(b.session.active)) - Number(Boolean(a.session.active)) || (b.session.updatedAt ?? 0) - (a.session.updatedAt ?? 0));
+}
+
+/** What a mission inherits from the hub session it mounts on. */
+export function hubTargetOf(choice: HubSessionChoice<HubSessionLike>): MissionHubTarget {
+    const meta = choice.session.metadata;
+    return { sessionId: choice.session.id, engine: choice.engine, machineId: meta?.machineId ?? null, model: choice.session.modelMode ?? meta?.modelMode ?? null, path: meta?.path ?? null };
 }
 
 /** `null` when the goal is empty or longer than the server takes. */
@@ -304,7 +383,7 @@ export function toInChatDraftBody(launch: InChatLaunch, session: InChatSession):
         goal,
         workspaceMode: 'current_session',
         sessionId: session.sessionId,
-        engine: missionEngine(session.flavor),
+        engine: missionEngineFromFlavor(session.flavor),
         autonomyLevel: launch.autonomyLevel ?? 'balanced',
         budget: { ...IN_CHAT_BUDGETS[launch.budget ?? 'standard'] },
         ...(session.machineId ? { machineId: session.machineId } : {}),
@@ -326,6 +405,7 @@ const ERROR_KEYS = {
     acknowledge_unknown_outcome_required: 'lmc.missions.errorAckRequired',
     unknown_remote_outcome: 'lmc.missions.errorAckRequired',
     session_already_has_mission: 'lmc.missions.errorSessionBusy',
+    worker_session_not_supported: 'lmc.missions.errorWorkerSession',
     isolation_tier_restricted: 'lmc.missions.errorIsolation',
     invalid_input: 'lmc.missions.errorInvalid',
 } as const;
