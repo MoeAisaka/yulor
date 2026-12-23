@@ -70,4 +70,23 @@ describe('logger secret & AxiosError formatting', () => {
         const raw = 'Authorization: Bearer AbCdEfGh1234567890._-xyz failed';
         expect(redactLogSecrets(raw)).toBe('Authorization: Bearer [REDACTED] failed');
     });
+
+    it('skips debugLargeJson serialization completely in production (no DEBUG) and formats HH:MM:SS.mmm timestamps', () => {
+        const prevDebug = process.env.DEBUG;
+        delete process.env.DEBUG;
+        let getterCalled = false;
+        const payload = {
+            get huge() {
+                getterCalled = true;
+                return 'x'.repeat(10_000);
+            },
+        };
+        try {
+            logger.debugLargeJson('prod-skip-check', payload);
+            expect(getterCalled).toBe(false);
+            expect(logger.localTimezoneTimestamp()).toMatch(/^\d{2}:\d{2}:\d{2}\.\d{3}$/);
+        } finally {
+            if (prevDebug !== undefined) process.env.DEBUG = prevDebug;
+        }
+    });
 });

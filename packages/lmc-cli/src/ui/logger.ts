@@ -7,6 +7,7 @@
 
 import chalk from 'chalk'
 import { appendFileSync } from 'fs'
+import { appendFile } from 'node:fs/promises'
 import { inspect } from 'node:util'
 import { configuration } from '@/configuration'
 import { existsSync, readdirSync, statSync } from 'node:fs'
@@ -14,30 +15,24 @@ import { join, basename } from 'node:path'
 // Note: readDaemonState is imported lazily inside listDaemonLogFiles() to avoid
 // circular dependency: logger.ts ↔ persistence.ts
 
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : `${n}`
+}
+
+function pad3(n: number): string {
+  return n < 10 ? `00${n}` : n < 100 ? `0${n}` : `${n}`
+}
+
 /**
- * Consistent date/time formatting functions
+ * Consistent date/time formatting functions (fast numeric formatting avoids
+ * per-line Intl.DateTimeFormat allocation on hot logging paths).
  */
 function createTimestampForFilename(date: Date = new Date()): string {
-  return date.toLocaleString('sv-SE', { 
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    year: 'numeric',
-    month: '2-digit', 
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).replace(/[: ]/g, '-').replace(/,/g, '') + '-pid-' + process.pid
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}-${pad2(date.getHours())}-${pad2(date.getMinutes())}-${pad2(date.getSeconds())}-pid-${process.pid}`
 }
 
 function createTimestampForLogEntry(date: Date = new Date()): string {
-  return date.toLocaleTimeString('en-US', { 
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    fractionalSecondDigits: 3
-  })
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}.${pad3(date.getMilliseconds())}`
 }
 
 function getSessionLogPath(): string {
@@ -46,8 +41,17 @@ function getSessionLogPath(): string {
   return join(configuration.logsDir, filename)
 }
 
+const LOG_FLUSH_INTERVAL_MS = 100
+const LOG_FLUSH_MAX_BYTES = 16 * 1024
+const LOG_QUEUE_MAX_BYTES = 2 * 1024 * 1024
+
 class Logger {
   private dangerouslyUnencryptedServerLoggingUrl: string | undefined
+  private pendingLines: string[] = []
+  private pendingBytes = 0
+  private flushTimer: ReturnType<typeof setTimeout> | null = null
+  private flushing = false
+  private exitHookRegistered = false
 
   constructor(
     public readonly logFilePath = getSessionLogPath()
@@ -58,6 +62,69 @@ class Logger {
       this.dangerouslyUnencryptedServerLoggingUrl = process.env.LMC_SERVER_URL
       console.log(chalk.yellow('[REMOTE LOGGING] Sending logs to server for AI debugging'))
     }
+  }
+
+  private ensureExitFlushHook(): void {
+    if (this.exitHookRegistered) return
+    this.exitHookRegistered = true
+    process.once('exit', () => {
+      this.flushSync()
+    })
+  }
+
+  /** Synchronously flush any buffered production log lines to disk. */
+  flushSync(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    if (this.pendingLines.length === 0) return
+    const chunk = this.pendingLines.join('')
+    this.pendingLines = []
+    this.pendingBytes = 0
+    try {
+      appendFileSync(this.logFilePath, chunk)
+    } catch {
+      // Fail silently in production to avoid disturbing active sessions
+    }
+  }
+
+  private scheduleAsyncFlush(): void {
+    if (this.flushing) return
+    if (this.pendingBytes >= LOG_FLUSH_MAX_BYTES) {
+      if (this.flushTimer) {
+        clearTimeout(this.flushTimer)
+        this.flushTimer = null
+      }
+      this.drainAsync()
+      return
+    }
+    if (this.flushTimer) return
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null
+      this.drainAsync()
+    }, LOG_FLUSH_INTERVAL_MS)
+    if (typeof this.flushTimer.unref === 'function') {
+      this.flushTimer.unref()
+    }
+  }
+
+  private drainAsync(): void {
+    if (this.flushing || this.pendingLines.length === 0) return
+    this.flushing = true
+    const chunk = this.pendingLines.join('')
+    this.pendingLines = []
+    this.pendingBytes = 0
+    void appendFile(this.logFilePath, chunk)
+      .catch(() => {
+        // Fail silently in production to avoid disturbing active sessions
+      })
+      .finally(() => {
+        this.flushing = false
+        if (this.pendingLines.length > 0) {
+          this.scheduleAsyncFlush()
+        }
+      })
   }
 
   // Use local timezone for simplicity of locating the logs,
@@ -86,7 +153,7 @@ class Logger {
     maxArrayLength: number = 10,
   ): void {
     if (!process.env.DEBUG) {
-      this.debug(`In production, skipping message inspection`)
+      return
     }
 
     // Some of our messages are huge, but we still want to show them in the logs
@@ -201,31 +268,38 @@ class Logger {
   }
 
   private logToFile(prefix: string, message: string, ...args: unknown[]): void {
-    const logLine = redactLogSecrets(`${prefix} ${message} ${args.map(formatLogArg).join(' ')}\n`)
+    const formattedArgs = args.length > 0 ? ` ${args.map(formatLogArg).join(' ')}` : ''
+    const logLine = redactLogSecrets(`${prefix} ${message}${formattedArgs}\n`)
     
     // Send to remote server if configured
     if (this.dangerouslyUnencryptedServerLoggingUrl) {
-      // Determine log level from prefix
-      let level = 'info'
-      if (prefix.includes(this.localTimezoneTimestamp())) {
-        level = 'debug'
-      }
+      const level = prefix.startsWith('[') && prefix.endsWith(']') ? 'debug' : 'info'
       // Fire and forget, with explicit .catch to prevent unhandled rejection
       this.sendToRemoteServer(level, message, ...args).catch(() => {
         // Silently ignore remote logging errors to prevent loops
       })
     }
     
-    // Handle async file path
-    try {
-      appendFileSync(this.logFilePath, logLine)
-    } catch (appendError) {
-      if (process.env.DEBUG) {
+    if (process.env.DEBUG) {
+      try {
+        appendFileSync(this.logFilePath, logLine)
+      } catch (appendError) {
         console.error('[DEV MODE ONLY THROWING] Failed to append to log file:', appendError)
         throw appendError
       }
-      // In production, fail silently to avoid disturbing Claude session
+      return
     }
+
+    // Production: batch writes asynchronously to avoid blocking the event loop
+    // (and avoid holding persistent file handles that block Windows cleanup).
+    if (this.pendingBytes + logLine.length > LOG_QUEUE_MAX_BYTES) {
+      this.pendingLines = []
+      this.pendingBytes = 0
+    }
+    this.ensureExitFlushHook()
+    this.pendingLines.push(logLine)
+    this.pendingBytes += logLine.length
+    this.scheduleAsyncFlush()
   }
 }
 

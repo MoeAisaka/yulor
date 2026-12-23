@@ -31,8 +31,8 @@ export function createCreditsReader(probe = probeCredits, now = Date.now) {
     let cached: CodexCredits | null = null;
     let sampledAt = -Infinity;
     let pending: Promise<CodexCredits | null> | null = null;
-    return () => {
-        if (now() - sampledAt < 60_000) return Promise.resolve(cached);
+    return (force = false) => {
+        if (!force && now() - sampledAt < 60_000) return Promise.resolve(cached);
         if (pending) return pending;
         pending = probe().then(value => { cached = value; return cached; }, () => {
             cached = cached ? { ...cached, stale: true } : null; return cached;

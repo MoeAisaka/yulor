@@ -492,4 +492,42 @@ describe('sessionScanner', () => {
     expect(collectedMessages).toHaveLength(1)
     expect(collectedMessages[0].type).toBe('user')
   })
+
+  it('tails incrementally across partial UTF-8 lines, incomplete JSON flushes, and file truncation', async () => {
+    const sessionId = 'incremental-tail-session'
+    const sessionFile = join(projectDir, `${sessionId}.jsonl`)
+    const mkUser = (uuid: string, text: string) => JSON.stringify({
+      type: 'user',
+      uuid,
+      timestamp: new Date().toISOString(),
+      message: { content: text },
+    })
+
+    await writeFile(sessionFile, mkUser('u-init', '初始消息') + '\n')
+    scanner = await createSessionScanner({
+      sessionId,
+      workingDirectory: testDir,
+      onMessage: (msg) => collectedMessages.push(msg),
+    })
+    expect(collectedMessages).toHaveLength(0)
+
+    // Write half a JSON line with multi-byte UTF-8 text (no trailing newline yet)
+    const fullLine = mkUser('u-utf8', '你好世界🚀增量读取测试') + '\n'
+    const splitAt = Math.floor(fullLine.length / 2)
+    await appendFile(sessionFile, fullLine.slice(0, splitAt))
+    await scanner.flush()
+    expect(collectedMessages).toHaveLength(0)
+
+    // Finish flushing the rest of the line
+    await appendFile(sessionFile, fullLine.slice(splitAt))
+    await scanner.flush()
+    expect(collectedMessages).toHaveLength(1)
+    expect(collectedMessages[0].type === 'user' ? collectedMessages[0].message.content : '').toBe('你好世界🚀增量读取测试')
+
+    // File truncation / replacement resets cursor cleanly to byte 0
+    await writeFile(sessionFile, mkUser('u-after-trunc', '截断后恢复') + '\n')
+    await scanner.flush()
+    expect(collectedMessages).toHaveLength(2)
+    expect(collectedMessages[1].type === 'user' ? collectedMessages[1].message.content : '').toBe('截断后恢复')
+  })
 })

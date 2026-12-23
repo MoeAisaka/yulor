@@ -282,7 +282,8 @@ export function createDashboardQuotaReader(
     });
     let settingsKey = '';
     let dashboardCache = createQuotaBackground<AccountQuotaSnapshot>(15_000, staleDashboard);
-    const creditsCache = createQuotaBackground<Awaited<ReturnType<typeof readCredits>>>(60_000,
+    const creditsCache = createQuotaBackground<Awaited<ReturnType<typeof readCredits>>>(
+        previous => (previous && !previous.stale) ? 300_000 : 120_000,
         previous => previous ? { ...previous, stale: true } : null);
     const agyCache = createQuotaBackground<Awaited<ReturnType<typeof readAgy>>>(
         previous => previous?.status === 'ready' ? 300_000 : 30_000,
@@ -315,7 +316,7 @@ export function createDashboardQuotaReader(
             hasDashboardConnector
                 ? dashboardCache(() => readDashboard(settings), force)
                 : Promise.resolve({ value: { providers: [] as AccountQuotaProvider[] }, refreshing: false }),
-            codexEnabled ? creditsCache(readCredits) : Promise.resolve({ value: null, refreshing: false }),
+            codexEnabled ? creditsCache(() => readCredits(force), force) : Promise.resolve({ value: null, refreshing: false }),
             agyEnabled ? agyCache(() => readAgy(force), force) : Promise.resolve({ value: undefined, refreshing: false }),
             useNativeClaude ? claudeCache(() => readClaude(force), force) : Promise.resolve({ value: undefined, refreshing: false }),
         ]);

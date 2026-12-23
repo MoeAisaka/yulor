@@ -502,6 +502,46 @@ function queryTableMaxIdx(roDb: any, tableName: string): number {
   return typeof row?.maxIdx === 'number' && Number.isSafeInteger(row.maxIdx) ? row.maxIdx : -1;
 }
 
+const SQLITE_PROBE_CACHE_MAX = 64;
+const SQLITE_PROBE_CACHE_MAX_AGE_MS = 10_000;
+const autonomousWakeupProbeCache = new Map<string, { fp: string; cachedAt: number; result: AgyAutonomousWakeupProbe }>();
+const idleFinalizedProbeCache = new Map<string, { fp: string; cachedAt: number; result: AgyIdlePlannerStepCompletion }>();
+
+export function clearAgySqliteProbeCacheForTests(): void {
+  autonomousWakeupProbeCache.clear();
+  idleFinalizedProbeCache.clear();
+}
+
+function probeSqliteWalFingerprint(
+  dbPath: string,
+): { presence: 'exists'; fp: string } | { presence: 'absent' } | { presence: 'error' } {
+  let dbSig: string;
+  try {
+    const st = statSync(dbPath, { bigint: true });
+    dbSig = `${st.ino}:${st.size}:${st.mtimeNs}`;
+  } catch (err) {
+    return { presence: (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'error' };
+  }
+  let walSig = 'none';
+  try {
+    const wst = statSync(`${dbPath}-wal`, { bigint: true });
+    walSig = `${wst.ino}:${wst.size}:${wst.mtimeNs}`;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      return { presence: 'error' };
+    }
+  }
+  return { presence: 'exists', fp: `${dbSig}|${walSig}` };
+}
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (cache.size >= SQLITE_PROBE_CACHE_MAX && !cache.has(key)) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
 function probeSqliteFilePresence(dbPath: string): 'exists' | 'absent' | 'error' {
   try {
     statSync(dbPath);
@@ -578,12 +618,20 @@ export function probeAgyAutonomousWakeupState(
   }
   const agyHomeDir = opts.agyHomeDir ?? resolveDefaultAgyHomeDir();
   const dbPath = join(agyHomeDir, 'conversations', `${conversationId}.db`);
-  const presence = probeSqliteFilePresence(dbPath);
-  if (presence === 'absent') {
+  const probeFp = probeSqliteWalFingerprint(dbPath);
+  if (probeFp.presence === 'absent') {
     return { dbExists: false, readOk: true, hasSystemWakeup: false, maxStepIdx: -1, latestStep: null };
   }
-  if (presence === 'error') {
+  if (probeFp.presence === 'error') {
     return { dbExists: true, readOk: false, hasSystemWakeup: false, maxStepIdx: -1, latestStep: null };
+  }
+
+  const safeAfterStep = Number.isSafeInteger(afterStepIdx) ? afterStepIdx : -1;
+  const cacheKey = `${dbPath}\0${safeAfterStep}`;
+  const nowMs = Date.now();
+  const cached = autonomousWakeupProbeCache.get(cacheKey);
+  if (cached && cached.fp === probeFp.fp && nowMs - cached.cachedAt < SQLITE_PROBE_CACHE_MAX_AGE_MS) {
+    return cached.result;
   }
 
   let DatabaseSyncCtor: any;
@@ -593,8 +641,6 @@ export function probeAgyAutonomousWakeupState(
     return { dbExists: true, readOk: false, hasSystemWakeup: false, maxStepIdx: -1, latestStep: null };
   }
 
-  const safeAfterStep = Number.isSafeInteger(afterStepIdx) ? afterStepIdx : -1;
-
   try {
     const roDb = new DatabaseSyncCtor(dbPath, { readOnly: true });
     try {
@@ -602,7 +648,9 @@ export function probeAgyAutonomousWakeupState(
       const hasStatusCol = stepCols.some((c) => c?.name === 'status');
       const hasStepTypeCol = stepCols.some((c) => c?.name === 'step_type');
       if (!hasStatusCol || !hasStepTypeCol) {
-        return { dbExists: true, readOk: true, hasSystemWakeup: false, maxStepIdx: -1, latestStep: null };
+        const res: AgyAutonomousWakeupProbe = { dbExists: true, readOk: true, hasSystemWakeup: false, maxStepIdx: -1, latestStep: null };
+        setBoundedCache(autonomousWakeupProbeCache, cacheKey, { fp: probeFp.fp, cachedAt: nowMs, result: res });
+        return res;
       }
 
       const latestRow = roDb
@@ -626,26 +674,30 @@ export function probeAgyAutonomousWakeupState(
 
       const maxStepIdx = latestStep ? latestStep.idx : -1;
       if (maxStepIdx <= safeAfterStep) {
-        return {
+        const res: AgyAutonomousWakeupProbe = {
           dbExists: true,
           readOk: true,
           hasSystemWakeup: false,
           maxStepIdx,
           latestStep,
         };
+        setBoundedCache(autonomousWakeupProbeCache, cacheKey, { fp: probeFp.fp, cachedAt: nowMs, result: res });
+        return res;
       }
 
       const wakeupRow = roDb
         .prepare('SELECT 1 AS found FROM steps WHERE idx > ? AND step_type = ? LIMIT 1')
         .get(safeAfterStep, AGY_STEP_TYPE_SYSTEM_MESSAGE) as { found?: unknown } | undefined;
 
-      return {
+      const res: AgyAutonomousWakeupProbe = {
         dbExists: true,
         readOk: true,
         hasSystemWakeup: Boolean(wakeupRow),
         maxStepIdx,
         latestStep,
       };
+      setBoundedCache(autonomousWakeupProbeCache, cacheKey, { fp: probeFp.fp, cachedAt: nowMs, result: res });
+      return res;
     } finally {
       roDb.close();
     }
@@ -678,8 +730,18 @@ export function checkAgyIdlePlannerStepFinalized(
   }
   const agyHomeDir = opts.agyHomeDir ?? resolveDefaultAgyHomeDir();
   const dbPath = join(agyHomeDir, 'conversations', `${conversationId}.db`);
-  if (probeSqliteFilePresence(dbPath) !== 'exists') {
+  const probeFp = probeSqliteWalFingerprint(dbPath);
+  if (probeFp.presence !== 'exists') {
     return { finalized: false };
+  }
+
+  const safeAfterStep = Number.isSafeInteger(afterStepIdx) ? afterStepIdx : -1;
+  const safeAfterGen = Number.isSafeInteger(afterGenIdx) ? afterGenIdx : -1;
+  const cacheKey = `${dbPath}\0${safeAfterStep}\0${safeAfterGen}`;
+  const nowMs = Date.now();
+  const cached = idleFinalizedProbeCache.get(cacheKey);
+  if (cached && cached.fp === probeFp.fp && nowMs - cached.cachedAt < SQLITE_PROBE_CACHE_MAX_AGE_MS) {
+    return cached.result;
   }
 
   let DatabaseSyncCtor: any;
@@ -689,8 +751,10 @@ export function checkAgyIdlePlannerStepFinalized(
     return { finalized: false };
   }
 
-  const safeAfterStep = Number.isSafeInteger(afterStepIdx) ? afterStepIdx : -1;
-  const safeAfterGen = Number.isSafeInteger(afterGenIdx) ? afterGenIdx : -1;
+  const remember = (res: AgyIdlePlannerStepCompletion): AgyIdlePlannerStepCompletion => {
+    setBoundedCache(idleFinalizedProbeCache, cacheKey, { fp: probeFp.fp, cachedAt: nowMs, result: res });
+    return res;
+  };
 
   try {
     const roDb = new DatabaseSyncCtor(dbPath, { readOnly: true });
@@ -699,7 +763,7 @@ export function checkAgyIdlePlannerStepFinalized(
       const hasStatusCol = stepCols.some((c) => c?.name === 'status');
       const hasStepTypeCol = stepCols.some((c) => c?.name === 'step_type');
       if (!hasStatusCol || !hasStepTypeCol) {
-        return { finalized: false };
+        return remember({ finalized: false });
       }
 
       const latestStep = roDb
@@ -711,28 +775,28 @@ export function checkAgyIdlePlannerStepFinalized(
         !Number.isSafeInteger(latestStep.idx) ||
         latestStep.status !== AGY_STEP_STATUS_DONE
       ) {
-        return { finalized: false };
+        return remember({ finalized: false });
       }
 
       // Stream interruption / system error banners (`step_type === 17`, `DONE`) never write
       // `gen_metadata` rows; flush them immediately while no `RUNNING` step exists after them.
       if (latestStep.step_type === AGY_STEP_TYPE_ERROR_MESSAGE) {
-        return {
+        return remember({
           finalized: true,
           stepIdx: latestStep.idx,
           genIdx: safeAfterGen,
-        };
+        });
       }
 
       if (latestStep.step_type !== AGY_STEP_TYPE_PLANNER_RESPONSE) {
-        return { finalized: false };
+        return remember({ finalized: false });
       }
 
       const hasGenTable = roDb
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata' LIMIT 1")
         .get();
       if (!hasGenTable) {
-        return { finalized: false };
+        return remember({ finalized: false });
       }
 
       const latestGen = roDb
@@ -745,34 +809,34 @@ export function checkAgyIdlePlannerStepFinalized(
         !latestGen.data ||
         latestGen.data.byteLength === 0
       ) {
-        return { finalized: false };
+        return remember({ finalized: false });
       }
 
       const summary = parseAgyGenMetadataRow(latestGen.data);
       if (!summary || summary.usage === undefined) {
-        return { finalized: false };
+        return remember({ finalized: false });
       }
 
       const stepIndices = summary.stepIndices;
       if (!Array.isArray(stepIndices) || stepIndices.length === 0) {
-        return { finalized: false };
+        return remember({ finalized: false });
       }
       let maxGenStepIdx = -1;
       let includesLatestStep = false;
       for (const s of stepIndices) {
-        if (!Number.isSafeInteger(s) || s < 0) return { finalized: false };
+        if (!Number.isSafeInteger(s) || s < 0) return remember({ finalized: false });
         if (s === latestStep.idx) includesLatestStep = true;
         if (s > maxGenStepIdx) maxGenStepIdx = s;
       }
       if (!includesLatestStep || maxGenStepIdx !== latestStep.idx) {
-        return { finalized: false };
+        return remember({ finalized: false });
       }
 
-      return {
+      return remember({
         finalized: true,
         stepIdx: latestStep.idx,
         genIdx: latestGen.idx,
-      };
+      });
     } finally {
       roDb.close();
     }

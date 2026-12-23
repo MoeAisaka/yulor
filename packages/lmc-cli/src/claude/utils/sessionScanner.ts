@@ -2,7 +2,7 @@ import { InvalidateSync } from "@/utils/sync";
 import { RawJSONLines, RawJSONLinesSchema } from "../types";
 import { parseClaudeGoalStatusTranscriptEvent, type ClaudeGoalStatusTranscriptEvent } from "../claudeGoalStatus";
 import { join } from "node:path";
-import { readFile, stat } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { logger } from "@/ui/logger";
 import { startFileWatcher } from "@/modules/watcher/startFileWatcher";
 import { getProjectPath } from "./path";
@@ -59,6 +59,7 @@ export async function createSessionScanner(opts: {
     let processedEntryKeys = new Set<string>();
     const logRevisions = new Map<string, string>();
     const fileFingerprints = new Map<string, string>();
+    const fileCursors = new Map<string, SessionFileCursor>();
     let paused = false;
     let forceNextRead = false;
     const readFileFingerprint = async (sessionId: string): Promise<string | null> => {
@@ -69,12 +70,12 @@ export async function createSessionScanner(opts: {
             return null;
         }
     };
-    const onLogRead = (sessionId: string, file: string) => {
+    const onLogRead = (sessionId: string, totalBytes: number, tailSnippet: string) => {
         // Compare only a compact revision; repeated scanner reads aren't progress.
-        const revision = `${file.length}:${file.slice(-256)}`;
+        const revision = `${totalBytes}:${tailSnippet}`;
         const previous = logRevisions.get(sessionId);
         logRevisions.set(sessionId, revision);
-        if (file.length && previous !== revision) opts.onActivity?.();
+        if (totalBytes > 0 && previous !== revision) opts.onActivity?.();
     };
     // Sessions whose transcript file never appeared. Their watcher gave up,
     // so we must stop re-reading them and never re-create a watcher for them
@@ -96,7 +97,7 @@ export async function createSessionScanner(opts: {
     // Mark existing entries as processed and start watching the initial session
     if (opts.sessionId) {
         const initialFingerprint = await readFileFingerprint(opts.sessionId);
-        let entries = await readSessionEntries(projectDir, opts.sessionId, onLogRead);
+        let entries = await readSessionEntries(projectDir, opts.sessionId, fileCursors, onLogRead);
         if (initialFingerprint) {
             fileFingerprints.set(opts.sessionId, initialFingerprint);
         }
@@ -147,11 +148,12 @@ export async function createSessionScanner(opts: {
                     continue;
                 }
             }
-            const sessionEntries = await readSessionEntries(projectDir, session, onLogRead);
+            const sessionEntries = await readSessionEntries(projectDir, session, fileCursors, onLogRead);
             if (fingerprint !== null) {
                 fileFingerprints.set(session, fingerprint);
             } else {
                 fileFingerprints.delete(session);
+                fileCursors.delete(session);
             }
             let skipped = 0;
             let sentMessages = 0;
@@ -278,7 +280,7 @@ export async function createSessionScanner(opts: {
             // user message re-appears in the chat after reconnect.
             if (options?.treatExistingAsProcessed) {
                 const preFingerprint = await readFileFingerprint(sessionId);
-                const existing = await readSessionEntries(projectDir, sessionId);
+                const existing = await readSessionEntries(projectDir, sessionId, fileCursors);
                 if (preFingerprint !== null) {
                     fileFingerprints.set(sessionId, preFingerprint);
                 }
@@ -323,30 +325,96 @@ function transcriptEventKey(event: ScannerTranscriptEvent): string {
     return `event:${event.uuid}`;
 }
 
+interface SessionFileCursor {
+    ino: bigint;
+    offset: number;
+    size: number;
+    mtimeNs: bigint;
+}
+
 /**
- * Read and parse session log file
- * Returns only valid conversation messages and recognized side-channel events,
- * silently skipping internal events.
+ * Incrementally read and parse only newly appended lines from a session JSONL file.
+ * Advances the byte cursor strictly to the last newline boundary (`0x0a`) so
+ * multi-byte UTF-8 sequences and partially flushed JSON lines are never split.
+ * Automatically resets to byte 0 on file truncation, inode rotation, or same-size overwrite.
  */
-async function readSessionEntries(projectDir: string, sessionId: string, onRead?: (sessionId: string, file: string) => void): Promise<SessionLogEntry[]> {
+async function readSessionEntries(
+    projectDir: string,
+    sessionId: string,
+    cursors: Map<string, SessionFileCursor>,
+    onRead?: (sessionId: string, totalBytes: number, tailSnippet: string) => void,
+): Promise<SessionLogEntry[]> {
     const expectedSessionFile = join(projectDir, `${sessionId}.jsonl`);
-    logger.debug(`[SESSION_SCANNER] Reading session file: ${expectedSessionFile}`);
-    let file: string;
+    let fh;
     try {
-        file = await readFile(expectedSessionFile, 'utf-8');
-        onRead?.(sessionId, file);
-    } catch (error) {
+        fh = await open(expectedSessionFile, 'r');
+    } catch {
+        cursors.delete(sessionId);
         logger.debug(`[SESSION_SCANNER] Session file not found: ${expectedSessionFile}`);
         return [];
     }
-    let lines = file.split('\n');
-    let entries: SessionLogEntry[] = [];
-    for (let l of lines) {
+
+    let chunkText = '';
+    let totalBytes = 0;
+    try {
+        const st = await fh.stat({ bigint: true });
+        totalBytes = Number(st.size);
+        const prev = cursors.get(sessionId);
+        if (prev && prev.ino === st.ino && prev.size === totalBytes && prev.mtimeNs === st.mtimeNs) {
+            return [];
+        }
+
+        // Determine read offset: incremental append when inode matches and file grew;
+        // full re-read on rotation, truncation, or same-size in-place rewrite.
+        const canReadIncrementally = Boolean(
+            prev
+            && prev.ino === st.ino
+            && totalBytes > prev.offset
+            && totalBytes >= prev.size,
+        );
+        const startOffset = canReadIncrementally ? prev!.offset : 0;
+        const bytesToRead = totalBytes - startOffset;
+
+        if (bytesToRead <= 0) {
+            cursors.set(sessionId, { ino: st.ino, offset: totalBytes, size: totalBytes, mtimeNs: st.mtimeNs });
+            onRead?.(sessionId, totalBytes, '');
+            return [];
+        }
+
+        const buf = Buffer.allocUnsafe(bytesToRead);
+        let filled = 0;
+        while (filled < bytesToRead) {
+            const { bytesRead } = await fh.read(buf, filled, bytesToRead - filled, startOffset + filled);
+            if (bytesRead <= 0) break;
+            filled += bytesRead;
+        }
+        const slice = filled === bytesToRead ? buf : buf.subarray(0, filled);
+        const lastNewline = slice.lastIndexOf(0x0a);
+        const nextOffset = startOffset + (lastNewline >= 0 ? lastNewline + 1 : 0);
+        cursors.set(sessionId, {
+            ino: st.ino,
+            offset: nextOffset,
+            size: startOffset + filled,
+            mtimeNs: st.mtimeNs,
+        });
+        chunkText = slice.toString('utf8');
+        const tailBytes = slice.subarray(Math.max(0, slice.length - 256)).toString('utf8');
+        onRead?.(sessionId, startOffset + filled, tailBytes);
+    } catch (error) {
+        logger.debug(`[SESSION_SCANNER] Failed reading session file ${expectedSessionFile}: ${error}`);
+        return [];
+    } finally {
+        await fh.close().catch(() => {});
+    }
+
+    const lines = chunkText.split('\n');
+    const entries: SessionLogEntry[] = [];
+    for (const l of lines) {
         try {
             if (l.trim() === '') {
                 continue;
             }
-            let message = JSON.parse(l);
+            const message = JSON.parse(l);
             const taskNotification = parseNativeTaskNotification(message);
             if (taskNotification && message.sessionId === sessionId) {
                 entries.push({ kind: 'task-notification', key: `task:${sessionId}:${taskNotification.taskId}:${message.timestamp}`, event: taskNotification });
@@ -377,7 +445,7 @@ async function readSessionEntries(projectDir: string, sessionId: string, onRead?
                 continue;
             }
             
-            let parsed = RawJSONLinesSchema.safeParse(message);
+            const parsed = RawJSONLinesSchema.safeParse(message);
             if (!parsed.success) {
                 // Unknown message types are silently skipped
                 continue;
