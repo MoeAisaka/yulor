@@ -108,6 +108,7 @@ const loaders = {
     lanSsh: paneLoader<{ onClose?: () => void }>(() => import('../LanSshGuideDialog').then((m) => m.LanSshGuideDialog)),
     sharing: paneLoader<React.ComponentProps<typeof import('../ResourceSharingDialog').ResourceSharingDialog>>(() => import('../ResourceSharingDialog').then((m) => m.ResourceSharingDialog)),
     sharingList: paneLoader<{ ownerId?: string; onClose?: () => void }>(() => import('../ResourceSharingDialog').then((m) => m.ResourceSharingList)),
+    holidayFrames: paneLoader<{ embedded?: boolean }>(() => import('./HolidayFrameMenu').then((m) => m.HolidayFrameMenu)),
     changelog: paneLoader<{ onClose?: () => void }>(() => import('../ChangelogDialog').then((m) => m.ChangelogDialog)),
     machine: paneLoader<{ machineId: string; onClose?: () => void }>(() => import('../MachineDialog').then((m) => m.MachineDialog)),
 };
@@ -119,6 +120,7 @@ export const LazyDevicesUpgradePane = lazyPane(loaders.devices);
 export const LazyLanSshGuideDialog = lazyPane(loaders.lanSsh);
 export const LazyResourceSharingDialog = lazyPane(loaders.sharing);
 export const LazyResourceSharingList = lazyPane(loaders.sharingList);
+export const LazyHolidayFrameMenu = lazyPane(loaders.holidayFrames);
 export const LazyChangelogDialog = lazyPane(loaders.changelog);
 export const LazyMachineDialog = lazyPane(loaders.machine);
 
@@ -128,7 +130,8 @@ const SECTION_PANES: Record<string, Array<keyof typeof loaders>> = {
     marketplace: ['marketplace'],
     members: ['members', 'sharingList'],
     devices: ['devices', 'lanSsh', 'machine'],
-    account: ['sharingList', 'sharing'],
+    account: ['sharingList', 'sharing', 'holidayFrames'],
+    appearance: ['holidayFrames'],
     about: ['changelog'],
 };
 

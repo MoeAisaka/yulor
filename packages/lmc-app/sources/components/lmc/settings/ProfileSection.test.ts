@@ -3,7 +3,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockProfile, modalPrompt, modalConfirm, modalAlert, updateAccountProfile, refreshProfile } = vi.hoisted(() => ({
+const { mockProfile, modalPrompt, modalConfirm, modalAlert, updateAccountProfile, refreshProfile, openHolidayFrames, language } = vi.hoisted(() => ({
     mockProfile: {
         current: {
             id: 'acc-1',
@@ -17,6 +17,8 @@ const { mockProfile, modalPrompt, modalConfirm, modalAlert, updateAccountProfile
     modalAlert: vi.fn(),
     updateAccountProfile: vi.fn(),
     refreshProfile: vi.fn(),
+    openHolidayFrames: vi.fn(),
+    language: { current: 'zh-Hans' },
 }));
 
 vi.mock('react-native', () => ({
@@ -86,10 +88,16 @@ vi.mock('@/components/ProjectAvatarCropModal', () => ({
 vi.mock('@/encryption/base64', () => ({
     encodeBase64: vi.fn(() => ''),
 }));
-vi.mock('../lmcColors', () => ({
-    lmcColors: () => ({ brand: '#2563eb' }),
+vi.mock('../YulorTierCard', () => ({ TierAvatar: 'TierAvatar' }));
+vi.mock('./holidayFrameState', () => ({
+    useOwnTierAvatar: () => ({ avatarUrl: null, fallbackInitial: 'Y', fallbackBg: '#2563eb', tier: 'pro' }),
+}));
+vi.mock('./HolidayFrameModal', () => ({
+    useHolidayFramesEntry: () => ({ open: openHolidayFrames, modal: null }),
 }));
 vi.mock('@/text', () => ({
+    getCurrentLanguage: () => language.current,
+    isChineseLanguage: (value: string) => value.startsWith('zh'),
     t: (key: string) => ({
         'lmc.profile.name': '显示昵称',
         'lmc.profile.nameHint': '显示在侧栏、账户菜单和设置里。',
@@ -188,5 +196,28 @@ describe('ProfileSection', () => {
         });
         expect(tree.root.findAllByProps({ testID: 'profile-section-username' })).toHaveLength(0);
         await act(async () => tree.unmount());
+    });
+    it('offers Holiday Frames right after Change avatar, and draws the live frame under the camera badge', async () => {
+        for (const [code, label] of [['zh-Hans', '节日头像框'], ['en', 'Holiday Frames']]) {
+            language.current = code;
+            openHolidayFrames.mockClear();
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(ProfileSectionComponent, {})); });
+            const buttons = tree.root.findAllByType('Pressable');
+            const index = buttons.findIndex((node: any) => node.props.testID === 'profile-section-holiday-frame');
+            expect(textOf(buttons[index])).toBe(label);
+            expect(buttons[index - 1].props.accessibilityLabel).toBe('更换头像');
+            await act(async () => buttons[index].props.onPress());
+            expect(openHolidayFrames).toHaveBeenCalledTimes(1);
+
+            const avatar = tree.root.findByType('TierAvatar');
+            // No `seasonalSkin`: it follows the setting, like the sidebar.
+            expect(avatar.props).toMatchObject({ size: 52, tier: 'pro', fallbackInitial: 'D' });
+            expect(avatar.props.seasonalSkin).toBeUndefined();
+            const siblings = avatar.parent.children;
+            expect(siblings.at(-1).props.style).toMatchObject({ position: 'absolute', right: 0, bottom: 0 });
+            await act(async () => tree.unmount());
+        }
+        language.current = 'zh-Hans';
     });
 });

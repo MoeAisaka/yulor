@@ -12,6 +12,7 @@ import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { personalizationPalette, terminalChromeStyles } from '@/sync/personalizationPalette';
 import { applyPersonalizationToTheme } from '@/sync/personalizationTheme';
 import { setFaviconAccent } from '@/utils/web/faviconGenerator';
+import { setSeasonalSkinPreference } from '@/utils/lmc/seasonalSkin';
 import { measureScrollbarLane, trackScrollActivity } from '@/utils/scrollActivity';
 
 export function ensureReadingStylesSheet(): void {
@@ -98,7 +99,11 @@ function applyWebPersonalizationCssVars(
 export function applyPersonalizationImmediately(
     value: Personalization,
     themePreference: 'adaptive' | 'light' | 'dark',
+    seasonalSkinPreference?: string,
 ): void {
+    if (seasonalSkinPreference !== undefined) {
+        setSeasonalSkinPreference(seasonalSkinPreference);
+    }
     for (const [name, base] of [['light', lightTheme], ['dark', darkTheme]] as const) {
         UnistylesRuntime.updateTheme(name, () => applyPersonalizationToTheme(base, value));
     }
@@ -137,8 +142,12 @@ export function applyPersonalizationImmediately(
 export function PersonalizationRuntime() {
     const value = useSetting('personalization');
     const themePreference = useSetting('themePreference');
+    const seasonalSkinPreference = useSetting('seasonalSkinPreference');
     const motion = usePersonalizationMotion();
     const { theme } = useUnistyles();
+    React.useLayoutEffect(() => {
+        setSeasonalSkinPreference(seasonalSkinPreference);
+    }, [seasonalSkinPreference]);
     React.useLayoutEffect(() => {
         for (const [name, base] of [['light', lightTheme], ['dark', darkTheme]] as const) {
             UnistylesRuntime.updateTheme(name, () => applyPersonalizationToTheme(base, value));

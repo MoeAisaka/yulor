@@ -19,6 +19,8 @@ const mockThemeRef = vi.hoisted(() => ({
     },
 }));
 
+const mockLanguageRef = vi.hoisted(() => ({ current: 'en' }));
+
 vi.mock('react-native', () => ({
     Platform: { OS: 'web', select: (map: Record<string, unknown>) => map.web ?? map.default },
     View: 'View',
@@ -37,12 +39,17 @@ vi.mock('@/constants/Typography', () => ({
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: mockThemeRef.current }),
 }));
+vi.mock('@/text', () => ({
+    getCurrentLanguage: () => mockLanguageRef.current,
+    isChineseLanguage: () => mockLanguageRef.current.startsWith('zh'),
+}));
 
 import { brandLogoPalettes, type Personalization } from '@/sync/personalization';
 import { YulorLogo, buildYulorLogoSvgString, resolveBrandLogoPalette } from './YulorLogo';
 import { YulorLogoEasterEgg, nextLogoEasterEggCount } from './YulorLogoEasterEgg';
 import { resetFavicon, setFaviconAccent, updateFaviconWithNotification } from '@/utils/web/faviconGenerator';
-import { CHRISTMAS_SKIN_PALETTE, CHRISTMAS_SPARK_OFFSETS } from '@/utils/lmc/seasonalSkin';
+import { CHRISTMAS_SKIN_PALETTE, CHRISTMAS_SPARK_OFFSETS, HOLIDAY_SKIN_PALETTES, SEASONAL_SKINS } from '@/utils/lmc/seasonalSkin';
+import { EXTENDED_HOLIDAY_SKINS } from './holidaySkinArt';
 
 describe('YulorLogo dynamic Personalization accent', () => {
     afterEach(() => {
@@ -338,6 +345,60 @@ describe('Christmas auto-skin on the top-left logo', () => {
             });
         } finally {
             vi.useRealTimers();
+        }
+    });
+});
+
+describe('full-year holiday toppers on the logo', () => {
+    afterEach(() => {
+        mockThemeRef.current = { ...mockThemeRef.current, dark: false };
+    });
+
+    it('draws every one of the 12 skins at once without a duplicate id or a changed layout box', () => {
+        let tree: any;
+        act(() => {
+            tree = create(React.createElement(React.Fragment, null, ...SEASONAL_SKINS.map((skin) =>
+                React.createElement(YulorLogo, { key: skin, size: 26, borderRadius: 8, seasonalSkin: skin }))));
+        });
+        for (const skin of SEASONAL_SKINS) {
+            const frame = tree.root.find((n: any) => n.type === 'span' && n.props['data-yulor-logo-frame'] === skin);
+            expect(frame.props.style).toMatchObject({ position: 'relative', width: 26, height: 26, overflow: 'visible' });
+            const overlay = frame.findByProps({ 'data-yulor-seasonal-skin': skin });
+            expect(overlay.props.viewBox).toBe('-32 -32 128 128');
+            expect(overlay.props.width).toBe(52);
+            expect(overlay.props.style).toMatchObject({ position: 'absolute', left: -13, top: -13, pointerEvents: 'none' });
+        }
+        const ids = allIds(tree);
+        expect(new Set(ids).size).toBe(ids.length);
+        // Every url(#…) points at an id that exists.
+        const known = new Set(ids);
+        for (const node of tree.root.findAll((n: any) => typeof n.type === 'string')) {
+            for (const key of ['fill', 'filter', 'clipPath']) {
+                const ref = /^url\(#(.+)\)$/.exec(String(node.props[key] ?? ''))?.[1];
+                if (ref) expect(known.has(ref)).toBe(true);
+            }
+        }
+        tree.unmount();
+    });
+
+    it.each(EXTENDED_HOLIDAY_SKINS)('%s: layered art, clipped contact shadow, drop shadow and motion in both themes', (skin) => {
+        for (const dark of [false, true]) {
+            mockThemeRef.current = { ...mockThemeRef.current, dark };
+            let tree: any;
+            act(() => {
+                tree = create(React.createElement(YulorLogo, { size: 26, borderRadius: 8, seasonalSkin: skin }));
+            });
+            const palette = HOLIDAY_SKIN_PALETTES[skin][dark ? 'dark' : 'light'];
+            const topper = tree.root.findByProps({ 'data-yulor-hol-topper': skin });
+            expect(topper.findAll((n: any) => typeof n.type === 'string' && ['path', 'circle', 'ellipse', 'rect'].includes(n.type)).length).toBeGreaterThanOrEqual(15);
+            expect(topper.findByType('clipPath').findByType('rect').props.rx).toBeCloseTo((8 / 26) * 64, 1);
+            const shadow = topper.find((n: any) => n.type === 'ellipse' && /-blur\)$/.test(String(n.props.filter)));
+            expect(shadow.parent.props.clipPath).toMatch(/-clip\)$/);
+            expect(topper.findByType('feDropShadow').props.floodColor).toBe(palette.dropShadow);
+            expect(topper.findAll((n: any) => n.props.stroke === palette.highlight).length).toBeGreaterThan(0);
+            expect(topper.findAll((n: any) => n.props.className === 'yulor-hol-sway')).toHaveLength(1);
+            expect(topper.findAll((n: any) => String(n.props.className ?? '').startsWith('yulor-hol-twinkle')).length).toBeGreaterThan(0);
+            tree.unmount();
         }
     });
 });

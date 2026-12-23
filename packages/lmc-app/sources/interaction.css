@@ -1057,6 +1057,70 @@ html[data-lmc-motion="off"] .yulor-ny-fw-2 {
     }
 }
 
+/* Full-year holiday skins: one pair of shared classes for every topper. `sway` swings a hanging
+   piece (tassel, pennant, charm) and `twinkle` breathes a small spark. Both run a few finite idle
+   cycles after mount and kick on every logo click. Each group pivots on its own local origin. */
+@keyframes yulor-hol-sway {
+    0%, 100% { transform: rotate(-3deg); }
+    50% { transform: rotate(5deg); }
+}
+@keyframes yulor-hol-sway-kick {
+    0% { transform: rotate(0deg); }
+    22% { transform: rotate(20deg); }
+    48% { transform: rotate(-13deg); }
+    74% { transform: rotate(6deg); }
+    100% { transform: rotate(0deg); }
+}
+@keyframes yulor-hol-twinkle {
+    0%, 100% { transform: scale(0.84); opacity: 0.7; }
+    50% { transform: scale(1.1); opacity: 1; }
+}
+@keyframes yulor-hol-twinkle-kick {
+    0% { transform: rotate(0deg) scale(0.8); opacity: 0.7; }
+    38% { transform: rotate(30deg) scale(1.45); opacity: 1; }
+    100% { transform: rotate(0deg) scale(1); opacity: 1; }
+}
+.yulor-hol-sway,
+.yulor-hol-twinkle {
+    transform-box: view-box;
+    transform-origin: 0 0;
+}
+.yulor-hol-sway {
+    animation: yulor-hol-sway 3.6s ease-in-out 3;
+}
+.yulor-hol-twinkle {
+    animation: yulor-hol-twinkle 3.4s ease-in-out 3;
+}
+.yulor-hol-twinkle-late {
+    animation: yulor-hol-twinkle 4.4s ease-in-out -1.6s 3;
+}
+[data-yulor-logo-boop] .yulor-hol-sway {
+    animation: yulor-hol-sway-kick 640ms cubic-bezier(.22, 1.3, .36, 1);
+}
+[data-yulor-logo-boop] .yulor-hol-twinkle {
+    animation: yulor-hol-twinkle-kick 560ms cubic-bezier(.22, 1.3, .36, 1);
+}
+[data-yulor-logo-boop="celebrate"] .yulor-hol-sway {
+    animation: yulor-hol-sway-kick 820ms cubic-bezier(.22, 1.38, .36, 1);
+}
+[data-yulor-logo-boop="celebrate"] .yulor-hol-twinkle {
+    animation: yulor-hol-twinkle-kick 780ms cubic-bezier(.22, 1.38, .36, 1);
+}
+html[data-lmc-motion="off"] .yulor-hol-sway,
+html[data-lmc-motion="off"] .yulor-hol-twinkle {
+    animation: none !important;
+    transform: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    .yulor-hol-sway,
+    .yulor-hol-twinkle,
+    [data-yulor-logo-boop] .yulor-hol-sway,
+    [data-yulor-logo-boop] .yulor-hol-twinkle {
+        animation: none !important;
+        transform: none !important;
+    }
+}
+
 /* Desktop hover tooltip floating pill (GPU opacity/transform only, zero layout shift). */
 @keyframes yulor-tooltip-in-bottom {
     from { opacity: 0; transform: translate3d(0, -3px, 0) scale(.97); }

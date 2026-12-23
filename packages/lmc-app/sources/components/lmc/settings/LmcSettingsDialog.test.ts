@@ -202,8 +202,10 @@ vi.mock('@/app/(app)/settings/conversation', () => ({
     default: () => React.createElement('View', { testID: 'conversation-pane' }, React.createElement(ItemList)),
 }));
 vi.mock('@/app/(app)/settings/appearance', () => ({
-    default: () => React.createElement('View', { testID: 'appearance-pane' }, React.createElement(ItemList)),
+    default: () => React.createElement('View', { testID: 'appearance-pane' }, React.createElement(ItemList),
+        React.createElement('Open', { onPress: useSettingsNavigation()!.openHolidayFrames })),
 }));
+vi.mock('./HolidayFrameMenu', () => ({ HolidayFrameMenu: () => React.createElement('View', { testID: 'holiday-frame-menu' }) }));
 vi.mock('@/app/(app)/settings/agents', () => ({
     default: () => React.createElement('View', { testID: 'agents-pane' }, React.createElement(ItemList)),
 }));
@@ -413,6 +415,7 @@ vi.mock('@/text', () => ({
 
 import { LMC_SETTINGS_SECTIONS, LmcSettingsDialog } from './LmcSettingsDialog';
 import { preloadSettingsPanes } from './lazySettingsPanes';
+import { useSettingsNavigation } from './settingsNavigation';
 import { UtilityDialog } from '../UtilityDialog';
 import { ItemList } from '@/components/ItemList';
 
@@ -814,6 +817,35 @@ describe('LmcSettingsDialog single-window navigation', () => {
         mockWindow.width = 390;
         expect((await search()).results.paddingHorizontal).toBe(16);
         mockWindow.width = 1280;
+        vi.unstubAllGlobals();
+    });
+
+    it.each([['zh-Hans', '节日头像框与 Logo'], ['en', 'Holiday Frames & Logo']])('opens Holiday Frames as a page of the same window (%s)', async (code, title) => {
+        mockLanguage.current = code;
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section: 'appearance', onClose: vi.fn() })); });
+        // A second press while it is open must not stack a second page.
+        await act(async () => tree.root.findByType('Open').props.onPress());
+        await act(async () => tree.root.findByType('Open').props.onPress());
+        expect(tree.root.findAll((n: any) => n.props.testID === 'holiday-frame-menu' && n.type === 'View')).toHaveLength(1);
+        expect(modalShow).not.toHaveBeenCalled();
+        const header = tree.root.findAll((n: any) => n.type === 'Text' && n.props.accessibilityRole === 'header').map((n: any) => n.children.join(''));
+        expect(header).toContain(title);
+        await act(async () => tree.root.findByProps({ testID: 'settings-back-button' }).props.onPress());
+        expect(tree.root.findAllByProps({ testID: 'holiday-frame-menu' })).toHaveLength(0);
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('finds Holiday Frames under both Personalization and Account, in either language', async () => {
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose: vi.fn() })); });
+        for (const term of ['节日头像框', '头像框', '节日装扮', '春节', '中秋', '圣诞', 'holiday frames', 'Avatar Frame', 'seasonal']) {
+            await act(async () => tree.root.findByType('TextInput').props.onChangeText(term));
+            const results = tree.root.findByProps({ testID: 'settings-pane' }).findAll((n: any) => n.type === 'Text').map((n: any) => n.children.join(''));
+            expect(results, term).toEqual(expect.arrayContaining(['lmc.settings.appearance', '账户与设备授权']));
+        }
+        await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });
 

@@ -19,6 +19,8 @@ const mockThemeRef = vi.hoisted(() => ({
     },
 }));
 
+const mockLanguageRef = vi.hoisted(() => ({ current: 'en' }));
+
 vi.mock('react-native', () => ({
     Platform: { OS: 'web', select: (map: Record<string, unknown>) => map.web ?? map.default },
     View: 'View',
@@ -37,13 +39,20 @@ vi.mock('@/constants/Typography', () => ({
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: mockThemeRef.current }),
 }));
+vi.mock('@/text', () => ({
+    getCurrentLanguage: () => mockLanguageRef.current,
+    isChineseLanguage: () => mockLanguageRef.current.startsWith('zh'),
+}));
 
 import { YulorLogo } from './YulorLogo';
 import { YulorLogoEasterEgg } from './YulorLogoEasterEgg';
+import { EXTENDED_HOLIDAY_SKINS } from './holidaySkinArt';
 import {
     CHRISTMAS_SKIN_PALETTE,
     NEW_YEAR_SKIN_PALETTE,
     NEW_YEAR_SPARK_OFFSETS,
+    holidaySkinColors,
+    resolveSeasonalGreeting,
     __resetSeasonalSkinForTests,
     resolveNewYearGreeting,
 } from '@/utils/lmc/seasonalSkin';
@@ -211,6 +220,58 @@ describe('New Year auto-skin on the top-left logo', () => {
         clickTimes(tree, 10);
         expect(thanksText(tree).props.children).toBe('Thanks!');
         expect(sparks(tree)).toHaveLength(5);
+        act(() => tree.unmount());
+    });
+});
+
+describe('full-year holiday easter eggs', () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        __resetSeasonalSkinForTests();
+        mockThemeRef.current = { ...mockThemeRef.current, dark: false };
+        mockLanguageRef.current = 'en';
+    });
+
+    it.each(EXTENDED_HOLIDAY_SKINS)('%s: 10th click shows its own emblem, localized greeting and 9 sparks', (skin) => {
+        vi.useFakeTimers();
+        for (const [language, dark] of [['en', false], ['zh-Hans', true]] as const) {
+            mockLanguageRef.current = language;
+            mockThemeRef.current = { ...mockThemeRef.current, dark };
+            const palette = holidaySkinColors(skin, dark);
+            let tree: any;
+            act(() => {
+                tree = create(React.createElement(YulorLogoEasterEgg, { size: 26, borderRadius: 8, seasonalSkin: skin }));
+            });
+            clickTimes(tree, 9);
+            expect(tree.root.findAll((n: any) => n.props.testID === 'yulor-logo-easter-thanks')).toHaveLength(0);
+            const boop = tree.root.find((n: any) => n.type === 'View' && n.props.dataSet?.yulorLogoBoop);
+            expect(boop.findAll((n: any) => n.props['data-yulor-hol-topper'] === skin)).toHaveLength(1);
+            expect(boop.findAll((n: any) => n.props.className === 'yulor-hol-sway')).toHaveLength(1);
+
+            clickTimes(tree, 1);
+            const pill = tree.root.findByProps({ testID: 'yulor-logo-easter-thanks' });
+            expect(thanksText(tree).props.children).toBe(resolveSeasonalGreeting(skin, new Date(), language !== 'en'));
+            expect(thanksText(tree).props.style.color).toBe(palette.pillText);
+            expect(pill.props.style.borderColor).toBe(palette.pillBorder);
+            const glyph = pill.find((n: any) => n.type === 'svg');
+            expect(glyph.props).toMatchObject({ 'data-yulor-hol-glyph': skin, width: 10, height: 10 });
+            const burst = sparks(tree);
+            expect(burst).toHaveLength(9);
+            expect(burst.slice(0, 3).map((n: any) => n.props.style.backgroundColor)).toEqual([palette.spark1, palette.spark2, palette.spark3]);
+            act(() => tree.unmount());
+        }
+    });
+
+    it('greets Spring Festival by the calendar in the UI language', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(2027, 1, 6, 9));
+        mockLanguageRef.current = 'zh-Hant';
+        let tree: any;
+        act(() => {
+            tree = create(React.createElement(YulorLogoEasterEgg, { size: 26, borderRadius: 8 }));
+        });
+        clickTimes(tree, 10);
+        expect(thanksText(tree).props.children).toBe('新春大吉!');
         act(() => tree.unmount());
     });
 });

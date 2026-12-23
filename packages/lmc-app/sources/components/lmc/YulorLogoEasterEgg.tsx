@@ -8,14 +8,18 @@ import { lmcColors } from './lmcColors';
 import { YulorLogo, type YulorLogoProps } from './YulorLogo';
 import { ChristmasStarGlyph } from './christmasSkinArt';
 import { NewYearStarGlyph } from './newYearSkinArt';
+import { HolidayStarGlyph, isExtendedHolidaySkin } from './holidaySkinArt';
+import { isChineseLanguage } from '@/text';
 import {
     CHRISTMAS_SPARK_OFFSETS,
     christmasSkinColors,
     christmasSparkColor,
+    holidaySkinColors,
+    holidaySparkColor,
     NEW_YEAR_SPARK_OFFSETS,
     newYearSkinColors,
     newYearSparkColor,
-    resolveNewYearGreeting,
+    resolveSeasonalGreeting,
     useSeasonalSkin,
 } from '@/utils/lmc/seasonalSkin';
 
@@ -62,6 +66,8 @@ export function nextLogoEasterEggCount(prevCount: number, elapsedMs: number): nu
  * - During the New Year's Day auto-skin (Dec 31 – Jan 2) the gala crown, its star tip and the two
  *   firework starlets ride the same wrapper, and the 10th click says "Happy {year}!" with
  *   champagne / gold / coral sparkles.
+ * - The other 10 holidays work the same way with their own topper, emblem, localized greeting
+ *   and three-color burst (see `holidaySkinArt.tsx`).
  */
 export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
     size = 26,
@@ -79,6 +85,8 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
     const isChristmas = skin === 'christmas';
     const xmas = isChristmas ? christmasSkinColors(Boolean(theme.dark)) : null;
     const ny = skin === 'newyear' ? newYearSkinColors(Boolean(theme.dark)) : null;
+    const holidaySkin = isExtendedHolidaySkin(skin) ? skin : null;
+    const holiday = holidaySkin ? holidaySkinColors(holidaySkin, Boolean(theme.dark)) : null;
     const festive = xmas
         ? {
             offsets: CHRISTMAS_SPARK_OFFSETS,
@@ -86,7 +94,7 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
             pillBorder: xmas.pillBorder,
             pillText: xmas.pillText,
             glyph: <ChristmasStarGlyph size={10} colors={xmas} />,
-            label: 'Merry Xmas!',
+            label: resolveSeasonalGreeting('christmas'),
         }
         : ny
             ? {
@@ -95,9 +103,18 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                 pillBorder: ny.pillBorder,
                 pillText: ny.pillText,
                 glyph: <NewYearStarGlyph size={10} colors={ny} />,
-                label: resolveNewYearGreeting(),
+                label: resolveSeasonalGreeting('newyear'),
             }
-            : null;
+            : holidaySkin && holiday
+                ? {
+                    offsets: CHRISTMAS_SPARK_OFFSETS,
+                    spark: (idx: number) => holidaySparkColor(holiday, idx),
+                    pillBorder: holiday.pillBorder,
+                    pillText: holiday.pillText,
+                    glyph: <HolidayStarGlyph size={10} skin={holidaySkin} colors={holiday} />,
+                    label: resolveSeasonalGreeting(holidaySkin, new Date(), isChineseLanguage()),
+                }
+                : null;
     const [boopState, setBoopState] = React.useState<'idle' | 'a' | 'b' | 'celebrate'>('idle');
     const [bursts, setBursts] = React.useState<LogoEasterEggBurst[]>([]);
     const [sparkKey, setSparkKey] = React.useState(0);

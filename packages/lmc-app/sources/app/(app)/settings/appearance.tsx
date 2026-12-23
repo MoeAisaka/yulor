@@ -7,6 +7,11 @@ import { settingsDefaults } from '@/sync/settings';
 import { Item } from '@/components/Item';
 import { SettingsRowIcon, SettingsSegmentedControl } from '@/components/lmc/settings/settingsPrimitives';
 import { ItemGroup } from '@/components/ItemGroup';
+import { TierAvatar } from '@/components/lmc/YulorTierCard';
+import { holidayFrameCopy, holidayRowSubtitle } from '@/components/lmc/settings/holidayFrameCopy';
+import { useHolidayFrames, useOwnTierAvatar } from '@/components/lmc/settings/holidayFrameState';
+import { useHolidayFramesEntry } from '@/components/lmc/settings/HolidayFrameModal';
+import { Ionicons } from '@expo/vector-icons';
 import { ItemList } from '@/components/ItemList';
 import { useUnistyles, UnistylesRuntime } from 'react-native-unistyles';
 import { Appearance, Platform, View } from 'react-native';
@@ -58,6 +63,34 @@ function BubbleColorDot({ color }: { color: UserMessageBubbleColor }) {
             borderWidth: 1,
             borderColor: palette.border,
         }} />
+    );
+}
+
+/** Its own component, so a holiday starting or ending redraws this row and not the whole page. */
+function HolidayFramesRow({ zh }: { zh: boolean }) {
+    const { theme } = useUnistyles();
+    const { preference, live } = useHolidayFrames();
+    const avatar = useOwnTierAvatar();
+    const entry = useHolidayFramesEntry();
+    return (
+        <>
+            <ItemGroup>
+                <Item
+                    title={holidayFrameCopy(zh).entryTitle}
+                    subtitle={holidayRowSubtitle(preference, new Date(), zh)}
+                    icon={<SettingsRowIcon name="sparkles-outline" tone="accent" />}
+                    rightElement={
+                        <View pointerEvents="none" style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                            <TierAvatar size={24} {...avatar} seasonalSkin={live} testID="appearance-holiday-avatar" />
+                            <Ionicons name="chevron-forward" size={16} color={theme.colors.groupped.chevron} />
+                        </View>
+                    }
+                    onPress={entry.open}
+                    showDivider={false}
+                />
+            </ItemGroup>
+            {entry.modal}
+        </>
     );
 }
 
@@ -152,6 +185,8 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
                             />
                         </ItemGroup>
 
+                        <HolidayFramesRow zh={zh} />
+
                         {Platform.OS === 'web' ? <PersonalizationSettings
                             onReset={() => {
                                 sync.applySettings({
@@ -159,6 +194,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
                                     chatWideMode: false,
                                     zenMode: false,
                                     userMessageBubbleColor: settingsDefaults.userMessageBubbleColor,
+                                    seasonalSkinPreference: settingsDefaults.seasonalSkinPreference,
                                 });
                                 applyTheme('adaptive');
                             }}

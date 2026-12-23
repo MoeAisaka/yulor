@@ -194,6 +194,7 @@ describe('settings', () => {
                 agentInputEnterToSend: true,
                 sessionListGrouping: 'flat',
                 userMessageBubbleColor: 'blue',
+                seasonalSkinPreference: 'auto',
                 usageLimitShowRemaining: false,
                 hiddenQuotaProviders: [],
                 lockedSessionIds: [],

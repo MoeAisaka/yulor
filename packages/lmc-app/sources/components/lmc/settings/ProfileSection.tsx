@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Image, Platform, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
@@ -19,8 +19,11 @@ import { updateAccountProfile } from '@/sync/apiProfile';
 import { prepareProjectAvatarImage, revokeAvatarBlobUrl } from '@/utils/projectAvatarImage';
 import { ProjectAvatarCropModal } from '@/components/ProjectAvatarCropModal';
 import { encodeBase64 } from '@/encryption/base64';
-import { lmcColors } from '../lmcColors';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { TierAvatar } from '../YulorTierCard';
+import { holidayFrameCopy } from './holidayFrameCopy';
+import { useOwnTierAvatar } from './holidayFrameState';
+import { useHolidayFramesEntry } from './HolidayFrameModal';
 
 /**
  * Name and avatar of the signed-in account. The avatar reuses the project
@@ -38,12 +41,14 @@ export function ProfileSection({
 } = {}) {
     const inset = usePaneInset();
     const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
     const auth = useAuth();
     const profile = useProfile();
     const [busy, setBusy] = React.useState(false);
     const displayName = getDisplayName(profile) || '';
     const avatarUrl = getAvatarUrl(profile);
+    const ownAvatar = useOwnTierAvatar();
+    const holidayFrames = useHolidayFramesEntry();
+    const frameCopy = holidayFrameCopy(isChineseLanguage(getCurrentLanguage()));
 
     const save = React.useCallback(async (update: Parameters<typeof updateAccountProfile>[1]) => {
         if (!auth.credentials) return;
@@ -142,17 +147,18 @@ export function ProfileSection({
                     onPress={pickAvatar}
                     style={({ pressed }) => ({ borderRadius: 999, opacity: busy ? 0.5 : pressed ? 0.72 : 1 })}
                 >
-                    <View style={{ position: 'relative', width: 52, height: 52 }}>
-                        <View style={{ width: 52, height: 52, borderRadius: 26, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand }}>
-                            {avatarUrl
-                                ? <Image source={{ uri: avatarUrl }} style={{ width: 52, height: 52 }} />
-                                : <Text style={{ fontSize: 22, lineHeight: 30, color: colors.onBrand, ...Typography.default('semiBold') }}>{resolvedName.trim().charAt(0).toUpperCase()}</Text>}
-                        </View>
+                    <View style={{ position: 'relative', width: 58, height: 58 }}>
+                        <TierAvatar
+                            size={52}
+                            {...ownAvatar}
+                            fallbackInitial={resolvedName.trim().charAt(0).toUpperCase()}
+                            testID="profile-section-avatar"
+                        />
                         <View
                             style={{
                                 position: 'absolute',
-                                right: -2,
-                                bottom: -2,
+                                right: 0,
+                                bottom: 0,
                                 width: 18,
                                 height: 18,
                                 borderRadius: 9,
@@ -260,6 +266,29 @@ export function ProfileSection({
                                 {t('lmc.profile.changeAvatar')}
                             </Text>
                         </Pressable>
+                        <Pressable
+                            testID="profile-section-holiday-frame"
+                            accessibilityRole="button"
+                            accessibilityLabel={frameCopy.entryChip}
+                            onPress={holidayFrames.open}
+                            style={({ pressed }) => ({
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                paddingHorizontal: 10,
+                                paddingVertical: 4,
+                                borderRadius: 8,
+                                borderWidth: 1,
+                                borderColor: chipBorder,
+                                backgroundColor: chipBg,
+                                opacity: pressed ? 0.7 : 1,
+                            })}
+                        >
+                            <Ionicons name="sparkles-outline" size={13} color={theme.colors.textSecondary} />
+                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {frameCopy.entryChip}
+                            </Text>
+                        </Pressable>
                         {!!avatarUrl && (
                             <Pressable
                                 accessibilityRole="button"
@@ -285,6 +314,7 @@ export function ProfileSection({
                     </View>
                 </View>
             </View>
+            {holidayFrames.modal}
         </View>
     );
 }

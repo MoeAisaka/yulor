@@ -19,6 +19,7 @@ export interface SettingsNavigationController {
     openMembers: () => void;
     openMultiAccess: () => void;
     openLanSshGuide: () => void;
+    openHolidayFrames: () => void;
     openResourceSharingList: (ownerId?: string, ownerLabel?: string) => void;
     openResourceSharing: (
         kind: string,

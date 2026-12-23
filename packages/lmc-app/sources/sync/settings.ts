@@ -78,6 +78,9 @@ export const SettingsSchema = z.object({
     // Keep the legacy key for synced settings compatibility. It controls the
     // harness badges in the session list.
     userMessageBubbleColor: z.string().describe('User message bubble color preset'),
+    // Kept as a free string for forward/backward sync compatibility across app versions;
+    // normalized on read by normalizeSeasonalSkinPreference so unknown values fall back to auto.
+    seasonalSkinPreference: z.string().max(32).describe('Full-year holiday avatar frame and logo skin preference: auto, off, or a SeasonalSkin id'),
     usageLimitShowRemaining: z.boolean().describe('Show plan rate limits as quota remaining instead of quota used'),
     hiddenQuotaProviders: z.array(z.string()).max(16).describe('Account quota providers hidden from the account menu, avatar rings, and usage dashboard'),
     lockedSessionIds: z.array(z.string()).max(200).describe('Session IDs hidden from the main list and search behind the locked-chats PIN gate'),
@@ -202,6 +205,7 @@ export const settingsDefaults: Settings = {
     agentInputEnterToSend: true,
     sessionListGrouping: 'flat',
     userMessageBubbleColor: DEFAULT_USER_MESSAGE_BUBBLE_COLOR,
+    seasonalSkinPreference: 'auto',
     usageLimitShowRemaining: false,
     hiddenQuotaProviders: [],
     lockedSessionIds: [],

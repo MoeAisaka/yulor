@@ -13,6 +13,7 @@ import AccountSettings from '@/app/(app)/settings/account';
 import {
     LazyChangelogDialog,
     LazyDevicesUpgradePane,
+    LazyHolidayFrameMenu,
     LazyLanSshGuideDialog,
     LazyMachineDialog,
     LazyMarketplacePane,
@@ -28,6 +29,7 @@ import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useSetting } from '@/sync/storage';
 import { lmcElevation, lmcSurfaceBorder, touchSlop, uiDialog, uiFont, uiHeight, uiMotion, uiRadius, uiSpace, uiStableGutter, uiSettingsFont } from '@/components/ui/tokens';
 import { FlatSettingsContext, PaneFillContext, PaneInsetContext } from './flatSettings';
+import { holidayFrameCopy } from './holidayFrameCopy';
 import {
     SettingsNavigationContext,
     type SettingsNavigationController,
@@ -63,6 +65,8 @@ const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = 
     { key: 'workspace', sections: ['access', 'devices', 'agents', 'marketplace'] },
     { key: 'account', sections: ['members', 'account', 'about'] },
 ];
+
+const HOLIDAY_FRAME_TERMS = ['节日头像框', '头像框', '节日装扮', '春节', '中秋', '圣诞', 'Holiday Frames', 'Avatar Frame', 'Seasonal'];
 
 const webDialog = Platform.OS === 'web' ? { dataSet: { lmcDialog: 'true' } } : {};
 const webGutter = Platform.OS === 'web' ? uiStableGutter : undefined;
@@ -247,6 +251,7 @@ export function LmcSettingsDialog({
             t('personalization.colors'), t('personalization.accent'), t('settingsAppearance.userMessageBubbleColor'),
             t('personalization.layout'), t('personalization.density'), t('personalization.sidebarWidth'),
             t('personalization.contentWidth'), t('personalization.zen'), t('personalization.reset'),
+            ...HOLIDAY_FRAME_TERMS,
         ],
         devices: canManageDevices
             ? [t('lmc.menu.devices'), t('lmc.devices.detail'), t('lmc.lanSsh.title'), 'SSH', t('lmc.account.connectDevice'), t('lmc.account.quickConnectTitle'), t('lmc.voice.title'), accessCopy('网络与出口', 'Network & Egress'), accessCopy('平台运维', 'Platform Ops')]
@@ -258,6 +263,7 @@ export function LmcSettingsDialog({
             t('lmc.profile.section'),
             t('lmc.profile.name'),
             t('lmc.profile.changeAvatar'),
+            ...HOLIDAY_FRAME_TERMS,
             t('lmc.account.mySharing'),
             t('lmc.menu.signOut'),
         ],
@@ -335,6 +341,12 @@ export function LmcSettingsDialog({
                 key: 'lan-ssh-guide',
                 title: t('lmc.lanSsh.title'),
                 render: () => <LazyLanSshGuideDialog onClose={popSubpage} />,
+            }),
+        openHolidayFrames: () =>
+            pushSubpage({
+                key: 'holiday-frames',
+                title: holidayFrameCopy(isChineseLanguage(getCurrentLanguage())).menuTitle,
+                render: () => <LazyHolidayFrameMenu />,
             }),
         openResourceSharingList: (ownerId?: string, ownerLabel?: string) =>
             pushSubpage({

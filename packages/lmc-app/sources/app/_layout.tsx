@@ -287,7 +287,11 @@ export default function RootLayout() {
                 // and cached UI/icon fonts BEFORE mounting SidebarNavigator so refreshes
                 // never flash a misaligned signed-out-default frame first.
                 const bootedSettings = storage.getState().settings;
-                applyPersonalizationImmediately(bootedSettings.personalization, bootedSettings.themePreference);
+                applyPersonalizationImmediately(
+                    bootedSettings.personalization,
+                    bootedSettings.themePreference,
+                    bootedSettings.seasonalSkinPreference,
+                );
                 const activeCodeFont = codeAssetFont(
                     bootedSettings.personalization.codeFont,
                     bootedSettings.personalization.uiFont,

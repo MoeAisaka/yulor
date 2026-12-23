@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-const loads = vi.hoisted(() => ({ marketplace: 0, changelog: 0, failChangelog: true }));
+const loads = vi.hoisted(() => ({ marketplace: 0, holidayFrames: 0, changelog: 0, failChangelog: true }));
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' }, View: 'View' }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: { textSecondary: '#5B6472' } } }) }));
@@ -14,6 +14,9 @@ vi.mock('@/text', () => ({ t: (key: string) => key }));
 vi.mock('./settingsPrimitives', () => ({ SettingsButton: 'SettingsButton' }));
 vi.mock('./MarketplacePane', () => ({
     get MarketplacePane() { loads.marketplace += 1; return (props: any) => React.createElement('MarketplacePane', props); },
+}));
+vi.mock('./HolidayFrameMenu', () => ({
+    get HolidayFrameMenu() { loads.holidayFrames += 1; return 'HolidayFrameMenu'; },
 }));
 vi.mock('../ChangelogDialog', () => ({
     get ChangelogDialog() {
@@ -62,6 +65,16 @@ describe('lazy settings panes', () => {
         prefetchSettingsSection('general');
         await settle();
         expect(loads.marketplace).toBe(before);
+    });
+
+    it.each(['account', 'appearance'])('has the holiday frame menu ready once %s is open', async (section) => {
+        vi.resetModules();
+        loads.holidayFrames = 0;
+        const fresh = await import('./lazySettingsPanes');
+        expect(loads.holidayFrames).toBe(0);
+        fresh.prefetchSettingsSection(section);
+        await settle();
+        expect(loads.holidayFrames).toBe(1);
     });
 
     it('offers a retry when the bundle cannot be fetched, and recovers', async () => {

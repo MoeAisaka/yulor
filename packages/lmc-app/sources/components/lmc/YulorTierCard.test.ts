@@ -26,9 +26,10 @@ vi.mock('./settings/settingsPrimitives', () => ({
     useSettingsTokens: () => ({ dark: false, radius: { pill: 999 } }),
 }));
 
-import { CHRISTMAS_SKIN_PALETTE, NEW_YEAR_SKIN_PALETTE } from '@/utils/lmc/seasonalSkin';
+import { CHRISTMAS_SKIN_PALETTE, HOLIDAY_SKIN_PALETTES, NEW_YEAR_SKIN_PALETTE, SEASONAL_SKINS } from '@/utils/lmc/seasonalSkin';
 import { hollyWreathGeometry } from './christmasSkinArt';
 import { laurelFrameGeometry } from './newYearSkinArt';
+import { EXTENDED_HOLIDAY_SKINS, holidayFrameGeometry } from './holidaySkinArt';
 import { TierAvatar } from './YulorTierCard';
 
 type Tier = 'basic' | 'plus' | 'pro';
@@ -213,5 +214,63 @@ describe('TierAvatar New Year laurel frame', () => {
             expect(frames(tree)).toHaveLength(xmas);
             act(() => tree.unmount());
         }
+    });
+});
+
+describe('TierAvatar full-year holiday frames', () => {
+    afterEach(() => {
+        themeRef.current = { ...themeRef.current, dark: false };
+    });
+
+    it.each(EXTENDED_HOLIDAY_SKINS)('%s: hugs the bare or ringed avatar in both themes, under the update dot', (skin) => {
+        for (const dark of [false, true]) {
+            themeRef.current = { ...themeRef.current, dark };
+            const tree = renderAvatars(['basic', 'plus', 'pro'], { seasonalSkin: skin });
+            const svgs = tree.root.findAll((n: any) => n.type === 'svg' && n.props['data-yulor-seasonal-skin'] === skin);
+            expect(svgs).toHaveLength(3);
+            svgs.forEach((svg: any, i: number) => {
+                expect(svg.props.viewBox).toBe('-9 -9 54 54');
+                expect(svg.props.width).toBe(54);
+                expect(svg.props.style).toMatchObject({ position: 'absolute', left: -9, top: -9, pointerEvents: 'none' });
+                const ring = svg.find((n: any) => n.type === 'circle' && n.props.cx === 18 && n.props.cy === 18);
+                expect(ring.props.stroke).toBe(HOLIDAY_SKIN_PALETTES[skin][dark ? 'dark' : 'light'].ringStroke);
+                expect(ring.props.r).toBe(i === 0 ? 16.5 : 19.25);
+                expect(svg.findByProps({ 'data-yulor-hol-frame': skin }).props['data-yulor-hol-ring']).toBe(i === 0 ? 'bare' : 'ringed');
+            });
+            const outer = tree.root.find((n: any) => n.type === 'View' && n.props.testID === 'av-pro-2');
+            expect(outer.props.style.width).toBe(36);
+            const kids = outer.children.map((c: any) => c.props?.testID ?? null);
+            expect(kids.indexOf(`av-pro-2-${skin}-frame`)).toBeGreaterThanOrEqual(0);
+            expect(kids.indexOf(`av-pro-2-${skin}-frame`)).toBeLessThan(kids.indexOf('av-pro-2-update-dot'));
+            act(() => tree.unmount());
+        }
+    });
+
+    it.each(EXTENDED_HOLIDAY_SKINS)('%s: no ornament tip or extent enters the bottom-right corner or leaves the canvas', (skin) => {
+        for (const ringed of [true, false]) {
+            const g = holidayFrameGeometry(skin, ringed);
+            expect(g.ringRadius).toBe(ringed ? 19.25 : 16.5);
+            expect(g.marks.length).toBeGreaterThan(5);
+            for (const point of g.audit) {
+                expect(point.x > 26 && point.y > 26).toBe(false);
+                expect(Math.min(point.x, point.y)).toBeGreaterThanOrEqual(-9);
+                expect(Math.max(point.x, point.y)).toBeLessThanOrEqual(45);
+            }
+            // The charm hangs on the upper-left arc unless the holiday puts its bloom lower-left (labor).
+            const charm = g.marks.find((m) => m.kind === (skin === 'labor' ? 'sun' : 'charm'));
+            expect(charm && charm.x < 18).toBe(true);
+        }
+    });
+
+    it('mounts all 12 skins on every tier at once with zero duplicate ids', () => {
+        let tree: any;
+        act(() => {
+            tree = create(React.createElement(React.Fragment, null, ...SEASONAL_SKINS.flatMap((skin) => (['basic', 'pro'] as const).map((tier) =>
+                React.createElement(TierAvatar, { key: skin + tier, size: 30, fallbackInitial: 'Y', fallbackBg: '#4C55ED', tier, seasonalSkin: skin })))));
+        });
+        const ids = tree.root.findAll((n: any) => typeof n.type === 'string' && typeof n.props.id === 'string').map((n: any) => n.props.id);
+        expect(ids.length).toBeGreaterThan(24);
+        expect(new Set(ids).size).toBe(ids.length);
+        act(() => tree.unmount());
     });
 });
