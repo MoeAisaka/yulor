@@ -309,6 +309,8 @@ vi.mock('react-native-unistyles', () => ({
         },
     }),
 }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
+vi.mock('@/components/markdown/MarkdownView', () => ({ MarkdownView: 'MarkdownView' }));
 vi.mock('@/modal', () => ({ Modal: { confirm: modalConfirmMock, alert: modalAlertMock } }));
 vi.mock('@/text', () => ({
     getCurrentLanguage: () => 'zh-Hans',
@@ -355,6 +357,7 @@ vi.mock('@/sync/apiMarketplace', () => ({
     postMarketplaceComment: vi.fn(),
     deleteMarketplaceComment: vi.fn(),
     patchMarketplaceCommentSummary: vi.fn(),
+    toggleMarketplaceCommentLike: vi.fn(),
     useMarketplaceStore: () => ({ ...mockMarketplaceState, refresh: refreshMock }),
     estimateContextTokens: (c?: string) => (c?.trim() ? Math.max(1, Math.ceil(c.trim().length / 2)) : 0),
     updateMarketplaceSubscription: updateSubscriptionMock,
@@ -376,7 +379,8 @@ vi.mock('@/sync/apiMarketplace', () => ({
 
 import { MarketplacePane } from './MarketplacePane';
 import { startMarketplaceItemOAuth } from '@/sync/apiMarketplace';
-import { ItemConfigOverlay, ItemDetailOverlay } from './MarketplaceOverlay';
+import { ItemConfigOverlay } from './MarketplaceOverlay';
+import { MarketplaceDetailView } from './MarketplaceDetailView';
 
 function textOf(node: any): string {
     return (node.children ?? []).map((child: any) => (typeof child === 'string' ? child : textOf(child))).join('');
@@ -406,15 +410,16 @@ describe('MarketplacePane', () => {
         refreshMock.mockClear();
     });
 
-    it('renders installed Squircle rail, 4 lightweight underline category tabs, progressive-disclosure detail & secrets overlays, and toggles optional items', async () => {
+    it('renders the summary bar under the tabs, a full detail page, the secrets overlay, and toggles optional items', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         let tree: any;
         await act(async () => {
             tree = create(React.createElement(MarketplacePane, {}));
         });
 
-        // Installed icon rail + 4 underline category tabs (mcp / skill / workflow / context) + unified summary strip
-        expect(tree.root.findAllByProps({ testID: 'marketplace-installed-rail' })).toHaveLength(1);
+        // Nothing above the tabs, and one summary bar below them with the way to what is enabled
+        expect(tree.root.findAllByProps({ testID: 'marketplace-installed-rail' })).toHaveLength(0);
+        expect(tree.root.findByProps({ testID: 'marketplace-summary-bar' }).findAllByProps({ testID: 'marketplace-installed-trigger' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-kind-tabs' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-kind-summary-strip' })).toHaveLength(1);
         expect(tree.root.findAllByProps({ testID: 'marketplace-tab-mcp' })).toHaveLength(1);
@@ -439,12 +444,12 @@ describe('MarketplacePane', () => {
         expect(allText()).not.toContain('Nowledge Mem (nmem)');
         expect(allText()).toContain('chrome-bridge');
 
-        // Progressive disclosure: tapping a row opens the unified ItemDetailOverlay with status metadata
+        // Progressive disclosure: tapping a row opens the detail page with status metadata
         const dingtalkRow = tree.root.findByProps({ testID: 'marketplace-card-dingtalk-docs' }).findAllByType('Pressable')[0];
         await act(async () => {
             dingtalkRow.props.onPress();
         });
-        expect(tree.root.findAllByType('View').filter((n: any) => n.props.testID === 'marketplace-detail-overlay')).toHaveLength(1);
+        expect(tree.root.findAllByType('View').filter((n: any) => n.props.testID === 'marketplace-detail-view')).toHaveLength(1);
         expect(allText()).toContain('密钥已由管理员托管');
 
         // Clicking a local-discovered row shows host source details inside the detail overlay
@@ -522,6 +527,9 @@ describe('MarketplacePane', () => {
         });
         expect(allText()).toContain('Nowledge Mem (nmem)');
         expect(allText()).toContain('默认开启 · 成员可自行关闭或重新开启');
+        // Governance stays folded until asked for.
+        expect(tree.root.findAllByProps({ testID: 'marketplace-detail-policy-default_on' })).toHaveLength(0);
+        await act(async () => { tree.root.findByProps({ testID: 'marketplace-detail-governance-toggle' }).props.onPress(); });
         expect(tree.root.findByProps({ testID: 'marketplace-detail-policy-default_on' })).toBeTruthy();
 
         const fetchPolicyBar = tree.root.findByProps({ testID: 'marketplace-policy-bar-fetch' });
@@ -862,7 +870,8 @@ describe('MarketplacePane', () => {
                 expect(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')).toHaveLength(1);
 
                 const item = mockMarketplaceState.data.items.find((i: any) => i.id === 'dingtalk-docs');
-                await act(async () => { tree.root.findByType(ItemDetailOverlay).props.onConfigure(item); });
+                await act(async () => { byTestId(tree, 'marketplace-card-dingtalk-docs')[0].findAllByType('Pressable')[0].props.onPress(); });
+                await act(async () => { tree.root.findByType(MarketplaceDetailView).props.onConfigure(item); });
                 await act(async () => { await tree.root.findByType(ItemConfigOverlay).props.onSaved(); });
                 expect(byTestId(tree, 'marketplace-probe-pill-dingtalk-docs')).toHaveLength(0);
                 expect(byTestId(tree, 'marketplace-probe-hint-dingtalk-docs')).toHaveLength(0);
@@ -1054,7 +1063,7 @@ describe('MarketplacePane audience targeting', () => {
         // Never the tick or the wording of something that is locked on.
         expect(one('marketplace-locked-fetch')).toBeUndefined();
         await press('marketplace-lock-fetch');
-        const detail = textOf(one('marketplace-detail-overlay'));
+        const detail = textOf(one('marketplace-detail-view'));
         expect(detail).toContain('对你未生效');
         expect(detail).not.toMatch(/已锁定开启|管理员统一启用/);
         await act(async () => tree.unmount());
@@ -1169,16 +1178,49 @@ describe('MarketplacePane front page', () => {
         mockMarketplaceState.data.items = [...before, community('quiet', {}, { invocationCount: 9 }), community('busy', { commentCount: 7, latestCommentAt: 9 })] as any;
         const tree = await mount({ initialTab: 'discover', layout: 'dialog' });
         for (const id of ['marketplace-discover', 'marketplace-vitality-discussions', 'marketplace-featured', 'marketplace-discussed-busy', 'marketplace-community-sort-discussed']) expect(has(tree, id), id).toBe(1);
-        expect(has(tree, 'marketplace-installed-rail')).toBe(0);
+        expect(has(tree, 'marketplace-installed-trigger')).toBe(1);
         const press = (testID: string) => act(async () => { tree.root.findAll((node: any) => node.type === 'Pressable' && node.props.testID === testID).at(-1).props.onPress(); });
         await press('marketplace-community-sort-discussed');
         const feed = tree.root.findByProps({ testID: 'marketplace-community-feed' }).findAll((node: any) => typeof node.type === 'string' && /^marketplace-card-(?!footer)/.test(node.props.testID ?? ''));
         expect(feed.map((node: any) => node.props.testID)).toEqual(['marketplace-card-busy', 'marketplace-card-quiet']);
         await press('marketplace-comments-btn-busy');
-        expect(tree.root.findByType(ItemDetailOverlay).props).toMatchObject({ initialSection: 'comments', commentsEnabled: true });
+        expect(tree.root.findByType(MarketplaceDetailView).props).toMatchObject({ initialSection: 'comments', commentsEnabled: true });
         expect(tree.root.findAllByType('MarketplaceCommentsPanel')).toHaveLength(1);
         await act(async () => tree.unmount());
         mockMarketplaceState.data.items = before;
+    });
+
+    it.each([1024, 390])('keeps the same rows above and below the tabs on all five tabs at %ipx', async (width) => {
+        mockWindowWidth.current = width;
+        const tree = await mount({ initialTab: 'discover', layout: 'dialog' });
+        const rows = () => {
+            const controls = tree.root.findAll((node: any) => node.type === 'View' && node.props.testID === 'marketplace-scroll-controls')[0];
+            const order = ['marketplace-compact-actions', 'marketplace-kind-tabs', 'marketplace-summary-bar', 'marketplace-installed-trigger'];
+            const bar = controls.findAll((node: any) => node.type === 'View' && node.props.testID === 'marketplace-summary-bar')[0];
+            return [controls.findAll((node: any) => typeof node.type === 'string' && order.includes(node.props.testID)).map((node: any) => node.props.testID), bar.props.style];
+        };
+        const first = rows();
+        expect(first[0]).toEqual(width < 720
+            ? ['marketplace-compact-actions', 'marketplace-installed-trigger', 'marketplace-kind-tabs', 'marketplace-summary-bar']
+            : ['marketplace-kind-tabs', 'marketplace-summary-bar', 'marketplace-installed-trigger']);
+        for (const kind of ['mcp', 'skill', 'workflow', 'context']) {
+            await act(async () => { tree.root.findByProps({ testID: `marketplace-tab-${kind}` }).props.onPress(); });
+            expect(rows(), kind).toEqual(first);
+        }
+        await act(async () => tree.unmount());
+        mockWindowWidth.current = 1024;
+    });
+
+    it('keeps the list in place under the details, and goes back to it', async () => {
+        const tree = await mount({});
+        const list = () => tree.root.findAll((node: any) => node.type === 'View' && node.props.testID === 'marketplace-list')[0].props;
+        await act(async () => { tree.root.findByProps({ testID: 'marketplace-card-fetch' }).findAllByType('Pressable')[0].props.onPress(); });
+        expect(list()).toMatchObject({ pointerEvents: 'none', 'aria-hidden': true });
+        expect(has(tree, 'marketplace-scroll-body')).toBe(1);
+        await act(async () => { tree.root.findByProps({ testID: 'marketplace-detail-back' }).props.onPress(); });
+        expect(has(tree, 'marketplace-detail-view')).toBe(0);
+        expect(list().pointerEvents).toBe('auto');
+        await act(async () => tree.unmount());
     });
 
     it('leaves every trace of discussion out when the switch is off, and still opens on MCPs by default', async () => {
@@ -1187,7 +1229,7 @@ describe('MarketplacePane front page', () => {
         commentsFlag.current = false;
         const tree = await mount({ initialTab: 'discover', initialItemId: 'busy' });
         for (const id of ['marketplace-vitality-discussions', 'marketplace-discussed', 'marketplace-comments-btn-busy', 'marketplace-community-sort-discussed', 'marketplace-detail-discussion']) expect(has(tree, id), id).toBe(0);
-        expect(has(tree, 'marketplace-detail-overlay')).toBe(1);
+        expect(has(tree, 'marketplace-detail-view')).toBe(1);
         await act(async () => tree.unmount());
         commentsFlag.current = true;
         const plain = await mount({});

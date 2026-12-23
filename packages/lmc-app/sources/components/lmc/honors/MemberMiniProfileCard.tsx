@@ -87,7 +87,7 @@ export function MemberMiniProfileCard({ accountId, onClose }: { accountId: strin
                 <View style={{ paddingHorizontal: 16, paddingBottom: 16, gap: 10 }}>
                     {member ? (
                         <>
-                            <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 12, marginTop: -24 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 12, marginTop: -18 }}>
                                 <View style={{ borderRadius: 999, backgroundColor: theme.colors.surface, padding: 2 }}>
                                     <MemberFramedAvatar
                                         name={member.displayName}

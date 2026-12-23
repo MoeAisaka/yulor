@@ -6,7 +6,12 @@ import { honorStore } from '../honors/store';
 import { parseRuntimeScope } from '../access/runtimeScope';
 import { readSessionCookies } from '../sessionCookies';
 import { communityItemIdFor } from './communityShare';
-import { assertMarketplaceCommentRateLimit, marketplaceCommentStore } from './comments';
+import {
+    assertMarketplaceCommentLikeRateLimit,
+    assertMarketplaceCommentRateLimit,
+    marketplaceCommentStore,
+    toMarketplaceCommentView,
+} from './comments';
 import { marketplaceStore } from './store';
 import type { MarketplaceRuntimeIdentity } from './identityToken';
 import {
@@ -44,6 +49,8 @@ import {
     ManagedItemOverridePatchSchema,
     ManagedSecretUpsertSchema,
     MarketplaceCommentCreateInputSchema,
+    MarketplaceCommentLikeInputSchema,
+    type MarketplaceCommentTag,
     McpOAuthCompleteInputSchema,
     McpOAuthStartInputSchema,
     SAFE_ACCOUNT_ID_RE,
@@ -123,14 +130,16 @@ export interface MarketplaceRouteDeps {
         action: 'approve' | 'reject' | 'takedown' | 'restore' | 'promote' | 'promote_to_team';
         reason?: string | null;
     }) => Promise<void> | void;
-    /** Optional notification hook when a teammate comments on a shared community capability. */
+    /** Optional notification hook when a teammate comments on or replies inside a capability thread. */
     onCommentCreated?: (input: {
         actorAccountId: string;
         actorName?: string | null;
         actorDepartment?: string | null;
-        authorAccountId: string;
+        authorAccountId?: string | null;
+        replyToAuthorAccountId?: string | null;
         itemName: string;
         kind?: string;
+        tag?: MarketplaceCommentTag | null;
         body: string;
     }) => Promise<void> | void;
     /** Optional HTTP/DNS dependency injection for remote MCP OAuth 2.0 tests. */
@@ -1166,10 +1175,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const target = marketplaceStore.resolveCommentTarget(actor.id, actor.role, id, audienceCtx);
             const isManager = canManageTeamCapabilities(actor.role);
             const records = marketplaceCommentStore.list(target.itemId);
-            const comments = records.map((rec) => ({
-                ...rec,
-                canDelete: rec.authorAccountId === actor.id || isManager,
-            }));
+            const comments = records.map((rec) => toMarketplaceCommentView(rec, actor.id, isManager));
             return {
                 itemId: target.itemId,
                 comments,
@@ -1184,7 +1190,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 throw new AccessError(403, 'feature_disabled', '管理员已关闭能力市场评论功能');
             }
             const { id } = parse(itemParamsSchema, req.params);
-            const { body } = parse(MarketplaceCommentCreateInputSchema, req.body ?? {});
+            const { body, tag, replyToCommentId } = parse(MarketplaceCommentCreateInputSchema, req.body ?? {});
             // Load async metadata before synchronous store read-modify-write.
             const [audienceCtx, profile] = await Promise.all([
                 loadAudienceCtx(actor.id),
@@ -1207,28 +1213,67 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 authorName,
                 authorDepartment,
                 body,
+                tag: tag ?? null,
+                replyToCommentId: replyToCommentId ?? null,
                 isAuthor,
                 isOfficial: isManager,
             });
-            if (deps.onCommentCreated && target.authorAccountId && target.authorAccountId !== actor.id) {
-                void Promise.resolve().then(() => deps.onCommentCreated!({
-                    actorAccountId: actor.id,
-                    actorName: authorName,
-                    actorDepartment: authorDepartment,
-                    authorAccountId: target.authorAccountId!,
-                    itemName: target.name,
-                    kind: target.kind,
-                    body: comment.body,
-                })).catch(() => undefined);
+            const hasNotifyRecipient = (target.authorAccountId && target.authorAccountId !== actor.id)
+                || (comment.replyToAuthorAccountId && comment.replyToAuthorAccountId !== actor.id);
+            if (deps.onCommentCreated && hasNotifyRecipient) {
+                void (async () => {
+                    let verifiedReplyRecipient: string | null = null;
+                    if (comment.replyToAuthorAccountId && comment.replyToAuthorAccountId !== actor.id) {
+                        const replyAcct = await deps.loadAccountRole(comment.replyToAuthorAccountId).catch(() => null);
+                        if (replyAcct && replyAcct.enabled) {
+                            const replyAudience = await loadAudienceCtx(replyAcct.id);
+                            try {
+                                marketplaceStore.resolveCommentTarget(replyAcct.id, replyAcct.role, target.itemId, replyAudience);
+                                verifiedReplyRecipient = replyAcct.id;
+                            } catch {
+                                verifiedReplyRecipient = null;
+                            }
+                        }
+                    }
+                    const authorRecipient = target.authorAccountId && target.authorAccountId !== actor.id
+                        ? target.authorAccountId
+                        : null;
+                    if (!authorRecipient && !verifiedReplyRecipient) return;
+                    await deps.onCommentCreated!({
+                        actorAccountId: actor.id,
+                        actorName: authorName,
+                        actorDepartment: authorDepartment,
+                        authorAccountId: authorRecipient,
+                        replyToAuthorAccountId: verifiedReplyRecipient,
+                        itemName: target.name,
+                        kind: target.kind,
+                        tag: comment.tag ?? null,
+                        body: comment.body,
+                    });
+                })().catch(() => undefined);
             }
             reply.code(201);
             return {
                 itemId: target.itemId,
-                comment: {
-                    ...comment,
-                    canDelete: true,
-                },
+                comment: toMarketplaceCommentView(comment, actor.id, isManager),
                 commentCount,
+            };
+        });
+
+        scope.post('/v1/lmc/marketplace/items/:id/comments/:commentId/like', { bodyLimit: 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (!honorStore.getCommunityConfig().marketplaceCommentsEnabled) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭能力市场评论功能');
+            }
+            const { id, commentId } = parse(itemCommentParamsSchema, req.params);
+            const { liked } = parse(MarketplaceCommentLikeInputSchema, req.body ?? {});
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const target = marketplaceStore.resolveCommentTarget(actor.id, actor.role, id, audienceCtx);
+            assertMarketplaceCommentLikeRateLimit(actor.id);
+            const result = marketplaceCommentStore.toggleLike(target.itemId, commentId, actor.id, liked);
+            return {
+                itemId: target.itemId,
+                ...result,
             };
         });
 

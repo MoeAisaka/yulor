@@ -251,4 +251,116 @@ describe('marketplace discussion comments', () => {
             await app.close();
         }
     });
+
+    it('supports comment tags, same-item reply threading with deletion snapshots, and helpful upvote toggles without leaking voterIds', async () => {
+        const notifications: Array<{
+            actorAccountId: string;
+            authorAccountId?: string | null;
+            replyToAuthorAccountId?: string | null;
+            tag?: string | null;
+            body: string;
+        }> = [];
+        const app = Fastify();
+        const roleMap: Record<string, AccountRole> = {
+            admin_1: 'admin',
+            alice: 'member',
+            bob: 'member',
+        };
+        registerMarketplaceRoutes(app, {
+            origin: 'https://yulor.example',
+            verifyToken: async (token) => (token && roleMap[token] ? { userId: token, kind: 'web' } : null),
+            loadAccountRole: async (id) => (roleMap[id] ? { id, role: roleMap[id], enabled: true } : null),
+            loadAuthorProfile: async (id) => ({ name: id === 'alice' ? 'Alice' : id === 'bob' ? 'Bob' : 'Admin', department: 'Eng' }),
+            onCommentCreated: (input) => { notifications.push(input); },
+        });
+        await app.ready();
+        try {
+            // Post tagged top-level comment on built-in `lmc`
+            const c1 = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/lmc/comments',
+                headers: { authorization: 'Bearer alice' },
+                payload: { body: '配合快捷命令用非常顺手', tag: 'tip' },
+            });
+            expect(c1.statusCode).toBe(201);
+            const first = c1.json().comment;
+            expect(first.tag).toBe('tip');
+            expect(first.likeCount).toBe(0);
+            expect(first.likedByMe).toBe(false);
+            expect(first.voterIds).toBeUndefined();
+
+            // Bob replies to Alice's comment -> notifies Alice even on a built-in item
+            const c2 = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/lmc/comments',
+                headers: { authorization: 'Bearer bob' },
+                payload: { body: '同意，建议补充一下参数说明', tag: 'idea', replyToCommentId: first.id },
+            });
+            expect(c2.statusCode).toBe(201);
+            const reply = c2.json().comment;
+            expect(reply.tag).toBe('idea');
+            expect(reply.replyToCommentId).toBe(first.id);
+            expect(reply.replyToAuthorName).toBe('Alice');
+            expect(reply.replyToExcerpt).toBe('配合快捷命令用非常顺手');
+            expect(notifications).toHaveLength(1);
+            expect(notifications[0].replyToAuthorAccountId).toBe('alice');
+
+            // Invalid/missing replyToCommentId rejected with 400
+            const badReply = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/lmc/comments',
+                headers: { authorization: 'Bearer bob' },
+                payload: { body: 'Bad ref', replyToCommentId: 'mpc_nonexistent' },
+            });
+            expect(badReply.statusCode).toBe(400);
+            expect(badReply.json().code).toBe('invalid_reply_target');
+
+            // Toggle helpful like on reply (on then off)
+            const likeOn = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/marketplace/items/lmc/comments/${encodeURIComponent(reply.id)}/like`,
+                headers: { authorization: 'Bearer alice' },
+                payload: {},
+            });
+            expect(likeOn.statusCode).toBe(200);
+            expect(likeOn.json()).toMatchObject({ commentId: reply.id, liked: true, likeCount: 1 });
+
+            // Alice deletes her parent comment -> Bob's reply retains snapshotted quote & Alice's like
+            const delParent = await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/marketplace/items/lmc/comments/${encodeURIComponent(first.id)}`,
+                headers: { authorization: 'Bearer alice' },
+            });
+            expect(delParent.statusCode).toBe(200);
+
+            const listAfter = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/marketplace/items/lmc/comments',
+                headers: { authorization: 'Bearer alice' },
+            });
+            expect(listAfter.statusCode).toBe(200);
+            const remaining = listAfter.json().comments;
+            expect(remaining).toHaveLength(1);
+            expect(remaining[0]).toMatchObject({
+                id: reply.id,
+                replyToAuthorName: 'Alice',
+                replyToExcerpt: '配合快捷命令用非常顺手',
+                likeCount: 1,
+                likedByMe: true,
+            });
+            expect(remaining[0].voterIds).toBeUndefined();
+
+            // Unlike explicitly
+            const likeOff = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/marketplace/items/lmc/comments/${encodeURIComponent(reply.id)}/like`,
+                headers: { authorization: 'Bearer alice' },
+                payload: { liked: false },
+            });
+            expect(likeOff.statusCode).toBe(200);
+            expect(likeOff.json()).toMatchObject({ liked: false, likeCount: 0 });
+        } finally {
+            await app.close();
+        }
+    });
 });

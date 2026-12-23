@@ -38,19 +38,18 @@ import {
     type MarketplaceMcpProbeResult,
     type MarketplacePolicy,
 } from '@/sync/apiMarketplace';
-import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { MarketplaceAudienceModal, useMarketplaceAudienceOptions } from './MarketplaceAudienceModal';
 import { formatAudienceBadge, isOutsideAudience, normalizeMarketplaceAudience } from './marketplaceAudience';
-import { MarketplaceCapabilityCard, StoreGrid } from './MarketplaceCapabilityCard';
+import { MarketplaceCapabilityCard, MarketplaceSectionHead, StoreGrid } from './MarketplaceCapabilityCard';
 import { CommunityReviewQueue, CommunitySortRow } from './MarketplaceCommunity';
-import { MarketplaceDiscoverPlaza } from './MarketplaceDiscoverPlaza';
+import { MarketplaceDetailView } from './MarketplaceDetailView';
+import { MarketplaceDiscoverPlaza, MarketplaceVitality } from './MarketplaceDiscoverPlaza';
 import { useCommunityFeatures } from '@/sync/useMemberHonors';
 import { canSubscribeCommunityItem, pendingCommunityItems, sortCommunityItems, type CommunitySort } from '@/sync/marketplaceCommunity';
 import {
     CustomExtensionOverlay,
     InstalledOverviewOverlay,
     ItemConfigOverlay,
-    ItemDetailOverlay,
     ItemPreviewOverlay,
     ManagedSecretsOverlay,
     WorkflowRunOverlay,
@@ -120,18 +119,6 @@ function probeHintText(state: ProbeState, zh: boolean): string | null {
     return result.missingFields?.length ? result.missingFields.join(', ') : null;
 }
 
-function compactTileName(item: MarketplaceItemView, zh: boolean): string {
-    if (item.kind === 'workflow' && item.workflow?.slashCommand) {
-        return `/${item.workflow.slashCommand}`;
-    }
-    const raw = zh ? item.name : item.nameEn;
-    const cleaned = raw
-        .replace(/^Yulor\s+/i, '')
-        .replace(/\s*\([^)]*\)\s*/g, '')
-        .trim();
-    return cleaned || raw;
-}
-
 function formatCompactTokens(tokens: number): string {
     if (tokens >= 1000) return `~${(tokens / 1000).toFixed(1)}k tok`;
     return `~${tokens} tok`;
@@ -187,6 +174,47 @@ function openExternalDocsUrl(url: string): void {
     void Linking.openURL(url).catch(() => {});
 }
 
+/**
+ * Escape closes one layer at a time: an overlay of the store first, then the details, then the window.
+ * The app-wide shortcut takes the whole window down on keydown unless the press is already claimed, and
+ * react-native-web closes the topmost modal on keyup.
+ */
+function useEscapeByLayer(rootRef: React.RefObject<View | null>, onBack: (() => void) | null) {
+    const onBackRef = React.useRef(onBack);
+    onBackRef.current = onBack;
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') return;
+        let goingBack = false;
+        const down = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.isComposing) return;
+            goingBack = false;
+            const root = rootRef.current as unknown as Node | null;
+            const top = [...document.querySelectorAll('[aria-modal="true"]')].at(-1);
+            if (!root) return;
+            if (top && !top.contains(root)) {
+                // One of the store's own overlays closes itself on keyup. Anything else on top is not ours to answer for.
+                if (top.querySelector('[data-testid^="marketplace-"]')) event.preventDefault();
+                return;
+            }
+            if (!onBackRef.current) return;
+            goingBack = true;
+            event.preventDefault();
+        };
+        const up = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || !goingBack) return;
+            goingBack = false;
+            event.stopImmediatePropagation();
+            onBackRef.current?.();
+        };
+        window.addEventListener('keydown', down, true);
+        window.addEventListener('keyup', up, true);
+        return () => {
+            window.removeEventListener('keydown', down, true);
+            window.removeEventListener('keyup', up, true);
+        };
+    }, [rootRef]);
+}
+
 export const MarketplacePane = React.memo(function MarketplacePane({
     onCloseSettings,
     layout = 'settings',
@@ -222,6 +250,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const setDetailItemId = React.useCallback((id: string | null, section: 'details' | 'comments' = 'details') => setDetail(id ? { id, section } : null), []);
     const openDetail = React.useCallback((item: MarketplaceItemView) => setDetailItemId(item.id), [setDetailItemId]);
     const openComments = React.useCallback((item: MarketplaceItemView) => setDetailItemId(item.id, 'comments'), [setDetailItemId]);
+    const closeDetail = React.useCallback(() => setDetail(null), []);
     const [configItem, setConfigItem] = React.useState<MarketplaceItemView | null>(null);
     const [previewItem, setPreviewItem] = React.useState<MarketplaceItemView | null>(null);
     const [runWorkflowItem, setRunWorkflowItem] = React.useState<MarketplaceItemView | null>(null);
@@ -372,6 +401,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         () => (detailItemId ? items.find((i) => i.id === detailItemId) ?? null : null),
         [detailItemId, items],
     );
+    const rootRef = React.useRef<View | null>(null);
+    useEscapeByLayer(rootRef, detailItem ? closeDetail : null);
     const versionsItem = versionsItemId ? items.find((item) => item.id === versionsItemId) ?? null : null;
     const startEditing = (item: MarketplaceItemView, offload = false) => setEditing({ source: resolveEditSource(item, items), openedFrom: item.id, offload });
     const audienceItem = audienceItemId ? items.find((item) => item.id === audienceItemId) ?? null : null;
@@ -539,7 +570,6 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         // An author's own shared copy, or one still in review, cannot be switched on from here.
         if (item.scope === 'community' && nextEnabled && !canSubscribeCommunityItem(item)) return;
         if (nextEnabled && item.kind === 'mcp' && item.missingRequiredFields.length > 0) {
-            setDetailItemId(null);
             setConfigItem(item);
             return;
         }
@@ -664,10 +694,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     };
 
     /** Live-probe controls for a server-probable enabled MCP: Test button, result pill, and a fix-it hint. */
-    const renderProbeRow = (item: MarketplaceItemView) => {
+    const renderProbeRow = (item: MarketplaceItemView, inDetail = false) => {
+        // The list stays mounted under the details, so the two rows need names of their own.
+        const rowID = (part: string) => `marketplace-${inDetail ? 'detail-' : ''}${part}-${item.id}`;
         const canProbe = canProbeMcp(item);
         const docsUrl = safeExternalDocsUrl(item.docsUrl);
-        if (!canProbe && !docsUrl && !describeOAuth(item, undefined, zh)) return null;
+        if (!canProbe && !docsUrl && (inDetail || !describeOAuth(item, undefined, zh))) return null;
         const state = canProbe ? (probes[item.id] ?? { loading: false }) : { loading: false };
         const described = canProbe ? describeProbe(state, zh) : null;
         const hint = canProbe ? probeHintText(state, zh) : null;
@@ -677,11 +709,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         const refused = probeStatus === 'oauth_required';
         const tone = described ? probeToneStyle(described.tone) : null;
         return (
-            <View testID={`marketplace-probe-row-${item.id}`} pointerEvents="box-none" style={{ gap: 4 }}>
+            <View testID={rowID('probe-row')} pointerEvents="box-none" style={{ gap: 4 }}>
                 <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                     {canProbe ? (
                         <Pressable
-                            testID={`marketplace-probe-${item.id}`}
+                            testID={rowID('probe')}
                             accessibilityRole="button"
                             accessibilityLabel={zh ? `检测连接：${zh ? item.name : item.nameEn}` : `Test connection: ${item.nameEn}`}
                             disabled={state.loading}
@@ -713,7 +745,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     {/* A refusal for lack of sign-in is said once, by the OAuth badge. */}
                     {described && tone && !(refused && signIn) ? (
                         <View
-                            testID={`marketplace-probe-pill-${item.id}`}
+                            testID={rowID('probe-pill')}
                             accessibilityLabel={hint ? `${described.label}: ${hint}` : described.label}
                             {...(Platform.OS === 'web' && hint ? ({ title: hint } as any) : {})}
                             style={{ height: 22, paddingHorizontal: 8, borderRadius: 11, justifyContent: 'center', flexShrink: 1, backgroundColor: tone.bg }}
@@ -723,12 +755,13 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             </Text>
                         </View>
                     ) : null}
-                    {signIn && signInTone ? (
+                    {/* The details give sign-in a section of its own. */}
+                    {signIn && signInTone && !inDetail ? (
                         <View testID={`marketplace-oauth-badge-${item.id}`} style={{ height: 22, paddingHorizontal: 8, borderRadius: 11, justifyContent: 'center', flexShrink: 1, backgroundColor: signInTone.bg }}>
                             <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: signInTone.fg, ...Typography.default('semiBold') }}>{signIn.label}</Text>
                         </View>
                     ) : null}
-                    {refused && signIn && canAuthorize(item) ? (
+                    {refused && signIn && !inDetail && canAuthorize(item) ? (
                         <Pressable
                             testID={`marketplace-oauth-authorize-${item.id}`}
                             accessibilityRole="button"
@@ -748,7 +781,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     ) : null}
                     {docsUrl ? (
                         <Pressable
-                            testID={`marketplace-docs-${item.id}`}
+                            testID={rowID('docs')}
                             accessibilityRole="link"
                             accessibilityLabel={`${externalDocsLabel(docsUrl, zh)} (${docsUrl})`}
                             tooltip={docsUrl}
@@ -780,8 +813,8 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 </View>
                 {hint ? (
                     <Text
-                        testID={`marketplace-probe-hint-${item.id}`}
-                        numberOfLines={1}
+                        testID={rowID('probe-hint')}
+                        numberOfLines={inDetail ? undefined : 1}
                         ellipsizeMode="tail"
                         {...(Platform.OS === 'web' ? ({ title: hint } as any) : {})}
                         style={{
@@ -956,240 +989,135 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const sideInset = layout === 'dialog' ? 24 : 20;
     const renderListGrid = (list: MarketplaceItemView[]) => <StoreGrid>{list.map(renderCard)}</StoreGrid>;
 
-    const maxRailIcons = isCompact ? 5 : 8;
-    const railShown = enabledItems.slice(0, maxRailIcons);
-    const railOverflow = Math.max(0, enabledItems.length - railShown.length);
-
     const onDiscover = kindTab === 'discover';
-    // The front page links to what is enabled from its own summary; a phone keeps the row for its buttons.
-    const installedRailNode = onDiscover && !isCompact ? null : !query.trim() && enabledItems.length > 0 ? (
-        <View testID="marketplace-installed-rail" style={{ gap: isCompact ? 8 : 10 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+    const installedButton = (
+        <Pressable
+            testID="marketplace-installed-trigger"
+            accessibilityRole="button"
+            accessibilityLabel={zh ? `我已启用 ${enabledItems.length} 项，查看全部` : `${enabledItems.length} enabled by me, view all`}
+            {...touchTarget(uiHeight.sm, uiSpace.sm)}
+            onPress={() => setShowInstalledModal(true)}
+            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 3, height: uiHeight.sm, paddingHorizontal: 8, marginLeft: isCompact ? -8 : 0, borderRadius: uiRadius.control, flexShrink: 0, opacity: pressed ? 0.65 : 1 })}
+        >
+            <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'], color: theme.colors.text, ...Typography.default('semiBold') }}>
+                {zh ? `我已启用 ${enabledItems.length}` : `Enabled ${enabledItems.length}`}
+            </Text>
+            <YulorIcon name="chevron-right" size={14} color={theme.colors.textSecondary} />
+        </Pressable>
+    );
+
+    // A phone has no controls bar, so what is enabled and the buttons share one row above the tabs.
+    const compactActionsNode = isCompact ? (
+        <View testID="marketplace-compact-actions" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            {installedButton}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
+                {managedSecrets.length > 0 ? (
+                    <Pressable
+                        testID="marketplace-managed-secrets-pill"
+                        {...touchTarget(uiHeight.md, uiSpace.sm)}
+                        accessibilityRole="button"
+                        accessibilityLabel={zh ? '管理员托管凭据' : 'Managed Credentials'}
+                        onPress={() => setShowSecretsModal(true)}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            height: uiHeight.md,
+                            paddingHorizontal: 8,
+                            borderRadius: 999,
+                            borderWidth: 1,
+                            borderColor: theme.colors.divider,
+                            opacity: pressed ? 0.7 : 1,
+                        })}
+                    >
+                        <YulorIcon name="key" size={13} color={uiTones(theme).success.fg} />
+                        <Text style={{ ...uiSettingsFont.meta, color: uiTones(theme).success.fg, ...Typography.default('semiBold') }}>
+                            {managedSecrets.length}
+                        </Text>
+                    </Pressable>
+                ) : null}
+                {isAdmin ? (
+                    <Pressable
+                        testID="marketplace-admin-mode-toggle"
+                        {...touchTarget(uiHeight.md, uiSpace.sm)}
+                        accessibilityRole="button"
+                        accessibilityLabel={zh ? '策略管理' : 'Admin Policy'}
+                        onPress={() => setAdminMode((prev) => !prev)}
+                        style={({ pressed }) => ({
+                            width: uiHeight.md,
+                            height: uiHeight.md,
+                            borderRadius: uiRadius.pill,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            borderWidth: 1,
+                            borderColor: adminMode ? theme.colors.text : theme.colors.divider,
+                            backgroundColor: adminMode ? primaryInkBg : 'transparent',
+                            opacity: pressed ? 0.7 : 1,
+                        })}
+                    >
+                        <YulorIcon name="shield-check" size={14} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
+                    </Pressable>
+                ) : null}
                 <Pressable
-                    testID="marketplace-installed-trigger"
+                    testID="marketplace-add-custom-button"
+                        {...touchTarget(uiHeight.md, uiSpace.sm)}
                     accessibilityRole="button"
-                    onPress={() => setShowInstalledModal(true)}
+                    accessibilityLabel={zh ? '自定义添加' : 'Add Custom'}
+                    onPress={() => setShowCustomCreator(true)}
                     style={({ pressed }) => ({
-                        borderRadius: 6,
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 3,
-                        opacity: pressed ? 0.65 : 1,
+                        height: uiHeight.md,
+                        paddingHorizontal: 10,
+                        borderRadius: 999,
+                        backgroundColor: primaryInkBg,
+                        opacity: pressed ? 0.8 : 1,
                     })}
                 >
-                    <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default('semiBold'), fontWeight: '500' }}>
-                        {zh ? `已启用 · ${enabledItems.length}` : `Enabled · ${enabledItems.length}`}
+                    <YulorIcon name="plus" size={14} strokeWidth={2} color={primaryInkFg} />
+                    <Text style={{ fontSize: 12, lineHeight: 16, color: primaryInkFg, ...Typography.default('semiBold') }}>
+                        {zh ? '添加' : 'Add'}
                     </Text>
-                    <YulorIcon name="chevron-right" size={14} color={colors.tertiary} />
                 </Pressable>
-
-                {isCompact ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
-                        {managedSecrets.length > 0 ? (
-                            <Pressable
-                                testID="marketplace-managed-secrets-pill"
-                                {...touchTarget(uiHeight.md, uiSpace.sm)}
-                                accessibilityRole="button"
-                                accessibilityLabel={zh ? '管理员托管凭据' : 'Managed Credentials'}
-                                onPress={() => setShowSecretsModal(true)}
-                                style={({ pressed }) => ({
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 4,
-                                    height: uiHeight.md,
-                                    paddingHorizontal: 8,
-                                    borderRadius: 999,
-                                    borderWidth: 1,
-                                    borderColor: theme.colors.divider,
-                                    opacity: pressed ? 0.7 : 1,
-                                })}
-                            >
-                                <YulorIcon name="key" size={13} color="#059669" />
-                                <Text style={{ ...uiSettingsFont.meta, color: theme.dark ? '#34D399' : '#047857', ...Typography.default('semiBold') }}>
-                                    {managedSecrets.length}
-                                </Text>
-                            </Pressable>
-                        ) : null}
-                        {isAdmin ? (
-                            <Pressable
-                                testID="marketplace-admin-mode-toggle"
-                                {...touchTarget(uiHeight.md, uiSpace.sm)}
-                                accessibilityRole="button"
-                                accessibilityLabel={zh ? '策略管理' : 'Admin Policy'}
-                                onPress={() => setAdminMode((prev) => !prev)}
-                                style={({ pressed }) => ({
-                                    width: uiHeight.md,
-                                    height: uiHeight.md,
-                                    borderRadius: uiRadius.pill,
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    borderWidth: 1,
-                                    borderColor: adminMode ? theme.colors.text : theme.colors.divider,
-                                    backgroundColor: adminMode ? primaryInkBg : 'transparent',
-                                    opacity: pressed ? 0.7 : 1,
-                                })}
-                            >
-                                <YulorIcon name="shield-check" size={14} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
-                            </Pressable>
-                        ) : null}
-                        <Pressable
-                            testID="marketplace-add-custom-button"
-                                {...touchTarget(uiHeight.md, uiSpace.sm)}
-                            accessibilityRole="button"
-                            accessibilityLabel={zh ? '自定义添加' : 'Add Custom'}
-                            onPress={() => setShowCustomCreator(true)}
-                            style={({ pressed }) => ({
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 3,
-                                height: uiHeight.md,
-                                paddingHorizontal: 10,
-                                borderRadius: 999,
-                                backgroundColor: primaryInkBg,
-                                opacity: pressed ? 0.8 : 1,
-                            })}
-                        >
-                            <YulorIcon name="plus" size={14} strokeWidth={2} color={primaryInkFg} />
-                            <Text style={{ fontSize: 12, lineHeight: 16, color: primaryInkFg, ...Typography.default('semiBold') }}>
-                                {zh ? '添加' : 'Add'}
-                            </Text>
-                        </Pressable>
-                    </View>
-                ) : null}
             </View>
-
-            {onDiscover ? null : <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ flexDirection: 'row', alignItems: 'flex-start', gap: isCompact ? 10 : 12 }}
-            >
-                {railShown.map((it) => (
-                    <Pressable
-                        key={it.id}
-                        accessibilityRole="button"
-                        accessibilityLabel={zh ? it.name : it.nameEn}
-                        onPress={() => setDetailItemId(it.id)}
-                        style={({ pressed }) => ({
-                            borderRadius: 12,
-                            alignItems: 'center',
-                            gap: 4,
-                            opacity: pressed ? 0.72 : 1,
-                        })}
-                    >
-                        <MarketplaceSquircleIcon item={it} size={isCompact ? 46 : 48} />
-                        {!isCompact ? (
-                            <Text
-                                numberOfLines={1}
-                                style={{
-                                    fontSize: 11,
-                                    lineHeight: 16,
-                                    color: theme.colors.textSecondary,
-                                    maxWidth: 56,
-                                    textAlign: 'center',
-                                    ...Typography.default(),
-                                }}
-                            >
-                                {compactTileName(it, zh)}
-                            </Text>
-                        ) : null}
-                    </Pressable>
-                ))}
-                {railOverflow > 0 ? (
-                    <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={zh ? `查看全部 ${enabledItems.length} 项` : `View all ${enabledItems.length} enabled`}
-                        onPress={() => setShowInstalledModal(true)}
-                        style={({ pressed }) => ({
-                            borderRadius: 12,
-                            alignItems: 'center',
-                            gap: 4,
-                            opacity: pressed ? 0.72 : 1,
-                        })}
-                    >
-                        <View
-                            style={{
-                                width: isCompact ? 46 : 48,
-                                height: isCompact ? 46 : 48,
-                                borderRadius: isCompact ? 13 : 13,
-                                backgroundColor: subtlePillBg,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                            }}
-                        >
-                            <Text style={{ fontSize: 14, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default('semiBold'), fontWeight: '500' }}>
-                                {`+${railOverflow}`}
-                            </Text>
-                        </View>
-                        {!isCompact ? (
-                            <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                {zh ? '全部' : 'All'}
-                            </Text>
-                        ) : null}
-                    </Pressable>
-                ) : null}
-            </ScrollView>}
-        </View>
-    ) : isCompact ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
-            {managedSecrets.length > 0 ? (
-                <Pressable
-                    testID="marketplace-managed-secrets-pill"
-                    onPress={() => setShowSecretsModal(true)}
-                    style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
-                        height: 28,
-                        paddingHorizontal: 8,
-                        borderRadius: 999,
-                        borderWidth: 1,
-                        borderColor: theme.colors.divider,
-                    }}
-                >
-                    <YulorIcon name="key" size={12.5} color="#059669" />
-                    <Text style={{ fontSize: 12, lineHeight: 16, color: '#059669', ...Typography.default('semiBold') }}>
-                        {managedSecrets.length}
-                    </Text>
-                </Pressable>
-            ) : null}
-            {isAdmin ? (
-                <Pressable
-                    testID="marketplace-admin-mode-toggle"
-                    onPress={() => setAdminMode((prev) => !prev)}
-                    style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 14,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        borderWidth: 1,
-                        borderColor: adminMode ? theme.colors.text : theme.colors.divider,
-                        backgroundColor: adminMode ? primaryInkBg : 'transparent',
-                    }}
-                >
-                    <YulorIcon name="shield-check" size={13.5} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
-                </Pressable>
-            ) : null}
-            <Pressable
-                testID="marketplace-add-custom-button"
-                onPress={() => setShowCustomCreator(true)}
-                style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 3,
-                    height: 28,
-                    paddingHorizontal: 10,
-                    borderRadius: 999,
-                    backgroundColor: primaryInkBg,
-                }}
-            >
-                <YulorIcon name="plus" size={14} strokeWidth={2} color={primaryInkFg} />
-                <Text style={{ fontSize: 12, lineHeight: 16, color: primaryInkFg, ...Typography.default('semiBold') }}>
-                    {zh ? '添加' : 'Add'}
-                </Text>
-            </Pressable>
         </View>
     ) : null;
+
+    /** The same quiet bar under the tabs everywhere, so changing tabs moves nothing but its words. */
+    const summaryBarNode = (
+        <View
+            testID="marketplace-summary-bar"
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 8, height: uiHeight.touch, paddingLeft: 14, paddingRight: isCompact ? 14 : 6, borderRadius: uiRadius.card, backgroundColor: colors.subtle }}
+        >
+            {onDiscover ? (
+                <MarketplaceVitality items={visibleItemsAllKinds} zh={zh} compact={isCompact} commentsEnabled={commentsEnabled} />
+            ) : (
+                <View testID={kindSummary.testID} style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <YulorIcon name={kindSummary.icon} size={14} color={kindSummary.warn ? uiTones(theme).warning.fg : theme.colors.textSecondary} />
+                    <Text numberOfLines={isCompact ? 2 : 1} style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16, color: kindSummary.warn ? uiTones(theme).warning.fg : theme.colors.textSecondary, ...Typography.default() }}>
+                        {kindSummary.text}
+                    </Text>
+                </View>
+            )}
+            {kindTab === 'mcp' && enabledMcpIds.length > 0 ? (
+                <Pressable
+                    testID="marketplace-probe-all-mcps"
+                    accessibilityRole="button"
+                    accessibilityLabel={zh ? '检测全部 MCP' : 'Test all MCPs'}
+                    disabled={probingAll}
+                    {...touchTarget(uiHeight.sm, uiSpace.sm)}
+                    onPress={() => void handleProbeAll()}
+                    style={({ pressed }) => ({ height: uiHeight.sm, paddingHorizontal: 10, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: theme.colors.divider, flexShrink: 0, justifyContent: 'center', backgroundColor: theme.colors.surface, opacity: pressed ? 0.65 : 1 })}
+                >
+                    <BusySlot busy={probingAll} color={theme.colors.textSecondary}><Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                        {zh ? '检测全部 MCP' : 'Test MCPs'}
+                    </Text></BusySlot>
+                </Pressable>
+            ) : null}
+            {isCompact ? null : installedButton}
+        </View>
+    );
 
     const filterItems: Array<{ key: FilterPill; label: string }> = [
         { key: 'all', label: zh ? '全部' : 'All' },
@@ -1269,12 +1197,34 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     );
 
     const createKind: MarketplaceKind = kindTab === 'discover' ? 'mcp' : kindTab;
-    const shouldGroupMcp = kindTab === 'mcp' && filterPill === 'all' && !query.trim();
-    const coreMcps = shouldGroupMcp ? filteredItems.filter((i) => i.category === 'core') : [];
-    const ecosystemMcps = shouldGroupMcp ? filteredItems.filter((i) => i.category !== 'core') : [];
+    const plainList = !onDiscover && filterPill === 'all' && !query.trim();
+    const isCore = (item: MarketplaceItemView) => (kindTab === 'mcp' ? item.category === 'core' : item.scope === 'builtin');
+    const coreGroup = { key: 'core', title: zh ? '核心内置' : 'Built-in Core', hint: kindTab === 'mcp' ? (zh ? '默认随会话就绪' : 'Ready in every session') : undefined, items: filteredItems.filter(isCore) };
+    const ecosystemItems = filteredItems.filter((item) => !isCore(item));
+    const ecosystemGroup = {
+        key: 'ecosystem',
+        title: zh ? '团队与生态' : 'Team & Ecosystem',
+        hint: kindTab === 'mcp' ? (zh ? `按成员身份独立隔离凭据 · 共 ${ecosystemItems.length} 项` : `Per-member isolated credentials · ${ecosystemItems.length}`) : (zh ? `${ecosystemItems.length} 项` : `${ecosystemItems.length}`),
+        items: ecosystemItems,
+    };
+    // Tools begin with what every session has; elsewhere what the team published comes first.
+    const grouped = plainList ? (kindTab === 'mcp' ? [coreGroup, ecosystemGroup] : [ecosystemGroup, coreGroup]).filter((group) => group.items.length > 0) : [];
+    const groups = grouped.length > 1 ? grouped : [{
+        key: 'all',
+        title: onDiscover || query.trim() ? (zh ? '搜索结果' : 'Results') : kindTabLabel(kindTab),
+        hint: zh ? `${filteredItems.length} 项` : `${filteredItems.length}`,
+        items: filteredItems,
+    }];
 
     return (
-        <View style={{ flex: 1, minHeight: 0, position: 'relative' }} testID="marketplace-pane">
+        <View ref={rootRef} style={{ flex: 1, minHeight: 0, position: 'relative' }} testID="marketplace-pane">
+            {/* Kept in place under the details, so going back finds the same tab, filters and scroll position. */}
+            <View
+                testID="marketplace-list"
+                pointerEvents={detailItem ? 'none' : 'auto'}
+                aria-hidden={detailItem ? true : undefined}
+                style={{ flex: 1, minHeight: 0, ...(detailItem ? (Platform.OS === 'web' ? ({ visibility: 'hidden' } as object) : { opacity: 0 }) : null) }}
+            >
             {/* Desktop Top Controls Header */}
             {!isCompact ? (
                 <View
@@ -1465,60 +1415,10 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             onSyncNow={() => void handleRefreshCurrentSession()}
                         />
                     ) : null}
-                    {installedRailNode}
+                    {compactActionsNode}
                     <View style={{ gap: stripGap }}>
                         {kindTabsNode}
-                        {onDiscover ? null : <View
-                            testID={kindSummary.testID}
-                            style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 8,
-                                paddingVertical: 1,
-                            }}
-                        >
-                            <YulorIcon
-                                name={kindSummary.icon}
-                                size={14}
-                                color={kindSummary.warn ? '#D97706' : colors.tertiary}
-                            />
-                            <Text
-                                style={{
-                                    fontSize: 12,
-                                    lineHeight: 16,
-                                    color: kindSummary.warn ? uiTones(theme).warning.fg : theme.colors.textSecondary,
-                                    flex: 1,
-                                    ...Typography.default(),
-                                }}
-                            >
-                                {kindSummary.text}
-                            </Text>
-                            {kindTab === 'mcp' && enabledMcpIds.length > 0 ? (
-                                <Pressable
-                                    testID="marketplace-probe-all-mcps"
-                                    accessibilityRole="button"
-                                    accessibilityLabel={zh ? '检测全部 MCP' : 'Test all MCPs'}
-                                    disabled={probingAll}
-                                    hitSlop={4}
-                                    onPress={() => void handleProbeAll()}
-                                    style={({ pressed }) => ({
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 4,
-                                        height: 24,
-                                        paddingHorizontal: 8,
-                                        borderRadius: 12,
-                                        flexShrink: 0,
-                                        backgroundColor: subtlePillBg,
-                                        opacity: pressed ? 0.65 : 1,
-                                    })}
-                                >
-                                    <BusySlot busy={probingAll} color={theme.colors.textSecondary}><Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                        {zh ? '检测全部 MCP' : 'Test MCPs'}
-                                    </Text></BusySlot>
-                                </Pressable>
-                            ) : null}
-                        </View>}
+                        {summaryBarNode}
                         {/* Each reveal carries its own gap, so the strip never jumps as one mounts or unmounts. */}
                         <SmoothCollapsible expanded={showBudgetUsage} unmountWhenCollapsed style={{ marginTop: -stripGap }} contentStyle={{ paddingTop: stripGap }}>
                             {contextBudget ? (
@@ -1610,8 +1510,6 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         commentsEnabled={commentsEnabled}
                         sort={communitySort}
                         onSort={setCommunitySort}
-                        enabledCount={enabledItems.length}
-                        onOpenInstalled={isCompact ? undefined : () => setShowInstalledModal(true)}
                         busyItemId={busyItemId}
                         renderCard={renderCard}
                         onOpen={openDetail}
@@ -1620,67 +1518,26 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         onRun={setRunWorkflowItem}
                         onToggle={(it, next) => void handleToggle(it, next)}
                     />
-                ) : filteredItems.length === 0 ? (
-                    <View style={{ gap: isCompact ? 8 : 10 }}>
-                        <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={(pending) => setDetailItemId(pending.id)} />
-                        {isCompact ? (
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {onDiscover ? (zh ? '搜索结果' : 'Results') : kindTabLabel(kindTab)}
-                                </Text>
-                                {onDiscover ? null : renderFilterTextRow()}
-                            </View>
-                        ) : null}
-                        <View style={{ paddingVertical: 40, alignItems: 'center' }}>
-                            <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
-                                {zh ? '没有匹配的能力项，试试切换分类或自定义添加。' : 'No matching capabilities found.'}
-                            </Text>
-                        </View>
-                    </View>
-                ) : shouldGroupMcp && coreMcps.length > 0 && ecosystemMcps.length > 0 ? (
+                ) : (
                     <View style={{ gap: isCompact ? 20 : 24 }}>
-                        <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={(pending) => setDetailItemId(pending.id)} />
-                        <View style={{ gap: isCompact ? 8 : 10 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {zh ? '核心内置' : 'Built-in Core'}
-                                </Text>
-                                {isCompact ? renderFilterTextRow() : (
-                                    <Text style={{ fontSize: 12, lineHeight: 16, color: colors.tertiary }}>
-                                        {zh ? '默认随会话就绪' : 'Ready in every session'}
-                                    </Text>
+                        <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={openDetail} />
+                        {groups.map((group, index) => (
+                            <View key={group.key} testID={`marketplace-group-${group.key}`} style={{ gap: uiSpace.md }}>
+                                <MarketplaceSectionHead
+                                    title={group.title}
+                                    hint={isCompact && index === 0 && !onDiscover ? undefined : group.hint}
+                                    trailing={isCompact && index === 0 && !onDiscover ? renderFilterTextRow() : null}
+                                />
+                                {!onDiscover && filterPill === 'community' ? <CommunitySortRow value={communitySort} onChange={setCommunitySort} zh={zh} commentsEnabled={commentsEnabled} /> : null}
+                                {group.items.length > 0 ? renderListGrid(group.items) : (
+                                    <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+                                        <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>
+                                            {zh ? '没有匹配的能力项，试试切换分类或自定义添加。' : 'No matching capabilities found.'}
+                                        </Text>
+                                    </View>
                                 )}
                             </View>
-                            {renderListGrid(coreMcps)}
-                        </View>
-
-                        <View style={{ gap: isCompact ? 8 : 10 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {zh ? '团队与生态连接器' : 'Team & Ecosystem Connectors'}
-                                </Text>
-                                {!isCompact ? (
-                                    <Text style={{ fontSize: 12, lineHeight: 16, color: colors.tertiary }}>
-                                        {zh ? `按成员身份独立隔离凭据 · 共 ${ecosystemMcps.length} 项` : `Per-member isolated credentials · ${ecosystemMcps.length}`}
-                                    </Text>
-                                ) : null}
-                            </View>
-                            {renderListGrid(ecosystemMcps)}
-                        </View>
-                    </View>
-                ) : (
-                    <View style={{ gap: isCompact ? 8 : 10 }}>
-                        {isCompact ? (
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                                    {onDiscover ? (zh ? '搜索结果' : 'Results') : kindTabLabel(kindTab)}
-                                </Text>
-                                {onDiscover ? null : renderFilterTextRow()}
-                            </View>
-                        ) : null}
-                        <CommunityReviewQueue items={pendingReviewItems} zh={zh} onOpen={(pending) => setDetailItemId(pending.id)} />
-                        {!onDiscover && filterPill === 'community' ? <CommunitySortRow value={communitySort} onChange={setCommunitySort} zh={zh} commentsEnabled={commentsEnabled} /> : null}
-                        {renderListGrid(filteredItems)}
+                        ))}
                     </View>
                 )}
                 </View>
@@ -1766,31 +1623,43 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 </View>
             ) : null}
 
-            <ItemDetailOverlay
-                item={detailItem}
-                initialSection={detail?.section}
-                commentsEnabled={commentsEnabled}
-                isAdmin={isAdmin}
-                adminMode={adminMode}
-                busy={Boolean(detailItem && busyItemId === detailItem.id)}
-                onClose={() => setDetailItemId(null)}
-                onToggle={handleToggle}
-                onConfigure={(it) => setConfigItem(it)}
-                onPreview={(it) => setPreviewItem(it)}
-                onRun={(it) => setRunWorkflowItem(it)}
-                onDelete={handleDeleteCustom}
-                onPolicyChange={handlePolicyChange}
-                onEdit={(it) => startEditing(it)}
-                onOffload={(it) => startEditing(it, true)}
-                onShowVersions={(it) => setVersionsItemId(it.id)}
-                oauth={oauth}
-                probeStatus={detailItem ? probes[detailItem.id]?.result?.status : undefined}
-            />
+            </View>
+
+            {detailItem ? (
+                <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}>
+                    <MarketplaceDetailView
+                        key={detailItem.id}
+                        item={detailItem}
+                        zh={zh}
+                        compact={isCompact}
+                        isAdmin={isAdmin}
+                        busy={busyItemId === detailItem.id}
+                        commentsEnabled={commentsEnabled}
+                        initialSection={detail?.section}
+                        sideInset={sideInset}
+                        onBack={closeDetail}
+                        onToggle={handleToggle}
+                        onConfigure={setConfigItem}
+                        onPreview={setPreviewItem}
+                        onRun={setRunWorkflowItem}
+                        onDelete={handleDeleteCustom}
+                        onPolicyChange={handlePolicyChange}
+                        onEdit={(it) => startEditing(it)}
+                        onOffload={(it) => startEditing(it, true)}
+                        onShowVersions={(it) => setVersionsItemId(it.id)}
+                        onAudience={(it) => setAudienceItemId(it.id)}
+                        audienceLabel={formatAudienceBadge(normalizeMarketplaceAudience(detailItem.audience), audienceOptions.options.data?.departments ?? [], zh)}
+                        oauth={oauth}
+                        probeStatus={probes[detailItem.id]?.result?.status}
+                        probe={detailItem.kind === 'mcp' ? renderProbeRow(detailItem, true) : null}
+                    />
+                </View>
+            ) : null}
             {versionsItem ? (
                 <MarketplaceVersionHistoryModal
                     item={versionsItem}
                     isManager={isAdmin}
-                    onClose={() => { setVersionsItemId(null); setDetailItemId(versionsItem.id); }}
+                    onClose={() => setVersionsItemId(null)}
                     onEdit={() => { setVersionsItemId(null); startEditing(versionsItem); }}
                     onRestored={() => {
                         invalidateAllProbes();

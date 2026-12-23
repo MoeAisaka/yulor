@@ -1,28 +1,40 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import type { CustomAvatarFrameId } from '@/sync/apiHonors';
+import type { BuiltinCustomAvatarFrameId, CustomAvatarFrameId } from '@/sync/apiHonors';
 import { resolveSvgFactory } from '../christmasSkinArt';
-import { avatarFramePalette } from './honorFramePalettes';
-import { HONOR_FRAME_SCALE, HONOR_FRAME_VIEWBOX, honorFrameShapes } from './honorFrameGeometry';
+import { CustomImageAvatarFrame, type CosmeticPreviewOverride } from './CustomCosmeticImage';
+import { AVATAR_FRAME_PALETTES, avatarFramePalette } from './honorFramePalettes';
+import { HONOR_FRAME_SCALE, HONOR_FRAME_VIEWBOX, honorFrameShapes, type FrameInk } from './honorFrameGeometry';
 
 /**
- * Vector overlay for an honor or shop frame around a round avatar of `outerSize`.
- * It reaches past the avatar without taking layout space.
+ * Overlay for an honor or shop frame around a round avatar of `outerSize`: vector art for the
+ * built-in frames, the uploaded picture for custom ones. It reaches past the avatar without
+ * taking layout space.
  */
-export const HonorAvatarFrame = React.memo(function HonorAvatarFrame({
-    frameId,
-    outerSize,
-    testID = 'honor-avatar-frame',
-}: {
+export const HonorAvatarFrame = React.memo(function HonorAvatarFrame({ previewOverride, ...props }: {
     frameId: CustomAvatarFrameId;
+    outerSize: number;
+    previewOverride?: CosmeticPreviewOverride;
+    testID?: string;
+}) {
+    if (previewOverride || props.frameId.startsWith('shop:custom_frame_')) return <CustomImageAvatarFrame {...props} previewOverride={previewOverride} />;
+    // A newer server may name a frame this build has no art for.
+    if (!(props.frameId in AVATAR_FRAME_PALETTES)) return null;
+    return <VectorAvatarFrame {...props} frameId={props.frameId as BuiltinCustomAvatarFrameId} />;
+});
+
+function VectorAvatarFrame({ frameId, outerSize, testID = 'honor-avatar-frame' }: {
+    frameId: BuiltinCustomAvatarFrameId;
     outerSize: number;
     testID?: string;
 }) {
     const { theme } = useUnistyles();
+    const metalId = `honor-metal-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const h = resolveSvgFactory();
     if (!h) return null;
     const colors = avatarFramePalette(frameId, Boolean(theme.dark));
+    const ink = (name: FrameInk) => (name === 'metal' ? `url(#${metalId})` : colors[name]);
     const canvas = outerSize * HONOR_FRAME_SCALE;
     const offset = (outerSize - canvas) / 2;
     const position = { position: 'absolute' as const, left: offset, top: offset };
@@ -42,18 +54,38 @@ export const HonorAvatarFrame = React.memo(function HonorAvatarFrame({
                 }
                 : { testID, pointerEvents: 'none', style: position }),
         },
+        h('defs', { key: 'defs' },
+            h('linearGradient', { id: metalId, gradientUnits: 'userSpaceOnUse', x1: 2, y1: -2, x2: 34, y2: 38 },
+                h('stop', { offset: '0%', stopColor: colors.ringB }),
+                h('stop', { offset: '45%', stopColor: colors.ringA }),
+                h('stop', { offset: '78%', stopColor: colors.ringB }),
+                h('stop', { offset: '100%', stopColor: colors.ringA }),
+            ),
+        ),
         ...honorFrameShapes(frameId).map((shape, index) => {
             if (shape.kind === 'dot') {
-                return h('circle', { key: index, cx: shape.cx, cy: shape.cy, r: shape.r, fill: colors[shape.ink], opacity: shape.opacity });
+                return h('circle', { key: index, cx: shape.cx, cy: shape.cy, r: shape.r, fill: ink(shape.ink), opacity: shape.opacity });
             }
             if (shape.kind === 'fill') {
-                return h('path', { key: index, d: shape.d, fill: colors[shape.ink], opacity: shape.opacity });
+                return h('path', { key: index, d: shape.d, fill: ink(shape.ink), opacity: shape.opacity });
+            }
+            if (shape.kind === 'path') {
+                return h('path', {
+                    key: index,
+                    d: shape.d,
+                    fill: shape.fill ? ink(shape.fill) : 'none',
+                    stroke: shape.stroke ? ink(shape.stroke) : 'none',
+                    strokeWidth: shape.width,
+                    strokeLinecap: 'round',
+                    strokeLinejoin: 'round',
+                    opacity: shape.opacity,
+                });
             }
             return h('path', {
                 key: index,
                 d: shape.d,
                 fill: 'none',
-                stroke: colors[shape.ink],
+                stroke: ink(shape.ink),
                 strokeWidth: shape.width,
                 strokeLinecap: 'round',
                 strokeDasharray: shape.dash,
@@ -61,4 +93,4 @@ export const HonorAvatarFrame = React.memo(function HonorAvatarFrame({
             });
         }),
     );
-});
+}

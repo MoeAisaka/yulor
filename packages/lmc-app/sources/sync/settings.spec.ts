@@ -198,6 +198,7 @@ describe('settings', () => {
                 usageLimitShowRemaining: false,
                 hiddenQuotaProviders: [],
                 lockedSessionIds: [],
+                starredSessionIds: [],
                 lockedChatsPinHash: null,
                 scheduledRoutines: [],
                 workspaceViewMode: 'engineering',

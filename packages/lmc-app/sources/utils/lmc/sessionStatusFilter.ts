@@ -1,20 +1,22 @@
 import type { Session } from '@/sync/storageTypes';
 import { resolveSessionState } from '@/sync/sessionState';
 
-export type SessionStatusFilter = 'all' | 'ready' | 'attention' | 'working';
+export type SessionStatusFilter = 'all' | 'starred' | 'ready' | 'attention' | 'working';
 
 export const SESSION_STATUS_FILTERS: readonly SessionStatusFilter[] = [
     'all',
+    'starred',
     'ready',
     'attention',
     'working',
 ] as const;
 
-export type SessionFilterBucket = Exclude<SessionStatusFilter, 'all'> | 'offline';
+export type SessionFilterBucket = Exclude<SessionStatusFilter, 'all' | 'starred'> | 'offline';
 
 export interface SessionStatusFilterContext {
     unreadIds: ReadonlySet<string>;
     workingHubIds: ReadonlySet<string>;
+    starredIds?: ReadonlySet<string>;
 }
 
 /**
@@ -44,13 +46,16 @@ export function matchesSessionStatusFilter(
     ctx: SessionStatusFilterContext,
 ): boolean {
     if (filter === 'all') return true;
+    if (filter === 'starred') return Boolean(ctx.starredIds?.has(session.id));
     return resolveSessionFilterBucket(session, ctx) === filter;
 }
 
 export type SessionStatusFilterCounts = Record<SessionStatusFilter, number>;
 
 /**
- * Counts active (non-archived) visible sessions per status bucket.
+ * Counts visible sessions per status bucket. Active buckets ignore archived
+ * sessions, while `starred` spans both active and archived sessions so users
+ * never lose starred conversations after archiving.
  */
 export function countSessionsByStatusFilter(
     sessions: readonly Session[],
@@ -58,11 +63,15 @@ export function countSessionsByStatusFilter(
 ): SessionStatusFilterCounts {
     const counts: SessionStatusFilterCounts = {
         all: 0,
+        starred: 0,
         ready: 0,
         attention: 0,
         working: 0,
     };
     for (const session of sessions) {
+        if (opts.starredIds?.has(session.id)) {
+            counts.starred += 1;
+        }
         if (opts.isArchived(session)) continue;
         counts.all += 1;
         const bucket = resolveSessionFilterBucket(session, opts);
@@ -125,6 +134,7 @@ export function computeFilterPopoverPosition(
 
 export interface SessionStatusFilterCopy {
     all: string;
+    starred: string;
     ready: string;
     attention: string;
     working: string;
@@ -138,6 +148,7 @@ export interface SessionStatusFilterCopy {
 const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     'zh-Hans': {
         all: '全部',
+        starred: '已收藏',
         ready: '准备就绪',
         attention: '需要注意',
         working: '进行中',
@@ -149,6 +160,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     'zh-SG': {
         all: '全部',
+        starred: '已收藏',
         ready: '准备就绪',
         attention: '需要注意',
         working: '进行中',
@@ -160,6 +172,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     'zh-TW': {
         all: '全部',
+        starred: '已收藏',
         ready: '準備就緒',
         attention: '需要注意',
         working: '進行中',
@@ -171,6 +184,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     'zh-HK': {
         all: '全部',
+        starred: '已收藏',
         ready: '準備就緒',
         attention: '需要注意',
         working: '進行中',
@@ -182,6 +196,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     'zh-MO': {
         all: '全部',
+        starred: '已收藏',
         ready: '準備就緒',
         attention: '需要注意',
         working: '進行中',
@@ -193,6 +208,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     en: {
         all: 'All',
+        starred: 'Starred',
         ready: 'Ready',
         attention: 'Needs attention',
         working: 'In progress',
@@ -204,6 +220,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     ja: {
         all: 'すべて',
+        starred: 'お気に入り',
         ready: '準備完了',
         attention: '要注意',
         working: '進行中',
@@ -215,6 +232,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     de: {
         all: 'Alle',
+        starred: 'Markiert',
         ready: 'Bereit',
         attention: 'Achtung erforderlich',
         working: 'In Bearbeitung',
@@ -226,6 +244,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     es: {
         all: 'Todas',
+        starred: 'Destacadas',
         ready: 'Listas',
         attention: 'Requieren atención',
         working: 'En curso',
@@ -237,6 +256,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     fr: {
         all: 'Toutes',
+        starred: 'Favoris',
         ready: 'Prêtes',
         attention: 'Attention requise',
         working: 'En cours',
@@ -248,6 +268,7 @@ const COPY_BY_LOCALE: Record<string, SessionStatusFilterCopy> = {
     },
     ru: {
         all: 'Все',
+        starred: 'Избранные',
         ready: 'Готовы',
         attention: 'Требуют внимания',
         working: 'В работе',

@@ -6,7 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { touchTarget, uiSettingsCardRadius, uiSpace, uiTones } from '@/components/ui/tokens';
+import { touchTarget, uiSettingsCardRadius, uiSpace, uiTones, withAlpha, type UiTone } from '@/components/ui/tokens';
 import { estimateContextTokens, type MarketplaceItemView, type MarketplaceKind } from '@/sync/apiMarketplace';
 import { canonicalCommentItemId, canSubscribeCommunityItem, commentCountForItem, formatCommunityCount } from '@/sync/marketplaceCommunity';
 import { MemberIdentityChip } from '../honors/MemberIdentityChip';
@@ -26,6 +26,48 @@ export function marketplaceKindLabel(kind: MarketplaceKind, zh: boolean): string
     if (kind === 'skill') return zh ? '技能' : 'Skill';
     if (kind === 'workflow') return zh ? '工作流' : 'Workflow';
     return zh ? '上下文' : 'Context';
+}
+
+/** The one heading every group of cards carries, on the front page and in each kind. */
+export function MarketplaceSectionHead({ title, hint, trailing, testID }: { title: string; hint?: string; trailing?: React.ReactNode; testID?: string }) {
+    const { theme } = useUnistyles();
+    return (
+        <View testID={testID} style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 12, rowGap: 8, minHeight: 28 }}>
+            <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+                <Text accessibilityRole="header" numberOfLines={1} style={{ flexShrink: 0, fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') }}>{title}</Text>
+                {hint ? <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'], color: theme.colors.textSecondary, ...Typography.default() }}>{hint}</Text> : null}
+            </View>
+            {trailing}
+        </View>
+    );
+}
+
+export interface CapabilityStatusRow { tone: UiTone; text: string }
+
+/** Where a capability comes from and what decides its switch, one line each. */
+export function capabilityStatusRows(item: MarketplaceItemView, zh: boolean): CapabilityStatusRow[] {
+    const names: Record<string, string> = { agy: 'AGY', claude: 'Claude', codex: 'Codex', agents: zh ? '共享目录' : 'Shared' };
+    const source = (item.localSources ?? []).map((entry) => names[entry] ?? entry).join(' / ');
+    const rows: CapabilityStatusRow[] = [];
+    if (item.installedLocally) {
+        const label = item.kind === 'mcp' ? (zh ? '本机已配好' : 'Configured Locally') : (zh ? '本机已安装' : 'Installed Locally');
+        rows.push({ tone: 'accent', text: source ? `${label} · ${source}` : label });
+    }
+    if (item.managedByAdmin) rows.push({ tone: 'success', text: zh ? '密钥已由管理员托管（运行时自动加密注入）' : 'Admin-managed blind credentials' });
+    if (item.scope === 'host') rows.push({ tone: 'neutral', text: zh ? '主机共享 · 按需开启' : 'Host Shared' });
+    if (item.scope === 'local') rows.push({ tone: 'neutral', text: zh ? '仅宿主机本机' : 'Host Private' });
+    if (isOutsideAudience(item)) rows.push({ tone: 'neutral', text: zh ? '按人群定向 · 当前账号未命中' : 'Targeted · outside your scope' });
+    else if (item.locked) {
+        const grant = item.lockReason === 'admin_grant_required';
+        rows.push({
+            tone: grant ? 'warning' : 'success',
+            text: grant ? (zh ? '涉及宿主机桌面 · 需管理员授权开启' : 'Requires admin grant to enable')
+                : item.lockReason === 'admin_managed' ? (zh ? '管理员托管锁定' : 'Admin Locked')
+                    : (zh ? '管理员统一启用 · 不可停用' : 'Admin Required'),
+        });
+    } else if (item.policy === 'default_on') rows.push({ tone: 'accent', text: zh ? '默认开启 · 成员可自行关闭或重新开启' : 'Default on · Members can toggle off or on' });
+    if (item.enabled && item.missingRequiredFields.length > 0) rows.push({ tone: 'warning', text: zh ? '待填写必填凭据配置后生效' : 'Required credentials missing' });
+    return rows;
 }
 
 /** Two equal columns where both keep a readable width, one where they would not. */
@@ -187,7 +229,7 @@ export function MarketplaceActionPill({ item, zh, busy, onOpen, onConfigure, onR
     );
 }
 
-function scopeLabel(item: MarketplaceItemView, zh: boolean): string {
+export function scopeLabel(item: MarketplaceItemView, zh: boolean): string {
     if (item.scope === 'team') return zh ? '团队官方' : 'Team official';
     if (item.scope === 'personal') return zh ? '我创建的' : 'Created by me';
     if (item.scope === 'local') return zh ? '宿主机本机' : 'Found on host';
@@ -263,13 +305,16 @@ function compactTokens(tokens: number): string {
 }
 
 /** Three layers: what it is and its action, what it does, and who is behind it. */
-export const MarketplaceCapabilityCard = React.memo(function MarketplaceCapabilityCard({ item, zh, busy, commentsEnabled, showKind = false, notice, strip, adminRow, onOpenComments, ...actions }: MarketplaceActionHandlers & {
+export const MarketplaceCapabilityCard = React.memo(function MarketplaceCapabilityCard({ item, zh, busy, commentsEnabled, showKind = false, featured = false, style, notice, strip, adminRow, onOpenComments, ...actions }: MarketplaceActionHandlers & {
     item: MarketplaceItemView;
     zh: boolean;
     busy: boolean;
     commentsEnabled: boolean;
     /** Where kinds are mixed, each card says which one it is. */
     showKind?: boolean;
+    /** The same card on the front page's showcase, with an accent edge. */
+    featured?: boolean;
+    style?: object;
     /** One quiet line above the footer. */
     notice?: string | null;
     /** Connection test, sign-in and docs of an MCP. */
@@ -287,7 +332,17 @@ export const MarketplaceCapabilityCard = React.memo(function MarketplaceCapabili
     const hint = item.workflow?.slashCommand ? `/${item.workflow.slashCommand}` : tokens > 0 && !offload ? compactTokens(tokens) : null;
     const hairline = { borderTopWidth: 1, borderTopColor: tones.neutral.border };
     return (
-        <StoreCardSurface cardID={`marketplace-card-${item.id}`} label={title} onPress={() => actions.onOpen(item)} style={{ opacity: item.policy === 'disabled' ? 0.55 : 1 }}>
+        <StoreCardSurface
+            cardID={`marketplace-${featured ? 'featured' : 'card'}-${item.id}`}
+            label={title}
+            onPress={() => actions.onOpen(item)}
+            style={{
+                opacity: item.policy === 'disabled' ? 0.55 : 1,
+                // Laid over the surface rather than replacing it, so the tint reads the same in both themes.
+                ...(featured ? { borderColor: colors.brandBorder, ...(Platform.OS === 'web' ? { backgroundImage: `linear-gradient(${withAlpha(colors.brandInk, theme.dark ? 0.08 : 0.035)}, transparent 70%)` } : null) } : null),
+                ...style,
+            }}
+        >
             <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                 <View pointerEvents="none" style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                     <MarketplaceSquircleIcon item={item} size={44} />
@@ -296,7 +351,7 @@ export const MarketplaceCapabilityCard = React.memo(function MarketplaceCapabili
                         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 5, rowGap: 3, minWidth: 0, minHeight: 18 }}>
                             {showKind ? <StoreTag label={marketplaceKindLabel(item.kind, zh)} /> : null}
                             <CommunityTitleBadge item={item} zh={zh} />
-                            {item.scope === 'team' ? <StoreTag tagID={`marketplace-team-badge-${item.id}`} tone="accent" label={zh ? '团队' : 'Team'} /> : null}
+                            {item.scope === 'team' ? <StoreTag tagID={`marketplace-team-badge-${item.id}`} tone="accent" label={zh ? '官方' : 'Official'} /> : null}
                             {!showKind && item.scope !== 'team' && item.scope !== 'community' && !item.personal?.communityShare ? (
                                 <StoreTag label={item.scope === 'personal' ? (zh ? '个人' : 'Personal') : item.scope === 'local' ? (zh ? '本机' : 'Local') : item.scope === 'host' ? (zh ? '主机' : 'Host') : (zh ? '内置' : 'Built-in')} />
                             ) : null}
@@ -328,8 +383,8 @@ export const MarketplaceCapabilityCard = React.memo(function MarketplaceCapabili
                     <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{notice}</Text>
                 </View>
             ) : null}
-            <View testID={`marketplace-card-footer-${item.id}`} pointerEvents="box-none" style={{ paddingTop: 8, marginBottom: -4, ...hairline }}>
-                <CapabilityMetaRow testID={item.community || item.personal?.communityShare ? `marketplace-community-meta-${item.id}` : undefined} item={item} zh={zh} commentsEnabled={commentsEnabled} onOpenComments={onOpenComments} />
+            <View testID={`marketplace-${featured ? 'featured' : 'card'}-footer-${item.id}`} pointerEvents="box-none" style={{ paddingTop: 8, marginBottom: -4, ...hairline }}>
+                <CapabilityMetaRow testID={item.community || item.personal?.communityShare ? `marketplace-community-meta-${item.id}` : undefined} item={item} zh={zh} commentsEnabled={commentsEnabled} onOpenComments={onOpenComments} authorTestID={featured ? `marketplace-featured-author-${item.id}` : undefined} />
             </View>
             {adminRow ? <View pointerEvents="box-none" style={{ paddingTop: 10, ...hairline }}>{adminRow}</View> : null}
         </StoreCardSurface>

@@ -76,7 +76,7 @@ describe('sessionStatusFilter classification', () => {
         expect(matchesSessionStatusFilter(offlineRead, 'ready', emptyCtx)).toBe(false);
     });
 
-    it('counts only non-archived sessions per bucket', () => {
+    it('counts non-archived sessions per active bucket and spans archived for starred', () => {
         const sessions = [
             makeSession({ id: 'a', agentState: { requests: { r1: { tool: 'Bash', arguments: {} } } } }),
             makeSession({ id: 'b', thinking: true }),
@@ -84,12 +84,17 @@ describe('sessionStatusFilter classification', () => {
             makeSession({ id: 'd', thinking: false, presence: 500 }),
             makeSession({ id: 'arch', thinking: false }),
         ];
+        const starredIds = new Set(['c', 'arch']);
         const counts = countSessionsByStatusFilter(sessions, {
             unreadIds: new Set(),
             workingHubIds: new Set(),
+            starredIds,
             isArchived: (s) => s.id === 'arch',
         });
-        expect(counts).toEqual({ all: 4, ready: 1, attention: 1, working: 1 });
+        expect(counts).toEqual({ all: 4, starred: 2, ready: 1, attention: 1, working: 1 });
+        expect(matchesSessionStatusFilter(sessions[2], 'starred', { unreadIds: new Set(), workingHubIds: new Set(), starredIds })).toBe(true);
+        expect(matchesSessionStatusFilter(sessions[4], 'starred', { unreadIds: new Set(), workingHubIds: new Set(), starredIds })).toBe(true);
+        expect(matchesSessionStatusFilter(sessions[0], 'starred', { unreadIds: new Set(), workingHubIds: new Set(), starredIds })).toBe(false);
     });
 });
 
@@ -129,7 +134,7 @@ describe('sessionStatusFilter localization', () => {
         }
         for (const loc of NON_CJK_LOCALES) {
             const copy = getSessionStatusFilterCopy(loc);
-            const joined = [copy.all, copy.ready, copy.attention, copy.working, copy.filterTooltip, copy.clearFilter, copy.showAll, copy.emptyForFilter(copy.ready)].join(' ');
+            const joined = [copy.all, copy.starred, copy.ready, copy.attention, copy.working, copy.filterTooltip, copy.clearFilter, copy.showAll, copy.emptyForFilter(copy.ready)].join(' ');
             expect(/[\u4e00-\u9fff]/.test(joined)).toBe(false);
         }
     });

@@ -4,9 +4,19 @@ import { dirname, join } from 'node:path';
 import { AccessError } from '../access/policy';
 import type { LeaderboardBoard, LeaderboardBoardEntry } from '../leaderboard/board';
 import {
+    readShopAssetFile,
+    SAFE_SHOP_ASSET_NAME_RE,
+    shopAssetUrl,
+    unlinkShopAssetFile,
+    writeShopAssetFile,
+    type ShopAssetMime,
+} from './assets';
+import {
     BUILTIN_SPECIAL_MEDAL_IDS,
     BUILTIN_SPECIAL_MEDALS,
     BUILTIN_TIER_TITLES,
+    clampFrameOffsetY,
+    clampFrameScale,
     cleanHonorText,
     DEFAULT_COMMUNITY_FEATURES_CONFIG,
     HONOR_FRAME_ID_SET,
@@ -15,15 +25,21 @@ import {
     isValidBannerId,
     isValidPublicFrameId,
     MAX_CUSTOM_MEDALS,
+    MAX_CUSTOM_SHOP_ITEMS,
+    MAX_SHOP_ITEM_COST,
     MAX_SHOWCASE_BADGES,
     PERMANENT_ACHIEVEMENT_BY_ID,
     PERMANENT_ACHIEVEMENTS,
     POINTS_SHOP_ITEM_BY_ID,
     POINTS_SHOP_ITEMS,
     RARE_BADGE_THRESHOLD_PCT,
+    SAFE_CUSTOM_SHOP_BANNER_ID_RE,
+    SAFE_CUSTOM_SHOP_FRAME_ID_RE,
+    SAFE_CUSTOM_SHOP_ITEM_ID_RE,
     SAFE_MEDAL_SLUG_RE,
     SHOP_BANNER_ID_SET,
     SHOP_FRAME_ID_SET,
+    SHOP_RARITY_TAG_SET,
     SPECIAL_MEDAL_CATEGORY_SET,
     SPECIAL_MEDAL_ICON_SET,
     SPECIAL_MEDAL_STYLE_SET,
@@ -32,7 +48,9 @@ import {
     type HonorTitleDef,
     type PermanentAchievementBadgeId,
     type PointsShopItemDef,
-    type ShopBannerId,
+    type PointsShopItemKind,
+    type PublicBannerId,
+    type ShopRarityTag,
     type SpecialMedalCategory,
     type SpecialMedalDef,
     type SpecialMedalIcon,
@@ -91,11 +109,45 @@ export interface StoredMemberHonorRecord {
     cosmetics: MemberCosmetics;
 }
 
+export interface StoredCustomShopItem {
+    id: `shop_item:custom_${string}`;
+    slug: string;
+    kind: PointsShopItemKind;
+    cost: number;
+    nameZh: string;
+    nameEn: string;
+    descriptionZh: string;
+    descriptionEn: string;
+    cosmeticId: string;
+    titleZh?: string;
+    titleEn?: string;
+    badgeTextZh: string | null;
+    badgeTextEn: string | null;
+    rarityTag: ShopRarityTag;
+    assetFileName: string | null;
+    frameScale: number;
+    frameOffsetY: number;
+    hidden: boolean;
+    sortOrder: number;
+    createdAt: number;
+    createdBy: string | null;
+}
+
 export interface StoredHonorAuditEvent {
     id: string;
     at: number;
     actorId: string;
-    action: 'create_medal' | 'update_medal' | 'delete_medal' | 'grant_medal' | 'revoke_medal' | 'update_community_config';
+    action:
+        | 'create_medal'
+        | 'update_medal'
+        | 'delete_medal'
+        | 'grant_medal'
+        | 'revoke_medal'
+        | 'update_community_config'
+        | 'create_shop_item'
+        | 'update_shop_item'
+        | 'delete_shop_item'
+        | 'toggle_builtin_shop_item';
     medalId: string;
     targetAccountIds?: string[];
     note?: string;
@@ -106,6 +158,8 @@ interface StoredHonorsFile {
     updatedAt: number;
     communityConfig: CommunityFeaturesConfig;
     customMedals: Record<string, SpecialMedalDef>;
+    customShopItems: Record<string, StoredCustomShopItem>;
+    hiddenBuiltinShopItemIds: string[];
     members: Record<string, StoredMemberHonorRecord>;
     auditLog: StoredHonorAuditEvent[];
 }
@@ -126,7 +180,7 @@ export interface ResolvedMemberCosmetics {
     showcaseBadgeIds: string[];
     titleId: string | null;
     title: { id: string; zh: string; en: string } | null;
-    bannerId: ShopBannerId | null;
+    bannerId: PublicBannerId | null;
 }
 
 export interface MemberPointsWallet {
@@ -213,6 +267,8 @@ function emptyFile(): StoredHonorsFile {
         updatedAt: 0,
         communityConfig: defaultCommunityConfig(),
         customMedals: {},
+        customShopItems: {},
+        hiddenBuiltinShopItemIds: [],
         members: {},
         auditLog: [],
     };
@@ -224,6 +280,96 @@ let lastKnownGoodCommunityConfig: { path: string; config: CommunityFeaturesConfi
 export function resetHonorsStoreCacheForTests(): void {
     cachedFile = null;
     lastKnownGoodCommunityConfig = null;
+}
+
+function customShopCosmeticId(kind: PointsShopItemKind, slug: string): string {
+    if (kind === 'frame') return `shop:custom_frame_${slug}`;
+    if (kind === 'banner') return `banner:custom_${slug}`;
+    return `title:shop_custom_${slug}`;
+}
+
+function sanitizeStoredCustomShopItem(id: string, raw: unknown): StoredCustomShopItem | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (!SAFE_CUSTOM_SHOP_ITEM_ID_RE.test(id)) return null;
+    const slug = id.slice('shop_item:custom_'.length);
+    if (!SAFE_MEDAL_SLUG_RE.test(slug)) return null;
+    const obj = raw as Record<string, unknown>;
+    const kind: PointsShopItemKind | null = obj.kind === 'frame' || obj.kind === 'banner' || obj.kind === 'title'
+        ? obj.kind
+        : null;
+    if (!kind) return null;
+    const nameZh = typeof obj.nameZh === 'string' ? cleanHonorText(obj.nameZh, 32) : '';
+    const nameEn = typeof obj.nameEn === 'string' ? cleanHonorText(obj.nameEn, 48) : '';
+    if (!nameZh && !nameEn) return null;
+    const cost = typeof obj.cost === 'number' && Number.isFinite(obj.cost)
+        ? Math.max(0, Math.min(MAX_SHOP_ITEM_COST, Math.floor(obj.cost)))
+        : 200;
+    const assetFileName = typeof obj.assetFileName === 'string' && SAFE_SHOP_ASSET_NAME_RE.test(obj.assetFileName)
+        ? obj.assetFileName
+        : null;
+    if ((kind === 'frame' || kind === 'banner') && !assetFileName) return null;
+    const rarityTag: ShopRarityTag = typeof obj.rarityTag === 'string' && SHOP_RARITY_TAG_SET.has(obj.rarityTag)
+        ? obj.rarityTag as ShopRarityTag
+        : 'featured';
+    const badgeTextZh = typeof obj.badgeTextZh === 'string' ? cleanHonorText(obj.badgeTextZh, 16) || null : null;
+    const badgeTextEn = typeof obj.badgeTextEn === 'string' ? cleanHonorText(obj.badgeTextEn, 24) || null : null;
+    const titleZh = kind === 'title'
+        ? (typeof obj.titleZh === 'string' ? cleanHonorText(obj.titleZh, 20) : '') || (nameZh || nameEn)
+        : undefined;
+    const titleEn = kind === 'title'
+        ? (typeof obj.titleEn === 'string' ? cleanHonorText(obj.titleEn, 32) : '') || (nameEn || nameZh)
+        : undefined;
+    return {
+        id: id as `shop_item:custom_${string}`,
+        slug,
+        kind,
+        cost,
+        nameZh: nameZh || nameEn,
+        nameEn: nameEn || nameZh,
+        descriptionZh: typeof obj.descriptionZh === 'string' ? cleanHonorText(obj.descriptionZh, 160) : '',
+        descriptionEn: typeof obj.descriptionEn === 'string' ? cleanHonorText(obj.descriptionEn, 200) : '',
+        cosmeticId: customShopCosmeticId(kind, slug),
+        ...(titleZh ? { titleZh } : {}),
+        ...(titleEn ? { titleEn } : {}),
+        badgeTextZh,
+        badgeTextEn,
+        rarityTag,
+        assetFileName,
+        frameScale: clampFrameScale(obj.frameScale),
+        frameOffsetY: clampFrameOffsetY(obj.frameOffsetY),
+        hidden: obj.hidden === true,
+        sortOrder: typeof obj.sortOrder === 'number' && Number.isFinite(obj.sortOrder)
+            ? Math.max(-1000, Math.min(10000, Math.floor(obj.sortOrder)))
+            : 100,
+        createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? Math.floor(obj.createdAt) : 0,
+        createdBy: typeof obj.createdBy === 'string' && obj.createdBy.trim() ? obj.createdBy.trim() : null,
+    };
+}
+
+function toPublicCustomShopItem(stored: StoredCustomShopItem): PointsShopItemDef {
+    return {
+        id: stored.id,
+        kind: stored.kind,
+        cost: stored.cost,
+        nameZh: stored.nameZh,
+        nameEn: stored.nameEn,
+        descriptionZh: stored.descriptionZh,
+        descriptionEn: stored.descriptionEn,
+        cosmeticId: stored.cosmeticId,
+        ...(stored.titleZh ? { titleZh: stored.titleZh } : {}),
+        ...(stored.titleEn ? { titleEn: stored.titleEn } : {}),
+        custom: true,
+        badgeTextZh: stored.badgeTextZh,
+        badgeTextEn: stored.badgeTextEn,
+        rarityTag: stored.rarityTag,
+        assetUrl: stored.assetFileName ? shopAssetUrl(stored.assetFileName) : null,
+        frameScale: stored.frameScale,
+        frameOffsetY: stored.frameOffsetY,
+        hidden: stored.hidden,
+        sortOrder: stored.sortOrder,
+        createdAt: stored.createdAt,
+        createdBy: stored.createdBy,
+    };
 }
 
 function sanitizeStoredSpecialMedal(id: string, raw: unknown): SpecialMedalDef | null {
@@ -366,6 +512,21 @@ function readStrict(): StoredHonorsFile {
             if (clean) file.customMedals[clean.id] = clean;
         }
     }
+    if (parsed.customShopItems && typeof parsed.customShopItems === 'object' && !Array.isArray(parsed.customShopItems)) {
+        for (const [id, raw] of Object.entries(parsed.customShopItems as Record<string, unknown>)) {
+            const clean = sanitizeStoredCustomShopItem(id, raw);
+            if (clean) file.customShopItems[clean.id] = clean;
+        }
+    }
+    if (Array.isArray(parsed.hiddenBuiltinShopItemIds)) {
+        const seenHidden = new Set<string>();
+        for (const entry of parsed.hiddenBuiltinShopItemIds) {
+            if (typeof entry === 'string' && POINTS_SHOP_ITEM_BY_ID.has(entry) && !seenHidden.has(entry)) {
+                seenHidden.add(entry);
+                file.hiddenBuiltinShopItemIds.push(entry);
+            }
+        }
+    }
     if (parsed.members && typeof parsed.members === 'object' && !Array.isArray(parsed.members)) {
         for (const [accountId, raw] of Object.entries(parsed.members as Record<string, unknown>)) {
             if (!accountId.trim()) continue;
@@ -427,11 +588,30 @@ export function listAllSpecialMedals(state?: StoredHonorsFile): SpecialMedalDef[
     return [...BUILTIN_SPECIAL_MEDALS, ...custom];
 }
 
+export function listAllShopItems(state?: StoredHonorsFile): PointsShopItemDef[] {
+    const file = state ?? readForDisplay();
+    const hiddenSet = new Set(file.hiddenBuiltinShopItemIds);
+    const custom = Object.values(file.customShopItems)
+        .sort((a, b) => (b.sortOrder - a.sortOrder) || (b.createdAt - a.createdAt) || a.id.localeCompare(b.id))
+        .map(toPublicCustomShopItem);
+    const builtins = POINTS_SHOP_ITEMS.map((item) => (
+        hiddenSet.has(item.id) ? { ...item, hidden: true } : { ...item, hidden: false }
+    ));
+    return [...custom, ...builtins];
+}
+
+export function buildShopItemMap(items: readonly PointsShopItemDef[]): Map<string, PointsShopItemDef> {
+    return new Map(items.map((item) => [item.id, item]));
+}
+
 export function buildSpecialMedalMap(medals: readonly SpecialMedalDef[]): Map<string, SpecialMedalDef> {
     return new Map(medals.map((m) => [m.id, m]));
 }
 
-export function listAllTitles(medals: readonly SpecialMedalDef[]): HonorTitleDef[] {
+export function listAllTitles(
+    medals: readonly SpecialMedalDef[],
+    shopItems: readonly PointsShopItemDef[] = POINTS_SHOP_ITEMS,
+): HonorTitleDef[] {
     const list: HonorTitleDef[] = BUILTIN_TIER_TITLES.map(({ minTierLevel: _min, ...rest }) => rest);
     for (const ach of PERMANENT_ACHIEVEMENTS) {
         if (ach.titleId && ach.titleZh && ach.titleEn) {
@@ -457,7 +637,7 @@ export function listAllTitles(medals: readonly SpecialMedalDef[]): HonorTitleDef
             });
         }
     }
-    for (const item of POINTS_SHOP_ITEMS) {
+    for (const item of shopItems) {
         if (item.kind === 'title') {
             list.push({
                 id: item.cosmeticId,
@@ -487,11 +667,12 @@ export function computeUnlockedBadgeIds(
     return unlocked;
 }
 
-/** Computes every currently unlocked custom avatar frame ID (`honor:*` and redeemed `shop:frame_*`). */
+/** Computes every currently unlocked custom avatar frame ID (`honor:*`, `shop:frame_*`, and `shop:custom_frame_*`). */
 export function computeUnlockedCustomFrameIds(
     record: StoredMemberHonorRecord | undefined,
     medalMap: ReadonlyMap<string, SpecialMedalDef>,
     currentTierLevel = 1,
+    shopItemMap: ReadonlyMap<string, PointsShopItemDef> = POINTS_SHOP_ITEM_BY_ID,
 ): Set<string> {
     const unlocked = new Set<string>();
     const tier = Math.max(1, record?.highestTierLevel ?? 1, currentTierLevel);
@@ -514,8 +695,11 @@ export function computeUnlockedCustomFrameIds(
             }
         }
         for (const itemId of Object.keys(record.redeemedItems)) {
-            const item = POINTS_SHOP_ITEM_BY_ID.get(itemId);
-            if (item?.kind === 'frame' && SHOP_FRAME_ID_SET.has(item.cosmeticId)) {
+            const item = shopItemMap.get(itemId);
+            if (
+                item?.kind === 'frame'
+                && (SHOP_FRAME_ID_SET.has(item.cosmeticId) || SAFE_CUSTOM_SHOP_FRAME_ID_RE.test(item.cosmeticId))
+            ) {
                 unlocked.add(item.cosmeticId);
             }
         }
@@ -523,13 +707,19 @@ export function computeUnlockedCustomFrameIds(
     return unlocked;
 }
 
-export function computeUnlockedBannerIds(record: StoredMemberHonorRecord | undefined): Set<ShopBannerId> {
-    const unlocked = new Set<ShopBannerId>();
+export function computeUnlockedBannerIds(
+    record: StoredMemberHonorRecord | undefined,
+    shopItemMap: ReadonlyMap<string, PointsShopItemDef> = POINTS_SHOP_ITEM_BY_ID,
+): Set<PublicBannerId> {
+    const unlocked = new Set<PublicBannerId>();
     if (!record) return unlocked;
     for (const itemId of Object.keys(record.redeemedItems)) {
-        const item = POINTS_SHOP_ITEM_BY_ID.get(itemId);
-        if (item?.kind === 'banner' && SHOP_BANNER_ID_SET.has(item.cosmeticId)) {
-            unlocked.add(item.cosmeticId as ShopBannerId);
+        const item = shopItemMap.get(itemId);
+        if (
+            item?.kind === 'banner'
+            && (SHOP_BANNER_ID_SET.has(item.cosmeticId) || SAFE_CUSTOM_SHOP_BANNER_ID_RE.test(item.cosmeticId))
+        ) {
+            unlocked.add(item.cosmeticId as PublicBannerId);
         }
     }
     return unlocked;
@@ -539,6 +729,7 @@ export function computeUnlockedTitleIds(
     record: StoredMemberHonorRecord | undefined,
     medalMap: ReadonlyMap<string, SpecialMedalDef>,
     currentTierLevel = 1,
+    shopItemMap: ReadonlyMap<string, PointsShopItemDef> = POINTS_SHOP_ITEM_BY_ID,
 ): Set<string> {
     const unlocked = new Set<string>();
     const tier = Math.max(1, record?.highestTierLevel ?? 1, currentTierLevel);
@@ -557,7 +748,7 @@ export function computeUnlockedTitleIds(
             }
         }
         for (const itemId of Object.keys(record.redeemedItems)) {
-            const item = POINTS_SHOP_ITEM_BY_ID.get(itemId);
+            const item = shopItemMap.get(itemId);
             if (item?.kind === 'title') {
                 unlocked.add(item.cosmeticId);
             }
@@ -576,18 +767,20 @@ export function computeMemberWallet(record: StoredMemberHonorRecord | undefined)
     };
 }
 
-/** Resolves public cosmetics safely: any revoked/locked frame, badge, title or banner degrades cleanly. */
+/** Resolves public cosmetics safely: any revoked/locked/deleted frame, badge, title or banner degrades cleanly. */
 export function resolveMemberCosmetics(
     record: StoredMemberHonorRecord | undefined,
     medals: readonly SpecialMedalDef[],
     currentTierLevel = 1,
+    shopItems: readonly PointsShopItemDef[] = POINTS_SHOP_ITEMS,
 ): ResolvedMemberCosmetics {
     const medalMap = buildSpecialMedalMap(medals);
+    const shopItemMap = buildShopItemMap(shopItems);
     const unlockedBadges = computeUnlockedBadgeIds(record, medalMap);
-    const unlockedFrames = computeUnlockedCustomFrameIds(record, medalMap, currentTierLevel);
-    const unlockedTitles = computeUnlockedTitleIds(record, medalMap, currentTierLevel);
-    const unlockedBanners = computeUnlockedBannerIds(record);
-    const titleMap = new Map(listAllTitles(medals).map((t) => [t.id, t]));
+    const unlockedFrames = computeUnlockedCustomFrameIds(record, medalMap, currentTierLevel, shopItemMap);
+    const unlockedTitles = computeUnlockedTitleIds(record, medalMap, currentTierLevel, shopItemMap);
+    const unlockedBanners = computeUnlockedBannerIds(record, shopItemMap);
+    const titleMap = new Map(listAllTitles(medals, shopItems).map((t) => [t.id, t]));
     const raw = record?.cosmetics ?? defaultCosmetics();
 
     const frameId = isFreePublicFrameId(raw.frameId)
@@ -604,8 +797,8 @@ export function resolveMemberCosmetics(
         }
     }
     const titleDef = raw.titleId && unlockedTitles.has(raw.titleId) ? titleMap.get(raw.titleId) ?? null : null;
-    const bannerId = raw.bannerId && unlockedBanners.has(raw.bannerId as ShopBannerId)
-        ? raw.bannerId as ShopBannerId
+    const bannerId = raw.bannerId && unlockedBanners.has(raw.bannerId as PublicBannerId)
+        ? raw.bannerId as PublicBannerId
         : null;
     return {
         frameId,
@@ -728,8 +921,22 @@ export const honorStore = {
         return HONOR_FRAMES;
     },
 
-    listShopItems(): ReadonlyArray<PointsShopItemDef> {
-        return POINTS_SHOP_ITEMS;
+    listShopItems(): PointsShopItemDef[] {
+        return listAllShopItems(readForDisplay());
+    },
+
+    findShopAsset(fileName: string): boolean {
+        if (!SAFE_SHOP_ASSET_NAME_RE.test(fileName)) return false;
+        const state = readForDisplay();
+        for (const item of Object.values(state.customShopItems)) {
+            if (item.assetFileName === fileName) return true;
+        }
+        return false;
+    },
+
+    readShopAsset(fileName: string): { data: Buffer; mimeType: ShopAssetMime } | null {
+        if (!this.findShopAsset(fileName)) return null;
+        return readShopAssetFile(fileName);
     },
 
     /**
@@ -791,18 +998,22 @@ export const honorStore = {
         wallet: MemberPointsWallet;
         cosmetics: ResolvedMemberCosmetics;
     } {
-        const item = POINTS_SHOP_ITEM_BY_ID.get(input.itemId);
-        if (!item) {
-            throw new AccessError(404, 'shop_item_not_found', '找不到该积分兑换商品');
-        }
         const existing = readStrict();
         if (!existing.communityConfig.honorsEnabled || !existing.communityConfig.pointsShopEnabled) {
             throw new AccessError(403, 'feature_disabled', '管理员已关闭积分兑换商店');
+        }
+        const allShopItems = listAllShopItems(existing);
+        const item = buildShopItemMap(allShopItems).get(input.itemId);
+        if (!item) {
+            throw new AccessError(404, 'shop_item_not_found', '找不到该积分兑换商品');
         }
         const next = structuredClone(existing);
         const record = next.members[input.accountId] ?? emptyMemberRecord();
         if (record.redeemedItems[item.id]) {
             throw new AccessError(409, 'already_owned', '您已拥有该商品，无需重复兑换');
+        }
+        if (item.hidden) {
+            throw new AccessError(400, 'shop_item_hidden', '该商品已下架，暂不可兑换');
         }
         const wallet = computeMemberWallet(record);
         if (wallet.availablePoints < item.cost) {
@@ -820,10 +1031,11 @@ export const honorStore = {
         next.updatedAt = input.nowMs;
         writeAtomic(next);
         const medals = listAllSpecialMedals(next);
+        const nextShopItems = listAllShopItems(next);
         return {
             item,
             wallet: computeMemberWallet(record),
-            cosmetics: resolveMemberCosmetics(record, medals, record.highestTierLevel),
+            cosmetics: resolveMemberCosmetics(record, medals, record.highestTierLevel, nextShopItems),
         };
     },
 
@@ -841,15 +1053,17 @@ export const honorStore = {
         const next = structuredClone(existing);
         const medals = listAllSpecialMedals(next);
         const medalMap = buildSpecialMedalMap(medals);
+        const shopItems = listAllShopItems(next);
+        const shopItemMap = buildShopItemMap(shopItems);
         const record = next.members[input.accountId] ?? emptyMemberRecord();
         if (input.currentTierLevel && input.currentTierLevel > record.highestTierLevel) {
             record.highestTierLevel = Math.min(5, Math.max(1, Math.floor(input.currentTierLevel)));
         }
 
         const unlockedBadges = computeUnlockedBadgeIds(record, medalMap);
-        const unlockedFrames = computeUnlockedCustomFrameIds(record, medalMap, record.highestTierLevel);
-        const unlockedTitles = computeUnlockedTitleIds(record, medalMap, record.highestTierLevel);
-        const unlockedBanners = computeUnlockedBannerIds(record);
+        const unlockedFrames = computeUnlockedCustomFrameIds(record, medalMap, record.highestTierLevel, shopItemMap);
+        const unlockedTitles = computeUnlockedTitleIds(record, medalMap, record.highestTierLevel, shopItemMap);
+        const unlockedBanners = computeUnlockedBannerIds(record, shopItemMap);
 
         const nextCosmetics: MemberCosmetics = { ...record.cosmetics, showcaseBadgeIds: [...record.cosmetics.showcaseBadgeIds] };
 
@@ -896,7 +1110,7 @@ export const honorStore = {
                 if (!isValidBannerId(input.bannerId)) {
                     throw new AccessError(400, 'invalid_banner', '无效的名片横幅标识');
                 }
-                if (!unlockedBanners.has(input.bannerId as ShopBannerId)) {
+                if (!unlockedBanners.has(input.bannerId as PublicBannerId)) {
                     throw new AccessError(403, 'cosmetic_locked', '该名片横幅尚未在积分商店兑换');
                 }
             }
@@ -907,7 +1121,237 @@ export const honorStore = {
         next.members[input.accountId] = record;
         next.updatedAt = input.nowMs;
         writeAtomic(next);
-        return resolveMemberCosmetics(record, medals, record.highestTierLevel);
+        return resolveMemberCosmetics(record, medals, record.highestTierLevel, shopItems);
+    },
+
+    createCustomShopItem(input: {
+        actorId: string;
+        slug: string;
+        kind: PointsShopItemKind;
+        cost: number;
+        nameZh: string;
+        nameEn?: string;
+        descriptionZh?: string;
+        descriptionEn?: string;
+        titleZh?: string | null;
+        titleEn?: string | null;
+        badgeTextZh?: string | null;
+        badgeTextEn?: string | null;
+        rarityTag?: ShopRarityTag;
+        frameScale?: number;
+        frameOffsetY?: number;
+        hidden?: boolean;
+        sortOrder?: number;
+        image?: { mimeType: ShopAssetMime; base64: string } | null;
+        nowMs: number;
+    }): PointsShopItemDef {
+        const slug = input.slug.trim().toLowerCase();
+        if (!SAFE_MEDAL_SLUG_RE.test(slug)) {
+            throw new AccessError(400, 'invalid_slug', '商品标识需为 2-40 位小写字母、数字、下划线或短横线');
+        }
+        const id = `shop_item:custom_${slug}` as `shop_item:custom_${string}`;
+        const existing = readStrict();
+        if (existing.customShopItems[id]) {
+            throw new AccessError(409, 'shop_item_exists', '已存在同标识的自定义商品');
+        }
+        if (Object.keys(existing.customShopItems).length >= MAX_CUSTOM_SHOP_ITEMS) {
+            throw new AccessError(400, 'shop_item_limit', `最多创建 ${MAX_CUSTOM_SHOP_ITEMS} 个自定义积分商品`);
+        }
+        const nameZh = cleanHonorText(input.nameZh, 32);
+        const nameEn = cleanHonorText(input.nameEn || input.nameZh, 48);
+        if (!nameZh) throw new AccessError(400, 'invalid_input', '请填写商品名称');
+        if ((input.kind === 'frame' || input.kind === 'banner') && !input.image) {
+            throw new AccessError(400, 'asset_required', '自定义头像框和横幅必须上传图片素材');
+        }
+        const cost = Math.max(0, Math.min(MAX_SHOP_ITEM_COST, Math.floor(input.cost)));
+        const writtenAsset = (input.kind === 'frame' || input.kind === 'banner') && input.image
+            ? writeShopAssetFile(input.image)
+            : null;
+        const stored: StoredCustomShopItem = {
+            id,
+            slug,
+            kind: input.kind,
+            cost,
+            nameZh,
+            nameEn: nameEn || nameZh,
+            descriptionZh: cleanHonorText(input.descriptionZh ?? '', 160),
+            descriptionEn: cleanHonorText(input.descriptionEn ?? input.descriptionZh ?? '', 200),
+            cosmeticId: customShopCosmeticId(input.kind, slug),
+            ...(input.kind === 'title' ? {
+                titleZh: cleanHonorText(input.titleZh || nameZh, 20) || nameZh,
+                titleEn: cleanHonorText(input.titleEn || nameEn || nameZh, 32) || nameEn || nameZh,
+            } : {}),
+            badgeTextZh: input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : null,
+            badgeTextEn: input.badgeTextEn ? cleanHonorText(input.badgeTextEn, 24) || null : null,
+            rarityTag: input.rarityTag && SHOP_RARITY_TAG_SET.has(input.rarityTag) ? input.rarityTag : 'featured',
+            assetFileName: writtenAsset?.fileName ?? null,
+            frameScale: clampFrameScale(input.frameScale),
+            frameOffsetY: clampFrameOffsetY(input.frameOffsetY),
+            hidden: Boolean(input.hidden),
+            sortOrder: typeof input.sortOrder === 'number' && Number.isFinite(input.sortOrder)
+                ? Math.max(-1000, Math.min(10000, Math.floor(input.sortOrder)))
+                : 100,
+            createdAt: input.nowMs,
+            createdBy: input.actorId,
+        };
+        const next = structuredClone(existing);
+        next.customShopItems[id] = stored;
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.actorId,
+            action: 'create_shop_item',
+            medalId: id,
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        try {
+            writeAtomic(next);
+        } catch (err) {
+            if (writtenAsset) unlinkShopAssetFile(writtenAsset.fileName);
+            throw err;
+        }
+        return toPublicCustomShopItem(stored);
+    },
+
+    updateCustomShopItem(input: {
+        actorId: string;
+        itemId: string;
+        cost?: number;
+        nameZh?: string;
+        nameEn?: string;
+        descriptionZh?: string;
+        descriptionEn?: string;
+        titleZh?: string | null;
+        titleEn?: string | null;
+        badgeTextZh?: string | null;
+        badgeTextEn?: string | null;
+        rarityTag?: ShopRarityTag;
+        frameScale?: number;
+        frameOffsetY?: number;
+        hidden?: boolean;
+        sortOrder?: number;
+        image?: { mimeType: ShopAssetMime; base64: string } | null;
+        nowMs: number;
+    }): PointsShopItemDef {
+        const existing = readStrict();
+        const current = existing.customShopItems[input.itemId];
+        if (!current) throw new AccessError(404, 'shop_item_not_found', '找不到该自定义商品');
+
+        const writtenAsset = (current.kind === 'frame' || current.kind === 'banner') && input.image
+            ? writeShopAssetFile(input.image)
+            : null;
+        const oldAssetFileName = writtenAsset ? current.assetFileName : null;
+
+        const nextNameZh = input.nameZh !== undefined ? (cleanHonorText(input.nameZh, 32) || current.nameZh) : current.nameZh;
+        const nextNameEn = input.nameEn !== undefined ? (cleanHonorText(input.nameEn, 48) || current.nameEn) : current.nameEn;
+        const updated: StoredCustomShopItem = {
+            ...current,
+            ...(input.cost !== undefined ? { cost: Math.max(0, Math.min(MAX_SHOP_ITEM_COST, Math.floor(input.cost))) } : {}),
+            nameZh: nextNameZh,
+            nameEn: nextNameEn,
+            ...(input.descriptionZh !== undefined ? { descriptionZh: cleanHonorText(input.descriptionZh, 160) } : {}),
+            ...(input.descriptionEn !== undefined ? { descriptionEn: cleanHonorText(input.descriptionEn, 200) } : {}),
+            ...(current.kind === 'title' && input.titleZh !== undefined
+                ? { titleZh: cleanHonorText(input.titleZh || nextNameZh, 20) || nextNameZh }
+                : {}),
+            ...(current.kind === 'title' && input.titleEn !== undefined
+                ? { titleEn: cleanHonorText(input.titleEn || nextNameEn, 32) || nextNameEn }
+                : {}),
+            ...(input.badgeTextZh !== undefined ? { badgeTextZh: input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : null } : {}),
+            ...(input.badgeTextEn !== undefined ? { badgeTextEn: input.badgeTextEn ? cleanHonorText(input.badgeTextEn, 24) || null : null } : {}),
+            ...(input.rarityTag !== undefined && SHOP_RARITY_TAG_SET.has(input.rarityTag) ? { rarityTag: input.rarityTag } : {}),
+            ...(input.frameScale !== undefined ? { frameScale: clampFrameScale(input.frameScale) } : {}),
+            ...(input.frameOffsetY !== undefined ? { frameOffsetY: clampFrameOffsetY(input.frameOffsetY) } : {}),
+            ...(input.hidden !== undefined ? { hidden: Boolean(input.hidden) } : {}),
+            ...(input.sortOrder !== undefined ? { sortOrder: Math.max(-1000, Math.min(10000, Math.floor(input.sortOrder))) } : {}),
+            ...(writtenAsset ? { assetFileName: writtenAsset.fileName } : {}),
+        };
+        const next = structuredClone(existing);
+        next.customShopItems[input.itemId] = updated;
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.actorId,
+            action: 'update_shop_item',
+            medalId: input.itemId,
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        try {
+            writeAtomic(next);
+        } catch (err) {
+            if (writtenAsset) unlinkShopAssetFile(writtenAsset.fileName);
+            throw err;
+        }
+        if (oldAssetFileName && oldAssetFileName !== writtenAsset?.fileName) {
+            unlinkShopAssetFile(oldAssetFileName);
+        }
+        return toPublicCustomShopItem(updated);
+    },
+
+    deleteCustomShopItem(input: { actorId: string; itemId: string; nowMs: number }): { refundedOwners: number } {
+        const existing = readStrict();
+        const current = existing.customShopItems[input.itemId];
+        if (!current) throw new AccessError(404, 'shop_item_not_found', '找不到该自定义商品');
+
+        const next = structuredClone(existing);
+        delete next.customShopItems[input.itemId];
+        const remainingMedals = listAllSpecialMedals(next);
+        const remainingShopItems = listAllShopItems(next);
+        let refundedOwners = 0;
+        for (const record of Object.values(next.members)) {
+            const owned = record.redeemedItems[input.itemId];
+            if (owned) {
+                refundedOwners += 1;
+                delete record.redeemedItems[input.itemId];
+                record.spentPoints = Math.max(0, record.spentPoints - Math.max(0, Math.floor(owned.cost || 0)));
+            }
+            const resolved = resolveMemberCosmetics(record, remainingMedals, record.highestTierLevel, remainingShopItems);
+            record.cosmetics = {
+                frameId: resolved.frameId,
+                featuredBadgeId: resolved.featuredBadgeId,
+                showcaseBadgeIds: resolved.showcaseBadgeIds,
+                titleId: resolved.titleId,
+                bannerId: resolved.bannerId,
+            };
+        }
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.actorId,
+            action: 'delete_shop_item',
+            medalId: input.itemId,
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        writeAtomic(next);
+        if (current.assetFileName) unlinkShopAssetFile(current.assetFileName);
+        return { refundedOwners };
+    },
+
+    setBuiltinShopItemHidden(input: { actorId: string; itemId: string; hidden: boolean; nowMs: number }): { itemId: string; hidden: boolean } {
+        if (!POINTS_SHOP_ITEM_BY_ID.has(input.itemId)) {
+            throw new AccessError(404, 'shop_item_not_found', '找不到该内置积分商品');
+        }
+        const existing = readStrict();
+        const next = structuredClone(existing);
+        const set = new Set(next.hiddenBuiltinShopItemIds);
+        if (input.hidden) set.add(input.itemId);
+        else set.delete(input.itemId);
+        next.hiddenBuiltinShopItemIds = [...set];
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.actorId,
+            action: 'toggle_builtin_shop_item',
+            medalId: input.itemId,
+            note: input.hidden ? 'hidden' : 'visible',
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        writeAtomic(next);
+        return { itemId: input.itemId, hidden: input.hidden };
     },
 
     createSpecialMedal(input: {
@@ -1015,9 +1459,10 @@ export const honorStore = {
         next.customMedals[input.medalId] = updated;
         if (input.grantsFrameId !== undefined || input.titleZh !== undefined || input.titleEn !== undefined) {
             const allMedals = listAllSpecialMedals(next);
+            const allShopItems = listAllShopItems(next);
             for (const record of Object.values(next.members)) {
                 if (!record.specialGrants[input.medalId]) continue;
-                const resolved = resolveMemberCosmetics(record, allMedals, record.highestTierLevel);
+                const resolved = resolveMemberCosmetics(record, allMedals, record.highestTierLevel, allShopItems);
                 record.cosmetics = {
                     frameId: resolved.frameId,
                     featuredBadgeId: resolved.featuredBadgeId,
@@ -1051,9 +1496,10 @@ export const honorStore = {
         const next = structuredClone(existing);
         delete next.customMedals[input.medalId];
         const remainingMedals = listAllSpecialMedals(next);
+        const allShopItems = listAllShopItems(next);
         for (const record of Object.values(next.members)) {
             delete record.specialGrants[input.medalId];
-            const resolved = resolveMemberCosmetics(record, remainingMedals, record.highestTierLevel);
+            const resolved = resolveMemberCosmetics(record, remainingMedals, record.highestTierLevel, allShopItems);
             record.cosmetics = {
                 frameId: resolved.frameId,
                 featuredBadgeId: resolved.featuredBadgeId,
@@ -1135,7 +1581,7 @@ export const honorStore = {
         const next = structuredClone(existing);
         const record = next.members[input.accountId]!;
         delete record.specialGrants[input.medalId];
-        const resolved = resolveMemberCosmetics(record, medals, record.highestTierLevel);
+        const resolved = resolveMemberCosmetics(record, medals, record.highestTierLevel, listAllShopItems(next));
         record.cosmetics = {
             frameId: resolved.frameId,
             featuredBadgeId: resolved.featuredBadgeId,

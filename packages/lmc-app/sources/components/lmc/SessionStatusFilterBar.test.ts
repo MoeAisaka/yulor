@@ -71,6 +71,7 @@ vi.mock('./lmcColors', () => ({
         subtle: '#F3F4F6',
         tertiary: '#9CA3AF',
     }),
+    withAlpha: (color: string, alpha: number) => `${color}/${alpha}`,
 }));
 
 vi.mock('./elevation', () => ({
@@ -110,7 +111,7 @@ describe('SessionStatusFilterBar sort integration', () => {
         act(() => {
             root.render(React.createElement(SessionStatusFilterBar, {
                 value: 'all',
-                counts: { all: 5, ready: 3, attention: 1, working: 1 },
+                counts: { all: 5, starred: 2, ready: 3, attention: 1, working: 1 },
                 onChange,
                 sortMode: 'manual',
                 onSortChange,
@@ -153,7 +154,7 @@ describe('SessionStatusFilterBar sort integration', () => {
         act(() => {
             root.render(React.createElement(SessionStatusFilterBar, {
                 value: 'all',
-                counts: { all: 2, ready: 2, attention: 0, working: 0 },
+                counts: { all: 2, starred: 1, ready: 2, attention: 0, working: 0 },
                 onChange,
                 sortMode: 'recent',
                 onSortChange,
@@ -196,7 +197,7 @@ describe('SessionStatusFilterBar sort integration', () => {
     it('opens and closes at once when motion is off', () => {
         document.documentElement.setAttribute('data-lmc-motion', 'off');
         act(() => {
-            root.render(React.createElement(SessionStatusFilterBar, { value: 'all', counts: { all: 1, ready: 1, attention: 0, working: 0 }, onChange: vi.fn() }));
+            root.render(React.createElement(SessionStatusFilterBar, { value: 'all', counts: { all: 1, starred: 0, ready: 1, attention: 0, working: 0 }, onChange: vi.fn() }));
         });
         const trigger = container.querySelector<HTMLButtonElement>('[data-testid="session-status-filter-trigger"]')!;
         act(() => { trigger.click(); });
@@ -210,7 +211,7 @@ describe('SessionStatusFilterBar sort integration', () => {
         act(() => {
             root.render(React.createElement(SessionStatusFilterBar, {
                 value: 'all',
-                counts: { all: 1, ready: 1, attention: 0, working: 0 },
+                counts: { all: 1, starred: 0, ready: 1, attention: 0, working: 0 },
                 onChange: vi.fn(),
             }));
         });
@@ -222,7 +223,7 @@ describe('SessionStatusFilterBar sort integration', () => {
         const render = (value: 'all' | 'ready') => act(() => {
             root.render(React.createElement(SessionStatusFilterBar, {
                 value,
-                counts: { all: 5, ready: 3, attention: 1, working: 1 },
+                counts: { all: 5, starred: 1, ready: 3, attention: 1, working: 1 },
                 onChange,
                 sortMode: 'manual',
                 onSortChange: vi.fn(),
@@ -253,7 +254,7 @@ describe('SessionStatusFilterBar sort integration', () => {
     it('unfolds the filter pill and folds it away still naming the filter it cleared', () => {
         const render = (value: 'all' | 'ready') => act(() => {
             root.render(React.createElement(SessionStatusFilterBar, {
-                value, counts: { all: 5, ready: 3, attention: 1, working: 1 }, onChange: vi.fn(), leading: React.createElement('i'),
+                value, counts: { all: 5, starred: 1, ready: 3, attention: 1, working: 1 }, onChange: vi.fn(), leading: React.createElement('i'),
             }));
         });
         const fold = () => container.querySelector('[data-collapsed]');

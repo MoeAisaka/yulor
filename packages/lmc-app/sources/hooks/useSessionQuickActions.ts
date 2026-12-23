@@ -18,6 +18,7 @@ import { useLmcAction } from '@/hooks/useLmcAction';
 import { canOpenInNewTab, openInNewTab, sessionTabPath } from '@/utils/lmc/openInNewTab';
 import { closeSplitView, openSessionInSplitView, SPLIT_PANE_MIN_WIDTH } from '@/utils/lmc/splitPane';
 import { isSessionLocked, toggleLockedSessionId, useLockedChatsStore } from '@/utils/lmc/lockedChats';
+import { getStarredSessionCopy, isSessionStarred, removeStarredSessionId, toggleStarredSessionId } from '@/utils/lmc/starredSessions';
 import { openLockedChatsPinModal } from '@/components/lmc/LockedChatsPinModal';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { Modal } from '@/modal';
@@ -29,7 +30,7 @@ import { sync } from '@/sync/sync';
 import { resolveMessageModeMeta, UnsupportedPermissionModeError } from '@/sync/messageMeta';
 import { getSessionPolicyContext } from '@/sync/accountPolicyContext';
 import { getV21036Copy } from '@/utils/lmc/v21036Copy';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { LmcError } from '@/utils/errors';
 import { copySessionMetadataToClipboard, copySessionMetadataAndLogsToClipboard } from '@/utils/copySessionMetadataToClipboard';
 import { useSessionStatus } from '@/utils/sessionUtils';
@@ -193,8 +194,11 @@ export function useSessionQuickActions(
     const devModeEnabled = useLocalSetting('devModeEnabled');
     const splitSessionId = useLocalSetting('splitSessionId');
     const lockedSessionIds = useSetting('lockedSessionIds');
+    const starredSessionIds = useSetting('starredSessionIds');
     const lockedChatsPinHash = useSetting('lockedChatsPinHash');
     const isLocked = isSessionLocked(session.id, lockedSessionIds);
+    const isStarred = isSessionStarred(session.id, starredSessionIds);
+    const starCopy = getStarredSessionCopy(getCurrentLanguage());
     const continuationExperimentsEnabled = useSetting('expResumeSession');
     const resumeAvailability = React.useMemo(
         () => getResumeAvailability(session, machine, sessionStatus.isConnected),
@@ -382,6 +386,10 @@ export function useSessionQuickActions(
         }
         const deleted = await sessionDelete(session.id);
         if (!deleted.success) throw new LmcError(deleted.message || t('sessionInfo.failedToDeleteSession'), false);
+        const prunedStarred = removeStarredSessionId(storage.getState().settings?.starredSessionIds, session.id);
+        if (prunedStarred) {
+            sync.applySettings({ starredSessionIds: prunedStarred });
+        }
         if (splitSessionId === session.id) closeSplitView();
         onAfterDelete?.();
         if (wasViewing) router.replace('/');
@@ -469,6 +477,13 @@ export function useSessionQuickActions(
         }
     }, [splitSessionId, session.id]);
 
+    const toggleStarSession = React.useCallback(() => {
+        const current = storage.getState().settings?.starredSessionIds ?? [];
+        const { next, starred } = toggleStarredSessionId(current, session.id);
+        sync.applySettings({ starredSessionIds: next });
+        showToast(starred ? starCopy.starredToast : starCopy.unstarredToast, 'success');
+    }, [session.id, starCopy.starredToast, starCopy.unstarredToast]);
+
     const toggleLockSession = React.useCallback(() => {
         const applyToggle = () => {
             const current = storage.getState().settings.lockedSessionIds;
@@ -505,6 +520,12 @@ export function useSessionQuickActions(
 
     const actionItems = React.useMemo<SessionActionItem[]>(() => {
         const items: SessionActionItem[] = [
+            {
+                id: 'star-session',
+                icon: isStarred ? 'star' : 'star-outline',
+                label: isStarred ? starCopy.unstarAction : starCopy.starAction,
+                onPress: toggleStarSession,
+            },
             { id: 'rename', icon: 'pencil-outline', label: t('localFeatures.renameSession'), onPress: renameSession },
             { id: 'details', icon: 'information-circle-outline', label: t('profile.details'), onPress: openDetails },
         ];
@@ -617,6 +638,10 @@ export function useSessionQuickActions(
         windowWidth,
         isLocked,
         toggleLockSession,
+        isStarred,
+        toggleStarSession,
+        starCopy.starAction,
+        starCopy.unstarAction,
         isPeerIsolated,
         togglePeerIsolation,
     ]);
@@ -634,6 +659,9 @@ export function useSessionQuickActions(
     return {
         actionItems,
         showActionAlert,
+        isStarred,
+        toggleStarSession,
+        starLabel: isStarred ? starCopy.unstarAction : starCopy.starAction,
         archiveSession,
         archivingSession,
         deleteSession,

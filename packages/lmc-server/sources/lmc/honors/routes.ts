@@ -7,23 +7,34 @@ import { resolveCheerWeekKey, summarizeCheers } from '../leaderboard/cheerStore'
 import { resolveLeaderboardWindow, type LeaderboardMember } from '../leaderboard/board';
 import { invalidateLeaderboardBoardCache } from '../leaderboard/routes';
 import {
+    MAX_SHOP_ASSET_BASE64_LEN,
+    SAFE_SHOP_ASSET_NAME_RE,
+    SHOP_ASSET_MIMES,
+} from './assets';
+import {
     HONOR_FRAME_IDS,
     HONOR_FRAMES,
+    MAX_CUSTOM_FRAME_OFFSET_Y,
+    MAX_CUSTOM_FRAME_SCALE,
+    MAX_SHOP_ITEM_COST,
     MAX_SHOWCASE_BADGES,
+    MIN_CUSTOM_FRAME_OFFSET_Y,
+    MIN_CUSTOM_FRAME_SCALE,
     PERMANENT_ACHIEVEMENTS,
-    POINTS_SHOP_ITEMS,
     SAFE_MEDAL_SLUG_RE,
     SEASONAL_FRAME_SKINS,
+    SHOP_RARITY_TAGS,
     SPECIAL_MEDAL_CATEGORIES,
     SPECIAL_MEDAL_ICONS,
     SPECIAL_MEDAL_STYLES,
     type CommunityFeaturesConfig,
     type HonorFrameId,
     type PointsShopItemDef,
-    type ShopBannerId,
+    type PublicBannerId,
     type SpecialMedalDef,
 } from './catalog';
 import {
+    buildShopItemMap,
     buildSpecialMedalMap,
     computeGlobalRarity,
     computeMemberWallet,
@@ -32,6 +43,7 @@ import {
     computeUnlockedCustomFrameIds,
     computeUnlockedTitleIds,
     honorStore,
+    listAllShopItems,
     listAllSpecialMedals,
     listAllTitles,
     resolveMemberCosmetics,
@@ -75,7 +87,7 @@ export interface PublicMemberHonorView {
     featuredBadge: PublicShowcaseBadgeView | null;
     showcaseBadges: PublicShowcaseBadgeView[];
     equippedTitle: { id: string; zh: string; en: string } | null;
-    equippedBannerId: ShopBannerId | null;
+    equippedBannerId: PublicBannerId | null;
     totalUnlockedCount: number;
     cheerCount: number;
     cheeredByMe: boolean;
@@ -175,6 +187,55 @@ const updateMedalSchema = z.object({
 const grantMedalSchema = z.object({
     accountIds: z.array(z.string().trim().min(1).max(191)).min(1).max(500),
     note: z.union([z.string().trim().max(160), z.null()]).optional().default(null),
+}).strict();
+
+const shopAssetInputSchema = z.object({
+    mimeType: z.enum(SHOP_ASSET_MIMES),
+    base64: z.string().min(8).max(MAX_SHOP_ASSET_BASE64_LEN),
+}).strict();
+
+const createShopItemSchema = z.object({
+    slug: z.string().trim().toLowerCase().regex(SAFE_MEDAL_SLUG_RE),
+    kind: z.enum(['frame', 'banner', 'title']),
+    cost: z.coerce.number().int().min(0).max(MAX_SHOP_ITEM_COST),
+    nameZh: z.string().trim().min(1).max(32),
+    nameEn: z.string().trim().max(48).optional().default(''),
+    descriptionZh: z.string().trim().max(160).optional().default(''),
+    descriptionEn: z.string().trim().max(200).optional().default(''),
+    titleZh: z.union([z.string().trim().max(20), z.null()]).optional(),
+    titleEn: z.union([z.string().trim().max(32), z.null()]).optional(),
+    badgeTextZh: z.union([z.string().trim().max(16), z.null()]).optional().default(null),
+    badgeTextEn: z.union([z.string().trim().max(24), z.null()]).optional().default(null),
+    rarityTag: z.enum(SHOP_RARITY_TAGS).optional().default('featured'),
+    frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
+    frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
+    hidden: z.boolean().optional().default(false),
+    sortOrder: z.coerce.number().int().min(-1000).max(10000).optional().default(100),
+    image: shopAssetInputSchema.nullable().optional(),
+}).strict();
+
+const updateShopItemSchema = z.object({
+    cost: z.coerce.number().int().min(0).max(MAX_SHOP_ITEM_COST).optional(),
+    nameZh: z.string().trim().min(1).max(32).optional(),
+    nameEn: z.string().trim().min(1).max(48).optional(),
+    descriptionZh: z.string().trim().max(160).optional(),
+    descriptionEn: z.string().trim().max(200).optional(),
+    titleZh: z.union([z.string().trim().max(20), z.null()]).optional(),
+    titleEn: z.union([z.string().trim().max(32), z.null()]).optional(),
+    badgeTextZh: z.union([z.string().trim().max(16), z.null()]).optional(),
+    badgeTextEn: z.union([z.string().trim().max(24), z.null()]).optional(),
+    rarityTag: z.enum(SHOP_RARITY_TAGS).optional(),
+    frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
+    frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
+    hidden: z.boolean().optional(),
+    sortOrder: z.coerce.number().int().min(-1000).max(10000).optional(),
+    image: shopAssetInputSchema.nullable().optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one field must be provided',
+});
+
+const toggleBuiltinShopSchema = z.object({
+    hidden: z.boolean(),
 }).strict();
 
 const directoryQuerySchema = z.object({
@@ -280,7 +341,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                     achievements: PERMANENT_ACHIEVEMENTS,
                     specialMedals: listAllSpecialMedals(stateBefore),
                     honorFrames: HONOR_FRAMES,
-                    shopItems: POINTS_SHOP_ITEMS,
+                    shopItems: listAllShopItems(stateBefore),
                     seasonalFrameSkins: SEASONAL_FRAME_SKINS,
                     rarity: {},
                     members: {},
@@ -301,6 +362,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const state = honorStore.readForDisplay();
             const medals = listAllSpecialMedals(state);
             const medalMap = buildSpecialMedalMap(medals);
+            const allShopItems = listAllShopItems(state);
             const rarity = computeGlobalRarity(state, members.map((m) => m.id), medals);
             const currentWeekKey = resolveCheerWeekKey(nowMs, query.tzOffsetMinutes);
             const cheers = summarizeCheers({
@@ -311,7 +373,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const memberViews: Record<string, PublicMemberHonorView> = {};
             for (const member of members) {
                 const record = state.members[member.id];
-                const resolved = resolveMemberCosmetics(record, medals, record?.highestTierLevel ?? 1);
+                const resolved = resolveMemberCosmetics(record, medals, record?.highestTierLevel ?? 1, allShopItems);
                 const unlockedCount = computeUnlockedBadgeIds(record, medalMap).size;
                 const featuredBadge = resolved.featuredBadgeId ? toBadgeView(resolved.featuredBadgeId, record, rarity) : null;
                 const showcaseBadges = resolved.showcaseBadgeIds
@@ -343,7 +405,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 achievements: PERMANENT_ACHIEVEMENTS,
                 specialMedals: medals,
                 honorFrames: HONOR_FRAMES,
-                shopItems: POINTS_SHOP_ITEMS,
+                shopItems: allShopItems,
                 seasonalFrameSkins: SEASONAL_FRAME_SKINS,
                 rarity,
                 members: memberViews,
@@ -369,14 +431,28 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const state = honorStore.readForDisplay();
             const medals = listAllSpecialMedals(state);
             const medalMap = buildSpecialMedalMap(medals);
+            const allShopItems = listAllShopItems(state);
+            const shopItemMap = buildShopItemMap(allShopItems);
             const rarity = computeGlobalRarity(state, members.map((m) => m.id), medals);
             const record = state.members[actor.id];
             const highestTierLevel = record?.highestTierLevel ?? 1;
-            const resolved = resolveMemberCosmetics(record, medals, highestTierLevel);
-            const unlockedFrames = computeUnlockedCustomFrameIds(record, medalMap, highestTierLevel);
-            const unlockedTitles = computeUnlockedTitleIds(record, medalMap, highestTierLevel);
-            const unlockedBanners = computeUnlockedBannerIds(record);
+            const resolved = resolveMemberCosmetics(record, medals, highestTierLevel, allShopItems);
+            const unlockedFrames = computeUnlockedCustomFrameIds(record, medalMap, highestTierLevel, shopItemMap);
+            const unlockedTitles = computeUnlockedTitleIds(record, medalMap, highestTierLevel, shopItemMap);
+            const unlockedBanners = computeUnlockedBannerIds(record, shopItemMap);
             const wallet: MemberPointsWallet = computeMemberWallet(record);
+
+            // Hidden items leave the purchase shelf, but existing owners always retain them in wardrobe & inventory.
+            const visibleOrOwnedShopItems = allShopItems
+                .filter((item) => !item.hidden || Boolean(record?.redeemedItems[item.id]))
+                .map((item) => {
+                    const owned = record?.redeemedItems[item.id];
+                    return {
+                        ...item,
+                        owned: Boolean(owned),
+                        redeemedAt: owned?.redeemedAt ?? null,
+                    };
+                });
 
             return {
                 accountId: actor.id,
@@ -415,24 +491,19 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                     ...def,
                     unlocked: unlockedFrames.has(def.id),
                 })),
-                shopItems: POINTS_SHOP_ITEMS.map((item) => {
-                    const owned = record?.redeemedItems[item.id];
-                    return {
-                        ...item,
-                        owned: Boolean(owned),
-                        redeemedAt: owned?.redeemedAt ?? null,
-                    };
-                }),
-                banners: POINTS_SHOP_ITEMS.filter((item) => item.kind === 'banner').map((item) => ({
-                    id: item.cosmeticId as ShopBannerId,
+                shopItems: visibleOrOwnedShopItems,
+                banners: visibleOrOwnedShopItems.filter((item) => item.kind === 'banner').map((item) => ({
+                    id: item.cosmeticId as PublicBannerId,
                     shopItemId: item.id,
                     nameZh: item.nameZh,
                     nameEn: item.nameEn,
                     cost: item.cost,
-                    unlocked: unlockedBanners.has(item.cosmeticId as ShopBannerId),
+                    custom: Boolean(item.custom),
+                    assetUrl: item.assetUrl ?? null,
+                    unlocked: unlockedBanners.has(item.cosmeticId as PublicBannerId),
                 })),
                 seasonalFrameSkins: SEASONAL_FRAME_SKINS,
-                titles: listAllTitles(medals).map((def) => ({
+                titles: listAllTitles(medals, visibleOrOwnedShopItems).map((def) => ({
                     ...def,
                     unlocked: unlockedTitles.has(def.id),
                 })),
@@ -657,6 +728,132 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 nowMs: now(),
             });
             return { success: true, ...result };
+        });
+
+        /** Authenticated binary image serving for admin-uploaded custom shop frames and banners. */
+        scope.get<{ Params: { fileName: string } }>('/v1/lmc/honors/assets/:fileName', async (req, reply) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可访问装扮素材');
+            }
+            const fileName = req.params.fileName;
+            if (!SAFE_SHOP_ASSET_NAME_RE.test(fileName)) {
+                throw new AccessError(404, 'not_found', '装扮素材不存在');
+            }
+            const asset = honorStore.readShopAsset(fileName);
+            if (!asset) {
+                throw new AccessError(404, 'not_found', '装扮素材不存在');
+            }
+            reply
+                .header('Cache-Control', 'private, max-age=86400, immutable')
+                .header('X-Content-Type-Options', 'nosniff')
+                .header('Content-Security-Policy', "sandbox; default-src 'none'")
+                .type(asset.mimeType);
+            return asset.data;
+        });
+
+        /** Admin: lists all custom & built-in Points Shop items with ownership counts and hidden state. */
+        scope.get('/v1/lmc/honors/admin/shop', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const state = honorStore.readForDisplay();
+            const items = listAllShopItems(state);
+            const ownerCounts = new Map<string, number>();
+            for (const rec of Object.values(state.members)) {
+                for (const itemId of Object.keys(rec.redeemedItems)) {
+                    ownerCounts.set(itemId, (ownerCounts.get(itemId) ?? 0) + 1);
+                }
+            }
+            return {
+                communityConfig: state.communityConfig,
+                hiddenBuiltinIds: state.hiddenBuiltinShopItemIds,
+                items: items.map((item) => ({
+                    ...item,
+                    ownerCount: ownerCounts.get(item.id) ?? 0,
+                })),
+            };
+        });
+
+        /** Admin: creates a custom Points Shop item (frame/banner with PNG/WebP/GIF/JPEG upload, or custom title). */
+        scope.post('/v1/lmc/honors/admin/shop/items', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const body = createShopItemSchema.parse(req.body ?? {});
+            const item = honorStore.createCustomShopItem({
+                actorId: actor.id,
+                slug: body.slug,
+                kind: body.kind,
+                cost: body.cost,
+                nameZh: body.nameZh,
+                nameEn: body.nameEn,
+                descriptionZh: body.descriptionZh,
+                descriptionEn: body.descriptionEn,
+                titleZh: body.titleZh,
+                titleEn: body.titleEn,
+                badgeTextZh: body.badgeTextZh,
+                badgeTextEn: body.badgeTextEn,
+                rarityTag: body.rarityTag,
+                frameScale: body.frameScale,
+                frameOffsetY: body.frameOffsetY,
+                hidden: body.hidden,
+                sortOrder: body.sortOrder,
+                image: body.image ?? null,
+                nowMs: now(),
+            });
+            return { success: true, item };
+        });
+
+        /** Admin: updates a custom Points Shop item metadata, alignment, visibility, or image artwork. */
+        scope.patch('/v1/lmc/honors/admin/shop/items/:itemId', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const { itemId } = req.params as { itemId: string };
+            const body = updateShopItemSchema.parse(req.body ?? {});
+            const item = honorStore.updateCustomShopItem({
+                actorId: actor.id,
+                itemId,
+                ...(body.cost !== undefined ? { cost: body.cost } : {}),
+                ...(body.nameZh !== undefined ? { nameZh: body.nameZh } : {}),
+                ...(body.nameEn !== undefined ? { nameEn: body.nameEn } : {}),
+                ...(body.descriptionZh !== undefined ? { descriptionZh: body.descriptionZh } : {}),
+                ...(body.descriptionEn !== undefined ? { descriptionEn: body.descriptionEn } : {}),
+                ...(body.titleZh !== undefined ? { titleZh: body.titleZh } : {}),
+                ...(body.titleEn !== undefined ? { titleEn: body.titleEn } : {}),
+                ...(body.badgeTextZh !== undefined ? { badgeTextZh: body.badgeTextZh } : {}),
+                ...(body.badgeTextEn !== undefined ? { badgeTextEn: body.badgeTextEn } : {}),
+                ...(body.rarityTag !== undefined ? { rarityTag: body.rarityTag } : {}),
+                ...(body.frameScale !== undefined ? { frameScale: body.frameScale } : {}),
+                ...(body.frameOffsetY !== undefined ? { frameOffsetY: body.frameOffsetY } : {}),
+                ...(body.hidden !== undefined ? { hidden: body.hidden } : {}),
+                ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
+                ...(body.image !== undefined ? { image: body.image } : {}),
+                nowMs: now(),
+            });
+            return { success: true, item };
+        });
+
+        /** Admin: deletes a custom Points Shop item, refunds owners' spendable points, and unlinks its image. */
+        scope.delete('/v1/lmc/honors/admin/shop/items/:itemId', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const { itemId } = req.params as { itemId: string };
+            const res = honorStore.deleteCustomShopItem({ actorId: actor.id, itemId, nowMs: now() });
+            return { success: true, ...res };
+        });
+
+        /** Admin: hides or restores a built-in Points Shop item on the purchase shelf. */
+        scope.put('/v1/lmc/honors/admin/shop/builtin/:itemId', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const { itemId } = req.params as { itemId: string };
+            const body = toggleBuiltinShopSchema.parse(req.body ?? {});
+            const res = honorStore.setBuiltinShopItemHidden({
+                actorId: actor.id,
+                itemId,
+                hidden: body.hidden,
+                nowMs: now(),
+            });
+            return { success: true, ...res };
         });
     });
 }

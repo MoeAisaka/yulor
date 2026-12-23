@@ -90,7 +90,7 @@ export function CommunityStat({ icon, value, label }: { icon: React.ComponentPro
 }
 
 /** Like button with an optimistic count; the server's answer replaces it, a failure puts the old state back. */
-export function CommunityLikeButton({ item, zh }: { item: MarketplaceItemView; zh: boolean }) {
+export function CommunityLikeButton({ item, zh, prominent = false }: { item: MarketplaceItemView; zh: boolean; prominent?: boolean }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const pendingRef = React.useRef(false);
@@ -115,7 +115,7 @@ export function CommunityLikeButton({ item, zh }: { item: MarketplaceItemView; z
     };
     return (
         <Pressable
-            testID={`marketplace-like-${item.id}`}
+            testID={`marketplace-${prominent ? 'detail-like' : 'like'}-${item.id}`}
             interaction="none"
             accessibilityRole="button"
             accessibilityState={{ selected: liked, disabled: !enabled }}
@@ -126,11 +126,12 @@ export function CommunityLikeButton({ item, zh }: { item: MarketplaceItemView; z
             style={({ pressed }) => ({
                 flexDirection: 'row', alignItems: 'center', gap: 3, minHeight: 24, paddingHorizontal: 7, borderRadius: 12,
                 backgroundColor: liked ? colors.brandSoft : 'transparent', opacity: !enabled ? 0.5 : pressed ? 0.65 : 1,
+                ...(prominent ? { height: 40, gap: 6, paddingHorizontal: 14, borderWidth: 1, borderColor: liked ? colors.brandBorder : theme.colors.divider } : null),
             })}
         >
-            <Ionicons name={liked ? 'heart' : 'heart-outline'} size={13} color={liked ? colors.brandInk : theme.colors.textSecondary} />
+            <Ionicons name={liked ? 'heart' : 'heart-outline'} size={prominent ? 16 : 13} color={liked ? colors.brandInk : theme.colors.textSecondary} />
             <StableTabLabel
-                label={formatCommunityCount(meta.likeCount)}
+                label={prominent ? `${zh ? '点赞' : 'Like'} ${formatCommunityCount(meta.likeCount)}` : formatCommunityCount(meta.likeCount)}
                 active={liked}
                 color={liked ? colors.brandInk : theme.colors.textSecondary}
                 style={{ fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] }}
@@ -204,8 +205,8 @@ export function CommunitySortRow({ value, onChange, zh, commentsEnabled = true }
     );
 }
 
-function reviewActionLabel(action: CommunityReviewAction, zh: boolean): string {
-    if (action === 'approve') return zh ? '通过' : 'Approve';
+function reviewActionLabel(action: CommunityReviewAction, zh: boolean, status?: CommunityItemStatus): string {
+    if (action === 'approve') return status === 'taken_down' ? (zh ? '恢复公开' : 'Restore') : (zh ? '通过' : 'Approve');
     if (action === 'reject') return zh ? '驳回' : 'Reject';
     if (action === 'takedown') return zh ? '下架' : 'Take down';
     return zh ? '设为推荐' : 'Recommend';
@@ -252,7 +253,7 @@ export function CommunityReviewActions({ item, zh }: { item: MarketplaceItemView
                         testID={`marketplace-review-${action}-${item.id}`}
                         interaction="none"
                         accessibilityRole="button"
-                        accessibilityLabel={reviewActionLabel(action, zh)}
+                        accessibilityLabel={reviewActionLabel(action, zh, meta.status)}
                         disabled={busy !== null}
                         onPress={async () => {
                             setBusy(action);
@@ -269,7 +270,7 @@ export function CommunityReviewActions({ item, zh }: { item: MarketplaceItemView
                         }}
                     >
                         <BusySlot busy={busy === action} color={primary ? colors.onBrand : theme.colors.textSecondary}><Text style={{ fontSize: 12, lineHeight: 16, color: primary ? colors.onBrand : destructive ? theme.colors.textDestructive : theme.colors.text, ...Typography.default('semiBold') }}>
-                                {reviewActionLabel(action, zh)}
+                                {reviewActionLabel(action, zh, meta.status)}
                             </Text></BusySlot>
                     </Pressable>
                 );
@@ -327,11 +328,50 @@ export function CommunityReviewQueue({ items, zh, onOpen }: { items: Marketplace
     );
 }
 
+export interface CommunityShareController {
+    busy: boolean;
+    share: NonNullable<MarketplaceItemView['personal']>['communityShare'];
+    shared: boolean;
+    lockedByAdmin: boolean;
+    toggle: () => Promise<void>;
+}
+
+/** Sharing a personal item with the team; an MCP is confirmed first, as it goes to review. */
+export function useCommunityShare(item: MarketplaceItemView, zh: boolean): CommunityShareController {
+    const [busy, setBusy] = React.useState(false);
+    const share = item.scope === 'personal' ? item.personal?.communityShare ?? null : null;
+    const lockedByAdmin = share?.status === 'taken_down';
+    const shared = Boolean(share) && !lockedByAdmin;
+    const toggle = async () => {
+        if (lockedByAdmin || busy || item.scope !== 'personal') return;
+        const next = !share;
+        if (next && item.kind === 'mcp') {
+            const ok = await Modal.confirm(
+                zh ? '共享给团队' : 'Share with team',
+                zh
+                    ? '共享的是不含密钥的副本，订阅成员需自行填写凭据；MCP 需管理员审核通过后才会公开。'
+                    : 'A copy without secrets is shared and each subscriber supplies their own credentials. A manager reviews an MCP before it is published.',
+                { confirmText: zh ? '共享' : 'Share', cancelText: zh ? '取消' : 'Cancel' },
+            );
+            if (!ok) return;
+        }
+        setBusy(true);
+        try {
+            await sharePersonalMarketplaceItem(item.id, next);
+            await refreshMarketplaceStore(true);
+        } catch (err) {
+            Modal.alert(zh ? '共享设置失败' : 'Sharing failed', err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusy(false);
+        }
+    };
+    return { busy, share, shared, lockedByAdmin, toggle };
+}
+
 /** Detail-overlay section: the author's share switch and state, or a shared item's meta and review actions. */
 export function CommunityDetailSection({ item, zh, canReview, onPromoted }: { item: MarketplaceItemView; zh: boolean; canReview: boolean; onPromoted?: () => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const [busy, setBusy] = React.useState(false);
     if (item.scope === 'community' && item.community) {
         const meta = item.community;
         return (
@@ -358,32 +398,16 @@ export function CommunityDetailSection({ item, zh, canReview, onPromoted }: { it
         );
     }
     if (item.scope !== 'personal' || !item.personal) return null;
-    const share = item.personal.communityShare;
-    const lockedByAdmin = share?.status === 'taken_down';
-    const shared = Boolean(share) && !lockedByAdmin;
-    const toggle = async () => {
-        if (lockedByAdmin) return;
-        const next = !share;
-        if (next && item.kind === 'mcp') {
-            const ok = await Modal.confirm(
-                zh ? '共享给团队' : 'Share with team',
-                zh
-                    ? '共享的是不含密钥的副本，订阅成员需自行填写凭据；MCP 需管理员审核通过后才会公开。'
-                    : 'A copy without secrets is shared and each subscriber supplies their own credentials. A manager reviews an MCP before it is published.',
-                { confirmText: zh ? '共享' : 'Share', cancelText: zh ? '取消' : 'Cancel' },
-            );
-            if (!ok) return;
-        }
-        setBusy(true);
-        try {
-            await sharePersonalMarketplaceItem(item.id, next);
-            await refreshMarketplaceStore(true);
-        } catch (err) {
-            Modal.alert(zh ? '共享设置失败' : 'Sharing failed', err instanceof Error ? err.message : String(err));
-        } finally {
-            setBusy(false);
-        }
-    };
+    return <CommunityShareSection item={item} zh={zh} />;
+}
+
+/** The author's switch for sharing a personal item, and where that share stands. */
+export function CommunityShareSection({ item, zh, controller }: { item: MarketplaceItemView; zh: boolean; controller?: CommunityShareController }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const own = useCommunityShare(item, zh);
+    const { busy, share, shared, lockedByAdmin, toggle } = controller ?? own;
+    if (item.scope !== 'personal' || !item.personal) return null;
     return (
         <View testID={`marketplace-share-section-${item.id}`} style={{ borderWidth: 1, borderColor: theme.colors.divider, borderRadius: 12, padding: 12, gap: 8 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>

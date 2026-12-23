@@ -2,6 +2,7 @@ import * as z from 'zod';
 import { AgentDefaultOverridesSchema } from './agentDefaults';
 import { PersonalizationSchema, migrateLegacyMisansPersonalization, personalizationDefaults } from './personalization';
 import { DEFAULT_USER_MESSAGE_BUBBLE_COLOR } from '../utils/userMessageBubbleColor';
+import { MAX_STARRED_SESSIONS, normalizeStarredSessionIds } from '../utils/lmc/starredSessions';
 import {
     MAX_PINNED_PROJECTS,
     PinnedProjectSchema,
@@ -84,6 +85,7 @@ export const SettingsSchema = z.object({
     usageLimitShowRemaining: z.boolean().describe('Show plan rate limits as quota remaining instead of quota used'),
     hiddenQuotaProviders: z.array(z.string()).max(16).describe('Account quota providers hidden from the account menu, avatar rings, and usage dashboard'),
     lockedSessionIds: z.array(z.string()).max(200).describe('Session IDs hidden from the main list and search behind the locked-chats PIN gate'),
+    starredSessionIds: z.array(z.string()).max(MAX_STARRED_SESSIONS).describe('Session IDs starred by the user for quick filtering across devices'),
     lockedChatsPinHash: z.string().max(200).nullable().describe('Salted SHA-256 hash of the locked-chats PIN (never plaintext)'),
     scheduledRoutines: z.array(ScheduledRoutineSchema).max(50).describe('Account-synced recurring routines managed from the Scheduled Routines Hub'),
     workspaceViewMode: z.enum(['engineering', 'concise']).describe('Tool work rendering: full engineering detail or plain-language concise summaries'),
@@ -210,6 +212,7 @@ export const settingsDefaults: Settings = {
     usageLimitShowRemaining: false,
     hiddenQuotaProviders: [],
     lockedSessionIds: [],
+    starredSessionIds: [],
     lockedChatsPinHash: null,
     scheduledRoutines: [],
     workspaceViewMode: 'engineering',
@@ -388,6 +391,8 @@ export function settingsParse(settings: unknown): Settings {
                         }
                     }
                     salvaged[key] = validKeys.slice(-MAX_DISMISSED_INTERACTIVE_PANEL_KEYS);
+                } else if (key === 'starredSessionIds') {
+                    salvaged[key] = normalizeStarredSessionIds(value);
                 } else if (key === 'pinnedProjects') {
                     salvaged[key] = parsePinnedProjects(value);
                 } else if (key === 'sessionProjectOverrides') {

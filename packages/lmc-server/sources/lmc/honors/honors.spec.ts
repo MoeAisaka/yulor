@@ -594,4 +594,190 @@ describe('honors catalog, store, and routes', () => {
 
         await app.close();
     });
+
+    it('supports admin custom shop item uploads (PNG/WebP/GIF), asset security, hiding built-ins, and deletion refunds', async () => {
+        const VALID_PNG = Buffer.from([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        ]);
+        const VALID_GIF = Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.from([0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])]);
+        const app = createApp({ withLeaderboardSync: true });
+        await app.ready();
+
+        // Warm Alice's leaderboard earnedPoints
+        await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/me?tzOffsetMinutes=0',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+
+        // Non-admin cannot access admin shop endpoints
+        const memberAdminShop = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/admin/shop',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(memberAdminShop.statusCode).toBe(403);
+
+        // Spoofed SVG disguised as PNG is rejected by magic bytes
+        const spoofRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/shop/items',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: {
+                slug: 'bad_svg',
+                kind: 'frame',
+                cost: 100,
+                nameZh: '恶意图',
+                image: { mimeType: 'image/png', base64: Buffer.from('<svg onload=alert(1)>').toString('base64') },
+            },
+        });
+        expect(spoofRes.statusCode).toBe(400);
+        expect(spoofRes.json().code).toBe('invalid_asset');
+
+        // Create custom transparent PNG avatar frame with custom alignment & badge
+        const createFrame = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/shop/items',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: {
+                slug: 'mascot_cat',
+                kind: 'frame',
+                cost: 90,
+                nameZh: '联名萌猫框',
+                nameEn: 'Collab Cat Frame',
+                descriptionZh: '团队人气限定装扮',
+                badgeTextZh: '联名限定',
+                rarityTag: 'collab',
+                frameScale: 1.42,
+                frameOffsetY: -0.06,
+                image: { mimeType: 'image/png', base64: `data:image/png;base64,${VALID_PNG.toString('base64')}` },
+            },
+        });
+        expect(createFrame.statusCode).toBe(200);
+        const createdItem = createFrame.json().item;
+        expect(createdItem.id).toBe('shop_item:custom_mascot_cat');
+        expect(createdItem.cosmeticId).toBe('shop:custom_frame_mascot_cat');
+        expect(createdItem.frameScale).toBe(1.42);
+        expect(createdItem.frameOffsetY).toBe(-0.06);
+        expect(createdItem.assetUrl).toMatch(/^\/v1\/lmc\/honors\/assets\/[a-f0-9]{32}\.png$/);
+
+        // Serve uploaded asset: unauth -> 401, group-bot -> 403, valid member -> 200 with sandbox headers
+        const unauthAsset = await app.inject({ method: 'GET', url: createdItem.assetUrl });
+        expect(unauthAsset.statusCode).toBe(401);
+        const groupAsset = await app.inject({
+            method: 'GET',
+            url: createdItem.assetUrl,
+            headers: { authorization: 'Bearer group-session' },
+        });
+        expect(groupAsset.statusCode).toBe(403);
+        const okAsset = await app.inject({
+            method: 'GET',
+            url: createdItem.assetUrl,
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(okAsset.statusCode).toBe(200);
+        expect(okAsset.headers['content-type']).toBe('image/png');
+        expect(okAsset.headers['x-content-type-options']).toBe('nosniff');
+        expect(okAsset.headers['content-security-policy']).toContain('sandbox');
+        expect(okAsset.rawPayload.equals(VALID_PNG)).toBe(true);
+
+        // Alice redeems and auto-equips the custom frame
+        const redeemCustom = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { itemId: createdItem.id, autoEquip: true },
+        });
+        expect(redeemCustom.statusCode).toBe(200);
+        expect(redeemCustom.json().cosmetics.frameId).toBe('shop:custom_frame_mascot_cat');
+        expect(redeemCustom.json().wallet.spentPoints).toBe(90);
+
+        // Directory exposes Alice's custom equipped frame and item metadata
+        const dirCustom = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(dirCustom.json().members.acct_alice.equippedFrameId).toBe('shop:custom_frame_mascot_cat');
+        expect(dirCustom.json().shopItems.some((s: { id: string }) => s.id === createdItem.id)).toBe(true);
+
+        // Replace frame artwork with animated GIF -> old PNG unlinked (404), new GIF serves 200
+        const patchFrame = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(createdItem.id)}`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: {
+                cost: 120,
+                image: { mimeType: 'image/gif', base64: VALID_GIF.toString('base64') },
+            },
+        });
+        expect(patchFrame.statusCode).toBe(200);
+        const newAssetUrl = patchFrame.json().item.assetUrl as string;
+        expect(newAssetUrl).toMatch(/\.gif$/);
+        const oldAssetGone = await app.inject({
+            method: 'GET',
+            url: createdItem.assetUrl,
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(oldAssetGone.statusCode).toBe(404);
+
+        // Admin hides built-in shop item: Alice buys title first, admin hides it, Bob cannot buy it, Alice keeps it
+        const aliceBuyBuiltin = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { itemId: 'shop_item:title_coffee_coder', autoEquip: true },
+        });
+        expect(aliceBuyBuiltin.statusCode).toBe(200);
+
+        const hideBuiltin = await app.inject({
+            method: 'PUT',
+            url: `/v1/lmc/honors/admin/shop/builtin/${encodeURIComponent('shop_item:title_coffee_coder')}`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { hidden: true },
+        });
+        expect(hideBuiltin.statusCode).toBe(200);
+
+        const bobBuyHidden = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { itemId: 'shop_item:title_coffee_coder' },
+        });
+        expect(bobBuyHidden.statusCode).toBe(400);
+        expect(bobBuyHidden.json().code).toBe('shop_item_hidden');
+
+        const aliceMe = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/me?tzOffsetMinutes=0',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(aliceMe.json().shopItems.some((s: { id: string; owned: boolean }) => s.id === 'shop_item:title_coffee_coder' && s.owned)).toBe(true);
+
+        // Delete custom item -> refunds Alice's 90 spentPoints, resets her frameId to 'auto', removes GIF asset
+        const delRes = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(createdItem.id)}`,
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        expect(delRes.statusCode).toBe(200);
+        expect(delRes.json().refundedOwners).toBe(1);
+
+        const aliceAfterDel = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/me?tzOffsetMinutes=0',
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(aliceAfterDel.json().cosmetics.frameId).toBe('auto');
+        expect(aliceAfterDel.json().wallet.spentPoints).toBe(80); // only coffee_coder remains!
+        const gifGone = await app.inject({
+            method: 'GET',
+            url: newAssetUrl,
+            headers: { authorization: 'Bearer acct_alice' },
+        });
+        expect(gifGone.statusCode).toBe(404);
+
+        await app.close();
+    });
 });

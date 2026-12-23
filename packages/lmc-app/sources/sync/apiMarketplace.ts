@@ -194,6 +194,9 @@ export interface CommunityShareStateView {
     publishedAt: number | null;
 }
 
+export const MARKETPLACE_COMMENT_TAGS = ['tip', 'idea', 'issue', 'question'] as const;
+export type MarketplaceCommentTag = (typeof MARKETPLACE_COMMENT_TAGS)[number];
+
 export interface MarketplaceCommentView {
     id: string;
     itemId: string;
@@ -201,6 +204,12 @@ export interface MarketplaceCommentView {
     authorName: string;
     authorDepartment: string | null;
     body: string;
+    tag?: MarketplaceCommentTag | null;
+    replyToCommentId?: string | null;
+    replyToAuthorName?: string | null;
+    replyToExcerpt?: string | null;
+    likeCount?: number;
+    likedByMe?: boolean;
     isAuthor: boolean;
     isOfficial: boolean;
     canDelete: boolean;
@@ -752,11 +761,29 @@ export const fetchMarketplaceComments = (itemId: string) =>
         `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/comments`,
     );
 
-/** Posts a new discussion comment on a team-visible marketplace item. */
-export const postMarketplaceComment = (itemId: string, body: string) =>
+/** Posts a new discussion comment on a team-visible marketplace item (with optional tag and reply target). */
+export const postMarketplaceComment = (
+    itemId: string,
+    body: string,
+    options?: { tag?: MarketplaceCommentTag | null; replyToCommentId?: string | null },
+) =>
     accountRequest<{ itemId: string; comment: MarketplaceCommentView; commentCount: number }>(
         `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/comments`,
-        { method: 'POST', body: JSON.stringify({ body }) },
+        {
+            method: 'POST',
+            body: JSON.stringify({
+                body,
+                ...(options?.tag ? { tag: options.tag } : {}),
+                ...(options?.replyToCommentId ? { replyToCommentId: options.replyToCommentId } : {}),
+            }),
+        },
+    );
+
+/** Marks or unmarks a discussion comment as helpful; omitting `liked` toggles the current state. */
+export const toggleMarketplaceCommentLike = (itemId: string, commentId: string, liked?: boolean) =>
+    accountRequest<{ itemId: string; commentId: string; liked: boolean; likeCount: number }>(
+        `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/comments/${encodeURIComponent(commentId)}/like`,
+        { method: 'POST', body: JSON.stringify(liked === undefined ? {} : { liked }) },
     );
 
 /** Deletes a comment (allowed for the comment author or an admin/co-admin). */

@@ -23,12 +23,13 @@ import {
     type SessionListSortMode,
 } from '@/utils/lmc/sessionListSort';
 import { lmcColors } from './lmcColors';
+import { uiTones } from '@/components/ui/tokens';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { SmoothCollapsible } from './SmoothCollapsible';
 import { popoverMotionDataSet, usePopoverPresence } from './PopoverPresence';
 
 const MENU_WIDTH = 224;
-const ESTIMATED_MENU_HEIGHT = 186;
+const ESTIMATED_MENU_HEIGHT = 228;
 const MENU_Z_INDEX = 12000;
 const MENU_EXIT_MS = 135;
 
@@ -191,6 +192,9 @@ const StatusFilterIcon = React.memo(({ filter, size = 15, activeSpin = false }: 
     const colors = lmcColors(theme);
     if (filter === 'all') {
         return <Ionicons name="filter-outline" size={size} color={theme.colors.text} />;
+    }
+    if (filter === 'starred') {
+        return <Ionicons name="star" size={size} color={uiTones(theme).warning.fg} />;
     }
     if (filter === 'ready') {
         const dot = Math.max(8, Math.round(size * 0.6));

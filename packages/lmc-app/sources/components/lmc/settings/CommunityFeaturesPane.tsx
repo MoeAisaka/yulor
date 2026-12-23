@@ -7,13 +7,16 @@ import { uiSettingsFont, uiSpace, uiStableGutter } from '@/components/ui/tokens'
 import { Typography } from '@/constants/Typography';
 import {
     isCustomAvatarFrameId,
+    isCustomShopFrameId,
     isHonorFrameId,
-    isShopBannerId,
+    isPublicBannerId,
     isShopFrameId,
     resolveHonorBadgeMeta,
     seasonalPreferenceToPublicFrameId,
     type MyHonorsResponse,
+    type MyPointsShopItem,
     type PointsShopItemKind,
+    type PublicBannerId,
     type UpdateMyCosmeticsInput,
 } from '@/sync/apiHonors';
 import { purchasePointsShopItem, refreshMyHonors, saveMyHonorCosmetics, useHonorDirectory } from '@/sync/useMemberHonors';
@@ -22,6 +25,9 @@ import { HonorBadgePill, HonorBadgeTile } from '../honors/HonorBadgePill';
 import { honorCopy, honorZh, type HonorCopy } from '../honors/honorCopy';
 import { MemberFramedAvatar } from '../honors/MemberFramedAvatar';
 import { ProfileBannerArt } from '../honors/ProfileBannerArt';
+import { ShopItemPreview } from '../honors/ShopItemPreview';
+import { ShopRarityPill } from '../honors/ShopRarityPill';
+import { AdminCustomShopSection } from './AdminCustomShopSection';
 import { AdminSpecialMedalsSection } from './AdminSpecialMedalsSection';
 import { usePaneInset } from './flatSettings';
 import { useHolidayFrames, useOwnTierAvatar } from './holidayFrameState';
@@ -33,7 +39,7 @@ type Save = (input: UpdateMyCosmeticsInput) => Promise<void>;
 
 /**
  * The community hub: frame wardrobe, badge showcase, points shop and, for admins,
- * the feature switches and special medals. Feature flags decide which parts show.
+ * the feature switches, points shop studio and special medals. Feature flags decide which parts show.
  */
 export function CommunityFeaturesPane({ initialTab = 'wardrobe', showAdminTab = true }: {
     initialTab?: CommunityTab;
@@ -99,8 +105,8 @@ export function CommunityFeaturesPane({ initialTab = 'wardrobe', showAdminTab = 
                     <SettingsBanner icon="time-outline" message={copy.loadingPane} action={<SettingsButton size="sm" label={copy.retry} onPress={() => { void refreshMyHonors(); }} />} />
                 ) : null}
                 {tab === 'badges' && myHonors ? <BadgeShowcase myHonors={myHonors} save={save} copy={copy} zh={zh} /> : null}
-                {tab === 'shop' && myHonors ? <PointsShop myHonors={myHonors} run={run} copy={copy} zh={zh} width={width} /> : null}
-                {tab === 'admin' ? <AdminSpecialMedalsSection /> : null}
+                {tab === 'shop' && myHonors ? <PointsShop myHonors={myHonors} run={run} save={save} copy={copy} zh={zh} width={width} /> : null}
+                {tab === 'admin' ? <AdminSpecialMedalsSection><AdminCustomShopSection /></AdminSpecialMedalsSection> : null}
                 <View style={{ height: tokens.radius.card }} />
             </View>
         </ScrollView>
@@ -129,7 +135,7 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
     const name = (myHonors && directory?.members[myHonors.accountId]?.displayName) || own.fallbackInitial;
     return (
         <SettingsCard padded={false} testID="community-hero">
-            {cosmetics?.bannerId && isShopBannerId(cosmetics.bannerId) && communityConfig.honorsEnabled
+            {cosmetics?.bannerId && isPublicBannerId(cosmetics.bannerId) && communityConfig.honorsEnabled
                 ? <ProfileBannerArt bannerId={cosmetics.bannerId} height={72} testID="community-hero-banner" />
                 : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16, padding: 16 }}>
@@ -164,16 +170,16 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
     );
 }
 
-function columnsFor(width: number, min: number, max: number) {
-    return Math.max(2, Math.min(max, Math.floor((width || min * 2) / min)));
+function columnsFor(width: number, min: number, max: number, least: number) {
+    return Math.max(least, Math.min(max, Math.floor((width || min * 2) / min)));
 }
 
-function Grid({ width, min, max, children, testID }: { width: number; min: number; max: number; children: React.ReactNode; testID?: string }) {
-    const columns = columnsFor(width, min, max);
+function Grid({ width, min, max, least = 2, children, testID }: { width: number; min: number; max: number; least?: number; children: React.ReactNode; testID?: string }) {
+    const columns = columnsFor(width, min, max, least);
     const item = width > 0 ? Math.floor((width - (columns - 1) * 10) / columns) : undefined;
     return (
         <View testID={testID} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-            {React.Children.map(children, (child) => <View style={{ width: item ?? '47%' }}>{child}</View>)}
+            {React.Children.map(children, (child) => <View style={{ width: item ?? (least > 1 ? '47%' : '100%') }}>{child}</View>)}
         </View>
     );
 }
@@ -210,7 +216,7 @@ function Tile({ testID, label, hint, selected, locked, onPress, children }: {
                 opacity: locked ? 0.55 : 1,
             }}
         >
-            <View style={{ height: 60, alignItems: 'center', justifyContent: 'center' }}>{children}</View>
+            <View style={{ height: 84, alignItems: 'center', justifyContent: 'center' }}>{children}</View>
             <Text numberOfLines={2} style={{ ...uiSettingsFont.body, color: colors.text, textAlign: 'center', ...Typography.default('semiBold') }}>{label}</Text>
             {hint ? <Text numberOfLines={3} style={{ ...uiSettingsFont.meta, color: colors.textSecondary, textAlign: 'center', ...Typography.default() }}>{hint}</Text> : null}
         </Pressable>
@@ -242,7 +248,7 @@ function Wardrobe({ myHonors, holiday, save, copy, zh, width }: {
             name={own.fallbackInitial}
             avatarUrl={own.avatarUrl}
             level={level}
-            size={40}
+            size={48}
             frameId={frameId}
             testID={testID}
         />
@@ -263,7 +269,7 @@ function Wardrobe({ myHonors, holiday, save, copy, zh, width }: {
 
     const honorFrames = communityConfig.honorsEnabled ? (myHonors?.honorFrames ?? []).filter((frame) => isHonorFrameId(frame.id)) : [];
     const shopFrames = communityConfig.honorsEnabled
-        ? (myHonors?.shopItems ?? []).filter((item) => item.kind === 'frame' && item.owned && isShopFrameId(item.cosmeticId))
+        ? (myHonors?.shopItems ?? []).filter((item) => item.kind === 'frame' && item.owned && (isShopFrameId(item.cosmeticId) || isCustomShopFrameId(item.cosmeticId)))
         : [];
 
     return (
@@ -344,12 +350,33 @@ function Chip({ testID, label, selected, order, onPress }: { testID: string; lab
     );
 }
 
+/** A banner is picked by its picture, so an uploaded one is recognisable at a glance. */
+function BannerChoice({ bannerId, label, selected, onPress }: { bannerId: PublicBannerId; label: string; selected: boolean; onPress: () => void }) {
+    const tokens = useSettingsTokens();
+    return (
+        <Pressable
+            testID={`community-banner-${bannerId}`}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
+            accessibilityLabel={label}
+            onPress={onPress}
+            style={{ width: 152, maxWidth: '100%', borderRadius: tokens.radius.control, borderWidth: 1, borderColor: selected ? tokens.accent : tokens.border, backgroundColor: selected ? tokens.tones.accent.bg : tokens.cardElevatedBg, overflow: 'hidden' }}
+        >
+            <ProfileBannerArt bannerId={bannerId} height={40} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 6 }}>
+                {selected ? <Ionicons name="checkmark" size={13} color={tokens.tones.accent.fg} /> : null}
+                <Text numberOfLines={1} style={{ ...uiSettingsFont.meta, color: tokens.theme.colors.text, flexShrink: 1, ...Typography.default() }}>{label}</Text>
+            </View>
+        </Pressable>
+    );
+}
+
 function Picker({ title, hint, empty, children, testID }: { title: string; hint: string; empty?: string; children: React.ReactNode; testID: string }) {
     const { theme } = useSettingsTokens();
     return (
         <SettingsCard testID={testID}>
             <Heading title={title} hint={hint} />
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{children}</View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>{children}</View>
             {empty ? <Text style={{ ...uiSettingsFont.meta, color: theme.colors.textSecondary, ...Typography.default() }}>{empty}</Text> : null}
         </SettingsCard>
     );
@@ -394,7 +421,7 @@ function BadgeShowcase({ myHonors, save, copy, zh }: { myHonors: MyHonorsRespons
             <Picker testID="community-banner-picker" title={copy.banner} hint={copy.bannerHint}>
                 <Chip testID="community-banner-none" label={copy.none} selected={!cosmetics.bannerId} onPress={() => { void save({ bannerId: null }); }} />
                 {banners.map((banner) => (
-                    <Chip key={banner.id} testID={`community-banner-${banner.id}`} label={zh ? banner.nameZh : banner.nameEn} selected={cosmetics.bannerId === banner.id} onPress={() => { void save({ bannerId: banner.id }); }} />
+                    <BannerChoice key={banner.id} bannerId={banner.id} label={zh ? banner.nameZh : banner.nameEn} selected={cosmetics.bannerId === banner.id} onPress={() => { void save({ bannerId: banner.id }); }} />
                 ))}
             </Picker>
             <View testID="community-medal-hall" style={{ gap: uiSpace.sm }}>
@@ -431,25 +458,41 @@ function BadgeShowcase({ myHonors, save, copy, zh }: { myHonors: MyHonorsRespons
     );
 }
 
-function PointsShop({ myHonors, run, copy, zh, width }: {
+const SHELVES: ReadonlyArray<{ kind: PointsShopItemKind; min: number; max: number; least: number }> = [
+    { kind: 'frame', min: 168, max: 4, least: 2 },
+    { kind: 'banner', min: 280, max: 2, least: 1 },
+    { kind: 'title', min: 168, max: 4, least: 2 },
+];
+
+const EQUIP: Record<PointsShopItemKind, (cosmeticId: string) => UpdateMyCosmeticsInput> = {
+    frame: (frameId) => ({ frameId }),
+    banner: (bannerId) => ({ bannerId }),
+    title: (titleId) => ({ titleId }),
+};
+
+function PointsShop({ myHonors, run, save, copy, zh, width }: {
     myHonors: MyHonorsResponse;
     run: (action: () => Promise<unknown>) => Promise<void>;
+    save: Save;
     copy: HonorCopy;
     zh: boolean;
     width: number;
 }) {
     const tokens = useSettingsTokens();
     const { colors } = tokens.theme;
-    const own = useOwnTierAvatar();
     const [filter, setFilter] = React.useState<'all' | PointsShopItemKind>('all');
     const [busy, setBusy] = React.useState<string | null>(null);
-    const { wallet } = myHonors;
-    const items = myHonors.shopItems.filter((item) => filter === 'all' || item.kind === filter);
+    const { wallet, cosmetics } = myHonors;
+    const shelfLabel: Record<PointsShopItemKind, string> = { frame: copy.shopFrame, banner: copy.shopBanner, title: copy.shopTitle };
+    const shelves = SHELVES
+        .filter(({ kind }) => filter === 'all' || filter === kind)
+        .map((shelf) => ({ ...shelf, items: myHonors.shopItems.filter((item) => item.kind === shelf.kind && (!item.hidden || item.owned)) }))
+        .filter((shelf) => shelf.items.length > 0);
 
-    const redeem = async (id: string) => {
+    const act = async (id: string, action: () => Promise<unknown>) => {
         if (busy) return;
         setBusy(id);
-        await run(() => purchasePointsShopItem(id));
+        await action();
         setBusy(null);
     };
 
@@ -476,44 +519,88 @@ function PointsShop({ myHonors, run, copy, zh, width }: {
                 options={[
                     { value: 'all', label: copy.shopAll },
                     { value: 'frame', label: copy.shopFrame },
-                    { value: 'title', label: copy.shopTitle },
                     { value: 'banner', label: copy.shopBanner },
+                    { value: 'title', label: copy.shopTitle },
                 ]}
             />
-            <Grid width={width} min={160} max={4} testID="community-shop-items">
-                {items.map((item) => (
-                    <View
-                        key={item.id}
-                        testID={`community-shop-${item.id}`}
-                        style={{ flex: 1, gap: 6, padding: 10, borderRadius: tokens.radius.card, borderWidth: 1, borderColor: tokens.border, backgroundColor: tokens.cardElevatedBg }}
-                    >
-                        <View style={{ height: 64, alignItems: 'center', justifyContent: 'center' }}>
-                            {item.kind === 'frame' && isShopFrameId(item.cosmeticId) ? (
-                                <MemberFramedAvatar name={own.fallbackInitial} avatarUrl={own.avatarUrl} level={myHonors.highestTierLevel} size={40} frameId={item.cosmeticId} />
-                            ) : item.kind === 'banner' && isShopBannerId(item.cosmeticId) ? (
-                                <View style={{ width: '100%', borderRadius: 8, overflow: 'hidden' }}>
-                                    <ProfileBannerArt bannerId={item.cosmeticId} height={48} />
-                                </View>
-                            ) : (
-                                <Text numberOfLines={2} style={{ ...uiSettingsFont.page, color: tokens.accentInk, textAlign: 'center', ...Typography.default('semiBold') }}>
-                                    {zh ? item.titleZh ?? item.nameZh : item.titleEn ?? item.nameEn}
-                                </Text>
-                            )}
-                        </View>
-                        <Text numberOfLines={1} style={{ ...uiSettingsFont.body, color: colors.text, ...Typography.default('semiBold') }}>{zh ? item.nameZh : item.nameEn}</Text>
-                        <Text numberOfLines={2} style={{ ...uiSettingsFont.meta, color: colors.textSecondary, minHeight: 32, ...Typography.default() }}>{zh ? item.descriptionZh : item.descriptionEn}</Text>
-                        <Text style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>{copy.cost(item.cost)}</Text>
+            <View testID="community-shop-items" style={{ gap: uiSpace.lg }}>
+                {shelves.length === 0 ? <Text style={{ ...uiSettingsFont.body, color: colors.textSecondary, ...Typography.default() }}>{copy.shopEmpty}</Text> : null}
+                {shelves.map(({ kind, min, max, least, items }) => (
+                    <View key={kind} testID={`community-shelf-${kind}`} style={{ gap: uiSpace.sm }}>
+                        {filter === 'all' ? <Heading title={shelfLabel[kind]} /> : null}
+                        <Grid width={width} min={min} max={max} least={least}>
+                            {items.map((item) => (
+                                <ShopCard
+                                    key={item.id}
+                                    item={item}
+                                    myHonors={myHonors}
+                                    equipped={item.owned && (kind === 'frame' ? cosmetics.frameId : kind === 'banner' ? cosmetics.bannerId : cosmetics.titleId) === item.cosmeticId}
+                                    busy={busy === item.id}
+                                    locked={Boolean(busy)}
+                                    copy={copy}
+                                    zh={zh}
+                                    onRedeem={() => { void act(item.id, () => run(() => purchasePointsShopItem(item.id))); }}
+                                    onEquip={() => { void act(item.id, () => save(EQUIP[kind](item.cosmeticId))); }}
+                                />
+                            ))}
+                        </Grid>
+                    </View>
+                ))}
+            </View>
+        </View>
+    );
+}
+
+function ShopCard({ item, myHonors, equipped, busy, locked, copy, zh, onRedeem, onEquip }: {
+    item: MyPointsShopItem;
+    myHonors: MyHonorsResponse;
+    equipped: boolean;
+    busy: boolean;
+    /** Another card is being saved. */
+    locked: boolean;
+    copy: HonorCopy;
+    zh: boolean;
+    onRedeem: () => void;
+    onEquip: () => void;
+}) {
+    const tokens = useSettingsTokens();
+    const { colors } = tokens.theme;
+    const own = useOwnTierAvatar();
+    const short = item.cost - myHonors.wallet.availablePoints;
+    const description = zh ? item.descriptionZh : item.descriptionEn;
+    return (
+        <View
+            testID={`community-shop-${item.id}`}
+            style={{ flex: 1, borderRadius: tokens.radius.card, borderWidth: 1, borderColor: equipped ? tokens.accent : tokens.border, backgroundColor: tokens.cardElevatedBg, overflow: 'hidden' }}
+        >
+            <ShopItemPreview item={item} zh={zh} name={own.fallbackInitial} avatarUrl={own.avatarUrl} level={myHonors.highestTierLevel} />
+            <View style={{ flex: 1, gap: 6, padding: 12 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 6, rowGap: 4 }}>
+                    <Text numberOfLines={2} style={{ ...uiSettingsFont.item, color: colors.text, flexShrink: 1, ...Typography.default('semiBold') }}>{zh ? item.nameZh : item.nameEn}</Text>
+                    <ShopRarityPill item={item} zh={zh} testID={`community-shop-tag-${item.id}`} />
+                </View>
+                {description ? <Text numberOfLines={2} style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>{description}</Text> : null}
+                <View style={{ flex: 1 }} />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', justifyContent: 'space-between', gap: 8, minHeight: 32 }}>
+                    {item.owned ? (
+                        <SettingsBadge testID={`community-shop-state-${item.id}`} tone={equipped ? 'accent' : 'neutral'} icon={equipped ? 'checkmark-circle' : 'checkmark'} label={equipped ? copy.equipped : copy.owned} />
+                    ) : (
+                        <Text style={{ ...uiSettingsFont.item, color: colors.text, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>{copy.cost(item.cost)}</Text>
+                    )}
+                    {item.owned ? (equipped ? null : (
+                        <SettingsButton testID={`community-equip-${item.id}`} size="sm" label={copy.equip} loading={busy} disabled={locked} onPress={onEquip} />
+                    )) : (
                         <SettingsButton
                             testID={`community-redeem-${item.id}`}
                             size="sm"
-                            variant={item.owned || wallet.availablePoints < item.cost ? 'secondary' : 'primary'}
-                            label={item.owned ? copy.owned : busy === item.id ? copy.redeeming : wallet.availablePoints < item.cost ? copy.notEnough : copy.redeem}
-                            disabled={item.owned || Boolean(busy) || wallet.availablePoints < item.cost}
-                            onPress={() => { void redeem(item.id); }}
+                            variant={short > 0 ? 'secondary' : 'primary'}
+                            label={busy ? copy.redeeming : short > 0 ? copy.pointsShort(short) : copy.redeem}
+                            disabled={locked || short > 0}
+                            onPress={onRedeem}
                         />
-                    </View>
-                ))}
-            </Grid>
+                    )}
+                </View>
+            </View>
         </View>
     );
 }

@@ -3,7 +3,7 @@ import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
 import * as React from 'react';
 import { View, ScrollView, TextInput, Platform } from 'react-native';
-import { uiStableGutter } from '@/components/ui/tokens';
+import { uiStableGutter, uiTones } from '@/components/ui/tokens';
 import { captureRowPositions, playListSwap, playRowMove, type RowPositions } from '@/utils/lmc/sessionListMotion';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,6 +18,7 @@ import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { partitionSessionsByAccount, shouldUseMemberSessionsFolder, summarizeAccountSessionGroups, type LmcAccountSessionGroup, type SessionShareLabel } from '@/utils/lmc/accountSessionGroups';
 import { openSessionInSplitView } from '@/utils/lmc/splitPane';
 import { useLockedChatsStore } from '@/utils/lmc/lockedChats';
+import { getStarredSessionCopy, isSessionStarred } from '@/utils/lmc/starredSessions';
 import { openLockedChatsPinModal } from './LockedChatsPinModal';
 import type { Session } from '@/sync/storageTypes';
 import { getSessionName } from '@/utils/sessionUtils';
@@ -423,6 +424,10 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     const outerProps = Platform.OS === 'web' ? (outerMenuProps as any) : {};
     const title = getSessionName(session);
     const isPeerIsolated = session.metadata?.peerCollaborationIsolated === true;
+    const starredSessionIds = useSetting('starredSessionIds');
+    const isStarred = isSessionStarred(session.id, starredSessionIds);
+    const starredBadgeLabel = isStarred ? getStarredSessionCopy(getCurrentLanguage()).starredBadge : '';
+    const tones = uiTones(theme);
     const secondLine = meta && (meta.device || meta.engine || (meta.extras && meta.extras.length) || meta.toggle);
     const hasNestedToggle = Platform.OS === 'web' && !!meta?.toggle;
     const tabProps = Platform.OS === 'web' ? {
@@ -440,7 +445,7 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
             <Pressable
                 {...(Platform.OS === 'web' && selected ? { dataSet: { lmcTourAnchor: 'active-session-row' } } : {})}
                 accessibilityRole="button"
-                accessibilityLabel={`${title}，${line.text}${isPeerIsolated ? `，${t('lmc.workspace.peerIsolatedBadge')}` : ''}`}
+                accessibilityLabel={`${title}，${line.text}${isStarred ? `，${starredBadgeLabel}` : ''}${isPeerIsolated ? `，${t('lmc.workspace.peerIsolatedBadge')}` : ''}`}
                 onPress={(e: any) => {
                     if (Platform.OS === 'web' && e?.nativeEvent?.altKey) {
                         e.preventDefault?.();
@@ -463,6 +468,11 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                     <View pointerEvents={hasNestedToggle ? 'none' : undefined} style={styles.rowLine}>
                         {engineBadge && !meta && <EngineBadge session={session} />}
                         <Text numberOfLines={1} style={[styles.title, { flexShrink: 1 }, bracketTrim(title), tone === 'attention' && styles.titleStrong, tone === 'offline' && { color: colors.placeholder }]}>{title}</Text>
+                        {isStarred && (
+                            <View ref={(node: any) => { if (Platform.OS === 'web' && node) node.title = starredBadgeLabel; }} accessibilityLabel={starredBadgeLabel} testID="session-row-starred">
+                                <Ionicons name="star" size={12} color={tones.warning.fg} />
+                            </View>
+                        )}
                         {isSplitTarget && (
                             <Ionicons name="browsers-outline" size={13} color={colors.brandInk} testID="session-row-split-badge" />
                         )}
@@ -1070,6 +1080,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
     );
 
     const lockedSessionIds = useSetting('lockedSessionIds');
+    const starredSessionIds = useSetting('starredSessionIds');
     const lockedChatsPinHash = useSetting('lockedChatsPinHash');
     const lockedUnlocked = useLockedChatsStore((state) => state.unlocked);
     const pinnedProjects = useSetting('pinnedProjects') ?? EMPTY_PINNED_PROJECTS;
@@ -1089,16 +1100,19 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
         const isArchived = listArchiveRule(machines);
         const compareSessions = (a: Session, b: Session) => compareSessionsBySortMode(a, b, sortMode);
         const lockedSet = new Set(lockedSessionIds);
+        const starredSet = new Set(Array.isArray(starredSessionIds) ? starredSessionIds : []);
         const visibleSessions = sessions.filter((s) => !isHiddenWorkerSession(s) && !(s.metadata?.isSideChat && !s.shared));
         const lockedList = visibleSessions.filter((s) => lockedSet.has(s.id)).sort(compareSessions);
         const unlockedList = visibleSessions.filter((s) => !lockedSet.has(s.id));
         const q = query.trim().toLowerCase();
         const searchMatched = q ? unlockedList.filter((s) => getSessionName(s).toLowerCase().includes(q) || (s.metadata?.path ?? '').toLowerCase().includes(q)) : unlockedList;
-        const filterCtx = { unreadIds: unreadSessionIds, workingHubIds };
+        const filterCtx = { unreadIds: unreadSessionIds, workingHubIds, starredIds: starredSet };
         const counts = countSessionsByStatusFilter(searchMatched, { ...filterCtx, isArchived });
         const visible = statusFilter === 'all'
             ? searchMatched
-            : searchMatched.filter((s) => !isArchived(s) && matchesSessionStatusFilter(s, statusFilter, filterCtx));
+            : statusFilter === 'starred'
+                ? searchMatched.filter((s) => matchesSessionStatusFilter(s, 'starred', filterCtx))
+                : searchMatched.filter((s) => !isArchived(s) && matchesSessionStatusFilter(s, statusFilter, filterCtx));
         const partitioned = partitionSessionsByAccount({
             sessions: visible,
             isAdmin: sharingOverview.isAdmin,
@@ -1107,7 +1121,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             outboundGrantsBySessionId: sharingOverview.outboundGrantsBySessionId,
             memberNameById: sharingOverview.memberNameById,
             unknownAccountLabel: t('lmc.sharing.unknownAccountLabel'),
-            isArchived,
+            isArchived: statusFilter === 'starred' ? () => false : isArchived,
             splitHubs: false,
             compareSessions,
         });
@@ -1128,7 +1142,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
             lockedSessions: lockedList,
             statusCounts: counts,
         };
-    }, [sessions, machines, query, statusFilter, sortMode, unreadSessionIds, workingHubIds, lockedSessionIds, sharingOverview, viewMode, pinnedProjects, sessionProjectOverrides]);
+    }, [sessions, machines, query, statusFilter, sortMode, unreadSessionIds, workingHubIds, lockedSessionIds, starredSessionIds, sharingOverview, viewMode, pinnedProjects, sessionProjectOverrides]);
 
     const shownRef = React.useRef({ statusFilter, sortMode, viewMode, isDataReady });
     React.useLayoutEffect(() => {

@@ -29,6 +29,8 @@ export function SessionActionsNativeMenu({
         migrateMachine,
         openDetails,
         resumeSession,
+        starLabel,
+        toggleStarSession,
     } = useSessionQuickActions(session, {
         onAfterArchive,
         onAfterDelete,
@@ -37,6 +39,9 @@ export function SessionActionsNativeMenu({
     return (
         <DropdownMenu>
             <DropdownMenu.Items>
+                <DropdownMenuItem onClick={toggleStarSession}>
+                    <DropdownMenuItem.Text>{starLabel}</DropdownMenuItem.Text>
+                </DropdownMenuItem>
                 <DropdownMenuItem onClick={openDetails}>
                     <DropdownMenuItem.Text>Details</DropdownMenuItem.Text>
                 </DropdownMenuItem>

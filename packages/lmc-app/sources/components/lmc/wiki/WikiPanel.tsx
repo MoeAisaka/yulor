@@ -7,11 +7,15 @@ import { openImagePreview } from '@/components/ImagePreviewModal';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
-import { lmcColors, uiFont, uiHeight, uiRadius, uiSpace, uiStableGutter } from '@/components/ui/tokens';
+import { lmcColors, uiFont, uiHeight, uiRadius, uiSpace, uiStableGutter, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
+import { useNewSessionDraft } from '@/hooks/useNewSessionDraft';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useMarketplaceStore, type MarketplaceItemView } from '@/sync/apiMarketplace';
+import { storage } from '@/sync/storage';
+import { useCommunityFeatures } from '@/sync/useMemberHonors';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
+import { useWorkspaceBus } from '../workspaceBusStore';
 import { openChangelog } from '../ChangelogDialog';
 import { openFeedback } from '../FeedbackDialog';
 import { openLanSshGuide } from '../lazyDialogs';
@@ -45,21 +49,28 @@ import {
     type WikiRole,
     type WikiText,
 } from './wikiCatalog';
+import {
+    WIKI_ASK_STARTERS,
+    answerWikiQuestion,
+    buildWikiAskSessionPrompt,
+} from './wikiAsk';
 import { WIKI_SHOTS, type WikiShot } from './wikiShots';
 
 /** Below this the categories move from a side column to a row of chips. */
 const WIDE_BREAKPOINT = 720;
 
-type Section = WikiCategory | 'capabilities';
+type Section = WikiCategory | 'ask' | 'capabilities';
 
 const CATEGORY_ICONS: Record<Section, keyof typeof Ionicons.glyphMap> = {
     quickstart: 'rocket-outline',
+    ask: 'sparkles-outline',
     capabilities: 'cube-outline',
     autonomy: 'git-network-outline',
     devices: 'laptop-outline',
     team: 'people-outline',
     governance: 'shield-checkmark-outline',
 };
+const ASK_LABEL: WikiText = { zh: '直接问 Yulor', en: 'Ask Yulor' };
 const CAPABILITIES_LABEL: WikiText = { zh: '我的可用能力', en: 'My capabilities' };
 
 const ROLE_LABELS: Record<WikiRole, WikiText> = {
@@ -287,12 +298,360 @@ function MyCapabilities({ onOpenMarketplace }: { onOpenMarketplace: () => void }
     );
 }
 
+function WikiAskPane({
+    draft,
+    submitted,
+    onDraftChange,
+    onSubmit,
+    articles,
+    os,
+    phone,
+    onOpenArticle,
+    onAction,
+    onAskInCurrentSession,
+    onAskInNewSession,
+    activeSessionTitle,
+    feedbackEnabled,
+}: {
+    draft: string;
+    submitted: string;
+    onDraftChange: (value: string) => void;
+    onSubmit: (value?: string) => void;
+    articles: readonly WikiArticle[];
+    os: WikiOs;
+    phone: boolean;
+    onOpenArticle: (article: WikiArticle) => void;
+    onAction: (action: WikiActionKey) => void;
+    onAskInCurrentSession: (prompt: string) => void;
+    onAskInNewSession: (prompt: string) => void;
+    activeSessionTitle: string | null;
+    feedbackEnabled: boolean;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const tones = uiTones(theme);
+    const zh = useZh();
+    const { data } = useMarketplaceStore();
+    const answer = React.useMemo(() => answerWikiQuestion({
+        question: submitted,
+        articles,
+        capabilities: data?.items ?? [],
+        zh,
+        os,
+        phone,
+    }), [submitted, articles, data?.items, zh, os, phone]);
+    const handoffPrompt = React.useMemo(() => buildWikiAskSessionPrompt({
+        question: submitted,
+        matchedArticles: answer.matchedArticles.map((hit) => hit.article),
+        matchedCapabilities: answer.matchedCapabilities,
+        zh,
+    }), [submitted, answer.matchedArticles, answer.matchedCapabilities, zh]);
+    const pick = (text: WikiText) => (zh ? text.zh : text.en);
+    const hasQuestion = submitted.trim().length > 0;
+    const secondary = { ...uiFont.bodySm, color: theme.colors.textSecondary, ...Typography.default() };
+
+    return (
+        <View testID="wiki-ask-pane" style={{ gap: uiSpace.md }}>
+            <Text style={secondary}>
+                {zh
+                    ? '直接描述你想做什么或遇到的问题：先即时检索使用指南和你的可用能力，也可以一键带问题进入对话让 Yulor 帮着处理。'
+                    : 'Describe what you want to do or ask: check matching guides and live capabilities first, or hand the question straight to Yulor in chat.'}
+            </Text>
+
+            <View style={{ gap: uiSpace.sm, padding: uiSpace.md, borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
+                    <Ionicons name="sparkles-outline" size={16} color={colors.brandInk} />
+                    <TextInput
+                        testID="wiki-ask-input"
+                        accessibilityLabel={zh ? '输入你想问 Yulor 的问题' : 'Ask Yulor a question'}
+                        value={draft}
+                        onChangeText={onDraftChange}
+                        onSubmitEditing={() => onSubmit()}
+                        returnKeyType="search"
+                        placeholder={zh ? '例如：怎么绑定电脑、怎么收藏会话、有什么取数工具？' : 'e.g. How do I bind my PC, star a chat, or find available tools?'}
+                        placeholderTextColor={theme.colors.textSecondary}
+                        style={{ flex: 1, minWidth: 0, minHeight: uiHeight.md, fontSize: uiFont.body.fontSize, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {}) }}
+                    />
+                    {draft.length > 0 ? (
+                        <Pressable
+                            testID="wiki-ask-clear"
+                            accessibilityRole="button"
+                            accessibilityLabel={zh ? '清空问题' : 'Clear question'}
+                            onPress={() => { onDraftChange(''); onSubmit(''); }}
+                            style={{ width: uiHeight.sm, height: uiHeight.sm, borderRadius: uiRadius.tag, alignItems: 'center', justifyContent: 'center' }}
+                        >
+                            <Ionicons name="close" size={14} color={theme.colors.textSecondary} />
+                        </Pressable>
+                    ) : null}
+                    <Pressable
+                        testID="wiki-ask-submit"
+                        accessibilityRole="button"
+                        accessibilityLabel={zh ? '提问' : 'Ask'}
+                        disabled={!draft.trim()}
+                        onPress={() => onSubmit()}
+                        style={({ pressed }) => ({
+                            height: uiHeight.md,
+                            paddingHorizontal: uiSpace.md,
+                            borderRadius: uiRadius.control,
+                            backgroundColor: draft.trim() ? colors.brand : colors.subtle,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            opacity: pressed ? 0.8 : 1,
+                        })}
+                    >
+                        <Text style={{ ...uiFont.bodySm, color: draft.trim() ? colors.onBrand : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                            {zh ? '立即查找' : 'Find answer'}
+                        </Text>
+                    </Pressable>
+                </View>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {WIKI_ASK_STARTERS.map((starter, index) => (
+                        <Pressable
+                            key={index}
+                            testID={`wiki-ask-starter-${index}`}
+                            accessibilityRole="button"
+                            onPress={() => {
+                                const text = pick(starter);
+                                onDraftChange(text);
+                                onSubmit(text);
+                            }}
+                            style={({ pressed }) => ({
+                                maxWidth: '100%',
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: uiRadius.pill,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                                backgroundColor: colors.subtle,
+                                opacity: pressed ? 0.72 : 1,
+                            })}
+                        >
+                            <Text numberOfLines={1} style={{ ...uiFont.caption, color: theme.colors.text, ...Typography.default() }}>
+                                {pick(starter)}
+                            </Text>
+                        </Pressable>
+                    ))}
+                </View>
+            </View>
+
+            {hasQuestion ? (
+                <View testID="wiki-ask-results" style={{ gap: uiSpace.md }}>
+                    {answer.matchedArticles.length > 0 ? (
+                        <View style={{ gap: uiSpace.sm }}>
+                            <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                {zh ? `相关使用指南 · ${answer.matchedArticles.length} 篇` : `Matching guides · ${answer.matchedArticles.length}`}
+                            </Text>
+                            {answer.matchedArticles.map(({ article, previewSteps }) => (
+                                <View
+                                    key={article.id}
+                                    testID={`wiki-ask-hit-${article.id}`}
+                                    style={{ gap: uiSpace.sm, padding: uiSpace.lg, borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface }}
+                                >
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
+                                        <View style={{ width: 28, height: 28, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.subtle }}>
+                                            <Ionicons name={article.icon} size={15} color={colors.brandInk} />
+                                        </View>
+                                        <View style={{ flex: 1, minWidth: 0 }}>
+                                            <Text style={{ ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>{pick(article.title)}</Text>
+                                            <Text numberOfLines={2} style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{pick(article.summary).replace(/`/g, '')}</Text>
+                                        </View>
+                                    </View>
+                                    {previewSteps.length > 0 ? (
+                                        <View style={{ gap: 4 }}>
+                                            {previewSteps.map((step, idx) => (
+                                                <View key={idx} style={{ flexDirection: 'row', gap: 8 }}>
+                                                    <Text style={{ width: 14, textAlign: 'right', ...uiFont.bodySm, color: colors.tertiary, ...Typography.mono() }}>{idx + 1}</Text>
+                                                    <GuideText text={step} color={theme.colors.text} />
+                                                </View>
+                                            ))}
+                                        </View>
+                                    ) : null}
+                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: uiSpace.sm, paddingTop: 2 }}>
+                                        <Pressable
+                                            testID={`wiki-ask-open-article-${article.id}`}
+                                            accessibilityRole="button"
+                                            onPress={() => onOpenArticle(article)}
+                                            style={({ pressed }) => ({
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                gap: 5,
+                                                height: uiHeight.sm,
+                                                paddingHorizontal: 10,
+                                                borderRadius: uiRadius.control,
+                                                borderWidth: 1,
+                                                borderColor: colors.border,
+                                                opacity: pressed ? 0.72 : 1,
+                                            })}
+                                        >
+                                            <Ionicons name="book-outline" size={13} color={theme.colors.text} />
+                                            <Text style={{ ...uiFont.caption, color: theme.colors.text, ...Typography.default('semiBold') }}>{zh ? '查看完整指南' : 'Read full guide'}</Text>
+                                        </Pressable>
+                                        {article.action ? (
+                                            <JumpButton
+                                                testID={`wiki-ask-action-${article.id}`}
+                                                label={pick(WIKI_ACTION_LABELS[article.action])}
+                                                onPress={() => onAction(article.action!)}
+                                            />
+                                        ) : null}
+                                    </View>
+                                </View>
+                            ))}
+                        </View>
+                    ) : null}
+
+                    {answer.matchedCapabilities.length > 0 ? (
+                        <View testID="wiki-ask-capabilities" style={{ gap: uiSpace.sm, padding: uiSpace.lg, borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface }}>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: uiSpace.sm }}>
+                                <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {zh ? '你账号下匹配到的可用能力' : 'Matching capabilities for your account'}
+                                </Text>
+                                <Pressable
+                                    testID="wiki-ask-open-marketplace"
+                                    accessibilityRole="button"
+                                    onPress={() => onAction('marketplace')}
+                                    style={({ pressed }) => ({ paddingHorizontal: 6, paddingVertical: 2, borderRadius: uiRadius.tag, opacity: pressed ? 0.7 : 1 })}
+                                >
+                                    <Text style={{ ...uiFont.caption, color: colors.brandInk, ...Typography.default('semiBold') }}>{zh ? '打开能力市场' : 'Open Marketplace'}</Text>
+                                </Pressable>
+                            </View>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                                {answer.matchedCapabilities.map((item) => (
+                                    <View
+                                        key={item.id}
+                                        style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 5,
+                                            maxWidth: '100%',
+                                            minHeight: uiHeight.sm,
+                                            paddingHorizontal: 10,
+                                            borderRadius: uiRadius.pill,
+                                            backgroundColor: item.enabled ? colors.brandSoft : 'transparent',
+                                            borderWidth: 1,
+                                            borderColor: item.enabled ? 'transparent' : colors.border,
+                                        }}
+                                    >
+                                        <Text numberOfLines={1} style={{ flexShrink: 1, ...uiFont.caption, color: item.enabled ? colors.brandInk : theme.colors.textSecondary, ...Typography.default() }}>
+                                            {zh ? item.name : item.nameEn}
+                                        </Text>
+                                        {item.workflow?.slashCommand ? (
+                                            <Text style={{ ...uiFont.micro, color: item.enabled ? colors.brandInk : theme.colors.textSecondary, ...Typography.mono() }}>
+                                                /{item.workflow.slashCommand}
+                                            </Text>
+                                        ) : null}
+                                    </View>
+                                ))}
+                            </View>
+                        </View>
+                    ) : null}
+
+                    <View
+                        testID="wiki-ask-handoff-card"
+                        style={{
+                            gap: uiSpace.sm,
+                            padding: uiSpace.lg,
+                            borderRadius: uiRadius.card,
+                            borderWidth: 1,
+                            borderColor: answer.hasDirectMatch ? colors.border : tones.accent.border,
+                            backgroundColor: answer.hasDirectMatch ? colors.subtle : tones.accent.bg,
+                        }}
+                    >
+                        <Text style={{ ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            {answer.hasDirectMatch
+                                ? (zh ? '需要结合当前项目直接问 AI？' : 'Want Yulor to walk you through it in chat?')
+                                : (zh ? '指南里没有直接命中，直接把问题交给 Yulor 吧' : 'No direct guide match yet. Ask Yulor in chat directly.')}
+                        </Text>
+                        <Text style={secondary}>
+                            {activeSessionTitle
+                                ? (zh
+                                    ? `可一键填入当前会话「${activeSessionTitle}」的输入框，或新建独立会话继续提问。`
+                                    : `Insert directly into "${activeSessionTitle}" or start a fresh chat with this question.`)
+                                : (zh
+                                    ? '会帮你整理好问题上下文并自动填入新会话输入框，确认即可发送。'
+                                    : 'Prefills a new chat with your question and context so you can send right away.')}
+                        </Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: uiSpace.sm, paddingTop: 2 }}>
+                            {activeSessionTitle ? (
+                                <Pressable
+                                    testID="wiki-ask-send-current"
+                                    accessibilityRole="button"
+                                    onPress={() => onAskInCurrentSession(handoffPrompt)}
+                                    style={({ pressed }) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 6,
+                                        height: uiHeight.md,
+                                        paddingHorizontal: uiSpace.md,
+                                        borderRadius: uiRadius.control,
+                                        backgroundColor: colors.brand,
+                                        opacity: pressed ? 0.8 : 1,
+                                    })}
+                                >
+                                    <Ionicons name="chatbubble-ellipses-outline" size={14} color={colors.onBrand} />
+                                    <Text style={{ ...uiFont.bodySm, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                                        {zh ? '填入当前会话继续问' : 'Ask in current chat'}
+                                    </Text>
+                                </Pressable>
+                            ) : null}
+                            <Pressable
+                                testID="wiki-ask-new-session"
+                                accessibilityRole="button"
+                                onPress={() => onAskInNewSession(handoffPrompt)}
+                                style={({ pressed }) => ({
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    height: uiHeight.md,
+                                    paddingHorizontal: uiSpace.md,
+                                    borderRadius: uiRadius.control,
+                                    backgroundColor: activeSessionTitle ? theme.colors.surface : colors.brand,
+                                    borderWidth: activeSessionTitle ? 1 : 0,
+                                    borderColor: colors.border,
+                                    opacity: pressed ? 0.8 : 1,
+                                })}
+                            >
+                                <Ionicons name="add-circle-outline" size={14} color={activeSessionTitle ? theme.colors.text : colors.onBrand} />
+                                <Text style={{ ...uiFont.bodySm, color: activeSessionTitle ? theme.colors.text : colors.onBrand, ...Typography.default('semiBold') }}>
+                                    {zh ? '新开会话直接问 Yulor' : 'Ask in a new chat'}
+                                </Text>
+                            </Pressable>
+                            {feedbackEnabled ? (
+                                <Pressable
+                                    testID="wiki-ask-feedback"
+                                    accessibilityRole="button"
+                                    onPress={() => onAction('feedback')}
+                                    style={({ pressed }) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 5,
+                                        height: uiHeight.md,
+                                        paddingHorizontal: uiSpace.md,
+                                        borderRadius: uiRadius.control,
+                                        opacity: pressed ? 0.7 : 1,
+                                    })}
+                                >
+                                    <Ionicons name="bulb-outline" size={14} color={theme.colors.textSecondary} />
+                                    <Text style={{ ...uiFont.bodySm, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                        {zh ? '缺功能？去提反馈' : 'Request feature'}
+                                    </Text>
+                                </Pressable>
+                            ) : null}
+                        </View>
+                    </View>
+                </View>
+            ) : null}
+        </View>
+    );
+}
+
 export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: string; onClose: () => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const zh = useZh();
     const router = useRouter();
     const permissions = useWikiPermissions();
+    const communityConfig = useCommunityFeatures();
     const wide = useWindowDimensions().width >= WIDE_BREAKPOINT;
     const phone = !wide || Platform.OS !== 'web';
     const [os, setOs] = React.useState<WikiOs>(() => pickedOs ?? detectWikiOs(typeof navigator === 'undefined' ? undefined : navigator) ?? 'windows');
@@ -301,23 +660,40 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
     const initial = React.useMemo(() => articles.find((article) => article.id === initialArticleId), [articles, initialArticleId]);
     const [chosen, setChosen] = React.useState<Section | null>(null);
     const [query, setQuery] = React.useState('');
+    const [askDraft, setAskDraft] = React.useState('');
+    const [askSubmitted, setAskSubmitted] = React.useState('');
     const [open, setOpen] = React.useState<Record<string, boolean>>({});
     const scrollRef = React.useRef<ScrollView>(null);
     const jumped = React.useRef(false);
     const chipsRef = React.useRef<ScrollView>(null);
 
+    const activeSessionInfo = React.useMemo(() => {
+        const state = storage.getState();
+        const sid = state.currentViewingSessionId;
+        if (!sid) return null;
+        const sess = state.sessions?.[sid];
+        if (!sess) return null;
+        const name = sess.customName?.trim() || sess.metadata?.summary?.text?.trim() || sess.metadata?.name?.trim() || (zh ? '当前会话' : 'Current chat');
+        return { id: sid, title: name };
+    }, [zh]);
+
     const sections = React.useMemo(() => {
         const [first, ...rest] = WIKI_CATEGORIES
             .map(({ key, label }) => ({ key: key as Section, label, count: articles.filter((article) => article.category === key).length }))
             .filter((section) => section.count > 0);
-        return [first, { key: 'capabilities' as Section, label: CAPABILITIES_LABEL, count: 0 }, ...rest];
+        return [
+            first,
+            { key: 'ask' as Section, label: ASK_LABEL, count: 0 },
+            { key: 'capabilities' as Section, label: CAPABILITIES_LABEL, count: 0 },
+            ...rest,
+        ];
     }, [articles]);
     // A role that changes while reading can take a category away; the first one is always there.
     const wanted = chosen ?? initial?.category ?? 'quickstart';
     const section = sections.some(({ key }) => key === wanted) ? wanted : 'quickstart';
     const searching = query.trim().length > 0;
     const { first, main, folded } = searching ? { first: [], main: searchWikiArticles(articles, query, zh), folded: [] }
-        : section === 'capabilities' ? { first: [], main: [], folded: [] }
+        : (section === 'capabilities' || section === 'ask') ? { first: [], main: [], folded: [] }
             : arrangeWikiCategory(articles, section, phone);
     // Someone sent straight to a folded article finds it open.
     const unfold = unfolded[section] ?? folded.some((article) => article.id === initial?.id);
@@ -332,6 +708,36 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
         revealChip(next);
         setQuery('');
         scrollRef.current?.scrollTo({ y: 0, animated: false });
+    };
+    const openAskWith = (text: string) => {
+        const clean = text.trim();
+        setAskDraft(clean);
+        setAskSubmitted(clean);
+        setChosen('ask');
+        revealChip('ask');
+        setQuery('');
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+    };
+    const openArticleFromAsk = (article: WikiArticle) => {
+        setQuery('');
+        setChosen(article.category);
+        revealChip(article.category);
+        setOpen((state) => ({ ...state, [article.id]: true }));
+        setUnfolded((state) => ({ ...state, [article.category]: true }));
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+    };
+    const askInCurrentSession = (prompt: string) => {
+        if (!activeSessionInfo || !prompt.trim()) return;
+        useWorkspaceBus.getState().insertIntoComposer(activeSessionInfo.id, prompt);
+        useWorkspaceBus.getState().requestFocusComposer(activeSessionInfo.id);
+        onClose();
+    };
+    const askInNewSession = (prompt: string) => {
+        if (prompt.trim()) {
+            useNewSessionDraft.getState().setInput(prompt);
+        }
+        onClose();
+        setTimeout(() => router.navigate('/new'), 0);
     };
     const jump = (action: WikiActionKey) => {
         // The changelog is read and closed again, so the guide stays open under it.
@@ -446,6 +852,23 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
                     </Text>
                     {osAware ? <SettingsSegmentedControl testID="wiki-os" testIDPrefix="wiki-os" size="sm" value={os} options={WIKI_OS_OPTIONS} onChange={(next) => { pickedOs = next; setOs(next); }} /> : null}
                 </View>
+                {!searching && section === 'ask' ? (
+                    <WikiAskPane
+                        draft={askDraft}
+                        submitted={askSubmitted}
+                        onDraftChange={setAskDraft}
+                        onSubmit={(override) => setAskSubmitted((override ?? askDraft).trim())}
+                        articles={articles}
+                        os={os}
+                        phone={phone}
+                        onOpenArticle={openArticleFromAsk}
+                        onAction={jump}
+                        onAskInCurrentSession={askInCurrentSession}
+                        onAskInNewSession={askInNewSession}
+                        activeSessionTitle={activeSessionInfo?.title ?? null}
+                        feedbackEnabled={communityConfig.feedbackBoardEnabled}
+                    />
+                ) : null}
                 {!searching && section === 'capabilities' ? <MyCapabilities onOpenMarketplace={() => jump('marketplace')} /> : null}
                 {first.length > 0 && main.length > 0 ? groupLabel(zh ? '手机上常用' : 'Best on your phone') : null}
                 {first.map(card)}
@@ -468,8 +891,29 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
                     </Pressable>
                 ) : null}
                 {unfold ? folded.map(card) : null}
+                {searching && main.length > 0 ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: uiSpace.sm, padding: uiSpace.md, borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>
+                        <Text style={{ flex: 1, minWidth: 180, ...uiFont.bodySm, color: theme.colors.textSecondary, ...Typography.default() }}>
+                            {zh ? '还是没找到想问的？可以直接向 Yulor 提问。' : 'Still need help? Ask Yulor directly.'}
+                        </Text>
+                        <JumpButton
+                            testID="wiki-search-ask-more"
+                            label={zh ? '直接问 Yulor' : 'Ask Yulor'}
+                            onPress={() => openAskWith(query)}
+                        />
+                    </View>
+                ) : null}
                 {searching && main.length === 0 ? (
-                    <Text testID="wiki-no-results" style={{ ...uiFont.bodySm, color: theme.colors.textSecondary }}>{zh ? '没有找到相关内容，换个词试试。' : 'Nothing matches. Try another word.'}</Text>
+                    <View testID="wiki-no-results" style={{ gap: uiSpace.sm, padding: uiSpace.lg, borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>
+                        <Text style={{ ...uiFont.bodySm, color: theme.colors.textSecondary, ...Typography.default() }}>
+                            {zh ? '指南里没有直接匹配到相关条目，换个词试试，或者直接问 Yulor。' : 'Nothing matches in the guide yet. Try another word or ask Yulor directly.'}
+                        </Text>
+                        <JumpButton
+                            testID="wiki-search-ask-cta"
+                            label={zh ? `直接问 Yulor：「${query.trim().slice(0, 20)}」` : 'Ask Yulor directly'}
+                            onPress={() => openAskWith(query)}
+                        />
+                    </View>
                 ) : null}
             </ScrollView>
         </View>

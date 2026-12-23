@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     // `undefined` simulates a react-native mock that has no useWindowDimensions.
     width: 1280 as number | undefined,
     splitSessionId: null as string | null,
+    starredSessionIds: [] as string[],
 }));
 
 vi.mock('react-native', () => {
@@ -71,17 +72,18 @@ vi.mock('@/modal', () => ({ Modal: { alert: vi.fn(), confirm: vi.fn(), show: vi.
 vi.mock('@/sync/ops', () => ({ machineResumeSession: vi.fn(), sessionArchive: vi.fn(), sessionDelete: vi.fn(async () => ({ success: true })), sessionKill: vi.fn(async () => ({ success: true })), sessionSetAgentModes: vi.fn(), forkAndSpawn: vi.fn() }));
 vi.mock('@/hooks/useWorktreeCleanup', () => ({ maybeCleanupWorktree: vi.fn() }));
 vi.mock('@/sync/storage', () => ({
-    storage: { getState: () => ({ localSettings: {}, currentViewingSessionId: router.viewing }) },
+    storage: { getState: () => ({ localSettings: {}, settings: { starredSessionIds: mocks.starredSessionIds }, currentViewingSessionId: router.viewing }) },
     useLocalSetting: (key: string) => (key === 'splitSessionId' ? mocks.splitSessionId : false),
     useMachine: () => null,
-    useSetting: () => null,
+    useSetting: (key: string) => (key === 'starredSessionIds' ? mocks.starredSessionIds : null),
     useSharedMachines: () => [],
     useSession: () => null,
 }));
 vi.mock('@/sync/storageTypes', () => ({}));
-vi.mock('@/sync/sync', () => ({ sync: {} }));
+const syncMock = vi.hoisted(() => ({ applySettings: vi.fn() }));
+vi.mock('@/sync/sync', () => ({ sync: syncMock }));
 vi.mock('@/sync/messageMeta', () => ({ resolveMessageModeMeta: vi.fn(), UnsupportedPermissionModeError: class extends Error {} }));
-vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'zh-Hans' }));
 vi.mock('@/utils/errors', () => ({ LmcError: class extends Error {} }));
 vi.mock('@/utils/copySessionMetadataToClipboard', () => ({ copySessionMetadataToClipboard: vi.fn(), copySessionMetadataAndLogsToClipboard: vi.fn() }));
 vi.mock('@/utils/sessionUtils', () => ({ useSessionStatus: () => ({ isConnected: false }) }));
@@ -233,5 +235,37 @@ describe('useSessionQuickActions delete session', () => {
         await act(async () => tree.unmount());
         mocks.splitSessionId = null;
         router.viewing = null;
+    });
+});
+
+describe('useSessionQuickActions star session', () => {
+    afterEach(() => {
+        mocks.starredSessionIds = [];
+        syncMock.applySettings.mockClear();
+    });
+
+    it('places star-session first for both own and shared sessions and persists toggle via sync.applySettings', async () => {
+        const sharedIds = await actionIds({ id: 's-shared', shared: true, active: false, metadata: {} });
+        expect(sharedIds[0]).toBe('star-session');
+
+        let actions: any;
+        function Probe() {
+            actions = useSessionQuickActions({ id: 's-star', shared: false, active: false, metadata: {} } as any);
+            return null;
+        }
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(Probe)); });
+        expect(actions.isStarred).toBe(false);
+        expect(actions.actionItems[0].icon).toBe('star-outline');
+        actions.actionItems[0].onPress();
+        expect(syncMock.applySettings).toHaveBeenCalledWith({ starredSessionIds: ['s-star'] });
+
+        mocks.starredSessionIds = ['s-star'];
+        await act(async () => { tree.update(React.createElement(Probe)); });
+        expect(actions.isStarred).toBe(true);
+        expect(actions.actionItems[0].icon).toBe('star');
+        actions.actionItems[0].onPress();
+        expect(syncMock.applySettings).toHaveBeenCalledWith({ starredSessionIds: [] });
+        await act(async () => tree.unmount());
     });
 });

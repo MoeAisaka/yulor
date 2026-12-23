@@ -22,6 +22,7 @@ export interface NavigatorPlatformLike {
 }
 
 export type SessionActionShortcutId =
+    | 'star-session'
     | 'native-computer'
     | 'session-settings'
     | 'refresh-config'
@@ -53,6 +54,7 @@ export interface ShortcutChord {
 }
 
 export const SESSION_ACTION_SHORTCUTS: Readonly<Record<SessionActionShortcutId, ShortcutChord>> = {
+    'star-session': { key: 'f', code: 'KeyF', keyLabel: 'F', altKey: true, shiftKey: true },
     'native-computer': { key: 'c', code: 'KeyC', keyLabel: 'C', altKey: true, shiftKey: true },
     'session-settings': { key: 's', code: 'KeyS', keyLabel: 'S', altKey: true, shiftKey: true },
     'check-auth': { key: 'a', code: 'KeyA', keyLabel: 'A', altKey: true, shiftKey: true },

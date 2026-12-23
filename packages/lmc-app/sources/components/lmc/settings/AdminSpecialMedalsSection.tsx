@@ -47,8 +47,8 @@ const allSwitches = (on: boolean): CommunityFeaturesConfig => ({
 
 type Run = (action: () => Promise<unknown>) => Promise<boolean>;
 
-/** Admin only: community feature switches and the special / anniversary medal console. */
-export function AdminSpecialMedalsSection() {
+/** Admin only: community feature switches, then `children`, then the special / anniversary medal console. */
+export function AdminSpecialMedalsSection({ children }: { children?: React.ReactNode }) {
     const tokens = useSettingsTokens();
     const { colors } = tokens.theme;
     const zh = honorZh();
@@ -109,6 +109,8 @@ export function AdminSpecialMedalsSection() {
                 </View>
             </SettingsCard>
 
+            {children}
+
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <Text accessibilityRole="header" style={{ ...uiSettingsFont.item, color: colors.text, flex: 1, ...Typography.default('semiBold') }}>{copy.medalConsole}</Text>
                 <SettingsButton testID="community-new-medal" size="sm" icon="add" label={copy.newMedal} disabled={busy} onPress={() => setEditing('new')} />
@@ -127,24 +129,30 @@ export function AdminSpecialMedalsSection() {
     );
 }
 
-function Input({ testID, placeholder, value, onChangeText, editable = true }: {
+export function Input({ testID, placeholder, label = placeholder, value, onChangeText, editable = true, maxLength, numeric = false }: {
     testID: string;
     placeholder: string;
+    /** Spoken name, when a visible label already says it and the box starts empty. */
+    label?: string;
     value: string;
     onChangeText: (value: string) => void;
     editable?: boolean;
+    maxLength?: number;
+    numeric?: boolean;
 }) {
     const tokens = useSettingsTokens();
     const { colors } = tokens.theme;
     return (
         <TextInput
             testID={testID}
-            accessibilityLabel={placeholder}
+            accessibilityLabel={label}
             placeholder={placeholder}
             placeholderTextColor={colors.textSecondary}
             value={value}
             onChangeText={onChangeText}
             editable={editable}
+            maxLength={maxLength}
+            inputMode={numeric ? 'numeric' : undefined}
             autoCapitalize="none"
             style={{
                 minHeight: 36,
@@ -164,7 +172,7 @@ function Input({ testID, placeholder, value, onChangeText, editable = true }: {
     );
 }
 
-function Option({ testID, label, selected, onPress, children }: { testID: string; label: string; selected: boolean; onPress: () => void; children?: React.ReactNode }) {
+export function Option({ testID, label, selected, onPress, children }: { testID: string; label: string; selected: boolean; onPress: () => void; children?: React.ReactNode }) {
     const tokens = useSettingsTokens();
     return (
         <Pressable
@@ -192,7 +200,7 @@ function Option({ testID, label, selected, onPress, children }: { testID: string
     );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+export function Field({ label, children }: { label: string; children: React.ReactNode }) {
     const { theme } = useSettingsTokens();
     return (
         <View style={{ gap: 4 }}>

@@ -29,9 +29,12 @@ export function SessionActionsNativeMenu({
         canShowResume,
         copySessionMetadata,
         deleteSession,
+        isStarred,
         migrateMachine,
         openDetails,
         resumeSession,
+        starLabel,
+        toggleStarSession,
     } = useSessionQuickActions(session, {
         onAfterArchive,
         onAfterDelete,
@@ -41,6 +44,7 @@ export function SessionActionsNativeMenu({
         <Host matchContents>
             <ContextMenu>
                 <ContextMenu.Items>
+                    <Button onPress={toggleStarSession} systemImage={iosSymbol(isStarred ? 'star.fill' : 'star')} label={starLabel} />
                     <Button onPress={openDetails} systemImage={iosSymbol('info.circle')} label="Details" />
                     {canArchive && (
                         <Button onPress={archiveSession} systemImage={iosSymbol('archivebox')} label="Archive" />

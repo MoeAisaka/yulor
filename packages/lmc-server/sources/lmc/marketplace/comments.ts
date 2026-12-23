@@ -2,7 +2,12 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, 
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
-import type { MarketplaceCommentRecord } from './types';
+import {
+    MARKETPLACE_COMMENT_TAGS,
+    type MarketplaceCommentRecord,
+    type MarketplaceCommentTag,
+    type MarketplaceCommentView,
+} from './types';
 
 /**
  * Atomic 0600 file persistence for Yulor Capability Marketplace comments.
@@ -14,9 +19,12 @@ import type { MarketplaceCommentRecord } from './types';
 
 export const MAX_MARKETPLACE_COMMENT_LENGTH = 1000;
 export const MAX_MARKETPLACE_COMMENTS_PER_ITEM = 200;
+export const MAX_MARKETPLACE_COMMENT_VOTERS = 500;
 export const MARKETPLACE_COMMENT_RATE_WINDOW_MS = 60_000;
 export const MARKETPLACE_COMMENT_RATE_MAX = 6;
+export const MARKETPLACE_COMMENT_LIKE_RATE_MAX = 30;
 
+const VALID_COMMENT_TAG_SET = new Set<string>(MARKETPLACE_COMMENT_TAGS);
 const MAX_RATE_BUCKETS = 4096;
 
 interface StoredMarketplaceCommentsFile {
@@ -74,6 +82,33 @@ function sanitizeRecord(itemId: string, raw: unknown): MarketplaceCommentRecord 
     if (!id || !authorAccountId || !body || createdAt <= 0) return null;
     const authorName = cleanShortText(typeof obj.authorName === 'string' ? obj.authorName : '', 120) || '团队成员';
     const authorDepartment = cleanShortText(typeof obj.authorDepartment === 'string' ? obj.authorDepartment : '', 128) || null;
+    const tag = typeof obj.tag === 'string' && VALID_COMMENT_TAG_SET.has(obj.tag)
+        ? obj.tag as MarketplaceCommentTag
+        : null;
+    const replyToCommentId = typeof obj.replyToCommentId === 'string' && obj.replyToCommentId.trim()
+        ? obj.replyToCommentId.trim().slice(0, 96)
+        : null;
+    const replyToAuthorAccountId = replyToCommentId && typeof obj.replyToAuthorAccountId === 'string' && obj.replyToAuthorAccountId.trim()
+        ? obj.replyToAuthorAccountId.trim().slice(0, 128)
+        : null;
+    const replyToAuthorName = replyToCommentId && typeof obj.replyToAuthorName === 'string'
+        ? cleanShortText(obj.replyToAuthorName, 120) || null
+        : null;
+    const replyToExcerpt = replyToCommentId && typeof obj.replyToExcerpt === 'string'
+        ? cleanShortText(obj.replyToExcerpt, 80) || null
+        : null;
+    const voterIds: string[] = [];
+    if (Array.isArray(obj.voterIds)) {
+        const seenVoters = new Set<string>();
+        for (const v of obj.voterIds) {
+            if (typeof v !== 'string') continue;
+            const trimmed = v.trim().slice(0, 128);
+            if (!trimmed || seenVoters.has(trimmed)) continue;
+            seenVoters.add(trimmed);
+            voterIds.push(trimmed);
+            if (voterIds.length >= MAX_MARKETPLACE_COMMENT_VOTERS) break;
+        }
+    }
     return {
         id,
         itemId,
@@ -81,6 +116,14 @@ function sanitizeRecord(itemId: string, raw: unknown): MarketplaceCommentRecord 
         authorName,
         authorDepartment,
         body,
+        ...(tag ? { tag } : {}),
+        ...(replyToCommentId ? {
+            replyToCommentId,
+            ...(replyToAuthorAccountId ? { replyToAuthorAccountId } : {}),
+            ...(replyToAuthorName ? { replyToAuthorName } : {}),
+            ...(replyToExcerpt ? { replyToExcerpt } : {}),
+        } : {}),
+        ...(voterIds.length > 0 ? { voterIds } : {}),
         isAuthor: obj.isAuthor === true,
         isOfficial: obj.isOfficial === true,
         createdAt,
@@ -88,7 +131,36 @@ function sanitizeRecord(itemId: string, raw: unknown): MarketplaceCommentRecord 
 }
 
 function cloneComment(rec: MarketplaceCommentRecord): MarketplaceCommentRecord {
-    return { ...rec };
+    return {
+        ...rec,
+        ...(rec.voterIds ? { voterIds: [...rec.voterIds] } : {}),
+    };
+}
+
+export function toMarketplaceCommentView(
+    rec: MarketplaceCommentRecord,
+    actorId: string,
+    isManager: boolean,
+): MarketplaceCommentView {
+    const voters = rec.voterIds ?? [];
+    return {
+        id: rec.id,
+        itemId: rec.itemId,
+        authorAccountId: rec.authorAccountId,
+        authorName: rec.authorName,
+        authorDepartment: rec.authorDepartment,
+        body: rec.body,
+        tag: rec.tag ?? null,
+        replyToCommentId: rec.replyToCommentId ?? null,
+        replyToAuthorName: rec.replyToAuthorName ?? null,
+        replyToExcerpt: rec.replyToExcerpt ?? null,
+        likeCount: voters.length,
+        likedByMe: voters.includes(actorId),
+        isAuthor: rec.isAuthor,
+        isOfficial: rec.isOfficial,
+        createdAt: rec.createdAt,
+        canDelete: rec.authorAccountId === actorId || isManager,
+    };
 }
 
 function cloneFile(file: StoredMarketplaceCommentsFile): StoredMarketplaceCommentsFile {
@@ -208,23 +280,32 @@ function writeState(next: StoredMarketplaceCommentsFile): void {
 }
 
 const commentRateWindows = new Map<string, number[]>();
+const commentLikeRateWindows = new Map<string, number[]>();
 
-export function assertMarketplaceCommentRateLimit(accountId: string, nowMs = Date.now()): void {
-    if (commentRateWindows.size >= MAX_RATE_BUCKETS) {
-        for (const [key, stamps] of commentRateWindows.entries()) {
+function assertRateBucket(buckets: Map<string, number[]>, accountId: string, max: number, msg: string, nowMs: number): void {
+    if (buckets.size >= MAX_RATE_BUCKETS) {
+        for (const [key, stamps] of buckets.entries()) {
             const fresh = stamps.filter((t) => nowMs - t < MARKETPLACE_COMMENT_RATE_WINDOW_MS);
-            if (fresh.length === 0) commentRateWindows.delete(key);
-            else commentRateWindows.set(key, fresh);
+            if (fresh.length === 0) buckets.delete(key);
+            else buckets.set(key, fresh);
         }
     }
-    const existing = commentRateWindows.get(accountId) ?? [];
+    const existing = buckets.get(accountId) ?? [];
     const fresh = existing.filter((t) => nowMs - t < MARKETPLACE_COMMENT_RATE_WINDOW_MS);
-    if (fresh.length >= MARKETPLACE_COMMENT_RATE_MAX) {
-        commentRateWindows.set(accountId, fresh);
-        throw new AccessError(429, 'rate_limited', '评论过于频繁，请稍后再试');
+    if (fresh.length >= max) {
+        buckets.set(accountId, fresh);
+        throw new AccessError(429, 'rate_limited', msg);
     }
     fresh.push(nowMs);
-    commentRateWindows.set(accountId, fresh);
+    buckets.set(accountId, fresh);
+}
+
+export function assertMarketplaceCommentRateLimit(accountId: string, nowMs = Date.now()): void {
+    assertRateBucket(commentRateWindows, accountId, MARKETPLACE_COMMENT_RATE_MAX, '评论过于频繁，请稍后再试', nowMs);
+}
+
+export function assertMarketplaceCommentLikeRateLimit(accountId: string, nowMs = Date.now()): void {
+    assertRateBucket(commentLikeRateWindows, accountId, MARKETPLACE_COMMENT_LIKE_RATE_MAX, '点赞操作过于频繁，请稍后再试', nowMs);
 }
 
 export const marketplaceCommentStore = {
@@ -248,6 +329,8 @@ export const marketplaceCommentStore = {
         authorName: string;
         authorDepartment: string | null;
         body: string;
+        tag?: MarketplaceCommentTag | null;
+        replyToCommentId?: string | null;
         isAuthor: boolean;
         isOfficial: boolean;
         nowMs?: number;
@@ -261,6 +344,20 @@ export const marketplaceCommentStore = {
         if (existingList.length >= MAX_MARKETPLACE_COMMENTS_PER_ITEM) {
             throw new AccessError(400, 'comment_limit', '该能力的评论数量已达上限');
         }
+        const tag = input.tag && VALID_COMMENT_TAG_SET.has(input.tag) ? input.tag : null;
+        let replyMeta: Pick<MarketplaceCommentRecord, 'replyToCommentId' | 'replyToAuthorAccountId' | 'replyToAuthorName' | 'replyToExcerpt'> = {};
+        if (input.replyToCommentId) {
+            const parent = existingList.find((entry) => entry.id === input.replyToCommentId);
+            if (!parent) {
+                throw new AccessError(400, 'invalid_reply_target', '回复的原评论不存在或已被删除');
+            }
+            replyMeta = {
+                replyToCommentId: parent.id,
+                replyToAuthorAccountId: parent.authorAccountId,
+                replyToAuthorName: parent.authorName,
+                replyToExcerpt: cleanShortText(parent.body, 80) || null,
+            };
+        }
         const record: MarketplaceCommentRecord = {
             id: `mpc_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
             itemId: input.itemId,
@@ -268,6 +365,8 @@ export const marketplaceCommentStore = {
             authorName: cleanShortText(input.authorName, 120) || '团队成员',
             authorDepartment: cleanShortText(input.authorDepartment, 128) || null,
             body: cleanedBody,
+            ...(tag ? { tag } : {}),
+            ...replyMeta,
             isAuthor: Boolean(input.isAuthor),
             isOfficial: Boolean(input.isOfficial),
             createdAt: input.nowMs ?? Date.now(),
@@ -278,6 +377,41 @@ export const marketplaceCommentStore = {
         return {
             comment: cloneComment(record),
             commentCount: next.byItem[input.itemId].length,
+        };
+    },
+
+    toggleLike(
+        itemId: string,
+        commentId: string,
+        actorId: string,
+        desiredLiked?: boolean,
+    ): { commentId: string; liked: boolean; likeCount: number } {
+        const current = readState({ failOnCorrupt: true });
+        const existingList = current.byItem[itemId] ?? [];
+        const index = existingList.findIndex((entry) => entry.id === commentId);
+        if (index < 0) {
+            throw new AccessError(404, 'not_found', '该评论不存在');
+        }
+        const next = cloneFile(current);
+        const target = next.byItem[itemId]![index]!;
+        const voters = new Set(target.voterIds ?? []);
+        const currentlyLiked = voters.has(actorId);
+        const nextLiked = desiredLiked === undefined ? !currentlyLiked : desiredLiked;
+        if (nextLiked) {
+            if (!currentlyLiked && voters.size >= MAX_MARKETPLACE_COMMENT_VOTERS) {
+                throw new AccessError(400, 'like_limit', '该评论点赞人数已达上限');
+            }
+            voters.add(actorId);
+        } else {
+            voters.delete(actorId);
+        }
+        if (voters.size > 0) target.voterIds = [...voters];
+        else delete target.voterIds;
+        writeState(next);
+        return {
+            commentId,
+            liked: nextLiked,
+            likeCount: voters.size,
         };
     },
 
@@ -342,5 +476,6 @@ export const marketplaceCommentStore = {
     resetForTests(): void {
         cachedFile = null;
         commentRateWindows.clear();
+        commentLikeRateWindows.clear();
     },
 };

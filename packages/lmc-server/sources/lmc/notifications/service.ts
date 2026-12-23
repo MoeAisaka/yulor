@@ -315,24 +315,32 @@ export async function notifyMarketplaceReviewOutcome(
     });
 }
 
-/** 3b. Author alert: a teammate commented on their shared capability in the Marketplace. */
+/** 3b. Author & reply-target alert: a teammate commented on or replied inside a Marketplace discussion thread. */
 export async function notifyMarketplaceComment(
     deps: UnifiedNotifierDeps,
     input: {
         actorAccountId: string;
         actorName?: string | null;
         actorDepartment?: string | null;
-        authorAccountId: string;
+        authorAccountId?: string | null;
+        replyToAuthorAccountId?: string | null;
         itemName: string;
         kind?: string;
+        tag?: string | null;
         body: string;
     },
 ): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
-    if (!input.authorAccountId || input.authorAccountId === input.actorAccountId) {
+    const recipientIds = Array.from(new Set(
+        [input.authorAccountId, input.replyToAuthorAccountId].filter(
+            (id): id is string => Boolean(id && id !== input.actorAccountId),
+        ),
+    ));
+    if (recipientIds.length === 0 || !deps.loadRecipient) {
         return { webPushAttempted: 0, dingtalkAttempted: 0 };
     }
-    const recipient = await deps.loadRecipient?.(input.authorAccountId).catch(() => null);
-    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const loaded = await Promise.all(recipientIds.map((id) => deps.loadRecipient!(id).catch(() => null)));
+    const recipients = loaded.filter((r): r is NotificationRecipient => Boolean(r));
+    if (recipients.length === 0) return { webPushAttempted: 0, dingtalkAttempted: 0 };
 
     const itemName = sanitizeNotificationLine(input.itemName, 60) || '共享能力';
     const actorLine = [
@@ -340,20 +348,23 @@ export async function notifyMarketplaceComment(
         sanitizeNotificationLine(input.actorDepartment, 40),
     ].filter(Boolean).join(' · ');
     const excerpt = sanitizeNotificationLine(input.body, 180);
-    const pushTitle = '能力市场收到新评论';
-    const pushBody = `「${itemName}」收到一条新评论，打开 Yulor 查看`;
+    const isReply = Boolean(input.replyToAuthorAccountId);
+    const pushTitle = isReply ? '能力市场收到新回复' : '能力市场收到新评论';
+    const pushBody = isReply
+        ? `「${itemName}」收到一条新回复，打开 Yulor 查看`
+        : `「${itemName}」收到一条新评论，打开 Yulor 查看`;
 
     const lines = [
-        '### 能力市场新评论通知',
+        isReply ? '### 能力市场新回复通知' : '### 能力市场新评论通知',
         '',
         `- **能力**：${escapeDingtalkMarkdown(itemName)}`,
-        `- **评论人**：${escapeDingtalkMarkdown(actorLine)}`,
+        `- **${isReply ? '回复人' : '评论人'}**：${escapeDingtalkMarkdown(actorLine)}`,
     ];
     if (excerpt) lines.push(`- **内容**：${escapeDingtalkMarkdown(excerpt)}`);
     lines.push('');
     lines.push(`前往 ${markdownLink('Yulor 能力市场', safeOriginUrl(deps.origin), 'Yulor 能力市场')} 查看与回复。`);
 
-    return fanOutToRecipients(deps, [recipient], {
+    return fanOutToRecipients(deps, recipients, {
         excludeAccountId: input.actorAccountId,
         pushTitle,
         pushBody,

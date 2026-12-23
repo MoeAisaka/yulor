@@ -27,6 +27,10 @@ export const HONOR_FRAME_IDS = [
 export type HonorFrameId = (typeof HONOR_FRAME_IDS)[number];
 
 export const SHOP_FRAME_IDS = [
+    'shop:frame_neko_ears',
+    'shop:frame_capy_chill',
+    'shop:frame_pixel_arcade',
+    'shop:frame_mecha_visor',
     'shop:frame_cyber_neon',
     'shop:frame_sakura_drift',
     'shop:frame_jade_orbit',
@@ -36,15 +40,28 @@ export const SHOP_FRAME_IDS = [
 ] as const;
 export type ShopFrameId = (typeof SHOP_FRAME_IDS)[number];
 
-export type CustomAvatarFrameId = HonorFrameId | ShopFrameId;
+export type BuiltinCustomAvatarFrameId = HonorFrameId | ShopFrameId;
+export type CustomShopFrameId = `shop:custom_frame_${string}`;
+export type CustomAvatarFrameId = BuiltinCustomAvatarFrameId | CustomShopFrameId;
 
 export const SHOP_BANNER_IDS = [
+    'banner:shop_pixel_sunset',
+    'banner:shop_zen_garden',
     'banner:shop_aurora',
     'banner:shop_cyber_grid',
     'banner:shop_ink_mountain',
     'banner:shop_golden_dusk',
 ] as const;
 export type ShopBannerId = (typeof SHOP_BANNER_IDS)[number];
+export type CustomShopBannerId = `banner:custom_${string}`;
+export type PublicBannerId = ShopBannerId | CustomShopBannerId;
+
+export const SHOP_RARITY_TAGS = ['common', 'featured', 'limited', 'collab'] as const;
+export type ShopRarityTag = (typeof SHOP_RARITY_TAGS)[number];
+
+export const SHOP_ASSET_IMAGE_MIMES = ['image/png', 'image/webp', 'image/gif', 'image/jpeg'] as const;
+export type ShopAssetImageMime = (typeof SHOP_ASSET_IMAGE_MIMES)[number];
+export const SHOP_MAX_ASSET_BYTES = 4 * 1024 * 1024;
 
 export const SPECIAL_MEDAL_CATEGORIES = ['commemorative', 'anniversary', 'special'] as const;
 export type SpecialMedalCategory = (typeof SPECIAL_MEDAL_CATEGORIES)[number];
@@ -154,6 +171,17 @@ export interface PointsShopItemDef {
     cosmeticId: string;
     titleZh?: string;
     titleEn?: string;
+    custom?: boolean;
+    badgeTextZh?: string | null;
+    badgeTextEn?: string | null;
+    rarityTag?: ShopRarityTag;
+    assetUrl?: string | null;
+    frameScale?: number;
+    frameOffsetY?: number;
+    hidden?: boolean;
+    sortOrder?: number;
+    createdAt?: number;
+    createdBy?: string | null;
 }
 
 export interface MyPointsShopItem extends PointsShopItemDef {
@@ -162,11 +190,13 @@ export interface MyPointsShopItem extends PointsShopItemDef {
 }
 
 export interface MyHonorBannerItem {
-    id: ShopBannerId;
+    id: PublicBannerId;
     shopItemId: string;
     nameZh: string;
     nameEn: string;
     cost: number;
+    custom?: boolean;
+    assetUrl?: string | null;
     unlocked: boolean;
 }
 
@@ -204,7 +234,7 @@ export interface PublicMemberHonorView {
     featuredBadge: PublicShowcaseBadgeView | null;
     showcaseBadges: PublicShowcaseBadgeView[];
     equippedTitle: { id: string; zh: string; en: string } | null;
-    equippedBannerId: ShopBannerId | null;
+    equippedBannerId: PublicBannerId | null;
     totalUnlockedCount: number;
     cheerCount: number;
     cheeredByMe: boolean;
@@ -233,7 +263,7 @@ export interface ResolvedMemberCosmetics {
     showcaseBadgeIds: string[];
     titleId: string | null;
     title: { id: string; zh: string; en: string } | null;
-    bannerId: ShopBannerId | null;
+    bannerId: PublicBannerId | null;
 }
 
 export interface MyHonorAchievementItem extends PermanentAchievementDef {
@@ -354,9 +384,65 @@ export interface UpdateSpecialMedalInput {
     titleEn?: string | null;
 }
 
+export interface AdminShopItemView extends PointsShopItemDef {
+    ownerCount: number;
+}
+
+export interface AdminShopResponse {
+    communityConfig: CommunityFeaturesConfig;
+    hiddenBuiltinIds: string[];
+    items: AdminShopItemView[];
+}
+
+export interface ShopAssetUploadInput {
+    mimeType: ShopAssetImageMime;
+    base64: string;
+}
+
+export interface CreateCustomShopItemInput {
+    slug: string;
+    kind: PointsShopItemKind;
+    cost: number;
+    nameZh: string;
+    nameEn?: string;
+    descriptionZh?: string;
+    descriptionEn?: string;
+    titleZh?: string | null;
+    titleEn?: string | null;
+    badgeTextZh?: string | null;
+    badgeTextEn?: string | null;
+    rarityTag?: ShopRarityTag;
+    frameScale?: number;
+    frameOffsetY?: number;
+    hidden?: boolean;
+    sortOrder?: number;
+    image?: ShopAssetUploadInput | null;
+}
+
+export interface UpdateCustomShopItemInput {
+    cost?: number;
+    nameZh?: string;
+    nameEn?: string;
+    descriptionZh?: string;
+    descriptionEn?: string;
+    titleZh?: string | null;
+    titleEn?: string | null;
+    badgeTextZh?: string | null;
+    badgeTextEn?: string | null;
+    rarityTag?: ShopRarityTag;
+    frameScale?: number;
+    frameOffsetY?: number;
+    hidden?: boolean;
+    sortOrder?: number;
+    image?: ShopAssetUploadInput | null;
+}
+
 const HONOR_FRAME_SET = new Set<string>(HONOR_FRAME_IDS);
 const SHOP_FRAME_SET = new Set<string>(SHOP_FRAME_IDS);
 const SHOP_BANNER_SET = new Set<string>(SHOP_BANNER_IDS);
+const CUSTOM_SHOP_FRAME_RE = /^shop:custom_frame_[a-z0-9][a-z0-9_-]{1,39}$/;
+const CUSTOM_SHOP_BANNER_RE = /^banner:custom_[a-z0-9][a-z0-9_-]{1,39}$/;
+const HONOR_ASSET_URL_RE = /^\/v1\/lmc\/honors\/assets\/[a-f0-9]{24,64}\.(?:png|webp|gif|jpg)$/;
 
 export function isHonorFrameId(value: string | null | undefined): value is HonorFrameId {
     return typeof value === 'string' && HONOR_FRAME_SET.has(value);
@@ -366,12 +452,28 @@ export function isShopFrameId(value: string | null | undefined): value is ShopFr
     return typeof value === 'string' && SHOP_FRAME_SET.has(value);
 }
 
+export function isCustomShopFrameId(value: string | null | undefined): value is CustomShopFrameId {
+    return typeof value === 'string' && CUSTOM_SHOP_FRAME_RE.test(value);
+}
+
 export function isCustomAvatarFrameId(value: string | null | undefined): value is CustomAvatarFrameId {
-    return isHonorFrameId(value) || isShopFrameId(value);
+    return isHonorFrameId(value) || isShopFrameId(value) || isCustomShopFrameId(value);
 }
 
 export function isShopBannerId(value: string | null | undefined): value is ShopBannerId {
     return typeof value === 'string' && SHOP_BANNER_SET.has(value);
+}
+
+export function isCustomShopBannerId(value: string | null | undefined): value is CustomShopBannerId {
+    return typeof value === 'string' && CUSTOM_SHOP_BANNER_RE.test(value);
+}
+
+export function isPublicBannerId(value: string | null | undefined): value is PublicBannerId {
+    return isShopBannerId(value) || isCustomShopBannerId(value);
+}
+
+export function isHonorAssetUrl(value: string | null | undefined): value is string {
+    return typeof value === 'string' && HONOR_ASSET_URL_RE.test(value);
 }
 
 export function parseSeasonalFrameId(frameId: string | null | undefined): string | null {
@@ -574,6 +676,155 @@ export async function adminRevokeSpecialMedal(
             signal: AbortSignal.timeout(15_000),
         },
     );
+}
+
+export async function adminListShopItems(signal?: AbortSignal): Promise<AdminShopResponse> {
+    return accountRequest<AdminShopResponse>(
+        '/v1/lmc/honors/admin/shop',
+        { signal: signal ?? AbortSignal.timeout(15_000) },
+    );
+}
+
+export async function adminCreateCustomShopItem(
+    input: CreateCustomShopItemInput,
+): Promise<{ success: boolean; item: PointsShopItemDef }> {
+    return accountRequest<{ success: boolean; item: PointsShopItemDef }>(
+        '/v1/lmc/honors/admin/shop/items',
+        {
+            method: 'POST',
+            body: JSON.stringify(input),
+            signal: AbortSignal.timeout(30_000),
+        },
+    );
+}
+
+export async function adminUpdateCustomShopItem(
+    itemId: string,
+    input: UpdateCustomShopItemInput,
+): Promise<{ success: boolean; item: PointsShopItemDef }> {
+    return accountRequest<{ success: boolean; item: PointsShopItemDef }>(
+        `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(itemId)}`,
+        {
+            method: 'PATCH',
+            body: JSON.stringify(input),
+            signal: AbortSignal.timeout(30_000),
+        },
+    );
+}
+
+export async function adminDeleteCustomShopItem(
+    itemId: string,
+): Promise<{ success: boolean; refundedOwners: number }> {
+    return accountRequest<{ success: boolean; refundedOwners: number }>(
+        `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(itemId)}`,
+        {
+            method: 'DELETE',
+            signal: AbortSignal.timeout(15_000),
+        },
+    );
+}
+
+export async function adminSetBuiltinShopItemHidden(
+    itemId: string,
+    hidden: boolean,
+): Promise<{ success: boolean; itemId: string; hidden: boolean }> {
+    return accountRequest<{ success: boolean; itemId: string; hidden: boolean }>(
+        `/v1/lmc/honors/admin/shop/builtin/${encodeURIComponent(itemId)}`,
+        {
+            method: 'PUT',
+            body: JSON.stringify({ hidden }),
+            signal: AbortSignal.timeout(15_000),
+        },
+    );
+}
+
+let assetCacheScope: string | null = null;
+const honorAssetBlobCache = new Map<string, string>();
+const honorAssetInflight = new Map<string, Promise<string | null>>();
+
+function currentAssetScope(): string | null {
+    try {
+        return typeof apiAccounts.getAccountRequestScopeKey === 'function'
+            ? (apiAccounts.getAccountRequestScopeKey() || null)
+            : null;
+    } catch {
+        return null;
+    }
+}
+
+export function clearHonorAssetBlobCache(): void {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        for (const blobUrl of honorAssetBlobCache.values()) {
+            if (blobUrl.startsWith('blob:')) {
+                try { URL.revokeObjectURL(blobUrl); } catch {}
+            }
+        }
+    }
+    honorAssetBlobCache.clear();
+    honorAssetInflight.clear();
+    assetCacheScope = currentAssetScope();
+}
+
+function syncAssetCacheScope(): string | null {
+    const scope = currentAssetScope();
+    if (scope !== assetCacheScope) {
+        clearHonorAssetBlobCache();
+        assetCacheScope = scope;
+    }
+    return scope;
+}
+
+export function peekHonorAssetBlobUrl(relativeUrl: string | null | undefined): string | null {
+    if (!relativeUrl || !isHonorAssetUrl(relativeUrl)) return null;
+    syncAssetCacheScope();
+    return honorAssetBlobCache.get(relativeUrl) ?? null;
+}
+
+/**
+ * Fetches and caches an authenticated custom shop asset (PNG/WebP/GIF/JPEG) once per account scope
+ * so dozens of avatars wearing the same custom frame trigger only a single network request.
+ */
+export async function resolveHonorAssetBlobUrl(relativeUrl: string | null | undefined): Promise<string | null> {
+    if (!relativeUrl || !isHonorAssetUrl(relativeUrl)) return null;
+    const scope = syncAssetCacheScope();
+    if (!scope) return null;
+    const cached = honorAssetBlobCache.get(relativeUrl);
+    if (cached) return cached;
+    const existing = honorAssetInflight.get(relativeUrl);
+    if (existing) return existing;
+
+    let job: Promise<string | null> | null = null;
+    job = (async () => {
+        try {
+            const [{ getServerUrl }, { sync }] = await Promise.all([
+                import('./serverConfig'),
+                import('./sync'),
+            ]);
+            const credentials = sync.getCredentials();
+            if (!credentials) return null;
+            const response = await fetch(`${getServerUrl()}${relativeUrl}`, {
+                headers: { Authorization: `Bearer ${credentials.token}` },
+                signal: AbortSignal.timeout(20_000),
+            });
+            if (!response.ok) return null;
+            const blob = await response.blob();
+            if (currentAssetScope() !== scope) return null;
+            if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                const objUrl = URL.createObjectURL(blob);
+                honorAssetBlobCache.set(relativeUrl, objUrl);
+                return objUrl;
+            }
+            return null;
+        } catch {
+            return null;
+        } finally {
+            if (honorAssetInflight.get(relativeUrl) === job) {
+                honorAssetInflight.delete(relativeUrl);
+            }
+        }
+    })();
+    honorAssetInflight.set(relativeUrl, job);
+    return job;
 }
 
 export function isHonorsEndpointUnsupportedError(error: unknown): boolean {

@@ -23,7 +23,8 @@ vi.mock('@/sync/apiHonors', () => ({
     isCustomAvatarFrameId: (id: string) => /^(honor|shop):/.test(id ?? ''),
     isHonorFrameId: (id: string) => id.startsWith('honor:'),
     isShopFrameId: (id: string) => id.startsWith('shop:frame_'),
-    isShopBannerId: (id: string) => id.startsWith('banner:'),
+    isCustomShopFrameId: (id: string) => id.startsWith('shop:custom_frame_'),
+    isPublicBannerId: (id: string) => id.startsWith('banner:'),
     resolveHonorBadgeMeta: () => null,
     seasonalPreferenceToPublicFrameId: (value: string) => (value === 'auto' || value === 'off' ? value : `seasonal:${value}`),
 }));
@@ -37,6 +38,9 @@ vi.mock('./settingsPrimitives', () => ({
     useSettingsTokens: () => ({ theme: { colors: {} }, tones: { accent: {} }, radius: {} }),
 }));
 vi.mock('./AdminSpecialMedalsSection', () => ({ AdminSpecialMedalsSection: 'AdminSection' }));
+vi.mock('./AdminCustomShopSection', () => ({ AdminCustomShopSection: 'AdminShop' }));
+vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview' }));
+vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
 vi.mock('../honors/HonorBadgePill', () => ({ HonorBadgePill: 'HonorBadgePill', HonorBadgeTile: 'HonorBadgeTile' }));
 vi.mock('../honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
 vi.mock('../honors/ProfileBannerArt', () => ({ ProfileBannerArt: 'ProfileBannerArt' }));
@@ -105,9 +109,50 @@ describe('CommunityFeaturesPane', () => {
         const tree = render('shop');
         const button = (id: string) => byId(tree, `community-redeem-shop_item:${id}`)[0];
         expect(button('dear').props.disabled).toBe(true);
-        expect(button('held').props.disabled).toBe(true);
+        expect(button('held')).toBeUndefined();
         await act(async () => button('cheap').props.onPress());
         expect(spies.buy).toHaveBeenCalledWith('shop_item:cheap');
+    });
+
+    it('tells owned from equipped, and equips by kind', async () => {
+        const data = honors();
+        data.shopItems = [
+            frameItem('held', 10, true),
+            { ...frameItem('worn', 10, true) },
+            { ...frameItem('sky', 10, true), id: 'shop_item:custom_sky', kind: 'banner', cosmeticId: 'banner:custom_sky' },
+            { ...frameItem('nick', 10, true), id: 'shop_item:nick', kind: 'title', cosmeticId: 'title:shop_nick' },
+        ];
+        data.cosmetics.frameId = 'shop:frame_worn';
+        state.store = { ...state.store, myHonors: data };
+        const tree = render('shop');
+        expect(byId(tree, 'community-shop-state-shop_item:worn')[0].props.label).toBe('Equipped');
+        expect(byId(tree, 'community-equip-shop_item:worn')).toHaveLength(0);
+        expect(byId(tree, 'community-shop-state-shop_item:held')[0].props.label).toBe('Owned');
+        for (const id of ['held', 'custom_sky', 'nick']) await act(async () => byId(tree, `community-equip-shop_item:${id}`)[0].props.onPress());
+        expect(spies.save.mock.calls).toEqual([[{ frameId: 'shop:frame_held' }], [{ bannerId: 'banner:custom_sky' }], [{ titleId: 'title:shop_nick' }]]);
+    });
+
+    it('filters shelves, hides items off the shelf, and keeps redeemed uploads in the wardrobe', () => {
+        const upload = (id: string, extra = {}) => ({ ...frameItem(id, 10, true), id: `shop_item:custom_${id}`, cosmeticId: `shop:custom_frame_${id}`, custom: true, ...extra });
+        const data = honors();
+        data.shopItems = [upload('mascot'), upload('kept', { hidden: true }), upload('gone', { hidden: true, owned: false }), { ...frameItem('nick', 10), id: 'shop_item:nick', kind: 'title', cosmeticId: 'title:shop_nick' }];
+        state.store = { ...state.store, myHonors: data };
+        const shop = render('shop');
+        expect(byId(shop, 'community-shop-shop_item:custom_kept')).toHaveLength(1);
+        expect(byId(shop, 'community-shop-shop_item:custom_gone')).toHaveLength(0);
+        const filter = shop.root.findAll((n: any) => n.type === 'Segmented' && n.props.testID === 'community-shop-filter')[0];
+        expect(filter.props.options.map((o: any) => o.value)).toEqual(['all', 'frame', 'banner', 'title']);
+        act(() => filter.props.onChange('title'));
+        expect(byId(shop, 'community-shelf-frame')).toHaveLength(0);
+        expect(byId(shop, 'community-shop-shop_item:nick')).toHaveLength(1);
+        const wardrobe = render();
+        expect(byId(wardrobe, 'community-frame-shop:custom_frame_mascot')).toHaveLength(1);
+        expect(byId(wardrobe, 'community-frame-shop:custom_frame_gone')).toHaveLength(0);
+    });
+
+    it('puts the shop studio in the admin tab', () => {
+        state.store = { ...state.store, myHonors: honors(true) };
+        expect(render('admin').root.findAll((n: any) => n.type === 'AdminSection')[0].findAll((n: any) => n.type === 'AdminShop')).toHaveLength(1);
     });
 
     it('drops the admin tab when embedded and follows a new initial tab', () => {

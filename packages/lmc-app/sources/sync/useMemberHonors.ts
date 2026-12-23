@@ -2,18 +2,23 @@ import * as React from 'react';
 import * as apiAccounts from './apiAccounts';
 import {
     adminUpdateCommunityConfig,
+    clearHonorAssetBlobCache,
     DEFAULT_COMMUNITY_FEATURES_CONFIG,
     fetchHonorDirectory,
     fetchMyHonors,
     isCustomAvatarFrameId,
+    isHonorAssetUrl,
     isHonorsEndpointUnsupportedError,
     parseSeasonalFrameId,
+    peekHonorAssetBlobUrl,
     redeemPointsShopItem,
+    resolveHonorAssetBlobUrl,
     updateMyHonorsCosmetics,
     type CommunityFeaturesConfig,
     type CustomAvatarFrameId,
     type HonorDirectoryResponse,
     type MyHonorsResponse,
+    type PointsShopItemDef,
     type PublicMemberHonorView,
     type ResolvedMemberCosmetics,
     type UpdateMyCosmeticsInput,
@@ -78,6 +83,7 @@ function resetSnapshot(): void {
     };
     inflightDirectory = null;
     inflightMyHonors = null;
+    clearHonorAssetBlobCache();
 }
 
 function ensureScopeCurrent(silent = false): string | null {
@@ -335,4 +341,41 @@ export function useMemberHonor(accountId: string | null | undefined, enabled = t
 export function useOwnHonorFrame(enabled = true): CustomAvatarFrameId | null {
     const state = useHonorDirectory(enabled);
     return state.communityConfig.honorsEnabled ? state.ownCustomFrameId : null;
+}
+
+/** Looks up custom shop cosmetic metadata (uploaded asset URL, frame scale/offset) by cosmeticId. */
+export function useCustomShopCosmetic(cosmeticId: string | null | undefined): PointsShopItemDef | null {
+    const state = useHonorDirectory(Boolean(cosmeticId));
+    if (!cosmeticId) return null;
+    const fromDir = state.directory?.shopItems?.find((item) => item.cosmeticId === cosmeticId);
+    if (fromDir) return fromDir;
+    return state.myHonors?.shopItems?.find((item) => item.cosmeticId === cosmeticId) ?? null;
+}
+
+/** Resolves an authenticated custom shop asset URL to a cached blob URL with zero duplicate fetches. */
+export function useHonorAssetUrl(relativeUrl: string | null | undefined): string | null {
+    const valid = relativeUrl && isHonorAssetUrl(relativeUrl) ? relativeUrl : null;
+    const scopeKey = React.useSyncExternalStore(
+        subscribeHonorStore,
+        () => resolveScope() ?? '',
+        () => '',
+    );
+    const [resolved, setResolved] = React.useState<string | null>(() => (valid ? peekHonorAssetBlobUrl(valid) : null));
+    React.useEffect(() => {
+        if (!valid || !scopeKey) {
+            setResolved(null);
+            return;
+        }
+        const immediate = peekHonorAssetBlobUrl(valid);
+        if (immediate) {
+            setResolved(immediate);
+            return;
+        }
+        let cancelled = false;
+        void resolveHonorAssetBlobUrl(valid).then((url) => {
+            if (!cancelled) setResolved(url);
+        });
+        return () => { cancelled = true; };
+    }, [valid, scopeKey]);
+    return resolved;
 }

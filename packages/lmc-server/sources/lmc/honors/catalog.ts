@@ -41,6 +41,10 @@ export const HONOR_FRAME_IDS = [
 export type HonorFrameId = (typeof HONOR_FRAME_IDS)[number];
 
 export const SHOP_FRAME_IDS = [
+    'shop:frame_neko_ears',
+    'shop:frame_capy_chill',
+    'shop:frame_pixel_arcade',
+    'shop:frame_mecha_visor',
     'shop:frame_cyber_neon',
     'shop:frame_sakura_drift',
     'shop:frame_jade_orbit',
@@ -51,6 +55,8 @@ export const SHOP_FRAME_IDS = [
 export type ShopFrameId = (typeof SHOP_FRAME_IDS)[number];
 
 export const SHOP_BANNER_IDS = [
+    'banner:shop_pixel_sunset',
+    'banner:shop_zen_garden',
     'banner:shop_aurora',
     'banner:shop_cyber_grid',
     'banner:shop_ink_mountain',
@@ -58,7 +64,11 @@ export const SHOP_BANNER_IDS = [
 ] as const;
 export type ShopBannerId = (typeof SHOP_BANNER_IDS)[number];
 
-export type CustomFrameId = HonorFrameId | ShopFrameId;
+export type CustomFrameId = HonorFrameId | ShopFrameId | `shop:custom_frame_${string}`;
+export type PublicBannerId = ShopBannerId | `banner:custom_${string}`;
+
+export const SHOP_RARITY_TAGS = ['common', 'featured', 'limited', 'collab'] as const;
+export type ShopRarityTag = (typeof SHOP_RARITY_TAGS)[number];
 
 export const SPECIAL_MEDAL_CATEGORIES = ['commemorative', 'anniversary', 'special'] as const;
 export type SpecialMedalCategory = (typeof SPECIAL_MEDAL_CATEGORIES)[number];
@@ -459,15 +469,87 @@ export interface PointsShopItemDef {
     nameEn: string;
     descriptionZh: string;
     descriptionEn: string;
-    /** Target cosmetic ID unlocked when redeemed (`shop:frame_*`, `title:shop_*`, or `banner:shop_*`). */
+    /** Target cosmetic ID unlocked when redeemed (`shop:frame_*`, `shop:custom_frame_*`, `title:shop_*`, or `banner:*`). */
     cosmeticId: string;
     /** Optional short title labels when `kind === 'title'`. */
     titleZh?: string;
     titleEn?: string;
+    /** True for admin-created custom shop items stored in `lmc-member-honors.json`. */
+    custom?: boolean;
+    /** Optional display tag shown on shop cards (e.g. "联名限定", "萌宠系列"). */
+    badgeTextZh?: string | null;
+    badgeTextEn?: string | null;
+    /** Optional visual rarity tier for shop card emphasis. */
+    rarityTag?: ShopRarityTag;
+    /** Authenticated asset URL (`/v1/lmc/honors/assets/<file>`) for custom uploaded frames & banners. */
+    assetUrl?: string | null;
+    /** Frame overlay diameter multiplier relative to the inner avatar (default 1.32, range 1.0..1.75). */
+    frameScale?: number;
+    /** Vertical offset ratio relative to the inner avatar (default 0, range -0.25..0.25; negative shifts up for tall ears/hats). */
+    frameOffsetY?: number;
+    /** True when hidden from the purchase shelf by admin (existing owners retain ownership). */
+    hidden?: boolean;
+    /** Higher values appear earlier in shop listings. */
+    sortOrder?: number;
+    createdAt?: number;
+    createdBy?: string | null;
 }
 
 export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
-    // 6 shop-exclusive avatar frames
+    // 4 expressive original collectible avatar frames (upgraded signature lineup)
+    {
+        id: 'shop_item:frame_neko_ears',
+        kind: 'frame',
+        cost: 260,
+        nameZh: '霓虹猫耳耳机',
+        nameEn: 'Cyber Neko Ears',
+        descriptionZh: '发光猫耳配星光耳罩与铃铛挂坠，萌酷拉满',
+        descriptionEn: 'Luminous cat-ear headset with twin star charms and bell accent',
+        cosmeticId: 'shop:frame_neko_ears',
+        rarityTag: 'featured',
+        badgeTextZh: '人气推荐',
+        badgeTextEn: 'Popular',
+    },
+    {
+        id: 'shop_item:frame_capy_chill',
+        kind: 'frame',
+        cost: 240,
+        nameZh: '头顶橘子水豚',
+        nameEn: 'Zen Capybara Citrus',
+        descriptionZh: '头顶小橘子与温泉热气卷云，情绪稳定第一名',
+        descriptionEn: 'Cozy capybara ears crowned with a tiny tangerine and warm steam curls',
+        cosmeticId: 'shop:frame_capy_chill',
+        rarityTag: 'featured',
+        badgeTextZh: '情绪稳定',
+        badgeTextEn: 'Chill',
+    },
+    {
+        id: 'shop_item:frame_pixel_arcade',
+        kind: 'frame',
+        cost: 300,
+        nameZh: '复古像素掌机',
+        nameEn: 'Retro Pixel Arcade',
+        descriptionZh: '阶梯像素光框与十字键星芒，致敬经典游戏机',
+        descriptionEn: 'Stepped pixel-art bezel with miniature D-pad, arcade buttons and pixel stars',
+        cosmeticId: 'shop:frame_pixel_arcade',
+        rarityTag: 'featured',
+        badgeTextZh: '像素潮玩',
+        badgeTextEn: 'Retro',
+    },
+    {
+        id: 'shop_item:frame_mecha_visor',
+        kind: 'frame',
+        cost: 420,
+        nameZh: '星舰机甲护目',
+        nameEn: 'Mecha HUD Visor',
+        descriptionZh: '双翼机甲装甲与悬浮瞄准光环，硬核科幻拉满',
+        descriptionEn: 'Winged mecha cheek fins paired with a crisp holographic HUD arc',
+        cosmeticId: 'shop:frame_mecha_visor',
+        rarityTag: 'limited',
+        badgeTextZh: '机甲限定',
+        badgeTextEn: 'Mecha',
+    },
+    // 6 classic shop-exclusive avatar frames (visually upgraded)
     {
         id: 'shop_item:frame_cyber_neon',
         kind: 'frame',
@@ -601,7 +683,33 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
         titleZh: '星际漫游者',
         titleEn: 'Star Voyager',
     },
-    // 4 shop-exclusive profile card header banners
+    // 6 shop-exclusive profile card header banners (2 new illustrated + 4 classic)
+    {
+        id: 'shop_item:banner_pixel_sunset',
+        kind: 'banner',
+        cost: 320,
+        nameZh: '像素落日城',
+        nameEn: 'Pixel Sunset City',
+        descriptionZh: '复古像素霓虹天际线与蒸汽波落日名片横幅',
+        descriptionEn: 'Retro pixel skyline beneath a glowing synthwave sunset',
+        cosmeticId: 'banner:shop_pixel_sunset',
+        rarityTag: 'featured',
+        badgeTextZh: '像素潮玩',
+        badgeTextEn: 'Retro',
+    },
+    {
+        id: 'shop_item:banner_zen_garden',
+        kind: 'banner',
+        cost: 280,
+        nameZh: '抹茶云朵猫咖',
+        nameEn: 'Matcha Cat Clouds',
+        descriptionZh: '柔暖抹茶云海与打盹猫咪剪影的治愈系横幅',
+        descriptionEn: 'Soft matcha pastel clouds with a cozy napping cat silhouette',
+        cosmeticId: 'banner:shop_zen_garden',
+        rarityTag: 'featured',
+        badgeTextZh: '治愈萌系',
+        badgeTextEn: 'Cozy',
+    },
     {
         id: 'shop_item:banner_aurora',
         kind: 'banner',
@@ -721,16 +829,38 @@ export const SPECIAL_MEDAL_STYLE_SET = new Set<string>(SPECIAL_MEDAL_STYLES);
 export const SPECIAL_MEDAL_CATEGORY_SET = new Set<string>(SPECIAL_MEDAL_CATEGORIES);
 
 export const SAFE_MEDAL_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+export const SAFE_CUSTOM_SHOP_FRAME_ID_RE = /^shop:custom_frame_[a-z0-9][a-z0-9_-]{1,39}$/;
+export const SAFE_CUSTOM_SHOP_BANNER_ID_RE = /^banner:custom_[a-z0-9][a-z0-9_-]{1,39}$/;
+export const SAFE_CUSTOM_SHOP_ITEM_ID_RE = /^shop_item:custom_[a-z0-9][a-z0-9_-]{1,39}$/;
+export const SHOP_RARITY_TAG_SET = new Set<string>(SHOP_RARITY_TAGS);
 export const MAX_SHOWCASE_BADGES = 3;
 export const MAX_CUSTOM_MEDALS = 100;
+export const MAX_CUSTOM_SHOP_ITEMS = 100;
+export const MAX_SHOP_ITEM_COST = 100_000;
+export const DEFAULT_CUSTOM_FRAME_SCALE = 1.32;
+export const MIN_CUSTOM_FRAME_SCALE = 1.0;
+export const MAX_CUSTOM_FRAME_SCALE = 1.75;
+export const MIN_CUSTOM_FRAME_OFFSET_Y = -0.25;
+export const MAX_CUSTOM_FRAME_OFFSET_Y = 0.25;
 export const RARE_BADGE_THRESHOLD_PCT = 15;
+
+export function clampFrameScale(raw: unknown): number {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_CUSTOM_FRAME_SCALE;
+    return Math.round(Math.max(MIN_CUSTOM_FRAME_SCALE, Math.min(MAX_CUSTOM_FRAME_SCALE, raw)) * 100) / 100;
+}
+
+export function clampFrameOffsetY(raw: unknown): number {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+    return Math.round(Math.max(MIN_CUSTOM_FRAME_OFFSET_Y, Math.min(MAX_CUSTOM_FRAME_OFFSET_Y, raw)) * 100) / 100;
+}
 
 export function isValidPublicFrameId(frameId: string): boolean {
     return frameId === 'auto'
         || frameId === 'off'
         || SEASONAL_FRAME_ID_SET.has(frameId)
         || HONOR_FRAME_ID_SET.has(frameId)
-        || SHOP_FRAME_ID_SET.has(frameId);
+        || SHOP_FRAME_ID_SET.has(frameId)
+        || SAFE_CUSTOM_SHOP_FRAME_ID_RE.test(frameId);
 }
 
 export function isFreePublicFrameId(frameId: string): boolean {
@@ -738,7 +868,7 @@ export function isFreePublicFrameId(frameId: string): boolean {
 }
 
 export function isValidBannerId(bannerId: string): boolean {
-    return SHOP_BANNER_ID_SET.has(bannerId);
+    return SHOP_BANNER_ID_SET.has(bannerId) || SAFE_CUSTOM_SHOP_BANNER_ID_RE.test(bannerId);
 }
 
 /** Strips C0/DEL, zero-width and bidi control characters and truncates strictly by UTF-16 length. */

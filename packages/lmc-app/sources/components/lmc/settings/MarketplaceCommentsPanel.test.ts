@@ -3,7 +3,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { fetchMock, postMock, deleteMock, patchMock, confirmMock } = vi.hoisted(() => ({ fetchMock: vi.fn(), postMock: vi.fn(), deleteMock: vi.fn(), patchMock: vi.fn(), confirmMock: vi.fn() }));
+const { fetchMock, postMock, deleteMock, patchMock, confirmMock, likeMock } = vi.hoisted(() => ({ likeMock: vi.fn(), fetchMock: vi.fn(), postMock: vi.fn(), deleteMock: vi.fn(), patchMock: vi.fn(), confirmMock: vi.fn() }));
 
 vi.mock('react-native', () => ({ ActivityIndicator: 'ActivityIndicator', Platform: { OS: 'web' }, ScrollView: 'ScrollView', TextInput: 'TextInput', View: 'View' }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: { surface: 'white', text: 'black', textSecondary: 'gray', divider: 'silver' } } }) }));
@@ -14,7 +14,7 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mo
 vi.mock('@/modal', () => ({ Modal: { confirm: confirmMock } }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '3m' }));
 vi.mock('../honors/MemberIdentityChip', () => ({ MemberIdentityChip: 'MemberIdentityChip' }));
-vi.mock('@/sync/apiMarketplace', () => ({ fetchMarketplaceComments: fetchMock, postMarketplaceComment: postMock, deleteMarketplaceComment: deleteMock, patchMarketplaceCommentSummary: patchMock }));
+vi.mock('@/sync/apiMarketplace', () => ({ fetchMarketplaceComments: fetchMock, postMarketplaceComment: postMock, deleteMarketplaceComment: deleteMock, patchMarketplaceCommentSummary: patchMock, toggleMarketplaceCommentLike: likeMock }));
 
 import { MarketplaceCommentsPanel } from './MarketplaceCommentsPanel';
 
@@ -27,7 +27,7 @@ describe('MarketplaceCommentsPanel', () => {
     const mounted: any[] = [];
     beforeEach(() => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-        for (const mock of [fetchMock, postMock, deleteMock, patchMock, confirmMock]) mock.mockReset();
+        for (const mock of [fetchMock, postMock, deleteMock, patchMock, confirmMock, likeMock]) mock.mockReset();
     });
     afterEach(async () => {
         for (const tree of mounted.splice(0)) await act(async () => tree.unmount());
@@ -40,10 +40,10 @@ describe('MarketplaceCommentsPanel', () => {
     const text = (tree: any) => tree.root.findAllByType('Text').map((node: any) => node.children.join('')).join('\n');
     const type = (tree: any, value: string) => act(async () => one(tree, 'marketplace-comment-input').props.onChangeText(value));
 
-    it('lists oldest first with role pills, and offers delete only where allowed', async () => {
+    it('lists newest first with role pills, and offers delete only where allowed', async () => {
         fetchMock.mockResolvedValue(thread([comment('late', 20, { isOfficial: true, canDelete: true }), comment('early', 10, { isAuthor: true })]));
         const tree = await mount(item('a'));
-        expect(tree.root.findAllByType('MemberIdentityChip').map((node: any) => node.props.testID)).toEqual(['marketplace-comment-author-early', 'marketplace-comment-author-late']);
+        expect(tree.root.findAllByType('MemberIdentityChip').map((node: any) => node.props.testID)).toEqual(['marketplace-comment-author-late', 'marketplace-comment-author-early']);
         one(tree, 'marketplace-comment-role-author-early');
         one(tree, 'marketplace-comment-role-official-late');
         expect(all(tree, 'marketplace-comment-delete-early')).toHaveLength(0);
@@ -87,7 +87,7 @@ describe('MarketplaceCommentsPanel', () => {
         expect(postMock).not.toHaveBeenCalled();
         await press({ key: 'Enter', ctrlKey: true });
         await press({ key: 'Enter', metaKey: true });
-        expect(postMock.mock.calls).toEqual([['a', '很好用']]);
+        expect(postMock.mock.calls).toEqual([['a', '很好用', { tag: null, replyToCommentId: null }]]);
         await act(async () => done({ itemId: 'a', comment: comment('new', 30, { body: '很好用' }), commentCount: 1 }));
         expect(text(tree)).toContain('很好用');
         expect(one(tree, 'marketplace-comment-input').props.value).toBe('');
@@ -140,5 +140,76 @@ describe('MarketplaceCommentsPanel', () => {
         one(broken, 'marketplace-comments-error');
         await act(async () => one(broken, 'marketplace-comments-retry').props.onPress());
         expect(text(broken)).toContain('正文 back');
+    });
+
+    const authors = (tree: any) => tree.root.findAllByType('MemberIdentityChip').map((node: any) => node.props.testID.replace('marketplace-comment-author-', ''));
+    const press = (tree: any, id: string) => act(async () => one(tree, id).props.onPress());
+
+    it('filters by category and sorts by date or by how helpful a comment was', async () => {
+        fetchMock.mockResolvedValue(thread([comment('tip', 10, { tag: 'tip', likeCount: 5 }), comment('ask', 20, { tag: 'question' }), comment('plain', 30, { likeCount: 1 })]));
+        const tree = await mount(item('a'));
+        expect(authors(tree)).toEqual(['plain', 'ask', 'tip']);
+        await press(tree, 'marketplace-comments-sort-oldest');
+        expect(authors(tree)).toEqual(['tip', 'ask', 'plain']);
+        await press(tree, 'marketplace-comments-sort-helpful');
+        expect(authors(tree)).toEqual(['tip', 'plain', 'ask']);
+        await press(tree, 'marketplace-comments-filter-question');
+        expect(authors(tree)).toEqual(['ask']);
+        one(tree, 'marketplace-comment-category-ask');
+        await press(tree, 'marketplace-comments-filter-idea');
+        one(tree, 'marketplace-comments-filter-empty');
+    });
+
+    it('replies with a tag, quotes the parent, and can call the reply off', async () => {
+        fetchMock.mockResolvedValue(thread([comment('first', 10, { body: '跨项目\n也能用吗' })]));
+        postMock.mockResolvedValue({ itemId: 'a', comment: comment('re', 20, { body: '可以', tag: 'tip', replyToCommentId: 'first', replyToAuthorName: '甲', replyToExcerpt: '跨项目 也能用吗' }), commentCount: 2 });
+        const tree = await mount(item('a'));
+        await press(tree, 'marketplace-comment-reply-first');
+        expect(text(tree)).toContain('回复 @甲：跨项目 也能用吗');
+        await press(tree, 'marketplace-comment-reply-cancel');
+        expect(all(tree, 'marketplace-comment-reply-banner')).toHaveLength(0);
+        await press(tree, 'marketplace-comment-reply-first');
+        await press(tree, 'marketplace-comment-tag-tip');
+        await type(tree, '可以');
+        await press(tree, 'marketplace-comment-send');
+        expect(postMock).toHaveBeenCalledWith('a', '可以', { tag: 'tip', replyToCommentId: 'first' });
+        expect(all(tree, 'marketplace-comment-reply-banner')).toHaveLength(0);
+        expect(one(tree, 'marketplace-comment-tag-tip').props.accessibilityState).toEqual({ checked: false });
+        one(tree, 'marketplace-comment-quote-re');
+        expect(authors(tree)).toEqual(['re', 'first']);
+    });
+
+    it('marks a comment helpful at once, takes the count from the server, and puts it back on failure', async () => {
+        fetchMock.mockResolvedValue(thread([comment('one', 10, { likeCount: 2, likedByMe: false })]));
+        let done!: (value: any) => void;
+        likeMock.mockImplementationOnce(() => new Promise((resolve) => { done = resolve; }));
+        const tree = await mount(item('a'));
+        const state = () => { const node = one(tree, 'marketplace-comment-like-one'); return [node.props.accessibilityState.selected, node.props.accessibilityLabel]; };
+        await press(tree, 'marketplace-comment-like-one');
+        await press(tree, 'marketplace-comment-like-one');
+        expect(likeMock.mock.calls).toEqual([['a', 'one', true]]);
+        expect(state()).toEqual([true, '有用，3 人']);
+        await act(async () => done({ itemId: 'a', commentId: 'one', liked: true, likeCount: 7 }));
+        expect(state()).toEqual([true, '有用，7 人']);
+        likeMock.mockRejectedValueOnce(failure(429));
+        await press(tree, 'marketplace-comment-like-one');
+        expect(state()).toEqual([true, '有用，7 人']);
+        one(tree, 'marketplace-comments-send-error');
+    });
+
+    it('starts an empty thread from a chip, which picks the tag', async () => {
+        fetchMock.mockResolvedValue(thread([]));
+        const tree = await mount(item('a'));
+        for (const key of ['tip', 'idea', 'question']) one(tree, `marketplace-comment-starter-${key}`);
+        await press(tree, 'marketplace-comment-starter-question');
+        expect(one(tree, 'marketplace-comment-tag-question').props.accessibilityState).toEqual({ checked: true });
+    });
+
+    it('is part of the page when embedded, and says when the thread is there', async () => {
+        fetchMock.mockResolvedValue(thread([comment('one', 10)]));
+        const onReady = vi.fn();
+        const tree = await mount(item('a'), { embedded: true, onReady });
+        expect(tree.root.findAllByType('ScrollView')).toHaveLength(0);
+        expect(onReady).toHaveBeenCalledTimes(1);
     });
 });

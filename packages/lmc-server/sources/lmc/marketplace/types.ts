@@ -710,6 +710,9 @@ export interface CommunityShareStateView {
     publishedAt: number | null;
 }
 
+export const MARKETPLACE_COMMENT_TAGS = ['tip', 'idea', 'issue', 'question'] as const;
+export type MarketplaceCommentTag = (typeof MARKETPLACE_COMMENT_TAGS)[number];
+
 export interface MarketplaceCommentRecord {
     id: string;
     itemId: string;
@@ -717,6 +720,15 @@ export interface MarketplaceCommentRecord {
     authorName: string;
     authorDepartment: string | null;
     body: string;
+    /** Optional community discussion tag (`tip` | `idea` | `issue` | `question`). */
+    tag?: MarketplaceCommentTag | null;
+    /** Optional parent comment ID within the same item for 1-level reply threading. */
+    replyToCommentId?: string | null;
+    replyToAuthorAccountId?: string | null;
+    replyToAuthorName?: string | null;
+    replyToExcerpt?: string | null;
+    /** Account IDs that marked this comment helpful (never returned directly on views). */
+    voterIds?: string[];
     /** True when the commenter authored this community capability. */
     isAuthor: boolean;
     /** True when the commenter is an admin or co-admin. */
@@ -724,16 +736,29 @@ export interface MarketplaceCommentRecord {
     createdAt: number;
 }
 
-export interface MarketplaceCommentView extends MarketplaceCommentRecord {
+export interface MarketplaceCommentView extends Omit<MarketplaceCommentRecord, 'voterIds' | 'replyToAuthorAccountId'> {
+    tag: MarketplaceCommentTag | null;
+    replyToCommentId: string | null;
+    replyToAuthorName: string | null;
+    replyToExcerpt: string | null;
+    likeCount: number;
+    likedByMe: boolean;
     canDelete: boolean;
 }
 
+export const SAFE_COMMENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/;
+
 export const MarketplaceCommentCreateInputSchema = z.object({
     body: z.string().trim().min(1, '评论内容不能为空').max(1000, '评论最多 1000 字'),
+    tag: z.enum(MARKETPLACE_COMMENT_TAGS).nullable().optional(),
+    replyToCommentId: z.string().regex(SAFE_COMMENT_ID_RE).nullable().optional(),
 }).strict();
 export type MarketplaceCommentCreateInput = z.infer<typeof MarketplaceCommentCreateInputSchema>;
 
-export const SAFE_COMMENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/;
+export const MarketplaceCommentLikeInputSchema = z.object({
+    liked: z.boolean().optional(),
+}).strict();
+export type MarketplaceCommentLikeInput = z.infer<typeof MarketplaceCommentLikeInputSchema>;
 
 export interface CommunityItemMetaView {
     sharedItemId: string;

@@ -1,0 +1,130 @@
+import * as React from 'react';
+// @ts-expect-error local renderer has no declarations
+import { act, create } from 'react-test-renderer';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), hide: vi.fn() }));
+
+vi.mock('react-native', () => ({ View: 'View', TextInput: 'TextInput', Platform: { OS: 'web' } }));
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
+vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
+vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
+vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
+vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
+vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en' }));
+vi.mock('@/components/ui/tokens', () => ({ uiSettingsFont: {}, uiSpace: {} }));
+vi.mock('@/sync/apiHonors', () => ({
+    adminListShopItems: api.list,
+    adminCreateCustomShopItem: api.create,
+    adminUpdateCustomShopItem: api.update,
+    adminDeleteCustomShopItem: api.remove,
+    adminSetBuiltinShopItemHidden: api.hide,
+    SHOP_ASSET_IMAGE_MIMES: ['image/png', 'image/webp', 'image/gif', 'image/jpeg'],
+    SHOP_MAX_ASSET_BYTES: 12,
+    SHOP_RARITY_TAGS: ['common', 'featured', 'limited', 'collab'],
+}));
+vi.mock('@/sync/useMemberHonors', () => ({ refreshHonorDirectory: vi.fn(), refreshMyHonors: vi.fn(), useHonorAssetUrl: (url: string | null) => (url ? `blob:${url}` : null) }));
+vi.mock('../honors/CustomCosmeticImage', () => ({ CUSTOM_FRAME_SCALE: { min: 1, max: 1.75, fallback: 1.32 }, CUSTOM_FRAME_OFFSET: { min: -0.25, max: 0.25, fallback: 0 } }));
+vi.mock('../honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
+vi.mock('../honors/ProfileBannerArt', () => ({ ProfileBannerArt: 'ProfileBannerArt' }));
+vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview' }));
+vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
+vi.mock('../honors/HonorBadgePill', () => ({ honorBadgeInk: () => ({}) }));
+vi.mock('./holidayFrameState', () => ({ useOwnTierAvatar: () => ({ avatarUrl: null, fallbackInitial: 'A' }) }));
+vi.mock('./settingsPrimitives', () => ({
+    SettingsBadge: 'SettingsBadge', SettingsButton: 'SettingsButton', SettingsCard: 'SettingsCard',
+    useSettingsTokens: () => ({ theme: { colors: {} }, tones: { accent: {}, danger: {} }, radius: {} }),
+}));
+
+import { AdminCustomShopSection, parseShopImage } from './AdminCustomShopSection';
+
+const mascot = {
+    id: 'shop_item:custom_mascot', kind: 'frame', cost: 360, nameZh: '联名萌猫框', nameEn: 'Collab Mascot', descriptionZh: '', descriptionEn: '', cosmeticId: 'shop:custom_frame_mascot',
+    custom: true, badgeTextZh: '联名限定', badgeTextEn: null, rarityTag: 'collab', assetUrl: '/a.png', frameScale: 1.4, frameOffsetY: 0, hidden: false, sortOrder: 10, ownerCount: 2,
+};
+const builtin = { id: 'shop_item:frame_neko_ears', kind: 'frame', cost: 260, nameZh: 'n', nameEn: 'Neko', descriptionZh: '', descriptionEn: '', cosmeticId: 'shop:frame_neko_ears', ownerCount: 1 };
+
+async function render() {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    let tree: any;
+    await act(async () => { tree = create(React.createElement(AdminCustomShopSection)); });
+    const all = (id: string) => tree.root.findAll((n: any) => typeof n.type === 'string' && (n.props.testID === id || n.props['data-testid'] === id));
+    return {
+        all,
+        press: (id: string) => act(async () => { await all(id)[0].props.onPress(); }),
+        type: (id: string, value: string) => act(async () => all(id)[0].props.onChangeText(value)),
+        slide: (id: string, value: string) => act(async () => all(id)[0].props.onChange({ target: { value } })),
+    };
+}
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    api.list.mockResolvedValue({ communityConfig: {}, hiddenBuiltinIds: [builtin.id], items: [mascot, builtin] });
+    for (const spy of [api.create, api.update, api.remove, api.hide]) spy.mockResolvedValue({ success: true });
+});
+
+describe('AdminCustomShopSection', () => {
+    it('shows alignment before saving, and sends only what an edit may change', async () => {
+        const ui = await render();
+        await ui.press('shop-edit-shop_item:custom_mascot');
+        await ui.slide('shop-frame-scale', '1.6');
+        await ui.press('shop-frame-scale-more');
+        await ui.slide('shop-frame-offset', '-0.9');
+        expect(ui.all('shop-frame-preview-104')[0].props.previewOverride).toEqual({ assetSrc: 'blob:/a.png', frameScale: 1.61, frameOffsetY: -0.25 });
+        expect(api.update).not.toHaveBeenCalled();
+        await ui.type('shop-form-nameEn', ' ');
+        await ui.press('shop-form-save');
+        const [id, body] = api.update.mock.calls[0];
+        expect(id).toBe(mascot.id);
+        expect(body).toMatchObject({ frameScale: 1.61, frameOffsetY: -0.25, cost: 360, rarityTag: 'collab', badgeTextZh: '联名限定' });
+        for (const key of ['image', 'nameEn', 'slug', 'kind', 'titleZh']) expect(body).not.toHaveProperty(key);
+        expect(ui.all('shop-form')).toHaveLength(0);
+    });
+
+    it('creates a title without a picture, but never a frame without one', async () => {
+        const ui = await render();
+        await ui.press('shop-studio-new');
+        await ui.type('shop-form-nameZh', '夜航者');
+        expect(ui.all('shop-form-save')[0].props.disabled).toBe(true);
+        await ui.press('shop-form-kind-title');
+        await ui.type('shop-form-cost', '12.5');
+        expect(ui.all('shop-form-save')[0].props.disabled).toBe(true);
+        await ui.type('shop-form-cost', '120');
+        await ui.type('shop-form-slug', 'night-pilot');
+        await ui.press('shop-form-save');
+        expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ slug: 'night-pilot', kind: 'title', cost: 120, titleZh: '夜航者', titleEn: '夜航者' }));
+        expect(api.create.mock.calls[0][0]).not.toHaveProperty('frameScale');
+    });
+
+    it('keeps the form open and says why when saving fails', async () => {
+        api.update.mockRejectedValue(new Error('refused'));
+        const ui = await render();
+        await ui.press('shop-edit-shop_item:custom_mascot');
+        await ui.press('shop-form-save');
+        expect(ui.all('shop-form')).toHaveLength(1);
+        expect(ui.all('shop-studio-error')[0].props.children).toBe('refused');
+    });
+
+    it('asks before deleting, and curates the built-in shelf', async () => {
+        const ui = await render();
+        await ui.press('shop-delete-shop_item:custom_mascot');
+        expect(api.remove).not.toHaveBeenCalled();
+        expect(ui.all('shop-delete-shop_item:custom_mascot')[0].props.label).toContain('refund 2');
+        await ui.press('shop-delete-shop_item:custom_mascot');
+        expect(api.remove).toHaveBeenCalledWith(mascot.id);
+        await ui.press('shop-toggle-shop_item:custom_mascot');
+        expect(api.update).toHaveBeenCalledWith(mascot.id, { hidden: true });
+        const shelf = ui.all(`shop-builtin-switch-${builtin.id}`)[0];
+        expect(shelf.props.value).toBe(false);
+        await act(async () => shelf.props.onValueChange(true));
+        expect(api.hide).toHaveBeenCalledWith(builtin.id, false);
+    });
+
+    it('checks type and size before an image is accepted', () => {
+        expect(parseShopImage('data:image/png;base64,AAAAAAAAAAAAAAAA')).toMatchObject({ mimeType: 'image/png', base64: 'AAAAAAAAAAAAAAAA' });
+        expect(parseShopImage('data:image/jpg;base64,AAAA')).toMatchObject({ mimeType: 'image/jpeg' });
+        expect(parseShopImage('data:image/png;base64,AAAAAAAAAAAAAAAAAA==')).toBe('size');
+        expect(parseShopImage('data:image/svg+xml;base64,AAAA')).toBe('type');
+        expect(parseShopImage('data:text/plain,hi')).toBe('read');
+    });
+});
