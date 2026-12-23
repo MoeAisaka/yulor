@@ -22,12 +22,14 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
     if (item.kind === 'banner' && isPublicBannerId(item.cosmeticId)) {
         return <ProfileBannerArt bannerId={item.cosmeticId} height={compact ? 48 : 96} />;
     }
+    const titleLabel = zh ? item.titleZh || item.nameZh : item.titleEn || item.nameEn;
+    const compactTitle = compact || titleLabel.length >= 7;
     return (
-        <View style={{ height: compact ? 60 : 136, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 4 : 12, backgroundColor: tint.bg, overflow: 'hidden' }}>
+        <View style={{ height: compact ? 60 : 136, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 4 : 8, backgroundColor: tint.bg, overflow: 'hidden' }}>
             {item.kind === 'frame' && isCustomAvatarFrameId(item.cosmeticId) ? (
                 <MemberFramedAvatar name={name} avatarUrl={avatarUrl} level={level} size={compact ? 32 : 72} frameId={item.cosmeticId} />
             ) : (
-                <HonorTitleBadge titleId={item.cosmeticId} label={zh ? item.titleZh || item.nameZh : item.titleEn || item.nameEn} size={compact ? 'sm' : 'md'} centered wrap={!compact} />
+                <HonorTitleBadge titleId={item.cosmeticId} label={titleLabel} size={compactTitle ? 'sm' : 'md'} centered wrap={!compact} />
             )}
         </View>
     );

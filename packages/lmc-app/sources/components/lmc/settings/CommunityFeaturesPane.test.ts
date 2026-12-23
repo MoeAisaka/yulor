@@ -112,6 +112,7 @@ describe('CommunityFeaturesPane', () => {
         const button = (id: string) => byId(tree, `community-redeem-shop_item:${id}`)[0];
         expect(button('dear').props.disabled).toBe(true);
         expect(button('held')).toBeUndefined();
+        expect(tree.root.findAll((n: any) => n.type === 'ShopRarityPill')).toHaveLength(0);
         await act(async () => button('cheap').props.onPress());
         expect(spies.buy).toHaveBeenCalledWith('shop_item:cheap');
     });

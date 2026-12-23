@@ -28,7 +28,6 @@ import { MemberFramedAvatar } from '../honors/MemberFramedAvatar';
 import { ProfileBannerArt } from '../honors/ProfileBannerArt';
 import { PersonalCustomShop, type PersonalCustomKind } from '../honors/PersonalCustomShop';
 import { ShopItemPreview } from '../honors/ShopItemPreview';
-import { ShopRarityPill } from '../honors/ShopRarityPill';
 import { AdminCustomShopSection } from './AdminCustomShopSection';
 import { AdminSpecialMedalsSection } from './AdminSpecialMedalsSection';
 import { usePaneInset } from './flatSettings';
@@ -584,10 +583,7 @@ function ShopCard({ item, myHonors, equipped, busy, locked, copy, zh, onRedeem, 
         >
             <ShopItemPreview item={item} zh={zh} name={own.fallbackInitial} avatarUrl={own.avatarUrl} level={myHonors.highestTierLevel} />
             <View style={{ flex: 1, gap: 6, padding: 12 }}>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 6, rowGap: 4 }}>
-                    <Text numberOfLines={2} style={{ ...uiSettingsFont.item, color: colors.text, flexShrink: 1, ...Typography.default('semiBold') }}>{zh ? item.nameZh : item.nameEn}</Text>
-                    <ShopRarityPill item={item} zh={zh} testID={`community-shop-tag-${item.id}`} />
-                </View>
+                <Text numberOfLines={2} style={{ ...uiSettingsFont.item, color: colors.text, ...Typography.default('semiBold') }}>{zh ? item.nameZh : item.nameEn}</Text>
                 {description ? <Text numberOfLines={2} style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>{description}</Text> : null}
                 <View style={{ flex: 1 }} />
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', justifyContent: 'space-between', gap: 8, minHeight: 32 }}>

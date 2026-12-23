@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.125 — 修复置底按钮被隐形底栏虚空顶高并补充底部浮窗顺滑上移动效",
+  "latestTitle": "Yulor 2.10.126 — 精简积分商店卡片胶囊标签并优化长称号移动端单行预览",
   "entries": [
+    {
+      "title": "Yulor 2.10.126 — 精简积分商店卡片胶囊标签并优化长称号移动端单行预览",
+      "summary": "2026-12-23 · 精简积分商店商品卡片的视觉噪音，让画面更聚焦装扮本身（纯前端 `lmc-app` 更新，零服务端与数据库变更）：移除头像框、名片横幅与称号卡片标题旁暂不需要的系列/稀有度胶囊标签（保留后端数据字段便于后续按需复用），避免窄屏双列卡片折行挤压简介；同时优化 `ShopItemPreview` 对较长称号牌匾的自适应尺寸，避免在手机双列网格里出现尾字孤立换行。",
+      "markdown": "- **精简积分商店商品卡标签（`lmc-app/sources/components/lmc/settings/{CommunityFeaturesPane.tsx,CommunityFeaturesPane.test.ts}`）**：\n  - 移除积分商店卡片标题旁的 `ShopRarityPill` 胶囊标签，释放卡片信息区空间并防止窄屏下挤压商品描述；后端分类与稀有度字段保持完整兼容。\n- **长称号预览单行自适应（`lmc-app/sources/components/lmc/honors/ShopItemPreview.tsx`）**：\n  - 7 字及以上的长称号在商店预览槽位自动切换紧凑规格与更克制左右留白，确保手机双列卡片完整单行展示不折出孤字。\n- **验证**：`lmc-app`（`tsc --noEmit` + `CommunityFeaturesPane` / `honors` / `AdminCustomShopSection` / `webPerformanceGuards` 单测全通）与隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.125 — 修复置底按钮被隐形底栏虚空顶高并补充底部浮窗顺滑上移动效",
       "summary": "2026-12-23 · 彻底修复移动端与桌面端对话页中「回到底部」悬浮按钮被上方已淡出浮窗虚空顶在屏幕中央的问题，并补充底部浮窗出现与收起时的平滑位移动效（纯前端 `lmc-app` 更新，零服务端、Agent CLI 与数据库变更）：（1）纯自身高度测量取代失效的 `layout.y`：根治 `react-native-web` 下 `ResizeObserver` 仅监听自身宽高而忽略兄弟节点纵向位移导致 `composerY` 长期卡在 `0` 的缺陷，将底栏拆分为「滚动淡出浮窗」「常驻浮窗」「输入框主体」与「输入框上方状态条」独立测高，通过 `computeVisibleBottomDockHeight` 实时计算当前真实可见底栏高度；（2）严格区分隐形淡出层与真实可见浮窗：移动端上滑浏览历史时，淡出透明的自主任务提案卡、目标栏、提问栏等不再虚空撑高置底按钮、页内搜索栏与底部渐变遮罩；当可见浮窗（如自主推进条、权限提示、排队提示、桌面端常驻提案/提问卡片）出现或收起时，定位锚点精确贴合最上层可见卡片顶部；（3）GPU 合成层平滑位移动效：`ChatScrollToBottomButton` 改用首帧落位后再启用的 `translateY` 合成层过渡（桌面与移动端 Web 走 220ms `cubic-bezier(0.16, 1, 0.3, 1)`，原生端走 Reanimated `withTiming`，完整遵守个性化动效档位与系统减少动态偏好），实现出现底部浮窗时顺滑上移、收起时顺滑回落且首次出现零飞入跳动。",
