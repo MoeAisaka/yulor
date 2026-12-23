@@ -116,8 +116,10 @@ export type FeedbackCounts = Record<FeedbackStatus, number> & {
     byTopic?: Partial<Record<PlazaTopic, number>>;
 };
 
+export type CommunityListBoard = CommunityBoard | 'all';
+
 export interface FeedbackListResponse {
-    board?: CommunityBoard;
+    board?: CommunityListBoard;
     items: FeedbackItemView[];
     counts: FeedbackCounts;
     viewer: { accountId: string; canManage: boolean };
@@ -160,7 +162,7 @@ export interface CommunityCurateInput {
 }
 
 export interface FeedbackListQuery {
-    board?: CommunityBoard;
+    board?: CommunityListBoard;
     status?: FeedbackStatus | null;
     category?: CommunityCategory | null;
     featured?: boolean;
@@ -172,7 +174,9 @@ export interface FeedbackListQuery {
 
 export function buildFeedbackQuery(input: FeedbackListQuery = {}): string {
     const params = new URLSearchParams();
-    if (input.board && input.board !== 'feedback' && (COMMUNITY_BOARDS as readonly string[]).includes(input.board)) params.set('board', input.board);
+    if (input.board === 'all' || (input.board && input.board !== 'feedback' && (COMMUNITY_BOARDS as readonly string[]).includes(input.board))) {
+        params.set('board', input.board);
+    }
     if (input.status && (FEEDBACK_STATUSES as readonly string[]).includes(input.status)) params.set('status', input.status);
     if (input.category && (COMMUNITY_CATEGORIES as readonly string[]).includes(input.category)) params.set('category', input.category);
     if (input.featured) params.set('featured', '1');

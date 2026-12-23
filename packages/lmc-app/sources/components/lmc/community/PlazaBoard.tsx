@@ -30,14 +30,12 @@ import {
     type FeedbackSort,
     type PlazaTopic,
 } from '@/sync/apiFeedback';
-import { AttachmentThumb, FEEDBACK_WIDE_BREAKPOINT, feedbackRelativeTime, useFeedbackAttachmentUrl } from '../FeedbackPanel';
+import { AttachmentThumb, FEEDBACK_WIDE_BREAKPOINT, feedbackRelativeTime } from '../FeedbackPanel';
+import { COMMUNITY_LAYOUT, CommunityCard, CommunityHeader, CommunityPreviewImage as PreviewImage, CommunitySortControl, CommunityVotePill, type CommunitySortOption } from './CommunityChrome';
 import { lmcColors } from '../lmcColors';
 import { communityCopy, type CommunityCopy } from './communityCopy';
-import { CommunityAuthor, CommunityAuthorHero, CommunityCommentThread } from './CommunityIdentity';
+import { CommunityAuthorHero, CommunityCommentThread } from './CommunityIdentity';
 
-export const PLAZA_FILTERS = ['all', 'featured', 'mine'] as const;
-export type PlazaFilter = (typeof PLAZA_FILTERS)[number];
-const SORTS: readonly FeedbackSort[] = ['newest', 'votes', 'updated'];
 
 /** Pinned posts first; the server's order is kept within each group. */
 export function pinnedFirst<T extends { pinned?: boolean }>(items: readonly T[]): T[] {
@@ -81,81 +79,43 @@ function PostTags({ item, copy }: { item: FeedbackItemView; copy: CommunityCopy 
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
             {item.pinned ? <Tag testID={`plaza-pinned-${item.id}`} tone="accent" icon="pin" label={copy.pinned} /> : null}
             {item.featured ? <Tag testID={`plaza-featured-${item.id}`} tone="warning" icon="sparkles" label={copy.featured} /> : null}
-            {isTopic(item.category) ? <Tag tone="neutral" label={copy.topics[item.category]} /> : null}
+            <Tag testID={`plaza-type-${item.id}`} tone="neutral" label={copy.typePlaza} />
         </View>
     );
 }
 
 function LikeButton({ item, onVote, copy }: { item: FeedbackItemView; onVote: (item: FeedbackItemView) => void; copy: CommunityCopy }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
     return (
-        <Pressable
+        <CommunityVotePill
             testID={`plaza-like-${item.id}`}
-            accessibilityRole="button"
-            accessibilityState={{ selected: item.votedByMe }}
+            active={item.votedByMe}
+            icon="heart-outline"
+            activeIcon="heart"
+            label={String(item.voteCount)}
             accessibilityLabel={item.votedByMe ? copy.liked(item.voteCount) : copy.like(item.voteCount)}
-            onPress={(event) => { event?.stopPropagation?.(); onVote(item); }}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 30, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1, borderColor: item.votedByMe ? colors.brand : colors.border, backgroundColor: item.votedByMe ? colors.rowSelected : 'transparent' }}
-        >
-            <Ionicons name={item.votedByMe ? 'heart' : 'heart-outline'} size={14} color={item.votedByMe ? colors.brandInk : theme.colors.textSecondary} />
-            <Text style={{ ...font(12, 'semiBold'), color: item.votedByMe ? colors.brandInk : theme.colors.text, fontVariant: ['tabular-nums'] }}>{item.voteCount}</Text>
-        </Pressable>
+            onPress={() => onVote(item)}
+        />
     );
 }
 
-function PreviewImage({ attachment }: { attachment: FeedbackAttachmentView }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const { blobUrl } = useFeedbackAttachmentUrl(attachment.url);
+export const PlazaCard = React.memo(function PlazaCard({ item, selected, onSelect, onVote, copy }: { item: FeedbackItemView; selected: boolean; onSelect: (id: string) => void; onVote: (item: FeedbackItemView) => void; copy: CommunityCopy }) {
     return (
-        <View style={{ width: 72, height: 54, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
-            {blobUrl ? <Image source={{ uri: blobUrl }} style={{ width: 72, height: 54 }} resizeMode="cover" accessibilityLabel={attachment.fileName} /> : <Ionicons name="image-outline" size={16} color={theme.colors.textSecondary} />}
-        </View>
-    );
-}
-
-/**
- * A feed card. The card's own press target is a layer under the content, so the author button
- * and the like button are its siblings and never buttons inside a button.
- */
-const PlazaCard = React.memo(function PlazaCard({ item, selected, onSelect, onVote, copy }: { item: FeedbackItemView; selected: boolean; onSelect: (id: string) => void; onVote: (item: FeedbackItemView) => void; copy: CommunityCopy }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const extra = item.attachments.length - 3;
-    return (
-        <View testID={`plaza-card-${item.id}`} style={{ borderRadius: 14, borderWidth: 1, borderColor: selected ? colors.brand : colors.border, backgroundColor: selected ? colors.rowSelected : theme.colors.surface }}>
-            <Pressable
-                testID={`plaza-open-${item.id}`}
-                accessibilityRole="button"
-                accessibilityLabel={item.title}
-                onPress={() => onSelect(item.id)}
-                style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: 14 }}
-            />
-            <View pointerEvents="box-none" style={{ gap: 8, padding: 12 }}>
-                <View pointerEvents="box-none" style={{ flexDirection: 'row' }}>
-                    <CommunityAuthor accountId={item.authorAccountId} name={item.authorName} department={item.authorDepartment} meta={feedbackRelativeTime(item.createdAt)} testID={`plaza-author-${item.id}`} />
-                </View>
-                <View pointerEvents="none" style={{ gap: 6 }}>
-                    <PostTags item={item} copy={copy} />
-                    <Text numberOfLines={2} style={{ ...font(14, 'semiBold'), color: theme.colors.text }}>{item.title}</Text>
-                    {item.description ? <Text numberOfLines={3} style={{ ...font(13), color: theme.colors.textSecondary }}>{item.description}</Text> : null}
-                    {item.attachments.length > 0 ? (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                            {item.attachments.slice(0, 3).map((attachment) => <PreviewImage key={attachment.id} attachment={attachment} />)}
-                            {extra > 0 ? <Text testID={`plaza-more-images-${item.id}`} accessibilityLabel={copy.moreImages(extra)} style={{ ...font(12, 'semiBold'), color: theme.colors.textSecondary }}>{`+${extra}`}</Text> : null}
-                        </View>
-                    ) : null}
-                </View>
-                <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                    <LikeButton item={item} onVote={onVote} copy={copy} />
-                    <View pointerEvents="none" accessibilityLabel={copy.comments(item.commentCount)} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                        <Ionicons name="chatbubble-outline" size={13} color={theme.colors.textSecondary} />
-                        <Text style={{ ...font(12), color: theme.colors.textSecondary, fontVariant: ['tabular-nums'] }}>{item.commentCount}</Text>
-                    </View>
-                </View>
-            </View>
-        </View>
+        <CommunityCard
+            testID={`plaza-card-${item.id}`}
+            pressTestID={`plaza-open-${item.id}`}
+            selected={selected}
+            onPress={() => onSelect(item.id)}
+            title={item.title}
+            excerpt={item.description}
+            author={{ testID: `plaza-author-${item.id}`, accountId: item.authorAccountId, name: item.authorName, department: item.authorDepartment, time: feedbackRelativeTime(item.createdAt) }}
+            tags={<PostTags item={item} copy={copy} />}
+            attachments={item.attachments}
+            moreImagesTestID={`plaza-more-images-${item.id}`}
+            moreImagesLabel={copy.moreImages}
+            vote={<LikeButton item={item} onVote={onVote} copy={copy} />}
+            commentCount={item.commentCount}
+            commentsLabel={copy.comments(item.commentCount)}
+        />
     );
 });
 
@@ -171,7 +131,7 @@ function TextAction({ testID, label, icon, onPress, danger, disabled }: { testID
     );
 }
 
-function PlazaDetail({ item, canManage, onVote, onEdit, onUpdated, onDeleted, copy }: {
+export function PlazaDetail({ item, canManage, onVote, onEdit, onUpdated, onDeleted, copy }: {
     item: FeedbackItemView;
     canManage: boolean;
     onVote: (item: FeedbackItemView) => void;
@@ -198,7 +158,7 @@ function PlazaDetail({ item, canManage, onVote, onEdit, onUpdated, onDeleted, co
     };
     const curate = (input: { pinned?: boolean; featured?: boolean }) => guard(async () => { onUpdated((await curateCommunityPost(item.id, input)).item); });
     return (
-        <ScrollView testID="plaza-detail" style={{ flex: 1 }} contentContainerStyle={{ gap: 12, padding: 16 }}>
+        <ScrollView testID="plaza-detail" style={{ flex: 1 }} contentContainerStyle={COMMUNITY_LAYOUT.detailContent}>
             <CommunityAuthorHero accountId={item.authorAccountId} name={item.authorName} department={item.authorDepartment} meta={feedbackRelativeTime(item.createdAt)} />
             <PostTags item={item} copy={copy} />
             <Text selectable accessibilityRole="header" style={{ ...font(16, 'semiBold'), color: theme.colors.text }}>{item.title}</Text>
@@ -244,10 +204,11 @@ function readDataUrl(file: Blob): Promise<string> {
     });
 }
 
-function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: FeedbackItemView | null; onDone: (item: FeedbackItemView, created: boolean) => void; onCancel: () => void; copy: CommunityCopy }) {
+export function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: FeedbackItemView | null; onDone: (item: FeedbackItemView, created: boolean) => void; onCancel: () => void; copy: CommunityCopy }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const [topic, setTopic] = React.useState<PlazaTopic>(editing && isTopic(editing.category) ? editing.category : 'share');
+    // New posts are all everyday chat; an older post keeps the topic it was filed under.
+    const topic: PlazaTopic = editing && isTopic(editing.category) ? editing.category : 'lounge';
     const [title, setTitle] = React.useState(editing?.title ?? '');
     const [body, setBody] = React.useState(editing?.description ?? '');
     const [kept, setKept] = React.useState<FeedbackAttachmentView[]>(editing?.attachments ?? []);
@@ -304,9 +265,6 @@ function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: FeedbackI
     return (
         <ScrollView testID="plaza-composer" style={{ flex: 1 }} contentContainerStyle={{ gap: 12, padding: 16 }} keyboardShouldPersistTaps="handled">
             <Text accessibilityRole="header" style={{ ...font(16, 'semiBold'), color: theme.colors.text }}>{editing ? copy.editTitle : copy.composeTitle}</Text>
-            <View accessibilityLabel={copy.topic} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {PLAZA_TOPICS.map((value) => <Chip key={value} testID={`plaza-composer-topic-${value}`} label={copy.topics[value]} active={topic === value} onPress={() => setTopic(value)} />)}
-            </View>
             <TextInput testID="plaza-composer-title" value={title} onChangeText={(value) => setTitle(value.slice(0, FEEDBACK_TITLE_MAX))} placeholder={copy.titlePlaceholder} accessibilityLabel={copy.titlePlaceholder} placeholderTextColor={theme.colors.textSecondary} style={input} />
             <TextInput testID="plaza-composer-body" value={body} onChangeText={(value) => setBody(value.slice(0, FEEDBACK_DESCRIPTION_MAX))} placeholder={copy.bodyPlaceholder} accessibilityLabel={copy.bodyPlaceholder} placeholderTextColor={theme.colors.textSecondary} multiline style={[input, { minHeight: 140, textAlignVertical: 'top' }]} />
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -340,172 +298,5 @@ function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: FeedbackI
                 <TextAction testID="plaza-composer-cancel" icon="close-outline" label={copy.cancel} disabled={sending} onPress={onCancel} />
             </View>
         </ScrollView>
-    );
-}
-
-type View_ = 'list' | 'detail' | 'compose' | 'edit';
-
-/** The member plaza: topic feed, post detail with the author's identity card, and the post editor. */
-export function PlazaBoard() {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const copy = communityCopy();
-    const { width: windowWidth } = useWindowDimensions();
-    const [measured, setMeasured] = React.useState<number | null>(null);
-    const wide = (measured ?? windowWidth) >= FEEDBACK_WIDE_BREAKPOINT;
-    const [filter, setFilter] = React.useState<PlazaFilter>('all');
-    const [topic, setTopic] = React.useState<PlazaTopic | null>(null);
-    const [sort, setSort] = React.useState<FeedbackSort>('newest');
-    const [search, setSearch] = React.useState('');
-    const [query, setQuery] = React.useState('');
-    const [data, setData] = React.useState<FeedbackListResponse | null>(null);
-    const [loading, setLoading] = React.useState(true);
-    const [failed, setFailed] = React.useState(false);
-    const [nonce, setNonce] = React.useState(0);
-    const [selectedId, setSelectedId] = React.useState<string | null>(null);
-    const [view, setView] = React.useState<View_>('list');
-    const [editing, setEditing] = React.useState<FeedbackItemView | null>(null);
-
-    React.useEffect(() => {
-        const timer = setTimeout(() => setQuery(search), 250);
-        return () => clearTimeout(timer);
-    }, [search]);
-
-    React.useEffect(() => {
-        let cancelled = false;
-        setLoading(true);
-        setFailed(false);
-        fetchFeedbackList({ board: 'plaza', category: topic, featured: filter === 'featured', mine: filter === 'mine', sort, q: query })
-            .then((result) => { if (!cancelled) setData(result); })
-            .catch(() => { if (!cancelled) setFailed(true); })
-            .finally(() => { if (!cancelled) setLoading(false); });
-        return () => { cancelled = true; };
-    }, [filter, topic, sort, query, nonce]);
-
-    const items = React.useMemo(() => pinnedFirst(data?.items ?? []), [data]);
-    const selected = items.find((item) => item.id === selectedId) ?? null;
-    const replace = React.useCallback((next: FeedbackItemView) => {
-        setData((prev) => (prev ? { ...prev, items: prev.items.map((item) => (item.id === next.id ? next : item)) } : prev));
-    }, []);
-    const vote = React.useCallback(async (item: FeedbackItemView) => {
-        replace(applyOptimisticVote(item));
-        try {
-            const result = await toggleFeedbackVote(item.id);
-            setData((prev) => (prev ? { ...prev, items: prev.items.map((row) => (row.id === result.id ? { ...row, votedByMe: result.votedByMe, voteCount: result.voteCount } : row)) } : prev));
-        } catch (error) {
-            replace(item);
-            Modal.alert(communityCopy().actionFailed, error instanceof Error && error.message ? error.message : undefined);
-        }
-    }, [replace]);
-    const select = React.useCallback((id: string) => { setSelectedId(id); setView('detail'); }, []);
-    const onDone = (item: FeedbackItemView, created: boolean) => {
-        if (created) setData((prev) => (prev ? { ...prev, items: [item, ...prev.items.filter((row) => row.id !== item.id)] } : prev));
-        else replace(item);
-        setSelectedId(item.id);
-        setView('detail');
-        if (created) setNonce((n) => n + 1);
-    };
-    const onDeleted = (id: string) => {
-        setData((prev) => (prev ? { ...prev, items: prev.items.filter((row) => row.id !== id) } : prev));
-        setSelectedId(null);
-        setView('list');
-        setNonce((n) => n + 1);
-    };
-    const onLayout = (event: LayoutChangeEvent) => {
-        const next = Math.round(event.nativeEvent.layout.width);
-        if (next > 0) setMeasured(next);
-    };
-
-    const counts = data?.counts;
-    const filterLabel: Record<PlazaFilter, string> = { all: copy.filterAll, featured: copy.filterFeatured, mine: copy.filterMine };
-    const filterCount: Record<PlazaFilter, number | undefined> = { all: counts?.plazaTotal, featured: counts?.plazaFeatured, mine: counts?.plazaMine };
-    const sortLabel: Record<FeedbackSort, string> = { newest: copy.sortNewest, votes: copy.sortVotes, updated: copy.sortUpdated };
-    const filtered = filter !== 'all' || topic !== null || query.trim().length > 0;
-
-    const header = (
-        <View testID="plaza-header" style={{ gap: 8, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
-                    <Ionicons name="search" size={14} color={theme.colors.textSecondary} />
-                    <TextInput testID="plaza-search" value={search} onChangeText={setSearch} placeholder={copy.search} accessibilityLabel={copy.search} placeholderTextColor={theme.colors.textSecondary} style={{ flex: 1, minWidth: 0, color: theme.colors.text, ...font(13), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {}) }} />
-                </View>
-                <Pressable testID="plaza-compose" accessibilityRole="button" accessibilityLabel={copy.newPost} onPress={() => { setEditing(null); setView('compose'); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 36, paddingHorizontal: 12, borderRadius: 10, backgroundColor: colors.brand, flexShrink: 0 }}>
-                    <Ionicons name="create-outline" size={14} color={colors.onBrand} />
-                    <Text style={{ ...font(13, 'semiBold'), color: colors.onBrand }}>{copy.newPost}</Text>
-                </Pressable>
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 6, alignItems: 'center' }}>
-                {PLAZA_FILTERS.map((value) => <Chip key={value} testID={`plaza-filter-${value}`} label={filterLabel[value]} count={filterCount[value]} active={filter === value} onPress={() => setFilter(value)} />)}
-                <View style={{ width: 1, height: 18, backgroundColor: theme.colors.divider, marginHorizontal: 2 }} />
-                {PLAZA_TOPICS.map((value) => <Chip key={value} testID={`plaza-topic-${value}`} label={copy.topics[value]} count={counts?.byTopic?.[value] ?? 0} active={topic === value} onPress={() => setTopic(topic === value ? null : value)} />)}
-            </ScrollView>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                {SORTS.map((value) => (
-                    <Pressable key={value} testID={`plaza-sort-${value}`} accessibilityRole="button" accessibilityState={{ selected: sort === value }} accessibilityLabel={sortLabel[value]} onPress={() => setSort(value)} style={{ minHeight: 26, paddingHorizontal: 8, borderRadius: 6, justifyContent: 'center', backgroundColor: sort === value ? colors.subtle : 'transparent' }}>
-                        <Text style={{ ...font(12, sort === value ? 'semiBold' : undefined), color: sort === value ? theme.colors.text : theme.colors.textSecondary }}>{sortLabel[value]}</Text>
-                    </Pressable>
-                ))}
-            </View>
-        </View>
-    );
-
-    const list = (
-        <ScrollView testID="plaza-list" style={{ flex: 1 }} contentContainerStyle={{ gap: 10, padding: 12 }}>
-            {loading && !data ? <ActivityIndicator size="small" color={theme.colors.textSecondary} style={{ marginTop: 24 }} /> : null}
-            {failed && !data ? (
-                <View style={{ alignItems: 'center', gap: 8, paddingTop: 24 }}>
-                    <Text style={{ ...font(13), color: theme.colors.textSecondary }}>{copy.loadFailed}</Text>
-                    <TextAction testID="plaza-retry" icon="refresh" label={copy.retry} onPress={() => setNonce((n) => n + 1)} />
-                </View>
-            ) : null}
-            {data && items.length === 0 ? <Text testID="plaza-empty" style={{ ...font(13), color: theme.colors.textSecondary, textAlign: 'center', paddingTop: 24 }}>{filtered ? copy.emptyFiltered : copy.empty}</Text> : null}
-            {items.map((item) => <PlazaCard key={item.id} item={item} selected={wide && item.id === selectedId} onSelect={select} onVote={vote} copy={copy} />)}
-        </ScrollView>
-    );
-
-    const composing = view === 'compose' || (view === 'edit' && editing !== null);
-    const pane = composing
-        ? <PlazaComposer key={editing ? `edit:${editing.id}` : 'new'} editing={view === 'edit' ? editing : null} onDone={onDone} onCancel={() => setView(selected ? 'detail' : 'list')} copy={copy} />
-        : selected
-            ? <PlazaDetail key={selected.id} item={selected} canManage={data?.viewer.canManage === true} onVote={vote} onEdit={(item) => { setEditing(item); setView('edit'); }} onUpdated={replace} onDeleted={onDeleted} copy={copy} />
-            : null;
-
-    if (wide) {
-        return (
-            <View testID="plaza-board" style={{ flex: 1, minHeight: 0 }} onLayout={onLayout}>
-                {header}
-                <View style={{ flex: 1, minHeight: 0, flexDirection: 'row' }}>
-                    <View style={{ width: '42%', minWidth: 320, maxWidth: 460, borderRightWidth: 1, borderRightColor: theme.colors.divider }}>{list}</View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                        {pane ?? (
-                            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                                <Ionicons name="chatbubbles-outline" size={28} color={theme.colors.textSecondary} />
-                                <Text style={{ ...font(13), color: theme.colors.textSecondary }}>{copy.selectHint}</Text>
-                            </View>
-                        )}
-                    </View>
-                </View>
-            </View>
-        );
-    }
-    return (
-        <View testID="plaza-board" style={{ flex: 1, minHeight: 0 }} onLayout={onLayout}>
-            {pane && view !== 'list' ? (
-                <>
-                    <View style={{ borderBottomWidth: 1, borderBottomColor: theme.colors.divider, paddingHorizontal: 8, paddingVertical: 4 }}>
-                        <Pressable testID="plaza-back" accessibilityRole="button" accessibilityLabel={copy.back} onPress={() => setView('list')} style={{ flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', minHeight: 36, paddingHorizontal: 8, borderRadius: 8 }}>
-                            <Ionicons name="chevron-back" size={18} color={theme.colors.text} />
-                            <Text style={{ ...font(14), color: theme.colors.text }}>{copy.back}</Text>
-                        </Pressable>
-                    </View>
-                    {pane}
-                </>
-            ) : (
-                <>
-                    {header}
-                    {list}
-                </>
-            )}
-        </View>
     );
 }

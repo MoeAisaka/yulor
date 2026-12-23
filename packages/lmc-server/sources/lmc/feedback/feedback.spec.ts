@@ -1016,6 +1016,18 @@ describe('feedback board store and Fastify routes', () => {
             expect(deptSearch.counts.plazaFeatured).toBe(1);
             expect(deptSearch.counts.byTopic).toEqual({ share: 5, playbook: 1, showcase: 0, lounge: 0 });
 
+            // Unified board=all merges both plaza and feedback with pinned plaza posts first
+            const unified = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback?board=all',
+                headers: { authorization: 'Bearer member-b-web' },
+            })).json();
+            expect(unified.board).toBe('all');
+            expect(unified.items).toHaveLength(7);
+            expect(unified.items[0].pinned).toBe(true);
+            expect(unified.items.some((x: any) => x.board === 'feedback')).toBe(true);
+            expect(unified.items.some((x: any) => x.board === 'plaza')).toBe(true);
+
             // 5. Disabling communityPlazaEnabled blocks plaza list/write/attachments while keeping feedback open & zeroing plaza counts
             honorStore.updateCommunityConfig({ actorId: 'acct_admin', patch: { communityPlazaEnabled: false }, nowMs: clock });
             expect((await app.inject({
@@ -1028,6 +1040,15 @@ describe('feedback board store and Fastify routes', () => {
                 url: post.attachments[0].url,
                 headers: { authorization: 'Bearer member-a-web' },
             })).statusCode).toBe(403);
+            // Unified board=all automatically excludes disabled plaza and keeps only feedback
+            const unifiedPlazaOff = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback?board=all',
+                headers: { authorization: 'Bearer member-a-web' },
+            })).json();
+            expect(unifiedPlazaOff.items).toHaveLength(1);
+            expect(unifiedPlazaOff.items[0].board).toBe('feedback');
+            expect(unifiedPlazaOff.counts.plazaTotal).toBe(0);
             const fbWhilePlazaOff = (await app.inject({
                 method: 'GET',
                 url: '/v1/lmc/feedback?board=feedback',
@@ -1036,6 +1057,14 @@ describe('feedback board store and Fastify routes', () => {
             expect(fbWhilePlazaOff.items).toHaveLength(1);
             expect(fbWhilePlazaOff.counts.plazaTotal).toBe(0);
             expect(fbWhilePlazaOff.counts.plazaFeatured).toBe(0);
+
+            // Disabling both boards blocks board=all with 403
+            honorStore.updateCommunityConfig({ actorId: 'acct_admin', patch: { feedbackBoardEnabled: false }, nowMs: clock });
+            expect((await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback?board=all',
+                headers: { authorization: 'Bearer member-a-web' },
+            })).statusCode).toBe(403);
         } finally {
             await app.close();
             if (prevHonorsPath === undefined) delete process.env.LMC_MEMBER_HONORS_PATH;

@@ -4,7 +4,7 @@ import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ add: vi.fn(), remove: vi.fn(), list: vi.fn(), vote: vi.fn(), curate: vi.fn(), create: vi.fn() }));
-const state = vi.hoisted(() => ({ flags: { communityPlazaEnabled: true, feedbackBoardEnabled: true } as Record<string, boolean>, member: null as any, profile: vi.fn(), alert: vi.fn() }));
+const state = vi.hoisted(() => ({ flags: { communityPlazaEnabled: true, feedbackBoardEnabled: true } as Record<string, boolean>, member: null as any, profile: vi.fn(), alert: vi.fn(), openCount: vi.fn() }));
 
 vi.mock('react-native', () => ({
     View: 'View', ScrollView: 'ScrollView', TextInput: 'TextInput', Image: 'Image', ActivityIndicator: 'ActivityIndicator',
@@ -15,7 +15,11 @@ vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
-vi.mock('@/components/ui/tokens', () => ({ uiTones: () => new Proxy({}, { get: () => ({ fg: 'fg', bg: 'bg', border: 'border' }) }) }));
+vi.mock('../settings/settingsPrimitives', () => {
+    const ReactLib = require('react');
+    return { SettingsSegmentedControl: ({ testID, testIDPrefix, options, onChange, value, role }: any) => ReactLib.createElement('View', { testID, role, value }, options.map((o: any) => ReactLib.createElement('Pressable', { key: o.value, testID: `${testIDPrefix}-${o.value}`, icon: o.icon, onPress: () => onChange(o.value) }))) };
+});
+vi.mock('@/components/ui/tokens', () => ({ lmcElevation: () => ({}), uiTones: () => new Proxy({}, { get: () => ({ fg: 'fg', bg: 'bg', border: 'border' }) }) }));
 vi.mock('@/components/ui/SlidingThumb', () => ({ SlidingThumb: 'SlidingThumb', useSlidingThumb: () => ({ box: null, segmentProps: () => ({}) }) }));
 vi.mock('@/modal', () => ({ Modal: { alert: state.alert } }));
 vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en', t: (key: string) => key }));
@@ -24,6 +28,7 @@ vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => null } }));
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => '' }));
 vi.mock('@/sync/apiFeedback', async (load) => ({
     ...(await load<any>()),
+    setOpenFeedbackCount: state.openCount, refreshOpenFeedbackCountIfWatched: vi.fn(),
     addFeedbackComment: api.add, deleteFeedbackComment: api.remove, fetchFeedbackList: api.list, toggleFeedbackVote: api.vote, curateCommunityPost: api.curate, createFeedback: api.create,
 }));
 vi.mock('@/sync/apiHonors', () => ({ resolveHonorBadgeMeta: (id: string) => ({ id, nameZh: id, nameEn: id, icon: 'ribbon' }) }));
@@ -32,7 +37,15 @@ vi.mock('@/sync/useMemberHonors', () => ({
     useMemberHonor: () => ({ member: state.member, directory: null, communityConfig: { holidayFramesEnabled: true } }),
 }));
 vi.mock('../lmcColors', () => ({ lmcColors: () => ({ border: 'b', subtle: 's', brand: 'brand', brandInk: 'ink', onBrand: 'on', rowSelected: 'sel' }) }));
-vi.mock('../FeedbackPanel', () => ({ FeedbackPanel: 'FeedbackPanel', AttachmentThumb: 'AttachmentThumb', FEEDBACK_WIDE_BREAKPOINT: 820, feedbackRelativeTime: (ts: number) => `t${ts}`, useFeedbackAttachmentUrl: () => ({ blobUrl: null, failed: false }) }));
+vi.mock('../FeedbackPanel', () => {
+    const ReactLib = require('react');
+    return {
+        FeedbackCard: ({ item, onSelect, boardLabel }: any) => ReactLib.createElement('Pressable', { testID: `feedback-card-${item.id}`, boardLabel, onPress: () => onSelect(item.id) }),
+        FeedbackDetail: 'FeedbackDetail', FeedbackComposer: 'FeedbackComposer',
+        ...LEGACY,
+    };
+});
+const LEGACY = vi.hoisted(() => ({ FeedbackPanel: 'FeedbackPanel', AttachmentThumb: 'AttachmentThumb', FEEDBACK_WIDE_BREAKPOINT: 820, feedbackRelativeTime: (ts: number) => `t${ts}`, useFeedbackAttachmentUrl: () => ({ blobUrl: null, failed: false }) }));
 vi.mock('../honors/HonorBadgePill', () => ({ HonorBadgePill: 'HonorBadgePill' }));
 vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge' }));
 vi.mock('../honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
@@ -40,9 +53,9 @@ vi.mock('../honors/ProfileBannerArt', () => ({ ProfileBannerArt: 'ProfileBannerA
 vi.mock('../honors/MemberIdentityChip', () => ({ openMemberMiniProfile: state.profile }));
 vi.mock('../honors/honorCopy', () => ({ honorZh: () => false }));
 
-import { CommunityPanel, enabledCommunityBoards } from './CommunityPanel';
+import { CommunityPanel, communityFeedQuery, communitySegments, enabledCommunityBoards } from './CommunityPanel';
 import { CommunityAuthorHero, CommunityCommentThread } from './CommunityIdentity';
-import { PlazaBoard, pinnedFirst } from './PlazaBoard';
+import { pinnedFirst } from './PlazaBoard';
 
 const comment = (id: string, extra: object = {}) => ({ id, authorAccountId: `acc-${id}`, authorName: `Name ${id}`, authorDepartment: 'Design', body: `body ${id}`, isOfficial: false, createdAt: 1, ...extra });
 const post = (id: string, extra: object = {}) => ({
@@ -65,46 +78,61 @@ beforeEach(() => {
     state.member = null;
 });
 
-describe('CommunityPanel', () => {
-    it('lands on the plaza, switches boards, and hides a board an admin turned off', async () => {
-        api.list.mockResolvedValue({ items: [], counts: {}, viewer: { accountId: 'me', canManage: false } });
-        const ui = await mount(React.createElement(CommunityPanel));
-        expect(ui.all('plaza-board')).toHaveLength(1);
-        await ui.press('community-board-feedback');
-        expect(ui.tree.root.findAllByType('FeedbackPanel' as any)).toHaveLength(1);
-        expect(enabledCommunityBoards({ communityPlazaEnabled: true, feedbackBoardEnabled: false })).toEqual(['plaza']);
-        expect(enabledCommunityBoards({ feedbackBoardEnabled: true })).toEqual(['feedback']);
-        state.flags = { communityPlazaEnabled: false, feedbackBoardEnabled: true };
-        const only = await mount(React.createElement(CommunityPanel));
-        expect(only.all('community-boards')).toHaveLength(0);
-        expect(only.tree.root.findAllByType('FeedbackPanel' as any)).toHaveLength(1);
-    });
-});
+const reply = (items: object[], canManage = false) => ({ items, counts: { open: 3 }, viewer: { accountId: 'me', canManage } });
+const feedbackPost = (id: string, extra: object = {}) => post(id, { board: 'feedback', category: 'bug', ...extra });
 
-describe('PlazaBoard', () => {
-    it('asks the server for the plaza with its filter, topic and sort, and shows pinned posts first', async () => {
-        api.list.mockResolvedValue({
-            items: [post('a'), post('b', { pinned: true, featured: true, attachments: ['1', '2', '3', '4', '5'].map(attachment) })],
-            counts: { plazaTotal: 2, plazaFeatured: 1, plazaMine: 0, byTopic: { share: 2 } }, viewer: { accountId: 'me', canManage: false },
-        });
-        const ui = await mount(React.createElement(PlazaBoard));
-        expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ board: 'plaza', featured: false, mine: false, sort: 'newest', category: null }));
-        expect(ui.tree.root.findAll((n: any) => typeof n.type === 'string' && /^plaza-card-/.test(n.props.testID ?? '')).map((n: any) => n.props.testID)).toEqual(['plaza-card-b', 'plaza-card-a']);
-        expect(ui.all('plaza-pinned-b')).toHaveLength(1);
-        expect(ui.all('plaza-featured-b')).toHaveLength(1);
+describe('CommunityPanel', () => {
+    it('shows one feed with both post types and no board tabs', async () => {
+        api.list.mockResolvedValue(reply([post('a'), feedbackPost('f'), post('b', { pinned: true, featured: true, category: 'playbook', attachments: ['1', '2', '3', '4', '5'].map(attachment) })], true));
+        const ui = await mount(React.createElement(CommunityPanel));
+        expect(api.list).toHaveBeenLastCalledWith({ board: 'all', sort: 'newest', q: '' });
+        expect(ui.all('community-boards')).toHaveLength(0);
+        expect(ui.all('community-segments')[0].props.children.map((n: any) => n.props.testID)).toEqual(['community-segment-all', 'community-segment-plaza', 'community-segment-feedback', 'community-segment-featured', 'community-segment-mine']);
+        // Pinned first, then the server's order; both kinds sit in the same list.
+        expect(ui.tree.root.findAll((n: any) => typeof n.type === 'string' && /^(plaza-card|feedback-card)-/.test(n.props.testID ?? '')).map((n: any) => n.props.testID)).toEqual(['plaza-card-b', 'plaza-card-a', 'feedback-card-f']);
+        expect(ui.all('feedback-card-f')[0].props.boardLabel).toBe('Product feedback');
+        // An older topic reads as plain chat.
+        expect(ui.all('plaza-type-b')[0].findByType('Text' as any).props.children).toBe('Chat');
         expect(ui.all('plaza-more-images-b')[0].props.children).toBe('+2');
-        expect(ui.all('plaza-topic-share')[0].props.accessibilityLabel).toBe('Tips 2');
-        await ui.press('plaza-filter-featured');
-        await ui.press('plaza-topic-playbook');
-        await ui.press('plaza-sort-updated');
-        expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ board: 'plaza', featured: true, category: 'playbook', sort: 'updated' }));
+        expect(state.openCount).toHaveBeenLastCalledWith(3);
+    });
+
+    it('asks the server per segment, and shows the status and category strip for feedback only', async () => {
+        api.list.mockResolvedValue(reply([post('a')]));
+        const ui = await mount(React.createElement(CommunityPanel));
+        expect(ui.all('community-feedback-strip')).toHaveLength(0);
+        expect(state.openCount).toHaveBeenLastCalledWith(0);
+        await ui.press('community-segment-plaza');
+        expect(api.list).toHaveBeenLastCalledWith({ board: 'plaza', sort: 'newest', q: '' });
+        await ui.press('community-segment-featured');
+        expect(api.list).toHaveBeenLastCalledWith({ board: 'plaza', featured: true, sort: 'newest', q: '' });
+        await ui.press('community-segment-mine');
+        expect(api.list).toHaveBeenLastCalledWith({ board: 'all', mine: true, sort: 'newest', q: '' });
+        expect(ui.all('community-feedback-strip')).toHaveLength(0);
+        await ui.press('community-segment-feedback');
+        expect(ui.all('community-feedback-strip')).toHaveLength(1);
+        await ui.press('community-status-planned');
+        await ui.press('community-category-bug');
+        await ui.press('community-sort');
+        await ui.press('community-sort-option-updated');
+        expect(api.list).toHaveBeenLastCalledWith({ board: 'feedback', status: 'planned', category: 'bug', sort: 'updated', q: '' });
+    });
+
+    it('offers only the segments of the post types an admin left on', () => {
+        expect(communitySegments(['plaza', 'feedback'])).toEqual(['all', 'plaza', 'feedback', 'featured', 'mine']);
+        expect(communitySegments(['feedback'])).toEqual(['feedback', 'mine']);
+        expect(communitySegments(['plaza'])).toEqual(['plaza', 'featured', 'mine']);
+        expect(enabledCommunityBoards({ feedbackBoardEnabled: true })).toEqual(['feedback']);
+        const extra = { status: 'open' as const, category: 'ux' as const, sort: 'newest' as const, q: '' };
+        expect(communityFeedQuery('mine', ['feedback'], extra)).toEqual({ board: 'feedback', mine: true, sort: 'newest', q: '' });
+        expect(communityFeedQuery('plaza', ['plaza', 'feedback'], extra)).toEqual({ board: 'plaza', sort: 'newest', q: '' });
         expect(pinnedFirst([{ id: 1 }, { id: 2, pinned: true }]).map((x) => x.id)).toEqual([2, 1]);
     });
 
-    it('likes optimistically, puts the liked count back when the server refuses, and never nests the card buttons', async () => {
-        api.list.mockResolvedValue({ items: [post('a')], counts: {}, viewer: { accountId: 'me', canManage: false } });
+    it('likes optimistically, puts the count back when the server refuses, and never nests the card buttons', async () => {
+        api.list.mockResolvedValue(reply([post('a')]));
         api.vote.mockRejectedValue(new Error('no'));
-        const ui = await mount(React.createElement(PlazaBoard));
+        const ui = await mount(React.createElement(CommunityPanel));
         await ui.press('plaza-like-a');
         expect(api.vote).toHaveBeenCalledWith('a');
         expect(ui.all('plaza-like-a')[0].props.accessibilityState).toEqual({ selected: false });
@@ -115,35 +143,53 @@ describe('PlazaBoard', () => {
         expect(state.profile).toHaveBeenCalledWith('acc-a');
     });
 
-    it('lets managers pin and feature from the detail, and members only read', async () => {
-        api.list.mockResolvedValue({ items: [post('a')], counts: {}, viewer: { accountId: 'me', canManage: true } });
+    it('opens each kind of post in its own detail, with pin and feature for managers on chat only', async () => {
+        api.list.mockResolvedValue(reply([post('a'), feedbackPost('f')], true));
         api.curate.mockResolvedValue({ item: post('a', { pinned: true }) });
-        const ui = await mount(React.createElement(PlazaBoard));
+        const ui = await mount(React.createElement(CommunityPanel));
         await ui.press('plaza-open-a');
         await ui.press('plaza-pin');
         expect(api.curate).toHaveBeenCalledWith('a', { pinned: true });
         expect(ui.all('plaza-pin')[0].props.accessibilityLabel).toBe('Unpin');
-        api.list.mockResolvedValue({ items: [post('a')], counts: {}, viewer: { accountId: 'me', canManage: false } });
-        const member = await mount(React.createElement(PlazaBoard));
-        await member.press('plaza-open-a');
-        expect(member.all('plaza-pin')).toHaveLength(0);
-        expect(member.all('plaza-delete')).toHaveLength(0);
+        await ui.press('feedback-card-f');
+        expect(ui.all('plaza-detail')).toHaveLength(0);
+        expect(ui.tree.root.findByType('FeedbackDetail' as any).props).toMatchObject({ canManage: true, viewerAccountId: 'me' });
     });
 
-    it('publishes a plaza post without an environment snapshot', async () => {
-        api.list.mockResolvedValue({ items: [], counts: {}, viewer: { accountId: 'me', canManage: false } });
+    it('composes chat by default and feedback from the feedback segment, switching type in one form', async () => {
+        api.list.mockResolvedValue(reply([]));
         api.create.mockResolvedValue({ item: post('n') });
-        const ui = await mount(React.createElement(PlazaBoard));
-        await ui.press('plaza-compose');
+        const ui = await mount(React.createElement(CommunityPanel));
+        await ui.press('community-compose');
+        expect(ui.all('plaza-composer')).toHaveLength(1);
+        expect(ui.all('plaza-composer-topic-share')).toHaveLength(0);
         await ui.press('plaza-composer-submit');
         expect(api.create).not.toHaveBeenCalled();
-        expect(ui.all('plaza-composer-notice')).toHaveLength(1);
         await act(async () => ui.all('plaza-composer-title')[0].props.onChangeText('A tip'));
         await act(async () => ui.all('plaza-composer-body')[0].props.onChangeText('short'));
         expect(ui.all('plaza-composer-hint')[0].props.children).toContain('5/30');
-        await ui.press('plaza-composer-topic-showcase');
+        await ui.press('community-compose-type-feedback');
+        expect(ui.tree.root.findAllByType('FeedbackComposer' as any)).toHaveLength(1);
+        await ui.press('community-compose-type-plaza');
+        await act(async () => ui.all('plaza-composer-title')[0].props.onChangeText('A tip'));
         await ui.press('plaza-composer-submit');
-        expect(api.create).toHaveBeenCalledWith({ board: 'plaza', category: 'showcase', title: 'A tip', description: 'short', attachments: [] });
+        expect(api.create).toHaveBeenCalledWith({ board: 'plaza', category: 'lounge', title: 'A tip', description: '', attachments: [] });
+
+        const fromFeedback = await mount(React.createElement(CommunityPanel));
+        await fromFeedback.press('community-segment-feedback');
+        await fromFeedback.press('community-compose');
+        expect(fromFeedback.tree.root.findAllByType('FeedbackComposer' as any)).toHaveLength(1);
+    });
+
+    it('hides the type switch and the chat segments when only feedback is on', async () => {
+        state.flags = { communityPlazaEnabled: false, feedbackBoardEnabled: true };
+        api.list.mockResolvedValue(reply([feedbackPost('f')]));
+        const ui = await mount(React.createElement(CommunityPanel));
+        expect(api.list).toHaveBeenLastCalledWith({ board: 'feedback', status: null, category: null, sort: 'newest', q: '' });
+        expect(ui.all('community-feedback-strip')).toHaveLength(1);
+        await ui.press('community-compose');
+        expect(ui.all('community-compose-type')).toHaveLength(0);
+        expect(ui.tree.root.findAllByType('FeedbackComposer' as any)).toHaveLength(1);
     });
 });
 

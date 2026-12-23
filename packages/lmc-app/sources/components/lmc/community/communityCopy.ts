@@ -64,6 +64,16 @@ const ZH = {
     save: '保存',
     publishing: '提交中…',
     plazaScore: '社区广场',
+    segAll: '全部',
+    typePlaza: '日常交流',
+    typeFeedback: '产品反馈',
+    postType: '帖子类型',
+    statusAll: '全部状态',
+    statusOpen: '待处理',
+    statusPlanned: '排期中',
+    statusResolved: '已修复',
+    categories: { ux: '体验问题', bug: 'Bug', feature: '功能建议', other: '其他' },
+    feedEmpty: '这里还没有帖子，来发第一帖吧。',
 };
 
 export type CommunityCopy = typeof ZH;
@@ -131,6 +141,16 @@ const EN: CommunityCopy = {
     save: 'Save',
     publishing: 'Sending…',
     plazaScore: 'Community Plaza',
+    segAll: 'All',
+    typePlaza: 'Chat',
+    typeFeedback: 'Product feedback',
+    postType: 'Post type',
+    statusAll: 'Any status',
+    statusOpen: 'Open',
+    statusPlanned: 'Planned',
+    statusResolved: 'Fixed',
+    categories: { ux: 'Experience', bug: 'Bug', feature: 'Feature', other: 'Other' },
+    feedEmpty: 'Nothing here yet. Write the first post.',
 };
 
 export function communityCopy(): CommunityCopy {

@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { MemberIdentityChip } from './honors/MemberIdentityChip';
-import { CommunityCommentThread } from './community/CommunityIdentity';
+import { CommunityAuthorHero, CommunityCommentThread } from './community/CommunityIdentity';
+import { COMMUNITY_LAYOUT, CommunityCard, CommunityHeader, CommunitySortControl, CommunityVotePill, useFeedbackAttachmentUrl } from './community/CommunityChrome';
+
+export { useFeedbackAttachmentUrl };
 import { useMemberHonor } from '@/sync/useMemberHonors';
 import { ActivityIndicator, Image, Modal as RNModal, Platform, ScrollView, TextInput, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -362,29 +365,16 @@ function CategoryTag({ category }: { category: FeedbackCategory }) {
 }
 
 function VoteButton({ item, onVote, large }: { item: FeedbackItemView; onVote: (item: FeedbackItemView) => void; large?: boolean }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const active = item.votedByMe;
-    const [beat, pop] = useTactilePop();
     return (
-        <Pressable
+        <CommunityVotePill
             testID={`feedback-vote-${item.id}`}
-            {...(Platform.OS === 'web' && active && beat ? { dataSet: { yulorTactilePop: beat } } : {})}
-            accessibilityRole="button"
-            accessibilityState={{ selected: active }}
+            active={item.votedByMe}
+            icon="caret-up-outline"
+            activeIcon="caret-up"
+            label={large ? `${t('lmc.feedback.upvote')} · ${item.voteCount}` : String(item.voteCount)}
             accessibilityLabel={t('lmc.feedback.upvoteLabel', { count: item.voteCount })}
-            onPress={() => {
-                // Taking a vote back stays quiet; only giving one is celebrated.
-                if (!active) pop();
-                onVote(item);
-            }}
-            style={[styles.voteButton, { backgroundColor: active ? colors.rowSelected : 'transparent', borderColor: active ? theme.colors.textSecondary : colors.border }]}
-        >
-            <Ionicons name={active ? 'caret-up' : 'caret-up-outline'} size={14} color={active ? theme.colors.text : theme.colors.textSecondary} />
-            <Text style={[styles.voteText, { color: active ? theme.colors.text : theme.colors.textSecondary }]}>
-                {large ? `${t('lmc.feedback.upvote')} · ${item.voteCount}` : String(item.voteCount)}
-            </Text>
-        </Pressable>
+            onPress={() => onVote(item)}
+        />
     );
 }
 
@@ -438,200 +428,8 @@ const SORT_OPTION_ICON: Record<FeedbackSort, keyof typeof Ionicons.glyphMap> = {
  * Fixed-size sort icon button + popover menu aligned 1:1 with `SessionStatusFilterBar`:
  * prevents button width jumps between short/long sort labels while revealing all choices cleanly.
  */
-function FeedbackSortControl({ sort, onSort }: {
-    sort: FeedbackSort;
-    onSort: (sort: FeedbackSort) => void;
-}) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const windowSize = useWindowDimensions();
-    const sortCopy = getSessionListSortCopy(getCurrentLanguage());
-    const [open, setOpen] = React.useState(false);
-    const [focusedIdx, setFocusedIdx] = React.useState(0);
-    const [nativePos, setNativePos] = React.useState({ left: 16, top: 120 });
-    const triggerRef = React.useRef<View>(null);
-    const menuRef = React.useRef<View>(null);
-    const mountedRef = React.useRef(true);
-    const presence = usePopoverPresence(open, SORT_MENU_EXIT_MS);
-
-    React.useEffect(() => {
-        mountedRef.current = true;
-        return () => { mountedRef.current = false; };
-    }, []);
-
-    React.useEffect(() => {
-        if (open) setFocusedIdx(Math.max(0, FEEDBACK_SORTS.indexOf(sort)));
-    }, [open, sort]);
-
-    const close = React.useCallback(() => setOpen(false), []);
-
-    const toggle = React.useCallback(() => {
-        if (open) {
-            setOpen(false);
-            return;
-        }
-        if (Platform.OS !== 'web') {
-            const node = triggerRef.current as any;
-            if (node && typeof node.measureInWindow === 'function') {
-                node.measureInWindow((x: number, y: number, width: number, height: number) => {
-                    if (!mountedRef.current) return;
-                    const maxLeft = Math.max(10, windowSize.width - SORT_MENU_WIDTH - 10);
-                    const left = Math.round(Math.min(Math.max(x + width - SORT_MENU_WIDTH, 10), maxLeft));
-                    const top = Math.round(Math.min(Math.max(y + height + 6, 10), Math.max(10, windowSize.height - 110)));
-                    setNativePos({ left, top });
-                    setOpen(true);
-                });
-                return;
-            }
-        }
-        setOpen(true);
-    }, [open, windowSize.height, windowSize.width]);
-
-    const select = React.useCallback((next: FeedbackSort) => {
-        onSort(next);
-        setOpen(false);
-    }, [onSort]);
-
-    React.useEffect(() => {
-        if (!open || Platform.OS !== 'web' || typeof window === 'undefined') return;
-        const onKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                e.stopImmediatePropagation?.();
-                setOpen(false);
-                return;
-            }
-            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                e.preventDefault();
-                const delta = e.key === 'ArrowDown' ? 1 : -1;
-                setFocusedIdx((idx) => (idx + delta + FEEDBACK_SORTS.length) % FEEDBACK_SORTS.length);
-                return;
-            }
-            if (e.key === 'Enter' || e.key === ' ') {
-                const activeEl = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
-                const menuEl = menuRef.current as unknown as HTMLElement | null;
-                if (activeEl && menuEl && menuEl.contains(activeEl) && activeEl.getAttribute('role') === 'menuitem') {
-                    return;
-                }
-                e.preventDefault();
-                e.stopPropagation();
-                const picked = FEEDBACK_SORTS[focusedIdx];
-                if (picked) select(picked);
-            }
-        };
-        const onPointerDown = (e: PointerEvent) => {
-            const target = e.target as Node | null;
-            const menuEl = menuRef.current as unknown as HTMLElement | null;
-            const triggerEl = triggerRef.current as unknown as HTMLElement | null;
-            if (menuEl && target && menuEl.contains(target)) return;
-            if (triggerEl && target && triggerEl.contains(target)) return;
-            setOpen(false);
-        };
-        const onResize = () => setOpen(false);
-        window.addEventListener('keydown', onKeyDown, true);
-        window.addEventListener('pointerdown', onPointerDown, true);
-        window.addEventListener('resize', onResize);
-        return () => {
-            window.removeEventListener('keydown', onKeyDown, true);
-            window.removeEventListener('pointerdown', onPointerDown, true);
-            window.removeEventListener('resize', onResize);
-        };
-    }, [open, focusedIdx, select]);
-
-    const isCustomSort = sort !== 'newest';
-    const currentLabel = tk(SORT_OPTION_LABEL[sort]);
-    const tooltipText = sortCopy.sortActiveTooltip(currentLabel);
-    const menuMotion = popoverMotionDataSet(presence.phase, 'top-right', 'down');
-    const rowHighlight = Platform.OS === 'web' ? lmcPopoverRowSelected(theme) : colors.subtle;
-
-    const menuCard = (
-        <View
-            ref={menuRef}
-            testID="feedback-sort-menu"
-            {...menuMotion}
-            accessibilityRole="menu"
-            style={[
-                styles.sortMenuCard,
-                Platform.OS === 'web'
-                    ? lmcPopoverSurface(theme)
-                    : [{ backgroundColor: theme.colors.surface }, lmcSurfaceBorder(theme), lmcElevation(theme, 3)],
-                Platform.OS === 'web'
-                    ? styles.sortMenuWeb
-                    : { position: 'absolute', left: nativePos.left, top: nativePos.top, zIndex: 12000 },
-            ]}
-        >
-            {FEEDBACK_SORTS.map((option, idx) => {
-                const selected = option === sort;
-                const focused = Platform.OS === 'web' && idx === focusedIdx;
-                const label = tk(SORT_OPTION_LABEL[option]);
-                return (
-                    <Pressable
-                        key={option}
-                        testID={`feedback-sort-option-${option}`}
-                        accessibilityRole="menuitem"
-                        accessibilityState={{ selected }}
-                        accessibilityLabel={label}
-                        onPress={() => select(option)}
-                        onFocus={Platform.OS === 'web' ? () => setFocusedIdx(idx) : undefined}
-                        style={({ pressed }) => [
-                            styles.sortMenuRow,
-                            (selected || focused) && { backgroundColor: rowHighlight },
-                            Platform.OS !== 'web' && pressed && { backgroundColor: theme.colors.surfacePressed },
-                        ]}
-                    >
-                        <View style={styles.sortMenuIconSlot}>
-                            <Ionicons name={SORT_OPTION_ICON[option]} size={15} color={theme.colors.text} />
-                        </View>
-                        <Text numberOfLines={1} style={[styles.sortMenuLabel, selected && styles.sortMenuLabelSelected]}>
-                            {label}
-                        </Text>
-                        <View style={styles.sortMenuCheckSlot}>
-                            {selected ? <Ionicons name="checkmark" size={16} color={theme.colors.text} /> : null}
-                        </View>
-                    </Pressable>
-                );
-            })}
-        </View>
-    );
-
-    return (
-        <View ref={triggerRef} collapsable={false} style={styles.sortAnchor}>
-            <Pressable
-                testID="feedback-sort"
-                accessibilityRole="button"
-                accessibilityState={{ expanded: open }}
-                accessibilityLabel={tooltipText}
-                tooltip={tooltipText}
-                onPress={toggle}
-                style={({ pressed }) => [
-                    styles.sortBtn,
-                    (open || isCustomSort) && { backgroundColor: colors.brandSoft },
-                    pressed && { opacity: 0.7 },
-                ]}
-            >
-                <Ionicons
-                    name={isCustomSort ? 'swap-vertical' : 'swap-vertical-outline'}
-                    size={15}
-                    color={isCustomSort || open ? colors.brandInk : theme.colors.textSecondary}
-                />
-            </Pressable>
-            {Platform.OS === 'web' ? (presence.mounted ? menuCard : null) : (
-                <RNModal visible={open} transparent animationType="fade" onRequestClose={close}>
-                    <View style={styles.flex}>
-                        <Pressable
-                            interaction="none"
-                            accessibilityRole="button"
-                            accessibilityLabel={sortCopy.closeMenu}
-                            onPress={close}
-                            style={styles.sortNativeBackdrop}
-                        />
-                        {menuCard}
-                    </View>
-                </RNModal>
-            )}
-        </View>
-    );
+function FeedbackSortControl({ sort, onSort }: { sort: FeedbackSort; onSort: (sort: FeedbackSort) => void }) {
+    return <CommunitySortControl testID="feedback-sort" value={sort} onChange={onSort} options={FEEDBACK_SORTS.map((key) => ({ key, label: tk(SORT_OPTION_LABEL[key]), icon: SORT_OPTION_ICON[key] }))} />;
 }
 
 function FeedbackHeader(props: {
@@ -646,45 +444,15 @@ function FeedbackHeader(props: {
     onCompose: () => void;
     counts?: FeedbackListResponse['counts'];
 }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const filterLabels = FEEDBACK_FILTERS.map((key) => tk(FILTER_LABEL[key]));
-    const filterThumb = useSlidingThumb(props.filter, filterLabels.join('|'));
     const hasDraft = React.useSyncExternalStore(subscribeFeedbackDraft, hasFeedbackDraft, hasFeedbackDraft);
     return (
-        <View style={[styles.header, { borderBottomColor: theme.colors.divider }]}>
-            <View style={styles.headerRow}>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabsScroll} contentContainerStyle={styles.tabs}>
-                    <SlidingThumb testID="feedback-filter-thumb" state={filterThumb} style={[styles.chipThumb, { backgroundColor: colors.rowSelected, borderColor: colors.border }]} />
-                    {FEEDBACK_FILTERS.map((key, index) => (
-                        <Chip key={key} testID={`feedback-filter-${key}`} label={filterLabels[index]} active={props.filter === key} onPress={() => props.onFilter(key)} segment={filterThumb.segmentProps(key)} thumbed={filterThumb.box !== null} />
-                    ))}
-                </ScrollView>
-                <FeedbackCta testID="feedback-compose" icon={hasDraft ? 'create' : 'sparkles'} label={hasDraft ? t('lmc.feedback.continueDraft') : t('lmc.feedback.newFeedback')} onPress={props.onCompose} />
-            </View>
-            <View style={styles.headerRow}>
-                <View style={[styles.searchBox, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
-                    <Ionicons name="search" size={14} color={theme.colors.textSecondary} />
-                    <TextInput
-                        testID="feedback-search"
-                        value={props.search}
-                        onChangeText={props.onSearch}
-                        placeholder={t('lmc.feedback.searchPlaceholder')}
-                        placeholderTextColor={theme.colors.textSecondary}
-                        accessibilityLabel={t('lmc.feedback.searchPlaceholder')}
-                        style={[styles.searchInput, { color: theme.colors.text }, Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : null]}
-                    />
-                </View>
-            </View>
-            <View style={styles.headerRow}>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabsScroll} contentContainerStyle={styles.tabs}>
-                    {FEEDBACK_CATEGORIES.map((key) => (
-                        <Chip key={key} testID={`feedback-category-${key}`} label={tk(CATEGORY_LABEL[key])} active={props.category === key} onPress={() => props.onCategory(props.category === key ? null : key)} />
-                    ))}
-                </ScrollView>
-                <FeedbackSortControl sort={props.sort} onSort={props.onSort} />
-            </View>
-        </View>
+        <CommunityHeader
+            search={{ testID: 'feedback-search', value: props.search, onChange: props.onSearch, placeholder: t('lmc.feedback.searchPlaceholder') }}
+            cta={{ testID: 'feedback-compose', icon: hasDraft ? 'create' : 'sparkles', label: hasDraft ? t('lmc.feedback.continueDraft') : t('lmc.feedback.newFeedback'), onPress: props.onCompose }}
+            filters={{ prefix: 'feedback-filter', thumbTestID: 'feedback-filter-thumb', items: FEEDBACK_FILTERS.map((key) => ({ key, label: tk(FILTER_LABEL[key]) })), active: props.filter, onPick: props.onFilter }}
+            sort={<FeedbackSortControl sort={props.sort} onSort={props.onSort} />}
+            chips={{ prefix: 'feedback-category', items: FEEDBACK_CATEGORIES.map((key) => ({ key, label: tk(CATEGORY_LABEL[key]) })), active: props.category, onPick: props.onCategory }}
+        />
     );
 }
 
@@ -745,77 +513,35 @@ function FeedbackAuthorLine({ accountId, name, department, createdAt, meta, nest
     );
 }
 
-const FeedbackCard = React.memo(function FeedbackCard({ item, selected, onSelect, onVote }: { item: FeedbackItemView; selected: boolean; onSelect: (id: string) => void; onVote: (item: FeedbackItemView) => void }) {
+export const FeedbackCard = React.memo(function FeedbackCard({ item, selected, onSelect, onVote, boardLabel }: { item: FeedbackItemView; selected: boolean; onSelect: (id: string) => void; onVote: (item: FeedbackItemView) => void; /** Names the post type where the feed mixes types. */ boardLabel?: string }) {
     const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const meta = [item.authorName, item.authorDepartment, feedbackRelativeTime(item.createdAt)].filter(Boolean).join(' · ');
+    const tones = uiTones(theme);
     return (
-        // The card's press target lies under its content, so the vote button is a sibling, not a button in a button.
-        <View style={[styles.card, { backgroundColor: selected ? colors.rowSelected : 'transparent', borderColor: selected ? colors.border : 'transparent' }]}>
-            <Pressable
-                testID={`feedback-card-${item.id}`}
-                accessibilityRole="button"
-                accessibilityLabel={item.title}
-                onPress={() => onSelect(item.id)}
-                style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: 10 }}
-            />
-            <View pointerEvents="none" style={styles.cardMain}>
-                <View style={styles.cardTags}>
+        <CommunityCard
+            pressTestID={`feedback-card-${item.id}`}
+            selected={selected}
+            onPress={() => onSelect(item.id)}
+            title={item.title}
+            excerpt={item.description}
+            author={{ testID: `feedback-author-${item.id}`, accountId: item.authorAccountId, name: item.authorName, department: item.authorDepartment, time: feedbackRelativeTime(item.createdAt) }}
+            tags={(
+                <>
+                    {boardLabel ? (
+                        <View testID={`feedback-board-tag-${item.id}`} style={[styles.pill, { backgroundColor: tones.accent.bg, borderColor: tones.accent.border }]}>
+                            <Text style={[styles.pillText, { color: tones.accent.fg }]}>{boardLabel}</Text>
+                        </View>
+                    ) : null}
                     <CategoryTag category={feedbackCategoryOf(item.category)} />
                     <StatusPill status={item.status} />
                     {item.fixedInVersion ? <Text style={styles.metaText}>{t('lmc.feedback.fixedIn', { version: item.fixedInVersion })}</Text> : null}
-                </View>
-                <Text numberOfLines={2} style={styles.cardTitle}>{item.title}</Text>
-                {item.description ? <Text numberOfLines={2} style={styles.cardDescription}>{item.description}</Text> : null}
-                <View style={styles.cardMeta}>
-                    <FeedbackAuthorLine accountId={item.authorAccountId} name={item.authorName} department={item.authorDepartment} createdAt={item.createdAt} meta={meta} nested />
-                    {item.attachments.length > 0 ? (
-                        <View style={styles.metaBadge}>
-                            <Ionicons name="image-outline" size={12} color={theme.colors.textSecondary} />
-                            <Text style={styles.metaText}>{item.attachments.length}</Text>
-                        </View>
-                    ) : null}
-                    <View style={styles.metaBadge}>
-                        <Ionicons name="chatbubble-outline" size={12} color={theme.colors.textSecondary} />
-                        <Text style={styles.metaText}>{item.commentCount}</Text>
-                    </View>
-                </View>
-            </View>
-            <VoteButton item={item} onVote={onVote} />
-        </View>
+                </>
+            )}
+            attachments={item.attachments}
+            vote={<VoteButton item={item} onVote={onVote} />}
+            commentCount={item.commentCount}
+        />
     );
 });
-
-/** Load an authenticated screenshot into an object URL; released on unmount. */
-export function useFeedbackAttachmentUrl(url: string) {
-    const [blobUrl, setBlobUrl] = React.useState<string | null>(null);
-    const [failed, setFailed] = React.useState(false);
-    React.useEffect(() => {
-        let cancelled = false;
-        let created: string | null = null;
-        const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
-        setBlobUrl(null);
-        setFailed(false);
-        fetchFeedbackAttachmentBlobUrl(url, controller?.signal)
-            .then((next) => {
-                if (cancelled) {
-                    revokeFeedbackAttachmentBlobUrl(next);
-                    return;
-                }
-                created = next;
-                setBlobUrl(next);
-            })
-            .catch(() => {
-                if (!cancelled) setFailed(true);
-            });
-        return () => {
-            cancelled = true;
-            controller?.abort();
-            revokeFeedbackAttachmentBlobUrl(created);
-        };
-    }, [url]);
-    return { blobUrl, failed };
-}
 
 export function AttachmentThumb({ attachment }: { attachment: FeedbackAttachmentView }) {
     const { theme } = useUnistyles();
@@ -843,7 +569,7 @@ export function AttachmentThumb({ attachment }: { attachment: FeedbackAttachment
     );
 }
 
-function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUpdated, onDeleted, onStale }: {
+export function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUpdated, onDeleted, onStale }: {
     item: FeedbackItemView;
     viewerAccountId: string | null;
     canManage: boolean;
@@ -894,21 +620,21 @@ function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUp
             // The confirmation opens at the very bottom; bring it into view.
             onContentSizeChange={removal === 'confirming' ? () => scrollRef.current?.scrollToEnd({ animated: true }) : undefined}
         >
+            <CommunityAuthorHero accountId={item.authorAccountId} name={item.authorName} department={item.authorDepartment} meta={feedbackRelativeTime(item.createdAt)} />
             <View style={styles.cardTags}>
                 <CategoryTag category={feedbackCategoryOf(item.category)} />
                 <StatusPill status={item.status} />
             </View>
             <Text selectable style={styles.detailTitle}>{item.title}</Text>
-            <View style={styles.detailMetaRow}>
-                <FeedbackAuthorLine accountId={item.authorAccountId} name={item.authorName} department={item.authorDepartment} createdAt={item.createdAt} meta={meta} />
-                <VoteButton item={item} onVote={onVote} large />
-            </View>
             {item.description ? <Text selectable style={styles.detailBody}>{item.description}</Text> : null}
             {item.attachments.length > 0 ? (
                 <View style={styles.thumbRow}>
                     {item.attachments.map((attachment) => <AttachmentThumb key={attachment.id} attachment={attachment} />)}
                 </View>
             ) : null}
+            <View style={styles.detailMetaRow}>
+                <VoteButton item={item} onVote={onVote} large />
+            </View>
             {envText ? (
                 <View style={styles.envRow}>
                     <Ionicons name="hardware-chip-outline" size={12} color={theme.colors.textSecondary} />
@@ -1341,7 +1067,7 @@ const styles = StyleSheet.create((theme) => ({
     secondaryButtonText: { fontSize: 13, color: theme.colors.text },
     searchBox: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1 },
     searchInput: { flex: 1, minWidth: 0, fontSize: 13, paddingVertical: 0 },
-    listContent: { padding: 8, gap: 4 },
+    listContent: COMMUNITY_LAYOUT.listContent,
     placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
     placeholderText: { fontSize: 13, color: theme.colors.textSecondary, textAlign: 'center' },
     card: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 12, borderRadius: 10, borderWidth: 1 },
@@ -1356,7 +1082,7 @@ const styles = StyleSheet.create((theme) => ({
     pillText: { fontSize: 11, fontWeight: '600' },
     voteButton: { minWidth: 44, minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1 },
     voteText: { fontSize: 12, fontWeight: '600' },
-    detailContent: { padding: 20, gap: 12 },
+    detailContent: COMMUNITY_LAYOUT.detailContent,
     detailTitle: { fontSize: 18, fontWeight: '600', color: theme.colors.text, lineHeight: 26 },
     detailMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 10, justifyContent: 'space-between', flexWrap: 'wrap' },
     detailBody: { fontSize: 14, color: theme.colors.text, lineHeight: 21 },

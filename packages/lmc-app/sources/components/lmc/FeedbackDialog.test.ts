@@ -81,7 +81,7 @@ vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: (at: numb
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn() }));
 const community = vi.hoisted(() => ({ flags: { feedbackBoardEnabled: true, communityPlazaEnabled: false } as Record<string, boolean> }));
 vi.mock('@/sync/useMemberHonors', async (importOriginal) => ({ ...(await importOriginal<any>()), useCommunityFeatures: () => community.flags }));
-vi.mock('./community/PlazaBoard', () => ({ PlazaBoard: 'PlazaBoard' }));
+vi.mock('./community/CommunityPanel', () => ({ CommunityPanel: 'CommunityPanel' }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 't' }) } }));
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.example' }));
 vi.mock('@/sync/apiFeedback', async (importOriginal) => {
@@ -101,7 +101,7 @@ vi.mock('@/sync/apiFeedback', async (importOriginal) => {
 });
 
 import { FeedbackDialog, openFeedback } from './FeedbackDialog';
-import { FEEDBACK_WIDE_BREAKPOINT, feedbackFilterQuery, feedbackRelativeTime } from './FeedbackPanel';
+import { FEEDBACK_WIDE_BREAKPOINT, FeedbackPanel, feedbackFilterQuery, feedbackRelativeTime } from './FeedbackPanel';
 import type { FeedbackItemView, FeedbackListResponse } from '@/sync/apiFeedback';
 
 function item(id: string, patch: Partial<FeedbackItemView> = {}): FeedbackItemView {
@@ -148,7 +148,8 @@ const byTestId = (tree: any, id: string) => tree.root.findAll((n: any) => n.prop
 async function mountPanel() {
     let tree: any;
     await act(async () => {
-        tree = create(React.createElement(FeedbackDialog, {}));
+        // The dialog now hosts the single community feed; these cases pin the feedback board itself.
+        tree = create(React.createElement(FeedbackPanel, {}));
     });
     await flush();
     return tree;
@@ -178,7 +179,7 @@ describe('FeedbackDialog', () => {
         expect(dialog.props.title).toBe('lmc.feedback.dialogTitle');
         expect(dialog.props.maxWidth).toBe(1100);
         expect(dialog.props.testID).toBe('feedback-dialog');
-        expect(byTestId(tree, 'feedback-panel')).toHaveLength(1);
+        expect(tree.root.findAllByType('CommunityPanel')).toHaveLength(1);
         dialog.props.onClose();
         expect(onClose).toHaveBeenCalledTimes(1);
         await act(async () => tree.unmount());
@@ -209,13 +210,15 @@ describe('FeedbackDialog', () => {
     });
 
     it('lists cards, refetches on filter and sort changes, and shows an empty state', async () => {
+        // Cards preview their screenshots, so the list loads them too.
+        mocks.fetchFeedbackAttachmentBlobUrl.mockResolvedValue('blob:preview');
         mocks.fetchFeedbackList.mockResolvedValue(list([item('a'), item('b', { attachments: [{ id: 'att', fileName: 'x.png', mimeType: 'image/png', size: 10, createdAt: 1797588000000, url: '/v1/lmc/feedback/attachments/x.png' }], commentCount: 2 })]));
         const tree = await mountPanel();
         expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ category: null, sort: 'newest', q: '' });
         expect(byTestId(tree, 'feedback-card-a')).toHaveLength(1);
         expect(byTestId(tree, 'feedback-card-b')).toHaveLength(1);
         expect(texts(tree)).toContain('Title a');
-        expect(texts(tree)).toContain('Alice · Product · rel:1797588000000');
+        for (const part of ['Alice', 'Product', 'rel:1797588000000']) expect(texts(tree)).toContain(part);
         expect(texts(tree)).toContain('lmc.feedback.selectHint');
 
         await act(async () => byTestId(tree, 'feedback-filter-planned')[0].props.onPress());
@@ -243,7 +246,7 @@ describe('FeedbackDialog', () => {
 
         // Active filter chips use an explicit transparent fallback (Unistyles web active states).
         const allChip = byTestId(tree, 'feedback-filter-all')[0];
-        const chipStyle = Object.assign({}, ...allChip.props.style);
+        const chipStyle = Object.assign({}, ...[allChip.props.style].flat());
         expect(chipStyle.backgroundColor).toBe('transparent');
 
         mocks.fetchFeedbackList.mockResolvedValue(list([]));
@@ -340,7 +343,7 @@ describe('FeedbackDialog', () => {
         const button = byTestId(tree, 'feedback-compose').find((node: any) => node.type === 'Pressable')!;
         expect(button.props).toMatchObject({ accessibilityRole: 'button', accessibilityLabel: 'lmc.feedback.newFeedback', dataSet: { lmcAccentAction: 'true' } });
         const look = (state: object) => Object.assign({}, ...button.props.style({ pressed: false, ...state }).flat().filter(Boolean));
-        expect(look({})).toMatchObject({ backgroundColor: '#0060F0', borderRadius: 17, opacity: 1 });
+        expect(look({})).toMatchObject({ backgroundColor: '#0060F0', height: 36, borderRadius: 18, opacity: 1 });
         expect(look({}).borderWidth).toBeUndefined();
         expect(look({}).backgroundImage).toBeUndefined();
         expect(look({}).boxShadow).toMatch(/^var\(--lmc-elevation, /);
@@ -484,7 +487,8 @@ describe('FeedbackDialog', () => {
 
     it('provides a one-click Changelog launcher button in the dialog header', async () => {
         mocks.fetchFeedbackList.mockResolvedValue(list([]));
-        const tree = await mountPanel();
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(FeedbackDialog, {})); });
         const dialog = tree.root.findByType('UtilityDialog');
         const headerRight = dialog.props.headerRight;
         expect(headerRight).toBeTruthy();

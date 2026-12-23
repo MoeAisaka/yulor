@@ -114,7 +114,7 @@ describe('search', () => {
         expect(find('cron', false)).toContain('routines');
         expect(find('leaderboard', true)).toEqual([]);
         expect(find('feedback', false).slice(0, 3).sort()).toEqual(['community-plaza', 'feedback', 'feedback-triage']);
-        expect(find('广场', true)[0]).toBe('community-plaza');
+        expect(find('日常交流', true)[0]).toBe('community-plaza');
         expect(find('zzzz', false)).toEqual([]);
         expect(find('  ', true)).toHaveLength(WIKI_ARTICLES.length);
     });

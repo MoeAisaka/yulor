@@ -146,8 +146,10 @@ function makeReplyExcerpt(body: string): string {
     return chars.length <= 80 ? clean : `${chars.slice(0, 79).join('')}…`;
 }
 
+const LIST_BOARD_VALUES = ['all', ...COMMUNITY_BOARDS] as const;
+
 const listQuerySchema = z.object({
-    board: z.enum(COMMUNITY_BOARDS).optional().default('feedback'),
+    board: z.enum(LIST_BOARD_VALUES).optional().default('feedback'),
     status: z.union([z.enum(FEEDBACK_STATUSES), z.literal('')]).optional(),
     category: z.union([z.enum(COMMUNITY_CATEGORIES), z.literal('')]).optional(),
     featured: z.string().max(16).optional(),
@@ -414,8 +416,14 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             }
             const query = listQuerySchema.parse(req.query ?? {});
             const board = query.board;
-            assertBoardEnabled(board);
             const cfg = honorStore.getCommunityConfig();
+            if (board === 'all') {
+                if (!cfg.communityPlazaEnabled && !cfg.feedbackBoardEnabled) {
+                    throw new AccessError(403, 'feature_disabled', '管理员已关闭社区与产品反馈板');
+                }
+            } else {
+                assertBoardEnabled(board);
+            }
             const allItems = feedbackStore.list();
             const memberMap = await loadMemberMap();
 
@@ -455,9 +463,18 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             const search = (query.q ?? '').trim().toLowerCase();
 
             const filtered = allItems.filter((item) => {
-                if (item.board !== board) return false;
-                if (board === 'feedback' && query.status && item.status !== query.status) return false;
-                if (board === 'plaza' && featuredOnly && !item.featured) return false;
+                if (board === 'all') {
+                    if (item.board === 'plaza' && !cfg.communityPlazaEnabled) return false;
+                    if (item.board === 'feedback' && !cfg.feedbackBoardEnabled) return false;
+                } else if (item.board !== board) {
+                    return false;
+                }
+                if (query.status) {
+                    if (item.board !== 'feedback' || item.status !== query.status) return false;
+                }
+                if (featuredOnly) {
+                    if (item.board !== 'plaza' || !item.featured) return false;
+                }
                 if (query.category && item.category !== query.category) return false;
                 if (mineOnly && item.authorAccountId !== actor.id) return false;
                 if (search) {
@@ -471,10 +488,12 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             });
 
             filtered.sort((a, b) => {
-                if (board === 'plaza' && a.pinned !== b.pinned) {
-                    return a.pinned ? -1 : 1;
+                const aPinned = (board === 'plaza' || board === 'all') && a.board === 'plaza' && a.pinned;
+                const bPinned = (board === 'plaza' || board === 'all') && b.board === 'plaza' && b.pinned;
+                if (aPinned !== bPinned) {
+                    return aPinned ? -1 : 1;
                 }
-                if (board === 'plaza' && a.pinned && b.pinned) {
+                if (aPinned && bPinned) {
                     const pinDiff = (b.pinnedAt ?? b.createdAt) - (a.pinnedAt ?? a.createdAt);
                     if (pinDiff !== 0) return pinDiff;
                 }
