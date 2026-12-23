@@ -7,7 +7,7 @@ const state = vi.hoisted(() => ({
     member: null as any,
     viewerId: 'me',
     shop: {} as Record<string, any>,
-    config: { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true },
+    config: { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true },
 }));
 const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn(), buyTitle: vi.fn(), buyBanner: vi.fn(), picked: null as any }));
 

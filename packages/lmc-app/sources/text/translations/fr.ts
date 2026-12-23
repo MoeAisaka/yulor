@@ -2754,9 +2754,9 @@ export const fr: TranslationStructure = {
             renderFailed: "Échec de la génération de l’image.",
         },
         feedback: {
-            menuTitle: "Retours",
+            menuTitle: "Yulor Community",
             openBadgeLabel: ({ count }: { count: number }) => `${count} retours en attente`,
-            dialogTitle: "Retours produit",
+            dialogTitle: "Yulor Community",
             filterAll: "Tous",
             filterOpen: "Ouverts",
             filterPlanned: "Planifiés",

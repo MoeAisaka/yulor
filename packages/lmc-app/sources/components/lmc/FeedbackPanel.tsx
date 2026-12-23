@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { MemberIdentityChip } from './honors/MemberIdentityChip';
+import { CommunityCommentThread } from './community/CommunityIdentity';
 import { useMemberHonor } from '@/sync/useMemberHonors';
 import { ActivityIndicator, Image, Modal as RNModal, Platform, ScrollView, TextInput, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -81,6 +82,10 @@ const FILTER_LABEL: Record<FeedbackFilter, string> = {
     resolved: 'lmc.feedback.filterResolved',
     mine: 'lmc.feedback.filterMine',
 };
+/** Plaza topics never reach this board; one that does reads as "other". */
+const feedbackCategoryOf = (category: string): FeedbackCategory =>
+    ((FEEDBACK_CATEGORIES as readonly string[]).includes(category) ? (category as FeedbackCategory) : 'other');
+
 const CATEGORY_LABEL: Record<FeedbackCategory, string> = {
     ux: 'lmc.feedback.categoryUx',
     bug: 'lmc.feedback.categoryBug',
@@ -745,16 +750,18 @@ const FeedbackCard = React.memo(function FeedbackCard({ item, selected, onSelect
     const colors = lmcColors(theme);
     const meta = [item.authorName, item.authorDepartment, feedbackRelativeTime(item.createdAt)].filter(Boolean).join(' · ');
     return (
-        <Pressable
-            testID={`feedback-card-${item.id}`}
-            accessibilityRole="button"
-            accessibilityLabel={item.title}
-            onPress={() => onSelect(item.id)}
-            style={[styles.card, { backgroundColor: selected ? colors.rowSelected : 'transparent', borderColor: selected ? colors.border : 'transparent' }]}
-        >
-            <View style={styles.cardMain}>
+        // The card's press target lies under its content, so the vote button is a sibling, not a button in a button.
+        <View style={[styles.card, { backgroundColor: selected ? colors.rowSelected : 'transparent', borderColor: selected ? colors.border : 'transparent' }]}>
+            <Pressable
+                testID={`feedback-card-${item.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={item.title}
+                onPress={() => onSelect(item.id)}
+                style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: 10 }}
+            />
+            <View pointerEvents="none" style={styles.cardMain}>
                 <View style={styles.cardTags}>
-                    <CategoryTag category={item.category} />
+                    <CategoryTag category={feedbackCategoryOf(item.category)} />
                     <StatusPill status={item.status} />
                     {item.fixedInVersion ? <Text style={styles.metaText}>{t('lmc.feedback.fixedIn', { version: item.fixedInVersion })}</Text> : null}
                 </View>
@@ -775,12 +782,12 @@ const FeedbackCard = React.memo(function FeedbackCard({ item, selected, onSelect
                 </View>
             </View>
             <VoteButton item={item} onVote={onVote} />
-        </Pressable>
+        </View>
     );
 });
 
 /** Load an authenticated screenshot into an object URL; released on unmount. */
-function useFeedbackAttachmentUrl(url: string) {
+export function useFeedbackAttachmentUrl(url: string) {
     const [blobUrl, setBlobUrl] = React.useState<string | null>(null);
     const [failed, setFailed] = React.useState(false);
     React.useEffect(() => {
@@ -810,7 +817,7 @@ function useFeedbackAttachmentUrl(url: string) {
     return { blobUrl, failed };
 }
 
-function AttachmentThumb({ attachment }: { attachment: FeedbackAttachmentView }) {
+export function AttachmentThumb({ attachment }: { attachment: FeedbackAttachmentView }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { blobUrl, failed } = useFeedbackAttachmentUrl(attachment.url);
@@ -849,8 +856,6 @@ function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUp
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const tones = uiTones(theme);
-    const [comment, setComment] = React.useState('');
-    const [sending, setSending] = React.useState(false);
     const envText = formatFeedbackEnv(item.env);
     const hasOfficialReply = Boolean(item.fixedInVersion || item.adminNote);
     // What was already here when the item opened; anything later arrives with an entrance.
@@ -858,21 +863,6 @@ function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUp
     if (!opened.current) opened.current = { comments: new Set(item.comments.map((entry) => entry.id)), officialReply: hasOfficialReply };
     const openedWith = opened.current;
     const meta = [item.authorName, item.authorDepartment, feedbackRelativeTime(item.createdAt)].filter(Boolean).join(' · ');
-
-    const sendComment = async () => {
-        const body = comment.trim();
-        if (!body || sending) return;
-        setSending(true);
-        try {
-            const result = await addFeedbackComment(item.id, body);
-            onUpdated(result.item);
-            setComment('');
-        } catch (error) {
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('lmc.feedback.actionFailed'));
-        } finally {
-            setSending(false);
-        }
-    };
 
     // Taking back your own untouched report reads differently from removing one.
     const withdrawing = item.canDelete && item.status === 'open' && item.authorAccountId === viewerAccountId;
@@ -905,7 +895,7 @@ function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUp
             onContentSizeChange={removal === 'confirming' ? () => scrollRef.current?.scrollToEnd({ animated: true }) : undefined}
         >
             <View style={styles.cardTags}>
-                <CategoryTag category={item.category} />
+                <CategoryTag category={feedbackCategoryOf(item.category)} />
                 <StatusPill status={item.status} />
             </View>
             <Text selectable style={styles.detailTitle}>{item.title}</Text>
@@ -934,43 +924,7 @@ function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdit, onUp
             ) : null}
             {canManage ? <TriageBar key={`${item.id}:${item.updatedAt}`} item={item} onUpdated={onUpdated} /> : null}
             <Text style={styles.sectionTitle}>{t('lmc.feedback.comments', { count: item.commentCount })}</Text>
-            {item.comments.length === 0 ? <Text style={styles.metaText}>{t('lmc.feedback.noComments')}</Text> : null}
-            {item.comments.map((entry) => (
-                <View key={entry.id} testID={`feedback-comment-${entry.id}`} {...(openedWith.comments.has(entry.id) ? {} : ITEM_ENTER)} style={[styles.comment, { borderColor: colors.border }]}>
-                    <View style={styles.commentHead}>
-                        <MemberIdentityChip accountId={entry.authorAccountId} name={entry.authorName} nameSize={13} testID={`feedback-comment-author-${entry.id}`} />
-                        {entry.isOfficial ? (
-                            <View testID="feedback-official-badge" style={[styles.pill, { backgroundColor: tones.accent.bg, borderColor: tones.accent.border }]}>
-                                <Text style={[styles.pillText, { color: tones.accent.fg }]}>{t('lmc.feedback.officialReply')}</Text>
-                            </View>
-                        ) : null}
-                        <Text style={styles.metaText}>{feedbackRelativeTime(entry.createdAt)}</Text>
-                    </View>
-                    <Text selectable style={styles.detailBody}>{entry.body}</Text>
-                </View>
-            ))}
-            <View style={styles.commentComposer}>
-                <TextInput
-                    testID="feedback-comment-input"
-                    value={comment}
-                    onChangeText={(value) => setComment(value.slice(0, FEEDBACK_COMMENT_MAX))}
-                    placeholder={t('lmc.feedback.commentPlaceholder')}
-                    placeholderTextColor={theme.colors.textSecondary}
-                    accessibilityLabel={t('lmc.feedback.commentPlaceholder')}
-                    multiline
-                    style={[styles.input, styles.commentInput, { color: theme.colors.text, borderColor: colors.border }]}
-                />
-                <Pressable
-                    testID="feedback-comment-send"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('lmc.feedback.sendComment')}
-                    disabled={!comment.trim() || sending}
-                    onPress={sendComment}
-                    style={[styles.secondaryButton, { borderColor: colors.border, opacity: !comment.trim() || sending ? 0.5 : 1 }]}
-                >
-                    <Text style={styles.secondaryButtonText}>{t('lmc.feedback.sendComment')}</Text>
-                </Pressable>
-            </View>
+            <CommunityCommentThread item={item} board="feedback" onUpdated={onUpdated} timeOf={feedbackRelativeTime} opened={openedWith.comments} />
             {removalError ? <Text testID="feedback-delete-error" style={[styles.metaText, { color: theme.colors.textDestructive }]}>{removalError}</Text> : null}
             {removal !== 'idle' && item.canDelete ? (
                 <View testID="feedback-delete-confirm" style={[styles.callout, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
@@ -1116,7 +1070,7 @@ export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, 
     // Only a new report is drafted; editing starts from what the server holds.
     const [draft] = React.useState(() => (editing ? null : loadFeedbackDraft()));
     const [restored, setRestored] = React.useState(draft !== null);
-    const [category, setCategory] = React.useState<FeedbackCategory>(editing?.category ?? draft?.category ?? 'ux');
+    const [category, setCategory] = React.useState<FeedbackCategory>(editing ? feedbackCategoryOf(editing.category) : draft?.category ?? 'ux');
     const [title, setTitle] = React.useState(editing?.title ?? draft?.title ?? '');
     const [description, setDescription] = React.useState(editing?.description ?? draft?.description ?? '');
     const [kept, setKept] = React.useState<FeedbackAttachmentView[]>(editing?.attachments ?? []);

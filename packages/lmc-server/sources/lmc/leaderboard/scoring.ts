@@ -36,6 +36,13 @@ export const FEEDBACK_SUPPORTERS_PER_ITEM_CAP = 10;
 export const FEEDBACK_ADOPTED_POINTS = 20;
 export const FEEDBACK_RESOLVED_POINTS = 40;
 export const FEEDBACK_SUPPORTER_POINTS = 6;
+export const PLAZA_POST_SCORED_CAP = 12;
+export const PLAZA_FEATURED_SCORED_CAP = 10;
+export const PLAZA_LIKES_PER_POST_CAP = 15;
+export const PLAZA_POST_MIN_CHARS = 30;
+export const PLAZA_POST_POINTS = 15;
+export const PLAZA_FEATURED_POINTS = 40;
+export const PLAZA_LIKE_POINTS = 6;
 const DAY_MS = 86_400_000;
 
 export const LEADERBOARD_TIERS = [
@@ -205,6 +212,12 @@ export interface EcosystemScoreInput {
     feedbackResolvedCount?: number;
     /** Distinct teammate votes (excluding author, capped per item) on adopted/resolved feedback. */
     feedbackSupporters?: number;
+    /** Quality community Plaza BBS posts authored in the scoring window (capped at 12). */
+    plazaPostsCount?: number;
+    /** Community Plaza BBS posts marked as featured / essence (capped at 10). */
+    plazaFeaturedCount?: number;
+    /** Distinct teammate likes (excluding author, capped at 15 per post) on Plaza BBS posts. */
+    plazaLikes?: number;
 }
 
 export interface EcosystemScoreParts {
@@ -214,6 +227,7 @@ export interface EcosystemScoreParts {
     invocations: number;
     likes: number;
     feedback: number;
+    plaza: number;
 }
 
 export function computeEcosystemPoints(input: EcosystemScoreInput): { points: number; parts: EcosystemScoreParts } {
@@ -222,6 +236,12 @@ export function computeEcosystemPoints(input: EcosystemScoreInput): { points: nu
     const supporters = Math.min(
         nonNegativeInt(input.feedbackSupporters ?? 0),
         (resolvedCapped + adoptedCapped) * FEEDBACK_SUPPORTERS_PER_ITEM_CAP,
+    );
+    const plazaPostsCapped = Math.min(nonNegativeInt(input.plazaPostsCount ?? 0), PLAZA_POST_SCORED_CAP);
+    const plazaFeaturedCapped = Math.min(nonNegativeInt(input.plazaFeaturedCount ?? 0), PLAZA_FEATURED_SCORED_CAP);
+    const plazaLikesCapped = Math.min(
+        nonNegativeInt(input.plazaLikes ?? 0),
+        Math.max(plazaPostsCapped, plazaFeaturedCapped) * PLAZA_LIKES_PER_POST_CAP,
     );
     const parts: EcosystemScoreParts = {
         published: Math.min(nonNegativeInt(input.publishedSharedCount), PUBLISHED_SHARED_CAP) * 20,
@@ -232,9 +252,12 @@ export function computeEcosystemPoints(input: EcosystemScoreInput): { points: nu
         feedback: resolvedCapped * FEEDBACK_RESOLVED_POINTS
             + adoptedCapped * FEEDBACK_ADOPTED_POINTS
             + supporters * FEEDBACK_SUPPORTER_POINTS,
+        plaza: plazaPostsCapped * PLAZA_POST_POINTS
+            + plazaFeaturedCapped * PLAZA_FEATURED_POINTS
+            + plazaLikesCapped * PLAZA_LIKE_POINTS,
     };
     return {
-        points: parts.published + parts.promoted + parts.subscribers + parts.invocations + parts.likes + parts.feedback,
+        points: parts.published + parts.promoted + parts.subscribers + parts.invocations + parts.likes + parts.feedback + parts.plaza,
         parts,
     };
 }

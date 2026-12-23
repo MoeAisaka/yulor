@@ -150,7 +150,17 @@ describe('feedback board store and Fastify routes', () => {
             expect(byVotes.statusCode).toBe(200);
             expect(byVotes.json().items.map((x: any) => x.id)).toEqual([created.id]);
             expect(byVotes.json().counts).toEqual({
-                open: 2, confirmed: 0, planned: 0, resolved: 0, wont_fix: 0, total: 2, mine: 1,
+                open: 2,
+                confirmed: 0,
+                planned: 0,
+                resolved: 0,
+                wont_fix: 0,
+                total: 2,
+                mine: 1,
+                plazaTotal: 0,
+                plazaFeatured: 0,
+                plazaMine: 0,
+                byTopic: { share: 0, playbook: 0, showcase: 0, lounge: 0 },
             });
             expect(byVotes.json().viewer).toEqual({ accountId: 'acct_a', canManage: false });
 
@@ -525,11 +535,11 @@ describe('feedback board store and Fastify routes', () => {
 
             // Admin and co-admin see openCount=1; regular member sees 0; group bot gets 403.
             expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer admin-web' } })).json())
-                .toEqual({ openCount: 1, total: 1, canManage: true });
+                .toEqual({ openCount: 1, total: 1, plazaTotal: 0, canManage: true });
             expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer coadmin-web' } })).json())
-                .toEqual({ openCount: 1, total: 1, canManage: true });
+                .toEqual({ openCount: 1, total: 1, plazaTotal: 0, canManage: true });
             expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer member-a-web' } })).json())
-                .toEqual({ openCount: 0, total: 0, canManage: false });
+                .toEqual({ openCount: 0, total: 0, plazaTotal: 0, canManage: false });
             expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer group-bot-session' } })).statusCode)
                 .toBe(403);
 
@@ -543,7 +553,7 @@ describe('feedback board store and Fastify routes', () => {
             expect(triageRes.statusCode).toBe(200);
             expect(mutatedCount).toBe(1);
             expect((await app.inject({ method: 'GET', url: '/v1/lmc/feedback/summary', headers: { authorization: 'Bearer admin-web' } })).json())
-                .toEqual({ openCount: 0, total: 1, canManage: true });
+                .toEqual({ openCount: 0, total: 1, plazaTotal: 0, canManage: true });
 
             // Format & triple notification helper tests.
             const formatted = formatFeedbackAdminNotification(
@@ -800,6 +810,237 @@ describe('feedback board store and Fastify routes', () => {
             })).statusCode).toBe(403);
         } finally {
             await app.close();
+        }
+    });
+
+    it('supports Yulor Community Plaza BBS: topics, department search, threaded replies with delete, pin/feature curation, legacy compat, and per-board toggle isolation', async () => {
+        const { honorStore, resetHonorsStoreCacheForTests } = await import('../honors/store');
+        const prevHonorsPath = process.env.LMC_MEMBER_HONORS_PATH;
+        process.env.LMC_MEMBER_HONORS_PATH = join(tempDir, 'lmc-honors-plaza.json');
+        resetHonorsStoreCacheForTests();
+        const createdIds: string[] = [];
+        const replyEvents: Array<{ actorAccountId: string; replyToAuthorAccountId: string | null }> = [];
+        const featuredIds: string[] = [];
+        const app = Fastify();
+        registerFeedbackRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async (token) => TOKENS[token] ?? null,
+            loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+            listMembers: async () => MEMBERS,
+            onCreated: async (item) => { createdIds.push(item.id); },
+            onCommentReply: async (evt) => {
+                replyEvents.push({ actorAccountId: evt.actorAccountId, replyToAuthorAccountId: evt.replyToAuthorAccountId });
+            },
+            onFeatured: async (evt) => { featuredIds.push(evt.item.id); },
+            now: () => clock,
+        });
+        try {
+            // 1. Legacy record without `board` defaults cleanly to 'feedback'
+            writeFileSync(join(tempDir, 'lmc-feedback.json'), JSON.stringify({
+                version: 1,
+                items: [{
+                    id: 'fb_legacy000001',
+                    authorAccountId: 'acct_b',
+                    authorName: 'Bob',
+                    authorDepartment: 'Design',
+                    category: 'ux',
+                    status: 'open',
+                    title: 'Legacy feedback record',
+                    description: 'Stored before v2.10.122',
+                    env: null,
+                    attachments: [],
+                    voterIds: ['acct_b'],
+                    comments: [],
+                    fixedInVersion: null,
+                    adminNote: null,
+                    createdAt: clock - 10_000,
+                    updatedAt: clock - 10_000,
+                    statusUpdatedAt: null,
+                    statusUpdatedBy: null,
+                }],
+            }), { mode: 0o600 });
+
+            // 2. Create Plaza post (rejects feedback category on plaza, accepts plaza topic)
+            const badCategory = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: { board: 'plaza', category: 'bug', title: 'Wrong topic on plaza' },
+            });
+            expect(badCategory.statusCode).toBe(400);
+
+            const createPlaza = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: {
+                    board: 'plaza',
+                    category: 'playbook',
+                    title: '多会话协同排查线上接口的实战套路',
+                    description: '通过拆分数据查询与代码复核两个平行会话，再结合自定义提示词模板，把一次排查耗时从半小时降到五分钟以内。',
+                    attachments: [{ mimeType: 'image/png', base64: VALID_PNG.toString('base64') }],
+                },
+            });
+            expect(createPlaza.statusCode).toBe(201);
+            const post = createPlaza.json().item;
+            expect(post.id).toMatch(/^pz_[a-f0-9]{12}$/);
+            expect(post.board).toBe('plaza');
+            expect(post.authorDepartment).toBe('Product');
+            expect(post.env).toBeNull();
+            // Plaza post does NOT fire admin feedback alert or inflate openCount
+            expect(createdIds).toEqual([]);
+            const summary = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback/summary',
+                headers: { authorization: 'Bearer admin-web' },
+            })).json();
+            expect(summary).toEqual({ openCount: 1, total: 1, plazaTotal: 1, canManage: true });
+
+            // 3. Threaded comments on Plaza: includes authorDepartment, never marks isOfficial on plaza, supports 1-level reply & delete
+            clock += 1_000;
+            const c1Res = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${post.id}/comments`,
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+                payload: { body: '这个分会话拆法很清晰，我们团队也在复用类似流程' },
+            });
+            expect(c1Res.statusCode).toBe(201);
+            const c1 = c1Res.json().comment;
+            expect(c1.isOfficial).toBe(false);
+            expect(c1.authorDepartment).toBe('Platform');
+            expect(c1.canDelete).toBe(true);
+
+            clock += 1_000;
+            const c2Res = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${post.id}/comments`,
+                headers: { authorization: 'Bearer member-b-web', origin: ORIGIN },
+                payload: { body: '收到，准备把模板也放到能力市场', replyToCommentId: c1.id },
+            });
+            expect(c2Res.statusCode).toBe(201);
+            const c2 = c2Res.json().comment;
+            expect(c2.authorDepartment).toBe('Design');
+            expect(c2.replyToCommentId).toBe(c1.id);
+            expect(c2.replyToAuthorName).toBe('Admin User');
+            expect(c2.replyToAuthorDepartment).toBe('Platform');
+            expect(c2.replyToExcerpt).toContain('这个分会话拆法很清晰');
+            expect(replyEvents).toHaveLength(2);
+            expect(replyEvents[1]).toEqual({ actorAccountId: 'acct_b', replyToAuthorAccountId: 'acct_admin' });
+
+            // Author can still edit their own Plaza post even after others commented
+            const editPlaza = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${post.id}`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: { title: '多会话协同排查线上接口的实战套路（附模板）' },
+            });
+            expect(editPlaza.statusCode).toBe(200);
+            expect(editPlaza.json().item.canEdit).toBe(true);
+            expect(editPlaza.json().item.canDelete).toBe(true);
+
+            // Member A cannot delete Bob's comment; Bob can delete his own; admin can delete any
+            expect((await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${post.id}/comments/${c2.id}`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+            })).statusCode).toBe(403);
+            expect((await app.inject({
+                method: 'DELETE',
+                url: `/v1/lmc/feedback/${post.id}/comments/${c2.id}`,
+                headers: { authorization: 'Bearer member-b-web', origin: ORIGIN },
+            })).statusCode).toBe(200);
+
+            // 4. Triage rejects Plaza posts; Curate (pin + feature) is manager-only and caps pins at 5
+            expect((await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${post.id}/triage`,
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+                payload: { status: 'resolved' },
+            })).statusCode).toBe(400);
+            expect((await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${post.id}/curate`,
+                headers: { authorization: 'Bearer member-a-web', origin: ORIGIN },
+                payload: { featured: true },
+            })).statusCode).toBe(403);
+
+            clock += 2_000;
+            const curated = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${post.id}/curate`,
+                headers: { authorization: 'Bearer coadmin-web', origin: ORIGIN },
+                payload: { pinned: true, featured: true },
+            });
+            expect(curated.statusCode).toBe(200);
+            expect(curated.json().item).toMatchObject({ pinned: true, featured: true, featuredByName: 'CoAdmin User' });
+            expect(featuredIds).toEqual([post.id]);
+
+            // Create 5 more Plaza posts to verify pinned-first sorting and max-5 pin cap
+            const extraIds: string[] = [];
+            for (let i = 0; i < 5; i += 1) {
+                clock += 1_000;
+                const res = await app.inject({
+                    method: 'POST',
+                    url: '/v1/lmc/feedback',
+                    headers: { authorization: 'Bearer member-b-web', origin: ORIGIN },
+                    payload: { board: 'plaza', category: 'share', title: `广场分享帖 ${i + 1}` },
+                });
+                extraIds.push(res.json().item.id);
+            }
+            for (let i = 0; i < 4; i += 1) {
+                const pinOk = await app.inject({
+                    method: 'PATCH',
+                    url: `/v1/lmc/feedback/${extraIds[i]}/curate`,
+                    headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+                    payload: { pinned: true },
+                });
+                expect(pinOk.statusCode).toBe(200);
+            }
+            const pinSixth = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${extraIds[4]}/curate`,
+                headers: { authorization: 'Bearer admin-web', origin: ORIGIN },
+                payload: { pinned: true },
+            });
+            expect(pinSixth.statusCode).toBe(400);
+            expect(pinSixth.json().code).toBe('pin_limit');
+
+            // Search by department name finds Alice's Product post, and featured=1 filters cleanly
+            const deptSearch = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback?board=plaza&q=Product&featured=1',
+                headers: { authorization: 'Bearer member-b-web' },
+            })).json();
+            expect(deptSearch.items.map((x: any) => x.id)).toEqual([post.id]);
+            expect(deptSearch.counts.plazaTotal).toBe(6);
+            expect(deptSearch.counts.plazaFeatured).toBe(1);
+            expect(deptSearch.counts.byTopic).toEqual({ share: 5, playbook: 1, showcase: 0, lounge: 0 });
+
+            // 5. Disabling communityPlazaEnabled blocks plaza list/write/attachments while keeping feedback open & zeroing plaza counts
+            honorStore.updateCommunityConfig({ actorId: 'acct_admin', patch: { communityPlazaEnabled: false }, nowMs: clock });
+            expect((await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback?board=plaza',
+                headers: { authorization: 'Bearer member-a-web' },
+            })).statusCode).toBe(403);
+            expect((await app.inject({
+                method: 'GET',
+                url: post.attachments[0].url,
+                headers: { authorization: 'Bearer member-a-web' },
+            })).statusCode).toBe(403);
+            const fbWhilePlazaOff = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/feedback?board=feedback',
+                headers: { authorization: 'Bearer member-a-web' },
+            })).json();
+            expect(fbWhilePlazaOff.items).toHaveLength(1);
+            expect(fbWhilePlazaOff.counts.plazaTotal).toBe(0);
+            expect(fbWhilePlazaOff.counts.plazaFeatured).toBe(0);
+        } finally {
+            await app.close();
+            if (prevHonorsPath === undefined) delete process.env.LMC_MEMBER_HONORS_PATH;
+            else process.env.LMC_MEMBER_HONORS_PATH = prevHonorsPath;
+            resetHonorsStoreCacheForTests();
         }
     });
 });

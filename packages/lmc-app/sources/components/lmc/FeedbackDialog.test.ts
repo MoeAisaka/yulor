@@ -79,6 +79,9 @@ vi.mock('@/components/ui/tokens', () => {
 });
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: (at: number) => (Number.isFinite(at) ? `rel:${at}` : 'NaN') }));
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn() }));
+const community = vi.hoisted(() => ({ flags: { feedbackBoardEnabled: true, communityPlazaEnabled: false } as Record<string, boolean> }));
+vi.mock('@/sync/useMemberHonors', async (importOriginal) => ({ ...(await importOriginal<any>()), useCommunityFeatures: () => community.flags }));
+vi.mock('./community/PlazaBoard', () => ({ PlazaBoard: 'PlazaBoard' }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 't' }) } }));
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.example' }));
 vi.mock('@/sync/apiFeedback', async (importOriginal) => {

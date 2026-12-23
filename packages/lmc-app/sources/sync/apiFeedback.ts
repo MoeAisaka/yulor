@@ -5,14 +5,21 @@ import { getServerUrl } from './serverConfig';
 import { t } from '@/text';
 
 /**
- * Built-in product feedback board: wire types kept identical to the server's
- * `/v1/lmc/feedback` contract, plus the pure helpers the board UI relies on.
+ * Built-in Yulor Community (Plaza BBS + Product Feedback Board): wire types kept identical
+ * to the server's `/v1/lmc/feedback` contract, plus the pure helpers the UI relies on.
  */
 
+export const COMMUNITY_BOARDS = ['plaza', 'feedback'] as const;
+export type CommunityBoard = (typeof COMMUNITY_BOARDS)[number];
+
 export const FEEDBACK_CATEGORIES = ['ux', 'bug', 'feature', 'other'] as const;
+export const PLAZA_TOPICS = ['share', 'playbook', 'showcase', 'lounge'] as const;
+export const COMMUNITY_CATEGORIES = [...FEEDBACK_CATEGORIES, ...PLAZA_TOPICS] as const;
 export const FEEDBACK_STATUSES = ['open', 'confirmed', 'planned', 'resolved', 'wont_fix'] as const;
 export const FEEDBACK_SORTS = ['newest', 'votes', 'updated'] as const;
 export type FeedbackCategory = (typeof FEEDBACK_CATEGORIES)[number];
+export type PlazaTopic = (typeof PLAZA_TOPICS)[number];
+export type CommunityCategory = (typeof COMMUNITY_CATEGORIES)[number];
 export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
 export type FeedbackSort = (typeof FEEDBACK_SORTS)[number];
 
@@ -31,8 +38,15 @@ export interface FeedbackComment {
     id: string;
     authorAccountId: string;
     authorName: string;
+    /** Organizational department (e.g. top-level department name). Older servers omit this. */
+    authorDepartment?: string | null;
     body: string;
     isOfficial: boolean;
+    replyToCommentId?: string | null;
+    replyToAuthorName?: string | null;
+    replyToAuthorDepartment?: string | null;
+    replyToExcerpt?: string | null;
+    canDelete?: boolean;
     /** Epoch milliseconds. */
     createdAt: number;
 }
@@ -59,10 +73,12 @@ export interface FeedbackEnvSnapshot {
 
 export interface FeedbackItemView {
     id: string;
+    /** `'plaza'` (member BBS) or `'feedback'` (product feedback). Older servers omit this (treat as `'feedback'`). */
+    board?: CommunityBoard;
     authorAccountId: string;
     authorName: string;
     authorDepartment: string | null;
-    category: FeedbackCategory;
+    category: CommunityCategory;
     status: FeedbackStatus;
     title: string;
     description: string;
@@ -71,6 +87,11 @@ export interface FeedbackItemView {
     comments: FeedbackComment[];
     fixedInVersion: string | null;
     adminNote: string | null;
+    pinned?: boolean;
+    pinnedAt?: number | null;
+    featured?: boolean;
+    featuredAt?: number | null;
+    featuredByName?: string | null;
     /** Epoch milliseconds. */
     createdAt: number;
     /** Epoch milliseconds. */
@@ -86,9 +107,17 @@ export interface FeedbackItemView {
     statusUpdatedByName: string | null;
 }
 
-export type FeedbackCounts = Record<FeedbackStatus, number> & { total: number; mine: number };
+export type FeedbackCounts = Record<FeedbackStatus, number> & {
+    total: number;
+    mine: number;
+    plazaTotal?: number;
+    plazaFeatured?: number;
+    plazaMine?: number;
+    byTopic?: Partial<Record<PlazaTopic, number>>;
+};
 
 export interface FeedbackListResponse {
+    board?: CommunityBoard;
     items: FeedbackItemView[];
     counts: FeedbackCounts;
     viewer: { accountId: string; canManage: boolean };
@@ -101,7 +130,8 @@ export interface FeedbackAttachmentInput {
 }
 
 export interface FeedbackCreateInput {
-    category: FeedbackCategory;
+    board?: CommunityBoard;
+    category: CommunityCategory;
     title: string;
     description?: string;
     env?: FeedbackEnvSnapshot | null;
@@ -109,7 +139,7 @@ export interface FeedbackCreateInput {
 }
 
 export interface FeedbackUpdateInput {
-    category?: FeedbackCategory;
+    category?: CommunityCategory;
     title?: string;
     description?: string;
     /** Ids of the existing screenshots to keep; omit to keep them all. */
@@ -124,9 +154,16 @@ export interface FeedbackTriageInput {
     adminNote?: string | null;
 }
 
+export interface CommunityCurateInput {
+    pinned?: boolean;
+    featured?: boolean;
+}
+
 export interface FeedbackListQuery {
+    board?: CommunityBoard;
     status?: FeedbackStatus | null;
-    category?: FeedbackCategory | null;
+    category?: CommunityCategory | null;
+    featured?: boolean;
     mine?: boolean;
     q?: string;
     sort?: FeedbackSort;
@@ -135,8 +172,10 @@ export interface FeedbackListQuery {
 
 export function buildFeedbackQuery(input: FeedbackListQuery = {}): string {
     const params = new URLSearchParams();
+    if (input.board && input.board !== 'feedback' && (COMMUNITY_BOARDS as readonly string[]).includes(input.board)) params.set('board', input.board);
     if (input.status && (FEEDBACK_STATUSES as readonly string[]).includes(input.status)) params.set('status', input.status);
-    if (input.category && (FEEDBACK_CATEGORIES as readonly string[]).includes(input.category)) params.set('category', input.category);
+    if (input.category && (COMMUNITY_CATEGORIES as readonly string[]).includes(input.category)) params.set('category', input.category);
+    if (input.featured) params.set('featured', '1');
     if (input.mine) params.set('mine', '1');
     const q = input.q?.trim();
     if (q) params.set('q', q.slice(0, 120));
@@ -157,6 +196,7 @@ export const createFeedback = (input: FeedbackCreateInput) =>
     accountRequest<{ item: FeedbackItemView }>(FEEDBACK_BASE, {
         method: 'POST',
         body: JSON.stringify({
+            ...(input.board ? { board: input.board } : {}),
             category: input.category,
             title: input.title.trim(),
             description: (input.description ?? '').trim(),
@@ -181,14 +221,25 @@ export const updateFeedback = (id: string, input: FeedbackUpdateInput) =>
 export const toggleFeedbackVote = (id: string) =>
     accountRequest<{ id: string; votedByMe: boolean; voteCount: number }>(`${itemPath(id)}/vote`, { method: 'POST', body: JSON.stringify({}) });
 
-export const addFeedbackComment = (id: string, body: string) =>
+export const addFeedbackComment = (id: string, body: string, replyToCommentId?: string | null) =>
     accountRequest<{ comment: FeedbackComment; item: FeedbackItemView }>(`${itemPath(id)}/comments`, {
         method: 'POST',
-        body: JSON.stringify({ body: body.trim() }),
+        body: JSON.stringify({
+            body: body.trim(),
+            ...(replyToCommentId ? { replyToCommentId } : {}),
+        }),
+    });
+
+export const deleteFeedbackComment = (id: string, commentId: string) =>
+    accountRequest<{ ok: true; item: FeedbackItemView }>(`${itemPath(id)}/comments/${encodeURIComponent(commentId)}`, {
+        method: 'DELETE',
     });
 
 export const triageFeedback = (id: string, input: FeedbackTriageInput) =>
     accountRequest<{ item: FeedbackItemView }>(`${itemPath(id)}/triage`, { method: 'PATCH', body: JSON.stringify(input) });
+
+export const curateCommunityPost = (id: string, input: CommunityCurateInput) =>
+    accountRequest<{ item: FeedbackItemView }>(`${itemPath(id)}/curate`, { method: 'PATCH', body: JSON.stringify(input) });
 
 export const deleteFeedback = (id: string) =>
     accountRequest<{ ok: true; id: string }>(itemPath(id), { method: 'DELETE' });
@@ -302,6 +353,7 @@ export function isFeedbackTitleValid(title: string): boolean {
 export interface FeedbackSummaryResponse {
     openCount: number;
     total: number;
+    plazaTotal?: number;
     canManage: boolean;
 }
 

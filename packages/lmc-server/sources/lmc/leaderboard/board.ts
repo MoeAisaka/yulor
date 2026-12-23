@@ -9,6 +9,10 @@ import {
     LEADERBOARD_TIERS,
     LEADERBOARD_AXES,
     MEDAL_MIN_PURITY_SAMPLE,
+    PLAZA_FEATURED_SCORED_CAP,
+    PLAZA_LIKES_PER_POST_CAP,
+    PLAZA_POST_MIN_CHARS,
+    PLAZA_POST_SCORED_CAP,
     computeCrystalPurity,
     type LeaderboardAxisKey,
     scoreMember,
@@ -66,8 +70,13 @@ export interface LeaderboardCommunityItem {
 
 export interface LeaderboardFeedbackItem {
     id: string;
+    board?: 'plaza' | 'feedback';
     authorAccountId: string;
     status: string;
+    description?: string;
+    attachments?: readonly unknown[];
+    featured?: boolean;
+    featuredAt?: number | null;
     createdAt: number;
     updatedAt: number;
     statusUpdatedAt: number | null;
@@ -249,8 +258,31 @@ function scoreMembersForWindow(params: {
 
     type ScoredFeedbackCandidate = { resolved: boolean; supporters: number; eventAt: number };
     const feedbackCandidatesByAuthor = new Map<string, ScoredFeedbackCandidate[]>();
+    type ScoredPlazaCandidate = { featured: boolean; likes: number; eventAt: number };
+    const plazaCandidatesByAuthor = new Map<string, ScoredPlazaCandidate[]>();
     for (const fb of feedbackItems) {
         if (!memberIds.has(fb.authorAccountId)) continue;
+        if (fb.board === 'plaza') {
+            const peerLikes = new Set<string>();
+            for (const voterId of fb.voterIds) {
+                if (voterId !== fb.authorAccountId && memberIds.has(voterId)) {
+                    peerLikes.add(voterId);
+                    if (peerLikes.size >= PLAZA_LIKES_PER_POST_CAP) break;
+                }
+            }
+            const isFeatured = fb.featured === true;
+            const hasQualityBody = (fb.description?.trim().length ?? 0) >= PLAZA_POST_MIN_CHARS
+                || (fb.attachments?.length ?? 0) > 0
+                || isFeatured
+                || peerLikes.size > 0;
+            if (!hasQualityBody) continue;
+            const eventAt = isFeatured ? (fb.featuredAt ?? fb.createdAt) : fb.createdAt;
+            if (!inWindow(eventAt)) continue;
+            const list = plazaCandidatesByAuthor.get(fb.authorAccountId) ?? [];
+            list.push({ featured: isFeatured, likes: peerLikes.size, eventAt });
+            plazaCandidatesByAuthor.set(fb.authorAccountId, list);
+            continue;
+        }
         const isResolved = fb.status === 'resolved';
         const isAdopted = fb.status === 'confirmed' || fb.status === 'planned';
         if (!isResolved && !isAdopted) continue;
@@ -281,6 +313,18 @@ function scoreMembersForWindow(params: {
         }
         feedbackByAuthor.set(authorId, { adopted, resolved, supporters });
     }
+    const plazaByAuthor = new Map<string, { posts: number; featured: number; likes: number }>();
+    for (const [authorId, list] of plazaCandidatesByAuthor.entries()) {
+        list.sort((a, b) => Number(b.featured) - Number(a.featured) || b.likes - a.likes || b.eventAt - a.eventAt);
+        const top = list.slice(0, PLAZA_POST_SCORED_CAP);
+        let featured = 0;
+        let likes = 0;
+        for (const item of top) {
+            if (item.featured && featured < PLAZA_FEATURED_SCORED_CAP) featured += 1;
+            likes += item.likes;
+        }
+        plazaByAuthor.set(authorId, { posts: top.length, featured, likes });
+    }
 
     const rows: WindowScoredMember[] = members.map((member) => {
         const usageRaw = usageByAccount.get(member.id);
@@ -302,6 +346,7 @@ function scoreMembersForWindow(params: {
         };
         const eco = ecosystemByAuthor.get(member.id);
         const fb = feedbackByAuthor.get(member.id);
+        const pz = plazaByAuthor.get(member.id);
         const ecosystem: EcosystemScoreInput = {
             publishedSharedCount: eco?.publishedSharedCount ?? 0,
             promotedCount: eco?.promotedCount ?? 0,
@@ -311,6 +356,9 @@ function scoreMembersForWindow(params: {
             feedbackAdoptedCount: fb?.adopted ?? 0,
             feedbackResolvedCount: fb?.resolved ?? 0,
             feedbackSupporters: fb?.supporters ?? 0,
+            plazaPostsCount: pz?.posts ?? 0,
+            plazaFeaturedCount: pz?.featured ?? 0,
+            plazaLikes: pz?.likes ?? 0,
         };
         const score = scoreMember({ usage, knowledge: knowledgeInput, ecosystem });
         const crystalPurity = computeCrystalPurity(knowledgeInput);

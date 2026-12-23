@@ -22,7 +22,7 @@ const env = vi.hoisted(() => ({ platform: { OS: 'web' as string, select: (map: R
 
 vi.mock('@/sync/useMemberHonors', () => ({
     useOwnHonorFrame: () => null,
-    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true }),
+    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true }),
 }));
 vi.mock('react-native', () => ({
     Platform: env.platform,

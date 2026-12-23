@@ -1,4 +1,4 @@
-import type { FeedbackCategory, FeedbackItemView } from './types';
+import type { CommunityCategory, FeedbackItemView } from './types';
 
 export interface FeedbackAdminRecipient {
     accountId: string;
@@ -16,11 +16,15 @@ export interface FeedbackNotifyDeps {
     origin: string;
 }
 
-const CATEGORY_LABELS: Record<FeedbackCategory, string> = {
+const CATEGORY_LABELS: Record<CommunityCategory, string> = {
     ux: '体验问题',
     bug: 'Bug',
     feature: '功能建议',
     other: '其他',
+    share: '经验分享',
+    playbook: 'AI 玩法',
+    showcase: '案例拆解',
+    lounge: '日常交流',
 };
 
 function sanitizeSingleLine(value: string, maxChars: number): string {

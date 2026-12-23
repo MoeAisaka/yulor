@@ -15,19 +15,27 @@ import {
     MAX_FEEDBACK_ATTACHMENTS_PER_ITEM,
     MAX_FEEDBACK_COMMENTS_PER_ITEM,
     MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES,
+    MAX_PINNED_PLAZA_POSTS,
     SAFE_ATTACHMENT_NAME_RE,
 } from './store';
 import {
+    COMMUNITY_BOARDS,
+    COMMUNITY_CATEGORIES,
     FEEDBACK_ATTACHMENT_MIMES,
     FEEDBACK_CATEGORIES,
     FEEDBACK_SORTS,
     FEEDBACK_STATUSES,
+    PLAZA_TOPICS,
+    type CommunityBoard,
+    type CommunityCategory,
     type FeedbackAttachmentMime,
     type FeedbackAttachmentRecord,
     type FeedbackCounts,
     type FeedbackItemRecord,
     type FeedbackItemView,
+    type PlazaTopic,
 } from './types';
+import { PLAZA_POST_MIN_CHARS } from '../leaderboard/scoring';
 
 export interface FeedbackMemberInfo {
     id: string;
@@ -43,6 +51,15 @@ export interface FeedbackRouteDeps {
     onCreated?: (item: FeedbackItemView) => Promise<void> | void;
     onTriaged?: (input: { actorAccountId: string; item: FeedbackItemView; statusChanged: boolean }) => Promise<void> | void;
     onOfficialComment?: (input: { actorAccountId: string; item: FeedbackItemView; commentBody: string }) => Promise<void> | void;
+    onCommentReply?: (input: {
+        actorAccountId: string;
+        actorName: string;
+        actorDepartment: string | null;
+        item: FeedbackItemView;
+        commentBody: string;
+        replyToAuthorAccountId: string | null;
+    }) => Promise<void> | void;
+    onFeatured?: (input: { actorAccountId: string; item: FeedbackItemView }) => Promise<void> | void;
     onMutated?: () => Promise<void> | void;
     now?: () => number;
 }
@@ -101,9 +118,39 @@ function assertRateLimit(
     buckets.set(accountId, recent);
 }
 
+const FEEDBACK_CATEGORY_SET = new Set<string>(FEEDBACK_CATEGORIES);
+const PLAZA_TOPIC_SET = new Set<string>(PLAZA_TOPICS);
+
+function assertBoardEnabled(board: CommunityBoard): void {
+    const cfg = honorStore.getCommunityConfig();
+    if (board === 'plaza' && !cfg.communityPlazaEnabled) {
+        throw new AccessError(403, 'feature_disabled', '管理员已关闭社区综合广场');
+    }
+    if (board === 'feedback' && !cfg.feedbackBoardEnabled) {
+        throw new AccessError(403, 'feature_disabled', '管理员已关闭产品反馈板');
+    }
+}
+
+function assertCategoryForBoard(board: CommunityBoard, category: CommunityCategory): void {
+    if (board === 'plaza' && !PLAZA_TOPIC_SET.has(category)) {
+        throw new AccessError(400, 'invalid_category', '社区广场仅支持经验分享、AI 玩法、案例拆解与日常交流主题');
+    }
+    if (board === 'feedback' && !FEEDBACK_CATEGORY_SET.has(category)) {
+        throw new AccessError(400, 'invalid_category', '产品反馈仅支持体验、Bug、功能建议与其他分类');
+    }
+}
+
+function makeReplyExcerpt(body: string): string {
+    const clean = body.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    const chars = Array.from(clean);
+    return chars.length <= 80 ? clean : `${chars.slice(0, 79).join('')}…`;
+}
+
 const listQuerySchema = z.object({
+    board: z.enum(COMMUNITY_BOARDS).optional().default('feedback'),
     status: z.union([z.enum(FEEDBACK_STATUSES), z.literal('')]).optional(),
-    category: z.union([z.enum(FEEDBACK_CATEGORIES), z.literal('')]).optional(),
+    category: z.union([z.enum(COMMUNITY_CATEGORIES), z.literal('')]).optional(),
+    featured: z.string().max(16).optional(),
     mine: z.string().max(16).optional(),
     q: z.string().max(120).optional(),
     sort: z.enum(FEEDBACK_SORTS).optional().default('newest'),
@@ -119,7 +166,8 @@ const envSnapshotSchema = z.object({
 }).strict().nullable().optional();
 
 const createFeedbackSchema = z.object({
-    category: z.enum(FEEDBACK_CATEGORIES),
+    board: z.enum(COMMUNITY_BOARDS).optional().default('feedback'),
+    category: z.enum(COMMUNITY_CATEGORIES),
     title: z.string().trim().min(2).max(120),
     description: z.string().trim().max(4_000).optional().default(''),
     env: envSnapshotSchema,
@@ -130,7 +178,7 @@ const createFeedbackSchema = z.object({
 }).strict();
 
 const updateFeedbackSchema = z.object({
-    category: z.enum(FEEDBACK_CATEGORIES).optional(),
+    category: z.enum(COMMUNITY_CATEGORIES).optional(),
     title: z.string().trim().min(2).max(120).optional(),
     description: z.string().trim().max(4_000).optional(),
     keepAttachmentIds: z.array(z.string().min(1).max(128)).max(MAX_FEEDBACK_ATTACHMENTS_PER_ITEM).optional(),
@@ -144,7 +192,15 @@ const updateFeedbackSchema = z.object({
 
 const createCommentSchema = z.object({
     body: z.string().trim().min(1).max(2_000),
+    replyToCommentId: z.string().trim().min(1).max(64).nullable().optional(),
 }).strict();
+
+const curateSchema = z.object({
+    pinned: z.boolean().optional(),
+    featured: z.boolean().optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one curation field must be provided',
+});
 
 const triageSchema = z.object({
     status: z.enum(FEEDBACK_STATUSES).optional(),
@@ -210,11 +266,13 @@ function isFeedbackUnclaimed(item: FeedbackItemRecord): boolean {
 }
 
 function canEditItem(item: FeedbackItemRecord, actor: { id: string; role: AccountRole }): boolean {
+    if (item.board === 'plaza') return item.authorAccountId === actor.id;
     return item.authorAccountId === actor.id && isFeedbackUnclaimed(item);
 }
 
 function canDeleteItem(item: FeedbackItemRecord, actor: { id: string; role: AccountRole }): boolean {
     if (canManageFeedback(actor.role)) return true;
+    if (item.board === 'plaza') return item.authorAccountId === actor.id;
     return item.authorAccountId === actor.id && isFeedbackUnclaimed(item);
 }
 
@@ -227,9 +285,12 @@ function toItemView(
     const authorName = author?.displayName || item.authorName || item.authorAccountId.slice(0, 8);
     const authorDepartment = author?.department?.topDeptName ?? item.authorDepartment ?? null;
     const statusUpdater = item.statusUpdatedBy ? memberMap.get(item.statusUpdatedBy) : null;
+    const featureCurator = item.featuredBy ? memberMap.get(item.featuredBy) : null;
+    const isManager = canManageFeedback(actor.role);
 
     return {
         id: item.id,
+        board: item.board,
         authorAccountId: item.authorAccountId,
         authorName,
         authorDepartment,
@@ -245,12 +306,22 @@ function toItemView(
         voteCount: item.voterIds.length,
         votedByMe: item.voterIds.includes(actor.id),
         commentCount: item.comments.length,
-        comments: item.comments.map((comment) => ({
-            ...comment,
-            authorName: memberMap.get(comment.authorAccountId)?.displayName || comment.authorName,
-        })),
+        comments: item.comments.map((comment) => {
+            const commentAuthor = memberMap.get(comment.authorAccountId);
+            return {
+                ...comment,
+                authorName: commentAuthor?.displayName || comment.authorName,
+                authorDepartment: commentAuthor?.department?.topDeptName ?? comment.authorDepartment ?? null,
+                canDelete: isManager || comment.authorAccountId === actor.id,
+            };
+        }),
         fixedInVersion: item.fixedInVersion,
         adminNote: item.adminNote,
+        pinned: item.pinned,
+        pinnedAt: item.pinnedAt,
+        featured: item.featured,
+        featuredAt: item.featuredAt,
+        featuredByName: featureCurator?.displayName ?? null,
         canEdit: canEditItem(item, actor),
         canDelete: canDeleteItem(item, actor),
         createdAt: item.createdAt,
@@ -309,65 +380,104 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
         scope.get('/v1/lmc/feedback/summary', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
-                throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看产品反馈板');
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看社区与产品反馈板');
             }
-            if (!honorStore.getCommunityConfig().feedbackBoardEnabled) {
-                return { openCount: 0, total: 0, canManage: false };
+            const cfg = honorStore.getCommunityConfig();
+            if (!cfg.feedbackBoardEnabled && !cfg.communityPlazaEnabled) {
+                return { openCount: 0, total: 0, plazaTotal: 0, canManage: false };
             }
             const canManage = canManageFeedback(actor.role);
-            if (!canManage) {
-                return { openCount: 0, total: 0, canManage: false };
-            }
             const allItems = feedbackStore.list();
             let openCount = 0;
+            let feedbackTotal = 0;
+            let plazaTotal = 0;
             for (const item of allItems) {
-                if (item.status === 'open') openCount += 1;
+                if (item.board === 'plaza') {
+                    plazaTotal += 1;
+                } else {
+                    feedbackTotal += 1;
+                    if (item.status === 'open') openCount += 1;
+                }
             }
-            return { openCount, total: allItems.length, canManage: true };
+            return {
+                openCount: canManage && cfg.feedbackBoardEnabled ? openCount : 0,
+                total: canManage && cfg.feedbackBoardEnabled ? feedbackTotal : 0,
+                plazaTotal: cfg.communityPlazaEnabled ? plazaTotal : 0,
+                canManage: canManage && cfg.feedbackBoardEnabled,
+            };
         });
 
         scope.get('/v1/lmc/feedback', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
-            if (!honorStore.getCommunityConfig().feedbackBoardEnabled) {
-                throw new AccessError(403, 'feature_disabled', '管理员已关闭产品反馈板');
-            }
             if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
-                throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看产品反馈板');
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可查看社区与产品反馈板');
             }
             const query = listQuerySchema.parse(req.query ?? {});
+            const board = query.board;
+            assertBoardEnabled(board);
+            const cfg = honorStore.getCommunityConfig();
             const allItems = feedbackStore.list();
             const memberMap = await loadMemberMap();
 
+            const byTopic: Record<PlazaTopic, number> = { share: 0, playbook: 0, showcase: 0, lounge: 0 };
             const counts: FeedbackCounts = {
                 open: 0,
                 confirmed: 0,
                 planned: 0,
                 resolved: 0,
                 wont_fix: 0,
-                total: allItems.length,
+                total: 0,
                 mine: 0,
+                plazaTotal: 0,
+                plazaFeatured: 0,
+                plazaMine: 0,
+                byTopic,
             };
             for (const item of allItems) {
-                counts[item.status] += 1;
-                if (item.authorAccountId === actor.id) counts.mine += 1;
+                if (item.board === 'plaza') {
+                    if (!cfg.communityPlazaEnabled) continue;
+                    counts.plazaTotal += 1;
+                    if (item.featured) counts.plazaFeatured += 1;
+                    if (item.authorAccountId === actor.id) counts.plazaMine += 1;
+                    if (PLAZA_TOPIC_SET.has(item.category)) {
+                        byTopic[item.category as PlazaTopic] += 1;
+                    }
+                } else {
+                    if (!cfg.feedbackBoardEnabled) continue;
+                    counts.total += 1;
+                    counts[item.status] += 1;
+                    if (item.authorAccountId === actor.id) counts.mine += 1;
+                }
             }
 
             const mineOnly = query.mine === '1' || query.mine === 'true';
+            const featuredOnly = query.featured === '1' || query.featured === 'true';
             const search = (query.q ?? '').trim().toLowerCase();
 
             const filtered = allItems.filter((item) => {
-                if (query.status && item.status !== query.status) return false;
+                if (item.board !== board) return false;
+                if (board === 'feedback' && query.status && item.status !== query.status) return false;
+                if (board === 'plaza' && featuredOnly && !item.featured) return false;
                 if (query.category && item.category !== query.category) return false;
                 if (mineOnly && item.authorAccountId !== actor.id) return false;
                 if (search) {
-                    const resolvedAuthor = memberMap.get(item.authorAccountId)?.displayName || item.authorName;
-                    const haystacks = [item.id, item.title, item.description, item.adminNote ?? '', resolvedAuthor];
+                    const member = memberMap.get(item.authorAccountId);
+                    const resolvedAuthor = member?.displayName || item.authorName;
+                    const resolvedDept = member?.department?.topDeptName ?? item.authorDepartment ?? '';
+                    const haystacks = [item.id, item.title, item.description, item.adminNote ?? '', resolvedAuthor, resolvedDept];
                     if (!haystacks.some((text) => text.toLowerCase().includes(search))) return false;
                 }
                 return true;
             });
 
             filtered.sort((a, b) => {
+                if (board === 'plaza' && a.pinned !== b.pinned) {
+                    return a.pinned ? -1 : 1;
+                }
+                if (board === 'plaza' && a.pinned && b.pinned) {
+                    const pinDiff = (b.pinnedAt ?? b.createdAt) - (a.pinnedAt ?? a.createdAt);
+                    if (pinDiff !== 0) return pinDiff;
+                }
                 if (query.sort === 'votes') {
                     return (b.voterIds.length - a.voterIds.length) || (b.createdAt - a.createdAt);
                 }
@@ -378,6 +488,7 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             });
 
             return {
+                board,
                 items: filtered.slice(0, query.limit).map((item) => toItemView(item, actor, memberMap)),
                 counts,
                 viewer: {
@@ -417,11 +528,14 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
                     throw new AccessError(403, 'forbidden', '群聊机器人会话不可提交产品反馈');
                 }
                 const body = createFeedbackSchema.parse(req.body ?? {});
+                const board = body.board;
+                assertBoardEnabled(board);
+                assertCategoryForBoard(board, body.category);
                 const decodedAttachments = decodeAndValidateAttachments(body.attachments);
                 const nowMs = now();
                 const memberMap = await loadMemberMap();
                 const author = memberMap.get(actor.id);
-                assertRateLimit(createRateWindows, actor.id, nowMs, CREATE_MAX_PER_WINDOW, '反馈提交过于频繁，请稍后再试');
+                assertRateLimit(createRateWindows, actor.id, nowMs, CREATE_MAX_PER_WINDOW, '发帖或反馈提交过于频繁，请稍后再试');
 
                 const incomingAttachmentBytes = decodedAttachments.reduce((sum, att) => sum + att.buffer.length, 0);
                 if (
@@ -451,9 +565,10 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
                         }
                     }
 
-                    const cleanEnv = body.env && Object.keys(body.env).length > 0 ? body.env : null;
+                    const cleanEnv = board === 'feedback' && body.env && Object.keys(body.env).length > 0 ? body.env : null;
                     const item: FeedbackItemRecord = {
-                        id: `fb_${randomBytes(6).toString('hex')}`,
+                        id: `${board === 'plaza' ? 'pz' : 'fb'}_${randomBytes(6).toString('hex')}`,
+                        board,
                         authorAccountId: actor.id,
                         authorName: author?.displayName || actor.id.slice(0, 8),
                         authorDepartment: author?.department?.topDeptName ?? null,
@@ -467,6 +582,11 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
                         comments: [],
                         fixedInVersion: null,
                         adminNote: null,
+                        pinned: false,
+                        pinnedAt: null,
+                        featured: false,
+                        featuredAt: null,
+                        featuredBy: null,
                         createdAt: nowMs,
                         updatedAt: nowMs,
                         statusUpdatedAt: null,
@@ -474,7 +594,11 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
                     };
                     feedbackStore.add(item);
                     const view = toItemView(item, actor, memberMap);
-                    void Promise.resolve().then(() => deps.onCreated?.(view)).catch(() => undefined);
+                    if (board === 'feedback') {
+                        void Promise.resolve().then(() => deps.onCreated?.(view)).catch(() => undefined);
+                    } else if (item.description.trim().length >= PLAZA_POST_MIN_CHARS || item.attachments.length > 0) {
+                        invalidateLeaderboardBoardCache();
+                    }
                     return reply.code(201).send({ item: view });
                 } catch (err) {
                     for (const filePath of writtenPaths) {
@@ -494,13 +618,14 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             }
             const items = feedbackStore.list();
             const item = items.find((entry) => entry.id === req.params.id);
-            if (!item) throw new AccessError(404, 'not_found', '该反馈不存在');
+            if (!item) throw new AccessError(404, 'not_found', '该内容不存在');
+            assertBoardEnabled(item.board);
             const alreadyVoted = item.voterIds.includes(actor.id);
             item.voterIds = alreadyVoted
                 ? item.voterIds.filter((id) => id !== actor.id)
                 : [...item.voterIds, actor.id];
             feedbackStore.save(items);
-            if (item.status === 'confirmed' || item.status === 'planned' || item.status === 'resolved') {
+            if (item.board === 'plaza' || item.status === 'confirmed' || item.status === 'planned' || item.status === 'resolved') {
                 invalidateLeaderboardBoardCache();
             }
             return {
@@ -522,34 +647,133 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             assertRateLimit(commentRateWindows, actor.id, nowMs, COMMENT_MAX_PER_WINDOW, '评论过于频繁，请稍后再试');
             const items = feedbackStore.list();
             const item = items.find((entry) => entry.id === req.params.id);
-            if (!item) throw new AccessError(404, 'not_found', '该反馈不存在');
+            if (!item) throw new AccessError(404, 'not_found', '该内容不存在');
+            assertBoardEnabled(item.board);
             if (item.comments.length >= MAX_FEEDBACK_COMMENTS_PER_ITEM) {
-                throw new AccessError(400, 'comment_limit', '该反馈评论数量已达上限');
+                throw new AccessError(400, 'comment_limit', '该帖评论数量已达上限');
+            }
+            const replyTarget = body.replyToCommentId
+                ? item.comments.find((c) => c.id === body.replyToCommentId) ?? null
+                : null;
+            if (body.replyToCommentId && !replyTarget) {
+                throw new AccessError(404, 'reply_target_not_found', '被回复的评论不存在或已删除');
             }
             const author = memberMap.get(actor.id);
+            const authorName = author?.displayName || actor.id.slice(0, 8);
+            const authorDepartment = author?.department?.topDeptName ?? null;
+            const replyTargetAuthor = replyTarget ? memberMap.get(replyTarget.authorAccountId) : null;
             const comment = {
                 id: `fbc_${randomBytes(6).toString('hex')}`,
                 authorAccountId: actor.id,
-                authorName: author?.displayName || actor.id.slice(0, 8),
+                authorName,
+                authorDepartment,
                 body: body.body,
-                isOfficial: canManageFeedback(actor.role),
+                isOfficial: item.board === 'feedback' && canManageFeedback(actor.role),
+                replyToCommentId: replyTarget?.id ?? null,
+                replyToAuthorName: replyTarget ? (replyTargetAuthor?.displayName || replyTarget.authorName) : null,
+                replyToAuthorDepartment: replyTarget ? (replyTargetAuthor?.department?.topDeptName ?? replyTarget.authorDepartment ?? null) : null,
+                replyToExcerpt: replyTarget ? makeReplyExcerpt(replyTarget.body) : null,
                 createdAt: nowMs,
             };
             item.comments.push(comment);
             item.updatedAt = nowMs;
             feedbackStore.save(items);
             const view = toItemView(item, actor, memberMap);
+            const commentView = view.comments[view.comments.length - 1];
             if (comment.isOfficial) {
                 void Promise.resolve().then(() => deps.onOfficialComment?.({
                     actorAccountId: actor.id,
                     item: view,
                     commentBody: comment.body,
                 })).catch(() => undefined);
+            } else if (deps.onCommentReply) {
+                const replyTargetAccountId = replyTarget && replyTarget.authorAccountId !== actor.id
+                    ? replyTarget.authorAccountId
+                    : null;
+                void Promise.resolve().then(() => deps.onCommentReply!({
+                    actorAccountId: actor.id,
+                    actorName: authorName,
+                    actorDepartment: authorDepartment,
+                    item: view,
+                    commentBody: comment.body,
+                    replyToAuthorAccountId: replyTargetAccountId,
+                })).catch(() => undefined);
             }
             return reply.code(201).send({
-                comment,
+                comment: commentView,
                 item: view,
             });
+        });
+
+        scope.delete<{ Params: { id: string; commentId: string } }>('/v1/lmc/feedback/:id/comments/:commentId', { bodyLimit: SMALL_JSON_BODY_LIMIT }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const memberMap = await loadMemberMap();
+            const items = feedbackStore.list();
+            const item = items.find((entry) => entry.id === req.params.id);
+            if (!item) throw new AccessError(404, 'not_found', '该内容不存在');
+            assertBoardEnabled(item.board);
+            const idx = item.comments.findIndex((c) => c.id === req.params.commentId);
+            if (idx < 0) throw new AccessError(404, 'comment_not_found', '该评论不存在');
+            const target = item.comments[idx];
+            if (!canManageFeedback(actor.role) && target.authorAccountId !== actor.id) {
+                throw new AccessError(403, 'forbidden', '仅可删除本人发表的评论');
+            }
+            item.comments.splice(idx, 1);
+            feedbackStore.save(items);
+            return { ok: true, item: toItemView(item, actor, memberMap) };
+        });
+
+        scope.patch<{ Params: { id: string } }>('/v1/lmc/feedback/:id/curate', { bodyLimit: SMALL_JSON_BODY_LIMIT }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (!canManageFeedback(actor.role)) {
+                throw new AccessError(403, 'admin_required', '仅管理员或协管员可置顶或设为精华');
+            }
+            const body = curateSchema.parse(req.body ?? {});
+            const memberMap = await loadMemberMap();
+            const items = feedbackStore.list();
+            const item = items.find((entry) => entry.id === req.params.id);
+            if (!item) throw new AccessError(404, 'not_found', '该帖子不存在');
+            if (item.board !== 'plaza') {
+                throw new AccessError(400, 'invalid_board', '仅社区广场帖子支持置顶或加精');
+            }
+            assertBoardEnabled('plaza');
+            const nowMs = now();
+            if (body.pinned !== undefined && body.pinned !== item.pinned) {
+                if (body.pinned) {
+                    const currentPinned = items.filter((entry) => entry.board === 'plaza' && entry.pinned && entry.id !== item.id).length;
+                    if (currentPinned >= MAX_PINNED_PLAZA_POSTS) {
+                        throw new AccessError(400, 'pin_limit', `最多同时置顶 ${MAX_PINNED_PLAZA_POSTS} 篇帖子，请先取消一篇置顶`);
+                    }
+                    item.pinned = true;
+                    item.pinnedAt = nowMs;
+                } else {
+                    item.pinned = false;
+                    item.pinnedAt = null;
+                }
+            }
+            const newlyFeatured = body.featured === true && !item.featured;
+            let featuredChanged = false;
+            if (body.featured !== undefined && body.featured !== item.featured) {
+                featuredChanged = true;
+                if (body.featured) {
+                    item.featured = true;
+                    item.featuredAt = nowMs;
+                    item.featuredBy = actor.id;
+                } else {
+                    item.featured = false;
+                    item.featuredAt = null;
+                    item.featuredBy = null;
+                }
+            }
+            feedbackStore.save(items);
+            const view = toItemView(item, actor, memberMap);
+            if (featuredChanged) {
+                invalidateLeaderboardBoardCache();
+            }
+            if (newlyFeatured && deps.onFeatured) {
+                void Promise.resolve().then(() => deps.onFeatured!({ actorAccountId: actor.id, item: view })).catch(() => undefined);
+            }
+            return { item: view };
         });
 
         scope.patch<{ Params: { id: string } }>('/v1/lmc/feedback/:id/triage', { bodyLimit: SMALL_JSON_BODY_LIMIT }, async (req) => {
@@ -565,6 +789,10 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             const items = feedbackStore.list();
             const item = items.find((entry) => entry.id === req.params.id);
             if (!item) throw new AccessError(404, 'not_found', '该反馈不存在');
+            if (item.board !== 'feedback') {
+                throw new AccessError(400, 'invalid_board', '社区广场帖子不支持反馈分诊状态');
+            }
+            assertBoardEnabled('feedback');
             const nowMs = now();
             const statusChanged = body.status !== undefined && body.status !== item.status;
             const prevFixedInVersion = item.fixedInVersion;
@@ -623,7 +851,11 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
 
                 const items = feedbackStore.list();
                 const item = items.find((entry) => entry.id === req.params.id);
-                if (!item) throw new AccessError(404, 'not_found', '该反馈不存在');
+                if (!item) throw new AccessError(404, 'not_found', '该内容不存在');
+                assertBoardEnabled(item.board);
+                if (body.category !== undefined) {
+                    assertCategoryForBoard(item.board, body.category);
+                }
                 if (!canEditItem(item, actor)) {
                     throw new AccessError(403, 'forbidden', '仅可编辑本人尚未被认领处理且无他人回复的反馈');
                 }
@@ -696,6 +928,9 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
                 if (removedAttachments.length > 0) {
                     feedbackStore.removeAttachments(removedAttachments);
                 }
+                if (item.board === 'plaza') {
+                    invalidateLeaderboardBoardCache();
+                }
                 return { item: toItemView(item, actor, memberMap) };
             } finally {
                 admitted?.release();
@@ -706,14 +941,15 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             const actor = await requireAuth(req, ['web', 'device']);
             const items = feedbackStore.list();
             const item = items.find((entry) => entry.id === req.params.id);
-            if (!item) throw new AccessError(404, 'not_found', '该反馈不存在');
+            if (!item) throw new AccessError(404, 'not_found', '该内容不存在');
+            assertBoardEnabled(item.board);
             if (!canDeleteItem(item, actor)) {
                 throw new AccessError(403, 'forbidden', '仅可删除本人尚未处理且无他人回复的反馈');
             }
             feedbackStore.save(items.filter((entry) => entry.id !== item.id));
             feedbackStore.removeAttachments(item.attachments);
             invalidateLeaderboardBoardCache();
-            if (item.status === 'open') {
+            if (item.board === 'feedback' && item.status === 'open') {
                 void Promise.resolve().then(() => deps.onMutated?.()).catch(() => undefined);
             }
             return { ok: true, id: item.id };
@@ -722,7 +958,11 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
         scope.get<{ Params: { fileName: string } }>('/v1/lmc/feedback/attachments/:fileName', async (req, reply) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
-                throw new AccessError(403, 'forbidden', '群聊机器人会话不可访问反馈截图');
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可访问社区截图');
+            }
+            const cfg = honorStore.getCommunityConfig();
+            if (!cfg.feedbackBoardEnabled && !cfg.communityPlazaEnabled) {
+                throw new AccessError(403, 'feature_disabled', '管理员已关闭社区与产品反馈板');
             }
             const fileName = req.params.fileName;
             if (!SAFE_ATTACHMENT_NAME_RE.test(fileName)) {
@@ -732,6 +972,7 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
             if (!stored) {
                 throw new AccessError(404, 'not_found', '截图不存在');
             }
+            assertBoardEnabled(stored.board);
             const data = feedbackStore.readAttachmentFile(fileName);
             if (!data) {
                 throw new AccessError(404, 'not_found', '截图不存在');
@@ -740,7 +981,7 @@ export function registerFeedbackRoutes(app: FastifyInstance, deps: FeedbackRoute
                 .header('Cache-Control', 'private, max-age=300')
                 .header('X-Content-Type-Options', 'nosniff')
                 .header('Content-Security-Policy', 'sandbox')
-                .type(stored.mimeType);
+                .type(stored.attachment.mimeType);
             return data;
         });
     });

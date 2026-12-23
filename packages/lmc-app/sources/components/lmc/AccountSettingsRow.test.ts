@@ -134,7 +134,7 @@ vi.mock('@/sync/useAccountQuota', () => ({
 }));
 
 vi.mock('@/sync/useMemberHonors', () => ({
-    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true }),
+    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true }),
     useOwnHonorFrame: () => null,
 }));
 vi.mock('@/sync/apiFeedback', () => ({

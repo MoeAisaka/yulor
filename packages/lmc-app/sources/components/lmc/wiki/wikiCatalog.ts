@@ -63,7 +63,7 @@ export const WIKI_CATEGORIES: ReadonlyArray<{ key: WikiCategory; label: WikiText
 export const WIKI_ACTION_LABELS: Record<WikiActionKey, WikiText> = {
     new_session: { zh: '新建会话', en: 'New session' },
     marketplace: { zh: '打开能力市场', en: 'Open Marketplace' },
-    feedback: { zh: '打开产品反馈', en: 'Open feedback' },
+    feedback: { zh: '打开 Yulor 社区', en: 'Open Yulor Community' },
     changelog: { zh: '查看更新日志', en: "See what's new" },
     leaderboard: { zh: '打开天梯榜', en: 'Open leaderboard' },
     routines: { zh: '打开定时任务', en: 'Open routines' },
@@ -350,12 +350,25 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         },
     },
     {
+        id: 'community-plaza', category: 'team', audience: 'multi_account', icon: 'chatbox-ellipses-outline', action: 'feedback',
+        title: { zh: 'Yulor 社区：综合广场与产品反馈', en: 'Yulor Community: Plaza and product feedback' },
+        summary: { zh: '在综合广场发帖交流经验、AI 玩法和案例，在产品反馈提问题和建议；帖子和评论都带着部门与个人装扮。', en: 'Post tips, AI playbooks and case studies in the Plaza, and report problems or ideas under Product feedback. Posts and comments carry your department and your cosmetics.' },
+        steps: {
+            zh: ['从账户菜单打开「Yulor 社区」，顶部在「综合广场」和「产品反馈」之间切换；管理员关闭的版块不会显示。', '在综合广场按「全部 / 精华 / 我的」和四个话题（经验分享、AI 玩法、案例拆解、日常交流）筛选，也可以按标题、正文、作者或部门搜索。', '点「发帖」选话题、写标题和正文，最多附 6 张图片。', '帖子和每层评论都显示作者的部门、头像框、称号牌匾和勋章，点作者可以打开迷你名片；评论可以回复某一层，也可以删除自己的评论。'],
+            en: ['Open Yulor Community from the account menu and switch between Plaza and Product feedback at the top. A board an admin has turned off is not shown.', 'In the Plaza, filter by All, Featured or Mine and by four topics (Tips, AI playbooks, Case studies, Lounge), or search by title, body, author or department.', 'Press New post, pick a topic, write a title and body, and attach up to 6 images.', 'Posts and every comment floor show the author’s department, avatar frame, title plaque and badges; press the author to open their mini profile card. You can reply to a floor and delete your own comments.'],
+        },
+        tips: {
+            zh: ['正文满 30 字或带图的帖子计 15 生态积分，被设为精华再加 40，每获得一个赞加 6；生态积分计入天梯榜，也会变成积分商店的可用积分。', '置顶和精华由管理员设置；广场不显示管理员身份标签，只显示部门。'],
+            en: ['A post with 30 or more characters, or with a picture, earns 15 ecosystem points; being featured adds 40 and each like adds 6. Ecosystem points count on the leaderboard and become points you can spend in the Points shop.', 'Admins pin and feature posts. The Plaza shows departments, never admin role labels.'],
+        },
+    },
+    {
         id: 'feedback', category: 'team', audience: 'multi_account', icon: 'chatbox-ellipses-outline', action: 'feedback',
         title: { zh: '提交产品反馈', en: 'Send feedback' },
         summary: { zh: '遇到问题或有想法，直接在产品里提，还能看到处理进度。', en: 'Report a problem or an idea inside the app, and follow what happens to it.' },
         steps: {
-            zh: ['先搜索有没有人提过，有的话点「我也遇到」。', '没有就点「提反馈」，选好类型，写清现象和期望，可以附上截图。', '在「我的反馈」里查看状态和回复。'],
-            en: ['Search first. If someone has reported it, add your vote.', 'Otherwise press New feedback, choose a type, describe what happened and what you expected, and add screenshots.', 'Follow the status and replies under Mine.'],
+            zh: ['打开「Yulor 社区 → 产品反馈」，先搜索有没有人提过，有的话点「我也遇到」。', '没有就点「提反馈」，选好类型，写清现象和期望，可以附上截图。', '在「我的反馈」里查看状态和回复。'],
+            en: ['Open Yulor Community → Product feedback and search first. If someone has reported it, add your vote.', 'Otherwise press New feedback, choose a type, describe what happened and what you expected, and add screenshots.', 'Follow the status and replies under Mine.'],
         },
         tips: {
             zh: ['附带的环境信息只有版本、平台、主题、窗口尺寸和语言，不含会话内容。', '反馈在未被管理员认领或回复前，提出人可以随时编辑内容、增删截图或撤回删除。'],
@@ -446,8 +459,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '管理社区开关与纪念勋章', en: 'Manage community switches and medals' },
         summary: { zh: '按团队需要开关社区功能，授予内测、公测和周年等勋章。', en: 'Turn community features on or off and grant alpha, beta and anniversary medals.' },
         steps: {
-            zh: ['打开「设置 → 社区功能 → 社区管理」。', '六个开关分别控制天梯排行榜、勋章与荣誉名片、积分商店、节日头像框、产品反馈和能力市场评论，也可以一键全部开启或切到极简模式。', '在「特别与纪念勋章」里给成员授予或撤销勋章，也可以新建、编辑或删除自定义勋章。'],
-            en: ['Open Settings → Community → Manage.', 'Six switches control the leaderboard, badges and profile cards, the points shop, holiday frames, product feedback and Marketplace comments, with one-press enable-all and minimal mode.', 'Under Special & commemorative medals grant or revoke medals, and create, edit or delete custom ones.'],
+            zh: ['打开「设置 → 社区功能 → 社区管理」。', '开关分别控制天梯排行榜、勋章与荣誉名片、积分商店、节日头像框、产品反馈、能力市场评论和社区综合广场，也可以一键全部开启或切到极简模式。', '在「特别与纪念勋章」里给成员授予或撤销勋章，也可以新建、编辑或删除自定义勋章。'],
+            en: ['Open Settings → Community → Manage.', 'Switches control the leaderboard, badges and profile cards, the points shop, holiday frames, product feedback, Marketplace comments and the Community Plaza, with one-press enable-all and minimal mode.', 'Under Special & commemorative medals grant or revoke medals, and create, edit or delete custom ones.'],
         },
         tips: {
             zh: ['关闭功能只隐藏入口，不删除已有数据。'],

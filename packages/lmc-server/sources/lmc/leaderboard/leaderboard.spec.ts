@@ -98,7 +98,7 @@ describe('leaderboard scoring', () => {
 
         expect(computeEcosystemPoints({ publishedSharedCount: 20, promotedCount: 2, uniqueSubscribers: 4, effectiveInvocations: 9, receivedLikes: 3 })).toEqual({
             points: 300 + 100 + 60 + 36 + 36,
-            parts: { published: 300, promoted: 100, subscribers: 60, invocations: 36, likes: 36, feedback: 0 },
+            parts: { published: 300, promoted: 100, subscribers: 60, invocations: 36, likes: 36, feedback: 0, plaza: 0 },
         });
         expect(computeEcosystemPoints({
             publishedSharedCount: 0,
@@ -111,7 +111,21 @@ describe('leaderboard scoring', () => {
             feedbackSupporters: 3,
         })).toEqual({
             points: 4 * 40 + 2 * 20 + 3 * 6,
-            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 218 },
+            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 218, plaza: 0 },
+        });
+        // Plaza BBS scoring: quality posts (+15, cap 12), featured (+40, cap 10), peer likes (+6, cap 15/post)
+        expect(computeEcosystemPoints({
+            publishedSharedCount: 0,
+            promotedCount: 0,
+            uniqueSubscribers: 0,
+            effectiveInvocations: 0,
+            receivedLikes: 0,
+            plazaPostsCount: 2,
+            plazaFeaturedCount: 1,
+            plazaLikes: 5,
+        })).toEqual({
+            points: 2 * 15 + 1 * 40 + 5 * 6,
+            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 0, plaza: 100 },
         });
         // Period feedback cap (20 items) prioritizes resolved (+40) before adopted (+20)
         expect(computeEcosystemPoints({
@@ -300,6 +314,9 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
                 feedbackAdoptedCount: 0,
                 feedbackResolvedCount: 0,
                 feedbackSupporters: 0,
+                plazaPostsCount: 0,
+                plazaFeaturedCount: 0,
+                plazaLikes: 0,
             },
         });
         // usage: 24 + round(0.075*10)=1 + round(3*0.15)=0 + round(log10(2)*18)=5 + 15; ecosystem: 20 + 50 + 15 + 12 + 12
@@ -314,7 +331,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
 
         const forBob = presentLeaderboard(board, { accountId: 'acct_bob', canSeeAllInputs: false }, 'dept-eng');
         expect(forBob.entries.map((e) => [e.displayName, e.rank, e.isMe, 'inputs' in e])).toEqual([['Alice', 1, false, false], ['Lead', 2, false, false]]);
-        expect(forBob.entries[0].parts.ecosystem).toEqual({ published: 20, promoted: 50, subscribers: 15, invocations: 12, likes: 12, feedback: 0 });
+        expect(forBob.entries[0].parts.ecosystem).toEqual({ published: 20, promoted: 50, subscribers: 15, invocations: 12, likes: 12, feedback: 0, plaza: 0 });
         expect(forBob.me).toMatchObject({ accountId: 'acct_bob', rank: 2, isMe: true, inputs: { knowledge: { businessMemories: 4 } } });
         expect(forBob.departments).toEqual([
             { topDeptId: 'dept-eng', topDeptName: 'Engineering', memberCount: 2 },
@@ -446,6 +463,9 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
             feedbackAdoptedCount: 0,
             feedbackResolvedCount: 0,
             feedbackSupporters: 0,
+            plazaPostsCount: 0,
+            plazaFeaturedCount: 0,
+            plazaLikes: 0,
         });
         expect(body.me).toEqual(alice);
         expect(body.entries.slice(1).every((e: any) => e.inputs !== undefined && e.isMe === false)).toBe(true);
@@ -1171,6 +1191,161 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
             expect(soloBoard.entries[0].accountId).toBe('acct_admin');
             expect(soloBoard.me?.accountId).toBe('acct_admin');
             await soloApp.close();
+        } finally {
+            if (prevHonorsPath === undefined) delete process.env.LMC_MEMBER_HONORS_PATH;
+            else process.env.LMC_MEMBER_HONORS_PATH = prevHonorsPath;
+            resetHonorsStoreCacheForTests();
+        }
+    });
+
+    it('scores quality Plaza posts, featured essence, and peer likes into ecosystemPoints and Points Shop balance with anti-gaming caps', async () => {
+        const { registerHonorRoutes, resetHonorRateLimitsForTests } = await import('../honors/routes');
+        const { resetHonorsStoreCacheForTests } = await import('../honors/store');
+        const prevHonorsPath = process.env.LMC_MEMBER_HONORS_PATH;
+        process.env.LMC_MEMBER_HONORS_PATH = join(tempDir, 'lmc-honors-plaza-score.json');
+        resetHonorsStoreCacheForTests();
+        resetHonorRateLimitsForTests();
+        resetFeedbackRateLimitsForTests();
+        try {
+            const app = Fastify();
+            const lb = registerLeaderboardRoutes(app, {
+                origin: ORIGIN,
+                verifyToken: async (token) => TOKENS[token] ?? null,
+                loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+                listMembers: async () => MEMBERS,
+                loadUsageEvents: async () => [],
+                now: () => nowMs,
+            });
+            registerFeedbackRoutes(app, {
+                origin: ORIGIN,
+                verifyToken: async (token) => TOKENS[token] ?? null,
+                loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+                listMembers: async () => MEMBERS,
+                now: () => nowMs,
+            });
+            registerHonorRoutes(app, {
+                origin: ORIGIN,
+                verifyToken: async (token) => TOKENS[token] ?? null,
+                loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
+                listMembers: async () => MEMBERS,
+                ensureSynced: () => lb.warmHonors(),
+                now: () => nowMs,
+            });
+            await app.ready();
+
+            // 1. Short low-effort Plaza post (<30 chars, no attachment, 0 peer likes) scores 0
+            const spamPost = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer alice-web', origin: ORIGIN },
+                payload: { board: 'plaza', category: 'lounge', title: '打卡水一贴', description: '太短了' },
+            });
+            expect(spamPost.statusCode).toBe(201);
+            let board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+            expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.plaza).toBe(0);
+
+            // 2. Quality Plaza post (>=30 chars) immediately invalidates cache & awards +15
+            const qualityPost = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/feedback',
+                headers: { authorization: 'Bearer alice-web', origin: ORIGIN },
+                payload: {
+                    board: 'plaza',
+                    category: 'playbook',
+                    title: '如何把常规需求拆给多个并行会话',
+                    description: '详细拆解前置约束、文件边界与最终验收清单，帮助团队稳定提效，避免重复返工与上下文污染。',
+                },
+            });
+            expect(qualityPost.statusCode).toBe(201);
+            const postId = qualityPost.json().item.id as string;
+            board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+            expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.plaza).toBe(15);
+
+            // 3. Teammate Bob likes -> +6 (total 21); Co-admin curates as featured -> +40 (total 61)
+            await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/feedback/${postId}/vote`,
+                headers: { authorization: 'Bearer bob-web', origin: ORIGIN },
+                payload: {},
+            });
+            board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+            expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.plaza).toBe(21);
+
+            await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/feedback/${postId}/curate`,
+                headers: { authorization: 'Bearer coadmin-web', origin: ORIGIN },
+                payload: { featured: true },
+            });
+            board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
+            const aliceEntry = board.entries.find((e: any) => e.accountId === 'acct_alice');
+            expect(aliceEntry.parts.ecosystem.plaza).toBe(61);
+            expect(aliceEntry.inputs.ecosystem).toMatchObject({
+                plazaPostsCount: 1,
+                plazaFeaturedCount: 1,
+                plazaLikes: 1,
+            });
+
+            // 4. Syncs straight into Alice's spendable Points Shop wallet!
+            const honors = (await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/honors/me',
+                headers: { authorization: 'Bearer alice-web', origin: ORIGIN },
+            })).json();
+            expect(honors.wallet.earnedPoints).toBe(61);
+            expect(honors.wallet.availablePoints).toBe(61);
+
+            // 5. Anti-gaming unit check: >12 quality posts capped at 12, >10 featured capped at 10, >15 peer likes per post capped at 15, author self-like excluded
+            const manyPeers = Array.from({ length: 20 }, (_, i) => ({
+                id: `acct_p${i}`,
+                displayName: `Peer ${i}`,
+                department: null,
+            }));
+            const cappedBoard = buildLeaderboardBoard({
+                period: 'week',
+                tzOffsetMinutes: 0,
+                nowMs,
+                members: [...MEMBERS, ...manyPeers],
+                usageEvents: [],
+                communityItems: [],
+                feedbackItems: Array.from({ length: 15 }, (_, idx) => ({
+                    id: `pz_cap_${idx}`,
+                    board: 'plaza' as const,
+                    authorAccountId: 'acct_bob',
+                    authorName: 'Bob',
+                    authorDepartment: null,
+                    category: 'share' as const,
+                    status: 'open' as const,
+                    title: `Cap post ${idx}`,
+                    description: 'x'.repeat(40),
+                    env: null,
+                    attachments: [],
+                    voterIds: ['acct_bob', ...manyPeers.map((m) => m.id)],
+                    comments: [],
+                    fixedInVersion: null,
+                    adminNote: null,
+                    pinned: false,
+                    pinnedAt: null,
+                    featured: true,
+                    featuredAt: nowMs - HOUR,
+                    featuredBy: 'acct_admin',
+                    createdAt: nowMs - HOUR,
+                    updatedAt: nowMs - HOUR,
+                    statusUpdatedAt: null,
+                    statusUpdatedBy: null,
+                })),
+                invocations: new Map(),
+                knowledge: { updatedAt: null, accounts: {} },
+            });
+            const bobCapped = cappedBoard.entries.find((e) => e.accountId === 'acct_bob')!;
+            // 12 posts * 15 + 10 featured * 40 + (12 posts * 15 likes) * 6 = 180 + 400 + 1080 = 1660
+            expect(bobCapped.parts.ecosystem.plaza).toBe(1660);
+            expect(bobCapped.inputs.ecosystem).toMatchObject({
+                plazaPostsCount: 12,
+                plazaFeaturedCount: 10,
+                plazaLikes: 180,
+            });
+            await app.close();
         } finally {
             if (prevHonorsPath === undefined) delete process.env.LMC_MEMBER_HONORS_PATH;
             else process.env.LMC_MEMBER_HONORS_PATH = prevHonorsPath;

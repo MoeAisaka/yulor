@@ -8,6 +8,8 @@ import { registerNotificationRoutes, resetNotificationRateLimitsForTests } from 
 import {
     canMemberReceiveDingtalkDm,
     escapeDingtalkMarkdown,
+    notifyCommunityPostFeatured,
+    notifyCommunityPostReply,
     notifyFeedbackProgress,
     notifyMarketplaceComment,
     notifyMarketplacePendingReview,
@@ -224,6 +226,51 @@ describe('unified notifications store, service & routes', () => {
         expect(dms[6].userId).toBe('dt_member1');
         expect(dms[6].text).toContain('能力市场新评论通知');
         expect(dms[6].text).toContain('非常好用');
+
+        // 8. Community Plaza comment/reply notification: notifies both post author & replied commenter, skips self, lock-screen-safe push
+        const r8Self = await notifyCommunityPostReply(deps, {
+            board: 'plaza',
+            actorAccountId: 'member1',
+            actorName: '张三',
+            authorAccountId: 'member1',
+            title: 'AI 提效分享',
+            commentBody: '自评',
+        });
+        expect(r8Self).toEqual({ webPushAttempted: 0, dingtalkAttempted: 0 });
+
+        const r8 = await notifyCommunityPostReply(deps, {
+            board: 'plaza',
+            actorAccountId: 'coadmin1',
+            actorName: '李四',
+            actorDepartment: '研发部',
+            authorAccountId: 'member1',
+            replyToAuthorAccountId: 'admin1',
+            title: 'AI 提效分享',
+            commentBody: '这个提示词模板非常实用',
+        });
+        expect(r8).toEqual({ webPushAttempted: 2, dingtalkAttempted: 2 });
+        const pushBodies = webPushes.slice(-2).map((p) => p.body);
+        expect(pushBodies.every((b) => !b.includes('这个提示词模板非常实用'))).toBe(true);
+        const plazaDms = dms.slice(-2);
+        expect(plazaDms.map((d) => d.userId).sort()).toEqual(['dt_admin1', 'dt_member1']);
+        expect(plazaDms[0].text).toContain('AI 提效分享');
+        expect(plazaDms[0].text).toContain('李四 · 研发部');
+
+        // 9. Community Plaza featured notification: skips self-feature, notifies author
+        expect(await notifyCommunityPostFeatured(deps, {
+            actorAccountId: 'admin1',
+            authorAccountId: 'admin1',
+            title: '自选精华',
+        })).toEqual({ webPushAttempted: 0, dingtalkAttempted: 0 });
+
+        const r9 = await notifyCommunityPostFeatured(deps, {
+            actorAccountId: 'admin1',
+            authorAccountId: 'member1',
+            title: 'AI 提效分享',
+        });
+        expect(r9).toEqual({ webPushAttempted: 1, dingtalkAttempted: 1 });
+        expect(dms[dms.length - 1].userId).toBe('dt_member1');
+        expect(dms[dms.length - 1].text).toContain('Yulor 社区精华帖通知');
     });
 
     it('enforces session-event DingTalk rules (done OFF by default, onlyWhenAway, 15s cooldown, bot anti-loop)', async () => {

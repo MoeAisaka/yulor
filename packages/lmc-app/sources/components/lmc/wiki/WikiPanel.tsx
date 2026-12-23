@@ -866,7 +866,7 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
                         onAskInCurrentSession={askInCurrentSession}
                         onAskInNewSession={askInNewSession}
                         activeSessionTitle={activeSessionInfo?.title ?? null}
-                        feedbackEnabled={communityConfig.feedbackBoardEnabled}
+                        feedbackEnabled={communityConfig.communityPlazaEnabled || communityConfig.feedbackBoardEnabled}
                     />
                 ) : null}
                 {!searching && section === 'capabilities' ? <MyCapabilities onOpenMarketplace={() => jump('marketplace')} /> : null}

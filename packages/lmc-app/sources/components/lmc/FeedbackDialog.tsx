@@ -6,7 +6,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Modal } from '@/modal';
 import { openChangelog } from './ChangelogDialog';
-import { FeedbackPanel } from './FeedbackPanel';
+import { CommunityPanel } from './community/CommunityPanel';
 import { UtilityDialog } from './UtilityDialog';
 import { lmcColors } from './lmcColors';
 import { uiDialog } from '@/components/ui/tokens';
@@ -71,8 +71,8 @@ export function FeedbackDialog({ onClose }: { onClose?: () => void }) {
             maxWidth={uiDialog.workspaceWidth}
             testID="feedback-dialog"
         >
-            {/* The panel owns its scrolling: list, detail and composer stack when narrow, split when wide. */}
-            <FeedbackPanel />
+            {/* Each board owns its scrolling: list, detail and composer stack when narrow, split when wide. */}
+            <CommunityPanel />
         </UtilityDialog>
     );
 }

@@ -117,7 +117,7 @@ vi.mock('@/hooks/useConnectTerminal', () => ({ useConnectTerminal: () => ({ conn
 vi.mock('@/sync/apiServices', () => ({ disconnectService: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: { refreshProfile: vi.fn(), getCredentials: () => (tierSession.token ? { token: tierSession.token } : null) } }));
 vi.mock('@/components/lmc/UsageDialog', () => ({ openUsage }));
-const communityFlags = { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true };
+const communityFlags = { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true };
 vi.mock('@/sync/useMemberHonors', () => ({ useCommunityFeatures: () => communityFlags, useOwnHonorFrame: () => null }));
 vi.mock('@/components/lmc/LeaderboardDialog', () => ({ openLeaderboard }));
 vi.mock('@/components/lmc/MarketplaceDialog', () => ({ openMarketplace }));
@@ -563,7 +563,10 @@ describe('AccountMenu feedback badge', () => {
             const on = await menuLabels();
             expect(on).toContain('天梯榜');
             expect(on).toContain('产品反馈');
-            Object.assign(communityFlags, { leaderboardEnabled: false, feedbackBoardEnabled: false });
+            // The plaza alone keeps the community entry; only both boards off hides it.
+            Object.assign(communityFlags, { feedbackBoardEnabled: false, communityPlazaEnabled: true });
+            expect(await menuLabels()).toContain('产品反馈');
+            Object.assign(communityFlags, { leaderboardEnabled: false, feedbackBoardEnabled: false, communityPlazaEnabled: false });
             feedbackSummaryRequest.mockClear();
             const off = await menuLabels();
             expect(off).not.toContain('天梯榜');

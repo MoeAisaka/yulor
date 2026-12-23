@@ -1,3 +1,4 @@
+import { communityCopy } from '@/components/lmc/community/communityCopy';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
@@ -69,6 +70,11 @@ export function InputsGrid({ entry, narrow }: { entry: LeaderboardEntryView; nar
                     t('lmc.leaderboard.inFeedback'),
                     formatLeaderboardNumber((inputs.ecosystem.feedbackResolvedCount ?? 0) + (inputs.ecosystem.feedbackAdoptedCount ?? 0)),
                     entry.parts.ecosystem.feedback ?? 0,
+                ],
+                [
+                    communityCopy().plazaScore,
+                    [inputs.ecosystem.plazaPostsCount ?? 0, inputs.ecosystem.plazaFeaturedCount ?? 0, inputs.ecosystem.plazaLikes ?? 0].map(formatLeaderboardNumber).join(' / '),
+                    entry.parts.ecosystem.plaza ?? 0,
                 ],
             ],
         },

@@ -9,7 +9,7 @@ const themeRef = vi.hoisted(() => ({
 
 vi.mock('@/sync/useMemberHonors', () => ({
     useOwnHonorFrame: () => null,
-    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true }),
+    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true }),
 }));
 vi.mock('react-native', () => ({
     Platform: { OS: 'web', select: (map: Record<string, unknown>) => map.web ?? map.default },

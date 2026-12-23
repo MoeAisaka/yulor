@@ -1,5 +1,5 @@
 import type { AccountRole } from '../access/policy';
-import type { FeedbackCategory, FeedbackStatus } from '../feedback/types';
+import type { CommunityBoard, FeedbackCategory, FeedbackStatus } from '../feedback/types';
 import { notificationPrefsStore, type AccountNotificationPrefs, type NotificationGlobalPolicy } from './store';
 
 /**
@@ -477,6 +477,107 @@ export async function notifyFeedbackProgress(
     }
     lines.push('');
     lines.push(`打开 ${markdownLink('Yulor 产品反馈看板', safeOriginUrl(deps.origin), 'Yulor 产品反馈看板')} 查看详情。`);
+
+    return fanOutToRecipients(deps, [recipient], {
+        excludeAccountId: input.actorAccountId,
+        pushTitle,
+        pushBody,
+        pushKind: 'done',
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
+    });
+}
+
+/** 5b. Community author & reply-target alert: a teammate commented on a Plaza post or replied to a comment. */
+export async function notifyCommunityPostReply(
+    deps: UnifiedNotifierDeps,
+    input: {
+        board: CommunityBoard;
+        actorAccountId: string;
+        actorName?: string | null;
+        actorDepartment?: string | null;
+        authorAccountId: string;
+        replyToAuthorAccountId?: string | null;
+        title: string;
+        commentBody: string;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    const recipientIds = Array.from(new Set(
+        [input.authorAccountId, input.replyToAuthorAccountId].filter(
+            (id): id is string => Boolean(id && id !== input.actorAccountId),
+        ),
+    ));
+    if (recipientIds.length === 0 || !deps.loadRecipient) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const loaded = await Promise.all(recipientIds.map((id) => deps.loadRecipient!(id).catch(() => null)));
+    const recipients = loaded.filter((r): r is NotificationRecipient => Boolean(r));
+    if (recipients.length === 0) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const titleText = sanitizeNotificationLine(input.title, 80) || '社区帖子';
+    const actorLine = [
+        sanitizeNotificationLine(input.actorName, 40) || '团队成员',
+        sanitizeNotificationLine(input.actorDepartment, 40),
+    ].filter(Boolean).join(' · ');
+    const excerpt = sanitizeNotificationLine(input.commentBody, 180);
+    const isReply = Boolean(input.replyToAuthorAccountId);
+    const boardLabel = input.board === 'plaza' ? 'Yulor 社区广场' : '产品反馈';
+    const pushTitle = isReply ? `${boardLabel}收到新回复` : `${boardLabel}收到新评论`;
+    const pushBody = isReply
+        ? '你的社区互动收到一条新回复，打开 Yulor 查看'
+        : '你的社区帖子收到一条新评论，打开 Yulor 查看';
+
+    const lines = [
+        `### ${escapeDingtalkMarkdown(pushTitle)}`,
+        '',
+        `- **帖子**：${escapeDingtalkMarkdown(titleText)}`,
+        `- **${isReply ? '回复人' : '评论人'}**：${escapeDingtalkMarkdown(actorLine)}`,
+    ];
+    if (excerpt) lines.push(`- **内容**：${escapeDingtalkMarkdown(excerpt)}`);
+    lines.push('');
+    lines.push(`前往 ${markdownLink('Yulor 社区', safeOriginUrl(deps.origin), 'Yulor 社区')} 查看与回复。`);
+
+    return fanOutToRecipients(deps, recipients, {
+        excludeAccountId: input.actorAccountId,
+        pushTitle,
+        pushBody,
+        pushKind: 'done',
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
+    });
+}
+
+/** 5c. Community author alert: a Plaza post was curated as Featured / Essence (+40 ecosystem & shop points). */
+export async function notifyCommunityPostFeatured(
+    deps: UnifiedNotifierDeps,
+    input: {
+        actorAccountId: string;
+        authorAccountId: string;
+        title: string;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.authorAccountId || input.authorAccountId === input.actorAccountId || !deps.loadRecipient) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const recipient = await deps.loadRecipient(input.authorAccountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const titleText = sanitizeNotificationLine(input.title, 80) || '社区帖子';
+    const pushTitle = '社区帖子入选精华';
+    const pushBody = '你在 Yulor 社区发布的帖子已入选精华，已同步计入生态分与积分商店余额';
+
+    const lines = [
+        '### Yulor 社区精华帖通知',
+        '',
+        `- **帖子**：${escapeDingtalkMarkdown(titleText)}`,
+        '- **激励**：已入选社区精华，同步计入天梯生态影响与积分商店可用积分',
+        '',
+        `前往 ${markdownLink('Yulor 社区', safeOriginUrl(deps.origin), 'Yulor 社区')} 查看。`,
+    ];
 
     return fanOutToRecipients(deps, [recipient], {
         excludeAccountId: input.actorAccountId,

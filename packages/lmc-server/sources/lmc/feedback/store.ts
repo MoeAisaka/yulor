@@ -2,23 +2,26 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, sep } from 'node:path';
 import { AccessError } from '../access/policy';
-import type { FeedbackAttachmentRecord, FeedbackItemRecord } from './types';
-import { FEEDBACK_ATTACHMENT_MIMES, FEEDBACK_CATEGORIES, FEEDBACK_STATUSES } from './types';
+import type { CommunityBoard, CommunityCategory, FeedbackAttachmentRecord, FeedbackItemRecord } from './types';
+import { COMMUNITY_BOARDS, FEEDBACK_ATTACHMENT_MIMES, FEEDBACK_CATEGORIES, FEEDBACK_STATUSES, PLAZA_TOPICS } from './types';
 
 /**
- * Atomic 0600 file persistence for the built-in team Product Feedback Board:
- * - Items JSON: `DATA_DIR/lmc-feedback.json` (max 1,000 items; prunes oldest closed items first)
+ * Atomic 0600 file persistence for Yulor Community (Plaza BBS + Product Feedback Board):
+ * - Items JSON: `DATA_DIR/lmc-feedback.json` (max 2,000 items; prunes oldest closed/uncurated items first)
  * - Image attachments: `DATA_DIR/lmc-feedback-attachments/<fileName>` (0600, validated magic bytes)
  */
 
-export const MAX_FEEDBACK_ITEMS = 1_000;
+export const MAX_FEEDBACK_ITEMS = 2_000;
 export const MAX_FEEDBACK_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_FEEDBACK_ATTACHMENTS_PER_ITEM = 6;
 export const MAX_FEEDBACK_TOTAL_ATTACHMENT_BYTES = 2 * 1024 * 1024 * 1024;
-export const MAX_FEEDBACK_COMMENTS_PER_ITEM = 100;
+export const MAX_FEEDBACK_COMMENTS_PER_ITEM = 200;
+export const MAX_PINNED_PLAZA_POSTS = 5;
 export const SAFE_ATTACHMENT_NAME_RE = /^[A-Za-z0-9_-]{8,64}\.(png|jpg|webp)$/;
 
-const VALID_CATEGORY_SET = new Set<string>(FEEDBACK_CATEGORIES);
+const VALID_BOARD_SET = new Set<string>(COMMUNITY_BOARDS);
+const VALID_FEEDBACK_CATEGORY_SET = new Set<string>(FEEDBACK_CATEGORIES);
+const VALID_PLAZA_TOPIC_SET = new Set<string>(PLAZA_TOPICS);
 const VALID_STATUS_SET = new Set<string>(FEEDBACK_STATUSES);
 const VALID_MIME_SET = new Set<string>(FEEDBACK_ATTACHMENT_MIMES);
 
@@ -54,17 +57,37 @@ function sanitizeStoredItem(raw: unknown): FeedbackItemRecord | null {
     if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
     if (typeof obj.authorAccountId !== 'string' || !obj.authorAccountId.trim()) return null;
     if (typeof obj.title !== 'string' || !obj.title.trim()) return null;
-    const category = typeof obj.category === 'string' && VALID_CATEGORY_SET.has(obj.category)
-        ? obj.category as FeedbackItemRecord['category']
-        : 'other';
-    const status = typeof obj.status === 'string' && VALID_STATUS_SET.has(obj.status)
-        ? obj.status as FeedbackItemRecord['status']
-        : 'open';
+    const board: CommunityBoard = typeof obj.board === 'string' && VALID_BOARD_SET.has(obj.board)
+        ? obj.board as CommunityBoard
+        : 'feedback';
+    const category: CommunityCategory = board === 'plaza'
+        ? (typeof obj.category === 'string' && VALID_PLAZA_TOPIC_SET.has(obj.category)
+            ? obj.category as CommunityCategory
+            : 'share')
+        : (typeof obj.category === 'string' && VALID_FEEDBACK_CATEGORY_SET.has(obj.category)
+            ? obj.category as CommunityCategory
+            : 'other');
+    const status = board === 'plaza'
+        ? 'open'
+        : (typeof obj.status === 'string' && VALID_STATUS_SET.has(obj.status)
+            ? obj.status as FeedbackItemRecord['status']
+            : 'open');
     const createdAt = coerceTimestamp(obj.createdAt, 0);
     const updatedAt = coerceTimestamp(obj.updatedAt, createdAt);
     const statusUpdatedAt = obj.statusUpdatedAt === null || obj.statusUpdatedAt === undefined
         ? null
         : coerceTimestamp(obj.statusUpdatedAt, createdAt);
+    const pinned = board === 'plaza' && obj.pinned === true;
+    const pinnedAt = pinned && obj.pinnedAt !== null && obj.pinnedAt !== undefined
+        ? coerceTimestamp(obj.pinnedAt, updatedAt)
+        : (pinned ? updatedAt : null);
+    const featured = board === 'plaza' && obj.featured === true;
+    const featuredAt = featured && obj.featuredAt !== null && obj.featuredAt !== undefined
+        ? coerceTimestamp(obj.featuredAt, updatedAt)
+        : (featured ? updatedAt : null);
+    const featuredBy = featured && typeof obj.featuredBy === 'string' && obj.featuredBy.trim()
+        ? obj.featuredBy
+        : null;
 
     const attachments: FeedbackAttachmentRecord[] = [];
     if (Array.isArray(obj.attachments)) {
@@ -112,8 +135,13 @@ function sanitizeStoredItem(raw: unknown): FeedbackItemRecord | null {
                 id: rec.id,
                 authorAccountId: rec.authorAccountId,
                 authorName: typeof rec.authorName === 'string' && rec.authorName.trim() ? rec.authorName : rec.authorAccountId.slice(0, 8),
+                authorDepartment: typeof rec.authorDepartment === 'string' && rec.authorDepartment.trim() ? rec.authorDepartment : null,
                 body: rec.body,
                 isOfficial: rec.isOfficial === true,
+                replyToCommentId: typeof rec.replyToCommentId === 'string' && rec.replyToCommentId.trim() ? rec.replyToCommentId : null,
+                replyToAuthorName: typeof rec.replyToAuthorName === 'string' && rec.replyToAuthorName.trim() ? rec.replyToAuthorName : null,
+                replyToAuthorDepartment: typeof rec.replyToAuthorDepartment === 'string' && rec.replyToAuthorDepartment.trim() ? rec.replyToAuthorDepartment : null,
+                replyToExcerpt: typeof rec.replyToExcerpt === 'string' && rec.replyToExcerpt.trim() ? rec.replyToExcerpt : null,
                 createdAt: coerceTimestamp(rec.createdAt, createdAt),
             });
             if (comments.length >= MAX_FEEDBACK_COMMENTS_PER_ITEM) break;
@@ -135,6 +163,7 @@ function sanitizeStoredItem(raw: unknown): FeedbackItemRecord | null {
 
     return {
         id: obj.id,
+        board,
         authorAccountId: obj.authorAccountId,
         authorName: typeof obj.authorName === 'string' && obj.authorName.trim() ? obj.authorName : obj.authorAccountId.slice(0, 8),
         authorDepartment: typeof obj.authorDepartment === 'string' && obj.authorDepartment.trim() ? obj.authorDepartment : null,
@@ -148,6 +177,11 @@ function sanitizeStoredItem(raw: unknown): FeedbackItemRecord | null {
         comments,
         fixedInVersion: typeof obj.fixedInVersion === 'string' && obj.fixedInVersion.trim() ? obj.fixedInVersion : null,
         adminNote: typeof obj.adminNote === 'string' && obj.adminNote.trim() ? obj.adminNote : null,
+        pinned,
+        pinnedAt,
+        featured,
+        featuredAt,
+        featuredBy,
         createdAt,
         updatedAt,
         statusUpdatedAt,
@@ -160,7 +194,7 @@ let cachedFileState: {
     mtimeMs: number;
     size: number;
     items: FeedbackItemRecord[];
-    attachmentIndex: Map<string, FeedbackAttachmentRecord>;
+    attachmentIndex: Map<string, { attachment: FeedbackAttachmentRecord; board: CommunityBoard }>;
 } | null = null;
 
 function cloneItems(items: readonly FeedbackItemRecord[]): FeedbackItemRecord[] {
@@ -173,17 +207,22 @@ function cloneItems(items: readonly FeedbackItemRecord[]): FeedbackItemRecord[] 
     }));
 }
 
-function buildAttachmentIndex(items: readonly FeedbackItemRecord[]): Map<string, FeedbackAttachmentRecord> {
-    const map = new Map<string, FeedbackAttachmentRecord>();
+function buildAttachmentIndex(
+    items: readonly FeedbackItemRecord[],
+): Map<string, { attachment: FeedbackAttachmentRecord; board: CommunityBoard }> {
+    const map = new Map<string, { attachment: FeedbackAttachmentRecord; board: CommunityBoard }>();
     for (const item of items) {
         for (const att of item.attachments) {
-            map.set(att.fileName, att);
+            map.set(att.fileName, { attachment: att, board: item.board });
         }
     }
     return map;
 }
 
-function loadItemsCached(): { items: FeedbackItemRecord[]; attachmentIndex: Map<string, FeedbackAttachmentRecord> } {
+function loadItemsCached(): {
+    items: FeedbackItemRecord[];
+    attachmentIndex: Map<string, { attachment: FeedbackAttachmentRecord; board: CommunityBoard }>;
+} {
     const filePath = storeFilePath();
     if (!existsSync(filePath)) {
         cachedFileState = null;
@@ -295,14 +334,35 @@ export const feedbackStore = {
         items.push(item);
         const evictedAttachments: FeedbackAttachmentRecord[] = [];
         while (items.length > MAX_FEEDBACK_ITEMS) {
-            // Prune oldest closed item first; fall back to oldest item overall.
+            // Prune order: (1) oldest closed feedback, (2) oldest uncurated plaza post (so chatter never evicts open bugs),
+            // (3) oldest uncurated feedback item, (4) oldest overall.
             let pruneIdx = -1;
             let oldestClosedAt = Number.POSITIVE_INFINITY;
             for (let i = 0; i < items.length - 1; i++) {
                 const candidate = items[i];
-                if ((candidate.status === 'resolved' || candidate.status === 'wont_fix') && candidate.updatedAt < oldestClosedAt) {
+                if (candidate.board === 'feedback' && (candidate.status === 'resolved' || candidate.status === 'wont_fix') && candidate.updatedAt < oldestClosedAt) {
                     oldestClosedAt = candidate.updatedAt;
                     pruneIdx = i;
+                }
+            }
+            if (pruneIdx < 0) {
+                let oldestPlazaAt = Number.POSITIVE_INFINITY;
+                for (let i = 0; i < items.length - 1; i++) {
+                    const candidate = items[i];
+                    if (candidate.board === 'plaza' && !candidate.pinned && !candidate.featured && candidate.updatedAt < oldestPlazaAt) {
+                        oldestPlazaAt = candidate.updatedAt;
+                        pruneIdx = i;
+                    }
+                }
+            }
+            if (pruneIdx < 0) {
+                let oldestUncuratedAt = Number.POSITIVE_INFINITY;
+                for (let i = 0; i < items.length - 1; i++) {
+                    const candidate = items[i];
+                    if (!candidate.pinned && !candidate.featured && candidate.updatedAt < oldestUncuratedAt) {
+                        oldestUncuratedAt = candidate.updatedAt;
+                        pruneIdx = i;
+                    }
                 }
             }
             if (pruneIdx < 0) pruneIdx = 0;
@@ -337,7 +397,7 @@ export const feedbackStore = {
         return dir;
     },
 
-    findAttachment(fileName: string): FeedbackAttachmentRecord | null {
+    findAttachment(fileName: string): { attachment: FeedbackAttachmentRecord; board: CommunityBoard } | null {
         if (!SAFE_ATTACHMENT_NAME_RE.test(fileName) || basename(fileName) !== fileName) {
             return null;
         }

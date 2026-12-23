@@ -440,6 +440,7 @@ describe('honors catalog, store, and routes', () => {
             pointsShopEnabled: false,
             holidayFramesEnabled: false,
             feedbackBoardEnabled: false,
+            communityPlazaEnabled: false,
             marketplaceCommentsEnabled: false,
         });
         const writeCorrupt = await app.inject({

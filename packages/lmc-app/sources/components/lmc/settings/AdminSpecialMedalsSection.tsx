@@ -35,6 +35,7 @@ const SWITCHES: Array<{ key: keyof CommunityFeaturesConfig; label: (copy: HonorC
     { key: 'holidayFramesEnabled', label: (copy) => copy.switchHoliday },
     { key: 'feedbackBoardEnabled', label: (copy) => copy.switchFeedback },
     { key: 'marketplaceCommentsEnabled', label: (copy) => copy.switchMarketplaceComments },
+    { key: 'communityPlazaEnabled', label: (copy) => copy.switchPlaza },
 ];
 
 const allSwitches = (on: boolean): CommunityFeaturesConfig => ({
@@ -45,6 +46,7 @@ const allSwitches = (on: boolean): CommunityFeaturesConfig => ({
     holidayFramesEnabled: on,
     feedbackBoardEnabled: on,
     marketplaceCommentsEnabled: on,
+    communityPlazaEnabled: on,
 });
 
 type Run = (action: () => Promise<unknown>) => Promise<boolean>;

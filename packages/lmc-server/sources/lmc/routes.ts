@@ -41,6 +41,8 @@ import { registerMissionRoutes } from './missions/routes';
 import { registerVoiceRoutes } from './voice/routes';
 import { registerNotificationRoutes } from './notifications/routes';
 import {
+    notifyCommunityPostFeatured,
+    notifyCommunityPostReply,
     notifyFeedbackProgress,
     notifyMarketplaceComment,
     notifyMarketplacePendingReview,
@@ -1337,9 +1339,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             return rows.map((acct) => ({ id: acct.id, displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || acct.username?.trim() || acct.id.slice(0, 8), department: departments?.get(acct.id) ? { topDeptName: departments.get(acct.id)!.topDeptName } : null }));
         },
         onCreated: async (item) => {
+            if (item.board !== 'feedback') return;
             await notifyNewProductFeedback(createUnifiedNotifierDeps(), {
                 authorAccountId: item.authorAccountId,
-                category: item.category,
+                category: item.category as 'ux' | 'bug' | 'feature' | 'other',
                 title: item.title,
                 description: item.description,
                 authorName: item.authorName,
@@ -1366,6 +1369,25 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 kind: 'official_comment',
                 status: item.status,
                 noteOrComment: commentBody,
+            });
+        },
+        onCommentReply: async ({ actorAccountId, actorName, actorDepartment, item, commentBody, replyToAuthorAccountId }) => {
+            await notifyCommunityPostReply(createUnifiedNotifierDeps(), {
+                board: item.board,
+                actorAccountId,
+                actorName,
+                actorDepartment,
+                authorAccountId: item.authorAccountId,
+                replyToAuthorAccountId,
+                title: item.title,
+                commentBody,
+            });
+        },
+        onFeatured: async ({ actorAccountId, item }) => {
+            await notifyCommunityPostFeatured(createUnifiedNotifierDeps(), {
+                actorAccountId,
+                authorAccountId: item.authorAccountId,
+                title: item.title,
             });
         },
         onMutated: async () => {

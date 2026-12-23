@@ -75,6 +75,9 @@ export interface EcosystemScoreInput {
     feedbackAdoptedCount?: number;
     feedbackResolvedCount?: number;
     feedbackSupporters?: number;
+    plazaPostsCount?: number;
+    plazaFeaturedCount?: number;
+    plazaLikes?: number;
 }
 export interface EcosystemScoreParts {
     published: number;
@@ -83,6 +86,7 @@ export interface EcosystemScoreParts {
     invocations: number;
     likes: number;
     feedback?: number;
+    plaza?: number;
 }
 
 export interface LeaderboardInputs {

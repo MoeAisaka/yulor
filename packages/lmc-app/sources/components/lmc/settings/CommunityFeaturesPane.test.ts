@@ -49,7 +49,7 @@ vi.mock('../honors/ProfileBannerArt', () => ({ ProfileBannerArt: 'ProfileBannerA
 
 import { CommunityFeaturesPane } from './CommunityFeaturesPane';
 
-const config = { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true };
+const config = { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true };
 const frameItem = (id: string, cost: number, owned = false) => ({
     id: `shop_item:${id}`, kind: 'frame', cost, owned, cosmeticId: `shop:frame_${id}`, nameZh: id, nameEn: id, descriptionZh: '', descriptionEn: '',
 });

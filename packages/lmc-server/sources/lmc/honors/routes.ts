@@ -169,6 +169,7 @@ const updateCommunityConfigSchema = z.object({
     pointsShopEnabled: z.boolean().optional(),
     holidayFramesEnabled: z.boolean().optional(),
     feedbackBoardEnabled: z.boolean().optional(),
+    communityPlazaEnabled: z.boolean().optional(),
     marketplaceCommentsEnabled: z.boolean().optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, {
     message: 'At least one community feature flag must be provided',
