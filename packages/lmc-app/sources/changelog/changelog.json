@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.126 — 精简积分商店卡片胶囊标签并优化长称号移动端单行预览",
+  "latestTitle": "Yulor 2.10.127 — 个人自定义称号上限收紧至 6 字以内",
   "entries": [
+    {
+      "title": "Yulor 2.10.127 — 个人自定义称号上限收紧至 6 字以内",
+      "summary": "2026-12-23 · 将积分商店「个人定制」称号的长度上限由 16 字收紧至 6 字以内（2–6 字），确保在名片、天梯榜、社区帖子与评论区里始终单行紧凑美观（`lmc-server` + `lmc-app` 同步更新，零数据库迁移）：服务端 `CUSTOM_MEMBER_TITLE_MAX_LEN` 调整为 `6`，并在接口校验与存储写路径双重拒绝超长提交（同时保留 `LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN = 16` 无损兼容已落盘的历史定制称号）；前端计数器、占位提示与双语使用指南自动同步为 2–6 字。",
+      "markdown": "- **服务端个人定制称号 6 字上限（`lmc-server/sources/lmc/honors/{catalog,store,honors.spec}.ts`）**：\n  - 将 `CUSTOM_MEMBER_TITLE_MAX_LEN` 收紧至 `6` 并通过 `/v1/lmc/honors/me` `customSlots.titleMaxLen` 下发；写路径 `redeemCustomTitle` 改先规整再判长、严格返回 `400 invalid_custom_title`，读路径保留 `LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN = 16` 避免截断已兑换的旧称号。\n- **前端与双语指南同步（`lmc-app/sources/components/lmc/{honors/honors.test,wiki/wikiCatalog}.ts`）**：\n  - `PersonalCustomShop` 自动读取服务端 `titleMaxLen: 6` 更新输入框提示与 `n/6` 计数校验，同步更新双语 Wiki 与单测。\n- **验证**：`lmc-server`（`tsc --noEmit` + `honors.spec.ts` 全通含超 6 字拒收用例）、`lmc-app`（`tsc --noEmit` + `honors.test.ts` + `wikiCatalog.test.ts` 全通）与隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.126 — 精简积分商店卡片胶囊标签并优化长称号移动端单行预览",
       "summary": "2026-12-23 · 精简积分商店商品卡片的视觉噪音，让画面更聚焦装扮本身（纯前端 `lmc-app` 更新，零服务端与数据库变更）：移除头像框、名片横幅与称号卡片标题旁暂不需要的系列/稀有度胶囊标签（保留后端数据字段便于后续按需复用），避免窄屏双列卡片折行挤压简介；同时优化 `ShopItemPreview` 对较长称号牌匾的自适应尺寸，避免在手机双列网格里出现尾字孤立换行。",

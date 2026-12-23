@@ -222,7 +222,7 @@ describe('PersonalCustomShop', () => {
         highestTierLevel: 2,
         wallet: { availablePoints: points, earnedPoints: points, spentPoints: 0 },
         cosmetics: { frameId: 'auto', titleId: null, bannerId: null, ...cosmetics },
-        customSlots: { titleCost: 1000, bannerCost: 1000, titleMinLen: 2, titleMaxLen: 16, customTitle: null, customBanner: null, ...slots },
+        customSlots: { titleCost: 1000, bannerCost: 1000, titleMinLen: 2, titleMaxLen: 6, customTitle: null, customBanner: null, ...slots },
     });
     const run = async (action: () => Promise<unknown>) => { try { await action(); } catch { /* the pane shows the error */ } };
     const shop = (myHonors: object, extra: object = {}) => {
@@ -248,23 +248,23 @@ describe('PersonalCustomShop', () => {
         expect(ui.node('community-custom-title-buy').props).toMatchObject({ accessibilityLabel: 'Customize · 1000 pts', disabled: true });
         await ui.type(' N ');
         expect(ui.node('community-custom-title-buy').props.disabled).toBe(true);
-        await ui.type('  Night   pilot ');
-        expect(ui.node('community-custom-title-preview').props.children).toBe('Night pilot');
+        await ui.type('  Hi   yo ');
+        expect(ui.node('community-custom-title-preview').props.children).toBe('Hi yo');
         await ui.press('community-custom-title-buy');
         expect(spies.buyTitle).not.toHaveBeenCalled();
         await ui.press('community-custom-title-confirm-cancel');
         expect(byId(ui.tree, 'community-custom-title-confirm')).toHaveLength(0);
         await ui.press('community-custom-title-buy');
         await ui.press('community-custom-title-confirm-buy');
-        expect(spies.buyTitle).toHaveBeenCalledWith('Night pilot');
+        expect(spies.buyTitle).toHaveBeenCalledWith('Hi yo');
         expect(ui.node('community-custom-title-input').props.value).toBe('');
     });
 
     it('rejects a title that is too long or unchanged', async () => {
-        const ui = shop(honors(1500, { customTitle: { text: 'Night pilot', updatedAt: 1 } }));
-        await ui.type('x'.repeat(17));
+        const ui = shop(honors(1500, { customTitle: { text: 'Pilot', updatedAt: 1 } }));
+        await ui.type('x'.repeat(7));
         expect(ui.node('community-custom-title-buy').props.disabled).toBe(true);
-        await ui.type('Night pilot');
+        await ui.type('Pilot');
         expect(ui.node('community-custom-title-buy').props.disabled).toBe(true);
         expect(ui.node('community-custom-title-count').props.children).toBe('Same as your current custom title');
     });
@@ -272,18 +272,18 @@ describe('PersonalCustomShop', () => {
     it('warns that the single slot is replaced, and keeps the draft when the purchase fails', async () => {
         spies.buyTitle.mockRejectedValue(new Error('refused'));
         const ui = shop(honors(1000, { customTitle: { text: 'Old', updatedAt: 1 } }));
-        await ui.type('Brand new');
+        await ui.type('Fresh');
         expect(ui.node('community-custom-title-buy').props.accessibilityLabel).toBe('Replace · 1000 pts');
         await ui.press('community-custom-title-buy');
         expect(ui.node('community-custom-title-confirm').findByProps({ accessibilityRole: 'alert' }).props.children).toContain('replaces your current one');
         await ui.press('community-custom-title-confirm-buy');
         expect(spies.buyTitle).toHaveBeenCalledTimes(1);
-        expect(ui.node('community-custom-title-input').props.value).toBe('Brand new');
+        expect(ui.node('community-custom-title-input').props.value).toBe('Fresh');
     });
 
     it('blocks both purchases when points are short, but still lets an owned slot be equipped for free', async () => {
         const ui = shop(honors(999, { customTitle: { text: 'Old', updatedAt: 1 }, customBanner: { assetUrl: '/mine.png', updatedAt: 1 } }, { titleId: 'title:member_custom' }));
-        await ui.type('Brand new');
+        await ui.type('Fresh');
         await ui.press('community-custom-banner-pick');
         for (const id of ['community-custom-title-buy', 'community-custom-banner-buy']) {
             expect(ui.node(id).props).toMatchObject({ accessibilityLabel: '1 pts short', disabled: true });

@@ -69,7 +69,9 @@ export const CUSTOM_MEMBER_BANNER_ID = 'banner:member_custom' as const;
 export const CUSTOM_MEMBER_TITLE_COST = 1000;
 export const CUSTOM_MEMBER_BANNER_COST = 1000;
 export const CUSTOM_MEMBER_TITLE_MIN_LEN = 2;
-export const CUSTOM_MEMBER_TITLE_MAX_LEN = 16;
+export const CUSTOM_MEMBER_TITLE_MAX_LEN = 6;
+/** Preserves already-redeemed legacy custom titles (up to 16 chars) when reading persisted state. */
+export const LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN = 16;
 
 export type CustomFrameId = HonorFrameId | ShopFrameId | `shop:custom_frame_${string}`;
 export type PublicBannerId = ShopBannerId | `banner:custom_${string}` | typeof CUSTOM_MEMBER_BANNER_ID;

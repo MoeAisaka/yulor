@@ -851,6 +851,15 @@ describe('honors catalog, store, and routes', () => {
         expect(badTitle.statusCode).toBe(400);
         expect(badTitle.json().code).toBe('invalid_custom_title');
 
+        // Over 6 characters -> rejected 400 without charging points
+        const longTitle = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { text: '七个字以上的称号' },
+        });
+        expect(longTitle.statusCode).toBe(400);
+
         // Alice redeems her first custom title (1,000 pts)
         const title1 = await app.inject({
             method: 'POST',
@@ -973,6 +982,8 @@ describe('honors catalog, store, and routes', () => {
         expect(meRes.json().customSlots).toMatchObject({
             titleCost: 1000,
             bannerCost: 1000,
+            titleMinLen: 2,
+            titleMaxLen: 6,
             customTitle: { text: '需求终结者' },
             customBanner: { assetUrl: banner2Url },
         });

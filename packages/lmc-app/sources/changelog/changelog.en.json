@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.126 — Declutter Points Shop Card Pills & Improve Long Title Preview Fit",
+  "latestTitle": "Yulor 2.10.127 — Tighten Personal Custom Title Limit to 6 Characters Max",
   "entries": [
+    {
+      "title": "Yulor 2.10.127 — Tighten Personal Custom Title Limit to 6 Characters Max",
+      "summary": "2026-12-23 · Tightens the Points Shop Personal Custom Title limit from 16 down to 6 characters (2–6 characters) so member titles stay crisp and single-line across mini cards, leaderboards, and community threads (`lmc-server` + `lmc-app`; zero database migrations): updates `CUSTOM_MEMBER_TITLE_MAX_LEN` to `6` with strict rejection at both route and store write paths while keeping `LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN = 16` for lossless reads of previously redeemed titles, and updates live counters, placeholders, tests, and bilingual Wiki copy.",
+      "markdown": "- **Server 6-character custom title cap (`lmc-server/sources/lmc/honors/{catalog,store,honors.spec}.ts`)**:\n  - Lowers `CUSTOM_MEMBER_TITLE_MAX_LEN` to `6` (propagated via `/v1/lmc/honors/me` `customSlots.titleMaxLen`), rejects over-length titles with `400` in both route schema and `redeemCustomTitle` without silent truncation, and preserves previously saved legacy titles up to 16 characters via `LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN`.\n- **Frontend tests & bilingual Wiki sync (`lmc-app/sources/components/lmc/{honors/honors.test,wiki/wikiCatalog}.ts`)**:\n  - Updates `PersonalCustomShop` unit tests and bilingual Wiki guides to 2–6 characters (UI counters and placeholders adapt dynamically from `customSlots.titleMaxLen`).\n- **Verification**: `lmc-server` (`tsc --noEmit` + `honors.spec.ts` including >6-char rejection), `lmc-app` (`tsc --noEmit` + `honors.test.ts` + `wikiCatalog.test.ts`), and privacy scan (0 hits) all pass."
+    },
     {
       "title": "Yulor 2.10.126 — Declutter Points Shop Card Pills & Improve Long Title Preview Fit",
       "summary": "2026-12-23 · Simplifies Points Shop cards for a cleaner storefront layout (frontend-only `lmc-app` update; zero server or database changes): removes the unused series/rarity pill tags next to item titles on frame, banner, and title cards (retaining backend metadata for future use) to keep narrow two-column mobile cards clean and prevent description truncation, and steps long title plaques (7+ characters) down to the compact badge scale inside `ShopItemPreview` so mobile two-column previews stay on a single crisp line.",

@@ -30,6 +30,7 @@ import {
     isFreePublicFrameId,
     isValidBannerId,
     isValidPublicFrameId,
+    LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN,
     MAX_CUSTOM_MEDALS,
     MAX_CUSTOM_SHOP_ITEMS,
     MAX_SHOP_ITEM_COST,
@@ -497,7 +498,7 @@ function sanitizeStoredMember(raw: unknown): StoredMemberHonorRecord {
 
     if (obj.customTitle && typeof obj.customTitle === 'object' && !Array.isArray(obj.customTitle)) {
         const ct = obj.customTitle as Record<string, unknown>;
-        const text = typeof ct.text === 'string' ? cleanHonorText(ct.text, CUSTOM_MEMBER_TITLE_MAX_LEN) : '';
+        const text = typeof ct.text === 'string' ? cleanHonorText(ct.text, LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN) : '';
         if (text.length >= CUSTOM_MEMBER_TITLE_MIN_LEN) {
             base.customTitle = {
                 text,
@@ -1135,7 +1136,7 @@ export const honorStore = {
         if (!existing.communityConfig.honorsEnabled || !existing.communityConfig.pointsShopEnabled) {
             throw new AccessError(403, 'feature_disabled', '管理员已关闭积分兑换商店');
         }
-        const cleaned = cleanHonorText(input.text, CUSTOM_MEMBER_TITLE_MAX_LEN);
+        const cleaned = cleanHonorText(input.text, 256);
         if (cleaned.length < CUSTOM_MEMBER_TITLE_MIN_LEN || cleaned.length > CUSTOM_MEMBER_TITLE_MAX_LEN) {
             throw new AccessError(
                 400,
