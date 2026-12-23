@@ -7,6 +7,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { canOpenInNewTab } from '@/utils/lmc/openInNewTab';
+import { copyTextToClipboard } from '@/utils/lmc/sessionFileUrl';
 import { useLocalSettingMutable, useSession } from '@/sync/storage';
 import {
     closeBrowserHandoff,
@@ -649,6 +651,37 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
         </Pressable>
     );
 
+    const activeTabUrl = tabs.find((tab) => tab.active)?.url ?? '';
+    const loadedBrowserUrl = activeTabUrl || handoffMeta?.url || urlDraft;
+    const cleanShareableUrl = /^https?:\/\//i.test(loadedBrowserUrl.trim()) ? loadedBrowserUrl.trim() : null;
+    const copyUrlButtonEl = cleanShareableUrl ? (
+        <PaneIconButton
+            testID="remote-browser-copy-url"
+            icon="copy-outline"
+            size={15}
+            label={t('lmc.savedFiles.copyLink')}
+            onPress={() => {
+                void copyTextToClipboard(cleanShareableUrl).then((ok) => {
+                    if (ok) showToast(t('lmc.savedFiles.linkCopiedNotice'));
+                });
+            }}
+        />
+    ) : null;
+
+    const openExternalTabButtonEl = cleanShareableUrl && canOpenInNewTab() ? (
+        <PaneIconButton
+            testID="remote-browser-open-tab"
+            icon="open-outline"
+            size={15}
+            label={t('lmc.workspace.openInNewTab')}
+            onPress={() => {
+                if (typeof window !== 'undefined') {
+                    window.open(cleanShareableUrl, '_blank', 'noopener,noreferrer');
+                }
+            }}
+        />
+    ) : null;
+
     const designModeButtonEl = (
         <Pressable
             testID="remote-browser-design-mode-toggle"
@@ -743,6 +776,8 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                         <PaneToolbarRow>
                             {urlInputEl}
                             {goButtonEl}
+                            {copyUrlButtonEl}
+                            {openExternalTabButtonEl}
                             {closeButtonEl}
                         </PaneToolbarRow>
                         <PaneToolbarRow style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
@@ -762,6 +797,8 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                         {navButtons}
                         {urlInputEl}
                         {goButtonEl}
+                        {copyUrlButtonEl}
+                        {openExternalTabButtonEl}
                         {!showTabStrip && newTabButtonEl}
                         {privacyButtonEl}
                         {designModeButtonEl}

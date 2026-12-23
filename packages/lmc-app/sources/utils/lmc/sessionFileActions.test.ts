@@ -136,3 +136,18 @@ describe('chooseSessionFile with a file that is gone', () => {
         expect(modalAlert).toHaveBeenCalledWith('lmc.resources.operationFailed', 'Access denied');
     });
 });
+
+describe('chooseSessionFile HTML quick actions', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        platform.OS = 'web';
+        session.current = { metadata: { path: '/repo', os: 'darwin' } };
+    });
+
+    it('surfaces new-tab and copy-preview-link actions at the top for html files on web', () => {
+        vi.stubGlobal('window', { location: { origin: 'https://example.test' }, open: vi.fn() });
+        chooseSessionFile({ sessionId: 's1', path: '/repo/demo/index.html' });
+        expect(keys().slice(0, 2)).toEqual(['new-tab', 'copy-preview-link']);
+        vi.unstubAllGlobals();
+    });
+});

@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors, withAlpha } from '@/components/lmc/lmcColors';
+import { HorizontalScrollRail } from '@/components/lmc/HorizontalScrollRail';
 import { t } from '@/text';
 import {
     LEADERBOARD_BOARDS,
@@ -94,9 +95,9 @@ export const DimensionCards = React.memo(function DimensionCards({ cards, value,
         return <View testID="leaderboard-board" accessibilityRole="tablist" style={styles.wrapGrid}>{content}</View>;
     }
     return (
-        <ScrollView testID="leaderboard-board" accessibilityRole="tablist" horizontal showsHorizontalScrollIndicator={false} style={styles.stripScroll} contentContainerStyle={styles.strip}>
+        <HorizontalScrollRail testID="leaderboard-board" accessibilityRole="tablist" containerStyle={styles.stripScroll} style={styles.stripScroll} contentContainerStyle={styles.strip}>
             {content}
-        </ScrollView>
+        </HorizontalScrollRail>
     );
 });
 

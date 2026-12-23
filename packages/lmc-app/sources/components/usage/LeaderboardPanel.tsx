@@ -13,6 +13,7 @@ import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { StableTabLabel } from './leaderboard/StableTabLabel';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { UtilityDialog } from '@/components/lmc/UtilityDialog';
+import { HorizontalScrollRail } from '@/components/lmc/HorizontalScrollRail';
 import { playListSwap } from '@/utils/lmc/sessionListMotion';
 import {
     applyCheerResult,
@@ -531,7 +532,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
             </View>
 
             {departments.length > 1 ? (
-                <ScrollView testID="leaderboard-departments" horizontal showsHorizontalScrollIndicator={false} style={styles.horizontalScroll} contentContainerStyle={styles.chips}>
+                <HorizontalScrollRail testID="leaderboard-departments" containerStyle={styles.horizontalScroll} style={styles.horizontalScroll} contentContainerStyle={styles.chips} activeTestID={`leaderboard-department-${topDeptId ?? 'all'}`}>
                     {[{ topDeptId: null as string | null, label: t('lmc.leaderboard.allDepartments'), count: data?.totalMembers ?? 0 },
                         ...departments.map((dept) => ({
                             topDeptId: dept.topDeptId as string | null,
@@ -542,6 +543,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                         return (
                             <Pressable
                                 key={chip.topDeptId ?? '__all__'}
+                                testID={`leaderboard-department-${chip.topDeptId ?? 'all'}`}
                                 accessibilityRole="button"
                                 accessibilityState={{ selected: active }}
                                 accessibilityLabel={`${chip.label} · ${t('lmc.leaderboard.memberCount', { count: chip.count })}`}
@@ -553,7 +555,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                             </Pressable>
                         );
                     })}
-                </ScrollView>
+                </HorizontalScrollRail>
             ) : null}
 
             {failed && !data ? (
@@ -712,7 +714,7 @@ const styles = StyleSheet.create(() => ({
     segment: { height: 28, paddingHorizontal: 12, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
     segmentText: { fontSize: 13, lineHeight: 18, ...Typography.default() },
     formulaButton: { width: 32, height: 32, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-    chips: { gap: 4, paddingRight: 4 },
+    chips: { gap: 4 },
     horizontalScroll: { flexGrow: 0, flexShrink: 0, width: '100%' },
     chip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 30, paddingHorizontal: 10, borderRadius: 8 },
     chipText: { fontSize: 13, lineHeight: 18, maxWidth: 180, ...Typography.default() },

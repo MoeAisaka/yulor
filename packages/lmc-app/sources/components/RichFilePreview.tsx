@@ -168,7 +168,7 @@ function htmlModeCopy() {
         : { mode: 'Preview mode', interactive: 'Interactive', static: 'Static', externalHint: 'Local interactive scripts are active in an isolated sandbox; external script requests are blocked.' };
 }
 
-function HtmlPreview({ source, name, theme, fill }: { source: string; name: string; theme: Theme; fill: boolean }) {
+function HtmlPreview({ source, name, theme, fill, notice, actions }: { source: string; name: string; theme: Theme; fill: boolean; notice?: string | null; actions?: React.ReactNode }) {
     const copy = getV280CopyA(getCurrentLanguage()).preview;
     const modeCopy = htmlModeCopy();
     const [mode, setMode] = React.useState<'interactive' | 'static'>('interactive');
@@ -182,27 +182,28 @@ function HtmlPreview({ source, name, theme, fill }: { source: string; name: stri
         // Inline style is allowed by the preview CSP; scripts and network stay blocked.
         return page.replace('</head>', '<style>:root{color-scheme:dark}html,body{background:#111111;color:#EDEDED}</style></head>');
     }, [source, canvas, interactive]);
-    const showExternalHint = React.useMemo(() => interactive && detectExternalScriptRefs(source), [interactive, source]);
+    const showExternalHint = React.useMemo(() => interactive && !notice && detectExternalScriptRefs(source), [interactive, notice, source]);
     const dark = canvas === 'dark';
     return <div style={{ display: 'flex', flexDirection: 'column', height: fill ? '100%' : undefined, minHeight: 0 }}>
         <Toolbar theme={theme}>
             <Segmented theme={theme} label={modeCopy.mode} value={mode} onChange={setMode} options={[{ id: 'interactive', label: modeCopy.interactive }, { id: 'static', label: modeCopy.static }]} />
             <Segmented theme={theme} label={copy.canvasLight} value={canvas} onChange={setCanvas} options={[{ id: 'light', label: copy.canvasLight }, { id: 'dark', label: copy.canvasDark }]} />
             <Segmented theme={theme} label={copy.viewportDesktop} value={viewport} onChange={setViewport} options={[{ id: 'desktop', label: copy.viewportDesktop }, { id: 'mobile', label: copy.viewportMobile }]} />
+            {actions ? <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>{actions}</div> : null}
         </Toolbar>
-        {showExternalHint && <div role="note" data-testid="html-preview-external-hint" style={{ fontSize: 12, lineHeight: '17px', color: theme.colors.textSecondary, padding: '0 2px 8px' }}>{modeCopy.externalHint}</div>}
+        {(notice || showExternalHint) && <div role="note" data-testid="html-preview-external-hint" style={{ fontSize: 12, lineHeight: '17px', color: theme.colors.textSecondary, padding: '0 2px 8px' }}>{notice || modeCopy.externalHint}</div>}
         <div style={{ flex: fill ? 1 : undefined, minHeight: 0, overflowX: 'auto', maxWidth: '100%' }}>
             {/* Never add allow-same-origin / allow-top-navigation / allow-popups: scripts must stay in an opaque origin. */}
             <iframe key={mode} srcDoc={doc} title={name} sandbox={interactive ? 'allow-scripts allow-forms' : ''} referrerPolicy="no-referrer" style={{
                 display: 'block', border: viewport === 'mobile' ? `1px solid ${lmcColors(theme).border}` : 0, borderRadius: viewport === 'mobile' ? 12 : 0,
                 width: viewport === 'mobile' ? 390 : '100%', maxWidth: viewport === 'mobile' ? 'none' : '100%', margin: '0 auto',
-                height: fill ? '100%' : 'min(60vh, 560px)', background: dark ? '#111111' : 'white',
+                height: fill ? '100%' : 'min(68vh, 620px)', background: dark ? '#111111' : 'white',
             }} />
         </div>
     </div>;
 }
 
-export function RichFilePreview({ file, name, fill = false }: { file: FilePreviewData; name: string; fill?: boolean }) {
+export function RichFilePreview({ file, name, fill = false, htmlNotice, htmlActions }: { file: FilePreviewData; name: string; fill?: boolean; htmlNotice?: string | null; htmlActions?: React.ReactNode }) {
     const { theme } = useUnistyles();
     const [mediaFailed, setMediaFailed] = React.useState(false);
     const table = React.useMemo(() => (file.kind === 'csv' || file.kind === 'tsv')
@@ -258,7 +259,7 @@ export function RichFilePreview({ file, name, fill = false }: { file: FilePrevie
         case 'pdf':
             return <PdfCanvasPreview url={file.url} blob={file.blob} name={name} fill={fill} />;
         case 'html':
-            return <HtmlPreview source={file.text} name={name} theme={theme} fill={fill} />;
+            return <HtmlPreview source={file.text} name={name} theme={theme} fill={fill} notice={htmlNotice} actions={htmlActions} />;
         case 'json':
             return <JsonPreview file={file} theme={theme} fill={fill} />;
         case 'xlsx':

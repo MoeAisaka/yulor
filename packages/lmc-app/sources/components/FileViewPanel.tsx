@@ -36,6 +36,14 @@ import { formatPreviewLimit, PSD_PREFIX_THUMBNAIL_BYTES, resolveFilePreviewLimit
 import { decodeTextBytes } from '@/utils/lmc/textBytes';
 import { isRichTextKind, type RichTextKind } from '@/utils/lmc/richTextKinds';
 import { formatSessionFileError, isMissingFileError } from '@/utils/lmc/sessionFileErrors';
+import { canOpenInNewTab } from '@/utils/lmc/openInNewTab';
+import { copySessionFilePreviewLink, openSessionFileInNewTab } from '@/utils/lmc/sessionFileUrl';
+import {
+    bundleWorkspaceHtml,
+    MAX_WORKSPACE_HTML_ASSET_BYTES,
+    revokeWorkspaceHtmlBundle,
+    type WorkspaceHtmlBundleResult,
+} from '@/utils/lmc/workspaceHtmlBundle';
 import { useWorkspaceBus } from '@/components/lmc/workspaceBusStore';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from '@/components/lmc/elevation';
@@ -86,6 +94,10 @@ interface FileViewPanelProps {
     draftKey?: string;
     /** Bumped by hosts that want the rendered preview back, e.g. reopening a delivered artifact. */
     previewRequestSeq?: number;
+    /** Optional explicit initial display mode (e.g. standalone `/session/:id/file?mode=code`). */
+    initialMode?: FileDisplayMode;
+    /** Hides the "Open in new tab" button when already hosted inside the standalone file tab. */
+    hideNewTabAction?: boolean;
 }
 
 /** Unsaved edits of unmounted panels; `baseHash` lets the conflict check catch later disk changes. */
@@ -184,6 +196,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     onDirtyChange,
     draftKey,
     previewRequestSeq,
+    initialMode,
+    hideNewTabAction,
 }: FileViewPanelProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -205,9 +219,10 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     // SVG is text: it reads like code and renders like a picture, so it gets both.
     const hasRichPreview = isMarkdown || previewKind === 'svg' || previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json' || isRichTextKind(previewKind);
 
-    const [displayMode, setDisplayMode] = React.useState<FileDisplayMode>(
-        hasRichPreview && !targetLine ? 'preview' : 'code',
-    );
+    const defaultDisplayMode: FileDisplayMode = initialMode
+        ? (initialMode === 'preview' && !hasRichPreview ? 'code' : initialMode)
+        : (hasRichPreview && !targetLine ? 'preview' : 'code');
+    const [displayMode, setDisplayMode] = React.useState<FileDisplayMode>(defaultDisplayMode);
     const [wordWrap, setWordWrap] = React.useState(false);
     const [reviewMode, setReviewMode] = React.useState(false);
     const [outlineOpen, setOutlineOpen] = React.useState(false);
@@ -290,7 +305,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         let cancelled = false;
         let previewToRevoke: FilePreviewData | undefined;
         setFileState({ kind: 'loading' });
-        setDisplayMode(hasRichPreview && !targetLine ? 'preview' : 'code');
+        setDisplayMode(defaultDisplayMode);
         setExternalChange(null);
         setShowConflictDiff(false);
         setSelection(null);
@@ -602,6 +617,21 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     const isLoaded = fileState.kind === 'loaded';
     const showDownload = fileState.kind === 'media' || (isLoaded && (['svg', 'html', 'csv', 'tsv'].includes(previewKind ?? '') || isRichTextKind(previewKind)));
     const isCodeView = displayMode === 'code' || displayMode === 'edit';
+    const isZh = getCurrentLanguage().toLowerCase().startsWith('zh');
+    const showExternalPreviewActions = Platform.OS === 'web' && (isLoaded || fileState.kind === 'media') && (previewKind === 'html' || hasRichPreview);
+    const previewLinkMode: 'preview' | 'code' = displayMode === 'code' || displayMode === 'edit' ? 'code' : 'preview';
+
+    const handleOpenInNewTab = React.useCallback(() => {
+        openSessionFileInNewTab(sessionId, filePath, { mode: previewLinkMode });
+    }, [sessionId, filePath, previewLinkMode]);
+
+    const handleCopyPreviewLink = React.useCallback(() => {
+        void copySessionFilePreviewLink(sessionId, filePath, { mode: previewLinkMode }).then((ok) => {
+            if (ok) {
+                showToast(isZh ? '已复制预览链接' : 'Preview link copied');
+            }
+        });
+    }, [sessionId, filePath, previewLinkMode, isZh]);
 
     React.useEffect(() => {
         if (!onHeaderRightSlotChange) return;
@@ -619,6 +649,8 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                 onSave={handleSave}
                 canWrite={canWrite}
                 onDownload={showDownload ? download : undefined}
+                onOpenNewTab={showExternalPreviewActions && !hideNewTabAction && canOpenInNewTab() ? handleOpenInNewTab : undefined}
+                onCopyPreviewLink={showExternalPreviewActions ? handleCopyPreviewLink : undefined}
                 outlineOpen={outlineOpen}
                 symbolCount={symbols.length}
                 onToggleOutline={() => setOutlineOpen((v) => !v)}
@@ -640,6 +672,10 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         canWrite,
         showDownload,
         download,
+        showExternalPreviewActions,
+        hideNewTabAction,
+        handleOpenInNewTab,
+        handleCopyPreviewLink,
         outlineOpen,
         symbols.length,
         wordWrap,
@@ -803,7 +839,18 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                 </View>
             ) : displayMode === 'preview' && previewKind === 'svg' ? (
                 <SvgTextPreview text={editContent} name={fileName} />
-            ) : displayMode === 'preview' && (previewKind === 'html' || previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json' || isRichTextKind(previewKind)) ? (
+            ) : displayMode === 'preview' && previewKind === 'html' ? (
+                <WorkspaceHtmlPreview
+                    sessionId={sessionId}
+                    filePath={filePath}
+                    sessionRoot={session?.metadata?.path}
+                    text={editContent}
+                    name={fileName}
+                    hideNewTabAction={hideNewTabAction}
+                    onOpenNewTab={handleOpenInNewTab}
+                    onCopyPreviewLink={handleCopyPreviewLink}
+                />
+            ) : displayMode === 'preview' && (previewKind === 'csv' || previewKind === 'tsv' || previewKind === 'json' || isRichTextKind(previewKind)) ? (
                 <SessionTextPreview kind={previewKind} text={editContent} name={fileName} bytes={hasChanges ? undefined : fileState.bytes} />
             ) : (
                 <View style={{ flex: 1, minHeight: 0 }}>
@@ -912,7 +959,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     );
 });
 
-function SessionTextPreview({ kind, text, name, bytes }: { kind: 'html' | 'csv' | 'tsv' | 'json' | RichTextKind; text: string; name: string; bytes?: Uint8Array }) {
+function SessionTextPreview({ kind, text, name, bytes }: { kind: 'csv' | 'tsv' | 'json' | RichTextKind; text: string; name: string; bytes?: Uint8Array }) {
     const file = React.useMemo<FilePreviewData>(() => {
         if (kind === 'json') {
             const lines = /\.jsonl$/i.test(name);
@@ -926,6 +973,142 @@ function SessionTextPreview({ kind, text, name, bytes }: { kind: 'html' | 'csv' 
         return { kind, text };
     }, [kind, text, name, bytes]);
     return <RichFilePreview file={file} name={name} fill />;
+}
+
+/**
+ * Bundles project-local relative CSS, JS, ES modules, images, and fonts for a
+ * workspace HTML file before handing it to `RichFilePreview`'s opaque-origin
+ * sandboxed iframe. Shows compact Copy-Link and Open-in-New-Tab actions in the
+ * HTML toolbar and revokes any created module `blob:` URLs cleanly.
+ */
+function WorkspaceHtmlPreview({
+    sessionId,
+    filePath,
+    sessionRoot,
+    text,
+    name,
+    hideNewTabAction,
+    onOpenNewTab,
+    onCopyPreviewLink,
+}: {
+    sessionId: string;
+    filePath: string;
+    sessionRoot?: string | null;
+    text: string;
+    name: string;
+    hideNewTabAction?: boolean;
+    onOpenNewTab: () => void;
+    onCopyPreviewLink: () => void;
+}) {
+    const { theme } = useUnistyles();
+    const zh = getCurrentLanguage().toLowerCase().startsWith('zh');
+    const [bundled, setBundled] = React.useState<WorkspaceHtmlBundleResult | null>(null);
+    const [resolving, setResolving] = React.useState(false);
+
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || typeof DOMParser === 'undefined') {
+            setBundled({ html: text, blobUrls: [], stats: { inlinedFiles: 0, missingLocalRefs: [], skippedLocalRefs: [], externalRefs: [] } });
+            return;
+        }
+        const controller = new AbortController();
+        let owned: WorkspaceHtmlBundleResult | null = null;
+        setResolving(true);
+
+        const readFileBytes = async (targetPath: string): Promise<Uint8Array | null> => {
+            if (controller.signal.aborted) return null;
+            try {
+                const chunks = await readWholeFile(sessionId, targetPath, MAX_WORKSPACE_HTML_ASSET_BYTES, () => controller.signal.aborted);
+                if (controller.signal.aborted) return null;
+                return joinBytes(chunks.map(decodeBase64ToBytes));
+            } catch {
+                return null;
+            }
+        };
+
+        void bundleWorkspaceHtml({
+            html: text,
+            htmlPath: filePath,
+            sessionRoot,
+            readFileBytes,
+            signal: controller.signal,
+        }).then((result) => {
+            if (controller.signal.aborted) {
+                revokeWorkspaceHtmlBundle(result);
+                return;
+            }
+            owned = result;
+            setBundled(result);
+            setResolving(false);
+        }).catch(() => {
+            if (!controller.signal.aborted) {
+                setBundled({ html: text, blobUrls: [], stats: { inlinedFiles: 0, missingLocalRefs: [], skippedLocalRefs: [], externalRefs: [] } });
+                setResolving(false);
+            }
+        });
+
+        return () => {
+            controller.abort();
+            if (owned) revokeWorkspaceHtmlBundle(owned);
+        };
+    }, [sessionId, filePath, sessionRoot, text]);
+
+    const file = React.useMemo<FilePreviewData>(
+        () => ({ kind: 'html', text: bundled?.html ?? text }),
+        [bundled?.html, text],
+    );
+
+    const htmlNotice = React.useMemo(() => {
+        if (resolving && !bundled) {
+            return zh ? '正在加载同项目本地样式、脚本与图片资源…' : 'Loading local stylesheets, scripts, and images…';
+        }
+        if (!bundled) return null;
+        const { missingLocalRefs, skippedLocalRefs, externalRefs } = bundled.stats;
+        const parts: string[] = [];
+        if (missingLocalRefs.length > 0) {
+            parts.push(zh
+                ? `有 ${missingLocalRefs.length} 个本地引用未找到`
+                : `${missingLocalRefs.length} local asset reference(s) not found`);
+        }
+        if (skippedLocalRefs.length > 0) {
+            parts.push(zh
+                ? `有 ${skippedLocalRefs.length} 个本地资源超出预览配额已跳过`
+                : `${skippedLocalRefs.length} local asset(s) skipped due to preview limits`);
+        }
+        if (externalRefs.length > 0) {
+            parts.push(zh
+                ? `安全沙箱已拦截 ${externalRefs.length} 个远程 CDN 资源请求`
+                : `Sandbox blocked ${externalRefs.length} remote CDN request(s)`);
+        }
+        return parts.length > 0 ? parts.join(zh ? '；' : '; ') : null;
+    }, [bundled, resolving, zh]);
+
+    const btnStyle: React.CSSProperties = {
+        minHeight: 28,
+        padding: '3px 10px',
+        borderRadius: 8,
+        border: `1px solid ${theme.colors.divider}`,
+        background: theme.colors.surface,
+        color: theme.colors.textSecondary,
+        cursor: 'pointer',
+        fontSize: 12,
+        fontFamily: 'inherit',
+        whiteSpace: 'nowrap',
+    };
+
+    const htmlActions = Platform.OS === 'web' ? (
+        <>
+            <button type="button" data-testid="html-copy-preview-link" onClick={onCopyPreviewLink} style={btnStyle}>
+                {zh ? '复制预览链接' : 'Copy link'}
+            </button>
+            {!hideNewTabAction && canOpenInNewTab() ? (
+                <button type="button" data-testid="html-open-new-tab" onClick={onOpenNewTab} style={btnStyle}>
+                    {zh ? '新标签页打开' : 'New tab'}
+                </button>
+            ) : null}
+        </>
+    ) : null;
+
+    return <RichFilePreview file={file} name={name} fill htmlNotice={htmlNotice} htmlActions={htmlActions} />;
 }
 
 /**
@@ -957,6 +1140,8 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
     onSave,
     canWrite,
     onDownload,
+    onOpenNewTab,
+    onCopyPreviewLink,
     outlineOpen,
     symbolCount,
     onToggleOutline,
@@ -979,6 +1164,8 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
     onSave: () => void;
     canWrite: boolean;
     onDownload?: () => void;
+    onOpenNewTab?: () => void;
+    onCopyPreviewLink?: () => void;
     outlineOpen: boolean;
     symbolCount: number;
     onToggleOutline: () => void;
@@ -989,6 +1176,7 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const zh = getCurrentLanguage().toLowerCase().startsWith('zh');
 
     const modeTabs: Array<{ key: FileDisplayMode; label: string }> = [];
     if (hasRichPreview) {
@@ -1052,6 +1240,28 @@ const FileHeaderRight = React.memo(function FileHeaderRight({
                     ]}
                 >
                     <Ionicons name="return-down-back-outline" size={16} color={wordWrap ? colors.brandInk : theme.colors.textSecondary} />
+                </Pressable>
+            )}
+            {onCopyPreviewLink && (
+                <Pressable
+                    testID="file-copy-preview-link"
+                    accessibilityRole="button"
+                    accessibilityLabel={zh ? '复制预览链接' : 'Copy preview link'}
+                    onPress={onCopyPreviewLink}
+                    style={styles.toolIconBtn}
+                >
+                    <Ionicons name="link-outline" size={16} color={theme.colors.textSecondary} />
+                </Pressable>
+            )}
+            {onOpenNewTab && (
+                <Pressable
+                    testID="file-open-new-tab"
+                    accessibilityRole="button"
+                    accessibilityLabel={zh ? '新标签页打开' : 'Open in new tab'}
+                    onPress={onOpenNewTab}
+                    style={styles.toolIconBtn}
+                >
+                    <Ionicons name="open-outline" size={16} color={theme.colors.textSecondary} />
                 </Pressable>
             )}
             {onDownload && (

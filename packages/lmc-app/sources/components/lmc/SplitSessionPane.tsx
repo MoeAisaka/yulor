@@ -4,6 +4,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { HorizontalScrollRail } from './HorizontalScrollRail';
 import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, t } from '@/text';
 import { useSession, useSessionGitStatusFiles } from '@/sync/storage';
@@ -319,10 +320,10 @@ function StageFilesTab({ sessionId, filePath }: { sessionId: string; filePath: s
     return (
         <View style={styles.body}>
             <View style={styles.fileSwitcher}>
-                <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
+                <HorizontalScrollRail
                     accessibilityLabel={copy.sessionFiles}
+                    containerStyle={{ flex: 1, minWidth: 0 }}
+                    activeTestID={current ? `stage-file-${current}` : undefined}
                     style={{ flex: 1, minWidth: 0 }}
                     contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                 >
@@ -356,7 +357,7 @@ function StageFilesTab({ sessionId, filePath }: { sessionId: string; filePath: s
                             </View>
                         );
                     })}
-                </ScrollView>
+                </HorizontalScrollRail>
                 <Pressable
                     testID="stage-files-quick-open"
                     accessibilityRole="button"

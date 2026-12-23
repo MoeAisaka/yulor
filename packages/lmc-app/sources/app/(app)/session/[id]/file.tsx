@@ -1,19 +1,23 @@
 import * as React from 'react';
 import { View, ScrollView, ActivityIndicator, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/components/StyledText';
 import { SimpleSyntaxHighlighter } from '@/components/SimpleSyntaxHighlighter';
+import { FileViewPanel, type FileDisplayMode } from '@/components/FileViewPanel';
 import { Typography } from '@/constants/Typography';
 import { sessionReadFile, sessionBash } from '@/sync/ops';
-import { storage, useSessionFileCache } from '@/sync/storage';
+import { storage, useSession, useSessionFileCache } from '@/sync/storage';
 import { Modal } from '@/modal';
 import { useUnistyles, StyleSheet } from 'react-native-unistyles';
 import { layout } from '@/components/layout';
-import { t } from '@/text';
+import { getCurrentLanguage, t } from '@/text';
 import { FileIcon } from '@/components/FileIcon';
 import { resolveSessionFilePath } from '@/utils/sessionFileLinks';
 import { MobileGlassSurface } from '@/components/MobileGlass';
+import { decodeSessionFilePathParam } from '@/utils/lmc/sessionFileUrl';
+import { toSessionRelativePath } from '@/utils/lmc/sessionRelativePath';
 
 interface FileContent {
     content: string;
@@ -85,27 +89,92 @@ const DiffDisplay: React.FC<{ diffContent: string }> = ({ diffContent }) => {
 
 export default React.memo(function FileScreen() {
     const { theme } = useUnistyles();
+    const router = useRouter();
     const { id: sessionId } = useLocalSearchParams<{ id: string }>();
     const searchParams = useLocalSearchParams();
     const encodedPath = searchParams.path as string;
+    const modeParam = typeof searchParams.mode === 'string' ? searchParams.mode : undefined;
     const lineParam = searchParams.line as string | undefined;
     const columnParam = searchParams.column as string | undefined;
     const requestedLine = lineParam ? Number.parseInt(lineParam, 10) : null;
     const requestedColumn = columnParam ? Number.parseInt(columnParam, 10) : null;
-    const session = storage.getState().sessions[sessionId!];
+    const liveSession = useSession(sessionId ?? '');
+    const session = liveSession ?? storage.getState().sessions[sessionId!];
     const sessionPath = session?.metadata?.path ?? null;
-    let rawPath = '';
-
-    // Decode base64 path with error handling
-    try {
-        rawPath = encodedPath ? atob(encodedPath) : '';
-    } catch (error) {
-        console.error('Failed to decode file path:', error);
-        rawPath = encodedPath || '';
-    }
+    const rawPath = decodeSessionFilePathParam(encodedPath);
     const resolvedPath = resolveSessionFilePath(rawPath, sessionPath);
     const filePath = resolvedPath?.absolutePath ?? rawPath;
     const gitDiffPath = resolvedPath?.withinSessionRoot ? resolvedPath.relativePath : null;
+    const [webControls, setWebControls] = React.useState<React.ReactNode>(null);
+
+    if (Platform.OS === 'web' && sessionId && filePath) {
+        const zh = getCurrentLanguage().toLowerCase().startsWith('zh');
+        const displayPath = toSessionRelativePath(filePath, sessionPath);
+        const leafName = displayPath.split(/[\\/]/).filter(Boolean).pop() ?? displayPath;
+        const initialMode: FileDisplayMode | undefined = modeParam === 'code' ? 'code' : modeParam === 'preview' ? 'preview' : undefined;
+        return (
+            <View testID="standalone-file-preview-screen" style={[styles.container, { backgroundColor: theme.colors.surface }]}>
+                <View style={{
+                    flexDirection: 'row',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingHorizontal: 14,
+                    paddingVertical: 8,
+                    borderBottomWidth: 1,
+                    borderBottomColor: theme.colors.divider,
+                    backgroundColor: theme.colors.surfaceHigh,
+                }}>
+                    <Pressable
+                        testID="standalone-file-back-session"
+                        accessibilityRole="button"
+                        accessibilityLabel={zh ? '返回会话' : 'Back to session'}
+                        onPress={() => router.push(`/session/${encodeURIComponent(sessionId)}` as any)}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            height: 30,
+                            paddingHorizontal: 9,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: theme.colors.divider,
+                            backgroundColor: theme.colors.surface,
+                            opacity: pressed ? 0.72 : 1,
+                        })}
+                    >
+                        <Ionicons name="arrow-back" size={14} color={theme.colors.textSecondary} />
+                        <Text style={{ fontSize: 12, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            {zh ? '返回会话' : 'Session'}
+                        </Text>
+                    </Pressable>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1, minWidth: 160 }}>
+                        <FileIcon fileName={leafName} size={18} />
+                        <Text numberOfLines={1} style={{ fontSize: 13.5, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                            {leafName}
+                        </Text>
+                        <Text numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, minWidth: 0, fontSize: 12, color: theme.colors.textSecondary, ...Typography.mono() }}>
+                            {displayPath}
+                        </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        {webControls}
+                    </View>
+                </View>
+                <View style={{ flex: 1, minHeight: 0 }}>
+                    <FileViewPanel
+                        key={`${sessionId}:${filePath}`}
+                        sessionId={sessionId}
+                        filePath={filePath}
+                        targetLine={requestedLine}
+                        initialMode={initialMode}
+                        hideNewTabAction
+                        onHeaderRightSlotChange={setWebControls}
+                    />
+                </View>
+            </View>
+        );
+    }
 
     // Read from Zustand cache for instant rendering on revisit
     const cached = useSessionFileCache(sessionId!, filePath);

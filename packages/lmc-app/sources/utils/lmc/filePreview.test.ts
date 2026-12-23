@@ -178,7 +178,7 @@ describe('HTML preview helpers (DOM)', () => {
 
     it('injects the strict CSP first in head, ahead of any page script', () => {
         const html = interactiveHtmlPreview('<script>window.x=1</script><p>hi</p>');
-        expect(INTERACTIVE_HTML_CSP).toBe("default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri about:");
+        expect(INTERACTIVE_HTML_CSP).toBe("default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri about:");
         expect(INTERACTIVE_HTML_CSP).toContain("connect-src 'none'");
         expect(html.indexOf('Content-Security-Policy')).toBeLessThan(html.indexOf('<script'));
         const head = parse(html).head;

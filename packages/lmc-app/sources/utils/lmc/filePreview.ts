@@ -366,17 +366,19 @@ export function staticHtmlPreview(source: string): string {
 }
 
 /**
- * Opaque-origin CSP for interactive HTML previews. Inline/blob scripts and
- * styles run, while subresource/network/form exfiltration paths (fetch, XHR,
- * WebSocket, remote images, frames, forms) stay closed. `base-uri about:`
- * permits only our injected `<base href="about:srcdoc">` (author `<base>` tags
- * are stripped below), preventing `#fragment` anchors and relative `location`
- * updates from resolving against the parent app URL and hitting
- * `X-Frame-Options: DENY` / `frame-ancestors 'none'`. Note that browser
- * `allow-scripts` iframes inherently retain script-driven `location.href`
- * self-navigation within the opaque frame.
+ * Opaque-origin CSP for interactive HTML previews. Inline/blob/data scripts and
+ * styles run (self-contained `data:` ES module URIs are required because an
+ * opaque-origin `srcdoc` frame cannot import parent-origin `blob:` modules),
+ * while subresource/network/form exfiltration paths (fetch, XHR, WebSocket,
+ * remote images, frames, forms) stay closed. `base-uri about:` permits only our
+ * injected `<base href="about:srcdoc">` (author `<base>` tags are stripped
+ * below), preventing `#fragment` anchors and relative `location` updates from
+ * resolving against the parent app URL and hitting `X-Frame-Options: DENY` /
+ * `frame-ancestors 'none'`. Note that browser `allow-scripts` iframes
+ * inherently retain script-driven `location.href` self-navigation within the
+ * opaque frame.
  */
-export const INTERACTIVE_HTML_CSP = "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri about:";
+export const INTERACTIVE_HTML_CSP = "default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri about:";
 
 const INTERACTIVE_STRIPPED_SELECTOR = 'base, link, meta[http-equiv], iframe, frame, frameset, object, embed, portal, fencedframe';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';

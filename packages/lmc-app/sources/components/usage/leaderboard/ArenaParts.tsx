@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Platform, ScrollView, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HorizontalScrollRail } from '@/components/lmc/HorizontalScrollRail';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -87,11 +88,12 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
     const colors = lmcColors(theme);
     const underline = useSlidingThumb(value, tabs.map((tab) => tab.board).join('|'));
     return (
-        <ScrollView
+        <HorizontalScrollRail
             testID="leaderboard-board"
             accessibilityRole="tablist"
-            horizontal
-            showsHorizontalScrollIndicator={false}
+            containerStyle={styles.railBox}
+            fadeColor={theme.colors.surface}
+            activeTestID={`leaderboard-board-${value}`}
             style={[styles.railScroll, { borderBottomColor: theme.colors.divider }]}
             contentContainerStyle={styles.rail}
         >
@@ -126,7 +128,7 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
                     </Pressable>
                 );
             })}
-        </ScrollView>
+        </HorizontalScrollRail>
     );
 });
 
@@ -319,9 +321,10 @@ const styles = StyleSheet.create(() => ({
     countdown: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, paddingHorizontal: 10, borderRadius: 14, borderWidth: 1, flexShrink: 1, minWidth: 0 },
     countdownDot: { width: 6, height: 6, borderRadius: 3 },
     countdownText: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    railBox: { flexGrow: 0, flexShrink: 0, width: '100%' },
     railScroll: { flexGrow: 0, flexShrink: 0, width: '100%', borderBottomWidth: StyleSheet.hairlineWidth },
-    rail: { gap: 4, paddingRight: 4 },
-    tab: { height: 36, paddingHorizontal: 10, borderRadius: 6, justifyContent: 'flex-end' },
+    rail: { gap: 2 },
+    tab: { height: 36, paddingHorizontal: 7, borderRadius: 6, justifyContent: 'flex-end' },
     tabHead: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
     tabLabel: { fontSize: 13, lineHeight: 18, ...Typography.default() },
     tabHint: { fontSize: 11, lineHeight: 15, maxWidth: 88, ...Typography.default() },

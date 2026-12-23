@@ -26,7 +26,7 @@ import { ChatSearchHighlightText, SearchHighlightParts } from '../ChatSearchHigh
 import { highlightTextSegments } from '@/utils/lmc/searchHighlight';
 import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { Modal } from '@/modal';
-import { useSetting } from '@/sync/storage';
+import { storage, useSetting } from '@/sync/storage';
 import { storeTempText } from '@/sync/persistence';
 import { useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
@@ -49,6 +49,19 @@ import { useQuoteActions } from './useQuoteActions';
 import { showToast } from '../lmc/Toast';
 import { currentSavedFileId } from '@/utils/lmc/savedFileLink';
 import { openSavedFile } from '@/components/SavedFileDialog';
+import { hasActiveStageForSession, openInActiveStage } from '@/components/lmc/stageOpenerBridge';
+import { canOpenInNewTab, isNewTabGesture } from '@/utils/lmc/openInNewTab';
+import { copySessionFilePreviewLink, isHtmlFilePath, openSessionFileInNewTab } from '@/utils/lmc/sessionFileUrl';
+import { toSessionRelativePath } from '@/utils/lmc/sessionRelativePath';
+import { FileLinkContextMenu, type FileLinkContextAction, type FileLinkContextMenuState } from './FileLinkContextMenu';
+
+interface MarkdownLinkWebHandlers {
+    sessionId?: string;
+    onFileLinkClick?: (url: string, event: any) => void;
+    onFileLinkContextMenu?: (url: string, event: any) => void;
+}
+
+const MarkdownLinkWebContext = React.createContext<MarkdownLinkWebHandlers>({});
 
 // Option type for callback
 export type Option = {
@@ -87,8 +100,15 @@ export const MarkdownView = React.memo((props: {
     const markdownCopyV2 = useSetting('markdownCopyV2');
     const selectable = Platform.OS === 'web' || !(markdownCopyV2 || props.externalCopyHandler);
     const router = useRouter();
+    const [fileLinkMenu, setFileLinkMenu] = React.useState<FileLinkContextMenuState | null>(null);
 
-    const handleLinkPress = React.useCallback((url: string) => {
+    const resolveRelPath = React.useCallback((filePath: string) => {
+        if (!props.sessionId) return filePath;
+        const root = storage?.getState?.()?.sessions?.[props.sessionId]?.metadata?.path;
+        return toSessionRelativePath(filePath, root);
+    }, [props.sessionId]);
+
+    const handleLinkPress = React.useCallback((url: string, event?: any) => {
         const savedId = currentSavedFileId(url);
         if (savedId) { openSavedFile(savedId); return; }
         if (isHttpMarkdownLink(url)) {
@@ -102,9 +122,116 @@ export const MarkdownView = React.memo((props: {
         }
         const reference = parseFileReference(url);
         if (!reference) return;
-        if (props.sessionId) chooseSessionFile({ sessionId: props.sessionId, path: reference.path, line: reference.line });
-        else void openFileReference(undefined, reference.path, reference.line);
+        if (props.sessionId) {
+            const relPath = resolveRelPath(reference.path);
+            if (Platform.OS === 'web' && event && isNewTabGesture(event)) {
+                event.preventDefault?.();
+                event.stopPropagation?.();
+                openSessionFileInNewTab(props.sessionId, relPath, {
+                    mode: reference.line ? 'code' : 'preview',
+                    line: reference.line,
+                });
+                return;
+            }
+            // HTML links open directly in the right-side stage in one click on wide desktop.
+            if (Platform.OS === 'web' && isHtmlFilePath(reference.path) && !reference.line) {
+                if (openInActiveStage(relPath, props.sessionId)) {
+                    return;
+                }
+            }
+            chooseSessionFile({ sessionId: props.sessionId, path: reference.path, line: reference.line });
+        } else {
+            void openFileReference(undefined, reference.path, reference.line);
+        }
+    }, [props.sessionId, resolveRelPath]);
+
+    const handleFileLinkContextMenu = React.useCallback((url: string, event: any) => {
+        if (Platform.OS !== 'web' || !props.sessionId) return;
+        if (currentSavedFileId(url) || isHttpMarkdownLink(url)) return;
+        const reference = parseFileReference(url);
+        if (!reference) return;
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        setFileLinkMenu({
+            x: typeof event?.clientX === 'number' ? event.clientX : 120,
+            y: typeof event?.clientY === 'number' ? event.clientY : 120,
+            path: reference.path,
+            line: reference.line,
+            isHtml: isHtmlFilePath(reference.path),
+        });
     }, [props.sessionId]);
+
+    const linkWebHandlers = React.useMemo<MarkdownLinkWebHandlers>(() => ({
+        sessionId: props.sessionId,
+        onFileLinkClick: handleLinkPress,
+        onFileLinkContextMenu: handleFileLinkContextMenu,
+    }), [props.sessionId, handleLinkPress, handleFileLinkContextMenu]);
+
+    const fileLinkMenuActions = React.useMemo<FileLinkContextAction[]>(() => {
+        if (!fileLinkMenu || !props.sessionId) return [];
+        const zh = isChineseLanguage();
+        const sessionId = props.sessionId;
+        const relPath = resolveRelPath(fileLinkMenu.path);
+        const stageAvailable = hasActiveStageForSession(sessionId);
+        const previewMode: 'preview' | 'code' = fileLinkMenu.line ? 'code' : 'preview';
+        const actions: FileLinkContextAction[] = [
+            {
+                key: 'stage-preview',
+                icon: stageAvailable ? 'browsers-outline' : 'eye-outline',
+                label: stageAvailable
+                    ? (fileLinkMenu.isHtml ? (zh ? '右侧直接渲染预览' : 'Render in side stage') : (zh ? '在右侧打开' : 'Open in side stage'))
+                    : (zh ? '应用内预览' : 'Preview in app'),
+                onPress: () => {
+                    if (stageAvailable && !fileLinkMenu.line) {
+                        openInActiveStage(relPath, sessionId);
+                    } else {
+                        void openFileReference(sessionId, fileLinkMenu.path, fileLinkMenu.line);
+                    }
+                },
+            },
+        ];
+        if (canOpenInNewTab()) {
+            actions.push({
+                key: 'new-tab',
+                icon: 'open-outline',
+                label: zh ? '新标签页打开预览' : 'Open preview in new tab',
+                onPress: () => {
+                    openSessionFileInNewTab(sessionId, relPath, { mode: previewMode, line: fileLinkMenu.line });
+                },
+            });
+        }
+        actions.push(
+            {
+                key: 'copy-preview-link',
+                icon: 'link-outline',
+                label: zh ? '复制预览链接' : 'Copy preview link',
+                onPress: () => {
+                    void copySessionFilePreviewLink(sessionId, relPath, { mode: previewMode, line: fileLinkMenu.line }).then((ok) => {
+                        if (ok) showToast(zh ? '已复制预览链接' : 'Preview link copied');
+                    });
+                },
+            },
+            {
+                key: 'copy-path',
+                icon: 'copy-outline',
+                label: zh ? '复制文件路径' : 'Copy file path',
+                onPress: () => {
+                    void Clipboard.setStringAsync(fileLinkMenu.path).then(() => {
+                        showToast(t('codeReader.copiedPath'));
+                    });
+                },
+            },
+            {
+                key: 'more',
+                icon: 'ellipsis-horizontal-outline',
+                label: zh ? '更多操作…' : 'More actions…',
+                onPress: () => {
+                    chooseSessionFile({ sessionId, path: fileLinkMenu.path, line: fileLinkMenu.line });
+                },
+            },
+        );
+        return actions;
+    }, [fileLinkMenu, props.sessionId, resolveRelPath]);
 
     const handleLongPress = React.useCallback(() => {
         try {
@@ -118,6 +245,7 @@ export const MarkdownView = React.memo((props: {
 
     const renderContent = () => {
         return (
+            <MarkdownLinkWebContext.Provider value={linkWebHandlers}>
             <View {...{ dataSet: { lmcProse: props.presentation ?? 'prose' } }} style={{ width: '100%', minWidth: 0 }}>
                 {blocks.map((block, index) => {
                     const first = index === 0;
@@ -162,6 +290,14 @@ export const MarkdownView = React.memo((props: {
                     }
                 })}
             </View>
+            {Platform.OS === 'web' && !props.imageExport ? (
+                <FileLinkContextMenu
+                    state={fileLinkMenu}
+                    actions={fileLinkMenuActions}
+                    onClose={() => setFileLinkMenu(null)}
+                />
+            ) : null}
+            </MarkdownLinkWebContext.Provider>
         );
     };
 
@@ -722,6 +858,7 @@ function RenderOptionsBlock(props: {
 const TONE_STYLE = { accent: 'toneAccent', success: 'toneSuccess', warning: 'toneWarning', danger: 'toneDanger', muted: 'toneMuted' } as const;
 
 function RenderSpans(props: RenderSpanProps) {
+    const linkWeb = React.useContext(MarkdownLinkWebContext);
     const { query, activeRow } = useChatSearchHighlight();
     const highlighted = query
         ? highlightTextSegments(props.spans.map((span) => ({ text: span.text, searchable: !span.math })), query)
@@ -769,13 +906,35 @@ function RenderSpans(props: RenderSpanProps) {
 
             if (span.url) {
                 const imageSource = parseMarkdownImageSource(span.url);
-                const followable = isHttpMarkdownLink(span.url) || parseFileReference(span.url) !== null
+                const fileRef = parseFileReference(span.url);
+                const isWorkspaceFile = Boolean(
+                    linkWeb.sessionId && fileRef !== null && !isHttpMarkdownLink(span.url) && !currentSavedFileId(span.url),
+                );
+                const followable = isHttpMarkdownLink(span.url) || fileRef !== null
                     || imageSource?.kind === 'file' || imageSource?.kind === 'saved-file';
                 const webDataSet = {
                     ...baseWebDataSet,
                     ...(followable ? { lmcLink: 'true' } : {}),
                     ...(isHttpMarkdownLink(span.url) ? { lmcHref: span.url } : {}),
                 };
+                const webHandlers = followable && Platform.OS === 'web' ? ({
+                    onClick: (e: any) => {
+                        if (linkWeb.onFileLinkClick) linkWeb.onFileLinkClick(span.url!, e);
+                        else props.onLinkPress(span.url!);
+                    },
+                    ...(isWorkspaceFile ? {
+                        onContextMenu: (e: any) => linkWeb.onFileLinkContextMenu?.(span.url!, e),
+                        onMouseDown: (e: any) => {
+                            if (e?.button === 1) e.preventDefault?.();
+                        },
+                        onAuxClick: (e: any) => {
+                            if (e?.button === 1) {
+                                e.preventDefault?.();
+                                if (linkWeb.onFileLinkClick) linkWeb.onFileLinkClick(span.url!, e);
+                            }
+                        },
+                    } : {}),
+                } as any) : {};
                 return (
                     <Text
                         key={index}
@@ -783,7 +942,7 @@ function RenderSpans(props: RenderSpanProps) {
                         selectable={props.selectable}
                         accessibilityRole={followable ? 'link' : undefined}
                         style={[Platform.OS !== 'web' && props.baseStyle, followable && style.link, resolvedSpanStyles]}
-                        {...(followable && Platform.OS === 'web' ? { onClick: () => props.onLinkPress(span.url!) } as any : {})}
+                        {...webHandlers}
                         onPress={followable && Platform.OS !== 'web'
                             ? () => props.onLinkPress(span.url!)
                             : undefined}

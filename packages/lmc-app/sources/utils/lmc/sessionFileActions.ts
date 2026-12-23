@@ -17,6 +17,10 @@ import { randomUUID } from 'expo-crypto';
 import { showToast } from '@/components/lmc/Toast';
 import { findPublishedAssetId, openSharedPublishedFile } from './openSharedPublishedFile';
 import { formatSessionFileError, isMissingFileError } from './sessionFileErrors';
+import { canOpenInNewTab } from './openInNewTab';
+import { copySessionFilePreviewLink, isHtmlFilePath, openSessionFileInNewTab } from './sessionFileUrl';
+import { toSessionRelativePath } from './sessionRelativePath';
+import { hasActiveStageForSession, openInActiveStage } from '@/components/lmc/stageOpenerBridge';
 
 /**
  * The four things you can do with a file a session knows about.
@@ -141,7 +145,44 @@ export function chooseSessionFile({ sessionId, path, line, onPreview, onBusyChan
     // A Windows path inside a session that is not on Windows is a personal-PC file: the local editor is the way in.
     const crossOsPersonalPath = isWindowsStylePath(path) && hostPlatform !== 'windows';
     const hostTitle = hostPlatform === 'unknown' ? t('lmc.resources.openOnHost') : copy.hostTitle(copy.host[hostPlatform]);
+    const isZh = getCurrentLanguage().toLowerCase().startsWith('zh');
+    const htmlQuickActions: FileAction[] = Platform.OS === 'web' && isHtmlFilePath(path) ? (() => {
+        const relPath = toSessionRelativePath(path, root);
+        const stageAvailable = hasActiveStageForSession(sessionId);
+        const list: FileAction[] = [];
+        if (stageAvailable) {
+            list.push({
+                key: 'stage-preview',
+                title: isZh ? '在右侧直接渲染预览' : 'Preview in side stage',
+                subtitle: isZh ? '自动加载同项目本地样式、脚本与图片，边聊边看' : 'Renders alongside chat with local CSS, JS, and images',
+                icon: 'browsers-outline',
+                onPress: () => { openInActiveStage(relPath, sessionId); },
+            });
+        }
+        if (canOpenInNewTab()) {
+            list.push({
+                key: 'new-tab',
+                title: isZh ? '在新标签页全屏预览' : 'Open preview in new tab',
+                subtitle: isZh ? '独立沙箱全屏查看完整页面，支持多标签页对照' : 'Full-viewport sandboxed preview in a new browser tab',
+                icon: 'open-outline',
+                onPress: () => { openSessionFileInNewTab(sessionId, relPath, { mode: 'preview' }); },
+            });
+        }
+        list.push({
+            key: 'copy-preview-link',
+            title: isZh ? '复制预览链接' : 'Copy preview link',
+            subtitle: isZh ? '复制独立预览地址，随时在新标签页中打开' : 'Copy standalone preview URL to open in any tab',
+            icon: 'link-outline',
+            onPress: () => {
+                void copySessionFilePreviewLink(sessionId, relPath, { mode: 'preview' }).then((ok) => {
+                    if (ok) showToast(isZh ? '已复制预览链接' : 'Preview link copied');
+                });
+            },
+        });
+        return list;
+    })() : [];
     const actions: FileAction[] = [
+        ...htmlQuickActions,
         ...(crossOsPersonalPath ? ideActions : []),
         { key: 'save', title: t('lmc.savedFiles.saveToLmc'), subtitle: t('lmc.savedFiles.saveToLmcSubtitle'), icon: 'cloud-upload-outline', disabledReason: capabilities.persistentFiles ? undefined : t('lmc.savedFiles.upgradeAgentToSave'), onPress: () => {
             void (async () => {

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { openSessionFileDialog } from './SessionPreviewDialog';
+import { setStageOpenerBridge } from './stageOpenerBridge';
 
 /**
  * Lets a tool row deep in the transcript open its detail without a route push.
@@ -28,7 +29,10 @@ export const useToolOverlay = create<ToolOverlayStore>((set) => ({
     fileSessionId: null,
     openStage: null,
     stageSessionId: null,
-    setStageOpener: (opener, sessionId) => set({ openStage: opener, stageSessionId: opener ? sessionId ?? null : null }),
+    setStageOpener: (opener, sessionId) => {
+        setStageOpenerBridge(opener, sessionId);
+        set({ openStage: opener, stageSessionId: opener ? sessionId ?? null : null });
+    },
     setOpener: (opener) => set({ open: opener }),
     setFileOpener: (opener, sessionId) => set({ openFile: opener, fileSessionId: opener ? sessionId ?? null : null }),
 }));
