@@ -33,6 +33,7 @@ import {
     syncSharedAccountSshProfile,
     syncSharedUserRulesFiles,
     clearForbiddenAgentHostsCache,
+    clearValidatedLanTargetCacheForTests,
     validateLanSshTarget,
     writeForbiddenAgentHostsCache,
     readForbiddenAgentHostsCache,
@@ -800,5 +801,34 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
 
         expect(ensureMemberSandboxControlSocketDir(info.userRoot, '/tmp/not-valid')).toBeNull();
         expect(ensureMemberSandboxControlSocketDir(info.userRoot, '/tmp/../etc')).toBeNull();
+    });
+
+    it('caches positive validateLanSshTarget results and invalidates immediately when forbidden-agent-hosts changes', async () => {
+        clearValidatedLanTargetCacheForTests();
+        const root = makeTempDir('lmc-val-cache-');
+        const lmcHome = join(root, 'lmc-home');
+        mkdirSync(lmcHome, { recursive: true });
+        const target = {
+            alias: 'member-win',
+            host: '192.168.250.42',
+            port: 22,
+            username: 'alice',
+            os: 'windows' as const,
+            lmcHomeDir: lmcHome,
+            accountId: 'acct-cache-1',
+        };
+
+        const first = await validateLanSshTarget(target);
+        expect(first.ok).toBe(true);
+        const second = await validateLanSshTarget(target);
+        expect(second.ok).toBe(true);
+
+        // Adding the target IP to the per-account forbidden agent-host cache must invalidate immediately (fail-closed).
+        writeForbiddenAgentHostsCache(lmcHome, 'acct-cache-1', ['192.168.250.42']);
+        const afterBlock = await validateLanSshTarget(target);
+        expect(afterBlock.ok).toBe(false);
+
+        clearForbiddenAgentHostsCache(lmcHome, 'acct-cache-1');
+        clearValidatedLanTargetCacheForTests();
     });
 }, 20_000);

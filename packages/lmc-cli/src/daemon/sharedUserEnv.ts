@@ -43,7 +43,7 @@ export const SHARED_RULES_BEGIN = '<!-- YULOR-SHARED-GLOBAL-RULES BEGIN -->';
 export const SHARED_RULES_END = '<!-- YULOR-SHARED-GLOBAL-RULES END -->';
 export const SHARED_LAN_DEVICES_BEGIN = '<!-- YULOR-LAN-DEVICES BEGIN -->';
 export const SHARED_LAN_DEVICES_END = '<!-- YULOR-LAN-DEVICES END -->';
-export const LATEST_YULOR_COMPANION_VERSION = '1.9.0';
+export const LATEST_YULOR_COMPANION_VERSION = '1.10.0';
 
 export type SharedLanDeviceOs = 'windows' | 'macos' | 'linux';
 
@@ -882,9 +882,20 @@ function normalizeLanDeviceEntry(raw: unknown): SharedLanDeviceEntry | null {
     };
 }
 
+const SHARED_LAN_DEVICES_CACHE_MAX = 64;
+const sharedLanDevicesCache = new Map<string, { ino: bigint; size: bigint; mtimeNs: bigint; devices: SharedLanDeviceEntry[] }>();
+
 export function readSharedLanDevices(devicesPath: string): SharedLanDeviceEntry[] {
-    if (!existsSync(devicesPath)) return [];
+    if (!existsSync(devicesPath)) {
+        sharedLanDevicesCache.delete(devicesPath);
+        return [];
+    }
     try {
+        const st = statSync(devicesPath, { bigint: true });
+        const cached = sharedLanDevicesCache.get(devicesPath);
+        if (cached && cached.ino === st.ino && cached.size === st.size && cached.mtimeNs === st.mtimeNs) {
+            return structuredClone(cached.devices);
+        }
         const parsed = JSON.parse(readFileSync(devicesPath, 'utf8'));
         const list = Array.isArray(parsed)
             ? parsed
@@ -899,8 +910,19 @@ export function readSharedLanDevices(devicesPath: string): SharedLanDeviceEntry[
             seen.add(key);
             out.push(normalized);
         }
+        if (sharedLanDevicesCache.size >= SHARED_LAN_DEVICES_CACHE_MAX && !sharedLanDevicesCache.has(devicesPath)) {
+            const oldestKey = sharedLanDevicesCache.keys().next().value;
+            if (oldestKey !== undefined) sharedLanDevicesCache.delete(oldestKey);
+        }
+        sharedLanDevicesCache.set(devicesPath, {
+            ino: st.ino,
+            size: st.size,
+            mtimeNs: st.mtimeNs,
+            devices: structuredClone(out),
+        });
         return out;
     } catch {
+        sharedLanDevicesCache.delete(devicesPath);
         return [];
     }
 }
@@ -913,6 +935,7 @@ export function writeSharedLanDevices(devicesPath: string, devices: SharedLanDev
         { mode: 0o600 },
     );
     safeChmod(devicesPath, 0o600);
+    sharedLanDevicesCache.delete(devicesPath);
 }
 
 export function resolvePosixControlSocketDir(accountId: string, platform: NodeJS.Platform = process.platform): string | undefined {
@@ -1653,7 +1676,7 @@ function renderLanDevicesBlock(devices: SharedLanDeviceEntry[], sshConfigPath?: 
             '- When a bound device lists **Default project dirs**, start codebase exploration/edits inside those directories first instead of asking the user for paths repeatedly. When it lists **Allowed local HTTP ports**, call `lan_companion(action="local_http_request")` directly to talk to local APIs/MCPs/dev servers on that PC.',
             '- If a device is still **SSH-only** and the user frequently transfers files, runs builds, or works on local apps, proactively ask if they want you to enable `Yulor Companion` via `manage_lan_ssh(action="install_companion", alias="<alias>")`.',
             '- NEVER pipe file contents through `ssh <alias> "powershell ... [Console]::In.ReadToEnd()"` on Windows targets — use `lan_companion` or `scp` instead to avoid stdin deadlocks.',
-            '- **Remote PC Efficiency (Avoid Chatty Loops & Cold Restarts)**: Every tool turn pays full model thinking latency, so batch independent `fs_read`/`fs_search`/`git` calls in parallel and combine multi-step remote checks into ONE concise script instead of dozens of serial micro-calls. On Windows `lan_companion(action="exec")`, prefer `shell: "node"` (or `"python"` / `"cmd"` / `"pwsh"`) for multi-line scripts instead of fragile inline PowerShell `$var` interpolation or nested `node -e` quoting. Never cold-restart slow dev servers (Webpack/CRA/Vite) repeatedly by trial and error: inspect listening ports, proxy config, and browser Console/Network errors (`preview_inspect` returns `networkFailures` + `consoleErrors`) in one pass first, verify whether HMR already applies the fix, and restart at most once after confirming all root causes.',
+            '- **Remote PC Efficiency (Avoid Chatty Loops & Cold Restarts)**: Every tool turn pays full model thinking latency, so use `lan_companion(action="batch", params={ requests: [...] })` to bundle up to 8 read-only `fs_read`/`fs_list`/`fs_search`/`git` calls into ONE turn instead of serial micro-calls, and combine multi-step remote checks into ONE concise script. On Windows `lan_companion(action="exec")`, prefer `shell: "node"` (or `"python"` / `"cmd"` / `"pwsh"`) for multi-line scripts instead of fragile inline PowerShell `$var` interpolation or nested `node -e` quoting. Never cold-restart slow dev servers (Webpack/CRA/Vite) repeatedly by trial and error: inspect listening ports, proxy config, and browser Console/Network errors (`preview_inspect` returns `networkFailures` + `consoleErrors`) in one pass first, verify whether HMR already applies the fix, and restart at most once after confirming all root causes.',
             '- **Migrating Context & Skills from Other AI Products on the Member\'s PC**: If the user previously used another AI tool on their own computer, offer to read only the confirmed prior session transcripts, Skills, custom rules/workflows, or non-secret MCP configs via `lan_companion` / `ssh` (never copying credentials/tokens/unrelated chats), distill context into workspace docs or personal memory, and import their Skills/Rules/Workflows/MCPs directly via `manage_extensions`.',
             '- For transferring files between workspace and personal PC, use `lan_companion(action="sync_from_workspace" | "sync_to_workspace")` or `scp`. **Dual-Delivery File Card Rule**: whenever you generate or save user-requested deliverable files to the user\'s personal PC (e.g. `C:\\...` or `~/Desktop/...`), ALSO call `publish_file` (either on the workspace copy or directly with `path` + `device_alias`) so the user gets clickable Yulor File Cards directly in chat for instant Web/mobile preview and one-tap download (never leave only raw PC paths or pasted code snippets).',
         );
@@ -2063,6 +2086,28 @@ async function resolveBlockedHostnameIps(names: Iterable<string>): Promise<strin
     return out;
 }
 
+const VALIDATED_TARGET_CACHE_TTL_MS = 45_000;
+const VALIDATED_TARGET_CACHE_MAX = 128;
+const validatedLanTargetCache = new Map<string, {
+    expiresAt: number;
+    result: { ok: true; alias: string; host: string; resolvedIp?: string; port: number; username: string; os: SharedLanDeviceOs };
+}>();
+
+export function clearValidatedLanTargetCacheForTests(): void {
+    validatedLanTargetCache.clear();
+}
+
+function statForbiddenHostsFingerprint(lmcHomeDir?: string, accountId?: string): string {
+    if (!lmcHomeDir || !accountId?.trim()) return 'none';
+    const file = resolvePerAccountForbiddenHostsFile(lmcHomeDir, accountId);
+    try {
+        const st = statSync(file, { bigint: true });
+        return `${st.ino}:${st.size}:${st.mtimeNs}`;
+    } catch (err) {
+        return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'err';
+    }
+}
+
 export async function validateLanSshTarget(input: {
     alias: string;
     host: string;
@@ -2087,6 +2132,32 @@ export async function validateLanSshTarget(input: {
         ? input.os
         : 'windows';
 
+    const canUsePositiveCache = !input.skipDnsCheck && !input.hostOwnIps && !input.extraBlockedHosts && !input.hostName;
+    const hostShort = (input.hostName ?? os.hostname()).trim().toLowerCase();
+    const envBlockedRaw = process.env.LMC_FORBIDDEN_SSH_HOSTS ?? '';
+    let positiveCacheKey: string | null = null;
+    if (canUsePositiveCache) {
+        const forbiddenFp = statForbiddenHostsFingerprint(input.lmcHomeDir, input.accountId);
+        if (forbiddenFp !== 'err') {
+            positiveCacheKey = [
+                alias,
+                host.toLowerCase(),
+                String(port),
+                username,
+                targetOs,
+                input.lmcHomeDir ?? '',
+                input.accountId?.trim() ?? '',
+                hostShort,
+                envBlockedRaw,
+                forbiddenFp,
+            ].join('\0');
+            const cached = validatedLanTargetCache.get(positiveCacheKey);
+            if (cached && cached.expiresAt > Date.now()) {
+                return { ...cached.result };
+            }
+        }
+    }
+
     if (!SAFE_ALIAS_RE.test(alias) || alias.toLowerCase() === 'localhost') {
         return { ok: false, error: '设备别名仅支持字母、数字、点、短横线和下划线（1–32 位）' };
     }
@@ -2098,12 +2169,11 @@ export async function validateLanSshTarget(input: {
     }
 
     const hostLower = host.toLowerCase();
-    const hostShort = (input.hostName ?? os.hostname()).trim().toLowerCase();
     const hostShortBase = hostShort.split('.')[0];
     const extraBlockedIps = new Set<string>();
     const extraBlockedNames = new Set<string>();
     const rawLookupNames = new Set<string>();
-    const envBlocked = (process.env.LMC_FORBIDDEN_SSH_HOSTS ?? '').split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+    const envBlocked = envBlockedRaw.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
     const cachedBlocked = readForbiddenAgentHostsCache(input.lmcHomeDir, input.accountId);
     for (const raw of [...envBlocked, ...cachedBlocked, ...(input.extraBlockedHosts ?? [])]) {
         const clean = String(raw ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -2181,7 +2251,18 @@ export async function validateLanSshTarget(input: {
         resolvedIp = resolved[0].address;
     }
 
-    return { ok: true, alias, host, ...(resolvedIp ? { resolvedIp } : {}), port, username, os: targetOs };
+    const okResult = { ok: true as const, alias, host, ...(resolvedIp ? { resolvedIp } : {}), port, username, os: targetOs };
+    if (positiveCacheKey) {
+        if (validatedLanTargetCache.size >= VALIDATED_TARGET_CACHE_MAX && !validatedLanTargetCache.has(positiveCacheKey)) {
+            const oldestKey = validatedLanTargetCache.keys().next().value;
+            if (oldestKey !== undefined) validatedLanTargetCache.delete(oldestKey);
+        }
+        validatedLanTargetCache.set(positiveCacheKey, {
+            expiresAt: Date.now() + VALIDATED_TARGET_CACHE_TTL_MS,
+            result: okResult,
+        });
+    }
+    return okResult;
 }
 
 function classifySshFailure(stderr: string, message: string): string {

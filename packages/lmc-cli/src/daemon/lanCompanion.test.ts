@@ -1008,7 +1008,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
     }, 25_000);
 
     it('exposes v1.4.1 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.9.0');
+        expect(YULOR_COMPANION_VERSION).toBe('1.10.0');
         const generated = buildYulorCompanionScript();
         // Verify PowerShell -LiteralPath is used for Windows file open (never cmd.exe /c start)
         expect(generated).toContain('Start-Process -LiteralPath $env:YULOR_OPEN_TARGET');
@@ -1993,7 +1993,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.9.0');
+        expect(health.data?.version).toBe('1.10.0');
         expect(health.data?.capabilities).toContain('local_http_request');
 
         // 3. Allowed port GET + POST succeed
@@ -2430,7 +2430,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         });
         expect(oldReject.ok).toBe(false);
         expect(oldReject.statusCode).toBe(409);
-        expect(oldReject.error).toContain('1.9.0');
+        expect(oldReject.error).toContain('1.10.0');
     }, 25_000);
 
     it('supports v1.8.0 Codex-parity capabilities: desktop_displays, desktop_ocr, desktop_smart_act zero-interference routing, browser launch guards, and showVisualOverlay policy', async () => {
@@ -2514,7 +2514,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.9.0');
+        expect(health.data?.version).toBe('1.10.0');
         expect((health.data?.policy as any)?.showVisualOverlay).toBe(true);
         const caps = (health.data?.capabilities ?? []) as string[];
         expect(caps).toContain('desktop_displays');
@@ -2725,5 +2725,133 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         });
         expect(blockedShell.ok).toBe(false);
         expect(blockedShell.error).toContain('argv-allowlist');
+
+        // 7. v1.10.0 read-only batch action: single-RTT multi-file read/list/search, secret blocking,
+        //    mutating rejection, and per-sub-action audit trail
+        writeFileSync(join(v19Dir, 'alpha.txt'), 'alpha-line-1\nalpha-line-2\n');
+        writeFileSync(join(v19Dir, 'beta.txt'), 'beta-needle-42\n');
+        mkdirSync(join(v19Dir, '.ssh'), { recursive: true });
+        writeFileSync(join(v19Dir, '.ssh', 'id_rsa'), '-----BEGIN OPENSSH PRIVATE KEY-----\ntop-secret-value\n');
+        const batchRes = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'batch',
+            params: {
+                requests: [
+                    { action: 'fs_list', params: { path: v19Dir } },
+                    { action: 'fs_read', params: { path: join(v19Dir, 'alpha.txt') } },
+                    { action: 'fs_search', params: { root: v19Dir, query: 'beta-needle-42' } },
+                    // Sensitive credential file must remain strictly blocked even inside a batch
+                    { action: 'fs_read', params: { path: join(v19Dir, '.ssh', 'id_rsa') } },
+                ],
+            },
+        });
+        expect(batchRes.ok).toBe(true);
+        expect(batchRes.data?.mode).toBe('native_batch');
+        const batchItems = (batchRes.data?.results ?? []) as Array<{ index: number; action: string; result: any }>;
+        expect(batchItems).toHaveLength(4);
+        expect(batchItems[0].result.ok).toBe(true);
+        expect(batchItems[1].result.ok).toBe(true);
+        expect(batchItems[1].result.content).toContain('alpha-line-1');
+        expect(batchItems[2].result.ok).toBe(true);
+        expect(JSON.stringify(batchItems[2].result)).toContain('beta.txt');
+        expect(batchItems[3].result.ok).toBe(false);
+        expect(JSON.stringify(batchItems[3].result)).not.toContain('top-secret-value');
+
+        // Mutating sub-action in batch is rejected fail-closed before execution
+        const badBatch = await invokeLanCompanionAction({
+            userSshDir,
+            workspaceRoot: workspaceDir,
+            alias: 'v180-pc',
+            action: 'batch',
+            params: {
+                requests: [
+                    { action: 'exec', params: { command: 'echo nope' } },
+                ],
+            },
+        });
+        expect(badBatch.ok).toBe(false);
+        expect(badBatch.error).toContain('not allowed in batch');
+
+        // Verify per-sub-action audit trail was recorded for /rpc/batch/*
+        const batchAuditRes = await fetch(`http://127.0.0.1:${port}/rpc/audit/recent`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ limit: 30 }),
+        });
+        const batchAuditJson = await batchAuditRes.json() as { entries?: Array<{ endpoint?: string }> };
+        const batchAuditEndpoints = new Set((batchAuditJson.entries ?? []).map((e) => e.endpoint));
+        expect(batchAuditEndpoints.has('/rpc/batch/fs_read')).toBe(true);
+        expect(batchAuditEndpoints.has('/rpc/batch/fs_search')).toBe(true);
     }, 25_000);
+
+    it('falls back to bounded parallel client_fanout when an older Companion (<1.10.0) returns 404 for /rpc/batch', async () => {
+        const http = await import('node:http');
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-comp-fanout-'));
+        const userSshDir = join(root, '.ssh');
+        mkdirSync(userSshDir, { recursive: true });
+        const token = 'f'.repeat(48);
+        const seenEndpoints: string[] = [];
+
+        const legacyServer = http.createServer((req, res) => {
+            seenEndpoints.push(req.url || '');
+            let raw = '';
+            req.on('data', (c) => { raw += c; });
+            req.on('end', () => {
+                if (req.url === '/rpc/batch') {
+                    res.writeHead(404, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+                    return;
+                }
+                const parsed = raw ? JSON.parse(raw) : {};
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, echoedEndpoint: req.url, path: parsed.path ?? parsed.cwd }));
+            });
+        });
+
+        try {
+            await new Promise<void>((r) => legacyServer.listen(0, '127.0.0.1', () => r()));
+            const addr = legacyServer.address();
+            const port = typeof addr === 'object' && addr ? addr.port : 0;
+            writeFileSync(
+                join(userSshDir, 'lan-devices.json'),
+                JSON.stringify({
+                    schemaVersion: 1,
+                    devices: [{
+                        alias: 'legacy-pc',
+                        host: '127.0.0.1',
+                        port: 22,
+                        username: 'alice',
+                        os: 'windows',
+                        companion: { installed: true, version: '1.9.0', port, transport: 'direct', authToken: token, installedAt: new Date().toISOString() },
+                    }],
+                }),
+            );
+
+            const res = await invokeLanCompanionAction({
+                userSshDir,
+                alias: 'legacy-pc',
+                action: 'batch',
+                params: {
+                    requests: [
+                        { action: 'fs_read', params: { path: 'a.ts' } },
+                        { action: 'fs_list', params: { path: 'src' } },
+                        { action: 'git', params: { cwd: 'src', action: 'status' } },
+                    ],
+                },
+            });
+            expect(res.ok).toBe(true);
+            expect(res.data?.mode).toBe('client_fanout');
+            const items = (res.data?.results ?? []) as Array<{ index: number; action: string; result: any }>;
+            expect(items).toHaveLength(3);
+            expect(items[0].result.echoedEndpoint).toBe('/rpc/fs/read');
+            expect(items[1].result.echoedEndpoint).toBe('/rpc/fs/list');
+            expect(items[2].result.echoedEndpoint).toBe('/rpc/git');
+            expect(seenEndpoints).toContain('/rpc/batch');
+        } finally {
+            await new Promise<void>((r) => legacyServer.close(() => r()));
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
 });

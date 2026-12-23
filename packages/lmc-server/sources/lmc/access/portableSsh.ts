@@ -82,7 +82,7 @@ export interface PortableSshProfile {
     syncedHostVersions: Record<string, number>;
 }
 
-export const LATEST_PORTABLE_COMPANION_VERSION = '1.9.0';
+export const LATEST_PORTABLE_COMPANION_VERSION = '1.10.0';
 
 export type PortableSshTierId = 'basic' | 'plus' | 'pro';
 

@@ -2141,6 +2141,111 @@ async function handleGit(body, policy) {
   }
 }
 
+const BATCH_MAX_REQUESTS = 8;
+const BATCH_MAX_TOTAL_BYTES = 256 * 1024;
+const BATCH_READONLY_ACTIONS = new Set(['fs_list', 'fs_read', 'fs_search', 'git']);
+const BATCH_READONLY_GIT_ACTIONS = new Set(['status', 'diff', 'log', 'show']);
+
+async function handleBatch(body, policy, memberId) {
+  const rawRequests = Array.isArray(body && body.requests) ? body.requests : null;
+  if (!rawRequests || rawRequests.length === 0) {
+    return { ok: false, error: 'batch requires a non-empty requests array (1-8 read-only sub-actions).' };
+  }
+  if (rawRequests.length > BATCH_MAX_REQUESTS) {
+    return { ok: false, error: 'batch supports at most ' + BATCH_MAX_REQUESTS + ' requests per call.' };
+  }
+  const validated = [];
+  for (let i = 0; i < rawRequests.length; i += 1) {
+    const item = rawRequests[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, error: 'Invalid batch request at index ' + i + '.' };
+    }
+    const subAction = typeof item.action === 'string' ? item.action.trim() : '';
+    if (!BATCH_READONLY_ACTIONS.has(subAction)) {
+      return {
+        ok: false,
+        blocked: true,
+        error: 'Action "' + subAction + '" is not permitted in batch (strictly read-only: fs_list, fs_read, fs_search, git).',
+      };
+    }
+    const subParams = item.params && typeof item.params === 'object' && !Array.isArray(item.params) ? item.params : {};
+    if (subAction === 'git') {
+      const gitAct = typeof subParams.action === 'string' && subParams.action.trim()
+        ? subParams.action.trim().toLowerCase()
+        : 'status';
+      if (!BATCH_READONLY_GIT_ACTIONS.has(gitAct)) {
+        return {
+          ok: false,
+          blocked: true,
+          error: 'Git action "' + gitAct + '" is not permitted in batch (strictly read-only: status, diff, log, show).',
+        };
+      }
+    }
+    validated.push({ index: i, action: subAction, params: subParams });
+  }
+
+  const rawResults = new Array(validated.length);
+  let cursor = 0;
+  const runWorker = async () => {
+    while (cursor < validated.length) {
+      const idx = cursor;
+      cursor += 1;
+      const reqItem = validated[idx];
+      let subRes;
+      try {
+        switch (reqItem.action) {
+          case 'fs_list': subRes = await handleFsList(reqItem.params, policy); break;
+          case 'fs_read': subRes = await handleFsRead(reqItem.params, policy); break;
+          case 'fs_search': subRes = await handleFsSearch(reqItem.params, policy); break;
+          case 'git': subRes = await handleGit(reqItem.params, policy); break;
+          default: subRes = { ok: false, blocked: true, error: 'Unsupported batch action' }; break;
+        }
+      } catch (err) {
+        subRes = { ok: false, blocked: Boolean(err && err.blocked), error: String((err && err.message) || err) };
+      }
+      const auditSummary = reqItem.action === 'git'
+        ? String(reqItem.params.action || 'status') + ' ' + String(reqItem.params.cwd || reqItem.params.path || '').slice(0, 140)
+        : String(reqItem.params.path || reqItem.params.root || '').slice(0, 180);
+      appendAuditEntry(policy, {
+        endpoint: '/rpc/batch/' + reqItem.action,
+        decision: subRes && subRes.blocked ? 'blocked' : (subRes && subRes.ok ? 'allow' : 'error'),
+        summary: auditSummary,
+        reason: subRes && subRes.ok ? undefined : (subRes && subRes.error),
+      }, memberId);
+      rawResults[idx] = { index: reqItem.index, action: reqItem.action, result: subRes };
+    }
+  };
+  const workers = [];
+  const concurrency = Math.min(4, validated.length);
+  for (let w = 0; w < concurrency; w += 1) workers.push(runWorker());
+  await Promise.all(workers);
+
+  const results = [];
+  let totalBytes = 0;
+  let truncated = false;
+  for (const item of rawResults) {
+    const serialized = JSON.stringify(item);
+    const itemBytes = Buffer.byteLength(serialized, 'utf8');
+    if (totalBytes + itemBytes > BATCH_MAX_TOTAL_BYTES) {
+      truncated = true;
+      results.push({
+        index: item.index,
+        action: item.action,
+        truncated: true,
+        result: {
+          ok: false,
+          truncated: true,
+          error: 'Omitted: batch response exceeded 256 KiB total output budget; fetch this item individually or narrow startLine/endLine.',
+        },
+      });
+      continue;
+    }
+    totalBytes += itemBytes;
+    results.push(item);
+  }
+  return { ok: true, results, totalBytes, truncated, mode: 'native_batch' };
+}
+
 async function runWinPowerShell(ps, options = {}) {
   const encoded = Buffer.from(ps, 'utf16le').toString('base64');
   if (encoded.length <= 16_000) {
@@ -8151,7 +8256,7 @@ const server = http.createServer(async (req, res) => {
           visualOverlay: Boolean(desktopAvailable && policy.showVisualOverlay !== false),
         },
         capabilities: [
-          'fs_list', 'fs_read', 'fs_search', 'skills_scan', 'git', 'preview_inspect',
+          'batch', 'fs_list', 'fs_read', 'fs_search', 'skills_scan', 'git', 'preview_inspect',
           ...(Array.isArray(policy.allowedLocalPorts) && policy.allowedLocalPorts.length > 0 ? ['local_http_request'] : []),
           ...(policy.allowFsWrite ? ['fs_write', 'fs_edit'] : []),
           ...(policy.allowExec ? ['exec', 'exec_start', 'exec_poll', 'exec_kill'] : []),
@@ -8229,6 +8334,7 @@ const server = http.createServer(async (req, res) => {
     const body = await readJsonBody(req, urlPath === '/rpc/file/open' ? 140 * 1024 * 1024 : MAX_BODY_BYTES);
     let result;
     switch (urlPath) {
+      case '/rpc/batch': result = await handleBatch(body, policy, member.memberId); break;
       case '/rpc/fs/list': result = await handleFsList(body, policy); break;
       case '/rpc/fs/read': result = await handleFsRead(body, policy); break;
       case '/rpc/fs/write':
@@ -9331,6 +9437,7 @@ const SAFE_RETRY_COMPANION_ACTIONS = new Set<LanCompanionAction>([
     'clipboard_read',
     'browser_tabs',
     'sync_to_workspace',
+    'batch',
 ]);
 
 const READONLY_GIT_ACTIONS = new Set(['status', 'diff', 'log', 'show']);
@@ -9608,6 +9715,7 @@ async function resolveCompanionBaseUrl(opts: {
     device: SharedLanDeviceEntry;
     companionPort: number;
     transport?: 'ssh_tunnel' | 'direct';
+    resolvedHostIp?: string;
     platform?: NodeJS.Platform;
 }): Promise<{ ok: true; baseUrl: string; viaTunnel: boolean; tunnel?: ActiveCompanionTunnel } | { ok: false; error: string }> {
     if (opts.transport === 'ssh_tunnel') {
@@ -9620,7 +9728,8 @@ async function resolveCompanionBaseUrl(opts: {
         if (!tunnel.ok) return tunnel;
         return { ok: true, baseUrl: `http://127.0.0.1:${tunnel.localPort}`, viaTunnel: true, tunnel: tunnel.tunnel };
     }
-    const hostLiteral = opts.device.host.includes(':') ? `[${opts.device.host}]` : opts.device.host;
+    const targetHost = opts.resolvedHostIp?.trim() || opts.device.host;
+    const hostLiteral = targetHost.includes(':') ? `[${targetHost}]` : targetHost;
     return { ok: true, baseUrl: `http://${hostLiteral}:${opts.companionPort}`, viaTunnel: false };
 }
 
@@ -10588,9 +10697,72 @@ export type LanCompanionAction =
     | 'browser_action'
     | 'file_open'
     | 'sync_to_workspace'
-    | 'sync_from_workspace';
+    | 'sync_from_workspace'
+    | 'batch';
 
-const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_to_workspace' | 'sync_from_workspace'>, string> = {
+const COMPANION_BATCH_MAX_REQUESTS = 8;
+const COMPANION_BATCH_MAX_TOTAL_BYTES = 256 * 1024;
+const COMPANION_BATCH_READONLY_ENDPOINTS: Record<'fs_list' | 'fs_read' | 'fs_search' | 'git', string> = {
+    fs_list: '/rpc/fs/list',
+    fs_read: '/rpc/fs/read',
+    fs_search: '/rpc/fs/search',
+    git: '/rpc/git',
+};
+
+type ValidatedBatchItem = {
+    index: number;
+    action: keyof typeof COMPANION_BATCH_READONLY_ENDPOINTS;
+    params: Record<string, unknown>;
+};
+
+function validateCompanionBatchParams(
+    params?: Record<string, unknown>,
+): { ok: true; requests: ValidatedBatchItem[] } | { ok: false; error: string } {
+    const rawRequests = Array.isArray(params?.requests) ? params.requests : null;
+    if (!rawRequests || rawRequests.length === 0) {
+        return { ok: false, error: 'batch requires params.requests with 1-8 read-only sub-actions (fs_list, fs_read, fs_search, git).' };
+    }
+    if (rawRequests.length > COMPANION_BATCH_MAX_REQUESTS) {
+        return { ok: false, error: `batch supports at most ${COMPANION_BATCH_MAX_REQUESTS} requests per call.` };
+    }
+    const requests: ValidatedBatchItem[] = [];
+    for (let i = 0; i < rawRequests.length; i += 1) {
+        const item = rawRequests[i];
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            return { ok: false, error: `Invalid batch request at index ${i}.` };
+        }
+        const rec = item as Record<string, unknown>;
+        const action = typeof rec.action === 'string' ? rec.action.trim() : '';
+        if (!Object.prototype.hasOwnProperty.call(COMPANION_BATCH_READONLY_ENDPOINTS, action)) {
+            return {
+                ok: false,
+                error: `Action "${action}" is not allowed in batch (strictly read-only: fs_list, fs_read, fs_search, git).`,
+            };
+        }
+        const subParams = rec.params && typeof rec.params === 'object' && !Array.isArray(rec.params)
+            ? (rec.params as Record<string, unknown>)
+            : {};
+        if (action === 'git') {
+            const gitAct = typeof subParams.action === 'string' && subParams.action.trim()
+                ? subParams.action.trim().toLowerCase()
+                : 'status';
+            if (!READONLY_GIT_ACTIONS.has(gitAct)) {
+                return {
+                    ok: false,
+                    error: `Git action "${gitAct}" is not allowed in batch (strictly read-only: status, diff, log, show).`,
+                };
+            }
+        }
+        requests.push({
+            index: i,
+            action: action as keyof typeof COMPANION_BATCH_READONLY_ENDPOINTS,
+            params: subParams,
+        });
+    }
+    return { ok: true, requests };
+}
+
+const ACTION_ENDPOINT_MAP: Record<Exclude<LanCompanionAction, 'health' | 'sync_to_workspace' | 'sync_from_workspace' | 'batch'>, string> = {
     fs_list: '/rpc/fs/list',
     fs_read: '/rpc/fs/read',
     fs_write: '/rpc/fs/write',
@@ -10698,6 +10870,7 @@ export async function invokeLanCompanionAction(opts: {
         };
     }
     const isTestLoopback = Boolean(process.env.VITEST) && (dev.host === '127.0.0.1' || dev.host === '::1');
+    let validatedResolvedIp: string | undefined;
     if (!isTestLoopback) {
         const effectiveAccountId = opts.accountId?.trim() || process.env.LMC_SHARED_ACCOUNT_ID?.trim() || undefined;
         const targetCheck = await validateLanSshTarget({
@@ -10715,6 +10888,12 @@ export async function invokeLanCompanionAction(opts: {
                 error: targetCheck.error,
             };
         }
+        validatedResolvedIp = targetCheck.resolvedIp;
+    }
+
+    const validatedBatch = opts.action === 'batch' ? validateCompanionBatchParams(opts.params) : null;
+    if (validatedBatch && !validatedBatch.ok) {
+        return { ok: false, error: validatedBatch.error };
     }
 
     const companionMeta = dev.companion;
@@ -10840,7 +11019,92 @@ export async function invokeLanCompanionAction(opts: {
             };
         }
 
-        const endpoint = ACTION_ENDPOINT_MAP[opts.action];
+        if (opts.action === 'batch' && validatedBatch?.ok) {
+            const batchReqs = validatedBatch.requests;
+            const res = await fetch(`${baseUrl}/rpc/batch`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                    requests: batchReqs.map((r) => ({ action: r.action, params: r.params })),
+                }),
+                signal: AbortSignal.timeout(timeoutMs),
+            });
+            if (res.status !== 404) {
+                const data = await res.json().catch(() => null) as Record<string, unknown> | null;
+                if (!res.ok || !data) {
+                    return { ok: false, error: (data?.error as string) || `Companion HTTP ${res.status}` };
+                }
+                return {
+                    ok: data.ok !== false,
+                    data,
+                    ...(data.ok === false && typeof data.error === 'string' ? { error: data.error } : {}),
+                };
+            }
+            // Compatibility fallback for older Companion (<1.10.0): execute bounded parallel HTTP fan-out
+            // over the same warm connection so multi-file inspections still collapse into 1 model turn.
+            const rawResults: Array<{ index: number; action: string; result: Record<string, unknown> }> = new Array(batchReqs.length);
+            let cursor = 0;
+            const runFanoutWorker = async () => {
+                while (cursor < batchReqs.length) {
+                    const idx = cursor;
+                    cursor += 1;
+                    const item = batchReqs[idx];
+                    const subEndpoint = COMPANION_BATCH_READONLY_ENDPOINTS[item.action];
+                    try {
+                        const subRes = await fetch(`${baseUrl}${subEndpoint}`, {
+                            method: 'POST',
+                            headers,
+                            body: JSON.stringify(item.params),
+                            signal: AbortSignal.timeout(timeoutMs),
+                        });
+                        const subData = await subRes.json().catch(() => null) as Record<string, unknown> | null;
+                        rawResults[idx] = {
+                            index: item.index,
+                            action: item.action,
+                            result: subData ?? { ok: false, error: `Companion HTTP ${subRes.status}` },
+                        };
+                    } catch (subErr) {
+                        rawResults[idx] = {
+                            index: item.index,
+                            action: item.action,
+                            result: { ok: false, error: subErr instanceof Error ? subErr.message : String(subErr) },
+                        };
+                    }
+                }
+            };
+            const workers: Promise<void>[] = [];
+            for (let w = 0; w < Math.min(4, batchReqs.length); w += 1) workers.push(runFanoutWorker());
+            await Promise.all(workers);
+
+            const results: Array<Record<string, unknown>> = [];
+            let totalBytes = 0;
+            let truncated = false;
+            for (const item of rawResults) {
+                const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
+                if (totalBytes + itemBytes > COMPANION_BATCH_MAX_TOTAL_BYTES) {
+                    truncated = true;
+                    results.push({
+                        index: item.index,
+                        action: item.action,
+                        truncated: true,
+                        result: {
+                            ok: false,
+                            truncated: true,
+                            error: 'Omitted: batch response exceeded 256 KiB total output budget; fetch this item individually or narrow startLine/endLine.',
+                        },
+                    });
+                    continue;
+                }
+                totalBytes += itemBytes;
+                results.push(item);
+            }
+            return {
+                ok: true,
+                data: { ok: true, results, totalBytes, truncated, mode: 'client_fanout' },
+            };
+        }
+
+        const endpoint = ACTION_ENDPOINT_MAP[opts.action as Exclude<LanCompanionAction, 'health' | 'sync_to_workspace' | 'sync_from_workspace' | 'batch'>];
         const res = await fetch(`${baseUrl}${endpoint}`, {
             method: 'POST',
             headers,
@@ -10914,6 +11178,7 @@ export async function invokeLanCompanionAction(opts: {
             device: dev,
             companionPort: companionMeta.port,
             transport: companionMeta.transport,
+            resolvedHostIp: validatedResolvedIp,
         });
         if (freshEndpoint.ok) {
             const quickHealth = await pollCompanionHealth(freshEndpoint.baseUrl, companionMeta.authToken!, 2_200);
@@ -10943,6 +11208,7 @@ export async function invokeLanCompanionAction(opts: {
             device: dev,
             companionPort: companionMeta.port,
             transport: companionMeta.transport,
+            resolvedHostIp: validatedResolvedIp,
         });
         if (!freshEndpoint.ok) {
             return { recovered: false, viaTunnel: companionMeta.transport === 'ssh_tunnel', autoRestarted: autoHeal.started };
@@ -10979,6 +11245,7 @@ export async function invokeLanCompanionAction(opts: {
         device: dev,
         companionPort: companionMeta.port,
         transport: companionMeta.transport,
+        resolvedHostIp: validatedResolvedIp,
     });
     if (!endpointRes.ok) {
         const recovery = await attemptRecoverCompanion();

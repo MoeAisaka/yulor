@@ -103,7 +103,7 @@ describe('resolveYulorTier', () => {
     });
 
     it('compares versions numerically', () => {
-        expect(LATEST_COMPANION_VERSION).toBe('1.9.0');
+        expect(LATEST_COMPANION_VERSION).toBe('1.10.0');
         expect(isCompanionOutdated(undefined)).toBe(true);
         expect(isCompanionOutdated('  ')).toBe(true);
         expect(isCompanionOutdated('1.3.9')).toBe(true);
@@ -113,7 +113,7 @@ describe('resolveYulorTier', () => {
         expect(isCompanionOutdated('1.7.0')).toBe(true);
         expect(isCompanionOutdated('1.7.1')).toBe(true);
         expect(isCompanionOutdated('1.8.0')).toBe(true);
-        expect(isCompanionOutdated('1.9.0')).toBe(false);
+        expect(isCompanionOutdated('1.10.0')).toBe(false);
         expect(isCompanionOutdated('1.10.0')).toBe(false);
     });
 });
