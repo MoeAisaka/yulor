@@ -58,12 +58,12 @@ export const WorktreeStatusBanner = React.memo(function WorktreeStatusBanner(pro
     const [status, setStatus] = React.useState<WorktreeStatusSnapshot | null>(null);
     const [busy, setBusy] = React.useState<'merge' | 'cleanup' | null>(null);
 
-    const refresh = React.useCallback(async () => {
+    const refresh = React.useCallback(async (force = false) => {
         if (!props.active || props.shared || !props.path) {
             setStatus(null);
             return;
         }
-        const snap = await fetchWorktreeStatus(props.sessionId);
+        const snap = await fetchWorktreeStatus(props.sessionId, force ? { force: true } : undefined);
         setStatus(snap?.isWorktree ? snap : null);
     }, [props.active, props.shared, props.path, props.sessionId]);
 
@@ -94,7 +94,7 @@ export const WorktreeStatusBanner = React.memo(function WorktreeStatusBanner(pro
                                     showToast(res.error || t('common.error'), 'error');
                                 } else {
                                     showToast(t('lmc.workspace.worktreeMergedToast', { branch: status.branch || '' }), 'info');
-                                    await refresh();
+                                    await refresh(true);
                                 }
                             } finally {
                                 setBusy(null);

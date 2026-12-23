@@ -8,10 +8,13 @@ vi.mock('./sync', () => ({ sync: { sendMessage: (...args: any[]) => mockSendMess
 
 import {
     extractSingleHunkPatch,
+    fetchWorktreeStatus,
     findElementAtPoint,
     formatInteractiveActionMessage,
     formatPlanReviewMessage,
     formatPreviewFeedbackMessage,
+    invalidateWorktreeStatusCache,
+    mergeSessionWorktree,
     parseAnsiSpans,
     submitInteractiveAction,
     submitPlanReview,
@@ -136,5 +139,31 @@ describe('workspaceFeatures', () => {
             { text: ' plain ' },
             { text: 'ERR', color: '#F85149' },
         ]);
+    });
+
+    it('coalesces concurrent fetchWorktreeStatus RPCs and caches non-null snapshots until invalidated', async () => {
+        invalidateWorktreeStatusCache();
+        let resolveRpc!: (v: any) => void;
+        mockSessionRPC.mockReset().mockImplementationOnce(() => new Promise((r) => { resolveRpc = r; }));
+
+        const p1 = fetchWorktreeStatus('sess-wt');
+        const p2 = fetchWorktreeStatus('sess-wt');
+        expect(mockSessionRPC).toHaveBeenCalledTimes(1);
+        resolveRpc({ isGitRepo: true, isWorktree: false, branch: 'main' });
+        const [r1, r2] = await Promise.all([p1, p2]);
+        expect(r1).toEqual({ isGitRepo: true, isWorktree: false, branch: 'main' });
+        expect(r2).toEqual(r1);
+
+        // Warm cache hit does not trigger another RPC
+        const r3 = await fetchWorktreeStatus('sess-wt');
+        expect(r3).toEqual(r1);
+        expect(mockSessionRPC).toHaveBeenCalledTimes(1);
+
+        // Merge invalidates cache so next fetch hits RPC
+        mockSessionRPC.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ isGitRepo: true, isWorktree: false, branch: 'main' });
+        await mergeSessionWorktree('sess-wt', 'merge');
+        await fetchWorktreeStatus('sess-wt');
+        expect(mockSessionRPC).toHaveBeenCalledTimes(3);
+        invalidateWorktreeStatusCache();
     });
 });

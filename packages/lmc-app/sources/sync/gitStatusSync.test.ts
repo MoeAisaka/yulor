@@ -43,6 +43,7 @@ describe('GitStatusSync runtime efficiency', () => {
         await syncer.getSync('s1').invalidateAndAwait();
         expect(sessionBashMock).toHaveBeenCalledTimes(1);
         expect(applyGitStatusMock).toHaveBeenCalledWith('m1:/workspace/plain-dir', null);
+        expect(syncer.isNonGitCached('s1')).toBe(true);
 
         // Rapid invalidations inside 60s TTL must skip scheduling and RPC completely
         syncer.invalidate('s1');
@@ -52,6 +53,7 @@ describe('GitStatusSync runtime efficiency', () => {
 
         // forceInvalidate clears negative cache immediately
         syncer.forceInvalidate('s1');
+        expect(syncer.isNonGitCached('s1')).toBe(false);
         await vi.advanceTimersByTimeAsync(50);
         expect(sessionBashMock).toHaveBeenCalledTimes(2);
 

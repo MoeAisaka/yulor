@@ -181,17 +181,69 @@ export async function submitPlanReview(
     return { delivered: true, channel: 'message' };
 }
 
-export async function fetchWorktreeStatus(sessionId: string): Promise<WorktreeStatusSnapshot | null> {
-    try {
-        const res = await apiSocket.sessionRPC<WorktreeStatusSnapshot, Record<string, never>>(
-            sessionId,
-            'worktree-status',
-            {},
-        );
-        return res && typeof res.isGitRepo === 'boolean' ? res : null;
-    } catch {
-        return null;
+const WORKTREE_STATUS_CACHE_TTL_MS = 15_000;
+const worktreeStatusInFlight = new Map<string, Promise<WorktreeStatusSnapshot | null>>();
+const worktreeStatusCache = new Map<string, { value: WorktreeStatusSnapshot | null; expiresAt: number }>();
+
+export function invalidateWorktreeStatusCache(sessionId?: string): void {
+    if (sessionId) {
+        worktreeStatusCache.delete(sessionId);
+        worktreeStatusInFlight.delete(sessionId);
+    } else {
+        worktreeStatusCache.clear();
+        worktreeStatusInFlight.clear();
     }
+}
+
+export async function fetchWorktreeStatus(
+    sessionId: string,
+    opts?: { force?: boolean },
+): Promise<WorktreeStatusSnapshot | null> {
+    const now = Date.now();
+    if (!opts?.force) {
+        const cached = worktreeStatusCache.get(sessionId);
+        if (cached && now < cached.expiresAt) {
+            return cached.value;
+        }
+        const pending = worktreeStatusInFlight.get(sessionId);
+        if (pending) {
+            return pending;
+        }
+    } else {
+        worktreeStatusCache.delete(sessionId);
+    }
+
+    let req!: Promise<WorktreeStatusSnapshot | null>;
+    req = (async (): Promise<WorktreeStatusSnapshot | null> => {
+        try {
+            const res = await apiSocket.sessionRPC<WorktreeStatusSnapshot, Record<string, never>>(
+                sessionId,
+                'worktree-status',
+                {},
+            );
+            const normalized = res && typeof res.isGitRepo === 'boolean' ? res : null;
+            if (normalized !== null) {
+                if (worktreeStatusCache.size >= 128) {
+                    const oldestKey = worktreeStatusCache.keys().next().value;
+                    if (oldestKey !== undefined) worktreeStatusCache.delete(oldestKey);
+                }
+                worktreeStatusCache.set(sessionId, {
+                    value: normalized,
+                    expiresAt: Date.now() + WORKTREE_STATUS_CACHE_TTL_MS,
+                });
+            }
+            return normalized;
+        } catch {
+            return null;
+        } finally {
+            if (worktreeStatusInFlight.get(sessionId) === req) {
+                worktreeStatusInFlight.delete(sessionId);
+            }
+        }
+    })();
+
+    worktreeStatusInFlight.set(sessionId, req);
+    return req;
 }
 
 export async function mergeSessionWorktree(
@@ -199,10 +251,12 @@ export async function mergeSessionWorktree(
     strategy: 'merge' | 'ff-only' | 'squash' = 'merge',
 ): Promise<{ ok: boolean; error?: string; result?: any }> {
     try {
-        return await apiSocket.sessionRPC<
+        const res = await apiSocket.sessionRPC<
             { ok: boolean; error?: string; result?: any },
             { strategy: 'merge' | 'ff-only' | 'squash' }
         >(sessionId, 'worktree-merge', { strategy });
+        invalidateWorktreeStatusCache(sessionId);
+        return res;
     } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -213,10 +267,12 @@ export async function cleanupSessionWorktree(
     opts: { delete_branch?: boolean; force?: boolean } = {},
 ): Promise<{ ok: boolean; error?: string; result?: any }> {
     try {
-        return await apiSocket.sessionRPC<
+        const res = await apiSocket.sessionRPC<
             { ok: boolean; error?: string; result?: any },
             { delete_branch?: boolean; force?: boolean }
         >(sessionId, 'worktree-cleanup', opts);
+        invalidateWorktreeStatusCache(sessionId);
+        return res;
     } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }

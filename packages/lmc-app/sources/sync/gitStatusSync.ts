@@ -59,12 +59,26 @@ export class GitStatusSync {
     }
 
     /**
+     * Returns true when this session's workspace is within the non-git negative cache window.
+     */
+    isNonGitCached(sessionId: string): boolean {
+        const projectKey = this.sessionToProjectKey.get(sessionId) ?? this.getProjectKeyForSession(sessionId);
+        if (!projectKey) return false;
+        const skipUntil = this.nonGitUntil.get(projectKey);
+        return Boolean(skipUntil && Date.now() < skipUntil);
+    }
+
+    /**
      * Invalidate git status for a session (triggers refresh for the entire project).
      * Debounces rapid calls (e.g. new-message + update-session arriving together)
      * and skips negative-cached non-git workspaces to avoid redundant remote shell probes.
      */
     invalidate(sessionId: string): void {
-        const projectKey = this.sessionToProjectKey.get(sessionId);
+        let projectKey = this.sessionToProjectKey.get(sessionId);
+        if (!projectKey) {
+            this.getSync(sessionId);
+            projectKey = this.sessionToProjectKey.get(sessionId);
+        }
         if (projectKey) {
             const skipUntil = this.nonGitUntil.get(projectKey);
             if (skipUntil && Date.now() < skipUntil) {

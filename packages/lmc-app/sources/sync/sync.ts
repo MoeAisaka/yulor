@@ -557,8 +557,13 @@ class Sync {
         this.noteSessionViewed(sessionId);
         this.getMessagesSync(sessionId).invalidate();
 
-        // Also invalidate git status sync for this session
-        if (!storage.getState().sessions[sessionId]?.shared) gitStatusSync.getSync(sessionId).invalidate();
+        // Also invalidate git status sync for this session (respecting non-git negative cache)
+        if (!storage.getState().sessions[sessionId]?.shared) {
+            const gitSync = gitStatusSync.getSync(sessionId);
+            if (!gitStatusSync.isNonGitCached(sessionId)) {
+                gitSync.invalidate();
+            }
+        }
 
         // Notify voice assistant about session visibility
         const session = storage.getState().sessions[sessionId];
@@ -3511,6 +3516,7 @@ class Sync {
 
             // Decrypt message
             let lastMessage: NormalizedMessage | null = null;
+            let appliedFastPath = false;
             if (updateData.body.message) {
                 const decrypted = await encryption.decryptMessage(updateData.body.message);
                 if (decrypted) {
@@ -3553,14 +3559,20 @@ class Sync {
                         return;
                     }
                     if (lastMessage && currentLastSeq !== undefined && incomingSeq === currentLastSeq + 1) {
-                        this.enqueueMessages(updateData.body.sid, [lastMessage]);
-                        this.sessionLastSeq.set(updateData.body.sid, incomingSeq);
+                        appliedFastPath = true;
+                        const messageSid = updateData.body.sid;
+                        this.enqueueMessages(messageSid, [lastMessage]);
+                        this.sessionLastSeq.set(messageSid, incomingSeq);
                         let hasMutableTool = false;
-                        if (lastMessage.role === 'agent' && lastMessage.content[0] && lastMessage.content[0].type === 'tool-result') {
-                            hasMutableTool = storage.getState().isMutableToolCall(updateData.body.sid, lastMessage.content[0].tool_use_id);
+                        if (lastMessage.role === 'agent' && Array.isArray(lastMessage.content)) {
+                            const state = storage.getState();
+                            hasMutableTool = lastMessage.content.some(
+                                (part) => part.type === 'tool-result' && state.isMutableToolCall(messageSid, part.tool_use_id),
+                            );
                         }
-                        if (hasMutableTool) {
-                            gitStatusSync.invalidate(updateData.body.sid);
+                        const turnEnded = Boolean(lifecycleChanged && lifecycle && !lifecycle.thinking);
+                        if ((hasMutableTool || turnEnded) && !session?.shared) {
+                            gitStatusSync.invalidate(messageSid);
                         }
                     } else {
                         this.getMessagesSync(updateData.body.sid).invalidate();
@@ -3568,12 +3580,19 @@ class Sync {
                 }
             }
 
-            // Ping only the session on screen. Pinging every speaking session
-            // refetched messages and git status for each of them and let
-            // background streams rotate through the recently-viewed LRU,
-            // defeating the release of background windows.
+            // Ping only the session on screen. When the fast path above already
+            // applied the consecutive message, keep LRU visibility fresh without
+            // triggering a redundant HTTP message refetch or un-debounced git status loop.
             if (storage.getState().currentViewingSessionId === updateData.body.sid) {
-                this.onSessionVisible(updateData.body.sid);
+                if (appliedFastPath) {
+                    this.noteSessionViewed(updateData.body.sid);
+                } else {
+                    this.noteSessionViewed(updateData.body.sid);
+                    this.getMessagesSync(updateData.body.sid).invalidate();
+                    if (!storage.getState().sessions[updateData.body.sid]?.shared) {
+                        gitStatusSync.invalidate(updateData.body.sid);
+                    }
+                }
             }
 
         } else if (updateData.body.t === 'new-session') {
