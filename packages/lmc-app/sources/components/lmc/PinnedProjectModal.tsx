@@ -9,7 +9,7 @@ import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useAllMachines, useSetting } from '@/sync/storage';
-import { isValidBoundFolderPath } from '@/sync/boundLanWorkspace';
+import { isValidBoundFolderPath, type BoundLanOs } from '@/sync/boundLanWorkspace';
 import { pinnedProjectBasename, type PinnedProject, type PinnedProjectDraft, type PinnedProjectKind } from '@/sync/pinnedProjects';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { canViewFullTechnicalDetails } from '@/utils/lmc/technicalViewer';
@@ -18,10 +18,13 @@ import { lmcColors } from './lmcColors';
 import { showToast } from './Toast';
 import { UtilityDialog } from './UtilityDialog';
 import { SmoothCollapsible } from './SmoothCollapsible';
-import { openBoundLanWorkspacePicker, usePersonalPcDevices } from './BoundLanWorkspacePicker';
+import { BoundLanWorkspacePicker, usePersonalPcDevices } from './BoundLanWorkspacePicker';
 import { savePinnedProject } from './pinnedProjectActions';
 
 type SourceKind = PinnedProjectKind;
+
+const normalizeLanOs = (os: string | null | undefined): BoundLanOs | undefined =>
+    os === 'windows' || os === 'macos' || os === 'linux' ? os : undefined;
 
 export interface PinnedProjectModalProps {
     /** The project being edited; omitted when adding. */
@@ -60,6 +63,7 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
     const [hostPath, setHostPath] = React.useState(seed?.kind === 'host' ? seed.path ?? '' : '');
     const [name, setName] = React.useState(seed?.name ?? '');
     const [nameEdited, setNameEdited] = React.useState(Boolean(project) || Boolean(seed?.name?.trim()));
+    const [pickingLanFolder, setPickingLanFolder] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
 
     const hasLan = devices.length > 0 || seed?.kind === 'lan';
@@ -69,7 +73,7 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
     const kind: SourceKind = showSegments
         ? (chosenKind === 'host' && !hasHost ? 'manual' : chosenKind === 'lan' && !hasLan ? 'manual' : chosenKind)
         : lanFolder ? 'lan' : 'manual';
-    const thumb = useSlidingThumb(kind, `${hasLan}|${hasHost}`);
+    const thumb = useSlidingThumb(kind, `${hasLan}|${hasHost}|${pickingLanFolder ? 'pick' : 'form'}`);
     const activeHostId = hostMachineId ?? machines[0]?.id ?? null;
     const activeHost = machines.find((machine) => machine.id === activeHostId) ?? null;
     const folderPath = kind === 'lan' ? lanFolder?.path ?? '' : kind === 'host' ? hostPath.trim() : '';
@@ -91,18 +95,7 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
     }, [activeHost, recentMachinePaths]);
 
     const pickLanFolder = () => {
-        openBoundLanWorkspacePicker({
-            value: lanFolder ? { alias: lanFolder.alias, path: lanFolder.path } : null,
-            machineId: null,
-            title: t('lmc.pinnedProjects.pickFolderTitle'),
-            pickOnly: true,
-            onChange: (next) => {
-                if (!next) return;
-                setLanFolder({ alias: next.alias, path: next.path, os: next.os ?? null });
-                setChosenKind('lan');
-                setError(null);
-            },
-        });
+        setPickingLanFolder(true);
     };
 
     const clearFolder = () => {
@@ -262,6 +255,24 @@ export function PinnedProjectModal({ project, initialDraft, onSaved, onClose }: 
             </View>
         </>
     );
+
+    if (pickingLanFolder) {
+        return (
+            <BoundLanWorkspacePicker
+                value={lanFolder ? { alias: lanFolder.alias, path: lanFolder.path, os: normalizeLanOs(lanFolder.os) } : null}
+                machineId={null}
+                title={t('lmc.pinnedProjects.pickFolderTitle')}
+                pickOnly
+                onClose={() => setPickingLanFolder(false)}
+                onChange={(next) => {
+                    if (!next) return;
+                    setLanFolder({ alias: next.alias, path: next.path, os: next.os ?? null });
+                    setChosenKind('lan');
+                    setError(null);
+                }}
+            />
+        );
+    }
 
     return (
         <UtilityDialog

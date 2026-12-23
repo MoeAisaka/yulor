@@ -331,6 +331,17 @@ export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose, t
                     >
                         <Text style={[styles.buttonText, { color: theme.colors.textDestructive }]}>{t('lmc.boundFolder.unbind')}</Text>
                     </Pressable>
+                ) : pickOnly && onClose ? (
+                    <Pressable
+                        testID="bound-lan-cancel"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('common.cancel')}
+                        disabled={saving}
+                        onPress={onClose}
+                        style={[styles.secondaryButton, { borderColor: theme.colors.divider }]}
+                    >
+                        <Text style={[styles.buttonText, { color: theme.colors.textSecondary }]}>{t('common.cancel')}</Text>
+                    </Pressable>
                 ) : null}
                 <View style={{ flex: 1 }} />
                 <Pressable

@@ -189,4 +189,17 @@ describe('static web modal enter and exit', () => {
         expect(onExitComplete).toHaveBeenCalledOnce();
         act(() => renderer.unmount());
     });
+
+    it('dims the backdrop slightly stronger when stacked above another web modal', () => {
+        const renderer = renderModal({ staticWebPresentation: true, stacked: true });
+        const backdrop = renderer.root.findByType('TouchableWithoutFeedback').findByType('View');
+        expect(Object.assign({}, ...backdrop.props.style).backgroundColor).toBe('rgba(0, 0, 0, 0.28)');
+        act(() => renderer.unmount());
+    });
+
+    it('disables RNW Modal animationType on non-static web modals so activeModalStack switches immediately', () => {
+        const renderer = renderModal({ staticWebPresentation: false, animationType: 'fade' });
+        expect(renderer.root.findByType('Modal').props.animationType).toBe('none');
+        act(() => renderer.unmount());
+    });
 });

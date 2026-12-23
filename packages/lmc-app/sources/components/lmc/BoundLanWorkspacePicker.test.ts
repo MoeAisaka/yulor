@@ -152,6 +152,16 @@ describe('BoundLanWorkspacePicker', () => {
         expect(onChange.mock.calls[0][0]).toMatchObject({ alias: 'my-pc', path: '/srv/project' });
     });
 
+    it('shows a cancel button in pickOnly mode that closes without invoking onChange', async () => {
+        const onChange = vi.fn();
+        const onClose = vi.fn();
+        const tree = await render({ value: null, machineId: 'host-1', pickOnly: true, onChange, onClose });
+        expect(tree.root.findAllByProps({ testID: 'bound-lan-unbind' })).toHaveLength(0);
+        await act(async () => { tree.root.findByProps({ testID: 'bound-lan-cancel' }).props.onPress(); });
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(onChange).not.toHaveBeenCalled();
+    });
+
     it('hides the pill without a connected PC and shows alias and folder once linked', async () => {
         mocks.devices = [];
         let tree: any;

@@ -50,6 +50,8 @@ interface BaseModalProps {
     closeOnRequestClose?: boolean;
     blurBackdrop?: boolean;
     staticWebPresentation?: boolean;
+    /** True when another modal sits below this one on web, giving the upper backdrop a clearer dim scrim. */
+    stacked?: boolean;
     onExitComplete?: () => void;
 }
 
@@ -63,6 +65,7 @@ export function BaseModal({
     closeOnRequestClose = true,
     blurBackdrop = false,
     staticWebPresentation,
+    stacked = false,
     onExitComplete,
 }: BaseModalProps) {
     const motion = usePersonalizationMotion();
@@ -133,7 +136,7 @@ export function BaseModal({
                     <TouchableWithoutFeedback accessible={false} focusable={false} onPress={handleBackdropPress}>
                         <View
                             {...({ dataSet: { yulorModalBackdrop: 'true', state } } as object)}
-                            style={[styles.backdrop, styles.staticBackdrop]}
+                            style={[styles.backdrop, stacked ? styles.stackedStaticBackdrop : styles.staticBackdrop]}
                         />
                     </TouchableWithoutFeedback>
                     <View
@@ -152,7 +155,9 @@ export function BaseModal({
         <Modal
             visible={visible || !!onExitComplete}
             transparent={transparent}
-            animationType={onExitComplete || motion === 'off' ? 'none' : animationType}
+            // On web, BaseModal drives its own fadeAnim; keeping RNW Modal animationType="none" avoids double-fading
+            // and activates the top modal immediately in RNW's stack so lower focus traps cannot steal input focus.
+            animationType={Platform.OS === 'web' || onExitComplete || motion === 'off' ? 'none' : animationType}
             onRequestClose={closeOnRequestClose ? onClose : () => {}}
         >
             <KeyboardAvoidingView
@@ -224,6 +229,9 @@ const styles = StyleSheet.create({
     },
     staticBackdrop: {
         backgroundColor: 'rgba(0, 0, 0, 0.08)',
+    },
+    stackedStaticBackdrop: {
+        backgroundColor: 'rgba(0, 0, 0, 0.28)',
     },
     content: {
         zIndex: 1

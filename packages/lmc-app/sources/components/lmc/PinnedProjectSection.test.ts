@@ -12,7 +12,6 @@ const h = vi.hoisted(() => ({
     sessions: {} as Record<string, any>,
     savePinnedProject: vi.fn(),
     assignSessionToPinnedProject: vi.fn(),
-    openBoundLanWorkspacePicker: vi.fn(),
     modalShow: vi.fn(),
     showToast: vi.fn(),
 }));
@@ -47,7 +46,7 @@ vi.mock('./SessionStatusRing', () => ({ SessionStatusRing: 'SessionStatusRing' }
 vi.mock('./YulorIcon', () => ({ YulorIcon: 'YulorIcon' }));
 vi.mock('./BoundLanWorkspacePicker', () => ({
     usePersonalPcDevices: () => ({ devices: h.devices, hosts: [] }),
-    openBoundLanWorkspacePicker: h.openBoundLanWorkspacePicker,
+    BoundLanWorkspacePicker: 'BoundLanWorkspacePicker',
 }));
 vi.mock('./pinnedProjectActions', () => ({
     savePinnedProject: h.savePinnedProject,
@@ -84,7 +83,6 @@ describe('PinnedProjectModal', () => {
         h.settings = { recentMachinePaths: [] };
         h.savePinnedProject.mockReset();
         h.savePinnedProject.mockImplementation((draft: any) => ({ ok: true, project: savedProject(draft) }));
-        h.openBoundLanWorkspacePicker.mockReset();
     });
     afterEach(() => {
         vi.unstubAllGlobals();
@@ -107,18 +105,25 @@ describe('PinnedProjectModal', () => {
         expect(h.savePinnedProject).toHaveBeenCalledWith({ kind: 'manual', name: 'Weekly reports' }, undefined);
     });
 
-    it('lets a member bind, then clear, an optional personal PC folder', async () => {
+    it('lets a member bind, then clear, an optional personal PC folder in-place without unmounting', async () => {
         h.devices = [{ alias: 'my-pc' }];
         const tree = await mountModal();
         expect(byTestId(tree, 'pinned-project-source-manual')).toHaveLength(0);
         expect(byTestId(tree, 'pinned-project-clear-folder')).toHaveLength(0);
         await act(async () => byTestId(tree, 'pinned-project-pick-lan-folder')[0].props.onPress());
-        const picker = h.openBoundLanWorkspacePicker.mock.calls[0][0];
-        expect(picker.pickOnly).toBe(true);
-        await act(async () => picker.onChange({ alias: 'my-pc', path: 'C:/work/site', os: 'windows' }));
+        const pickerNode = tree.root.findByType('BoundLanWorkspacePicker');
+        expect(pickerNode.props.pickOnly).toBe(true);
+        expect(pickerNode.props.value).toBeNull();
+        expect(h.modalShow).not.toHaveBeenCalled();
+
+        await act(async () => {
+            pickerNode.props.onChange({ alias: 'my-pc', path: 'C:/work/site', os: 'windows' });
+            pickerNode.props.onClose();
+        });
         // The name follows the picked folder until the person types one.
         expect(byTestId(tree, 'pinned-project-name')[0].props.value).toBe('site');
         expect(byTestId(tree, 'pinned-project-mode-hint')[0].children.join('')).toBe('lmc.pinnedProjects.subdirHint');
+        expect(byTestId(tree, 'pinned-project-save')[0].props.disabled).toBe(false);
         await act(async () => byTestId(tree, 'pinned-project-save')[0].props.onPress());
         expect(h.savePinnedProject).toHaveBeenLastCalledWith({ kind: 'lan', alias: 'my-pc', path: 'C:/work/site', os: 'windows', name: 'site' }, undefined);
 
@@ -126,6 +131,28 @@ describe('PinnedProjectModal', () => {
         expect(byTestId(tree, 'pinned-project-clear-folder')).toHaveLength(0);
         await act(async () => byTestId(tree, 'pinned-project-save')[0].props.onPress());
         expect(h.savePinnedProject).toHaveBeenLastCalledWith({ kind: 'manual', name: 'site' }, undefined);
+    });
+
+    it('preserves a typed project name when picking or cancelling the in-place folder picker', async () => {
+        h.devices = [{ alias: 'my-pc' }];
+        const tree = await mountModal();
+        await act(async () => byTestId(tree, 'pinned-project-name')[0].props.onChangeText('Custom Name'));
+        await act(async () => byTestId(tree, 'pinned-project-pick-lan-folder')[0].props.onPress());
+        // Cancelling returns to the form with the typed name intact.
+        await act(async () => tree.root.findByType('BoundLanWorkspacePicker').props.onClose());
+        expect(byTestId(tree, 'pinned-project-name')[0].props.value).toBe('Custom Name');
+
+        // Picking a folder keeps the custom name instead of overwriting it with the folder basename.
+        await act(async () => byTestId(tree, 'pinned-project-pick-lan-folder')[0].props.onPress());
+        const pickerNode = tree.root.findByType('BoundLanWorkspacePicker');
+        await act(async () => {
+            pickerNode.props.onChange({ alias: 'my-pc', path: '/Users/me/work/site', os: 'macos' });
+            pickerNode.props.onClose();
+        });
+        expect(byTestId(tree, 'pinned-project-name')[0].props.value).toBe('Custom Name');
+        expect(byTestId(tree, 'pinned-project-save')[0].props.disabled).toBe(false);
+        await act(async () => byTestId(tree, 'pinned-project-save')[0].props.onPress());
+        expect(h.savePinnedProject).toHaveBeenLastCalledWith({ kind: 'lan', alias: 'my-pc', path: '/Users/me/work/site', os: 'macos', name: 'Custom Name' }, undefined);
     });
 
     it('gives administrators a None / Personal PC / Host choice', async () => {

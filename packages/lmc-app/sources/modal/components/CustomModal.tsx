@@ -6,11 +6,12 @@ import { CommandPalette } from '@/components/CommandPalette';
 
 interface CustomModalProps {
     config: CustomModalConfig;
+    stacked?: boolean;
     onClose: () => void;
     onExitComplete?: () => void;
 }
 
-export function CustomModal({ config, onClose, onExitComplete }: CustomModalProps) {
+export function CustomModal({ config, stacked = false, onClose, onExitComplete }: CustomModalProps) {
     const Component = config.component;
     
     // Use special modal wrapper for CommandPalette with animation support
@@ -27,6 +28,7 @@ export function CustomModal({ config, onClose, onExitComplete }: CustomModalProp
             closeOnRequestClose={config.dismissible !== false}
             blurBackdrop={config.blurBackdrop}
             staticWebPresentation={config.staticWebPresentation ?? true}
+            stacked={stacked}
         >
             <Component {...config.props} onClose={onClose} />
         </BaseModal>
