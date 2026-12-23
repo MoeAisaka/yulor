@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const env = vi.hoisted(() => ({ theme: { dark: false, colors: {}, personalization: { textScale: 1, lineScale: 1 } } as any, openUrl: vi.fn(), exported: null as null | (() => any) }));
+const env = vi.hoisted(() => ({ theme: { dark: false, colors: {}, personalization: { textScale: 1, lineScale: 1 } } as any, openUrl: vi.fn(), exported: null as null | (() => any), quote: { items: [] as any[], shown: false, touch: false } }));
 vi.mock('react-native', () => ({ ActivityIndicator: 'ActivityIndicator', Image: 'Image', View: 'View', Text: 'RNText', Platform: { OS: 'web' } }));
 vi.mock('react-native-unistyles', () => ({
     StyleSheet: { create: () => new Proxy({}, { get: (_target, name) => ({ styleName: name }) }) },
@@ -38,7 +38,7 @@ vi.mock('./MarkdownViewTableOverlay', () => ({
     tableOverlayCopy: () => ({ expand: 'Expand' }),
     MarkdownViewTableOverlay: (props: any) => require('react').createElement('TableOverlay', props, props.children(900)),
 }));
-vi.mock('./useQuoteActions', () => ({ useQuoteActions: (_source: unknown, _enabled: boolean, renderCard: () => any) => { env.exported = renderCard; return { items: [], shown: false }; } }));
+vi.mock('./useQuoteActions', () => ({ useQuoteActions: (_source: unknown, _enabled: boolean, renderCard: () => any) => { env.exported = renderCard; return env.quote; } }));
 vi.mock('../lmc/Toast', () => ({ showToast: vi.fn() }));
 vi.mock('@/utils/lmc/savedFileLink', () => ({ currentSavedFileId: () => null }));
 vi.mock('@/components/SavedFileDialog', () => ({ openSavedFile: vi.fn() }));
@@ -79,5 +79,29 @@ describe('code blocks', () => {
         expect(host('markdown-code-wrapped')).toHaveLength(1);
         expect(tree.root.findAll((n: any) => n.type === 'HorizontalScrollView')).toHaveLength(0);
         expect(host('markdown-code-wrap')[0].props.accessibilityState).toEqual({ selected: true });
+    });
+});
+
+describe('quote copy bar', () => {
+    const items = ['Copy plain text', 'Copy rich text', 'Copy Markdown', 'Copy as image'].map((label) => ({ key: label, label, state: null, run: () => {} }));
+    const resize = (width: number) => act(() => {
+        tree.root.findAll((n: any) => n.type === 'View' && n.props.onLayout && n.props.dataSet?.lmcQuoteWrap)[0].props.onLayout({ nativeEvent: { layout: { width } } });
+    });
+    afterEach(() => { env.quote = { items: [], shown: false, touch: false }; });
+
+    it('lays four actions out as a flush two by two grid on touch', () => {
+        env.quote = { items, shown: true, touch: true };
+        render('> quoted');
+        expect(host('copy-action-grid')).toHaveLength(1);
+        expect(host('copy-action-grid')[0].props.style.styleName).toBe('tableActionsGrid');
+    });
+
+    it('keeps one row on a wide pointer screen and turns into the grid in a narrow column', () => {
+        env.quote = { items, shown: true, touch: false };
+        render('> quoted');
+        resize(720);
+        expect(host('copy-action-bar')).toHaveLength(1);
+        resize(360);
+        expect(host('copy-action-grid')).toHaveLength(1);
     });
 });

@@ -40,6 +40,7 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mo
 vi.mock('@/modal', () => ({ Modal: { show: (...args: any[]) => mocks.modalShow(...args) } }));
 vi.mock('@/text', () => ({
     getDateLocale: () => 'en-US',
+    getCurrentLanguage: () => 'en',
     t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${Object.values(params).join(',')}` : key),
 }));
 vi.mock('@/components/lmc/lmcColors', () => ({
@@ -128,6 +129,20 @@ describe('LeaderboardPanel', () => {
         });
         return tree as any;
     }
+
+    it('offers the shop beside the formula button and switches in place', async () => {
+        const onOpenCommunity = vi.fn();
+        let tree: any;
+        await act(async () => {
+            tree = TestRenderer.create(React.createElement(LeaderboardPanel, { onOpenCommunity }));
+            await flush();
+        });
+        const entry = tree.root.findByProps({ testID: 'leaderboard-shop-entry' });
+        expect(textOf(entry)).toBe('Shop');
+        act(() => entry.props.onPress());
+        expect(onOpenCommunity).toHaveBeenCalledWith('shop');
+        await act(async () => tree.unmount());
+    });
 
     it('loads this week for the whole team and shows the self anchor, podium and every member', async () => {
         const tree = await render();

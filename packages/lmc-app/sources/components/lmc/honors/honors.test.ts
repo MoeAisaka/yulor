@@ -34,11 +34,13 @@ vi.mock('@/sync/useMemberHonors', () => ({
 }));
 vi.mock('./MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
 vi.mock('./ProfileBannerArt', () => ({ ProfileBannerArt: 'ProfileBannerArt' }));
+vi.mock('@/components/usage/leaderboard/MemberAvatar', () => ({ MemberAvatar: 'MemberAvatar' }));
 
 import { AVATAR_FRAME_PALETTES } from '@/utils/lmc/honorFramePalettes';
 import { honorFrameShapes } from './honorFrameGeometry';
 import { MemberIdentityChip } from './MemberIdentityChip';
 import { MemberMiniProfileCard } from './MemberMiniProfileCard';
+import { ProfileHonorBlock } from './LeaderboardHonors';
 
 const badge = (id: string, isRare = false) => ({ id, rarityPercent: isRare ? 8 : 60, isRare, note: undefined });
 const member = () => ({
@@ -130,5 +132,23 @@ describe('MemberMiniProfileCard', () => {
         const off = render(React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }));
         expect(byId(off, 'member-mini-cheer')).toHaveLength(0);
         expect(byId(off, 'member-mini-ladder')).toHaveLength(0);
+    });
+});
+
+describe('ProfileHonorBlock', () => {
+    it('opens the shop or wardrobe in place on your own profile only', () => {
+        const open = vi.fn();
+        const mine = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: true, compact: false, onOpenCommunity: open }));
+        act(() => byId(mine, 'leaderboard-honor-shop')[0].props.onPress());
+        act(() => byId(mine, 'leaderboard-honor-customize')[0].props.onPress());
+        expect(open.mock.calls).toEqual([['shop'], ['wardrobe']]);
+        const other = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false, compact: false, onOpenCommunity: open }));
+        expect(byId(other, 'leaderboard-honor-shop')).toHaveLength(0);
+        expect(byId(other, 'leaderboard-honor-customize')).toHaveLength(0);
+        state.config = { ...state.config, pointsShopEnabled: false };
+        const noShop = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: true, compact: false, onOpenCommunity: open }));
+        expect(byId(noShop, 'leaderboard-honor-shop')).toHaveLength(0);
+        expect(byId(noShop, 'leaderboard-honor-customize')).toHaveLength(1);
+        state.config = { ...state.config, pointsShopEnabled: true };
     });
 });

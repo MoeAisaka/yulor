@@ -109,4 +109,14 @@ describe('CommunityFeaturesPane', () => {
         await act(async () => button('cheap').props.onPress());
         expect(spies.buy).toHaveBeenCalledWith('shop_item:cheap');
     });
+
+    it('drops the admin tab when embedded and follows a new initial tab', () => {
+        state.store = { ...state.store, myHonors: honors(true) };
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let tree: any;
+        act(() => { tree = create(React.createElement(CommunityFeaturesPane, { initialTab: 'wardrobe', showAdminTab: false })); });
+        expect(tabs(tree)).toEqual(['wardrobe', 'badges', 'shop']);
+        act(() => { tree.update(React.createElement(CommunityFeaturesPane, { initialTab: 'shop', showAdminTab: false })); });
+        expect(tree.root.findAll((n: any) => n.type === 'Segmented' && n.props.testID === 'community-tabs')[0].props.value).toBe('shop');
+    });
 });

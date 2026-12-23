@@ -55,6 +55,8 @@ import {
 import { leaderboardTierName, TierBadge } from './leaderboard/ChaseBar';
 import { dimensionCardInfo } from './leaderboard/DimensionCards';
 import { FlexCardModal } from './leaderboard/FlexCardModal';
+import { honorCopy } from '@/components/lmc/honors/honorCopy';
+import { useHonorDirectory } from '@/sync/useMemberHonors';
 import { HonorMemberAvatar, HonorNameBadge } from '@/components/lmc/honors/LeaderboardHonors';
 import { Podium } from './leaderboard/Podium';
 import { ProfileCard, type ProfileMode } from './leaderboard/ProfileCard';
@@ -369,7 +371,10 @@ function Segmented<T extends string>({ testID, options, value, onChange, label }
  * viewer's sticky self-rank anchor. From 860px wide the collector's profile is its own column;
  * below that, tapping a row opens the profile as a drawer under it.
  */
-export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 'embedded' }: { layout?: 'dialog' | 'embedded' }) {
+export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 'embedded', onOpenCommunity }: {
+    layout?: 'dialog' | 'embedded';
+    onOpenCommunity?: (tab: 'shop' | 'wardrobe') => void;
+}) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const [period, setPeriod] = React.useState<LeaderboardPeriod>('week');
@@ -384,6 +389,9 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
     const { width: windowWidth } = useWindowDimensions();
     const [width, setWidth] = React.useState(() => (windowWidth > 0 ? Math.min(windowWidth, 1100) : 900));
     const { data, loading, failed, retry, update } = useLeaderboard(period, topDeptId);
+    const honors = useHonorDirectory();
+    const shopOpen = honors.communityConfig.pointsShopEnabled;
+    const balance = honors.myHonors?.wallet.availablePoints;
     const split = width >= SPLIT_WIDTH;
     const narrow = width < NARROW_WIDTH;
     const listWidth = split ? width - PROFILE_WIDTH - 40 : width;
@@ -514,22 +522,63 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
     const settlementAt = React.useMemo(() => resolveNextSettlementMs(data, Date.now()), [data]);
     const showHeat = listWidth >= HEATMAP_WIDTH;
 
+    const spinner = loading ? <ActivityIndicator size="small" color={colors.tertiary} /> : null;
+    const shopEntry = honors.supported && honors.communityConfig.honorsEnabled ? (
+        <Pressable
+            testID="leaderboard-shop-entry"
+            accessibilityRole="button"
+            onPress={() => {
+                const target = shopOpen ? 'shop' : 'wardrobe';
+                if (onOpenCommunity) onOpenCommunity(target);
+                else void import('@/components/lmc/settings/LmcSettingsDialog').then((m) => m.openLmcSettings('community'));
+            }}
+            style={({ pressed }) => [styles.shopEntry, { borderColor: theme.colors.divider, backgroundColor: pressed ? colors.subtle : 'transparent' }]}
+        >
+            <Ionicons name={shopOpen ? 'bag-handle-outline' : 'ribbon-outline'} size={14} color={theme.colors.textSecondary} />
+            <Text numberOfLines={1} style={[styles.shopEntryText, { color: theme.colors.text }]}>
+                {!shopOpen ? honorCopy().honorsEntry
+                    : balance === undefined ? honorCopy().pointsShopEntry
+                        : `${honorCopy().pointsShopEntry} · ${balance.toLocaleString('en-US')}`}
+            </Text>
+        </Pressable>
+    ) : null;
+    const formulaEntry = (
+        <Pressable
+            testID="leaderboard-formula-button"
+            accessibilityRole="button"
+            accessibilityLabel={t('lmc.leaderboard.formulaShow')}
+            onPress={openFormula}
+            style={({ pressed }) => [styles.formulaButton, { borderColor: theme.colors.divider, backgroundColor: pressed ? colors.subtle : 'transparent' }]}
+        >
+            <Ionicons name="help" size={15} color={theme.colors.textSecondary} />
+        </Pressable>
+    );
+
     const listColumn = (
         <View style={styles.column}>
             <View testID="leaderboard-topbar" style={styles.topBar}>
                 <Segmented testID="leaderboard-period" options={LEADERBOARD_PERIODS} value={period} onChange={setPeriod} label={periodLabel} />
-                <SettlementCountdown targetMs={settlementAt} />
-                <View style={{ flex: 1 }} />
-                {loading ? <ActivityIndicator size="small" color={colors.tertiary} /> : null}
-                <Pressable
-                    testID="leaderboard-formula-button"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('lmc.leaderboard.formulaShow')}
-                    onPress={openFormula}
-                    style={({ pressed }) => [styles.formulaButton, { borderColor: theme.colors.divider, backgroundColor: pressed ? colors.subtle : 'transparent' }]}
-                >
-                    <Ionicons name="help" size={15} color={theme.colors.textSecondary} />
-                </Pressable>
+                {/* On a phone the help button stays beside the periods, so the shop entry never strands it on a third line. */}
+                {narrow && shopEntry ? (
+                    <>
+                        {/* No spacer: its extra gap would push the button off a row the English periods nearly fill. */}
+                        <View style={{ marginLeft: 'auto' }}>{formulaEntry}</View>
+                        <View style={styles.topBarRow}>
+                            <SettlementCountdown targetMs={settlementAt} />
+                            <View style={{ flex: 1 }} />
+                            {spinner}
+                            {shopEntry}
+                        </View>
+                    </>
+                ) : (
+                    <>
+                        <SettlementCountdown targetMs={settlementAt} />
+                        <View style={{ flex: 1 }} />
+                        {spinner}
+                        {shopEntry}
+                        {formulaEntry}
+                    </>
+                )}
             </View>
 
             {departments.length > 1 ? (
@@ -628,6 +677,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                                                 hasMe={Boolean(myInList)}
                                                 hasLeader={Boolean(leader)}
                                                 onFlex={() => openFlex(row.entry)}
+                                                onOpenCommunity={onOpenCommunity}
                                             />
                                         ) : null}
                                     />
@@ -660,6 +710,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
             onBackToMe={myInList ? () => setSelectedId(myInList.accountId) : undefined}
             onLocate={() => locate(selectedEntry.accountId)}
             onFlex={() => openFlex(selectedEntry)}
+            onOpenCommunity={onOpenCommunity}
         />
     ) : null;
 
@@ -714,6 +765,9 @@ const styles = StyleSheet.create(() => ({
     segmentThumb: { top: 2, height: 28, borderRadius: 8 },
     segment: { height: 28, paddingHorizontal: 12, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
     segmentText: { fontSize: 13, lineHeight: 18, ...Typography.default() },
+    topBarRow: { width: '100%', flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+    shopEntry: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingHorizontal: 12, borderRadius: 16, borderWidth: 1 },
+    shopEntryText: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
     formulaButton: { width: 32, height: 32, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     chips: { gap: 4 },
     horizontalScroll: { flexGrow: 0, flexShrink: 0, width: '100%' },

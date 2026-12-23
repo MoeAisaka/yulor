@@ -178,7 +178,7 @@ export function CrestProgressRing({ entry, size = 72 }: { entry: LeaderboardEntr
  * 360px column next to the list; `inline` is the drawer under a row on narrow screens.
  */
 export const ProfileCard = React.memo(function ProfileCard({
-    entry, axes, myAxes, period, mode, variant, hasMe, hasLeader, onMode, onBackToMe, onLocate, onFlex,
+    entry, axes, myAxes, period, mode, variant, hasMe, hasLeader, onMode, onBackToMe, onLocate, onFlex, onOpenCommunity,
 }: {
     entry: LeaderboardEntryView;
     axes: LeaderboardAxesMap | null;
@@ -193,6 +193,8 @@ export const ProfileCard = React.memo(function ProfileCard({
     onLocate?: () => void;
     /** Opens the shareable flex card for this member. */
     onFlex?: () => void;
+    /** Opens the shop or wardrobe inside the leaderboard dialog. */
+    onOpenCommunity?: (tab: 'shop' | 'wardrobe') => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -283,7 +285,7 @@ export const ProfileCard = React.memo(function ProfileCard({
                     </Pressable>
                 </View>
             ) : null}
-            <ProfileHonorBlock accountId={entry.accountId} isMe={Boolean(entry.isMe)} compact={inline} />
+            <ProfileHonorBlock accountId={entry.accountId} isMe={Boolean(entry.isMe)} compact={inline} onOpenCommunity={onOpenCommunity} />
             <View style={inline ? styles.inlineTop : undefined}>
                 <RadarChart
                     axes={axes}

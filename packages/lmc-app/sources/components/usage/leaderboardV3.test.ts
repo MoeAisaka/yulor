@@ -40,6 +40,7 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mo
 vi.mock('@/modal', () => ({ Modal: { show: (...args: any[]) => mocks.modalShow(...args) } }));
 vi.mock('@/text', () => ({
     getDateLocale: () => 'en-US',
+    getCurrentLanguage: () => 'en',
     t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${Object.values(params).join(',')}` : key),
 }));
 vi.mock('@/components/lmc/lmcColors', () => ({

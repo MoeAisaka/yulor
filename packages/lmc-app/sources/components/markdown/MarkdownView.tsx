@@ -423,15 +423,20 @@ function RenderQuoteCard(props: {
             </View>
         </ChatSearchHighlightResetProvider>
     ));
+    const [width, setWidth] = React.useState(0);
     return (
         <View
             ref={actions.ref}
+            onLayout={(event) => {
+                const next = Math.floor(event.nativeEvent.layout.width);
+                if (next > 0) setWidth((prev) => (Math.abs(prev - next) >= 1 ? next : prev));
+            }}
             {...{ dataSet: { lmcQuoteWrap: source.kind } }}
             style={[style.quoteWrap, props.first && style.first, props.last && style.last]}
             {...actions.wrapProps}
         >
             {card(Boolean(props.imageExport))}
-            {actions.shown && <CopyActionBar items={actions.items} touch={actions.touch} wrap />}
+            {actions.shown && <CopyActionBar items={actions.items} touch={actions.touch} containerWidth={width} wrap />}
             {actions.portal}
         </View>
     );
@@ -1135,23 +1140,49 @@ function RenderTableBlock(props: {
     );
 }
 
+/** Below this a quote card cannot hold its four labels in one row. */
+const COPY_GRID_BELOW = 460;
+
 /** The floating copy bar of a table, quote or callout. Neither a text selection nor an exported picture may pick it up. */
-function CopyActionBar({ items, touch, wrap }: { items: CopyAction[]; touch: boolean; wrap?: boolean }) {
+function CopyActionBar({ items, touch, wrap, containerWidth = 0 }: { items: CopyAction[]; touch: boolean; wrap?: boolean; containerWidth?: number }) {
+    // Quote and callout cards on a phone or in a narrow column: a flush two-column grid, never a ragged wrap.
+    const grid = Boolean(wrap) && items.length >= 3 && (touch || (containerWidth > 0 && containerWidth < COPY_GRID_BELOW));
+    const ignore = Platform.OS === 'web' ? { dataSet: { lmcCopyIgnore: 'true', imageExportIgnore: 'true' } } : {};
     return (
-        <View
-            {...(Platform.OS === 'web' ? { dataSet: { lmcCopyIgnore: 'true', imageExportIgnore: 'true' } } : {})}
-            style={[style.tableActions, touch && style.tableActionsTouch, wrap && style.tableActionsWrap]}
-        >
-            {items.map((item, index) => (
-                <React.Fragment key={item.key}>
-                    {/* A bar that wraps would leave a divider dangling at the end of a row. */}
-                    {index > 0 && !(wrap && touch) && <View style={style.tableActionDivider} />}
-                    <Pressable accessibilityRole="button" accessibilityState={{ busy: item.state === 'busy' }} disabled={item.state === 'busy'} onPress={item.run} style={[style.tableAction, touch && style.tableActionTouch, item.state === 'done' && style.tableActionDone, item.state === 'busy' && style.tableActionBusy]}>
-                        <Text selectable={false} style={[style.tableActionText, touch && style.tableActionTextTouch, item.state === 'done' && style.tableActionTextDone, item.state === 'failed' && style.tableActionTextFailed]}>{item.label}</Text>
-                    </Pressable>
-                </React.Fragment>
-            ))}
-        </View>
+        <>
+            {/* A pointer crossing the gap under the grid must not count as leaving the card. */}
+            {grid && !touch ? <View {...ignore} style={style.tableActionsBridge} /> : null}
+            <View
+                {...ignore}
+                testID={grid ? 'copy-action-grid' : 'copy-action-bar'}
+                style={grid ? style.tableActionsGrid : [style.tableActions, touch && style.tableActionsTouch, wrap && style.tableActionsWrap]}
+            >
+                {items.map((item, index) => (
+                    <React.Fragment key={item.key}>
+                        {/* A bar that wraps would leave a divider dangling at the end of a row. */}
+                        {index > 0 && !grid && !(wrap && touch) && <View style={style.tableActionDivider} />}
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityState={{ busy: item.state === 'busy' }}
+                            disabled={item.state === 'busy'}
+                            onPress={item.run}
+                            style={[
+                                style.tableAction,
+                                touch && style.tableActionTouch,
+                                grid && style.tableActionCell,
+                                grid && index % 2 === 0 && index < items.length - 1 && style.tableActionCellLeft,
+                                grid && index < items.length - (items.length % 2 || 2) && style.tableActionCellUpper,
+                                grid && items.length % 2 === 1 && index === items.length - 1 && style.tableActionCellFull,
+                                item.state === 'done' && style.tableActionDone,
+                                item.state === 'busy' && style.tableActionBusy,
+                            ]}
+                        >
+                            <Text selectable={false} numberOfLines={grid ? 1 : undefined} style={[style.tableActionText, touch && style.tableActionTextTouch, grid && style.tableActionTextCell, item.state === 'done' && style.tableActionTextDone, item.state === 'failed' && style.tableActionTextFailed]}>{item.label}</Text>
+                        </Pressable>
+                    </React.Fragment>
+                ))}
+            </View>
+        </>
     );
 }
 
@@ -1675,11 +1706,56 @@ const style = StyleSheet.create((theme) => ({
         padding: 3,
         borderRadius: 8,
     },
-    // Four labels do not fit a phone in one row; whole buttons move to the next one.
+    // Kept inside the card: the bar is offset from the right edge, so its width is too.
     tableActionsWrap: {
-        maxWidth: '100%',
+        maxWidth: Platform.OS === 'web' ? ('calc(100% - 16px)' as any) : '96%',
         flexWrap: 'wrap',
         justifyContent: 'flex-end',
+    },
+    tableActionsGrid: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: '100%',
+        marginBottom: 6,
+        zIndex: 10,
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        overflow: 'hidden',
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: theme.colors.divider,
+        backgroundColor: theme.colors.surface,
+        boxShadow: '0 2px 6px rgba(0, 0, 0, 0.08)',
+    },
+    tableActionsBridge: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: '100%',
+        height: 6,
+    },
+    tableActionCell: {
+        width: '50%',
+        minHeight: 40,
+        paddingHorizontal: 6,
+        borderRadius: 0,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    tableActionCellLeft: {
+        borderRightWidth: 1,
+        borderRightColor: theme.colors.divider,
+    },
+    tableActionCellUpper: {
+        borderBottomWidth: 1,
+        borderBottomColor: theme.colors.divider,
+    },
+    tableActionCellFull: {
+        width: '100%',
+    },
+    tableActionTextCell: {
+        textAlign: 'center',
     },
     tableActionBusy: {
         opacity: 0.5,

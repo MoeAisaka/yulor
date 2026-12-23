@@ -27,8 +27,16 @@ export function HonorNameBadge({ accountId }: { accountId: string }) {
     return <HonorBadgePill testID={`leaderboard-featured-${accountId}`} look={meta} label={honorZh() ? meta.nameZh : meta.nameEn} isRare={badge.isRare} />;
 }
 
-/** Banner, title and showcase inside a ladder profile; your own also links to the wardrobe. */
-export function ProfileHonorBlock({ accountId, isMe, compact }: { accountId: string; isMe: boolean; compact: boolean }) {
+export type CommunityEntry = 'shop' | 'wardrobe';
+
+/** Banner, title and showcase inside a ladder profile; your own also links to the shop and wardrobe. */
+export function ProfileHonorBlock({ accountId, isMe, compact, onOpenCommunity }: {
+    accountId: string;
+    isMe: boolean;
+    compact: boolean;
+    /** Switches the surrounding dialog; without it the settings section opens. */
+    onOpenCommunity?: (tab: CommunityEntry) => void;
+}) {
     const { theme } = useUnistyles();
     const { member, directory, communityConfig } = useMemberHonor(accountId);
     if (!communityConfig.honorsEnabled || !member) return null;
@@ -63,16 +71,36 @@ export function ProfileHonorBlock({ accountId, isMe, compact }: { accountId: str
                 ) : null;
             })}
             {isMe ? (
-                <Pressable
-                    testID="leaderboard-honor-customize"
-                    accessibilityRole="button"
-                    onPress={() => { void import('../settings/LmcSettingsDialog').then((m) => m.openLmcSettings('community')); }}
-                    style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 36, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider }}
-                >
-                    <Ionicons name="color-palette-outline" size={14} color={theme.colors.textSecondary} />
-                    <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{copy.editCommunity}</Text>
-                </Pressable>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                    {onOpenCommunity && communityConfig.pointsShopEnabled ? (
+                        <EntryButton testID="leaderboard-honor-shop" icon="bag-handle-outline" label={copy.pointsShopEntry} onPress={() => onOpenCommunity('shop')} />
+                    ) : null}
+                    <EntryButton
+                        testID="leaderboard-honor-customize"
+                        icon="color-palette-outline"
+                        label={onOpenCommunity ? copy.wardrobeEntry : copy.editCommunity}
+                        onPress={() => {
+                            if (onOpenCommunity) onOpenCommunity('wardrobe');
+                            else void import('../settings/LmcSettingsDialog').then((m) => m.openLmcSettings('community'));
+                        }}
+                    />
+                </View>
             ) : null}
         </View>
+    );
+}
+
+function EntryButton({ testID, icon, label, onPress }: { testID: string; icon: React.ComponentProps<typeof Ionicons>['name']; label: string; onPress: () => void }) {
+    const { theme } = useUnistyles();
+    return (
+        <Pressable
+            testID={testID}
+            accessibilityRole="button"
+            onPress={onPress}
+            style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 36, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider }}
+        >
+            <Ionicons name={icon} size={14} color={theme.colors.textSecondary} />
+            <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{label}</Text>
+        </Pressable>
     );
 }

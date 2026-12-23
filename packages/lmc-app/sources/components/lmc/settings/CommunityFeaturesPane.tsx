@@ -35,7 +35,11 @@ type Save = (input: UpdateMyCosmeticsInput) => Promise<void>;
  * The community hub: frame wardrobe, badge showcase, points shop and, for admins,
  * the feature switches and special medals. Feature flags decide which parts show.
  */
-export function CommunityFeaturesPane({ initialTab = 'wardrobe' }: { initialTab?: CommunityTab }) {
+export function CommunityFeaturesPane({ initialTab = 'wardrobe', showAdminTab = true }: {
+    initialTab?: CommunityTab;
+    /** Off where the pane is embedded for members only, such as inside the leaderboard. */
+    showAdminTab?: boolean;
+}) {
     const inset = usePaneInset();
     const tokens = useSettingsTokens();
     const zh = honorZh();
@@ -45,6 +49,7 @@ export function CommunityFeaturesPane({ initialTab = 'wardrobe' }: { initialTab?
     const [requested, setTab] = React.useState<CommunityTab>(initialTab);
     const [failed, setFailed] = React.useState<string | null>(null);
     const [width, setWidth] = React.useState(0);
+    React.useEffect(() => { setTab(initialTab); }, [initialTab]);
 
     React.useEffect(() => { void refreshMyHonors(); }, []);
 
@@ -53,7 +58,7 @@ export function CommunityFeaturesPane({ initialTab = 'wardrobe' }: { initialTab?
         { value: 'wardrobe', label: copy.tabWardrobe },
         ...(communityConfig.honorsEnabled ? [{ value: 'badges' as const, label: copy.tabBadges }] : []),
         ...(communityConfig.honorsEnabled && communityConfig.pointsShopEnabled ? [{ value: 'shop' as const, label: copy.tabShop }] : []),
-        ...(canManage ? [{ value: 'admin' as const, label: copy.tabAdmin }] : []),
+        ...(canManage && showAdminTab ? [{ value: 'admin' as const, label: copy.tabAdmin }] : []),
     ];
     const tab = tabs.some((item) => item.value === requested) ? requested : 'wardrobe';
 

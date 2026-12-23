@@ -325,15 +325,15 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             zh: ['从账号菜单打开天梯榜，切换本周、近 30 天或累计。', '按深度效能、知识沉淀、能力生态查看分榜，点成员看六项指标。', '打开自己的名片，保存或复制图片。'],
             en: ['Open the leaderboard from the account menu and choose this week, 30 days or all time.', 'Compare usage, knowledge and ecosystem boards, and open a member to see six measures.', 'Open your own card to save or copy it as a picture.'],
         },
-        tips: { zh: ['分数怎么算，可以在榜单的「积分规则」里查看。'], en: ['The leaderboard shows exactly how points are calculated.'] },
+        tips: { zh: ['分数怎么算，可以在榜单的「积分规则」里查看。', '榜单右上角的「积分商店」显示可用积分，点开就在同一个窗口里兑换和装扮，返回即可看到效果。'], en: ['The leaderboard shows exactly how points are calculated.', 'The Shop button at the top right shows your available points; redeem and dress up in the same window, then go back to see the result.'] },
     },
     {
         id: 'community-honors', category: 'team', audience: 'multi_account', icon: 'ribbon-outline',
         title: { zh: '社区功能：勋章、头像框与积分商店', en: 'Community: badges, frames and the points shop' },
-        summary: { zh: '永久成就与纪念勋章、统一头像框衣柜、迷你名片和积分商店，都在「设置 → 社区功能」。', en: 'Permanent achievements, commemorative medals, one frame wardrobe, mini profile cards and a points shop, all in Settings → Community.' },
+        summary: { zh: '永久成就与纪念勋章、统一头像框衣柜、迷你名片和积分商店，在天梯榜里和「设置 → 社区功能」都能进入。', en: 'Permanent achievements, commemorative medals, one frame wardrobe, mini profile cards and a points shop, reachable from the leaderboard and from Settings → Community.' },
         steps: {
-            zh: ['打开「设置 → 社区功能」。「头像框衣柜」里可以选跟随节日、不使用、荣誉与纪念框、已兑换的商店框，或任意一款全员免费的节日框。', '在「勋章与展示」挑 1 枚显示在名字旁的勋章、最多 3 枚名片展示勋章、1 个称号和 1 张名片背景。永久成就解锁后一直保留；内测、公测等特别与纪念勋章由管理员授予。', '在能力市场、产品反馈和天梯榜点成员的名字或头像行可以打开迷你名片，查看展示勋章与全队解锁比例，并直接点赞鼓励。', '在「积分商店」用可用积分兑换头像框、称号和名片背景。'],
-            en: ['Open Settings → Community. The frame wardrobe offers follow-holidays, no frame, honor and commemorative frames, redeemed shop frames, or any of the holiday frames that are free for everyone.', 'Under Badges & showcase pick 1 badge beside your name, up to 3 card badges, 1 title and 1 card banner. Permanent achievements stay once unlocked; special and commemorative medals such as alpha or beta are granted by an admin.', 'In Marketplace, feedback and the leaderboard, open a member’s mini profile card to see their badges with the share of the team that holds them, and cheer them on.', 'Redeem frames, titles and banners in the Points shop with your available points.'],
+            zh: ['打开「设置 → 社区功能」，或在天梯榜里点右上角的「积分商店」。「头像框衣柜」里可以选跟随节日、不使用、荣誉与纪念框、已兑换的商店框，或任意一款全员免费的节日框。', '在「勋章与展示」挑 1 枚显示在名字旁的勋章、最多 3 枚名片展示勋章、1 个称号和 1 张名片背景。永久成就解锁后一直保留；内测、公测等特别与纪念勋章由管理员授予。', '在能力市场、产品反馈和天梯榜点成员的名字或头像行可以打开迷你名片，查看展示勋章与全队解锁比例，并直接点赞鼓励。', '在「积分商店」用可用积分兑换头像框、称号和名片背景。'],
+            en: ['Open Settings → Community, or press Shop at the top right of the leaderboard. The frame wardrobe offers follow-holidays, no frame, honor and commemorative frames, redeemed shop frames, or any of the holiday frames that are free for everyone.', 'Under Badges & showcase pick 1 badge beside your name, up to 3 card badges, 1 title and 1 card banner. Permanent achievements stay once unlocked; special and commemorative medals such as alpha or beta are granted by an admin.', 'In Marketplace, feedback and the leaderboard, open a member’s mini profile card to see their badges with the share of the team that holds them, and cheer them on.', 'Redeem frames, titles and banners in the Points shop with your available points.'],
         },
         tips: {
             zh: ['兑换只扣可用积分，不会减少天梯历史积分、等级或排名。', '持有人数不超过 15% 的勋章带金色边框。'],
