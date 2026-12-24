@@ -8,7 +8,10 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { LeaderboardBoardKey, RankedLeaderboardEntry } from '@/sync/apiLeaderboard';
+import { isCustomAvatarFrameId } from '@/sync/apiHonors';
+import { useMemberHonor } from '@/sync/useMemberHonors';
 import { leaderboardV3Palette, metalForPlace } from '@/utils/lmc/leaderboardV3Tokens';
+import { withAlpha } from '@/components/lmc/lmcColors';
 import { HonorMemberAvatar, HonorNameBadge } from '@/components/lmc/honors/LeaderboardHonors';
 import { formatBoardValue, leaderboardBoardLabel } from './leaderboardTheme';
 
@@ -16,8 +19,8 @@ const ENTRANCE = { duration: 240, easing: Easing.bezier(0.16, 1, 0.3, 1) };
 /** Pedestal heights by place: champagne gold, brushed silver, warm bronze. */
 export const PEDESTAL_HEIGHTS = { 1: 112, 2: 80, 3: 62 } as const;
 const NARROW_PEDESTAL = { 1: 72, 2: 52, 3: 40 } as const;
-/** Space above the winner's avatar for the floating crown. */
-const CROWN_HEADROOM = 36;
+/** Space above the winner's avatar for the floating crown and tall avatar frames. */
+const CROWN_HEADROOM = 44;
 
 function svgId(raw: string, prefix: string): string {
     return `${prefix}${raw.replace(/[^a-zA-Z0-9_-]/g, '')}`;
@@ -70,7 +73,8 @@ function Pedestal({ place, height }: { place: 1 | 2 | 3; height: number }) {
 /**
  * The top three on a sculpted stage: 2-1-3 order, bottom-aligned metal pedestals (112 / 80 /
  * 62px) on a hairline floor, a soft champagne wash behind the winner and a floating laurel crown
- * in 36px of headroom. Tapping a slot focuses that member's profile. The parent remounts this
+ * in 44px of headroom (omitted when the winner wears a custom frame so tall artwork never collides
+ * with it). Tapping a slot focuses that member's profile. The parent remounts this
  * (keyed by board, period and department) so the entrance only plays when those change.
  */
 export const Podium = React.memo(function Podium({ top, board, narrow, selectedId, onSelect, archetypeOf }: {
@@ -85,7 +89,9 @@ export const Podium = React.memo(function Podium({ top, board, narrow, selectedI
     const palette = leaderboardV3Palette(theme);
     const reducedMotion = useReducedMotion();
     const washId = svgId(React.useId(), 'wash');
+    const firstHonor = useMemberHonor(top[0]?.entry.accountId ?? null);
     if (top.length === 0) return null;
+    const firstHasCustomFrame = firstHonor.communityConfig.honorsEnabled && isCustomAvatarFrameId(firstHonor.member?.equippedFrameId);
     const order = top.length < 3 ? top : [top[1], top[0], top[2]];
     const heights = narrow ? NARROW_PEDESTAL : PEDESTAL_HEIGHTS;
     return (
@@ -116,9 +122,16 @@ export const Podium = React.memo(function Podium({ top, board, narrow, selectedI
                                 accessibilityState={{ selected }}
                                 accessibilityLabel={`#${rank} ${entry.displayName} · ${formatBoardValue(board, points)} · ${t('lmc.leaderboard.toggleDetails', { name: entry.displayName })}`}
                                 onPress={() => onSelect(entry.accountId)}
-                                style={({ pressed }) => [styles.figure, { borderRadius: 12, opacity: pressed ? 0.8 : 1 }]}
+                                style={({ pressed }) => [
+                                    styles.figure,
+                                    { borderRadius: 12, opacity: pressed ? 0.8 : 1 },
+                                    selected && {
+                                        backgroundColor: withAlpha(metal.rim, theme.dark ? 0.16 : 0.1),
+                                        borderColor: withAlpha(metal.rim, theme.dark ? 0.72 : 0.65),
+                                    },
+                                ]}
                             >
-                                {first ? (
+                                {first && !firstHasCustomFrame ? (
                                     <View testID="leaderboard-podium-crown" style={styles.crown}>
                                         <Svg width={36} height={24} viewBox="0 0 36 24">
                                             <Path d="M3,20 L6,6 L13,13 L18,3 L23,13 L30,6 L33,20 Z" fill={metal.mid} stroke={metal.rim} strokeWidth={1.2} strokeLinejoin="round" />
@@ -126,7 +139,7 @@ export const Podium = React.memo(function Podium({ top, board, narrow, selectedI
                                         </Svg>
                                     </View>
                                 ) : null}
-                                <View style={[styles.avatarHalo, selected && { borderColor: metal.rim }]}>
+                                <View style={styles.avatarHalo}>
                                     <HonorMemberAvatar accountId={entry.accountId} name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={avatarSize} testID={`leaderboard-podium-avatar-${entry.accountId}`} />
                                 </View>
                                 <Text numberOfLines={1} style={[styles.name, first && !narrow && styles.nameFirst, { color: theme.colors.text }]}>{entry.displayName}</Text>
@@ -153,9 +166,9 @@ const styles = StyleSheet.create(() => ({
     stage: { position: 'relative', width: '100%', flexShrink: 0, overflow: 'hidden', borderRadius: 16 },
     row: { flexDirection: 'row', alignItems: 'flex-end', gap: 12, paddingHorizontal: 16 },
     slot: { flex: 1, minWidth: 0, alignItems: 'stretch' },
-    figure: { alignItems: 'center', gap: 4, paddingBottom: 10, position: 'relative' },
-    crown: { position: 'absolute', top: -30, alignSelf: 'center' },
-    avatarHalo: { borderRadius: 999, borderWidth: 2, borderColor: 'transparent', padding: 2, marginBottom: 4 },
+    figure: { alignItems: 'center', gap: 4, paddingTop: 6, paddingBottom: 10, paddingHorizontal: 4, borderWidth: 1, borderColor: 'transparent', position: 'relative', overflow: 'visible' },
+    crown: { position: 'absolute', top: -26, alignSelf: 'center' },
+    avatarHalo: { padding: 2, marginBottom: 4, overflow: 'visible' },
     name: { fontSize: 13, lineHeight: 18, maxWidth: '100%', textAlign: 'center', ...Typography.default('semiBold') },
     nameFirst: { fontSize: 15, lineHeight: 20 },
     value: { fontSize: 16, lineHeight: 22, fontVariant: ['tabular-nums'], textAlign: 'center', ...Typography.default('semiBold') },

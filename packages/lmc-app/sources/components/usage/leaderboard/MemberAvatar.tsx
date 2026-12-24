@@ -5,6 +5,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { crestForLevel, leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { AvatarFrameOverlay, hasAvatarFrame } from '@/components/lmc/honors/AvatarFrameOverlay';
+import { isCustomAvatarFrameId } from '@/sync/apiHonors';
 
 /** Only http(s), same-origin root-relative paths, and raster data:image URIs are loaded; anything else falls back to the monogram. */
 export function safeAvatarUrl(url: string | null | undefined): string | null {
@@ -45,22 +46,34 @@ export const MemberAvatar = React.memo(function MemberAvatar({ name, avatarUrl, 
     const gap = size >= 56 ? 2 : 1;
     const inner = size - (ring + gap) * 2;
     const showImage = Boolean(url) && !failed;
+    const customFramed = isCustomAvatarFrameId(frameId) && honorsEnabled !== false;
     const framed = hasAvatarFrame(frameId, { honorsEnabled, holidayFramesEnabled });
     const avatar = (
         <View
             testID={testID}
             accessibilityRole="image"
             accessibilityLabel={name}
-            style={{
-                width: size,
-                height: size,
-                borderRadius: size / 2,
-                borderWidth: ring,
-                borderColor: crest.rim,
-                padding: gap,
-                backgroundColor: theme.colors.surface,
-                flexShrink: 0,
-            }}
+            style={customFramed
+                ? {
+                    width: size,
+                    height: size,
+                    borderRadius: size / 2,
+                    padding: ring + gap,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: 'transparent',
+                    flexShrink: 0,
+                }
+                : {
+                    width: size,
+                    height: size,
+                    borderRadius: size / 2,
+                    borderWidth: ring,
+                    borderColor: crest.rim,
+                    padding: gap,
+                    backgroundColor: theme.colors.surface,
+                    flexShrink: 0,
+                }}
         >
             <View
                 style={{
@@ -71,8 +84,7 @@ export const MemberAvatar = React.memo(function MemberAvatar({ name, avatarUrl, 
                     alignItems: 'center',
                     justifyContent: 'center',
                     backgroundColor: palette.monogramBg,
-                    borderWidth: 1,
-                    borderColor: crest.hi,
+                    ...(customFramed ? null : { borderWidth: 1, borderColor: crest.hi }),
                 }}
             >
                 {showImage ? (
@@ -101,7 +113,7 @@ export const MemberAvatar = React.memo(function MemberAvatar({ name, avatarUrl, 
     );
     if (!framed) return avatar;
     return (
-        <View style={{ width: size, height: size, flexShrink: 0, overflow: 'visible' }}>
+        <View style={{ width: size, height: size, flexShrink: 0, position: 'relative', overflow: 'visible', zIndex: 1 }}>
             {avatar}
             <AvatarFrameOverlay
                 frameId={frameId}

@@ -84,6 +84,7 @@ vi.mock('@/sync/apiAccounts', () => ({ accountRequest: (...args: any[]) => mocks
 import { TierCrest } from './leaderboard/TierCrest';
 import { AXIS_MEDAL_ART, AxisMedal } from './leaderboard/AxisMedal';
 import { MemberAvatar, safeAvatarUrl } from './leaderboard/MemberAvatar';
+import { Podium } from './leaderboard/Podium';
 import { FlexCardModal, flexCardInputFor } from './leaderboard/FlexCardModal';
 import { ProfileCard } from './leaderboard/ProfileCard';
 import { PurityGauge } from './leaderboard/AchievementBadge';
@@ -309,5 +310,60 @@ describe('leaderboard v3 craft components', () => {
         expect(formatCountdown(now + 2 * 86_400_000 + 3 * 3_600_000 + 4 * 60_000, now)).toBe('lmc.leaderboard.settleDays:2,03:04');
         expect(formatCountdown(now + 3_661_000, now)).toBe('01:01:01');
         expect(formatCountdown(now - 1, now)).toBe('lmc.leaderboard.settleSoon');
+    });
+
+    it('drops the metallic tier rim on MemberAvatar when wearing a custom or workshop frame while keeping it for bare or seasonal frames', async () => {
+        const findAvatarView = (tree: any, testID: string) =>
+            tree.root.find((n: any) => n.type === 'View' && n.props?.testID === testID);
+
+        const bare = await mount(React.createElement(MemberAvatar, { name: 'Ada', level: 4, size: 48, testID: 'av-bare' }));
+        const bareNode = findAvatarView(bare, 'av-bare');
+        expect(bareNode.props.style.borderWidth).toBe(2);
+
+        const seasonal = await mount(React.createElement(MemberAvatar, { name: 'Ada', level: 4, size: 48, frameId: 'seasonal:christmas', holidayFramesEnabled: true, testID: 'av-xmas' }));
+        const seasonalNode = findAvatarView(seasonal, 'av-xmas');
+        expect(seasonalNode.props.style.borderWidth).toBe(2);
+
+        const custom = await mount(React.createElement(MemberAvatar, { name: 'Ada', level: 4, size: 48, frameId: 'shop:custom_frame_ak_theresa_crown_frame', honorsEnabled: true, testID: 'av-custom' }));
+        const customNode = findAvatarView(custom, 'av-custom');
+        expect(customNode.props.style.borderWidth).toBeUndefined();
+        expect(customNode.props.style.backgroundColor).toBe('transparent');
+        expect(customNode.props.style.padding).toBe(3);
+
+        const honorsOff = await mount(React.createElement(MemberAvatar, { name: 'Ada', level: 4, size: 48, frameId: 'shop:custom_frame_ak_theresa_crown_frame', honorsEnabled: false, testID: 'av-off' }));
+        const offNode = findAvatarView(honorsOff, 'av-off');
+        expect(offNode.props.style.borderWidth).toBe(2);
+    });
+
+    it('highlights selected Podium slot on its outer figure card border without an avatar ring and shows crown when unframed', async () => {
+        const makeRow = (id: string, name: string, rank: number, points: number) => ({
+            entry: {
+                accountId: id,
+                username: id,
+                displayName: name,
+                avatarUrl: null,
+                department: null,
+                tier: { level: 3, key: 'builder', minPoints: 200 },
+            },
+            rank,
+            points,
+        });
+        const top = [makeRow('a1', 'Alice', 1, 900), makeRow('a2', 'Bob', 2, 700), makeRow('a3', 'Cara', 3, 500)];
+        const tree = await mount(React.createElement(Podium, {
+            top: top as any,
+            board: 'total',
+            narrow: false,
+            selectedId: 'a2',
+            onSelect: vi.fn(),
+        }));
+        const selectedCard = tree.root.find((n: any) => n.type === 'Pressable' && n.props?.testID === 'leaderboard-podium-a2');
+        const unselectedCard = tree.root.find((n: any) => n.type === 'Pressable' && n.props?.testID === 'leaderboard-podium-a1');
+        const flatStyle = (s: any) => Object.assign({}, ...(Array.isArray(s) ? s : [s]).filter(Boolean));
+        expect(flatStyle(selectedCard.props.style).borderWidth).toBe(1);
+        expect(flatStyle(selectedCard.props.style).borderColor).not.toBe('transparent');
+        expect(flatStyle(selectedCard.props.style).backgroundColor).toBeTruthy();
+        expect(flatStyle(unselectedCard.props.style).borderWidth).toBe(1);
+        expect(flatStyle(unselectedCard.props.style).borderColor).toBe('transparent');
+        expect(tree.root.findAll((n: any) => n.type === 'View' && n.props?.testID === 'leaderboard-podium-crown')).toHaveLength(1);
     });
 });

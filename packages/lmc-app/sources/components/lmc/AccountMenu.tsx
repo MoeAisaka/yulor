@@ -2,7 +2,7 @@ import { openUsage } from '@/components/lmc/UsageDialog';
 import { openLeaderboard } from '@/components/lmc/LeaderboardDialog';
 import { openMarketplace } from '@/components/lmc/MarketplaceDialog';
 import { openFeedback } from '@/components/lmc/FeedbackDialog';
-import { useCommunityFeatures } from '@/sync/useMemberHonors';
+import { useCommunityFeatures, useOwnHonorFrame } from '@/sync/useMemberHonors';
 import { openWiki } from '@/components/lmc/wiki/WikiDialog';
 import { formatFeedbackBadgeCount, useOpenFeedbackCount } from '@/sync/apiFeedback';
 import * as React from 'react';
@@ -134,6 +134,7 @@ export function AccountMenu({
     const currentAccount = useCurrentLmcAccount();
     const tierState = useYulorTier({ enabled: !currentAccount.showQuota });
     const showQuota = currentAccount.showQuota;
+    const ownFrame = useOwnHonorFrame(!showQuota);
     const canOpenDashboard = currentAccount.role !== 'member';
     const community = useCommunityFeatures(currentAccount.accountId !== null);
     const canOpenLeaderboard = currentAccount.accountId !== null && community.leaderboardEnabled;
@@ -206,6 +207,42 @@ export function AccountMenu({
     ];
     const cardBody = (
         <>
+                {!showQuota && (
+                    <View
+                        testID="account-menu-header"
+                        style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 12,
+                            paddingHorizontal: sideInset + 6,
+                            paddingTop: ownFrame ? 18 : 4,
+                            paddingBottom: ownFrame ? 10 : 6,
+                            flexShrink: 0,
+                            overflow: 'visible',
+                            zIndex: 2,
+                        }}
+                    >
+                        <View style={{ flexShrink: 0, overflow: 'visible', zIndex: 2 }}>
+                            <TierAvatar
+                                size={34}
+                                avatarUrl={avatarUrl}
+                                fallbackInitial={displayName.trim().charAt(0).toUpperCase()}
+                                fallbackBg={colors.brand}
+                                tier={tierState.loaded ? tierState.summary.tier : null}
+                                hasCompanionUpdate={tierState.loaded && tierState.summary.outdatedCompanionCount > 0}
+                                testID="account-menu-avatar"
+                            />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {displayName}
+                            </Text>
+                            <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                {[currentAccount.username ? `@${currentAccount.username}` : null, currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : currentAccount.role === 'member' ? t('lmc.sharing.roleMember') : null].filter(Boolean).join(' · ') || t('lmc.menu.settings')}
+                            </Text>
+                        </View>
+                    </View>
+                )}
                 {/* Match the sidebar session list: place the web scrollbar on the
                     left gutter (2px inside the card edge) and flip content back to
                     LTR so right-aligned chevrons, refresh buttons, and segmented
@@ -233,35 +270,12 @@ export function AccountMenu({
                 {showQuota ? (
                     <AccountMenuQuotaSection tabTrackRadius={concentricTabTrackRadius} />
                 ) : (
-                    <>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 4, paddingVertical: 6 }}>
-                            <TierAvatar
-                                size={34}
-                                avatarUrl={avatarUrl}
-                                fallbackInitial={displayName.trim().charAt(0).toUpperCase()}
-                                fallbackBg={colors.brand}
-                                tier={tierState.loaded ? tierState.summary.tier : null}
-                                hasCompanionUpdate={tierState.loaded && tierState.summary.outdatedCompanionCount > 0}
-                                testID="account-menu-avatar"
-                                // The festive wreath belongs to the sidebar's bottom-left avatar only; the menu header stays calm.
-                                seasonalSkin={null}
-                            />
-                            <View style={{ flex: 1, minWidth: 0 }}>
-                                <Text numberOfLines={1} style={{ fontSize: 14, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                    {displayName}
-                                </Text>
-                                <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                    {[currentAccount.username ? `@${currentAccount.username}` : null, currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : currentAccount.role === 'member' ? t('lmc.sharing.roleMember') : null].filter(Boolean).join(' · ') || t('lmc.menu.settings')}
-                                </Text>
-                            </View>
-                        </View>
-                        {(currentAccount.role === 'member' || currentAccount.role === 'co_admin') && (
-                            <MemberResourceCard
-                                accountId={currentAccount.accountId ?? currentAccount.username ?? 'me'}
-                                onOpenUsage={canOpenDashboard ? go(() => openUsage()) : undefined}
-                            />
-                        )}
-                    </>
+                    (currentAccount.role === 'member' || currentAccount.role === 'co_admin') && (
+                        <MemberResourceCard
+                            accountId={currentAccount.accountId ?? currentAccount.username ?? 'me'}
+                            onOpenUsage={canOpenDashboard ? go(() => openUsage()) : undefined}
+                        />
+                    )
                 )}
                 <View style={styles.divider} />
                 <YulorTierCard

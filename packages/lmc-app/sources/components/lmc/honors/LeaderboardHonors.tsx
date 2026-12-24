@@ -16,7 +16,14 @@ import { ProfileBannerArt } from './ProfileBannerArt';
 /** The leaderboard avatar wearing the member's equipped public frame. */
 export function HonorMemberAvatar({ accountId, ...props }: Omit<React.ComponentProps<typeof MemberAvatar>, 'frameId'> & { accountId: string }) {
     const { member, communityConfig } = useMemberHonor(accountId);
-    return <MemberAvatar {...props} frameId={member?.equippedFrameId} holidayFramesEnabled={communityConfig.holidayFramesEnabled} />;
+    return (
+        <MemberAvatar
+            {...props}
+            frameId={member?.equippedFrameId}
+            honorsEnabled={communityConfig.honorsEnabled}
+            holidayFramesEnabled={communityConfig.holidayFramesEnabled}
+        />
+    );
 }
 
 /** The one badge a member chose to show beside their name. */

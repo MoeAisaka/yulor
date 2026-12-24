@@ -6,7 +6,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openMarketplace, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, feedbackSummaryRequest, mockCurrentAccount } = vi.hoisted(() => ({
+const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openMarketplace, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, feedbackSummaryRequest, mockCurrentAccount, mockOwnHonorFrame } = vi.hoisted(() => ({
     tierSession: { token: null as string | null },
     fetchPortableSshProfile: vi.fn(),
     modalShow: vi.fn(),
@@ -20,6 +20,7 @@ const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUs
     openResourceSharingList: vi.fn(),
     accountMe: vi.fn(),
     feedbackSummaryRequest: vi.fn(async (_path: string) => ({ openCount: 0, total: 0, canManage: false })),
+    mockOwnHonorFrame: { current: null as string | null },
     mockCurrentAccount: {
         current: {
             accountId: null as string | null,
@@ -119,7 +120,7 @@ vi.mock('@/sync/apiServices', () => ({ disconnectService: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: { refreshProfile: vi.fn(), getCredentials: () => (tierSession.token ? { token: tierSession.token } : null) } }));
 vi.mock('@/components/lmc/UsageDialog', () => ({ openUsage }));
 const communityFlags = { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true };
-vi.mock('@/sync/useMemberHonors', () => ({ useCommunityFeatures: () => communityFlags, useOwnHonorFrame: () => null }));
+vi.mock('@/sync/useMemberHonors', () => ({ useCommunityFeatures: () => communityFlags, useOwnHonorFrame: () => mockOwnHonorFrame.current }));
 vi.mock('@/components/lmc/LeaderboardDialog', () => ({ openLeaderboard }));
 vi.mock('@/components/lmc/MarketplaceDialog', () => ({ openMarketplace }));
 vi.mock('@/components/lmc/FeedbackDialog', () => ({ openFeedback }));
@@ -352,7 +353,7 @@ describe('AccountMenu and Settings consolidation', () => {
             expect(onClose).toHaveBeenCalledTimes(1);
             expect(onNavigate).toHaveBeenCalledTimes(1);
             expect(modalShow).not.toHaveBeenCalled();
-            await act(async () => { vi.runAllTimers(); });
+            await act(async () => { vi.advanceTimersByTime(0); });
             expect(modalShow).toHaveBeenCalledTimes(1);
             expect(modalShow.mock.calls[0][0].component.name).toBe('YulorTierDialog');
             await act(async () => tree.unmount());
@@ -621,5 +622,27 @@ describe('AccountMenu feedback badge', () => {
         tierSession.token = null;
         mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
         vi.unstubAllGlobals();
+    });
+
+    it('renders the member equipped tall custom frame in the fixed header outside ScrollView with enough headroom', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        mockCurrentAccount.current = { accountId: 'm-1', username: 'member', role: 'member', showQuota: false, isAdmin: false };
+        mockOwnHonorFrame.current = 'shop:qq_frog_slacking';
+        let tree: any;
+        try {
+            await act(async () => {
+                tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
+            });
+            const header = tree.root.find((n: any) => n.type === 'View' && n.props?.testID === 'account-menu-header');
+            const scroll = tree.root.findByProps({ testID: 'account-menu-scroll' });
+            expect(header.props.style).toMatchObject({ overflow: 'visible', paddingTop: 18 });
+            expect(header.findAll((n: any) => n.props?.testID === 'account-menu-avatar-honor-frame').length).toBeGreaterThan(0);
+            expect(scroll.findAll((n: any) => n.props?.testID === 'account-menu-avatar')).toHaveLength(0);
+            await act(async () => tree.unmount());
+        } finally {
+            mockOwnHonorFrame.current = null;
+            mockCurrentAccount.current = { accountId: null, username: null, role: null, showQuota: false, isAdmin: false };
+            vi.unstubAllGlobals();
+        }
     });
 });
