@@ -1,10 +1,10 @@
 {
-  "latestTitle": "Yulor 2.10.132 — 精简积分商店卡片，移除标题下方灰字描述",
+  "latestTitle": "Yulor 2.10.132 — 修复用户头像行短文本误折行与图片裁切错位，并精简积分商店卡片描述",
   "entries": [
     {
-      "title": "Yulor 2.10.132 — 精简积分商店卡片，移除标题下方灰字描述",
-      "summary": "2026-12-24 · 进一步简化积分商店商品卡片的视觉呈现（纯前端 `lmc-app` 更新，零服务端与数据库变更）：移除头像框、名片横幅、聊天气泡与称号卡片标题下方的灰字描述文案，卡片只保留直观的装扮预览、名称、积分价格与兑换/装备按钮，让陈列画面更紧凑清爽（后端商品描述字段完整保留，供管理端工作室继续维护）。",
-      "markdown": "- **精简积分商店卡片展示（`lmc-app/sources/components/lmc/settings/{CommunityFeaturesPane.tsx,CommunityFeaturesPane.test.ts}`）**：\n  - 移除 `ShopCard` 标题下方的次级灰字描述行，保留装扮预览、商品名称、价格与状态/操作按钮，卡片视觉重心更集中、高度更齐整。\n- **验证**：`lmc-app`（`tsc --noEmit` + `CommunityFeaturesPane.test.ts` / `webPerformanceGuards.test.ts` 全通）与隐私扫描（0 命中）全部通过。"
+      "title": "Yulor 2.10.132 — 修复用户头像行短文本误折行与图片裁切错位，并精简积分商店卡片描述",
+      "summary": "2026-12-24 · 紧急修复用户消息右侧新增头像后引发的 Flexbox 宽度坍缩问题，并同步精简积分商店卡片呈现（纯前端 `lmc-app` 更新，零服务端与数据库变更）：（1）修复用户气泡短句异常折行与图片附件左偏裁切：为 `UserMessageFrame` 外层容器与头像行补齐 `width: '100%'`、为气泡列补齐 `flex: 1`，消除内层 `maxWidth: '88%'` 按气泡自身宽度二次缩水 12% 导致的短词拆行与图片左缘被切问题，同时在窄屏手机上为气泡内附图预留右侧头像宽度；（2）精简积分商店商品卡片：移除头像框、名片横幅、聊天气泡与称号卡片标题下方的灰字描述文案，卡片只保留直观的装扮预览、名称、积分价格与兑换/装备按钮。",
+      "markdown": "- **修复用户气泡异常折行与图片错位（`lmc-app/sources/components/{MessageView.tsx,MessageView.test.ts,tools/views/FileView.tsx}`）**：\n  - 为 `userMessageContainer` 与 `userMessageRow` 明确 `width: '100%'`，为 `userMessageColumn` 明确 `flex: 1`、`minWidth: 0`，使内层 `userCopyTarget` 的 `maxWidth: '88%'` 始终相对于整条对话宽度计算，彻底消除短文本误折行与气泡内图片附件左偏裁切。\n  - 同步收紧 `BubbleAttachments` 窄屏最大宽度预算以预留右侧用户头像车道，并给 `bubblePicture` 增加 `maxWidth: '100%'` 防溢出守卫。\n- **精简积分商店卡片展示（`lmc-app/sources/components/lmc/settings/{CommunityFeaturesPane.tsx,CommunityFeaturesPane.test.ts}`）**：\n  - 移除 `ShopCard` 标题下方的次级灰字描述行，保留装扮预览、商品名称、价格与状态/操作按钮，卡片视觉重心更集中、高度更齐整。\n- **验证**：`lmc-app`（`tsc --noEmit` + `MessageView.test.ts` / `CommunityFeaturesPane.test.ts` / `FileView` / `webPerformanceGuards.test.ts` 全通）与隐私扫描（0 命中）全部通过。"
     },
     {
       "title": "Yulor 2.10.131 — 12 套透明插画装扮与统一定价、正文用户头像、附件原位带预览合体及两项跨端体验修复",

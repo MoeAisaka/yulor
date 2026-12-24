@@ -283,9 +283,15 @@ describe('the sender avatar beside a user bubble', () => {
         // No name line and nothing to press: it is quiet in a personal session.
         expect(wide.root.findAll((n: any) => n.props.testID === 'user-message-avatar-open')).toHaveLength(0);
         expect(wide.root.findAllByType('Text').map((n: any) => n.props.children)).not.toContain('Me');
-        // The avatar sits to the right of the bubble, in a top-aligned row.
+        // The avatar sits to the right of the bubble, in a full-width top-aligned row whose
+        // bubble column stretches (`flex: 1`) so inner `maxWidth: '88%'` resolves against the
+        // transcript width rather than shrinking short bubbles or clipping images.
         const row = avatars(wide)[0].parent.parent;
-        expect(flat(row.props.style)).toMatchObject({ flexDirection: 'row', alignItems: 'flex-start', gap: 10 });
+        const container = row.parent;
+        const column = row.children[0];
+        expect(flat(container.props.style)).toMatchObject({ width: '100%' });
+        expect(flat(row.props.style)).toMatchObject({ width: '100%', flexDirection: 'row', alignItems: 'flex-start', gap: 10 });
+        expect(flat(column.props.style)).toMatchObject({ flex: 1, minWidth: 0, alignItems: 'flex-end' });
         expect(row.children.at(-1)).toBe(avatars(wide)[0].parent);
         act(() => wide.unmount());
 

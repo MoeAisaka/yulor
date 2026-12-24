@@ -746,6 +746,7 @@ const styles = StyleSheet.create((theme) => ({
     overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
   },
   userMessageContainer: {
+    width: '100%',
     maxWidth: '100%',
     flexDirection: 'column',
     alignItems: 'flex-end',
@@ -753,6 +754,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 16,
   },
   userMessageRow: {
+    width: '100%',
     maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -760,9 +762,8 @@ const styles = StyleSheet.create((theme) => ({
     gap: 10,
   },
   userMessageColumn: {
-    flexShrink: 1,
+    flex: 1,
     minWidth: 0,
-    maxWidth: '100%',
     flexDirection: 'column',
     alignItems: 'flex-end',
   },
