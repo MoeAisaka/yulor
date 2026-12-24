@@ -3,7 +3,7 @@ import { Text } from '@/components/StyledText';
 import { conversationMessagePadding } from '@/constants/PersonalizationStyles';
 import { useChatMaxWidth } from './ChatWidthContext';
 import * as React from "react";
-import { Platform, View } from 'react-native';
+import { Platform, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,7 +18,15 @@ import { isAbortedByUserEventMessage } from '@/utils/stoppedByUserNotice';
 import { AgentEvent } from "@/sync/typesRaw";
 import { sync } from '@/sync/sync';
 import { useSession, useSetting } from '@/sync/storage';
-import { useMemberHonorBubble } from '@/sync/useMemberHonors';
+import { useHonorDirectory, useMemberHonorBubble } from '@/sync/useMemberHonors';
+import type { IllustratedShopFrameId } from '@/sync/apiHonors';
+import { isSeasonalSkin, resolveCalendarSeasonalSkin } from '@/utils/lmc/seasonalSkin';
+import { MemberFramedAvatar } from './lmc/honors/MemberFramedAvatar';
+import { openMemberMiniProfile } from './lmc/honors/MemberIdentityChip';
+import { ILLUSTRATED_BUBBLE_SPECS, ILLUSTRATED_PENDANT_SPECS, illustratedPendantBox } from './lmc/honors/honorIllustratedAssets';
+import { useOwnTierAvatar } from './lmc/settings/holidayFrameState';
+import { TurnSavedFilesIndexContext } from './markdown/TurnSavedFilesContext';
+import type { SavedFileMeta } from '@/utils/lmc/turnSavedFiles';
 import { UserMessageBubbleShell } from './lmc/honors/UserMessageBubbleShell';
 import { Option } from './markdown/MarkdownView';
 import { layout } from "./layout";
@@ -79,6 +87,8 @@ export const MessageView = React.memo((props: {
   attachedFiles?: ToolCallMessage[];
   /** Already inside a transcript column, such as a turn timeline. */
   withinChatColumn?: boolean;
+  /** Published files this reply links to; each is drawn once, in place. */
+  savedFiles?: ReadonlyMap<string, SavedFileMeta>;
 }) => {
   const chatMaxWidth = useChatMaxWidth();
   const animateEntry = React.useRef(Date.now() - props.message.createdAt < 10_000).current;
@@ -108,6 +118,7 @@ export const MessageView = React.memo((props: {
           getMessageById={props.getMessageById}
           copyText={props.copyText}
           attachedFiles={props.attachedFiles}
+          savedFiles={props.savedFiles}
         />
       </View>
     </View>
@@ -122,6 +133,7 @@ function RenderBlock(props: {
   getMessageById?: (id: string) => Message | null;
   copyText?: string;
   attachedFiles?: ToolCallMessage[];
+  savedFiles?: ReadonlyMap<string, SavedFileMeta>;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
@@ -135,7 +147,7 @@ function RenderBlock(props: {
       );
 
     case 'agent-text':
-      return <AgentTextBlock message={props.message} sessionId={props.sessionId} copyText={props.copyText} />;
+      return <AgentTextBlock message={props.message} sessionId={props.sessionId} copyText={props.copyText} savedFiles={props.savedFiles} />;
 
     case 'tool-call':
       return <ToolCallBlock
@@ -181,6 +193,13 @@ function UserTextBlock(props: {
     bubble: honorsEnabled ? communityBubble : null,
     baseTheme: isSelfSender ? userMessageBubbleColor : 'gray',
     accent: personalization?.accent,
+  };
+  const frame = {
+    senderAccountId,
+    isSelfSender,
+    shared: Boolean(session?.shared),
+    actorName: props.message.meta?.actor?.name ?? null,
+    illustratedBubble: honorsEnabled && Boolean(communityBubble && communityBubble.bubbleId in ILLUSTRATED_BUBBLE_SPECS),
   };
   // Claude Agent SDK emits synthetic user messages wrapped in tags like
   // <local-command-caveat>…</local-command-caveat> and
@@ -232,7 +251,7 @@ function UserTextBlock(props: {
     : null;
   if (parsed.kind === 'goal-run') {
     return (
-      <View style={styles.userMessageContainer}>
+      <UserMessageFrame {...frame}>
         <LongPressCopyable style={styles.userCopyTarget} text={parsed.goal}>
           <UserMessageBubbleShell {...bubbleLook} testID="user-bubble" dataSet={{lmcSurface: 'panel', lmcPromptBubble: 'true'}} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, styles.goalMessageBubble]}>
             {attachments ? <View style={styles.bubbleAttachmentsAboveText}>{attachments}</View> : null}
@@ -244,13 +263,13 @@ function UserTextBlock(props: {
           </View>
         </LongPressCopyable>
         <MessageCopyButton text={parsed.goal} style={styles.userCopyAction} />
-      </View>
+      </UserMessageFrame>
     );
   }
   if (parsed.kind === 'command-run') {
     const commandText = parsed.args ? `/${parsed.commandName} ${parsed.args}` : `/${parsed.commandName}`;
     return (
-      <View style={styles.userMessageContainer}>
+      <UserMessageFrame {...frame}>
         <LongPressCopyable style={styles.userCopyTarget} text={commandText}>
           {parsed.args || attachments ? (
             <UserMessageBubbleShell {...bubbleLook} testID="user-bubble" dataSet={{lmcSurface: 'panel', lmcPromptBubble: 'true'}} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, styles.commandMessageBubble]}>
@@ -263,7 +282,7 @@ function UserTextBlock(props: {
           </UserMessageBubbleShell>
         </LongPressCopyable>
         <MessageCopyButton text={commandText} style={styles.userCopyAction} />
-      </View>
+      </UserMessageFrame>
     );
   }
 
@@ -281,14 +300,108 @@ function UserTextBlock(props: {
   );
 
   return (
-    <View style={styles.userMessageContainer}>
-      {props.message.meta?.actor && <Text style={{ color: theme.colors.textSecondary, fontSize: 12, marginBottom: 6 }}>{props.message.meta.actor.name}</Text>}
+    <UserMessageFrame {...frame}>
       {/* Native long-press remains available; the visible button also works in
           phone browsers, where the OS can swallow long-press gestures. */}
       {hasText
         ? <LongPressCopyable style={styles.userCopyTarget} text={parsed.text}>{bubble}</LongPressCopyable>
         : <View style={styles.userCopyTarget}>{bubble}</View>}
       {hasText ? <MessageCopyButton text={parsed.text} style={styles.userCopyAction} /> : null}
+    </UserMessageFrame>
+  );
+}
+
+/** Avatar sizes beside a user bubble: desktop, and windows narrower than 640. */
+export const USER_MESSAGE_AVATAR_SIZE = { wide: 32, narrow: 26, breakpoint: 640 } as const;
+
+/** How far a frame reaches above and to the right of an avatar of `size`. */
+export function avatarFrameReach(frameId: string | null | undefined, size: number): { top: number; right: number } {
+  if (!frameId) return { top: 0, right: 0 };
+  if (frameId in ILLUSTRATED_PENDANT_SPECS) {
+    const box = illustratedPendantBox(frameId as IllustratedShopFrameId, size);
+    return { top: Math.max(0, Math.ceil(-box.top)), right: Math.max(0, Math.ceil(-box.left)) };
+  }
+  // Vector and uploaded frames stay within about a third of the avatar.
+  const reach = Math.ceil(size * 0.3);
+  return { top: reach, right: reach };
+}
+
+/**
+ * A user message with its sender beside it: the bubble column, and to its right the sender's
+ * avatar level with the first line. Your own sessions show the avatar alone; a shared session
+ * also names the sender, and the avatar opens their profile card.
+ */
+function UserMessageFrame(props: {
+  senderAccountId: string | null;
+  isSelfSender: boolean;
+  shared: boolean;
+  actorName: string | null;
+  illustratedBubble: boolean;
+  children: React.ReactNode;
+}) {
+  const { theme } = useUnistyles();
+  const showAvatar = useSetting('showUserMessageAvatar') !== false;
+  const { width } = useWindowDimensions();
+  const honor = useHonorDirectory();
+  const own = useOwnTierAvatar();
+  const size = width < USER_MESSAGE_AVATAR_SIZE.breakpoint ? USER_MESSAGE_AVATAR_SIZE.narrow : USER_MESSAGE_AVATAR_SIZE.wide;
+  const honorsEnabled = honor.communityConfig.honorsEnabled;
+  const viewerId = honor.myHonors?.accountId ?? honor.directory?.viewer.accountId ?? null;
+  const accountId = props.senderAccountId ?? (props.isSelfSender ? viewerId : null);
+  const member = accountId && honorsEnabled ? honor.directory?.members[accountId] ?? null : null;
+  const name = props.actorName ?? (props.shared ? member?.displayName ?? null : null);
+  const avatarName = name ?? member?.displayName ?? (props.isSelfSender ? own.fallbackInitial : '') ?? '';
+  const avatarUrl = props.isSelfSender ? own.avatarUrl ?? member?.avatarUrl : member?.avatarUrl;
+  const frameId = honorsEnabled ? (props.isSelfSender ? honor.ownCustomFrameId ?? member?.equippedFrameId : member?.equippedFrameId) ?? null : null;
+  // The bubble's first line sits about 20px below its top edge; the avatar is centred on it.
+  const avatarTop = Math.max(0, 20 - size / 2);
+  const frameVisible = Boolean(frameId && frameId !== 'off') && (
+    frameId === 'auto'
+      ? Boolean(honor.communityConfig.holidayFramesEnabled && resolveCalendarSeasonalSkin() !== null)
+      : frameId?.startsWith('seasonal:')
+        ? Boolean(honor.communityConfig.holidayFramesEnabled && isSeasonalSkin(frameId.slice('seasonal:'.length)))
+        : honorsEnabled
+  );
+  const reach = showAvatar && frameVisible ? avatarFrameReach(frameId, size) : { top: 0, right: 0 };
+  // The transcript column clips at its edge, so a tall pendant or corner artwork is given room inside it.
+  const safe = {
+    paddingTop: Math.max(0, reach.top - avatarTop, props.illustratedBubble ? 4 : 0),
+    paddingRight: Math.max(16, reach.right + 4),
+    paddingBottom: props.illustratedBubble ? 4 : 0,
+  };
+  const canOpenProfile = props.shared && Boolean(member);
+  const avatar = showAvatar ? (
+    <MemberFramedAvatar
+      testID="user-message-avatar"
+      name={avatarName}
+      avatarUrl={avatarUrl}
+      level={member?.highestTierLevel ?? 1}
+      size={size}
+      frameId={frameId}
+      holidayFramesEnabled={honor.communityConfig.holidayFramesEnabled}
+    />
+  ) : null;
+  return (
+    <View style={[styles.userMessageContainer, safe]}>
+      {name ? (
+        <Text numberOfLines={1} style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 16, marginBottom: 6, marginRight: showAvatar ? size + 10 : 0 }}>{name}</Text>
+      ) : null}
+      <View style={styles.userMessageRow}>
+        <View style={styles.userMessageColumn}>{props.children}</View>
+        {avatar && canOpenProfile ? (
+          <Pressable
+            testID="user-message-avatar-open"
+            accessibilityRole="button"
+            accessibilityLabel={t('message.openSenderProfile', { name: name ?? '' })}
+            onPress={() => openMemberMiniProfile(accountId!)}
+            style={{ marginTop: avatarTop, borderRadius: 999, flexShrink: 0 }}
+          >
+            {avatar}
+          </Pressable>
+        ) : avatar ? (
+          <View style={{ marginTop: avatarTop, flexShrink: 0 }}>{avatar}</View>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -380,7 +493,11 @@ function AgentTextBlock(props: {
   message: AgentTextMessage;
   sessionId: string;
   copyText?: string;
+  savedFiles?: ReadonlyMap<string, SavedFileMeta>;
 }) {
+  // A reply drawn outside the main list (a turn timeline, a tool group) finds its files here.
+  const turnSavedFiles = React.useContext(TurnSavedFilesIndexContext);
+  const savedFiles = props.savedFiles ?? turnSavedFiles?.get(props.message.id);
   const handleOptionPress = React.useCallback((option: Option) => {
     sync.sendMessage(props.sessionId, option.prompt ?? option.title, { source: 'option' });
   }, [props.sessionId]);
@@ -440,7 +557,7 @@ function AgentTextBlock(props: {
         : {})}
       style={styles.agentMessageContainer}
     >
-      <MarkdownView markdown={props.message.text} inferOptions onOptionPress={handleOptionPress} sessionId={props.sessionId} />
+      <MarkdownView markdown={props.message.text} inferOptions onOptionPress={handleOptionPress} sessionId={props.sessionId} savedFiles={savedFiles} />
       {props.copyText ? <View
         testID="message-response-actions"
         {...(Platform.OS === 'web' ? { dataSet: { lmcCopyIgnore: 'true', imageExportIgnore: 'true' } } : {})}
@@ -634,6 +751,20 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'flex-end',
     justifyContent: 'flex-end',
     paddingHorizontal: 16,
+  },
+  userMessageRow: {
+    maxWidth: '100%',
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+  userMessageColumn: {
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: '100%',
+    flexDirection: 'column',
+    alignItems: 'flex-end',
   },
   userMessageBubble: {
     backgroundColor: theme.colors.userMessageBackground,

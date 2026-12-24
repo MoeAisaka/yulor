@@ -591,6 +591,8 @@ export const zhMO: TranslationStructure = {
         usageLimitShowRemainingDescription: "額度指示器顯示剩餘量，而不是已用量",
         userMessageBubbleColor: "用戶氣泡顏色",
         userMessageBubbleColorDescription: "讓您的訊息在長聊天中更容易找到",
+        showUserMessageAvatar: "顯示發送者頭像",
+        showUserMessageAvatarDescription: "在聊天中的訊息旁顯示發送者的頭像",
         userMessageBubbleColorOptions: {
             blue: "藍色",
             green: "綠色",
@@ -1394,6 +1396,7 @@ export const zhMO: TranslationStructure = {
         handoffCompiled: ({ engine }: { engine: string }) => `從 ${engine} 交接過來 —— 內容由轉錄稿拼出，非引擎所寫`,
         usageLimitUntil: ({ time }: { time: string }) => `使用限制到 ${time}`,
         sentAsGoal: "已設為目標傳送",
+        openSenderProfile: ({ name }: { name: string }) => `開啟 ${name} 的個人資料卡`,
         unknownTime: "未知時間",
     },
     codex: {
@@ -2656,6 +2659,7 @@ export const zhMO: TranslationStructure = {
             title: "已儲存檔案",
             openFileA11y: ({ name }: { name: string }) => `開啟已儲存檔案：${name}`,
             openFileHint: "查看檔案預覽和下載操作",
+            enlargeImageA11y: ({ name }: { name: string }) => `放大圖片：${name}`,
             fileFallback: "檔案",
             backToList: "返回檔案列表",
             listIntro: "已儲存的固定版本。源電腦離線後仍可下載，也可轉交到其他會話。",

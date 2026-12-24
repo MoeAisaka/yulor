@@ -53,6 +53,7 @@ vi.mock('./useQuoteActions', () => ({ useQuoteActions: () => ({ items: [], shown
 vi.mock('../lmc/Toast', () => ({ showToast: env.toast }));
 vi.mock('@/utils/lmc/savedFileLink', () => ({ currentSavedFileId: () => null }));
 vi.mock('@/components/SavedFileDialog', () => ({ openSavedFile: vi.fn() }));
+vi.mock('@/components/SavedFileCard', () => ({ SavedFileCard: 'SavedFileCard' }));
 vi.mock('@/utils/isTauri', () => ({ isTauri: () => false }));
 
 import { MarkdownView } from './MarkdownView';

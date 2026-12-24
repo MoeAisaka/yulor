@@ -6,7 +6,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AccountRole } from '../access/policy';
 import { buildLeaderboardBoard, type LeaderboardMember } from '../leaderboard/board';
 import { registerLeaderboardRoutes, resetCheerRateLimitForTests, resetLeaderboardCacheForTests } from '../leaderboard/routes';
-import { BUILTIN_SPECIAL_MEDALS, cleanHonorText } from './catalog';
+import {
+    BUILTIN_SPECIAL_MEDALS,
+    ILLUSTRATED_SHOP_BUBBLE_IDS,
+    ILLUSTRATED_SHOP_FRAME_IDS,
+    POINTS_SHOP_ITEMS,
+    STANDARD_SHOP_BUBBLE_COST,
+    STANDARD_SHOP_ITEM_COST,
+    cleanHonorText,
+} from './catalog';
 import { registerHonorRoutes, resetHonorRateLimitsForTests } from './routes';
 import { honorStore, resetHonorsStoreCacheForTests } from './store';
 
@@ -86,12 +94,12 @@ describe('honors catalog, store, and routes', () => {
                 loadAccountRole,
                 listMembers: async () => MEMBERS,
                 loadUsageEvents: async () => [
-                    // Alice was active all 7 days of the CLOSED previous week across 3 channels -> earns weeklyChampion + fullAttendance + triChannel
-                    ...Array.from({ length: 7 }, (_, i) => ({
+                    // Alice was active 15 consecutive days including all 7 days of the CLOSED previous week across 3 channels
+                    ...Array.from({ length: 15 }, (_, i) => ({
                         accountId: 'acct_alice',
-                        timestampMs: closedWeekStart + i * 86_400_000,
-                        requests: 40,
-                        tokens: 500_000,
+                        timestampMs: closedWeekStart - (8 - i) * 86_400_000,
+                        requests: 80,
+                        tokens: 2_000_000,
                         channel: i % 3 === 0 ? 'web' : i % 3 === 1 ? 'dingtalk_dm' : 'mobile',
                     })),
                     // Bob leads ONLY the IN-PROGRESS current week (Dec 23) -> must NOT prematurely earn weeklyChampion!
@@ -514,7 +522,7 @@ describe('honors catalog, store, and routes', () => {
         expect(meBefore.json().wallet.spentPoints).toBe(0);
         expect(meBefore.json().wallet.availablePoints).toBe(aliceAllBefore.totalPoints);
 
-        // Redeem an 80-pt playful title with autoEquip
+        // Redeem a 300-pt playful title with autoEquip (unified standard shop pricing)
         const redeemRes = await app.inject({
             method: 'POST',
             url: '/v1/lmc/honors/me/shop/redeem',
@@ -524,8 +532,8 @@ describe('honors catalog, store, and routes', () => {
         expect(redeemRes.statusCode).toBe(200);
         expect(redeemRes.json().wallet).toEqual({
             earnedPoints: aliceAllBefore.totalPoints,
-            spentPoints: 80,
-            availablePoints: aliceAllBefore.totalPoints - 80,
+            spentPoints: STANDARD_SHOP_ITEM_COST,
+            availablePoints: aliceAllBefore.totalPoints - STANDARD_SHOP_ITEM_COST,
         });
         expect(redeemRes.json().cosmetics.titleId).toBe('title:shop_coffee_coder');
 
@@ -772,7 +780,7 @@ describe('honors catalog, store, and routes', () => {
             headers: { authorization: 'Bearer acct_alice' },
         });
         expect(aliceAfterDel.json().cosmetics.frameId).toBe('auto');
-        expect(aliceAfterDel.json().wallet.spentPoints).toBe(80); // only coffee_coder remains!
+        expect(aliceAfterDel.json().wallet.spentPoints).toBe(STANDARD_SHOP_ITEM_COST); // only coffee_coder remains!
         const gifGone = await app.inject({
             method: 'GET',
             url: newAssetUrl,
@@ -1075,7 +1083,7 @@ describe('honors catalog, store, and routes', () => {
         });
         expect(lockedEquip.statusCode).toBe(403);
 
-        // Redeem built-in bubble (240 pts, autoEquip) -> wallet deducts spentPoints only, directory exposes equippedBubbleId
+        // Redeem built-in bubble (500 pts unified pricing, autoEquip) -> wallet deducts spentPoints only, directory exposes equippedBubbleId
         const redeemBuiltin = await app.inject({
             method: 'POST',
             url: '/v1/lmc/honors/me/shop/redeem',
@@ -1083,7 +1091,7 @@ describe('honors catalog, store, and routes', () => {
             payload: { itemId: 'shop_item:bubble_aurora_glass', autoEquip: true },
         });
         expect(redeemBuiltin.statusCode).toBe(200);
-        expect(redeemBuiltin.json().wallet).toEqual({ earnedPoints: 4000, spentPoints: 240, availablePoints: 3760 });
+        expect(redeemBuiltin.json().wallet).toEqual({ earnedPoints: 4000, spentPoints: STANDARD_SHOP_BUBBLE_COST, availablePoints: 4000 - STANDARD_SHOP_BUBBLE_COST });
         expect(redeemBuiltin.json().cosmetics.bubbleId).toBe('bubble:shop_aurora_glass');
         expect(redeemBuiltin.json().cosmetics.bubbleAssetUrl).toBeNull();
 
@@ -1150,7 +1158,7 @@ describe('honors catalog, store, and routes', () => {
             payload: { itemId: customBubbleItem.id, autoEquip: true },
         });
         expect(redeemCustomShop.statusCode).toBe(200);
-        expect(redeemCustomShop.json().wallet.spentPoints).toBe(540);
+        expect(redeemCustomShop.json().wallet.spentPoints).toBe(STANDARD_SHOP_BUBBLE_COST + 300);
         const dirShopBubble = await app.inject({
             method: 'GET',
             url: '/v1/lmc/honors/directory',
@@ -1192,7 +1200,7 @@ describe('honors catalog, store, and routes', () => {
         expect((await app.inject({ method: 'GET', url: customBubbleItem.assetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
         expect((await app.inject({ method: 'GET', url: customBubbleItem.stickerAssetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
         const meAfterDel = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_alice' } });
-        expect(meAfterDel.json().wallet.spentPoints).toBe(240);
+        expect(meAfterDel.json().wallet.spentPoints).toBe(STANDARD_SHOP_BUBBLE_COST);
         expect(meAfterDel.json().cosmetics.bubbleId).toBeNull();
 
         // Bob (500 pts) cannot afford 1,000-pt personal custom bubble
@@ -1221,7 +1229,11 @@ describe('honors catalog, store, and routes', () => {
         expect(personal1.statusCode).toBe(200);
         expect(personal1.json().replaced).toBe(false);
         expect(personal1.json().cost).toBe(1000);
-        expect(personal1.json().wallet).toEqual({ earnedPoints: 4000, spentPoints: 1240, availablePoints: 2760 });
+        expect(personal1.json().wallet).toEqual({
+            earnedPoints: 4000,
+            spentPoints: STANDARD_SHOP_BUBBLE_COST + 1000,
+            availablePoints: 4000 - STANDARD_SHOP_BUBBLE_COST - 1000,
+        });
         const p1Bg = personal1.json().customBubble.assetUrl as string;
         const p1Sticker = personal1.json().customBubble.stickerAssetUrl as string;
         expect(personal1.json().cosmetics).toMatchObject({
@@ -1287,6 +1299,79 @@ describe('honors catalog, store, and routes', () => {
         expect(dirAfterClear.json().members.acct_alice.equippedBubbleId).toBeNull();
         expect(dirAfterClear.json().members.acct_alice.equippedBubbleAssetUrl).toBeNull();
         expect(dirAfterClear.json().members.acct_alice.equippedBubbleStickerUrl).toBeNull();
+
+        await app.close();
+    });
+
+    it('enforces unified built-in pricing (500 pts bubbles / 300 pts others) and supports all 9 illustrated pendants + 3 illustrated bubbles', async () => {
+        expect(ILLUSTRATED_SHOP_FRAME_IDS).toHaveLength(9);
+        expect(ILLUSTRATED_SHOP_BUBBLE_IDS).toHaveLength(3);
+        for (const item of POINTS_SHOP_ITEMS) {
+            expect(item.cost, item.id).toBe(item.kind === 'bubble' ? STANDARD_SHOP_BUBBLE_COST : STANDARD_SHOP_ITEM_COST);
+        }
+        const shopCosmeticIds = new Set(POINTS_SHOP_ITEMS.map((item) => item.cosmeticId));
+        for (const frameId of ILLUSTRATED_SHOP_FRAME_IDS) expect(shopCosmeticIds.has(frameId), frameId).toBe(true);
+        for (const bubbleId of ILLUSTRATED_SHOP_BUBBLE_IDS) expect(shopCosmeticIds.has(bubbleId), bubbleId).toBe(true);
+
+        const app = createApp({ withLeaderboardSync: false });
+        await app.ready();
+
+        writeFileSync(process.env.LMC_MEMBER_HONORS_PATH!, JSON.stringify({
+            version: 1,
+            communityConfig: {
+                leaderboardEnabled: true,
+                excludeAdminsFromLeaderboard: true,
+                honorsEnabled: true,
+                pointsShopEnabled: true,
+                holidayFramesEnabled: true,
+                feedbackBoardEnabled: true,
+                communityPlazaEnabled: true,
+                marketplaceCommentsEnabled: true,
+            },
+            customMedals: {},
+            customShopItems: {},
+            hiddenBuiltinShopIds: [],
+            members: {
+                acct_alice: {
+                    achievements: {},
+                    specialGrants: {},
+                    highestTierLevel: 3,
+                    earnedPoints: 2000,
+                    spentPoints: 0,
+                    redeemedItems: {},
+                    cosmetics: { frameId: 'auto', featuredBadgeId: null, showcaseBadgeIds: [], titleId: null, bannerId: null, bubbleId: null },
+                },
+            },
+            auditLog: [],
+        }), 'utf8');
+        resetHonorsStoreCacheForTests();
+
+        const buyFrog = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { itemId: 'shop_item:frame_qq_frog_slacking', autoEquip: true },
+        });
+        expect(buyFrog.statusCode).toBe(200);
+        expect(buyFrog.json().wallet).toEqual({ earnedPoints: 2000, spentPoints: 300, availablePoints: 1700 });
+        expect(buyFrog.json().cosmetics.frameId).toBe('shop:frame_qq_frog_slacking');
+
+        const buyCat = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { itemId: 'shop_item:bubble_stretch_orange_cat', autoEquip: true },
+        });
+        expect(buyCat.statusCode).toBe(200);
+        expect(buyCat.json().wallet).toEqual({ earnedPoints: 2000, spentPoints: 800, availablePoints: 1200 });
+        expect(buyCat.json().cosmetics.bubbleId).toBe('bubble:shop_stretch_orange_cat');
+
+        const dir = await app.inject({ method: 'GET', url: '/v1/lmc/honors/directory', headers: { authorization: 'Bearer acct_bob' } });
+        expect(dir.statusCode).toBe(200);
+        expect(dir.json().members.acct_alice).toMatchObject({
+            equippedFrameId: 'shop:frame_qq_frog_slacking',
+            equippedBubbleId: 'bubble:shop_stretch_orange_cat',
+        });
 
         await app.close();
     });

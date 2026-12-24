@@ -1,3 +1,4 @@
+import './bundledImageTestSetup';
 import * as React from 'react';
 // @ts-expect-error local renderer has no declarations
 import { act, create } from 'react-test-renderer';
@@ -50,7 +51,10 @@ vi.mock('../holidaySkinArt', () => ({ isExtendedHolidaySkin: () => false }));
 vi.mock('@/components/usage/leaderboard/MemberAvatar', () => ({ MemberAvatar: 'MemberAvatar' }));
 
 import { AVATAR_FRAME_PALETTES } from '@/utils/lmc/honorFramePalettes';
-import { HONOR_FRAME_IDS, SHOP_BANNER_IDS, SHOP_FRAME_IDS, type ShopFrameId } from '@/sync/apiHonors';
+import { HONOR_FRAME_IDS, ILLUSTRATED_SHOP_BUBBLE_IDS, ILLUSTRATED_SHOP_FRAME_IDS, SHOP_BANNER_IDS, SHOP_FRAME_IDS, VECTOR_SHOP_BUBBLE_IDS, VECTOR_SHOP_FRAME_IDS, type VectorShopFrameId } from '@/sync/apiHonors';
+import { ILLUSTRATED_BUBBLE_PALETTES } from '@/utils/lmc/honorFramePalettes';
+import { ILLUSTRATED_BUBBLE_SPECS, ILLUSTRATED_PENDANT_SPECS, illustratedPendantBox, nineSliceWidths } from './honorIllustratedAssets';
+import { illustratedPreviewFit } from './ShopItemPreview';
 import { AvatarFrameOverlay } from './AvatarFrameOverlay';
 import { HonorAvatarFrame } from './HonorAvatarFrame';
 import { honorFrameShapes } from './honorFrameGeometry';
@@ -59,7 +63,7 @@ import { HonorMedalArt, medalOutline, medalSilhouette } from './HonorMedalArt';
 import { HonorTitleBadge, TITLE_PLAQUE_MOTIFS, titlePlaqueKey } from './HonorTitleBadge';
 import { bubbleDraftArt, bubbleDraftFrom } from './BubbleStudio';
 import { PersonalCustomShop } from './PersonalCustomShop';
-import { UserMessageBubbleShell, bubbleMode, clampBubbleScrim } from './UserMessageBubbleShell';
+import { UserMessageBubbleShell, bubbleMode, clampBubbleScrim, BUBBLE_INK_CSS } from './UserMessageBubbleShell';
 import { BUBBLE_THEME_PALETTES, BUBBLE_TINT_PALETTES } from '@/utils/lmc/honorFramePalettes';
 import { BUBBLE_ACCENT_TINTS, SHOP_BUBBLE_IDS } from '@/sync/apiHonors';
 import { ProfileBannerArt } from './ProfileBannerArt';
@@ -93,7 +97,8 @@ beforeEach(() => {
 describe('honor frame art', () => {
     it('draws every built-in frame and keeps the companion-dot corner clear', () => {
         const ids = Object.keys(AVATAR_FRAME_PALETTES) as Array<keyof typeof AVATAR_FRAME_PALETTES>;
-        expect([...ids].sort()).toEqual([...HONOR_FRAME_IDS, ...SHOP_FRAME_IDS].sort());
+        expect([...ids].sort()).toEqual([...HONOR_FRAME_IDS, ...VECTOR_SHOP_FRAME_IDS].sort());
+        expect([...SHOP_FRAME_IDS].sort()).toEqual([...ILLUSTRATED_SHOP_FRAME_IDS, ...VECTOR_SHOP_FRAME_IDS].sort());
         for (const id of ids) {
             const shapes = honorFrameShapes(id);
             expect(shapes.length, id).toBeGreaterThan(1);
@@ -108,7 +113,7 @@ describe('honor frame art', () => {
     });
 
     it.each(['neko_ears', 'capy_chill', 'pixel_arcade', 'mecha_visor'])('lets %s reach past the avatar circle without leaving the canvas', (name) => {
-        const points = honorFrameShapes(`shop:frame_${name}` as ShopFrameId).flatMap((shape): Array<[number, number]> =>
+        const points = honorFrameShapes(`shop:frame_${name}` as VectorShopFrameId).flatMap((shape): Array<[number, number]> =>
             shape.kind === 'dot' ? [[shape.cx, shape.cy]] : shape.kind === 'arc' ? arcPoints(shape.d) : pathPoints(shape.d));
         expect(Math.max(...points.map(([x, y]) => Math.hypot(x - 18, y - 18)))).toBeGreaterThan(24);
         for (const [x, y] of points) for (const value of [x, y]) {
@@ -408,6 +413,43 @@ describe('HonorMedalArt', () => {
     });
 });
 
+describe('illustrated avatar pendants', () => {
+    it.each([...ILLUSTRATED_SHOP_FRAME_IDS])('draws %s whole, at its own scale, without taking touches', (frameId) => {
+        expect(Object.keys(ILLUSTRATED_PENDANT_SPECS).sort()).toEqual([...ILLUSTRATED_SHOP_FRAME_IDS].sort());
+        for (const outerSize of [26, 32, 72]) {
+            const tree = render(React.createElement(HonorAvatarFrame, { frameId, outerSize, testID: 'pendant' }));
+            const box = illustratedPendantBox(frameId, outerSize);
+            const node = byId(tree, 'pendant')[0];
+            expect(node.props.pointerEvents).toBe('none');
+            expect(node.props.style).toEqual({ position: 'absolute', left: box.left, top: box.top, width: box.size, height: box.size });
+            expect(node.props.style.overflow).toBeUndefined();
+            const image = tree.root.findByType('Image');
+            // The picture fills its own box and is contained in it: nothing is cropped.
+            expect(image.props.resizeMode).toBe('contain');
+            expect(image.props.style).toEqual({ width: box.size, height: box.size });
+            expect(image.props.source).toBe(ILLUSTRATED_PENDANT_SPECS[frameId].source);
+        }
+    });
+
+    it('hides a pendant whose picture fails to load', () => {
+        const tree = render(React.createElement(HonorAvatarFrame, { frameId: 'shop:frame_qq_frog_slacking', outerSize: 32 }));
+        act(() => { tree.root.findByType('Image').props.onError(); });
+        expect(tree.toJSON()).toBeNull();
+    });
+
+    it.each([...ILLUSTRATED_SHOP_FRAME_IDS])('fits %s inside a shop tile and a list thumbnail', (frameId) => {
+        for (const [height, preferred] of [[136, 72], [60, 32], [72, 48]]) {
+            const fit = illustratedPreviewFit(frameId, height, preferred);
+            const box = illustratedPendantBox(frameId, fit.size);
+            // The avatar is centred in the tile, then moved by `shift`.
+            const top = (height - fit.size) / 2 + fit.shift + box.top;
+            expect(fit.size).toBeGreaterThanOrEqual(12);
+            expect(top, `${frameId} top in ${height}`).toBeGreaterThanOrEqual(0);
+            expect(top + box.size, `${frameId} bottom in ${height}`).toBeLessThanOrEqual(height);
+        }
+    });
+});
+
 describe('UserMessageBubbleShell', () => {
     const shell = (props: object) => render(React.createElement(UserMessageBubbleShell, { testID: 'b', ...props } as any, React.createElement('Text', null, 'hi')));
     const flat = (tree: any) => Object.assign({}, ...[byId(tree, 'b')[0].props.style].flat(3).filter(Boolean));
@@ -420,8 +462,13 @@ describe('UserMessageBubbleShell', () => {
         };
         const ratio = (a: string, b: string) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
         const rgbHex = (rgb: string) => `#${rgb.split(',').map((n) => Number(n).toString(16).padStart(2, '0')).join('')}`;
-        expect(Object.keys(BUBBLE_THEME_PALETTES).sort()).toEqual([...SHOP_BUBBLE_IDS].sort());
-        expect(Object.keys(BUBBLE_TINT_PALETTES).sort()).toEqual([...BUBBLE_ACCENT_TINTS].sort());
+        expect(Object.keys(BUBBLE_THEME_PALETTES).sort()).toEqual([...VECTOR_SHOP_BUBBLE_IDS].sort());
+        expect(Object.keys(ILLUSTRATED_BUBBLE_PALETTES).sort()).toEqual([...ILLUSTRATED_SHOP_BUBBLE_IDS].sort());
+        expect([...SHOP_BUBBLE_IDS].sort()).toEqual([...ILLUSTRATED_SHOP_BUBBLE_IDS, ...VECTOR_SHOP_BUBBLE_IDS].sort());
+        for (const [id, schemes] of Object.entries(ILLUSTRATED_BUBBLE_PALETTES)) for (const scheme of ['light', 'dark'] as const) {
+            expect(ratio(schemes[scheme].proseText, schemes[scheme].bg), `${id} ${scheme} text`).toBeGreaterThanOrEqual(4.5);
+            expect(ratio(schemes[scheme].proseAccent, schemes[scheme].bg), `${id} ${scheme} link`).toBeGreaterThanOrEqual(4.5);
+        }
         for (const [id, schemes] of Object.entries(BUBBLE_THEME_PALETTES)) for (const scheme of ['light', 'dark'] as const) {
             expect(ratio(schemes[scheme].proseText, schemes[scheme].bg), `${id} ${scheme} text`).toBeGreaterThanOrEqual(4.5);
             expect(ratio(schemes[scheme].proseAccent, schemes[scheme].bg), `${id} ${scheme} link`).toBeGreaterThanOrEqual(4.5);
@@ -432,8 +479,70 @@ describe('UserMessageBubbleShell', () => {
         }
     });
 
+    it.each(['bubble:shop_stretch_orange_cat', 'bubble:shop_stretch_siamese_cat'] as const)('stretches %s as a true nine-slice border image around the text', (bubbleId) => {
+        const spec = ILLUSTRATED_BUBBLE_SPECS[bubbleId];
+        if (spec.kind !== 'nine-slice') throw new Error('expected a nine-slice bubble');
+        for (const compact of [false, true]) {
+            // The caller's outline must lose: a radius, border or clip would cut the cat.
+            const tree = shell({ bubble: { bubbleId }, compact, style: { borderRadius: 16, borderWidth: 1, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 9 } });
+            const style = flat(tree);
+            const w = nineSliceWidths(spec, compact);
+            expect(style).toMatchObject({
+                borderStyle: 'solid', borderTopWidth: w.top, borderRightWidth: w.right, borderBottomWidth: w.bottom, borderLeftWidth: w.left,
+                borderImageSlice: `${spec.slices.top} ${spec.slices.right} ${spec.slices.bottom} ${spec.slices.left} fill`,
+                borderImageWidth: `${w.top}px ${w.right}px ${w.bottom}px ${w.left}px`,
+                borderImageRepeat: 'stretch', backgroundColor: 'transparent', borderRadius: 0, overflow: 'visible', paddingHorizontal: 0, paddingVertical: 0,
+                minWidth: compact ? spec.compactMinWidth : spec.minWidth,
+            });
+            expect(style.borderImageSource).toMatch(/^url\(".+"\)$/);
+            const margin = compact ? spec.compactTextMargin : spec.textMargin;
+            const inner = byId(tree, 'b')[0].children[0];
+            expect(inner.props.style).toEqual({ marginTop: margin.top, marginRight: margin.right, marginBottom: margin.bottom, marginLeft: margin.left });
+            expect(byId(tree, 'b')[0].props.dataSet.yulorBubble).toBe(bubbleId);
+        }
+        // The dark theme has its own artwork.
+        const dark = flat(shell({ bubble: { bubbleId }, forceScheme: 'dark' })).borderImageSource;
+        expect(dark).not.toBe(flat(shell({ bubble: { bubbleId }, forceScheme: 'light' })).borderImageSource);
+    });
+
+    it('frames the rival cats bubble with four corner stickers that sit outside the card and take no touches', () => {
+        const bubbleId = 'bubble:shop_rival_cats';
+        const spec = ILLUSTRATED_BUBBLE_SPECS[bubbleId];
+        if (spec.kind !== 'four-corner') throw new Error('expected a four-corner bubble');
+        for (const compact of [false, true]) {
+            const tree = shell({ bubble: { bubbleId }, compact, style: { borderRadius: 16, overflow: 'hidden' } });
+            const colors = ILLUSTRATED_BUBBLE_PALETTES[bubbleId].light;
+            expect(flat(tree)).toMatchObject({ backgroundColor: colors.bg, borderColor: colors.border, overflow: 'visible', borderRadius: compact ? spec.compactBorderRadius : spec.borderRadius });
+            const margin = compact ? spec.compactOuterMargin : spec.outerMargin;
+            expect(Object.assign({}, ...byId(tree, 'b-outer')[0].props.style)).toMatchObject({ overflow: 'visible', marginTop: margin.top, marginRight: margin.right, marginBottom: margin.bottom, marginLeft: margin.left });
+            const stickers = tree.root.findAllByType('Image');
+            expect(stickers).toHaveLength(4);
+            for (const sticker of stickers) {
+                expect(sticker.props.style).toMatchObject({ position: 'absolute', zIndex: 4, pointerEvents: 'none' });
+                expect(sticker.props.resizeMode).toBe('contain');
+            }
+            expect(stickers.map((n: any) => n.props.style.width)).toEqual((['tl', 'tr', 'bl', 'br'] as const).map((key) => (compact ? spec.corners[key].compactSize : spec.corners[key].size)));
+        }
+        // A sticker that fails to load disappears and leaves the card.
+        const tree = shell({ bubble: { bubbleId } });
+        act(() => { tree.root.findAllByType('Image')[0].props.onError(); });
+        expect(tree.root.findAllByType('Image')).toHaveLength(3);
+    });
+
+    it('gives illustrated bubbles their own ink, since the artwork is light in both themes', () => {
+        for (const bubbleId of ILLUSTRATED_SHOP_BUBBLE_IDS) for (const forceScheme of ['light', 'dark'] as const) {
+            expect(byId(shell({ bubble: { bubbleId }, forceScheme }), 'b')[0].props.dataSet).toMatchObject({ yulorBubble: bubbleId, yulorBubbleInk: 'true' });
+        }
+        expect(byId(shell({ bubble: { bubbleId: 'bubble:shop_aurora_glass' } }), 'b')[0].props.dataSet.yulorBubbleInk).toBeUndefined();
+        expect(byId(shell({ baseTheme: 'blue' }), 'b')[0].props.dataSet.yulorBubbleInk).toBeUndefined();
+        // Body text takes the bubble's text color and links its accent; a link is never swept up as body text.
+        expect(BUBBLE_INK_CSS).toContain('color: var(--lmc-prose-text) !important');
+        expect(BUBBLE_INK_CSS).toContain('color: var(--lmc-prose-accent) !important');
+        expect(BUBBLE_INK_CSS).toContain(':not([data-lmc-link="true"])');
+    });
+
     it('draws a built-in skin with its gradient and a corner ornament that takes no touches', () => {
-        for (const bubbleId of SHOP_BUBBLE_IDS) {
+        for (const bubbleId of VECTOR_SHOP_BUBBLE_IDS) {
             const tree = shell({ bubble: { bubbleId } });
             const colors = BUBBLE_THEME_PALETTES[bubbleId].light;
             expect(flat(tree), bubbleId).toMatchObject({ backgroundColor: colors.bg, borderColor: colors.border, backgroundImage: colors.gradient });

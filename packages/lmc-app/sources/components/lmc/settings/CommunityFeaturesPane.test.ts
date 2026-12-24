@@ -1,3 +1,4 @@
+import '@/components/lmc/honors/bundledImageTestSetup';
 import * as React from 'react';
 // @ts-expect-error local renderer has no declarations
 import { act, create } from 'react-test-renderer';
@@ -24,6 +25,8 @@ vi.mock('@/sync/apiHonors', () => ({
     isHonorFrameId: (id: string) => id.startsWith('honor:'),
     isShopFrameId: (id: string) => id.startsWith('shop:frame_'),
     isCustomShopFrameId: (id: string) => id.startsWith('shop:custom_frame_'),
+    isIllustratedShopFrameId: (id: string) => (id ?? '').startsWith('shop:frame_qq_'),
+    isIllustratedShopBubbleId: (id: string) => ['bubble:shop_stretch_orange_cat', 'bubble:shop_stretch_siamese_cat', 'bubble:shop_rival_cats'].includes(id),
     isPublicBannerId: (id: string) => id.startsWith('banner:'),
     resolveHonorBadgeMeta: () => null,
     seasonalPreferenceToPublicFrameId: (value: string) => (value === 'auto' || value === 'off' ? value : `seasonal:${value}`),
@@ -42,7 +45,7 @@ vi.mock('./AdminCustomShopSection', () => ({ AdminCustomShopSection: 'AdminShop'
 vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge' }));
 vi.mock('../honors/UserMessageBubbleShell', () => ({ UserMessageBubbleShell: 'BubbleShell' }));
 vi.mock('../honors/PersonalCustomShop', () => ({ PersonalCustomShop: 'PersonalCustomShop' }));
-vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview' }));
+vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview', illustratedPreviewFit: (_id: string, height: number, preferred: number) => ({ size: Math.min(preferred, Math.floor(height / 2.3)), shift: 4 }) }));
 vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
 vi.mock('../honors/HonorBadgePill', () => ({ HonorBadgePill: 'HonorBadgePill', HonorBadgeTile: 'HonorBadgeTile' }));
 vi.mock('../honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));

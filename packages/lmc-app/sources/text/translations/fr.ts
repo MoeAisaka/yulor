@@ -591,6 +591,8 @@ export const fr: TranslationStructure = {
         usageLimitShowRemainingDescription: "Décompter le quota depuis le plein au lieu d’afficher l’utilisation",
         userMessageBubbleColor: "Couleur des bulles utilisateur",
         userMessageBubbleColorDescription: "Repérez plus facilement vos messages dans les longues conversations",
+        showUserMessageAvatar: "Afficher l’avatar de l’expéditeur",
+        showUserMessageAvatarDescription: "Affiche l’avatar de l’expéditeur à côté des messages du chat",
         userMessageBubbleColorOptions: {
             blue: "Bleu",
             green: "Vert",
@@ -1394,6 +1396,7 @@ export const fr: TranslationStructure = {
         handoffCompiled: ({ engine }: { engine: string }) => `Transférée depuis ${engine} — notes compilées depuis la transcription`,
         usageLimitUntil: ({ time }: { time: string }) => `Limite d’utilisation atteinte jusqu’à ${time}`,
         sentAsGoal: "Envoyé comme objectif",
+        openSenderProfile: ({ name }: { name: string }) => `Ouvrir la carte de profil de ${name}`,
         unknownTime: "heure inconnue",
     },
     codex: {
@@ -2656,6 +2659,7 @@ export const fr: TranslationStructure = {
             title: "Fichiers enregistrés",
             openFileA11y: ({ name }: { name: string }) => `Ouvrir le fichier enregistré : ${name}`,
             openFileHint: "Voir l’aperçu du fichier et les options de téléchargement",
+            enlargeImageA11y: ({ name }: { name: string }) => `Agrandir l’image : ${name}`,
             fileFallback: "Fichier",
             backToList: "Retour à la liste des fichiers",
             listIntro: "Instantanés immuables enregistrés. Téléchargeables même lorsque l’ordinateur source est hors ligne, et transmissibles vers d’autres sessions.",

@@ -9,6 +9,7 @@ import { getToolSummaryCategory, isInteractiveQuestionToolName } from '@/utils/t
 import { buildBrowserRunIndex, isBrowserRunMessage } from '@/utils/lmc/browserToolRuns';
 import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
 import { buildHubWorkerCardIndex } from '@/components/lmc/hubWorkerCardIndex';
+import { buildTurnSavedFilesIndex } from '@/utils/lmc/turnSavedFiles';
 import { t } from '@/text';
 
 // Display item types for the grouped message list
@@ -428,7 +429,9 @@ function isStandaloneCard(msg: Message): boolean {
 function collectAbsorbedMessageIds(messages: Message[]): ReadonlySet<string> {
     const workers = buildHubWorkerCardIndex(messages).absorbedMessageIds;
     const browser = buildBrowserRunIndex(messages, { isInvisible: isInvisibleMessage, ignoredIds: workers }).absorbedMessageIds;
-    return browser.size > 0 ? new Set([...workers, ...browser]) : workers;
+    const savedFiles = buildTurnSavedFilesIndex(messages, { ignoredIds: workers }).absorbedMessageIds;
+    if (browser.size === 0 && savedFiles.size === 0) return workers;
+    return new Set([...workers, ...browser, ...savedFiles]);
 }
 
 /** Returns true for messages that render as null and should be excluded entirely */

@@ -591,6 +591,8 @@ export const zhSG: TranslationStructure = {
         usageLimitShowRemainingDescription: "额度指示器显示剩余量，而不是已用量",
         userMessageBubbleColor: "用户气泡颜色",
         userMessageBubbleColorDescription: "让您的讯息在长聊天中更容易找到",
+        showUserMessageAvatar: "显示发送者头像",
+        showUserMessageAvatarDescription: "在聊天中的讯息旁显示发送者的头像",
         userMessageBubbleColorOptions: {
             blue: "蓝色",
             green: "绿色",
@@ -1394,6 +1396,7 @@ export const zhSG: TranslationStructure = {
         handoffCompiled: ({ engine }: { engine: string }) => `从 ${engine} 交接过来 —— 内容由转录稿拼出，非引擎所写`,
         usageLimitUntil: ({ time }: { time: string }) => `使用限制到 ${time}`,
         sentAsGoal: "已设为目标发送",
+        openSenderProfile: ({ name }: { name: string }) => `打开 ${name} 的资料卡`,
         unknownTime: "未知时间",
     },
     codex: {
@@ -2656,6 +2659,7 @@ export const zhSG: TranslationStructure = {
             title: "已储存档案",
             openFileA11y: ({ name }: { name: string }) => `打开已储存档案：${name}`,
             openFileHint: "查看档案预览和下载操作",
+            enlargeImageA11y: ({ name }: { name: string }) => `放大图片：${name}`,
             fileFallback: "档案",
             backToList: "返回档案列表",
             listIntro: "已储存的固定版本。源电脑离线后仍可下载，也可转交到其他会话。",

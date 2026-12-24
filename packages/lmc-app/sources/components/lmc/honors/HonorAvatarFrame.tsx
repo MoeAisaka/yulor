@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Image, Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import type { BuiltinCustomAvatarFrameId, CustomAvatarFrameId } from '@/sync/apiHonors';
+import type { CustomAvatarFrameId, IllustratedShopFrameId, VectorCustomAvatarFrameId } from '@/sync/apiHonors';
+import { ILLUSTRATED_PENDANT_SPECS, illustratedPendantBox } from './honorIllustratedAssets';
 import { resolveSvgFactory } from '../christmasSkinArt';
 import { CustomImageAvatarFrame, type CosmeticPreviewOverride } from './CustomCosmeticImage';
 import { AVATAR_FRAME_PALETTES, avatarFramePalette } from './honorFramePalettes';
@@ -19,13 +20,41 @@ export const HonorAvatarFrame = React.memo(function HonorAvatarFrame({ previewOv
     testID?: string;
 }) {
     if (previewOverride || props.frameId.startsWith('shop:custom_frame_')) return <CustomImageAvatarFrame {...props} previewOverride={previewOverride} />;
+    if (props.frameId in ILLUSTRATED_PENDANT_SPECS) return <IllustratedAvatarPendant {...props} frameId={props.frameId as IllustratedShopFrameId} />;
     // A newer server may name a frame this build has no art for.
     if (!(props.frameId in AVATAR_FRAME_PALETTES)) return null;
-    return <VectorAvatarFrame {...props} frameId={props.frameId as BuiltinCustomAvatarFrameId} />;
+    return <VectorAvatarFrame {...props} frameId={props.frameId as VectorCustomAvatarFrameId} />;
 });
 
+/** A bundled picture worn around the avatar. It is drawn whole, at its own scale, and never cropped. */
+function IllustratedAvatarPendant({ frameId, outerSize, testID = 'honor-avatar-frame' }: {
+    frameId: IllustratedShopFrameId;
+    outerSize: number;
+    testID?: string;
+}) {
+    const [failed, setFailed] = React.useState(false);
+    if (failed) return null;
+    const box = illustratedPendantBox(frameId, outerSize);
+    return (
+        <View
+            testID={testID}
+            pointerEvents="none"
+            {...(Platform.OS === 'web' ? { dataSet: { yulorHonorFrame: frameId } } : {})}
+            style={{ position: 'absolute', left: box.left, top: box.top, width: box.size, height: box.size }}
+        >
+            <Image
+                source={ILLUSTRATED_PENDANT_SPECS[frameId].source as never}
+                resizeMode="contain"
+                accessibilityIgnoresInvertColors
+                onError={() => setFailed(true)}
+                style={{ width: box.size, height: box.size }}
+            />
+        </View>
+    );
+}
+
 function VectorAvatarFrame({ frameId, outerSize, testID = 'honor-avatar-frame' }: {
-    frameId: BuiltinCustomAvatarFrameId;
+    frameId: VectorCustomAvatarFrameId;
     outerSize: number;
     testID?: string;
 }) {

@@ -26,7 +26,20 @@ export const HONOR_FRAME_IDS = [
 ] as const;
 export type HonorFrameId = (typeof HONOR_FRAME_IDS)[number];
 
-export const SHOP_FRAME_IDS = [
+export const ILLUSTRATED_SHOP_FRAME_IDS = [
+    'shop:frame_qq_self_photo',
+    'shop:frame_qq_xiong_qu',
+    'shop:frame_qq_sold',
+    'shop:frame_qq_loading',
+    'shop:frame_qq_deep_think',
+    'shop:frame_qq_scan_hajimi',
+    'shop:frame_qq_frog_holding',
+    'shop:frame_qq_frog_slacking',
+    'shop:frame_qq_frog_aloof',
+] as const;
+export type IllustratedShopFrameId = (typeof ILLUSTRATED_SHOP_FRAME_IDS)[number];
+
+export const VECTOR_SHOP_FRAME_IDS = [
     'shop:frame_neko_ears',
     'shop:frame_capy_chill',
     'shop:frame_pixel_arcade',
@@ -38,8 +51,15 @@ export const SHOP_FRAME_IDS = [
     'shop:frame_obsidian_pulse',
     'shop:frame_galaxy_halo',
 ] as const;
+export type VectorShopFrameId = (typeof VECTOR_SHOP_FRAME_IDS)[number];
+
+export const SHOP_FRAME_IDS = [
+    ...ILLUSTRATED_SHOP_FRAME_IDS,
+    ...VECTOR_SHOP_FRAME_IDS,
+] as const;
 export type ShopFrameId = (typeof SHOP_FRAME_IDS)[number];
 
+export type VectorCustomAvatarFrameId = HonorFrameId | VectorShopFrameId;
 export type BuiltinCustomAvatarFrameId = HonorFrameId | ShopFrameId;
 export type CustomShopFrameId = `shop:custom_frame_${string}`;
 export type CustomAvatarFrameId = BuiltinCustomAvatarFrameId | CustomShopFrameId;
@@ -69,13 +89,26 @@ export type CustomShopBannerId = `banner:custom_${string}`;
 export type MemberCustomBannerId = typeof CUSTOM_MEMBER_BANNER_ID;
 export type PublicBannerId = ShopBannerId | CustomShopBannerId | MemberCustomBannerId;
 
-export const SHOP_BUBBLE_IDS = [
+export const ILLUSTRATED_SHOP_BUBBLE_IDS = [
+    'bubble:shop_stretch_orange_cat',
+    'bubble:shop_stretch_siamese_cat',
+    'bubble:shop_rival_cats',
+] as const;
+export type IllustratedShopBubbleId = (typeof ILLUSTRATED_SHOP_BUBBLE_IDS)[number];
+
+export const VECTOR_SHOP_BUBBLE_IDS = [
     'bubble:shop_aurora_glass',
     'bubble:shop_sakura_ink',
     'bubble:shop_cyber_grid',
     'bubble:shop_matcha_cream',
     'bubble:shop_sunset_retro',
     'bubble:shop_obsidian_gold',
+] as const;
+export type VectorShopBubbleId = (typeof VECTOR_SHOP_BUBBLE_IDS)[number];
+
+export const SHOP_BUBBLE_IDS = [
+    ...ILLUSTRATED_SHOP_BUBBLE_IDS,
+    ...VECTOR_SHOP_BUBBLE_IDS,
 ] as const;
 export type ShopBubbleId = (typeof SHOP_BUBBLE_IDS)[number];
 export type CustomShopBubbleId = `bubble:custom_${string}`;
@@ -540,8 +573,11 @@ export interface RedeemCustomBubbleInput {
 }
 
 const HONOR_FRAME_SET = new Set<string>(HONOR_FRAME_IDS);
+const ILLUSTRATED_SHOP_FRAME_SET = new Set<string>(ILLUSTRATED_SHOP_FRAME_IDS);
 const SHOP_FRAME_SET = new Set<string>(SHOP_FRAME_IDS);
 const SHOP_BANNER_SET = new Set<string>(SHOP_BANNER_IDS);
+const ILLUSTRATED_SHOP_BUBBLE_SET = new Set<string>(ILLUSTRATED_SHOP_BUBBLE_IDS);
+const VECTOR_SHOP_BUBBLE_SET = new Set<string>(VECTOR_SHOP_BUBBLE_IDS);
 const SHOP_BUBBLE_SET = new Set<string>(SHOP_BUBBLE_IDS);
 const CUSTOM_SHOP_FRAME_RE = /^shop:custom_frame_[a-z0-9][a-z0-9_-]{1,39}$/;
 const CUSTOM_SHOP_BANNER_RE = /^banner:custom_[a-z0-9][a-z0-9_-]{1,39}$/;
@@ -550,6 +586,10 @@ const HONOR_ASSET_URL_RE = /^\/v1\/lmc\/honors\/assets\/[a-f0-9]{24,64}\.(?:png|
 
 export function isHonorFrameId(value: string | null | undefined): value is HonorFrameId {
     return typeof value === 'string' && HONOR_FRAME_SET.has(value);
+}
+
+export function isIllustratedShopFrameId(value: string | null | undefined): value is IllustratedShopFrameId {
+    return typeof value === 'string' && ILLUSTRATED_SHOP_FRAME_SET.has(value);
 }
 
 export function isShopFrameId(value: string | null | undefined): value is ShopFrameId {
@@ -578,6 +618,14 @@ export function isMemberCustomBannerId(value: string | null | undefined): value 
 
 export function isPublicBannerId(value: string | null | undefined): value is PublicBannerId {
     return isShopBannerId(value) || isCustomShopBannerId(value) || isMemberCustomBannerId(value);
+}
+
+export function isIllustratedShopBubbleId(value: string | null | undefined): value is IllustratedShopBubbleId {
+    return typeof value === 'string' && ILLUSTRATED_SHOP_BUBBLE_SET.has(value);
+}
+
+export function isVectorShopBubbleId(value: string | null | undefined): value is VectorShopBubbleId {
+    return typeof value === 'string' && VECTOR_SHOP_BUBBLE_SET.has(value);
 }
 
 export function isShopBubbleId(value: string | null | undefined): value is ShopBubbleId {

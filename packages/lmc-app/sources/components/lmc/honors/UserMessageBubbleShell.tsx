@@ -5,14 +5,17 @@ import {
     DEFAULT_BUBBLE_SCRIM,
     MAX_BUBBLE_SCRIM,
     MIN_BUBBLE_SCRIM,
+    isIllustratedShopBubbleId,
     isShopBubbleId,
     type BubbleAccentTint,
-    type ShopBubbleId,
+    type IllustratedShopBubbleId,
+    type VectorShopBubbleId,
 } from '@/sync/apiHonors';
 import { useCustomShopCosmetic, useHonorAssetUrl } from '@/sync/useMemberHonors';
 import { resolveUserMessageBubbleBaseTheme, type PersonalizationAccentKey } from '@/utils/userMessageBubbleColor';
 import { resolveSvgFactory, type SvgFactory } from '../christmasSkinArt';
-import { BUBBLE_THEME_PALETTES, BUBBLE_TINT_PALETTES, type BubbleThemeInk } from './honorFramePalettes';
+import { BUBBLE_THEME_PALETTES, BUBBLE_TINT_PALETTES, ILLUSTRATED_BUBBLE_PALETTES, type BubbleThemeInk } from './honorFramePalettes';
+import { ILLUSTRATED_BUBBLE_SPECS, nineSliceWidths, resolveBundledAssetUri, type BundledImageAsset, type CornerStickerSlot } from './honorIllustratedAssets';
 
 /** A community bubble as the honor store resolves it for one sender. */
 export interface BubbleLook {
@@ -35,19 +38,20 @@ export function clampBubbleScrim(value: number | null | undefined): number {
     return typeof value === 'number' && Number.isFinite(value) ? Math.max(MIN_BUBBLE_SCRIM, Math.min(MAX_BUBBLE_SCRIM, value)) : DEFAULT_BUBBLE_SCRIM;
 }
 
-export type BubbleMode = 'skin' | 'image' | 'base';
+export type BubbleMode = 'illustrated' | 'skin' | 'image' | 'base';
 
-/** Which of the three looks a bubble takes: a built-in shop skin, uploaded artwork, or a free base theme. */
+/** Which look a bubble takes: a bundled illustration, a built-in shop skin, uploaded artwork, or a free base theme. */
 export function bubbleMode(bubble: BubbleLook | null | undefined, previewOverride?: BubblePreviewOverride | null): BubbleMode {
     if (previewOverride) return 'image';
     if (!bubble) return 'base';
+    if (isIllustratedShopBubbleId(bubble.bubbleId)) return 'illustrated';
     return isShopBubbleId(bubble.bubbleId) ? 'skin' : 'image';
 }
 
 interface Prose { text: string | null; accent: string | null; tint: string | null; divider: string | null }
 
 /** One small corner drawing per skin, in a 24x24 box. */
-const ORNAMENTS: Record<ShopBubbleId, (h: SvgFactory, c: BubbleThemeInk) => Array<React.ReactElement | null>> = {
+const ORNAMENTS: Record<VectorShopBubbleId, (h: SvgFactory, c: BubbleThemeInk) => Array<React.ReactElement | null>> = {
     'bubble:shop_aurora_glass': (h, c) => [
         h('path', { key: 'a', d: 'M1 9C6 3 12 12 23 5', fill: 'none', stroke: c.ornamentA, strokeWidth: 1.8, strokeLinecap: 'round' }),
         h('path', { key: 'b', d: 'M3 15C9 9 14 18 23 11', fill: 'none', stroke: c.ornamentB, strokeWidth: 1.4, strokeLinecap: 'round' }),
@@ -119,15 +123,77 @@ export const UserMessageBubbleShell = React.memo(function UserMessageBubbleShell
     let layers: React.ReactNode = null;
     let look: string = mode;
 
-    if (mode === 'skin') {
-        const colors = BUBBLE_THEME_PALETTES[bubble!.bubbleId as ShopBubbleId][scheme];
+    // An illustrated bubble draws its own outline: the caller's radius, border and clipping would cut the artwork.
+    let frameless = false;
+    let outer: ViewStyle | null = null;
+    let inset: ViewStyle | null = null;
+
+    if (mode === 'illustrated') {
+        const id = bubble!.bubbleId as IllustratedShopBubbleId;
+        const spec = ILLUSTRATED_BUBBLE_SPECS[id];
+        const colors = ILLUSTRATED_BUBBLE_PALETTES[id][scheme];
+        prose = { text: colors.proseText, accent: colors.proseAccent, tint: colors.proseCodeBg, divider: colors.proseDivider };
+        look = id;
+        frameless = true;
+        const uri = spec.kind === 'nine-slice' ? bundledUri(dark ? spec.dark : spec.light) : null;
+        if (spec.kind === 'nine-slice' && web && uri) {
+            // The corners keep their drawn size; only the edges and the belly stretch with the text.
+            const w = nineSliceWidths(spec, compact);
+            const margin = compact ? spec.compactTextMargin : spec.textMargin;
+            surface = {
+                borderStyle: 'solid',
+                borderColor: 'transparent',
+                borderTopWidth: w.top,
+                borderRightWidth: w.right,
+                borderBottomWidth: w.bottom,
+                borderLeftWidth: w.left,
+                borderImageSource: `url("${uri}")`,
+                borderImageSlice: `${spec.slices.top} ${spec.slices.right} ${spec.slices.bottom} ${spec.slices.left} fill`,
+                borderImageWidth: `${w.top}px ${w.right}px ${w.bottom}px ${w.left}px`,
+                borderImageRepeat: 'stretch',
+                backgroundColor: 'transparent',
+                borderRadius: 0,
+                overflow: 'visible',
+                paddingHorizontal: 0,
+                paddingVertical: 0,
+                minWidth: compact ? spec.compactMinWidth : spec.minWidth,
+            };
+            inset = { marginTop: margin.top, marginRight: margin.right, marginBottom: margin.bottom, marginLeft: margin.left };
+        } else if (spec.kind === 'four-corner') {
+            const margin = compact ? spec.compactOuterMargin : spec.outerMargin;
+            // The lower stickers stand partly inside the card; the text starts clear of them.
+            const inside = (slot: CornerStickerSlot, side: 'left' | 'right') => {
+                const offset = compact ? (side === 'left' ? slot.compactLeft : slot.compactRight) : (side === 'left' ? slot.left : slot.right);
+                return (compact ? slot.compactSize : slot.size) + (offset ?? 0);
+            };
+            const padLeft = Math.max(inside(spec.corners.tl, 'left'), inside(spec.corners.bl, 'left')) + 2;
+            const padRight = Math.max(inside(spec.corners.tr, 'right'), inside(spec.corners.br, 'right')) + 2;
+            outer = { position: 'relative', overflow: 'visible', marginTop: margin.top, marginRight: margin.right, marginBottom: margin.bottom, marginLeft: margin.left };
+            surface = {
+                backgroundColor: colors.bg,
+                borderColor: colors.border,
+                borderWidth: 1,
+                borderRadius: compact ? spec.compactBorderRadius : spec.borderRadius,
+                overflow: 'visible',
+                paddingLeft: padLeft,
+                paddingRight: padRight,
+                minWidth: compact ? spec.compactMinWidth : spec.minWidth,
+                ...(web && !compact && colors.webShadow !== 'none' ? { boxShadow: colors.webShadow } : null),
+            };
+            layers = (['tl', 'tr', 'bl', 'br'] as const).map((key) => <CornerSticker key={key} slot={spec.corners[key]} compact={compact} />);
+        } else {
+            // No stretchable artwork here: a plain rounded surface in the illustration's colors.
+            surface = { backgroundColor: colors.bg, borderColor: colors.border, borderWidth: 1, borderRadius: compact ? 10 : 16, overflow: 'hidden' };
+        }
+    } else if (mode === 'skin') {
+        const colors = BUBBLE_THEME_PALETTES[bubble!.bubbleId as VectorShopBubbleId][scheme];
         const h = resolveSvgFactory();
         surface = { backgroundColor: colors.bg, borderColor: colors.border, ...(web ? { backgroundImage: colors.gradient, boxShadow: compact ? undefined : colors.webShadow } : null) };
         prose = { text: colors.proseText, accent: colors.proseAccent, tint: colors.proseCodeBg, divider: colors.proseDivider };
         look = bubble!.bubbleId;
         layers = h ? (
             <View pointerEvents="none" style={{ position: 'absolute', top: -3, right: -3, opacity: dark ? 0.36 : 0.42 }}>
-                {h('svg', { viewBox: '0 0 24 24', width: compact ? 16 : 22, height: compact ? 16 : 22, ...(web ? { 'aria-hidden': true, focusable: 'false', style: { display: 'block' } } : {}) }, ...ORNAMENTS[bubble!.bubbleId as ShopBubbleId](h, colors))}
+                {h('svg', { viewBox: '0 0 24 24', width: compact ? 16 : 22, height: compact ? 16 : 22, ...(web ? { 'aria-hidden': true, focusable: 'false', style: { display: 'block' } } : {}) }, ...ORNAMENTS[bubble!.bubbleId as VectorShopBubbleId](h, colors))}
             </View>
         ) : null;
     } else if (mode === 'image') {
@@ -186,15 +252,80 @@ export const UserMessageBubbleShell = React.memo(function UserMessageBubbleShell
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [proseKey, web]);
 
-    return (
+    // Illustrated artwork is light in both themes, so its text cannot follow the app theme.
+    React.useLayoutEffect(() => {
+        if (web && frameless) ensureBubbleInkStyle();
+    }, [web, frameless]);
+
+    const node = (
         <View
             ref={ref}
             testID={testID}
-            {...(web ? { dataSet: { ...dataSet, yulorBubble: look } } : {})}
-            style={[style, surface as ViewStyle, compact ? { paddingHorizontal: 10, paddingVertical: 6 } : null]}
+            {...(web ? { dataSet: { ...dataSet, yulorBubble: look, ...(frameless ? { yulorBubbleInk: 'true' } : null) } } : {})}
+            style={[style, compact ? { paddingHorizontal: 10, paddingVertical: 6 } : null, frameless ? FRAMELESS : null, surface as ViewStyle]}
         >
             {layers}
-            {children}
+            {inset ? <View style={inset}>{children}</View> : children}
         </View>
     );
+    return outer ? <View testID={testID ? `${testID}-outer` : undefined} style={[{ maxWidth: '100%' }, outer]}>{node}</View> : node;
 });
+
+const BUBBLE_INK_STYLE_ID = 'yulor-bubble-ink';
+/**
+ * Text inside an illustrated bubble takes the bubble's own ink, whatever the app theme. Links keep
+ * their accent, and nested cards such as attachments keep their own colors.
+ */
+export const BUBBLE_INK_CSS = [
+    '[data-yulor-bubble-ink="true"] [data-lmc-prose] :is(div[dir], span, code):not([data-lmc-link="true"]):not([data-lmc-link="true"] *),',
+    '[data-yulor-bubble-ink="true"] > div[dir],',
+    '[data-yulor-bubble-ink="true"] > div > div[dir]',
+    '{ color: var(--lmc-prose-text) !important; }',
+    '[data-yulor-bubble-ink="true"] [data-lmc-prose] [data-lmc-link="true"],',
+    '[data-yulor-bubble-ink="true"] [data-lmc-prose] [data-lmc-link="true"] *',
+    '{ color: var(--lmc-prose-accent) !important; }',
+].join('\n');
+
+function ensureBubbleInkStyle(): void {
+    if (typeof document === 'undefined' || document.getElementById(BUBBLE_INK_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = BUBBLE_INK_STYLE_ID;
+    style.textContent = BUBBLE_INK_CSS;
+    document.head.appendChild(style);
+}
+
+/** Undoes the caller's own outline for looks that bring theirs. */
+const FRAMELESS: ViewStyle = { borderWidth: 0 };
+
+/** A bundled picture's address for CSS. A bundler may hand over an asset number, which the image registry resolves. */
+function bundledUri(asset: BundledImageAsset): string | null {
+    const direct = resolveBundledAssetUri(asset);
+    if (direct || typeof asset !== 'number') return direct;
+    const resolve = (Image as unknown as { resolveAssetSource?: (source: number) => { uri?: string } | null }).resolveAssetSource;
+    return typeof resolve === 'function' ? resolve(asset)?.uri ?? null : null;
+}
+
+function CornerSticker({ slot, compact }: { slot: CornerStickerSlot; compact: boolean }) {
+    const [failed, setFailed] = React.useState(false);
+    if (failed) return null;
+    const size = compact ? slot.compactSize : slot.size;
+    return (
+        <Image
+            source={slot.source as never}
+            resizeMode="contain"
+            accessibilityIgnoresInvertColors
+            onError={() => setFailed(true)}
+            style={{
+                position: 'absolute',
+                zIndex: 4,
+                width: size,
+                height: size,
+                top: compact ? slot.compactTop : slot.top,
+                right: compact ? slot.compactRight : slot.right,
+                bottom: compact ? slot.compactBottom : slot.bottom,
+                left: compact ? slot.compactLeft : slot.left,
+                pointerEvents: 'none',
+            } as never}
+        />
+    );
+}

@@ -591,6 +591,8 @@ export const de: TranslationStructure = {
         usageLimitShowRemainingDescription: "Zeigt das verbleibende Kontingent statt des bisherigen Verbrauchs an",
         userMessageBubbleColor: "Farbe eigener Nachrichtenblasen",
         userMessageBubbleColorDescription: "Hebt Ihre Nachrichten in langen Chats besser hervor",
+        showUserMessageAvatar: "Absender-Avatar anzeigen",
+        showUserMessageAvatarDescription: "Zeigt den Avatar des Absenders neben Nachrichten im Chat",
         userMessageBubbleColorOptions: {
             blue: "Blau",
             green: "Grün",
@@ -1394,6 +1396,7 @@ export const de: TranslationStructure = {
         handoffCompiled: ({ engine }: { engine: string }) => `Von ${engine} übergeben – Notizen aus dem Transkript erstellt`,
         usageLimitUntil: ({ time }: { time: string }) => `Nutzungslimit erreicht bis ${time}`,
         sentAsGoal: "Als Ziel gesendet",
+        openSenderProfile: ({ name }: { name: string }) => `Profilkarte von ${name} öffnen`,
         unknownTime: "unbekannte Zeit",
     },
     codex: {
@@ -2656,6 +2659,7 @@ export const de: TranslationStructure = {
             title: "Gespeicherte Dateien",
             openFileA11y: ({ name }: { name: string }) => `Gespeicherte Datei öffnen: ${name}`,
             openFileHint: "Dateivorschau und Download-Optionen anzeigen",
+            enlargeImageA11y: ({ name }: { name: string }) => `Bild vergrößern: ${name}`,
             fileFallback: "Datei",
             backToList: "Zurück zur Dateiliste",
             listIntro: "Unveränderliche gespeicherte Schnappschüsse. Auch herunterladbar, wenn der Quellcomputer offline ist, und an andere Sitzungen zustellbar.",

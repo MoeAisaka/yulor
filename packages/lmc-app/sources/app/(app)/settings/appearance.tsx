@@ -5,6 +5,7 @@ import { sync } from '@/sync/sync';
 import { personalizationDefaults } from '@/sync/personalization';
 import { settingsDefaults } from '@/sync/settings';
 import { Item } from '@/components/Item';
+import { Switch } from '@/components/Switch';
 import { SettingsRowIcon, SettingsSegmentedControl } from '@/components/lmc/settings/settingsPrimitives';
 import { ItemGroup } from '@/components/ItemGroup';
 import { TierAvatar } from '@/components/lmc/YulorTierCard';
@@ -107,6 +108,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
     const tabs = useTabPanel<PersonalizationTab>('assistant', PERSONALIZATION_TABS);
     const inset = usePaneInset();
     const [userMessageBubbleColor, setUserMessageBubbleColor] = useSettingMutable('userMessageBubbleColor');
+    const [showUserMessageAvatar, setShowUserMessageAvatar] = useSettingMutable('showUserMessageAvatar');
     const [themePreference, setThemePreference] = useSettingMutable('themePreference');
 
     const displayBubbleColor = normalizeUserMessageBubbleColor(userMessageBubbleColor);
@@ -142,6 +144,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
     };
 
     const bubbleControl = (
+        <>
         <Item
             title={t('settingsAppearance.userMessageBubbleColor')}
             subtitle={t('settingsAppearance.userMessageBubbleColorDescription')}
@@ -151,8 +154,16 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
                 options={USER_MESSAGE_BUBBLE_COLORS.map(color => ({ value: color, label: getUserMessageBubbleColorLabel(color), leading: <BubbleColorDot color={color} /> }))}
                 onChange={setUserMessageBubbleColor}
             />}
+        />
+        <Item
+            title={t('settingsAppearance.showUserMessageAvatar')}
+            subtitle={t('settingsAppearance.showUserMessageAvatarDescription')}
+            icon={<SettingsRowIcon name="person-circle-outline" tone="accent" />}
+            rightElement={<Switch testID="appearance-show-user-avatar" accessibilityLabel={t('settingsAppearance.showUserMessageAvatar')} value={showUserMessageAvatar !== false} onValueChange={setShowUserMessageAvatar} />}
+            showChevron={false}
             showDivider={false}
         />
+        </>
     );
 
     return (
@@ -200,6 +211,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
                                     chatWideMode: false,
                                     zenMode: false,
                                     userMessageBubbleColor: settingsDefaults.userMessageBubbleColor,
+                                    showUserMessageAvatar: settingsDefaults.showUserMessageAvatar,
                                     seasonalSkinPreference: settingsDefaults.seasonalSkinPreference,
                                 });
                                 applyTheme('adaptive');

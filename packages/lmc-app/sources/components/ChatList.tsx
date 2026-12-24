@@ -19,6 +19,9 @@ import { Metadata, Session } from '@/sync/storageTypes';
 import { ChatFooter } from './ChatFooter';
 import { Message } from '@/sync/typesMessage';
 import { DisplayItem, ToolGroupItem, isInvisibleMessage, useGroupedMessages } from '@/hooks/useGroupedMessages';
+import { buildTurnSavedFilesIndex } from '@/utils/lmc/turnSavedFiles';
+import { attachInvertedMiddleClickAutoscroll } from '@/utils/lmc/invertedMiddleClickAutoscroll';
+import { TurnSavedFilesIndexContext } from '@/components/markdown/TurnSavedFilesContext';
 import { Octicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
@@ -309,11 +312,16 @@ const ChatListInternal = React.memo((props: {
     );
     const turnRunning = Boolean(session && isSessionTurnRunning(session));
     const browserRuns = React.useMemo(() => ({ index: browserRunIndex, turnRunning }), [browserRunIndex, turnRunning]);
+    // A published file the reply links to is drawn inside that reply, so its separate card steps aside.
+    const turnSavedFiles = React.useMemo(
+        () => buildTurnSavedFilesIndex(props.messages, { ignoredIds: workerCardIndex.absorbedMessageIds }),
+        [props.messages, workerCardIndex.absorbedMessageIds],
+    );
     const absorbedMessageIds = React.useMemo(
-        () => (browserRunIndex.absorbedMessageIds.size > 0
-            ? new Set([...workerCardIndex.absorbedMessageIds, ...browserRunIndex.absorbedMessageIds])
+        () => (browserRunIndex.absorbedMessageIds.size > 0 || turnSavedFiles.absorbedMessageIds.size > 0
+            ? new Set([...workerCardIndex.absorbedMessageIds, ...browserRunIndex.absorbedMessageIds, ...turnSavedFiles.absorbedMessageIds])
             : workerCardIndex.absorbedMessageIds),
-        [browserRunIndex.absorbedMessageIds, workerCardIndex.absorbedMessageIds],
+        [browserRunIndex.absorbedMessageIds, turnSavedFiles.absorbedMessageIds, workerCardIndex.absorbedMessageIds],
     );
     const groupingOptions = React.useMemo(
         () => ({
@@ -611,9 +619,10 @@ const ChatListInternal = React.memo((props: {
                 sessionId={props.sessionId}
                 copyText={agentCopyTextByMessageId.get(item.message.id)}
                 attachedFiles={item.attachedFiles}
+                savedFiles={turnSavedFiles.byMessageId.get(item.message.id)}
             />
         );
-    }, [agentCopyTextByMessageId, props.metadata, props.sessionId, collapsedGroups, timelineChoices, handleToggleGroup, preserveToolGroupAnchor]);
+    }, [agentCopyTextByMessageId, turnSavedFiles, props.metadata, props.sessionId, collapsedGroups, timelineChoices, handleToggleGroup, preserveToolGroupAnchor]);
 
     // Each row carries a marker so the session reveal can bring rows in one
     // by one on its copy of the list (useSessionReveal). No style, no layout.
@@ -735,13 +744,18 @@ const ChatListInternal = React.memo((props: {
         };
         node.addEventListener('wheel', passZoomWheel, { capture: true, passive: true });
         node.addEventListener('wheel', handler, { passive: false });
+        // 3. On Windows/Linux, Chromium native middle-button autoscroll mutates scrollTop
+        //    directly without wheel events, so it runs backwards on a scaleY(-1) inverted list.
+        const detachAutoscroll = attachInvertedMiddleClickAutoscroll(node, { onScrollActivity: cancelPromptJump });
         return () => {
             node.removeEventListener('wheel', passZoomWheel, true);
             node.removeEventListener('wheel', handler);
+            detachAutoscroll();
         };
     }, [cancelPromptJump, handoffListRevision]);
 
     return (
+        <TurnSavedFilesIndexContext.Provider value={turnSavedFiles.byMessageId}>
         <HubWorkerCardIndexProvider value={workerCardIndex}>
         <BrowserRunIndexProvider value={browserRuns}>
         <MessageEngineProvider value={messageEngines}>
@@ -864,6 +878,7 @@ const ChatListInternal = React.memo((props: {
         </MessageEngineProvider>
         </BrowserRunIndexProvider>
         </HubWorkerCardIndexProvider>
+        </TurnSavedFilesIndexContext.Provider>
     )
 });
 

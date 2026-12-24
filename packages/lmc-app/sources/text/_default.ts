@@ -270,6 +270,8 @@ export const en = {
         usageLimitShowRemainingDescription: 'Count plan limits down from full instead of up from empty',
         userMessageBubbleColor: 'User Bubble Color',
         userMessageBubbleColorDescription: 'Make your messages easier to spot in long chats',
+        showUserMessageAvatar: "Show sender avatar",
+        showUserMessageAvatarDescription: "Show the sender's avatar beside messages in chat",
         userMessageBubbleColorOptions: {
             blue: 'Blue',
             green: 'Green',
@@ -1142,6 +1144,7 @@ export const en = {
         handoffCompiled: ({ engine }: { engine: string }) => `Handed over from ${engine} — notes assembled from the transcript`,
         usageLimitUntil: ({ time }: { time: string }) => `Usage limit reached until ${time}`,
         sentAsGoal: 'Sent as goal',
+        openSenderProfile: ({ name }: { name: string }) => `Open ${name}'s profile card`,
         unknownTime: 'unknown time',
     },
 
@@ -2432,6 +2435,7 @@ export const en = {
             title: 'Saved files',
             openFileA11y: ({ name }: { name: string }) => `Open saved file: ${name}`,
             openFileHint: 'View file preview and download options',
+            enlargeImageA11y: ({ name }: { name: string }) => `Enlarge image: ${name}`,
             fileFallback: 'File',
             backToList: 'Back to file list',
             listIntro: 'Immutable saved snapshots. Downloadable even when the source computer is offline, and deliverable to other sessions.',

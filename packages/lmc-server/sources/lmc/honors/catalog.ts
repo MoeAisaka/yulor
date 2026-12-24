@@ -40,7 +40,21 @@ export const HONOR_FRAME_IDS = [
 ] as const;
 export type HonorFrameId = (typeof HONOR_FRAME_IDS)[number];
 
+export const ILLUSTRATED_SHOP_FRAME_IDS = [
+    'shop:frame_qq_self_photo',
+    'shop:frame_qq_xiong_qu',
+    'shop:frame_qq_sold',
+    'shop:frame_qq_loading',
+    'shop:frame_qq_deep_think',
+    'shop:frame_qq_scan_hajimi',
+    'shop:frame_qq_frog_holding',
+    'shop:frame_qq_frog_slacking',
+    'shop:frame_qq_frog_aloof',
+] as const;
+export type IllustratedShopFrameId = (typeof ILLUSTRATED_SHOP_FRAME_IDS)[number];
+
 export const SHOP_FRAME_IDS = [
+    ...ILLUSTRATED_SHOP_FRAME_IDS,
     'shop:frame_neko_ears',
     'shop:frame_capy_chill',
     'shop:frame_pixel_arcade',
@@ -64,7 +78,15 @@ export const SHOP_BANNER_IDS = [
 ] as const;
 export type ShopBannerId = (typeof SHOP_BANNER_IDS)[number];
 
+export const ILLUSTRATED_SHOP_BUBBLE_IDS = [
+    'bubble:shop_stretch_orange_cat',
+    'bubble:shop_stretch_siamese_cat',
+    'bubble:shop_rival_cats',
+] as const;
+export type IllustratedShopBubbleId = (typeof ILLUSTRATED_SHOP_BUBBLE_IDS)[number];
+
 export const SHOP_BUBBLE_IDS = [
+    ...ILLUSTRATED_SHOP_BUBBLE_IDS,
     'bubble:shop_aurora_glass',
     'bubble:shop_sakura_ink',
     'bubble:shop_cyber_grid',
@@ -73,6 +95,10 @@ export const SHOP_BUBBLE_IDS = [
     'bubble:shop_obsidian_gold',
 ] as const;
 export type ShopBubbleId = (typeof SHOP_BUBBLE_IDS)[number];
+
+/** Unified built-in shop pricing: 500 pts for chat bubble skins, 300 pts for frames, titles & banners. */
+export const STANDARD_SHOP_ITEM_COST = 300;
+export const STANDARD_SHOP_BUBBLE_COST = 500;
 
 export const BUBBLE_ACCENT_TINTS = ['auto', 'blue', 'green', 'purple', 'rose', 'amber', 'slate'] as const;
 export type BubbleAccentTint = (typeof BUBBLE_ACCENT_TINTS)[number];
@@ -531,11 +557,129 @@ export interface PointsShopItemDef {
 }
 
 export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
-    // 4 expressive original collectible avatar frames (upgraded signature lineup)
+    // 9 illustrated avatar pendants (minimalist memes, scan hajimi, milk frog trio) — unified 300 pts
+    {
+        id: 'shop_item:frame_qq_self_photo',
+        kind: 'frame',
+        cost: STANDARD_SHOP_ITEM_COST,
+        nameZh: '头像是本人',
+        nameEn: 'Actually Me',
+        descriptionZh: '头顶极简手绘对话气泡，一本正经声明头像是本人',
+        descriptionEn: 'Minimalist hand-drawn speech bubble crowning your avatar',
+        cosmeticId: 'shop:frame_qq_self_photo',
+        rarityTag: 'featured',
+        badgeTextZh: '趣梗挂件',
+        badgeTextEn: 'Meme',
+    },
+    {
+        id: 'shop_item:frame_qq_xiong_qu',
+        kind: 'frame',
+        cost: STANDARD_SHOP_ITEM_COST,
+        nameZh: '凶是何意',
+        nameEn: 'Ominous Sign?',
+        descriptionZh: '大师这个「凶」字是何意？配手举「区」字与满头问号',
+        descriptionEn: 'Playful fortune-slip meme pendant complete with puzzled question marks',
+        cosmeticId: 'shop:frame_qq_xiong_qu',
+        rarityTag: 'featured',
+        badgeTextZh: '趣梗挂件',
+        badgeTextEn: 'Meme',
+    },
+    {
+        id: 'shop_item:frame_qq_sold',
+        kind: 'frame',
+        cost: STANDARD_SHOP_ITEM_COST,
+        nameZh: '卖掉了',
+        nameEn: 'Sold Out Stamp',
+        descriptionZh: '斜盖复古邮戳「卖掉了」，自带清爽极简幽默感',
+        descriptionEn: 'Angled postal cancellation stamp across the lower avatar rim',
+        cosmeticId: 'shop:frame_qq_sold',
+        rarityTag: 'featured',
+        badgeTextZh: '趣梗挂件',
+        badgeTextEn: 'Meme',
+    },
+    {
+        id: 'shop_item:frame_qq_loading',
+        kind: 'frame',
+        cost: STANDARD_SHOP_ITEM_COST,
+        nameZh: '加载中',
+        nameEn: 'Brain Loading',
+        descriptionZh: '头顶系统加载菊花转圈，需求太复杂先加载三秒',
+        descriptionEn: 'Classic spinner perched right above your avatar when thoughts buffer',
+        cosmeticId: 'shop:frame_qq_loading',
+        rarityTag: 'featured',
+        badgeTextZh: '趣梗挂件',
+        badgeTextEn: 'Meme',
+    },
+    {
+        id: 'shop_item:frame_qq_deep_think',
+        kind: 'frame',
+        cost: STANDARD_SHOP_ITEM_COST,
+        nameZh: '深度思考',
+        nameEn: 'Deep Thinking',
+        descriptionZh: '头顶蓝色「深度思考…」状态胶囊，假装正在全速推理',
+        descriptionEn: 'Floating blue deep-thinking status pill hovering over your avatar',
+        cosmeticId: 'shop:frame_qq_deep_think',
+        rarityTag: 'featured',
+        badgeTextZh: 'AI 热梗',
+        badgeTextEn: 'AI Meme',
+    },
+    {
+        id: 'shop_item:frame_qq_scan_hajimi',
+        kind: 'frame',
+        cost: STANDARD_SHOP_ITEM_COST,
+        nameZh: '扫描哈基米',
+        nameEn: 'CV Scan Hajimi',
+        descriptionZh: '右下角一脸懵的哈基米被荧光绿 CV 框坚定识别为 DOG',
+        descriptionEn: 'Deadpan cat caught inside a neon-green computer vision box labeled DOG',
+        cosmeticId: 'shop:frame_qq_scan_hajimi',
+        rarityTag: 'collab',
+        badgeTextZh: '哈基米',
+        badgeTextEn: 'Hajimi',
+    },
+    {
+        id: 'shop_item:frame_qq_frog_holding',
+        kind: 'frame',
+        cost: STANDARD_SHOP_ITEM_COST,
+        nameZh: '举框奶蛙',
+        nameEn: 'Frame-Holding Frog',
+        descriptionZh: '胖乎乎黄奶蛙趴在头顶双手稳稳举起你的圆形头像框',
+        descriptionEn: 'Chubby yellow frog perched overhead holding your circular avatar frame',
+        cosmeticId: 'shop:frame_qq_frog_holding',
+        rarityTag: 'collab',
+        badgeTextZh: '奶蛙系列',
+        badgeTextEn: 'Milk Frog',
+    },
+    {
+        id: 'shop_item:frame_qq_frog_slacking',
+        kind: 'frame',
+        cost: STANDARD_SHOP_ITEM_COST,
+        nameZh: '摸鱼奶蛙',
+        nameEn: 'Slacking Milk Frog',
+        descriptionZh: '带薪蹲坑刷手机的灵魂奶蛙，把头像严丝合缝嵌进圆肚皮',
+        descriptionEn: 'Phone-scrolling milk frog framing your avatar right inside its belly',
+        cosmeticId: 'shop:frame_qq_frog_slacking',
+        rarityTag: 'limited',
+        badgeTextZh: '奶蛙系列',
+        badgeTextEn: 'Milk Frog',
+    },
+    {
+        id: 'shop_item:frame_qq_frog_aloof',
+        kind: 'frame',
+        cost: STANDARD_SHOP_ITEM_COST,
+        nameZh: '高冷奶蛙',
+        nameEn: 'Aloof Puffer Frog',
+        descriptionZh: '羽绒服高冷奶蛙配双语降温气泡：不好意思因为我的高冷带来了降温',
+        descriptionEn: 'Puffer-jacket frog apologizing for cooling down the whole room',
+        cosmeticId: 'shop:frame_qq_frog_aloof',
+        rarityTag: 'collab',
+        badgeTextZh: '奶蛙系列',
+        badgeTextEn: 'Milk Frog',
+    },
+    // 4 expressive original collectible avatar frames — unified 300 pts
     {
         id: 'shop_item:frame_neko_ears',
         kind: 'frame',
-        cost: 260,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '赛博猫耳耳机',
         nameEn: 'Cyber Neko Headset',
         descriptionZh: '发光猫耳配星光铃铛，写需求也要可可爱爱',
@@ -548,7 +692,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:frame_capy_chill',
         kind: 'frame',
-        cost: 240,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '佛系卡皮巴拉',
         nameEn: 'Zen Capybara Citrus',
         descriptionZh: '头顶小橘子泡温泉，天塌下来先松弛三秒，情绪稳定天花板',
@@ -561,7 +705,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:frame_pixel_arcade',
         kind: 'frame',
-        cost: 300,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '复古像素掌机',
         nameEn: 'Retro Pixel Arcade',
         descriptionZh: '阶梯像素光框配十字键星芒，8-bit 老玩家的 DNA 动了',
@@ -574,7 +718,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:frame_mecha_visor',
         kind: 'frame',
-        cost: 420,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '星舰机甲护目',
         nameEn: 'Mecha HUD Visor',
         descriptionZh: '双翼机甲装甲配悬浮瞄准光环，科技战力直接拉满',
@@ -584,11 +728,11 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
         badgeTextZh: '硬核机甲',
         badgeTextEn: 'Mecha',
     },
-    // 6 classic shop-exclusive avatar frames (visually upgraded)
+    // 6 classic shop-exclusive avatar frames — unified 300 pts
     {
         id: 'shop_item:frame_cyber_neon',
         kind: 'frame',
-        cost: 180,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '霓虹赛博环',
         nameEn: 'Cyber Neon',
         descriptionZh: '冷青与洋红双轨光棱，极具赛博科技感',
@@ -598,7 +742,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:frame_sakura_drift',
         kind: 'frame',
-        cost: 220,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '樱吹雪流环',
         nameEn: 'Sakura Drift',
         descriptionZh: '柔粉花瓣与温润象牙细环，四季皆宜',
@@ -608,7 +752,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:frame_jade_orbit',
         kind: 'frame',
-        cost: 280,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '翠玉星轨环',
         nameEn: 'Jade Orbit',
         descriptionZh: '青翠玉纹交织双星轨道，温润清透',
@@ -618,7 +762,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:frame_solar_flare',
         kind: 'frame',
-        cost: 360,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '日冕炽焰环',
         nameEn: 'Solar Flare',
         descriptionZh: '琥珀金焰与日冕光芒，气场全开',
@@ -628,7 +772,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:frame_obsidian_pulse',
         kind: 'frame',
-        cost: 480,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '黑曜脉冲环',
         nameEn: 'Obsidian Pulse',
         descriptionZh: '深曜岩边饰搭配流银能量刻线',
@@ -638,18 +782,18 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:frame_galaxy_halo',
         kind: 'frame',
-        cost: 680,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '星河幻彩环',
         nameEn: 'Galaxy Halo',
         descriptionZh: '深空星云渐变与碎钻星尘环绕',
         descriptionEn: 'Deep-space nebula spectrum dusted with pinpoint starlight',
         cosmeticId: 'shop:frame_galaxy_halo',
     },
-    // 10 shop-exclusive playful internet & AI-culture meme profile titles
+    // Playful internet & AI-culture meme profile titles — unified 300 pts
     {
         id: 'shop_item:title_coffee_coder',
         kind: 'title',
-        cost: 80,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: 'Token 消耗大户',
         nameEn: 'Token Burner',
         descriptionZh: '额度刷刷掉、产出稳稳飙，重度 AI 冲浪选手日常',
@@ -661,7 +805,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_night_owl',
         kind: 'title',
-        cost: 100,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '凌晨不降智',
         nameEn: '3AM Zero-Throttle',
         descriptionZh: '夜深人静算力独享，凌晨两点的代码自带高光',
@@ -673,7 +817,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_meme_apologies',
         kind: 'title',
-        cost: 120,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '抱歉我不能',
         nameEn: 'As an AI Model',
         descriptionZh: '致敬最经典的安全拒答起手式，主打一个礼貌拒绝加班',
@@ -688,7 +832,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_meme_big_fish',
         kind: 'title',
-        cost: 110,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '开源大肥鱼',
         nameEn: 'Chubby Open Whale',
         descriptionZh: '算力省着用、产出猛猛飙，池子里游得最稳的那条大肥鱼',
@@ -703,7 +847,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_meme_bay_bun',
         kind: 'title',
-        cost: 130,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '西海岸豆包',
         nameEn: 'Bay Area Dumpling',
         descriptionZh: '自带硅谷温柔话术，张口就是工整排比和三点总结',
@@ -718,7 +862,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_meme_banned',
         kind: 'title',
-        cost: 140,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '您的账号已被停用',
         nameEn: 'Account Disabled',
         descriptionZh: '致敬 AI 圈最让人心跳骤停的红框封号提示，主打一个玄学风控',
@@ -733,7 +877,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_meme_no_heartburn',
         kind: 'title',
-        cost: 170,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '丝滑不烧心',
         nameEn: 'Zero Heartburn',
         descriptionZh: '代码一把过、接口零报错，今天也是不烧心的舒爽工作日',
@@ -748,7 +892,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_prompt_wizard',
         kind: 'title',
-        cost: 150,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '你说的完全正确',
         nameEn: 'You Are Absolutely Right',
         descriptionZh: '高情商哄 AI 专家，顺毛一捋直接一把过零返工',
@@ -763,7 +907,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_meme_soon',
         kind: 'title',
-        cost: 160,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '下周一定发',
         nameEn: 'Shipping Next Week',
         descriptionZh: '致敬“Coming Soon”鸽王美学，发布会先画饼再慢慢调',
@@ -778,7 +922,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_pixel_artisan',
         kind: 'title',
-        cost: 180,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '像素级细节控',
         nameEn: '1px Perfectionist',
         descriptionZh: '歪了 1 像素都浑身难受，拒绝“看着差不多”',
@@ -790,7 +934,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_meme_deepthink',
         kind: 'title',
-        cost: 200,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '深度思考三分钟',
         nameEn: 'Thinking Too Hard',
         descriptionZh: '问个 1+1 也要先推理五百字，主打一个极致严谨',
@@ -805,7 +949,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_bug_hunter',
         kind: 'title',
-        cost: 220,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '线上救火队长',
         nameEn: 'Prod Firefighter',
         descriptionZh: '专治“在我电脑上好好的”和“下次一定修”',
@@ -817,7 +961,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_meme_quota_reset',
         kind: 'title',
-        cost: 260,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '坐等额度重置',
         nameEn: 'Waiting for Reset',
         descriptionZh: '五小时窗口刚红就开始倒计时，重度玩家的共同执念',
@@ -832,7 +976,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:title_star_voyager',
         kind: 'title',
-        cost: 320,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '赛博包工头',
         nameEn: 'Multi-Agent Foreman',
         descriptionZh: '左手派工右手验收，一人带一个 AI 施工队',
@@ -841,11 +985,11 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
         titleZh: '赛博包工头',
         titleEn: 'Multi-Agent Foreman',
     },
-    // 6 shop-exclusive profile card header banners (2 new illustrated + 4 classic)
+    // 6 shop-exclusive profile card header banners — unified 300 pts
     {
         id: 'shop_item:banner_pixel_sunset',
         kind: 'banner',
-        cost: 320,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '像素落日城',
         nameEn: 'Pixel Sunset City',
         descriptionZh: '复古像素霓虹天际线与蒸汽波落日名片横幅',
@@ -858,7 +1002,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:banner_zen_garden',
         kind: 'banner',
-        cost: 280,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '抹茶云朵猫咖',
         nameEn: 'Matcha Cat Clouds',
         descriptionZh: '柔暖抹茶云海与打盹猫咪剪影的治愈系横幅',
@@ -871,7 +1015,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:banner_aurora',
         kind: 'banner',
-        cost: 240,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '极光幕布',
         nameEn: 'Aurora Veil',
         descriptionZh: '青翠与靛蓝交织的极光顶部名片横幅',
@@ -881,7 +1025,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:banner_cyber_grid',
         kind: 'banner',
-        cost: 260,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '赛博星格',
         nameEn: 'Cyber Grid',
         descriptionZh: '精密光格与星芒透视的名片横幅背景',
@@ -891,7 +1035,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:banner_ink_mountain',
         kind: 'banner',
-        cost: 300,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '水墨远山',
         nameEn: 'Ink Peaks',
         descriptionZh: '东方留白层峦意境的名片横幅背景',
@@ -901,18 +1045,57 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:banner_golden_dusk',
         kind: 'banner',
-        cost: 380,
+        cost: STANDARD_SHOP_ITEM_COST,
         nameZh: '流金余晖',
         nameEn: 'Golden Dusk',
         descriptionZh: '琥珀暮光与细密星尘的典雅名片横幅',
         descriptionEn: 'Warm amber twilight and fine stardust profile header backdrop',
         cosmeticId: 'banner:shop_golden_dusk',
     },
-    // 6 shop-exclusive user message bubble themes for chat transcripts
+    // 3 illustrated fun chat bubbles + 6 classic shop bubble themes — unified 500 pts
+    {
+        id: 'shop_item:bubble_stretch_orange_cat',
+        kind: 'bubble',
+        cost: STANDARD_SHOP_BUBBLE_COST,
+        nameZh: '伸长橘猫',
+        nameEn: 'Stretched Orange Cat',
+        descriptionZh: '单图九宫格严丝合缝伸长橘猫，短句长段都自然贴合不变形',
+        descriptionEn: 'Seamless 9-slice stretched tabby cat bubble that grows cleanly with any message',
+        cosmeticId: 'bubble:shop_stretch_orange_cat',
+        rarityTag: 'featured',
+        badgeTextZh: '无缝伸长',
+        badgeTextEn: 'Seamless',
+    },
+    {
+        id: 'shop_item:bubble_stretch_siamese_cat',
+        kind: 'bubble',
+        cost: STANDARD_SHOP_BUBBLE_COST,
+        nameZh: '伸长暹罗猫',
+        nameEn: 'Stretched Siamese Cat',
+        descriptionZh: '挖煤小暹罗严丝合缝伸长气泡，明暗模式双调校柔润易读',
+        descriptionEn: 'Seamless 9-slice stretched Siamese cat bubble tuned for light and dark themes',
+        cosmeticId: 'bubble:shop_stretch_siamese_cat',
+        rarityTag: 'featured',
+        badgeTextZh: '无缝伸长',
+        badgeTextEn: 'Seamless',
+    },
+    {
+        id: 'shop_item:bubble_rival_cats',
+        kind: 'bubble',
+        cost: STANDARD_SHOP_BUBBLE_COST,
+        nameZh: '对抗路老吴',
+        nameEn: 'Rival Alley Cats',
+        descriptionZh: '灰猫橘猫底角对峙配顶角漫画炸裂线，正文区干爽不遮字',
+        descriptionEn: 'Corner-mounted rival cats with comic burst lines framing crisp clean message text',
+        cosmeticId: 'bubble:shop_rival_cats',
+        rarityTag: 'limited',
+        badgeTextZh: '互动贴件',
+        badgeTextEn: 'Comic',
+    },
     {
         id: 'shop_item:bubble_aurora_glass',
         kind: 'bubble',
-        cost: 240,
+        cost: STANDARD_SHOP_BUBBLE_COST,
         nameZh: '极光流云',
         nameEn: 'Aurora Mist',
         descriptionZh: '青翠与靛蓝交融的磨砂流光气泡，附带轻盈星芒角饰',
@@ -925,7 +1108,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:bubble_sakura_ink',
         kind: 'bubble',
-        cost: 220,
+        cost: STANDARD_SHOP_BUBBLE_COST,
         nameZh: '樱笺绯云',
         nameEn: 'Sakura Stationery',
         descriptionZh: '柔粉信笺渐变配微樱花瓣角标，明暗模式皆清透易读',
@@ -938,7 +1121,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:bubble_cyber_grid',
         kind: 'bubble',
-        cost: 280,
+        cost: STANDARD_SHOP_BUBBLE_COST,
         nameZh: '赛博脉流',
         nameEn: 'Cyber Pulse',
         descriptionZh: '冷青洋红脉冲光边配微网点角框，硬核极客对话氛围',
@@ -951,7 +1134,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:bubble_matcha_cream',
         kind: 'bubble',
-        cost: 220,
+        cost: STANDARD_SHOP_BUBBLE_COST,
         nameZh: '抹茶云朵',
         nameEn: 'Matcha Cream',
         descriptionZh: '柔暖抹茶奶霜分层渐变配浅绿叶芽角饰，久看护眼舒心',
@@ -961,7 +1144,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:bubble_sunset_retro',
         kind: 'bubble',
-        cost: 260,
+        cost: STANDARD_SHOP_BUBBLE_COST,
         nameZh: '落日蒸汽',
         nameEn: 'Synthwave Dusk',
         descriptionZh: '珊瑚琥珀与暮紫渐层气泡，点缀复古水平光条与星闪',
@@ -974,7 +1157,7 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
     {
         id: 'shop_item:bubble_obsidian_gold',
         kind: 'bubble',
-        cost: 340,
+        cost: STANDARD_SHOP_BUBBLE_COST,
         nameZh: '黑曜鎏金',
         nameEn: 'Obsidian Gold',
         descriptionZh: '曜岩深调与香槟金细边框勾勒，点缀几何菱星徽角',

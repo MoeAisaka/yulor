@@ -591,6 +591,8 @@ export const es: TranslationStructure = {
         usageLimitShowRemainingDescription: "Los indicadores de límite cuentan hacia atrás en vez de hacia adelante",
         userMessageBubbleColor: "Color de tus mensajes",
         userMessageBubbleColorDescription: "Haz que tus mensajes sean más fáciles de encontrar en chats largos",
+        showUserMessageAvatar: "Mostrar avatar del remitente",
+        showUserMessageAvatarDescription: "Muestra el avatar del remitente junto a los mensajes del chat",
         userMessageBubbleColorOptions: {
             blue: "Azul",
             green: "Verde",
@@ -1394,6 +1396,7 @@ export const es: TranslationStructure = {
         handoffCompiled: ({ engine }: { engine: string }) => `Traspasada desde ${engine} — notas recopiladas de la transcripción`,
         usageLimitUntil: ({ time }: { time: string }) => `L\xEDmite de uso alcanzado hasta ${time}`,
         sentAsGoal: "Enviado como objetivo",
+        openSenderProfile: ({ name }: { name: string }) => `Abrir la tarjeta de perfil de ${name}`,
         unknownTime: "tiempo desconocido",
     },
     codex: {
@@ -2656,6 +2659,7 @@ export const es: TranslationStructure = {
             title: "Archivos guardados",
             openFileA11y: ({ name }: { name: string }) => `Abrir archivo guardado: ${name}`,
             openFileHint: "Ver vista previa del archivo y opciones de descarga",
+            enlargeImageA11y: ({ name }: { name: string }) => `Ampliar imagen: ${name}`,
             fileFallback: "Archivo",
             backToList: "Volver a la lista de archivos",
             listIntro: "Instantáneas inmutables guardadas. Se pueden descargar incluso cuando el equipo de origen está desconectado y enviarse a otras sesiones.",

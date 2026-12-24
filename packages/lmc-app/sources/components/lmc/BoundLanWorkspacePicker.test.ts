@@ -62,6 +62,7 @@ import { CLUSTER_AUTO_MACHINE_ID } from '@/utils/lmc/clusterNewSession';
 import {
     BoundLanWorkspacePicker,
     BoundLanWorkspacePill,
+    driveRootQuickPathsForDevice,
     quickPathsForDevice,
     resetPersonalPcDevicesCacheForTests,
     resolveBrowseMachineId,
@@ -188,5 +189,47 @@ describe('BoundLanWorkspacePicker', () => {
         expect(resolveBrowseMachineId(undefined, [hosts[1]])).toBe('h2');
         expect(resolveBrowseMachineId(null, [])).toBeNull();
         expect(quickPathsForDevice(device('p', 'macos', ['/a', '/b']) as any, ['/b', ' /c ', ''])).toEqual(['/a', '/b', '/c']);
+        expect(quickPathsForDevice(device('w', 'windows', ['f:\\']) as any, ['F:\\', 'D:\\work'])).toEqual(['f:\\', 'D:\\work']);
+    });
+
+    it('pins fixed disk roots per OS in quick picks without violating allowedRoots and switches drives on tap', async () => {
+        // Windows default fixed drives + extra seen drive G:\, sorted cleanly
+        const winDev = device('office-win', 'windows', ['g:\\projects']) as any;
+        expect(driveRootQuickPathsForDevice(winDev, ['f:\\'])).toEqual(['C:\\', 'D:\\', 'E:\\', 'F:\\', 'G:\\']);
+        // Windows with explicit allowedRoots only surfaces allowed drive roots
+        const restrictedWin = {
+            ...winDev,
+            companion: { ...winDev.companion, policy: { defaultWorkspaces: ['d:\\work'], allowedRoots: ['d:\\', 'e:\\sub'] } },
+        };
+        expect(driveRootQuickPathsForDevice(restrictedWin, ['c:\\'])).toEqual(['D:\\']);
+        // macOS and Linux disk roots
+        expect(driveRootQuickPathsForDevice(device('mac', 'macos') as any)).toEqual(['/', '/Volumes']);
+        expect(driveRootQuickPathsForDevice(device('lin', 'linux') as any)).toEqual(['/']);
+
+        // Interactive render on Windows PC starting at f:\: shows C: D: E: F: without duplicating f:, and tapping D: browses D:\
+        mocks.devices = [device('office-win', 'windows', ['f:\\'])];
+        mocks.listDir.mockImplementation(async (_machineId: string, _alias: string, target?: string) => ({
+            ok: true,
+            path: target ?? 'f:\\',
+            parentPath: null,
+            os: 'windows',
+            entries: [{ name: 'work', path: `${target ?? 'f:\\'}work`, isDir: true }],
+            quickPaths: ['f:\\'],
+        }));
+        const tree = await render({ value: null, machineId: 'host-1', onChange: vi.fn(), onClose: vi.fn() });
+        const byDrive = (label: string) => tree.root.findAll((node: any) => node.type === 'Pressable' && node.props.testID === `bound-lan-drive-${label}`);
+        expect(byDrive('C:')).toHaveLength(1);
+        expect(byDrive('D:')).toHaveLength(1);
+        expect(byDrive('E:')).toHaveLength(1);
+        expect(byDrive('F:')).toHaveLength(1);
+        // No duplicate lowercase f: folder chip alongside F: drive chip (only drive chip + breadcrumb)
+        const fDriveChips = tree.root.findAll((node: any) => node.type === 'Pressable' && node.props.testID !== undefined && /^f:[\\/]?$/i.test(String(node.props.accessibilityLabel ?? '')));
+        expect(fDriveChips).toHaveLength(1);
+
+        await act(async () => {
+            byDrive('D:')[0].props.onPress();
+            await flush();
+        });
+        expect(mocks.listDir).toHaveBeenLastCalledWith('host-1', 'office-win', 'D:\\');
     });
 });

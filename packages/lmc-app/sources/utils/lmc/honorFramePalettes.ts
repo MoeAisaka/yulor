@@ -4,8 +4,9 @@
 import type {
     AchievementMetal,
     BubbleAccentTint,
-    ShopBubbleId,
-    BuiltinCustomAvatarFrameId,
+    IllustratedShopBubbleId,
+    VectorShopBubbleId,
+    VectorCustomAvatarFrameId,
     ShopBannerId,
     ShopRarityTag,
     SpecialMedalStyle,
@@ -31,7 +32,7 @@ const inks = ([ringA, ringB, accent, spark, base = ringB, line = ringA, glow = s
     ({ ringA, ringB, accent, spark, base, line, glow });
 const frame = (light: FrameInks, dark: FrameInks): Scheme => ({ light: inks(light), dark: inks(dark) });
 
-export const AVATAR_FRAME_PALETTES: Record<BuiltinCustomAvatarFrameId, Scheme> = {
+export const AVATAR_FRAME_PALETTES: Record<VectorCustomAvatarFrameId, Scheme> = {
     'honor:builder_steel': frame(['#64748B', '#A8B5C6', '#475569', '#38BDF8'], ['#94A3B8', '#CBD5E1', '#E2E8F0', '#38BDF8']),
     'honor:architect_prism': frame(['#4F46E5', '#06B6D4', '#7C3AED', '#22D3EE'], ['#818CF8', '#22D3EE', '#C4B5FD', '#67E8F9']),
     'honor:evangelist_aurora': frame(['#0D9488', '#7C3AED', '#14B8A6', '#A855F7'], ['#2DD4BF', '#C084FC', '#5EEAD4', '#E9D5FF']),
@@ -84,7 +85,7 @@ export const AVATAR_FRAME_PALETTES: Record<BuiltinCustomAvatarFrameId, Scheme> =
     ),
 };
 
-export function avatarFramePalette(id: BuiltinCustomAvatarFrameId, dark: boolean): FramePalette {
+export function avatarFramePalette(id: VectorCustomAvatarFrameId, dark: boolean): FramePalette {
     return AVATAR_FRAME_PALETTES[id][dark ? 'dark' : 'light'];
 }
 
@@ -264,7 +265,7 @@ const bubbleInk = ([bg, gradient, border, accent, ornamentA, ornamentB, proseTex
     ({ bg, gradient, border, accent, ornamentA, ornamentB, proseText, proseAccent, proseCodeBg, proseDivider, webShadow });
 const bubble = (light: BubbleInks, dark: BubbleInks) => ({ light: bubbleInk(light), dark: bubbleInk(dark) });
 
-export const BUBBLE_THEME_PALETTES: Record<ShopBubbleId, { light: BubbleThemeInk; dark: BubbleThemeInk }> = {
+export const BUBBLE_THEME_PALETTES: Record<VectorShopBubbleId, { light: BubbleThemeInk; dark: BubbleThemeInk }> = {
     'bubble:shop_aurora_glass': bubble(
         ['#E9FBF7', 'linear-gradient(135deg, #E6FBF6 0%, #E9EEFF 55%, #F3E9FF 100%)', '#8FD9CC', '#0F9C8A', '#2DD4BF', '#A78BFA', '#10262B', '#0B6E78', 'rgba(15, 118, 110, 0.08)', 'rgba(15, 118, 110, 0.18)', '0 3px 12px rgba(45, 212, 191, 0.16)'],
         ['#0F2A30', 'linear-gradient(135deg, #0E2F33 0%, #18264A 55%, #2A1F4D 100%)', '#2F8F86', '#5EEAD4', '#2DD4BF', '#A78BFA', '#EAFBF8', '#7DE8DA', 'rgba(94, 234, 212, 0.12)', 'rgba(94, 234, 212, 0.22)', '0 3px 14px rgba(0, 0, 0, 0.32)'],
@@ -318,3 +319,43 @@ export const BUBBLE_TINT_PALETTES: Record<BubbleAccentTint, { light: BubbleTintI
 
 /** Page colors behind a bubble sample, so one preview can show both themes side by side. */
 export const BUBBLE_PREVIEW_CANVAS = { light: '#FFFFFF', dark: '#18181B' } as const;
+
+/** Surface, border, shadow and readable prose colors for illustrated WebP chat bubbles. */
+export interface IllustratedBubbleInk {
+    bg: string;
+    border: string;
+    proseText: string;
+    proseAccent: string;
+    proseCodeBg: string;
+    proseDivider: string;
+    webShadow: string;
+}
+
+type IllustratedBubbleInks = [
+    bg: string,
+    border: string,
+    proseText: string,
+    proseAccent: string,
+    proseCodeBg: string,
+    proseDivider: string,
+    webShadow: string,
+];
+const illustratedBubbleInk = ([bg, border, proseText, proseAccent, proseCodeBg, proseDivider, webShadow]: IllustratedBubbleInks): IllustratedBubbleInk =>
+    ({ bg, border, proseText, proseAccent, proseCodeBg, proseDivider, webShadow });
+const illustratedBubble = (light: IllustratedBubbleInks, dark: IllustratedBubbleInks) =>
+    ({ light: illustratedBubbleInk(light), dark: illustratedBubbleInk(dark) });
+
+export const ILLUSTRATED_BUBBLE_PALETTES: Record<IllustratedShopBubbleId, { light: IllustratedBubbleInk; dark: IllustratedBubbleInk }> = {
+    'bubble:shop_stretch_orange_cat': illustratedBubble(
+        ['#E7B482', '#261812', '#1D140E', '#7C3608', 'rgba(29, 20, 14, 0.10)', 'rgba(29, 20, 14, 0.22)', 'none'],
+        ['#CA9C70', '#1E140F', '#1A110B', '#542103', 'rgba(26, 17, 11, 0.12)', 'rgba(26, 17, 11, 0.24)', 'none'],
+    ),
+    'bubble:shop_stretch_siamese_cat': illustratedBubble(
+        ['#F2E7D3', '#2B221E', '#1F1814', '#5B402E', 'rgba(31, 24, 20, 0.09)', 'rgba(31, 24, 20, 0.20)', 'none'],
+        ['#D2C8B6', '#211B18', '#1C1612', '#4D3626', 'rgba(28, 22, 18, 0.11)', 'rgba(28, 22, 18, 0.22)', 'none'],
+    ),
+    'bubble:shop_rival_cats': illustratedBubble(
+        ['#FFFFFF', 'rgba(30, 35, 45, 0.14)', '#191D26', '#0B5ED7', 'rgba(15, 23, 42, 0.07)', 'rgba(15, 23, 42, 0.16)', '0 3px 12px rgba(15, 23, 42, 0.08)'],
+        ['#262A34', 'rgba(200, 212, 232, 0.24)', '#F4F7FC', '#8FC0FF', 'rgba(255, 255, 255, 0.11)', 'rgba(255, 255, 255, 0.22)', '0 4px 14px rgba(0, 0, 0, 0.34)'],
+    ),
+};

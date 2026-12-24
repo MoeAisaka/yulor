@@ -1,3 +1,4 @@
+import '@/components/lmc/honors/bundledImageTestSetup';
 import * as React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 // @ts-ignore - react-test-renderer types are not installed in this workspace
@@ -13,6 +14,7 @@ const theme = vi.hoisted(() => ({
 vi.mock('react-native', () => ({
     Platform: { OS: 'web', select: (obj: any) => obj.web ?? obj.default },
     View: 'View',
+    useWindowDimensions: () => ({ width: avatarEnv.width, height: 800 }),
 }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme }),
@@ -25,7 +27,7 @@ vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('./ChatWidthContext', () => ({ useChatMaxWidth: () => 800 }));
 vi.mock('./layout', () => ({ layout: { maxWidth: 800 } }));
-vi.mock('./markdown/MarkdownView', () => ({ MarkdownView: ({ markdown }: any) => React.createElement('Markdown', null, markdown) }));
+vi.mock('./markdown/MarkdownView', () => ({ MarkdownView: ({ markdown, savedFiles }: any) => React.createElement('MarkdownHost', { savedFiles }, React.createElement('Markdown', null, markdown)) }));
 vi.mock('./tools/ToolView', () => ({ ToolView: 'ToolView' }));
 vi.mock('./tools/views/FileView', () => ({ BubbleAttachments: 'BubbleAttachments' }));
 vi.mock('./lmc/InlineBrowserPreviewCard', () => ({ InlineBrowserPreviewCard: 'BrowserCard', useBrowserRun: () => null }));
@@ -44,14 +46,19 @@ vi.mock('./lmc/workspaceBusStore', () => ({ useWorkspaceBus: { getState: () => (
 vi.mock('./lmc/ConcurrencyLimitDialog', () => ({ openConcurrencyLimitDialog: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: {} }));
 vi.mock('@/sync/ops', () => ({ spawnFollowupSession: vi.fn() }));
+const avatarEnv = vi.hoisted(() => ({ width: 1280, show: true as boolean | undefined, open: vi.fn(), store: null as any }));
 const bubbleEnv = vi.hoisted(() => ({ session: null as any, viewerId: 'me', equipped: {} as Record<string, unknown>, honorsEnabled: true, calls: [] as unknown[][] }));
 vi.mock('@/sync/storage', () => ({
-    useSetting: (key: string) => (key === 'userMessageBubbleColor' ? 'purple' : key === 'personalization' ? { accent: 'rose' } : null),
+    useSetting: (key: string) => (key === 'userMessageBubbleColor' ? 'purple' : key === 'personalization' ? { accent: 'rose' } : key === 'showUserMessageAvatar' ? avatarEnv.show : null),
     useSession: () => bubbleEnv.session,
     useSessionMessages: () => ({ messages: [] }),
     storage: { getState: () => ({}) },
 }));
+vi.mock('./lmc/honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
+vi.mock('./lmc/honors/MemberIdentityChip', () => ({ openMemberMiniProfile: avatarEnv.open }));
+vi.mock('./lmc/settings/holidayFrameState', () => ({ useOwnTierAvatar: () => ({ avatarUrl: 'own.png', fallbackInitial: 'M', fallbackBg: 'blue', tier: null }) }));
 vi.mock('@/sync/useMemberHonors', () => ({
+    useHonorDirectory: () => avatarEnv.store ?? { directory: null, myHonors: null, communityConfig: { honorsEnabled: bubbleEnv.honorsEnabled, holidayFramesEnabled: true }, ownCustomFrameId: null },
     useMemberHonorBubble: (accountId: string | null, isSelf: boolean) => {
         bubbleEnv.calls.push([accountId, isSelf]);
         const isSelfSender = isSelf || accountId === bubbleEnv.viewerId;
@@ -79,7 +86,8 @@ vi.mock('@/text', () => ({
     isChineseLanguage: (language: string) => language.startsWith('zh'),
 }));
 
-import { MessageView } from './MessageView';
+import { MessageView, USER_MESSAGE_AVATAR_SIZE, avatarFrameReach } from './MessageView';
+import { ILLUSTRATED_PENDANT_SPECS, illustratedPendantBox } from './lmc/honors/honorIllustratedAssets';
 
 const ERROR = 'Antigravity: Antigravity did not complete the turn: Unknown model ID: example-model-medium';
 
@@ -233,6 +241,129 @@ describe('whose bubble a prompt wears', () => {
         const looks = tree.root.findAll((node: any) => node.type === 'View' && /^user-bubble/.test(node.props.testID ?? '')).map((node: any) => node.props.look.bubble);
         expect(looks.length).toBeGreaterThan(0);
         for (const look of looks) expect(look).toEqual(aurora);
+        act(() => tree.unmount());
+    });
+});
+
+describe('the sender avatar beside a user bubble', () => {
+    const store = (extra: Record<string, unknown> = {}) => ({
+        directory: {
+            viewer: { accountId: 'me' },
+            members: {
+                me: { accountId: 'me', displayName: 'Me', avatarUrl: 'me.png', highestTierLevel: 3, equippedFrameId: 'shop:frame_neko_ears' },
+                mate: { accountId: 'mate', displayName: 'Mate', avatarUrl: 'mate.png', highestTierLevel: 5, equippedFrameId: 'shop:frame_qq_frog_slacking' },
+            },
+        },
+        myHonors: { accountId: 'me' },
+        communityConfig: { honorsEnabled: true, holidayFramesEnabled: true },
+        ownCustomFrameId: null,
+        ...extra,
+    });
+    const mount = (message: Record<string, unknown>) => {
+        let tree: any;
+        act(() => {
+            tree = create(React.createElement(MessageView, { message: { id: 'u1', localId: null, createdAt: 1, ...message } as any, metadata: null, sessionId: 's1' }));
+        });
+        return tree;
+    };
+    const user = (meta?: unknown) => mount({ kind: 'user-text', text: 'hello', meta });
+    const avatars = (tree: any) => tree.root.findAllByType('MemberFramedAvatar');
+    const flat = (style: unknown) => Object.assign({}, ...[style].flat(4).filter(Boolean));
+
+    beforeEach(() => {
+        Object.assign(bubbleEnv, { session: null, viewerId: 'me', equipped: {}, honorsEnabled: true, calls: [] });
+        Object.assign(avatarEnv, { width: 1280, show: true, store: store() });
+        avatarEnv.open.mockClear();
+    });
+
+    it('shows your avatar alone in your own session: 32px on desktop, 26px on a narrow window', () => {
+        const wide = user();
+        expect(avatars(wide)).toHaveLength(1);
+        expect(avatars(wide)[0].props).toMatchObject({ size: USER_MESSAGE_AVATAR_SIZE.wide, avatarUrl: 'own.png', level: 3, frameId: 'shop:frame_neko_ears' });
+        // No name line and nothing to press: it is quiet in a personal session.
+        expect(wide.root.findAll((n: any) => n.props.testID === 'user-message-avatar-open')).toHaveLength(0);
+        expect(wide.root.findAllByType('Text').map((n: any) => n.props.children)).not.toContain('Me');
+        // The avatar sits to the right of the bubble, in a top-aligned row.
+        const row = avatars(wide)[0].parent.parent;
+        expect(flat(row.props.style)).toMatchObject({ flexDirection: 'row', alignItems: 'flex-start', gap: 10 });
+        expect(row.children.at(-1)).toBe(avatars(wide)[0].parent);
+        act(() => wide.unmount());
+
+        avatarEnv.width = 639;
+        const narrow = user();
+        expect(avatars(narrow)[0].props.size).toBe(USER_MESSAGE_AVATAR_SIZE.narrow);
+        act(() => narrow.unmount());
+        avatarEnv.width = 640;
+        const edge = user();
+        expect(avatars(edge)[0].props.size).toBe(USER_MESSAGE_AVATAR_SIZE.wide);
+        act(() => edge.unmount());
+    });
+
+    it('names the sender in a shared session and opens their profile card from the avatar', () => {
+        bubbleEnv.session = { shared: true, ownerAccountId: 'owner' };
+        const tree = user({ actor: { id: 'mate', name: 'Mate' } });
+        expect(avatars(tree)[0].props).toMatchObject({ name: 'Mate', avatarUrl: 'mate.png', level: 5, frameId: 'shop:frame_qq_frog_slacking' });
+        expect(tree.root.findAllByType('Text').map((n: any) => n.props.children)).toContain('Mate');
+        const open = tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'user-message-avatar-open');
+        expect(open).toHaveLength(1);
+        act(() => open[0].props.onPress());
+        expect(avatarEnv.open).toHaveBeenCalledWith('mate');
+        act(() => tree.unmount());
+
+        // Someone the directory does not know still gets a name and a plain avatar, with nothing to open.
+        const stranger = user({ actor: { id: 'ghost', name: 'Ghost' } });
+        expect(avatars(stranger)[0].props).toMatchObject({ name: 'Ghost', frameId: null });
+        expect(stranger.root.findAll((n: any) => n.props.testID === 'user-message-avatar-open')).toHaveLength(0);
+        act(() => stranger.unmount());
+    });
+
+    it('leaves room for a tall pendant so the transcript column never clips it', () => {
+        bubbleEnv.session = { shared: true, ownerAccountId: 'owner' };
+        const tree = user({ actor: { id: 'mate', name: 'Mate' } });
+        const container = flat(avatars(tree)[0].parent.parent.parent.props.style);
+        const reach = avatarFrameReach('shop:frame_qq_frog_slacking', 32);
+        const box = illustratedPendantBox('shop:frame_qq_frog_slacking', 32);
+        expect(reach).toEqual({ top: Math.ceil(-box.top), right: Math.ceil(-box.left) });
+        // The avatar starts 4px below the row's top; the rest of the pendant's reach is padding.
+        expect(container.paddingTop).toBeGreaterThanOrEqual(reach.top - 4);
+        expect(container.paddingRight).toBeGreaterThanOrEqual(reach.right);
+        act(() => tree.unmount());
+        for (const id of Object.keys(ILLUSTRATED_PENDANT_SPECS)) for (const size of [26, 32]) {
+            const r = avatarFrameReach(id, size);
+            expect(r.top, id).toBeGreaterThan(0);
+            expect(r.right, id).toBeGreaterThan(0);
+        }
+        expect(avatarFrameReach(null, 32)).toEqual({ top: 0, right: 0 });
+    });
+
+    it('hides the avatar when the setting is off, and keeps the bubble and the shared name', () => {
+        avatarEnv.show = false;
+        bubbleEnv.session = { shared: true, ownerAccountId: 'owner' };
+        const tree = user({ actor: { id: 'mate', name: 'Mate' } });
+        expect(avatars(tree)).toHaveLength(0);
+        expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'user-bubble')).toHaveLength(1);
+        expect(tree.root.findAllByType('Text').map((n: any) => n.props.children)).toContain('Mate');
+        act(() => tree.unmount());
+        // An account that never stored the setting gets the default: on.
+        avatarEnv.show = undefined;
+        const fresh = user();
+        expect(avatars(fresh)).toHaveLength(1);
+        act(() => fresh.unmount());
+    });
+
+    it('never puts an avatar on an assistant reply', () => {
+        const tree = mount({ kind: 'agent-text', text: 'An answer.' });
+        expect(avatars(tree)).toHaveLength(0);
+        act(() => tree.unmount());
+    });
+
+    it('hands a reply its published files', () => {
+        const files = new Map([['f1', { id: 'f1', name: 'a.pdf', size: 1, messageId: 't1' }]]);
+        let tree: any;
+        act(() => {
+            tree = create(React.createElement(MessageView, { message: { kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text: 'See the file.' } as any, metadata: null, sessionId: 's1', savedFiles: files }));
+        });
+        expect(tree.root.findByType('Markdown').parent.props.savedFiles).toBe(files);
         act(() => tree.unmount());
     });
 });

@@ -7,6 +7,8 @@ import { uiSettingsFont, uiSpace, uiStableGutter } from '@/components/ui/tokens'
 import { Typography } from '@/constants/Typography';
 import {
     isCustomAvatarFrameId,
+    isIllustratedShopBubbleId,
+    isIllustratedShopFrameId,
     isCustomShopFrameId,
     isHonorFrameId,
     isPublicBannerId,
@@ -25,6 +27,9 @@ import { SEASONAL_SKIN_CATALOG, type SeasonalSkinPreference } from '@/utils/lmc/
 import { HonorBadgePill, HonorBadgeTile } from '../honors/HonorBadgePill';
 import { honorCopy, honorZh, type HonorCopy } from '../honors/honorCopy';
 import { HonorTitleBadge } from '../honors/HonorTitleBadge';
+import { ILLUSTRATED_BUBBLE_PALETTES } from '../honors/honorFramePalettes';
+import { illustratedPendantBox } from '../honors/honorIllustratedAssets';
+import { illustratedPreviewFit } from '../honors/ShopItemPreview';
 import { MemberFramedAvatar } from '../honors/MemberFramedAvatar';
 import { ProfileBannerArt } from '../honors/ProfileBannerArt';
 import { PersonalCustomShop, type PersonalCustomKind } from '../honors/PersonalCustomShop';
@@ -137,13 +142,18 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
     const frameId = cosmetics && isCustomAvatarFrameId(cosmetics.frameId) ? cosmetics.frameId : seasonalPreferenceToPublicFrameId(preference);
     const badge = communityConfig.honorsEnabled && cosmetics?.featuredBadgeId ? resolveHonorBadgeMeta(cosmetics.featuredBadgeId, directory) : null;
     const name = (myHonors && directory?.members[myHonors.accountId]?.displayName) || own.fallbackInitial;
+    // A tall illustrated pendant reaches well past the avatar; the extra room keeps it inside the card.
+    const pendant = communityConfig.honorsEnabled && isIllustratedShopFrameId(frameId) ? illustratedPendantBox(frameId, 56) : null;
+    const pendantRoom = pendant
+        ? { paddingTop: Math.max(8, Math.ceil(-pendant.top) - 12), paddingHorizontal: Math.max(8, Math.ceil(-pendant.left) - 12) }
+        : null;
     return (
         <SettingsCard padded={false} testID="community-hero">
             {cosmetics?.bannerId && isPublicBannerId(cosmetics.bannerId) && communityConfig.honorsEnabled
                 ? <ProfileBannerArt bannerId={cosmetics.bannerId} assetUrl={cosmetics.bannerAssetUrl ?? myHonors?.customSlots?.customBanner?.assetUrl} height={72} testID="community-hero-banner" />
                 : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16, padding: 16 }}>
-                <View style={{ padding: 8 }}>
+                <View style={[{ padding: 8 }, pendantRoom]}>
                     <MemberFramedAvatar
                         name={name}
                         avatarUrl={own.avatarUrl}
@@ -249,16 +259,25 @@ function Wardrobe({ myHonors, holiday, save, copy, zh, width }: {
         else if (frameId.startsWith('seasonal:')) holiday.select(frameId.slice('seasonal:'.length) as SeasonalSkinPreference);
         if (myHonors) void save({ frameId });
     };
-    const preview = (frameId: string, testID: string) => (
-        <MemberFramedAvatar
-            name={own.fallbackInitial}
-            avatarUrl={own.avatarUrl}
-            level={level}
-            size={48}
-            frameId={frameId}
-            testID={testID}
-        />
-    );
+    const preview = (frameId: string, testID: string) => {
+        // An illustrated pendant is drawn whole: the avatar shrinks until the drawing fits the tile.
+        const fit = isIllustratedShopFrameId(frameId) ? illustratedPreviewFit(frameId, 72, 48) : null;
+        const avatar = (
+            <MemberFramedAvatar
+                name={own.fallbackInitial}
+                avatarUrl={own.avatarUrl}
+                level={level}
+                size={fit ? fit.size : 48}
+                frameId={frameId}
+                testID={testID}
+            />
+        );
+        return fit ? (
+            <View style={{ height: 72, alignItems: 'center', justifyContent: 'center' }}>
+                <View style={{ transform: [{ translateY: fit.shift }] }}>{avatar}</View>
+            </View>
+        ) : avatar;
+    };
     const frameTile = (frameId: string, label: string, hint: string | undefined, locked: boolean) => (
         <Tile
             key={frameId}
@@ -391,7 +410,7 @@ function BubbleChoice({ bubble, label, sample, selected, onPress }: { bubble: My
         >
             <View pointerEvents="none" style={{ alignItems: 'flex-end' }}>
                 <UserMessageBubbleShell compact bubble={{ bubbleId: bubble.id, assetUrl: bubble.assetUrl, stickerAssetUrl: bubble.stickerAssetUrl, tint: bubble.bubbleTint, scrim: bubble.bubbleScrim }} style={{ maxWidth: '100%', borderRadius: 12, borderWidth: 1, overflow: 'hidden' }}>
-                    <Text numberOfLines={1} style={{ ...uiSettingsFont.meta, color: tokens.theme.colors.text, ...Typography.default() }}>{sample}</Text>
+                    <Text numberOfLines={1} style={{ ...uiSettingsFont.meta, color: isIllustratedShopBubbleId(bubble.id) ? ILLUSTRATED_BUBBLE_PALETTES[bubble.id][tokens.theme.dark ? 'dark' : 'light'].proseText : tokens.theme.colors.text, ...Typography.default() }}>{sample}</Text>
                 </UserMessageBubbleShell>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>

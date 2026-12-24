@@ -1,3 +1,4 @@
+import '@/components/lmc/honors/bundledImageTestSetup';
 import React from 'react';
 // @ts-expect-error local renderer has no declarations
 import { act, create } from 'react-test-renderer';

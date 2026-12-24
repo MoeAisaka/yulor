@@ -1,3 +1,4 @@
+import '@/components/lmc/honors/bundledImageTestSetup';
 import React from 'react';
 // @ts-ignore - react-test-renderer types are not installed in this workspace
 import TestRenderer, { act } from 'react-test-renderer';

@@ -591,6 +591,8 @@ export const ja: TranslationStructure = {
         usageLimitShowRemainingDescription: "上限を使用量ではなく残量で表示します",
         userMessageBubbleColor: "ユーザーバブルの色",
         userMessageBubbleColorDescription: "長いチャットで自分のメッセージを見つけやすくします",
+        showUserMessageAvatar: "送信者のアバターを表示",
+        showUserMessageAvatarDescription: "チャットのメッセージの横に送信者のアバターを表示します",
         userMessageBubbleColorOptions: {
             blue: "ブルー",
             green: "グリーン",
@@ -1394,6 +1396,7 @@ export const ja: TranslationStructure = {
         handoffCompiled: ({ engine }: { engine: string }) => `${engine} から引き継ぎ — 履歴から自動生成されたメモ`,
         usageLimitUntil: ({ time }: { time: string }) => `${time}\u307E\u3067\u4F7F\u7528\u5236\u9650\u4E2D`,
         sentAsGoal: "目標として送信済み",
+        openSenderProfile: ({ name }: { name: string }) => `${name} のプロフィールカードを開く`,
         unknownTime: "不明な時間",
     },
     codex: {
@@ -2656,6 +2659,7 @@ export const ja: TranslationStructure = {
             title: "保存済みファイル",
             openFileA11y: ({ name }: { name: string }) => `保存済みファイルを開く: ${name}`,
             openFileHint: "ファイルのプレビューとダウンロード操作を表示",
+            enlargeImageA11y: ({ name }: { name: string }) => `画像を拡大: ${name}`,
             fileFallback: "ファイル",
             backToList: "ファイル一覧に戻る",
             listIntro: "固定保存されたスナップショットです。元のコンピューターがオフラインでもダウンロードでき、他のセッションへ送信できます。",

@@ -54,6 +54,9 @@ import { useQuoteActions } from './useQuoteActions';
 import { showToast } from '../lmc/Toast';
 import { currentSavedFileId } from '@/utils/lmc/savedFileLink';
 import { openSavedFile } from '@/components/SavedFileDialog';
+import { SavedFileCard } from '@/components/SavedFileCard';
+import { extractSavedFilesFromSpans, singleLinkOnlySavedFile, type SavedFileMeta } from '@/utils/lmc/turnSavedFiles';
+import { TurnSavedFilesContext, createTurnSavedFiles, useTurnSavedFiles } from './TurnSavedFilesContext';
 import { hasActiveStageForSession, openInActiveStage } from '@/components/lmc/stageOpenerBridge';
 import { isNewTabGesture } from '@/utils/lmc/openInNewTab';
 import { isTauri } from '@/utils/isTauri';
@@ -93,6 +96,8 @@ export const MarkdownView = React.memo((props: {
     externalCopyHandler?: boolean;
     /** Set on the body of a quote or callout: only the outermost card offers the copy bar. */
     insideQuoteCard?: boolean;
+    /** Published files this message refers to: each is drawn once, as a card, where it is first named. */
+    savedFiles?: ReadonlyMap<string, SavedFileMeta> | null;
 }) => {
     const blocks = React.useMemo(() => {
         const parsed = parseMarkdown(props.markdown, {
@@ -102,6 +107,15 @@ export const MarkdownView = React.memo((props: {
         });
         return props.inferOptions ? inferQuestionOptions(parsed) : parsed;
     }, [props.markdown, props.inferOptions, props.presentation]);
+
+    // A message owns one ledger of which file cards are drawn; nested bodies inherit their message's.
+    const inheritedSavedFiles = React.useContext(TurnSavedFilesContext);
+    const turnSavedFiles = React.useMemo(
+        () => (props.savedFiles ? createTurnSavedFiles(props.savedFiles) : inheritedSavedFiles),
+        // A new parse may move the first mention, so the ledger starts over with the blocks.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [props.savedFiles, inheritedSavedFiles, blocks],
+    );
 
     const markdownCopyV2 = useSetting('markdownCopyV2');
     const selectable = Platform.OS === 'web' || !(markdownCopyV2 || props.externalCopyHandler);
@@ -254,6 +268,7 @@ export const MarkdownView = React.memo((props: {
 
     const renderContent = () => {
         return (
+            <TurnSavedFilesContext.Provider value={turnSavedFiles}>
             <MarkdownLinkWebContext.Provider value={linkWebHandlers}>
             <View {...{ dataSet: { lmcProse: props.presentation ?? 'prose' } }} style={{ width: '100%', minWidth: 0 }}>
                 {blocks.map((block, index) => {
@@ -307,6 +322,7 @@ export const MarkdownView = React.memo((props: {
                 />
             ) : null}
             </MarkdownLinkWebContext.Provider>
+            </TurnSavedFilesContext.Provider>
         );
     };
 
@@ -522,22 +538,41 @@ function RenderDetailsBlock({ block, children, forceExpanded, first, last, selec
     );
 }
 
+/** The cards for published files a block names for the first time in its message. */
+function PromotedSavedFiles({ files }: { files: SavedFileMeta[] }) {
+    if (files.length === 0) return null;
+    return <>{files.map((file) => <SavedFileCard key={file.id} inline id={file.id} name={file.name} size={file.size} />)}</>;
+}
+
 function RenderTextBlock(props: { spans: MarkdownSpan[], first: boolean, last: boolean, selectable: boolean, onLinkPress: (url: string) => void }) {
+    const saved = useTurnSavedFiles();
+    // A line that is only a link to a published file becomes that file's card, once.
+    const only = singleLinkOnlySavedFile(props.spans, saved.files);
+    if (only && saved.claim(only.id)) {
+        return <PromotedSavedFiles files={[only]} />;
+    }
+    const promoted = only ? [] : extractSavedFilesFromSpans(props.spans, saved.files).filter((file) => saved.claim(file.id));
     return (
-        <Text
-            {...{ dataSet: { lmcBlock: 'paragraph' } }}
-            selectable={props.selectable}
-            style={[style.text, props.first && style.first, props.last && style.last]}
-        >
-            <RenderSpans spans={props.spans} baseStyle={style.text} selectable={props.selectable} onLinkPress={props.onLinkPress} />
-        </Text>
+        <>
+            <Text
+                {...{ dataSet: { lmcBlock: 'paragraph' } }}
+                selectable={props.selectable}
+                style={[style.text, props.first && style.first, props.last && style.last]}
+            >
+                <RenderSpans spans={props.spans} baseStyle={style.text} selectable={props.selectable} onLinkPress={props.onLinkPress} />
+            </Text>
+            <PromotedSavedFiles files={promoted} />
+        </>
     );
 }
 
 function RenderHeaderBlock(props: { level: 1 | 2 | 3 | 4 | 5 | 6, spans: MarkdownSpan[], first: boolean, last: boolean, selectable: boolean, onLinkPress: (url: string) => void }) {
     const s = (style as any)[`header${props.level}`];
     const headerStyle = [style.header, s, props.first && style.first, props.last && style.last];
+    const saved = useTurnSavedFiles();
+    const promoted = extractSavedFilesFromSpans(props.spans, saved.files).filter((file) => saved.claim(file.id));
     return (
+        <>
         <Text
             accessibilityRole="header"
             aria-level={props.level}
@@ -547,6 +582,8 @@ function RenderHeaderBlock(props: { level: 1 | 2 | 3 | 4 | 5 | 6, spans: Markdow
         >
             <RenderSpans spans={props.spans} baseStyle={headerStyle} selectable={props.selectable} onLinkPress={props.onLinkPress} />
         </Text>
+        <PromotedSavedFiles files={promoted} />
+        </>
     );
 }
 
@@ -566,8 +603,33 @@ function RenderTaskMarker(props: { checked: boolean }) {
     );
 }
 
+/**
+ * For each list row: the file cards it draws, whether a card stands in for a bare link, and which
+ * of its link previews would only repeat a card.
+ */
+function useListSavedFilePlans(items: Array<{ spans: MarkdownSpan[] }>) {
+    const saved = useTurnSavedFiles();
+    return items.map((item, index) => {
+        const only = singleLinkOnlySavedFile(item.spans, saved.files);
+        const promoted = only
+            ? (saved.claim(only.id, index) ? [only] : [])
+            : extractSavedFilesFromSpans(item.spans, saved.files).filter((file) => saved.claim(file.id, index));
+        const named = new Set(extractSavedFilesFromSpans(item.spans, saved.files).map((file) => file.id));
+        return {
+            promoted,
+            // The card replaces the bare link; a file whose card is already above keeps its quiet link.
+            cardOnly: Boolean(only) && promoted.length > 0,
+            skipImage: (url: string) => {
+                const id = currentSavedFileId(url);
+                return Boolean(id && named.has(id));
+            },
+        };
+    });
+}
+
 function RenderListBlock(props: { items: MarkdownListItem[], sessionId?: string, first: boolean, last: boolean, selectable: boolean, onLinkPress: (url: string) => void }) {
     const listStyle = [style.text, style.list];
+    const plans = useListSavedFilePlans(props.items);
     return (
         <View {...{ dataSet: { lmcBlock: 'list' } }} style={[style.listContainer, props.first && style.first, props.last && style.last]}>
             {props.items.map((item, index) => (
@@ -592,7 +654,7 @@ function RenderListBlock(props: { items: MarkdownListItem[], sessionId?: string,
                         <Text {...{ dataSet: { lmcListText: 'marker' } }} selectable={false} style={[listStyle, style.listMarkerBullet]}>{BULLETS[Math.min(item.depth, BULLETS.length - 1)]}</Text>
                     )}
                     <View style={style.listContentCol}>
-                        {item.spans.length > 0 && (
+                        {item.spans.length > 0 && !plans[index].cardOnly && (
                             <Text
                                 {...{ dataSet: { lmcListText: 'body' } }}
                                 selectable={props.selectable}
@@ -601,7 +663,8 @@ function RenderListBlock(props: { items: MarkdownListItem[], sessionId?: string,
                                 <RenderSpans spans={item.spans} baseStyle={listStyle} selectable={props.selectable} onLinkPress={props.onLinkPress} />
                             </Text>
                         )}
-                        {item.images && item.images.length > 0 && item.images.map((img, imgIndex) => (
+                        <PromotedSavedFiles files={plans[index].promoted} />
+                        {item.images && item.images.length > 0 && item.images.map((img, imgIndex) => plans[index].skipImage(img.url) ? null : (
                             <RenderImageBlock
                                 key={`li-img-${imgIndex}`}
                                 url={img.url}
@@ -624,6 +687,7 @@ function RenderListBlock(props: { items: MarkdownListItem[], sessionId?: string,
 
 function RenderNumberedListBlock(props: { items: MarkdownNumberedListItem[], sessionId?: string, first: boolean, last: boolean, selectable: boolean, onLinkPress: (url: string) => void }) {
     const listStyle = [style.text, style.list];
+    const plans = useListSavedFilePlans(props.items);
     return (
         <View {...{ dataSet: { lmcBlock: 'list' } }} style={[style.listContainer, props.first && style.first, props.last && style.last]}>
             {props.items.map((item, index) => (
@@ -648,7 +712,7 @@ function RenderNumberedListBlock(props: { items: MarkdownNumberedListItem[], ses
                         <Text {...{ dataSet: { lmcListText: 'marker' } }} selectable={false} style={[listStyle, style.listMarkerNumber]}>{item.number}.</Text>
                     )}
                     <View style={style.listContentCol}>
-                        {item.spans.length > 0 && (
+                        {item.spans.length > 0 && !plans[index].cardOnly && (
                             <Text
                                 {...{ dataSet: { lmcListText: 'body' } }}
                                 selectable={props.selectable}
@@ -657,7 +721,8 @@ function RenderNumberedListBlock(props: { items: MarkdownNumberedListItem[], ses
                                 <RenderSpans spans={item.spans} baseStyle={listStyle} selectable={props.selectable} onLinkPress={props.onLinkPress} />
                             </Text>
                         )}
-                        {item.images && item.images.length > 0 && item.images.map((img, imgIndex) => (
+                        <PromotedSavedFiles files={plans[index].promoted} />
+                        {item.images && item.images.length > 0 && item.images.map((img, imgIndex) => plans[index].skipImage(img.url) ? null : (
                             <RenderImageBlock
                                 key={`oli-img-${imgIndex}`}
                                 url={img.url}
@@ -764,7 +829,20 @@ function RenderCodeBlock(props: { content: string, language: string | null, firs
     );
 }
 
-function RenderImageBlock(props: { url: string, alt: string, sessionId?: string, first: boolean, last: boolean, compact?: boolean, fromLink?: boolean, selectable?: boolean, onLinkPress?: (url: string) => void }) {
+type RenderImageBlockProps = { url: string, alt: string, sessionId?: string, first: boolean, last: boolean, compact?: boolean, fromLink?: boolean, selectable?: boolean, onLinkPress?: (url: string) => void };
+
+/** A published file of this message is drawn as its one card, not as a second, separate picture. */
+function RenderImageBlock(props: RenderImageBlockProps) {
+    const saved = useTurnSavedFiles();
+    const savedId = saved.files ? currentSavedFileId(props.url) : null;
+    const file = savedId ? saved.files?.get(savedId) : undefined;
+    if (file) {
+        return saved.claim(file.id) ? <SavedFileCard inline id={file.id} name={file.name} size={file.size} /> : null;
+    }
+    return <RenderMarkdownImage {...props} />;
+}
+
+function RenderMarkdownImage(props: RenderImageBlockProps) {
     const accessibleLabel = props.alt || 'Markdown image';
     const image = useMarkdownImage(props.url, props.sessionId);
     const savedId = React.useMemo(() => currentSavedFileId(props.url), [props.url]);
@@ -888,6 +966,7 @@ const TONE_STYLE = { accent: 'toneAccent', success: 'toneSuccess', warning: 'ton
 
 function RenderSpans(props: RenderSpanProps) {
     const linkWeb = React.useContext(MarkdownLinkWebContext);
+    const savedFiles = React.useContext(TurnSavedFilesContext).files;
     const { query, activeRow } = useChatSearchHighlight();
     const highlighted = query
         ? highlightTextSegments(props.spans.map((span) => ({ text: span.text, searchable: !span.math })), query)
@@ -941,9 +1020,12 @@ function RenderSpans(props: RenderSpanProps) {
                 );
                 const followable = isHttpMarkdownLink(span.url) || fileRef !== null
                     || imageSource?.kind === 'file' || imageSource?.kind === 'saved-file';
+                // A published file of this message has its card nearby; its name in prose stays a quiet reference.
+                const savedRefId = savedFiles ? currentSavedFileId(span.url) : null;
+                const isSavedRef = Boolean(savedRefId && savedFiles?.has(savedRefId));
                 const webDataSet = {
                     ...baseWebDataSet,
-                    ...(followable ? { lmcLink: 'true' } : {}),
+                    ...(isSavedRef ? { lmcSavedFileRef: 'true' } : followable ? { lmcLink: 'true' } : {}),
                     ...(isHttpMarkdownLink(span.url) ? { lmcHref: span.url } : {}),
                 };
                 const webHandlers = followable && Platform.OS === 'web' ? ({
@@ -970,7 +1052,7 @@ function RenderSpans(props: RenderSpanProps) {
                         {...(Object.keys(webDataSet).length ? { dataSet: webDataSet } : {})}
                         selectable={props.selectable}
                         accessibilityRole={followable ? 'link' : undefined}
-                        style={[Platform.OS !== 'web' && props.baseStyle, followable && style.link, resolvedSpanStyles]}
+                        style={[Platform.OS !== 'web' && props.baseStyle, isSavedRef ? style.savedFileRef : followable && style.link, resolvedSpanStyles]}
                         {...webHandlers}
                         onPress={followable && Platform.OS !== 'web'
                             ? () => props.onLinkPress(span.url!)
@@ -1353,6 +1435,17 @@ const style = StyleSheet.create((theme) => ({
         color: Platform.select({ web: theme.colors.text, default: theme.colors.textLink }),
         fontWeight: '400',
         textDecorationLine: 'underline',
+        cursor: 'pointer',
+    },
+    savedFileRef: {
+        ...Typography.default(),
+        color: theme.colors.text,
+        backgroundColor: theme.colors.surfaceHigh,
+        borderRadius: 6,
+        paddingHorizontal: 5,
+        paddingVertical: 1,
+        fontWeight: '500',
+        textDecorationLine: 'none',
         cursor: 'pointer',
     },
 

@@ -591,6 +591,8 @@ export const ru: TranslationStructure = {
         usageLimitShowRemainingDescription: "Индикаторы лимита отсчитывают остаток, а не использование",
         userMessageBubbleColor: "Цвет ваших сообщений",
         userMessageBubbleColorDescription: "Сделайте ваши сообщения заметнее в длинных чатах",
+        showUserMessageAvatar: "Показывать аватар отправителя",
+        showUserMessageAvatarDescription: "Показывает аватар отправителя рядом с сообщениями в чате",
         userMessageBubbleColorOptions: {
             blue: "Синий",
             green: "Зелёный",
@@ -1394,6 +1396,7 @@ export const ru: TranslationStructure = {
         handoffCompiled: ({ engine }: { engine: string }) => `Передано от ${engine} — заметки собраны из переписки`,
         usageLimitUntil: ({ time }: { time: string }) => `\u041B\u0438\u043C\u0438\u0442 \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u043D\u0438\u044F \u0434\u043E\u0441\u0442\u0438\u0433\u043D\u0443\u0442 \u0434\u043E ${time}`,
         sentAsGoal: "Отправлено в качестве цели",
+        openSenderProfile: ({ name }: { name: string }) => `Открыть карточку профиля: ${name}`,
         unknownTime: "неизвестное время",
     },
     codex: {
@@ -2656,6 +2659,7 @@ export const ru: TranslationStructure = {
             title: "Сохранённые файлы",
             openFileA11y: ({ name }: { name: string }) => `Открыть сохранённый файл: ${name}`,
             openFileHint: "Просмотр предпросмотра и вариантов скачивания файла",
+            enlargeImageA11y: ({ name }: { name: string }) => `Увеличить изображение: ${name}`,
             fileFallback: "Файл",
             backToList: "Назад к списку файлов",
             listIntro: "Неизменяемые снимки файлов. Доступны для скачивания, даже когда исходный компьютер не в сети, и их можно передать в другие сессии.",

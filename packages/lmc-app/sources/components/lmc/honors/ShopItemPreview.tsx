@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { isCustomAvatarFrameId, isPublicBannerId, type PointsShopItemDef } from '@/sync/apiHonors';
-import { SHOP_RARITY_PALETTES } from './honorFramePalettes';
+import { isCustomAvatarFrameId, isIllustratedShopBubbleId, isIllustratedShopFrameId, isPublicBannerId, type IllustratedShopBubbleId, type IllustratedShopFrameId, type PointsShopItemDef } from '@/sync/apiHonors';
+import { ILLUSTRATED_PENDANT_SPECS } from './honorIllustratedAssets';
+import { ILLUSTRATED_BUBBLE_PALETTES, SHOP_RARITY_PALETTES } from './honorFramePalettes';
 import { HonorTitleBadge } from './HonorTitleBadge';
 import { MemberFramedAvatar } from './MemberFramedAvatar';
 import { ProfileBannerArt } from './ProfileBannerArt';
@@ -28,26 +29,44 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
     const titleLabel = zh ? item.titleZh || item.nameZh : item.titleEn || item.nameEn;
     const compactTitle = compact || titleLabel.length >= 7;
     if (item.kind === 'bubble') {
+        // An illustrated bubble draws its own outline; a border, radius or clip from here would cut it.
+        const illustrated = isIllustratedShopBubbleId(item.cosmeticId);
         return (
             <View style={{ height: compact ? 60 : 136, alignItems: 'flex-end', justifyContent: 'center', paddingHorizontal: compact ? 6 : 16, backgroundColor: tint.bg, overflow: 'hidden' }}>
                 <UserMessageBubbleShell
                     testID="shop-bubble-preview"
                     compact={compact}
                     bubble={{ bubbleId: item.cosmeticId, assetUrl: item.assetUrl, stickerAssetUrl: item.stickerAssetUrl, tint: item.bubbleTint, scrim: item.bubbleScrim }}
-                    style={{ maxWidth: '100%', borderRadius: compact ? 10 : 16, borderWidth: 1, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 9 }}
+                    style={illustrated ? { maxWidth: '100%' } : { maxWidth: '100%', borderRadius: compact ? 10 : 16, borderWidth: 1, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 9 }}
                 >
-                    <Text numberOfLines={compact ? 1 : 2} style={{ fontSize: compact ? 11 : 13, lineHeight: compact ? 16 : 18, color: theme.colors.text, ...Typography.default() }}>{zh ? item.nameZh : item.nameEn}</Text>
+                    <Text numberOfLines={compact ? 1 : 2} style={{ fontSize: compact ? 11 : 13, lineHeight: compact ? 16 : 18, color: illustrated ? ILLUSTRATED_BUBBLE_PALETTES[item.cosmeticId as IllustratedShopBubbleId][theme.dark ? 'dark' : 'light'].proseText : theme.colors.text, ...Typography.default() }}>{zh ? item.nameZh : item.nameEn}</Text>
                 </UserMessageBubbleShell>
             </View>
         );
     }
+    // A tall pendant reaches well past the avatar: the avatar shrinks and shifts so the whole drawing stays inside the tile.
+    const pendant = item.kind === 'frame' && isIllustratedShopFrameId(item.cosmeticId) ? illustratedPreviewFit(item.cosmeticId, compact ? 60 : 136, compact ? 32 : 72) : null;
     return (
         <View style={{ height: compact ? 60 : 136, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 4 : 8, backgroundColor: tint.bg, overflow: 'hidden' }}>
             {item.kind === 'frame' && isCustomAvatarFrameId(item.cosmeticId) ? (
-                <MemberFramedAvatar name={name} avatarUrl={avatarUrl} level={level} size={compact ? 32 : 72} frameId={item.cosmeticId} />
+                <View style={pendant ? { transform: [{ translateY: pendant.shift }] } : undefined}>
+                    <MemberFramedAvatar name={name} avatarUrl={avatarUrl} level={level} size={pendant ? pendant.size : compact ? 32 : 72} frameId={item.cosmeticId} />
+                </View>
             ) : (
                 <HonorTitleBadge titleId={item.cosmeticId} label={titleLabel} size={compactTitle ? 'sm' : 'md'} centered wrap={!compact} />
             )}
         </View>
     );
+}
+
+/**
+ * The avatar size and vertical shift that keep a whole illustrated pendant inside a tile of
+ * `height`, with a little air above and below.
+ */
+export function illustratedPreviewFit(id: IllustratedShopFrameId, height: number, preferred: number): { size: number; shift: number } {
+    const spec = ILLUSTRATED_PENDANT_SPECS[id];
+    const room = height - 8;
+    const size = Math.floor(Math.min(preferred, room / spec.scale));
+    // The pendant's centre sits `offsetY` avatar-heights off the avatar's; shifting back re-centres the drawing.
+    return { size, shift: Math.round(-spec.offsetY * size) };
 }

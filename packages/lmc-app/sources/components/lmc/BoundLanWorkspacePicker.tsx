@@ -83,9 +83,79 @@ export function resolveBrowseMachineId(
     return activeHost;
 }
 
+const WINDOWS_DRIVE_PREFIX_RE = /^([a-zA-Z]):(?:[\\/]|$)/;
+const WINDOWS_DRIVE_ROOT_RE = /^([a-zA-Z]):[\\/]?$/;
+const DEFAULT_WINDOWS_DRIVE_ROOTS = ['C:\\', 'D:\\', 'E:\\', 'F:\\'] as const;
+
+function isWindowsDevice(device: LanSshDeviceEntry | undefined, paths: readonly string[]): boolean {
+    if (device?.os === 'windows') return true;
+    if (device?.os) return false;
+    return paths.some((p) => WINDOWS_DRIVE_PREFIX_RE.test(p.trim()));
+}
+
+function normalizeQuickKey(raw: string, isWindows: boolean): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (isWindows) {
+        const rootMatch = WINDOWS_DRIVE_ROOT_RE.exec(trimmed);
+        if (rootMatch) return `${rootMatch[1].toUpperCase()}:\\`;
+        return trimmed.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+    }
+    if (trimmed === '/') return '/';
+    return trimmed.replace(/\/+$/, '');
+}
+
 export function quickPathsForDevice(device: LanSshDeviceEntry | undefined, extra: readonly string[] = []): string[] {
     const merged = [...(device?.companion?.policy?.defaultWorkspaces ?? []), ...extra];
-    return Array.from(new Set(merged.map((path) => path.trim()).filter(Boolean))).slice(0, 12);
+    const isWin = isWindowsDevice(device, merged);
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of merged) {
+        const clean = raw.trim();
+        if (!clean) continue;
+        const key = normalizeQuickKey(clean, isWin);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(clean);
+        if (out.length >= 12) break;
+    }
+    return out;
+}
+
+/**
+ * Fixed disk-root shortcuts pinned inside "Quick picks" so switching drives (e.g. C:\ / D:\ / E:\ / F:\
+ * on Windows or / /Volumes on macOS) never requires typing a path manually.
+ * Strictly respects `companion.policy.allowedRoots` when configured on the device.
+ */
+export function driveRootQuickPathsForDevice(
+    device: LanSshDeviceEntry | undefined,
+    knownPaths: readonly string[] = [],
+): string[] {
+    if (!device) return [];
+    const allowedRoots = (device.companion?.policy?.allowedRoots ?? []).map((r) => r.trim()).filter(Boolean);
+    const isWin = isWindowsDevice(device, [...allowedRoots, ...knownPaths]);
+
+    if (isWin) {
+        if (allowedRoots.length > 0) {
+            const roots = new Set<string>();
+            for (const root of allowedRoots) {
+                const match = WINDOWS_DRIVE_ROOT_RE.exec(root);
+                if (match) roots.add(`${match[1].toUpperCase()}:\\`);
+            }
+            return Array.from(roots).sort();
+        }
+        const roots = new Set<string>(DEFAULT_WINDOWS_DRIVE_ROOTS);
+        for (const p of [...(device.companion?.policy?.defaultWorkspaces ?? []), ...knownPaths]) {
+            const match = WINDOWS_DRIVE_PREFIX_RE.exec(p.trim());
+            if (match) roots.add(`${match[1].toUpperCase()}:\\`);
+        }
+        return Array.from(roots).sort();
+    }
+
+    const candidates = device.os === 'macos' ? ['/', '/Volumes'] : ['/'];
+    if (allowedRoots.length === 0) return candidates;
+    const allowedNormalized = new Set(allowedRoots.map((r) => normalizeQuickKey(r, false)));
+    return candidates.filter((c) => allowedNormalized.has('/') || allowedNormalized.has(normalizeQuickKey(c, false)));
 }
 
 interface BrowseState {
@@ -165,7 +235,12 @@ export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose, t
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [activeAlias, loadDir]);
 
-    const quickPaths = quickPathsForDevice(device, [...(linkedDirs[activeAlias] ?? []), ...browse.quickPaths]);
+    const rawQuickPaths = quickPathsForDevice(device, [...(linkedDirs[activeAlias] ?? []), ...browse.quickPaths]);
+    const isWinDevice = isWindowsDevice(device, [...rawQuickPaths, browse.current, path]);
+    const driveRoots = driveRootQuickPathsForDevice(device, [...rawQuickPaths, browse.current, path]);
+    const driveRootKeys = new Set(driveRoots.map((r) => normalizeQuickKey(r, isWinDevice)));
+    const quickPaths = rawQuickPaths.filter((q) => !driveRootKeys.has(normalizeQuickKey(q, isWinDevice)));
+    const currentQuickKey = normalizeQuickKey(path, isWinDevice);
     const crumbs = boundFolderBreadcrumbs(browse.current);
 
     const commit = async (next: BoundLanWorkspace | null) => {
@@ -222,22 +297,44 @@ export function BoundLanWorkspacePicker({ value, machineId, onChange, onClose, t
                     </View>
                 )}
 
-                {quickPaths.length > 0 ? (
+                {driveRoots.length > 0 || quickPaths.length > 0 ? (
                     <View style={styles.section}>
                         <Text style={[styles.label, { color: theme.colors.textSecondary }]}>{t('lmc.boundFolder.quickPicks')}</Text>
                         <View style={styles.chipRow}>
-                            {quickPaths.map((quick) => (
-                                <Pressable
-                                    key={quick}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={quick}
-                                    onPress={() => { setPath(quick); setInvalid(false); void loadDir(activeAlias, quick); }}
-                                    style={[styles.chip, { borderColor: quick === path ? colors.brandBorder : theme.colors.divider }]}
-                                >
-                                    <Ionicons name="folder-outline" size={13} color={theme.colors.textSecondary} />
-                                    <Text numberOfLines={1} style={[styles.chipText, { color: theme.colors.text }]}>{boundFolderName(quick)}</Text>
-                                </Pressable>
-                            ))}
+                            {driveRoots.map((root) => {
+                                const rootKey = normalizeQuickKey(root, isWinDevice);
+                                const active = currentQuickKey === rootKey;
+                                const label = boundFolderName(root);
+                                return (
+                                    <Pressable
+                                        key={`drive:${root}`}
+                                        testID={`bound-lan-drive-${label}`}
+                                        accessibilityRole="button"
+                                        accessibilityState={{ selected: active }}
+                                        accessibilityLabel={root}
+                                        onPress={() => { setPath(root); setInvalid(false); void loadDir(activeAlias, root); }}
+                                        style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider, backgroundColor: active ? colors.brandSoft : 'transparent' }]}
+                                    >
+                                        <Ionicons name="disc-outline" size={13} color={active ? colors.brandInk : theme.colors.textSecondary} />
+                                        <Text numberOfLines={1} style={[styles.chipText, { color: active ? colors.brandInk : theme.colors.text }]}>{label}</Text>
+                                    </Pressable>
+                                );
+                            })}
+                            {quickPaths.map((quick) => {
+                                const active = currentQuickKey === normalizeQuickKey(quick, isWinDevice);
+                                return (
+                                    <Pressable
+                                        key={quick}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={quick}
+                                        onPress={() => { setPath(quick); setInvalid(false); void loadDir(activeAlias, quick); }}
+                                        style={[styles.chip, { borderColor: active ? colors.brandBorder : theme.colors.divider, backgroundColor: active ? colors.brandSoft : 'transparent' }]}
+                                    >
+                                        <Ionicons name="folder-outline" size={13} color={active ? colors.brandInk : theme.colors.textSecondary} />
+                                        <Text numberOfLines={1} style={[styles.chipText, { color: active ? colors.brandInk : theme.colors.text }]}>{boundFolderName(quick)}</Text>
+                                    </Pressable>
+                                );
+                            })}
                         </View>
                     </View>
                 ) : null}

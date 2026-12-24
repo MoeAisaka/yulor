@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '@/components/lmc/honors/bundledImageTestSetup';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';

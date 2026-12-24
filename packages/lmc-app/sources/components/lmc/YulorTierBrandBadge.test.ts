@@ -1,3 +1,4 @@
+import '@/components/lmc/honors/bundledImageTestSetup';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 // @ts-ignore - react-test-renderer types are not installed in this workspace

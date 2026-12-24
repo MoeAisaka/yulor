@@ -4,7 +4,7 @@
  * The avatar fills the 0..36 square (centre 18,18); the canvas reaches 10 units past it on every
  * side, which leaves room for ears, fins and flames. Nothing is drawn in the `x > 26 && y > 26` corner, which belongs to the companion dot.
  */
-import type { BuiltinCustomAvatarFrameId } from '@/sync/apiHonors';
+import type { VectorCustomAvatarFrameId } from '@/sync/apiHonors';
 import type { FramePalette } from './honorFramePalettes';
 
 export const HONOR_FRAME_VIEWBOX = '-10 -10 56 56';
@@ -153,7 +153,7 @@ const FIN_BACK = 'M1.2 9L-4.6 -1.4L-4.2 6.4L-8.6 4.2L-6.4 11.6L-1.2 17.6Z';
 const FIN_FRONT = 'M0.4 11.6L-6.6 7.6L-5 14.4L-8 15.6L-3.8 21.4L0 23.6Z';
 const V_ANTENNA = 'M17.2 0.8L4.8 -8.6L9.6 -1.6L14.6 2.4Z';
 
-const BUILDERS: Record<BuiltinCustomAvatarFrameId, () => FrameShape[]> = {
+const BUILDERS: Record<VectorCustomAvatarFrameId, () => FrameShape[]> = {
     'honor:builder_steel': () => [
         openRing(18.6, 'ringA', 2.2),
         openRing(16.9, 'ringB', 0.7),
@@ -395,6 +395,6 @@ const BUILDERS: Record<BuiltinCustomAvatarFrameId, () => FrameShape[]> = {
     ],
 };
 
-export function honorFrameShapes(id: BuiltinCustomAvatarFrameId): FrameShape[] {
+export function honorFrameShapes(id: VectorCustomAvatarFrameId): FrameShape[] {
     return BUILDERS[id]?.() ?? [];
 }

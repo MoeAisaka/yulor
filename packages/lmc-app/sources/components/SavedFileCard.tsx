@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Image, Modal, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { BusySlot } from '@/components/ui/BusySlot';
 import { Text } from '@/components/StyledText';
@@ -26,11 +26,49 @@ import {
     type SavedFileMenuAnchorRect as MenuAnchorRect,
 } from '@/utils/lmc/savedFileMenuPosition';
 import { isChineseLanguage, t } from '@/text';
+import { isImageAttachmentInput } from '@/utils/lmc/isImageAttachment';
+import { loadSavedFileImage } from '@/utils/markdownImage';
+import { openImagePreview } from '@/components/ImagePreviewModal';
 
 export { fileSize } from '@/utils/fileSize';
 
-export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: string; size: number; onOpen?: (id: string) => void }) {
+/**
+ * The picture behind a saved image file, once it has been fetched and decrypted. Null while it
+ * loads, when it cannot be read, and for every other kind of file: the card then stays compact.
+ */
+export function useSavedImagePreview(id: string, name: string): { uri: string; ratio: number | null } | null {
+    const isImage = isImageAttachmentInput({ name });
+    const [state, setState] = React.useState<{ id: string; uri: string | null; ratio: number | null }>({ id, uri: null, ratio: null });
+    React.useEffect(() => {
+        if (!isImage) return;
+        let active = true;
+        loadSavedFileImage(id).then(
+            (uri) => {
+                if (!active) return;
+                setState({ id, uri, ratio: null });
+                Image.getSize?.(uri, (width, height) => {
+                    if (active && width > 0 && height > 0) setState({ id, uri, ratio: width / height });
+                }, () => {});
+            },
+            () => { if (active) setState({ id, uri: null, ratio: null }); },
+        );
+        return () => { active = false; };
+    }, [id, isImage]);
+    return isImage && state.id === id && state.uri ? { uri: state.uri, ratio: state.ratio } : null;
+}
+
+export function SavedFileCard({ id, name, size, onOpen, inline = false }: {
+    id: string;
+    name: string;
+    size: number;
+    onOpen?: (id: string) => void;
+    /** Drawn inside a reply's text, where the picture is kept a little shorter. */
+    inline?: boolean;
+}) {
     const { theme } = useUnistyles();
+    const preview = useSavedImagePreview(id, name);
+    const [previewFailed, setPreviewFailed] = React.useState<string | null>(null);
+    const shownPreview = preview && previewFailed !== preview.uri ? preview : null;
     const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
     const zh = isChineseLanguage();
     const extLower = name.match(/\.([a-z0-9]{1,10})$/i)?.[1].toLowerCase() ?? '';
@@ -175,16 +213,49 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
     const menuOpensDown = !menuPos || !shownAnchor || menuPos.top >= shownAnchor.y;
 
     return (
-        <View style={{ width: '100%', maxWidth: 520, alignSelf: 'flex-start', marginVertical: 4 }}>
+        <View testID={`saved-file-card-${id}`} style={{ width: '100%', maxWidth: 520, alignSelf: 'flex-start', marginVertical: 4 }}>
             <View
                 style={{
                     width: '100%',
-                    padding: 12,
                     borderRadius: 12,
                     overflow: 'hidden',
                     borderWidth: 1,
                     borderColor: theme.colors.divider,
                     backgroundColor: theme.colors.surface,
+                }}
+            >
+            {shownPreview ? (
+                // The whole picture, never cropped: it keeps its shape up to a height limit, then letterboxes.
+                <Pressable
+                    interaction="none"
+                    testID={`saved-file-preview-${id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('lmc.savedFiles.enlargeImageA11y', { name })}
+                    onPress={() => openImagePreview(shownPreview.uri, name)}
+                    style={({ pressed }) => ({
+                        width: '100%',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: theme.colors.surfaceHigh,
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.colors.divider,
+                        opacity: pressed ? 0.86 : 1,
+                        ...(Platform.OS === 'web' ? { cursor: 'zoom-in' as never } : null),
+                    })}
+                >
+                    <Image
+                        source={{ uri: shownPreview.uri }}
+                        resizeMode="contain"
+                        accessibilityIgnoresInvertColors
+                        onError={() => setPreviewFailed(shownPreview.uri)}
+                        style={{ width: '100%', aspectRatio: shownPreview.ratio ?? 16 / 9, maxHeight: inline ? 280 : 340 }}
+                    />
+                </Pressable>
+            ) : null}
+            <View
+                style={{
+                    width: '100%',
+                    padding: 12,
                     flexDirection: 'row',
                     alignItems: 'center',
                     gap: 12,
@@ -283,6 +354,7 @@ export function SavedFileCard({ id, name, size, onOpen }: { id: string; name: st
                         <Ionicons name={menuOpen ? 'chevron-up' : 'chevron-down'} size={14} color={theme.colors.textSecondary} />
                     </Pressable>
                 </View>
+            </View>
             </View>
 
             <Modal

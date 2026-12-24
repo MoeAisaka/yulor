@@ -1,3 +1,4 @@
+import '@/components/lmc/honors/bundledImageTestSetup';
 import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';

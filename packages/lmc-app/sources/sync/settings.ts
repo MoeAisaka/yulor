@@ -79,6 +79,7 @@ export const SettingsSchema = z.object({
     // Keep the legacy key for synced settings compatibility. It controls the
     // harness badges in the session list.
     userMessageBubbleColor: z.string().describe('User message bubble color preset'),
+    showUserMessageAvatar: z.boolean().describe('Show the sender avatar next to user message bubbles in chat transcripts'),
     // Kept as a free string for forward/backward sync compatibility across app versions;
     // normalized on read by normalizeSeasonalSkinPreference so unknown values fall back to auto.
     seasonalSkinPreference: z.string().max(32).describe('Full-year holiday avatar frame and logo skin preference: auto, off, or a SeasonalSkin id'),
@@ -208,6 +209,7 @@ export const settingsDefaults: Settings = {
     agentInputEnterToSend: true,
     sessionListGrouping: 'flat',
     userMessageBubbleColor: DEFAULT_USER_MESSAGE_BUBBLE_COLOR,
+    showUserMessageAvatar: true,
     seasonalSkinPreference: 'auto',
     usageLimitShowRemaining: false,
     hiddenQuotaProviders: [],

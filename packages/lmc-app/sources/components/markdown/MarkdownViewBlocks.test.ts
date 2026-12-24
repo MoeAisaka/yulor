@@ -42,6 +42,7 @@ vi.mock('./useQuoteActions', () => ({ useQuoteActions: (_source: unknown, _enabl
 vi.mock('../lmc/Toast', () => ({ showToast: vi.fn() }));
 vi.mock('@/utils/lmc/savedFileLink', () => ({ currentSavedFileId: () => null }));
 vi.mock('@/components/SavedFileDialog', () => ({ openSavedFile: vi.fn() }));
+vi.mock('@/components/SavedFileCard', () => ({ SavedFileCard: 'SavedFileCard' }));
 
 import { MarkdownView } from './MarkdownView';
 
