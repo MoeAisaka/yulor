@@ -1,5 +1,6 @@
 import type { Theme } from '@/theme';
 import { accentColors } from '@/sync/personalization';
+import { TERMINAL_LIGHT_SURFACE } from '@/sync/personalizationPalette';
 
 function parseHexRgb(color: string | undefined): [number, number, number] | null {
     const clean = typeof color === 'string' ? color.trim() : '';
@@ -59,6 +60,13 @@ export function lmcColors(theme: Theme) {
     const rawBrand = theme?.colors?.textLink || (dark ? accentColors.blue.dark : accentColors.blue.light);
     const isDefaultDarkBlue = dark && (rawBrand.toLowerCase() === '#2b62cf' || rawBrand.toLowerCase() === '#0060f0');
     const brandInk = isDefaultDarkBlue ? accentColors.blue.dark : rawBrand;
+    const rawSurface = typeof theme?.colors?.surface === 'string' ? theme.colors.surface.toLowerCase() : '';
+    const explicitCustomLight = theme?.personalization?.hasCustomLightBackground;
+    const hasCustomLightSurface = !dark && (
+        typeof explicitCustomLight === 'boolean'
+            ? explicitCustomLight
+            : (Boolean(rawSurface) && rawSurface !== '#ffffff' && rawSurface !== TERMINAL_LIGHT_SURFACE.toLowerCase())
+    );
     return {
         attention: '#E8590C',
         attentionSoft: dark ? 'rgba(232, 89, 12, 0.16)' : '#FFF1E8',
@@ -66,9 +74,9 @@ export function lmcColors(theme: Theme) {
         working: brandInk,
         idle: dark ? '#6B6B70' : '#B4B4B4',
         offline: dark ? '#4A4A4F' : '#D6D6D6',
-        rowSelected: dark ? 'rgba(255,255,255,0.08)' : '#ECECEC',
-        subtle: dark ? 'rgba(255,255,255,0.06)' : '#F3F3F3',
-        border: dark ? 'rgba(255,255,255,0.12)' : '#E5E5E5',
+        rowSelected: dark ? 'rgba(255,255,255,0.08)' : (hasCustomLightSurface ? 'rgba(0,0,0,0.08)' : '#ECECEC'),
+        subtle: dark ? 'rgba(255,255,255,0.06)' : (hasCustomLightSurface ? 'rgba(0,0,0,0.045)' : '#F3F3F3'),
+        border: dark ? 'rgba(255,255,255,0.12)' : (hasCustomLightSurface ? 'rgba(0,0,0,0.11)' : '#E5E5E5'),
         /** Solid brand fill paired with onBrand text on primary buttons. */
         brand: rawBrand,
         /** Accessible foreground text/icon color on top of `brand` across all accents and themes. */

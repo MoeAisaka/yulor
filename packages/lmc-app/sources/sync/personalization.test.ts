@@ -86,6 +86,25 @@ describe('device-local personalization compatibility', () => {
         expect(invalid.chatFontSize).toBeNull();
         expect(invalid.codeFontSize).toBeNull();
     });
+
+    it('normalizes and persists independent lightBackground and darkBackground hex values with safe fallback', () => {
+        const legacy = localSettingsParse({ personalization: { accent: 'green' } }).personalization;
+        expect(legacy.lightBackground).toBeNull();
+        expect(legacy.darkBackground).toBeNull();
+
+        const normalized = PersonalizationSchema.parse({ lightBackground: ' #d7e9e1 ', darkBackground: '18231e' });
+        expect(normalized.lightBackground).toBe('#D7E9E1');
+        expect(normalized.darkBackground).toBe('#18231E');
+
+        const shorthand = PersonalizationSchema.parse({ lightBackground: '#def', darkBackground: '#121' });
+        expect(shorthand.lightBackground).toBe('#DDEEFF');
+        expect(shorthand.darkBackground).toBe('#112211');
+
+        const corrupt = PersonalizationSchema.parse({ lightBackground: 'not-a-hex', darkBackground: '#12345' });
+        expect(corrupt.lightBackground).toBeNull();
+        expect(corrupt.darkBackground).toBeNull();
+        expect(matchingPersonalizationPreset(normalized)).toBe('custom');
+    });
 });
 
 it('persists code fonts independently and resolves live inheritance for every weight', () => {

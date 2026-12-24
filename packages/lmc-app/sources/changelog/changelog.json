@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.138 — 补全伸长猫咪系列五款九宫格无缝聊天气泡并将社区入口更名为「Yulor社区（产品反馈）」",
+  "latestTitle": "Yulor 2.10.139 — 浅色/深色分模式自定义应用背景色与护眼皮肤预设",
   "entries": [
+    {
+      "title": "Yulor 2.10.139 — 浅色/深色分模式自定义应用背景色与护眼皮肤预设",
+      "summary": "2026-12-24 · 在「设置 → 个性化 → 界面外观 → 颜色」中新增按浅色与深色模式独立生效的应用背景色自定义能力，支持一键切换护眼色皮肤与任意十六进制色值（纯前端 `lmc-app` 更新，零服务端、Agent CLI 与数据库变更）：（1）浅色/深色双模式独立持久化：在账号同步的 `personalization` 配置中新增 `lightBackground` 与 `darkBackground` 两项独立色值，自适应跟随系统或手动切换深浅色时自动加载对应背景皮肤，互不干扰；（2）内置护眼色预设与自定义取色器：强调色下方新增「背景」行，浅色模式内置「护眼绿（#D7E9E1）」「豆沙青」「暖纸米」「淡晴蓝」「柔冷灰」五款护眼预设，深色模式内置「护眼深绿（#18231E）」「暖墨炭」「午夜蓝灰」「深紫雾」「柔石墨」五款低眩光深色预设，同时提供系统取色盘、`#RRGGBB` 输入框与一键恢复默认；（3）全站层级派生与 WCAG AA 可读性守卫：从所选背景色自动派生同色系主画布、顶部栏、分组底色、输入框、分割线、滚动渐变与半透明组件边界，并对异常明度做安全区间保护，保证正文、次要文本与链接强调色在任意自定义背景上均满足 WCAG AA（≥ 4.5）可读对比度。",
+      "markdown": "- **浅色/深色分模式背景色数据结构与全站层级派生（`lmc-app/sources/sync/{personalization,personalizationPalette}.ts` + `components/lmc/{PersonalizationRuntime.tsx,lmcColors.ts}` + `app/(app)/settings/appearance.tsx`）**：\n  - 在 `PersonalizationSchema` 中新增可为空的规范化十六进制字段 `lightBackground` / `darkBackground`（老配置无痛默认 `null`，支持 `#RGB` / `#RRGGBB` 规范化与单字段损坏兜底），内置亮/暗各 5 款护眼预设。\n  - `personalizationPalette` 基于所选背景色派生同色系 `surface`、`surfaceHigh`、`surfaceHighest`、`surfacePressed`、`surfaceSelected`、`groupped.background`、`header.background`、`input.background`、`divider` 与 `glass` 层级；`PersonalizationRuntime` 同步写入 `--colors-surface` 确保页面底色与输入框底部渐变严丝合缝；`lmcColors` 在自定义浅色背景下改用柔和半透明中性叠层（保持默认白底与终端 TUI 预设不变）。\n  - 加入亮/暗安全明度区间与 WCAG AA（≥ 4.5）对比度保护，确保正常护眼色原样生效、极端色值自动防融字，且状态/权限/差异语义色完全不受影响。\n- **设置页「背景」自定义色板与 11 语言本地化（`lmc-app/sources/components/lmc/settings/PersonalizationSettings.tsx` + `text/_default.ts` + `text/translations/*.ts`）**：\n  - 在强调色下方新增「背景」设置行与展开色板：实时展示当前模式色块与色值、另一模式已存色值提示、一键护眼预设胶囊、防抖取色盘、`#RRGGBB` 输入框（支持 Esc 取消还原）与一键恢复默认，同步补齐全部 11 套语言包文案。\n- **验证**：`lmc-app`（`tsc --noEmit` + 个性化/调色板/设置面板/颜色/配置兼容/多语言/圆角/性能守卫全量回归测试全绿）、跨模型独立 Code Review 复核收口、真浏览器亮暗双模式与自适应切换实测及隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.138 — 补全伸长猫咪系列五款九宫格无缝聊天气泡并将社区入口更名为「Yulor社区（产品反馈）」",
       "summary": "2026-12-24 · 补齐积分商店热门「伸长猫咪」无缝九宫格气泡全套五款，并明确社区菜单入口的产品反馈定位（`lmc-server` + `lmc-app` 同步更新，零 Agent CLI 改动与零数据库迁移）：（1）新增三款九宫格无接缝伸长猫咪气泡（`lmc-server` + `lmc-app`）：在原有「伸长橘猫」「伸长暹罗猫」基础上补齐「伸长灰条猫」「伸长小橘猫」「伸长奶牛猫」三款全新气泡皮肤，延续统一 500 积分定价；每款均提供亮/暗双模式独立精修透明 WebP 素材与像素级无接缝九宫格边界，其中「伸长奶牛猫」深炭猫身配高对比纯白正文并在暗黑模式下叠加柔亮外描边防融底，确保任意短句与多行长段均不变形、不压头尾与四爪；（2）社区入口文案清晰化（`lmc-app`）：将账户菜单与弹窗标题中的「Yulor 社区」全语言同步更名为「Yulor社区（产品反馈）」（英文等语种为 `Yulor Community (Feedback)`），方便成员一眼定位反馈与交流入口。",

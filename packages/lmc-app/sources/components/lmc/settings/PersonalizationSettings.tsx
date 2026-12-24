@@ -1,6 +1,7 @@
 import { UI_FONT_CHOICES, CODE_FONT_CHOICES, FONT_HINT_KEYS, codeAssetFont, type AssetFont } from '@/sync/personalizationFonts';
 import * as React from 'react';
 import { View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -19,15 +20,20 @@ import {
     MIN_CHAT_FONT_SIZE,
     MIN_CODE_FONT_SIZE,
     PERSONALIZATION_PRESETS,
+    SURFACE_BACKGROUND_PRESETS,
     TEXT_SIZE_PRESET_PX,
     accentColors,
     clampChatFontSize,
     clampCodeFontSize,
+    defaultSurfaceSwatch,
     matchingPersonalizationPreset,
+    normalizeSurfaceBackgroundHex,
     personalizationMetrics,
     type Personalization,
     type PersonalizationPreset,
 } from '@/sync/personalization';
+import { resolveModeSafeBackground } from '@/sync/personalizationPalette';
+import { lmcColors } from '../lmcColors';
 import { saveMyHonorCosmetics, useHonorDirectory, useOwnHonorBubble } from '@/sync/useMemberHonors';
 import { requestCommunityTab } from '../honors/communityTabRequest';
 import { honorCopy } from '../honors/honorCopy';
@@ -172,6 +178,357 @@ function BubbleLink({ testID, label, onPress }: { testID: string; label: string;
     );
 }
 
+function SurfaceBackgroundSetting({
+    value,
+    onChange,
+}: {
+    value: Personalization;
+    onChange: (key: 'lightBackground' | 'darkBackground', next: string | null) => void;
+}) {
+    const { theme } = useUnistyles();
+    const dark = Boolean(theme.dark);
+    const mode = dark ? 'dark' : 'light';
+    const field: 'lightBackground' | 'darkBackground' = dark ? 'darkBackground' : 'lightBackground';
+    const otherField: 'lightBackground' | 'darkBackground' = dark ? 'lightBackground' : 'darkBackground';
+    const activeHex = value[field];
+    const otherHex = value[otherField];
+    const resolved = resolveModeSafeBackground(activeHex, dark);
+    const otherResolved = resolveModeSafeBackground(otherHex, !dark);
+    const presets = SURFACE_BACKGROUND_PRESETS[mode];
+    const defaultSwatch = defaultSurfaceSwatch(dark);
+    const activeSwatch = resolved?.hex ?? defaultSwatch;
+    const brand = lmcColors(theme);
+
+    const [open, setOpen] = React.useState(false);
+    const [draft, setDraft] = React.useState(activeHex ?? '');
+    const skipBlurCommitRef = React.useRef(false);
+    const focusStartHexRef = React.useRef<string | null>(activeHex);
+    const colorDebounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingColorRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        setDraft(activeHex ?? '');
+    }, [activeHex, mode]);
+    React.useEffect(() => () => {
+        if (colorDebounceRef.current) clearTimeout(colorDebounceRef.current);
+    }, []);
+
+    const commitColorPicker = React.useCallback((next: string, immediate = false) => {
+        if (colorDebounceRef.current) {
+            clearTimeout(colorDebounceRef.current);
+            colorDebounceRef.current = null;
+        }
+        if (immediate) {
+            pendingColorRef.current = null;
+            if (next !== activeHex) onChange(field, next);
+            return;
+        }
+        pendingColorRef.current = next;
+        colorDebounceRef.current = setTimeout(() => {
+            colorDebounceRef.current = null;
+            const pending = pendingColorRef.current;
+            pendingColorRef.current = null;
+            if (pending && pending !== activeHex) onChange(field, pending);
+        }, 70);
+    }, [activeHex, field, onChange]);
+
+    const commitDraft = React.useCallback((raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            if (activeHex !== null) onChange(field, null);
+            setDraft('');
+            return;
+        }
+        const normalized = normalizeSurfaceBackgroundHex(trimmed);
+        if (normalized) {
+            if (normalized !== activeHex) onChange(field, normalized);
+            setDraft(normalized);
+        } else {
+            setDraft(activeHex ?? '');
+        }
+    }, [activeHex, field, onChange]);
+
+    const triggerLabel = resolved ? resolved.hex : t('personalization.backgroundDefault');
+    const currentModeLabel = dark ? t('personalization.backgroundModeDark') : t('personalization.backgroundModeLight');
+    const otherModeLabel = dark ? t('personalization.backgroundModeLight') : t('personalization.backgroundModeDark');
+
+    return (
+        <>
+            <Item
+                title={t('personalization.background')}
+                subtitle={t('personalization.backgroundHint')}
+                subtitleLines={2}
+                showChevron={false}
+                showDivider={!open}
+                rightElement={
+                    <Pressable
+                        testID="personalization-background-trigger"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('personalization.background')}
+                        accessibilityState={{ expanded: open }}
+                        onPress={() => setOpen((prev) => !prev)}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 8,
+                            minHeight: 34,
+                            paddingHorizontal: 12,
+                            paddingVertical: 6,
+                            borderRadius: 10,
+                            borderWidth: 1,
+                            borderColor: open ? brand.brandBorder : theme.colors.divider,
+                            backgroundColor: open ? brand.brandSoft : theme.colors.surfaceHigh,
+                            opacity: pressed ? 0.78 : 1,
+                        })}
+                    >
+                        <View
+                            style={{
+                                width: 16,
+                                height: 16,
+                                borderRadius: 8,
+                                backgroundColor: activeSwatch,
+                                borderWidth: 1,
+                                borderColor: theme.colors.divider,
+                            }}
+                        />
+                        <Text
+                            style={{
+                                fontSize: 13,
+                                lineHeight: 18,
+                                fontWeight: '500',
+                                color: theme.colors.text,
+                                fontVariant: ['tabular-nums'],
+                            }}
+                        >
+                            {triggerLabel}
+                        </Text>
+                        <Ionicons
+                            name={open ? 'chevron-up' : 'chevron-down'}
+                            size={14}
+                            color={theme.colors.textSecondary}
+                        />
+                    </Pressable>
+                }
+            />
+            {open ? (
+                <View
+                    testID="personalization-background-tray"
+                    style={{
+                        paddingHorizontal: 16,
+                        paddingTop: 4,
+                        paddingBottom: 14,
+                        gap: 10,
+                        borderBottomWidth: 1,
+                        borderBottomColor: theme.colors.divider,
+                    }}
+                >
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                            <View
+                                style={{
+                                    paddingHorizontal: 8,
+                                    paddingVertical: 2,
+                                    borderRadius: 6,
+                                    backgroundColor: brand.brandSoft,
+                                }}
+                            >
+                                <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: '600', color: brand.brandInk }}>
+                                    {currentModeLabel}
+                                </Text>
+                            </View>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                {t('personalization.backgroundModeNote')}
+                            </Text>
+                        </View>
+                        {otherResolved ? (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                <View
+                                    style={{
+                                        width: 10,
+                                        height: 10,
+                                        borderRadius: 5,
+                                        backgroundColor: otherResolved.hex,
+                                        borderWidth: 1,
+                                        borderColor: theme.colors.divider,
+                                    }}
+                                />
+                                <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                    {`${otherModeLabel} · ${otherResolved.hex}`}
+                                </Text>
+                            </View>
+                        ) : null}
+                    </View>
+
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        {presets.map((item) => {
+                            const selected = (item.hex === null && activeHex === null)
+                                || (item.hex !== null && activeHex === item.hex);
+                            const presetLabel = item.id === 'default'
+                                ? t('personalization.backgroundDefault')
+                                : label(item.id);
+                            return (
+                                <Pressable
+                                    key={item.id}
+                                    testID={`personalization-bg-preset-${item.id}`}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={presetLabel}
+                                    accessibilityState={{ selected }}
+                                    onPress={() => onChange(field, item.hex)}
+                                    style={({ pressed }) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 7,
+                                        minHeight: 34,
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 6,
+                                        borderRadius: 10,
+                                        borderWidth: 1,
+                                        borderColor: selected ? theme.colors.textLink : theme.colors.divider,
+                                        backgroundColor: selected ? brand.brandSoft : theme.colors.surfaceHigh,
+                                        opacity: pressed ? 0.78 : 1,
+                                    })}
+                                >
+                                    <View
+                                        style={{
+                                            width: 15,
+                                            height: 15,
+                                            borderRadius: 8,
+                                            backgroundColor: item.swatch,
+                                            borderWidth: 1,
+                                            borderColor: theme.colors.divider,
+                                        }}
+                                    />
+                                    <Text
+                                        style={{
+                                            fontSize: 12,
+                                            lineHeight: 16,
+                                            fontWeight: selected ? '600' : '500',
+                                            color: selected ? theme.colors.textLink : theme.colors.text,
+                                        }}
+                                    >
+                                        {presetLabel}
+                                    </Text>
+                                </Pressable>
+                            );
+                        })}
+                    </View>
+
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                            {t('personalization.backgroundCustomHex')}
+                        </Text>
+                        <input
+                            data-testid="personalization-bg-color-input"
+                            type="color"
+                            aria-label={t('personalization.backgroundCustomHex')}
+                            value={activeSwatch}
+                            onChange={(e) => {
+                                const next = normalizeSurfaceBackgroundHex(e.target.value);
+                                if (next) {
+                                    setDraft(next);
+                                    commitColorPicker(next, false);
+                                }
+                            }}
+                            onBlur={(e) => {
+                                const next = pendingColorRef.current ?? normalizeSurfaceBackgroundHex(e.target.value);
+                                if (next) commitColorPicker(next, true);
+                            }}
+                            style={{
+                                width: 32,
+                                height: 32,
+                                padding: 2,
+                                borderRadius: 8,
+                                border: `1px solid ${theme.colors.divider}`,
+                                background: 'transparent',
+                                cursor: 'pointer',
+                            }}
+                        />
+                        <input
+                            data-testid="personalization-bg-hex-input"
+                            type="text"
+                            maxLength={7}
+                            spellCheck={false}
+                            aria-label={t('personalization.backgroundCustomHex')}
+                            placeholder={presets[1]?.swatch ?? defaultSwatch}
+                            value={draft}
+                            onFocus={() => {
+                                skipBlurCommitRef.current = false;
+                                focusStartHexRef.current = activeHex;
+                            }}
+                            onChange={(e) => {
+                                const raw = e.target.value.replace(/[^#0-9a-fA-F]/g, '').slice(0, 7);
+                                setDraft(raw);
+                                if (/^#?[0-9a-fA-F]{6}$/.test(raw)) {
+                                    const next = normalizeSurfaceBackgroundHex(raw);
+                                    if (next && next !== activeHex) onChange(field, next);
+                                }
+                            }}
+                            onBlur={() => {
+                                if (skipBlurCommitRef.current) {
+                                    skipBlurCommitRef.current = false;
+                                    return;
+                                }
+                                commitDraft(draft);
+                            }}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                    commitDraft(draft);
+                                    (e.currentTarget as HTMLInputElement).blur();
+                                } else if (e.key === 'Escape') {
+                                    skipBlurCommitRef.current = true;
+                                    const revertTo = focusStartHexRef.current;
+                                    setDraft(revertTo ?? '');
+                                    if (revertTo !== activeHex) onChange(field, revertTo);
+                                    (e.currentTarget as HTMLInputElement).blur();
+                                }
+                            }}
+                            style={{
+                                width: 96,
+                                height: 32,
+                                padding: '0 10px',
+                                borderRadius: 8,
+                                border: `1px solid ${theme.colors.divider}`,
+                                background: theme.colors.surfaceHigh,
+                                color: theme.colors.text,
+                                fontSize: 13,
+                                fontWeight: 500,
+                                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                                outline: 'none',
+                            }}
+                        />
+                        {activeHex !== null ? (
+                            <Pressable
+                                testID="personalization-bg-reset"
+                                accessibilityRole="button"
+                                accessibilityLabel={t('personalization.backgroundReset')}
+                                onPress={() => onChange(field, null)}
+                                style={({ pressed }) => ({
+                                    minHeight: 32,
+                                    paddingHorizontal: 10,
+                                    borderRadius: 8,
+                                    borderWidth: 1,
+                                    borderColor: theme.colors.divider,
+                                    justifyContent: 'center',
+                                    opacity: pressed ? 0.72 : 1,
+                                })}
+                            >
+                                <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: '600', color: theme.colors.textSecondary }}>
+                                    {t('personalization.backgroundReset')}
+                                </Text>
+                            </Pressable>
+                        ) : null}
+                    </View>
+
+                    {resolved?.clamped ? (
+                        <Text testID="personalization-bg-clamped-note" style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                            {t('personalization.backgroundClamped')}
+                        </Text>
+                    ) : null}
+                </View>
+            ) : null}
+        </>
+    );
+}
+
 type LabelKey = keyof typeof import('@/text/_default').en.personalization;
 const label = (key: LabelKey) => t(`personalization.${key}`);
 
@@ -252,7 +609,7 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
         void loadUIFont(asset).then(publish, () => publish('fallback'));
     };
     const option = <T extends keyof typeof import('@/text/_default').en.personalization>(key: T): SelectOption<T> => ({ value: key, label: label(key) });
-    const row = <K extends Exclude<keyof Personalization, 'chatFontSize' | 'codeFontSize'>>(key: K, options: SelectOption<Personalization[K]>[], subtitle?: string) => (
+    const row = <K extends Exclude<keyof Personalization, 'chatFontSize' | 'codeFontSize' | 'lightBackground' | 'darkBackground'>>(key: K, options: SelectOption<Personalization[K]>[], subtitle?: string) => (
         <Item key={key} title={label(key)} subtitle={subtitle} subtitleLines={key === 'uiFont' || key === 'codeFont' ? 0 : 2} showChevron={false}
             rightElement={<SettingsSelect title={label(key)} value={value[key]} options={options} onChange={next => { if (key === 'uiFont' || key === 'codeFont') chooseFont(key, next as Personalization['uiFont' | 'codeFont']); else update(key, next); }} />} />
     );
@@ -347,6 +704,7 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
         </ItemGroup>
         <ItemGroup title={t('personalization.colors')}>
             {row('accent', (Object.keys(accentColors) as Personalization['accent'][]).map(key => ({ ...option(key), leading: <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: accentColors[key][theme.dark ? 'dark' : 'light'] }} /> })))}
+            <SurfaceBackgroundSetting value={value} onChange={(field, next) => update(field, next)} />
             {colors}
             {communityConfig.honorsEnabled && (equippedBubble || communityConfig.pointsShopEnabled) ? (
                 <View testID="personalization-bubble-status" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 10 }}>

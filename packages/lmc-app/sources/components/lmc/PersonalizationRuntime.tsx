@@ -47,6 +47,7 @@ function applyWebPersonalizationCssVars(
     const palette = personalizationPalette(isDark ? darkTheme : lightTheme, value);
     const glow = ACCENT_GLOW_RGB[value.accent] ?? ACCENT_GLOW_RGB.blue;
     root.style.colorScheme = isDark ? 'dark' : 'light';
+    root.style.setProperty('--colors-surface', palette.surface);
     root.style.setProperty('--lmc-prose-text', palette.text);
     root.style.setProperty('--lmc-prose-text-secondary', palette.textSecondary);
     root.style.setProperty('--lmc-scrollbar-thumb', isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(15, 23, 42, 0.22)');

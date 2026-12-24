@@ -3,15 +3,30 @@ import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { store, loadUIFont, clearUIFontRetryCooldown } = vi.hoisted(() => ({
+const { store, loadUIFont, clearUIFontRetryCooldown, themeState } = vi.hoisted(() => ({
     store: { value: null as any, setValue: vi.fn() },
     loadUIFont: vi.fn(),
     clearUIFontRetryCooldown: vi.fn(),
+    themeState: { dark: false },
 }));
 
 vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('react-native-unistyles', () => ({
-    useUnistyles: () => ({ theme: { dark: false, personalization: { messageGap: 8 }, colors: {} } }),
+    useUnistyles: () => ({
+        theme: {
+            dark: themeState.dark,
+            personalization: { messageGap: 8 },
+            colors: {
+                text: themeState.dark ? '#ffffff' : '#000000',
+                textSecondary: '#666666',
+                textLink: '#0060F0',
+                divider: '#e0e0e0',
+                surface: themeState.dark ? '#212121' : '#ffffff',
+                surfaceHigh: themeState.dark ? '#171717' : '#f8f8f8',
+            },
+        },
+    }),
 }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
@@ -147,5 +162,65 @@ describe('the bubble in the live preview', () => {
         const ui = render();
         expect(ui.ids('personalization-bubble-status')).toHaveLength(0);
         expect(ui.tree.root.findByType('BubbleShell').props.bubble).toBeNull();
+    });
+});
+
+describe('per-mode surface background picker', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        themeState.dark = false;
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        vi.stubGlobal('document', { documentElement: { dataset: {} } });
+        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() });
+        store.value = { ...Object.values(PERSONALIZATION_PRESETS)[0], lightBackground: null, darkBackground: null };
+    });
+    afterEach(() => {
+        themeState.dark = false;
+        vi.unstubAllGlobals();
+    });
+
+    it('lets light mode pick the eye-care green preset and edit custom hex without touching dark mode', () => {
+        let tree: any;
+        act(() => { tree = create(React.createElement(PersonalizationSettings, { onReset: vi.fn(), colors: null })); });
+        const trigger = tree.root.findByProps({ testID: 'personalization-background-trigger' });
+        act(() => { trigger.props.onPress(); });
+
+        const greenPreset = tree.root.findByProps({ testID: 'personalization-bg-preset-bgEyeCareGreen' });
+        act(() => { greenPreset.props.onPress(); });
+        expect(store.setValue).toHaveBeenLastCalledWith(expect.objectContaining({ lightBackground: '#D7E9E1', darkBackground: null }));
+
+        const hexInput = tree.root.findByProps({ 'data-testid': 'personalization-bg-hex-input' });
+        act(() => { hexInput.props.onChange({ target: { value: '#c7edcc' } }); });
+        expect(store.setValue).toHaveBeenLastCalledWith(expect.objectContaining({ lightBackground: '#C7EDCC', darkBackground: null }));
+        act(() => tree.unmount());
+    });
+
+    it('writes darkBackground independently when active theme is dark and supports resetting', () => {
+        themeState.dark = true;
+        store.value = { ...Object.values(PERSONALIZATION_PRESETS)[0], lightBackground: '#D7E9E1', darkBackground: '#18231E' };
+        let tree: any;
+        act(() => { tree = create(React.createElement(PersonalizationSettings, { onReset: vi.fn(), colors: null })); });
+        act(() => { tree.root.findByProps({ testID: 'personalization-background-trigger' }).props.onPress(); });
+
+        const resetBtn = tree.root.findByProps({ testID: 'personalization-bg-reset' });
+        act(() => { resetBtn.props.onPress(); });
+        expect(store.setValue).toHaveBeenLastCalledWith(expect.objectContaining({ lightBackground: '#D7E9E1', darkBackground: null }));
+        act(() => tree.unmount());
+    });
+
+    it('cancels hex input edits cleanly on Escape without committing on blur', () => {
+        store.value = { ...Object.values(PERSONALIZATION_PRESETS)[0], lightBackground: '#D7E9E1', darkBackground: null };
+        let tree: any;
+        act(() => { tree = create(React.createElement(PersonalizationSettings, { onReset: vi.fn(), colors: null })); });
+        act(() => { tree.root.findByProps({ testID: 'personalization-background-trigger' }).props.onPress(); });
+
+        const hexInput = tree.root.findByProps({ 'data-testid': 'personalization-bg-hex-input' });
+        act(() => { hexInput.props.onFocus(); });
+        act(() => { hexInput.props.onChange({ target: { value: '' } }); });
+        const blur = vi.fn(() => hexInput.props.onBlur());
+        act(() => { hexInput.props.onKeyDown({ key: 'Escape', currentTarget: { blur } }); });
+        expect(blur).toHaveBeenCalledTimes(1);
+        expect(store.setValue).not.toHaveBeenCalled();
+        act(() => tree.unmount());
     });
 });

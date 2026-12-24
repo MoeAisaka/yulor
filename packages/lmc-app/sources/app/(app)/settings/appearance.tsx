@@ -3,6 +3,7 @@ import { AiPersonalizationPane } from '@/components/lmc/settings/AiPersonalizati
 import { useSetting, useSettingMutable } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { personalizationDefaults } from '@/sync/personalization';
+import { personalizationPalette } from '@/sync/personalizationPalette';
 import { settingsDefaults } from '@/sync/settings';
 import { Item } from '@/components/Item';
 import { Switch } from '@/components/Switch';
@@ -110,6 +111,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
     const [userMessageBubbleColor, setUserMessageBubbleColor] = useSettingMutable('userMessageBubbleColor');
     const [showUserMessageAvatar, setShowUserMessageAvatar] = useSettingMutable('showUserMessageAvatar');
     const [themePreference, setThemePreference] = useSettingMutable('themePreference');
+    const personalization = useSetting('personalization');
 
     const displayBubbleColor = normalizeUserMessageBubbleColor(userMessageBubbleColor);
 
@@ -119,7 +121,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
         { value: 'dark', label: t('settingsAppearance.themeOptions.dark'), description: t('settingsAppearance.themeDescriptions.dark') },
     ];
 
-    const applyTheme = (nextTheme: ThemePreference) => {
+    const applyTheme = (nextTheme: ThemePreference, nextPersonalization = personalization) => {
         setThemePreference(nextTheme);
 
         // Keep the NATIVE appearance in step: SwiftUI menus, the keyboard, and
@@ -131,13 +133,13 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
         if (nextTheme === 'adaptive') {
             UnistylesRuntime.setAdaptiveThemes(true);
             const systemTheme = Appearance.getColorScheme();
-            const color = systemTheme === 'dark' ? darkTheme.colors.groupped.background : lightTheme.colors.groupped.background;
+            const color = personalizationPalette(systemTheme === 'dark' ? darkTheme : lightTheme, nextPersonalization).groupped.background;
             UnistylesRuntime.setRootViewBackgroundColor(color);
             SystemUI.setBackgroundColorAsync(color);
         } else {
             UnistylesRuntime.setAdaptiveThemes(false);
             UnistylesRuntime.setTheme(nextTheme);
-            const color = nextTheme === 'dark' ? darkTheme.colors.groupped.background : lightTheme.colors.groupped.background;
+            const color = personalizationPalette(nextTheme === 'dark' ? darkTheme : lightTheme, nextPersonalization).groupped.background;
             UnistylesRuntime.setRootViewBackgroundColor(color);
             SystemUI.setBackgroundColorAsync(color);
         }
@@ -214,7 +216,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
                                     showUserMessageAvatar: settingsDefaults.showUserMessageAvatar,
                                     seasonalSkinPreference: settingsDefaults.seasonalSkinPreference,
                                 });
-                                applyTheme('adaptive');
+                                applyTheme('adaptive', personalizationDefaults);
                             }}
                             colors={bubbleControl}
                         /> : (

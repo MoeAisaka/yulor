@@ -18,6 +18,67 @@ export function clampCodeFontSize(value: number): number {
     return Math.max(MIN_CODE_FONT_SIZE, Math.min(MAX_CODE_FONT_SIZE, Math.round(value)));
 }
 
+const SURFACE_HEX_RE = /^#?[0-9a-fA-F]{6}$/;
+const SURFACE_SHORT_HEX_RE = /^#?[0-9a-fA-F]{3}$/;
+
+/** Normalizes a #RRGGBB (or #RGB) hex color to uppercase #RRGGBB, or null when empty/invalid. */
+export function normalizeSurfaceBackgroundHex(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (SURFACE_HEX_RE.test(trimmed)) {
+        const body = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+        return `#${body.toUpperCase()}`;
+    }
+    if (SURFACE_SHORT_HEX_RE.test(trimmed)) {
+        const body = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+        return `#${body.split('').map((c) => c + c).join('').toUpperCase()}`;
+    }
+    return null;
+}
+
+export type SurfaceBackgroundPresetId =
+    | 'default'
+    | 'bgEyeCareGreen'
+    | 'bgBeanGreen'
+    | 'bgWarmPaper'
+    | 'bgSoftSky'
+    | 'bgSoftStone'
+    | 'bgDeepPine'
+    | 'bgWarmCharcoal'
+    | 'bgMidnightSlate'
+    | 'bgDeepPlum'
+    | 'bgSoftGraphite';
+
+export interface SurfaceBackgroundPreset {
+    readonly id: SurfaceBackgroundPresetId;
+    readonly hex: string | null;
+    readonly swatch: string;
+}
+
+export const SURFACE_BACKGROUND_PRESETS: Record<'light' | 'dark', readonly SurfaceBackgroundPreset[]> = {
+    light: [
+        { id: 'default', hex: null, swatch: '#FFFFFF' },
+        { id: 'bgEyeCareGreen', hex: '#D7E9E1', swatch: '#D7E9E1' },
+        { id: 'bgBeanGreen', hex: '#DCECE2', swatch: '#DCECE2' },
+        { id: 'bgWarmPaper', hex: '#F5EFE0', swatch: '#F5EFE0' },
+        { id: 'bgSoftSky', hex: '#E6EFF8', swatch: '#E6EFF8' },
+        { id: 'bgSoftStone', hex: '#ECEEF2', swatch: '#ECEEF2' },
+    ],
+    dark: [
+        { id: 'default', hex: null, swatch: '#212121' },
+        { id: 'bgDeepPine', hex: '#18231E', swatch: '#18231E' },
+        { id: 'bgWarmCharcoal', hex: '#221F1C', swatch: '#221F1C' },
+        { id: 'bgMidnightSlate', hex: '#171D28', swatch: '#171D28' },
+        { id: 'bgDeepPlum', hex: '#1E1A26', swatch: '#1E1A26' },
+        { id: 'bgSoftGraphite', hex: '#26282B', swatch: '#26282B' },
+    ],
+};
+
+export function defaultSurfaceSwatch(dark: boolean): string {
+    return dark ? SURFACE_BACKGROUND_PRESETS.dark[0].swatch : SURFACE_BACKGROUND_PRESETS.light[0].swatch;
+}
+
 // Device-local presentation only. Never sent to an Agent or used as execution settings.
 export const PersonalizationSchema = z.object({
     chrome: z.enum(['standard', 'terminal']).catch('standard'),
@@ -30,6 +91,14 @@ export const PersonalizationSchema = z.object({
     codeFontSize: z.number().int().min(MIN_CODE_FONT_SIZE).max(MAX_CODE_FONT_SIZE).nullable().catch(null),
     lineHeight: z.enum(['compact', 'normal', 'relaxed']).catch('normal'),
     accent: z.enum(['blue', 'green', 'purple', 'rose', 'amber']).catch('blue'),
+    lightBackground: z.preprocess(
+        (v) => (v === null || v === undefined || v === '' ? null : normalizeSurfaceBackgroundHex(v)),
+        z.string().regex(/^#[0-9A-F]{6}$/).nullable(),
+    ).catch(null),
+    darkBackground: z.preprocess(
+        (v) => (v === null || v === undefined || v === '' ? null : normalizeSurfaceBackgroundHex(v)),
+        z.string().regex(/^#[0-9A-F]{6}$/).nullable(),
+    ).catch(null),
     density: z.enum(['compact', 'comfortable']).catch('comfortable'),
     sidebarWidth: z.enum(['narrow', 'normal', 'wide']).catch('normal'),
     contentWidth: z.enum(['reading', 'standard']).catch('standard'),
@@ -66,6 +135,8 @@ export function personalizationMetrics(value: Personalization) {
     const codeScale = codeFontSize / BASE_CODE_FONT_SIZE;
     return {
         accent: value.accent,
+        hasCustomLightBackground: value.lightBackground !== null,
+        hasCustomDarkBackground: value.darkBackground !== null,
         textScale,
         chatFontSize,
         codeScale,
