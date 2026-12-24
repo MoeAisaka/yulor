@@ -68,14 +68,22 @@ describe('honors catalog, store, and routes', () => {
         rmSync(dir, { recursive: true, force: true });
     });
 
-    function createApp(opts?: { withLeaderboardSync?: boolean }) {
+    function createApp(opts?: {
+        withLeaderboardSync?: boolean;
+        onWorkshopSubmitted?: (input: any) => void;
+        onWorkshopReviewed?: (input: any) => void;
+        onWorkshopRoyaltyEarned?: (input: any) => void;
+    }) {
         const app = Fastify();
         const verifyToken = async (token: string) => {
             if (token === 'group-session') {
                 return { userId: 'acct_alice', kind: 'session', extras: { sessionId: 's2', machineId: 'm1', botMode: 'group' } };
             }
             if (token === 'member-session') {
-                return { userId: 'acct_alice', kind: 'session' };
+                return { userId: 'acct_alice', kind: 'session', extras: { sessionId: 's1', machineId: 'm1' } };
+            }
+            if (token === 'admin-session') {
+                return { userId: 'acct_admin', kind: 'session', extras: { sessionId: 's3', machineId: 'm1' } };
             }
             if (ROLES[token]) return { userId: token, kind: 'web' };
             return null;
@@ -121,6 +129,9 @@ describe('honors catalog, store, and routes', () => {
             loadAccountRole,
             listMembers: async () => MEMBERS,
             ensureSynced,
+            onWorkshopSubmitted: opts?.onWorkshopSubmitted,
+            onWorkshopReviewed: opts?.onWorkshopReviewed,
+            onWorkshopRoyaltyEarned: opts?.onWorkshopRoyaltyEarned,
             now: () => NOW,
         });
         return app;
@@ -532,6 +543,7 @@ describe('honors catalog, store, and routes', () => {
         expect(redeemRes.statusCode).toBe(200);
         expect(redeemRes.json().wallet).toEqual({
             earnedPoints: aliceAllBefore.totalPoints,
+            royaltyPoints: 0,
             spentPoints: STANDARD_SHOP_ITEM_COST,
             availablePoints: aliceAllBefore.totalPoints - STANDARD_SHOP_ITEM_COST,
         });
@@ -878,7 +890,7 @@ describe('honors catalog, store, and routes', () => {
         expect(title1.statusCode).toBe(200);
         expect(title1.json().replaced).toBe(false);
         expect(title1.json().cost).toBe(1000);
-        expect(title1.json().wallet).toEqual({ earnedPoints: 4500, spentPoints: 1000, availablePoints: 3500 });
+        expect(title1.json().wallet).toEqual({ earnedPoints: 4500, royaltyPoints: 0, spentPoints: 1000, availablePoints: 3500 });
         expect(title1.json().cosmetics.title).toEqual({ id: 'title:member_custom', zh: '全栈搬砖战神', en: '全栈搬砖战神' });
 
         // Accidental identical resubmit -> 409 without charging points
@@ -900,7 +912,7 @@ describe('honors catalog, store, and routes', () => {
         });
         expect(title2.statusCode).toBe(200);
         expect(title2.json().replaced).toBe(true);
-        expect(title2.json().wallet).toEqual({ earnedPoints: 4500, spentPoints: 2000, availablePoints: 2500 });
+        expect(title2.json().wallet).toEqual({ earnedPoints: 4500, royaltyPoints: 0, spentPoints: 2000, availablePoints: 2500 });
         expect(title2.json().cosmetics.title).toEqual({ id: 'title:member_custom', zh: '需求终结者', en: '需求终结者' });
 
         // Spoofed SVG disguised as PNG for custom banner -> rejected 400 without deducting points
@@ -922,7 +934,7 @@ describe('honors catalog, store, and routes', () => {
         });
         expect(banner1.statusCode).toBe(200);
         expect(banner1.json().replaced).toBe(false);
-        expect(banner1.json().wallet).toEqual({ earnedPoints: 4500, spentPoints: 3000, availablePoints: 1500 });
+        expect(banner1.json().wallet).toEqual({ earnedPoints: 4500, royaltyPoints: 0, spentPoints: 3000, availablePoints: 1500 });
         expect(banner1.json().cosmetics.bannerId).toBe('banner:member_custom');
         const banner1Url = banner1.json().customBanner.assetUrl as string;
         expect(banner1Url).toMatch(/^\/v1\/lmc\/honors\/assets\/[a-f0-9]{32}\.png$/);
@@ -955,7 +967,7 @@ describe('honors catalog, store, and routes', () => {
         });
         expect(banner2.statusCode).toBe(200);
         expect(banner2.json().replaced).toBe(true);
-        expect(banner2.json().wallet).toEqual({ earnedPoints: 4500, spentPoints: 4000, availablePoints: 500 });
+        expect(banner2.json().wallet).toEqual({ earnedPoints: 4500, royaltyPoints: 0, spentPoints: 4000, availablePoints: 500 });
         const banner2Url = banner2.json().customBanner.assetUrl as string;
         expect(banner2Url).toMatch(/\.gif$/);
         const oldGone = await app.inject({ method: 'GET', url: banner1Url, headers: { authorization: 'Bearer acct_bob' } });
@@ -1091,7 +1103,7 @@ describe('honors catalog, store, and routes', () => {
             payload: { itemId: 'shop_item:bubble_aurora_glass', autoEquip: true },
         });
         expect(redeemBuiltin.statusCode).toBe(200);
-        expect(redeemBuiltin.json().wallet).toEqual({ earnedPoints: 4000, spentPoints: STANDARD_SHOP_BUBBLE_COST, availablePoints: 4000 - STANDARD_SHOP_BUBBLE_COST });
+        expect(redeemBuiltin.json().wallet).toEqual({ earnedPoints: 4000, royaltyPoints: 0, spentPoints: STANDARD_SHOP_BUBBLE_COST, availablePoints: 4000 - STANDARD_SHOP_BUBBLE_COST });
         expect(redeemBuiltin.json().cosmetics.bubbleId).toBe('bubble:shop_aurora_glass');
         expect(redeemBuiltin.json().cosmetics.bubbleAssetUrl).toBeNull();
 
@@ -1231,6 +1243,7 @@ describe('honors catalog, store, and routes', () => {
         expect(personal1.json().cost).toBe(1000);
         expect(personal1.json().wallet).toEqual({
             earnedPoints: 4000,
+            royaltyPoints: 0,
             spentPoints: STANDARD_SHOP_BUBBLE_COST + 1000,
             availablePoints: 4000 - STANDARD_SHOP_BUBBLE_COST - 1000,
         });
@@ -1353,7 +1366,7 @@ describe('honors catalog, store, and routes', () => {
             payload: { itemId: 'shop_item:frame_qq_frog_slacking', autoEquip: true },
         });
         expect(buyFrog.statusCode).toBe(200);
-        expect(buyFrog.json().wallet).toEqual({ earnedPoints: 2000, spentPoints: 300, availablePoints: 1700 });
+        expect(buyFrog.json().wallet).toEqual({ earnedPoints: 2000, royaltyPoints: 0, spentPoints: 300, availablePoints: 1700 });
         expect(buyFrog.json().cosmetics.frameId).toBe('shop:frame_qq_frog_slacking');
 
         const buyCat = await app.inject({
@@ -1363,7 +1376,7 @@ describe('honors catalog, store, and routes', () => {
             payload: { itemId: 'shop_item:bubble_stretch_orange_cat', autoEquip: true },
         });
         expect(buyCat.statusCode).toBe(200);
-        expect(buyCat.json().wallet).toEqual({ earnedPoints: 2000, spentPoints: 800, availablePoints: 1200 });
+        expect(buyCat.json().wallet).toEqual({ earnedPoints: 2000, royaltyPoints: 0, spentPoints: 800, availablePoints: 1200 });
         expect(buyCat.json().cosmetics.bubbleId).toBe('bubble:shop_stretch_orange_cat');
 
         const dir = await app.inject({ method: 'GET', url: '/v1/lmc/honors/directory', headers: { authorization: 'Bearer acct_bob' } });
@@ -1372,6 +1385,310 @@ describe('honors catalog, store, and routes', () => {
             equippedFrameId: 'shop:frame_qq_frog_slacking',
             equippedBubbleId: 'bubble:shop_stretch_orange_cat',
         });
+
+        await app.close();
+    });
+
+    it('supports Creative Workshop MCP lifecycle: submit, private pending assets, admin review, 20% spendable-only royalties, withdraw & clawback', async () => {
+        const submittedEvents: any[] = [];
+        const reviewedEvents: any[] = [];
+        const royaltyEvents: any[] = [];
+        const app = createApp({
+            withLeaderboardSync: false,
+            onWorkshopSubmitted: (ev) => submittedEvents.push(ev),
+            onWorkshopReviewed: (ev) => reviewedEvents.push(ev),
+            onWorkshopRoyaltyEarned: (ev) => royaltyEvents.push(ev),
+        });
+        await app.ready();
+
+        // Seed Bob with 2000 earnedPoints (Alice has 0 earnedPoints to verify royalty spendable balance never inflates earnedPoints!)
+        writeFileSync(process.env.LMC_MEMBER_HONORS_PATH!, JSON.stringify({
+            version: 1,
+            communityConfig: {
+                leaderboardEnabled: true,
+                excludeAdminsFromLeaderboard: true,
+                honorsEnabled: true,
+                pointsShopEnabled: true,
+                holidayFramesEnabled: true,
+                feedbackBoardEnabled: true,
+                communityPlazaEnabled: true,
+                marketplaceCommentsEnabled: true,
+            },
+            customMedals: {},
+            customShopItems: {},
+            hiddenBuiltinShopItemIds: [],
+            members: {
+                acct_alice: {
+                    achievements: {},
+                    specialGrants: {},
+                    highestTierLevel: 1,
+                    earnedPoints: 0,
+                    royaltyPoints: 0,
+                    spentPoints: 0,
+                    redeemedItems: {},
+                    cosmetics: { frameId: 'auto', featuredBadgeId: null, showcaseBadgeIds: [], titleId: null, bannerId: null, bubbleId: null },
+                },
+                acct_bob: {
+                    achievements: {},
+                    specialGrants: {},
+                    highestTierLevel: 3,
+                    earnedPoints: 2000,
+                    royaltyPoints: 0,
+                    spentPoints: 0,
+                    redeemedItems: {},
+                    cosmetics: { frameId: 'auto', featuredBadgeId: null, showcaseBadgeIds: [], titleId: null, bannerId: null, bubbleId: null },
+                },
+                acct_cara: {
+                    achievements: {},
+                    specialGrants: {},
+                    highestTierLevel: 2,
+                    earnedPoints: 1000,
+                    royaltyPoints: 0,
+                    spentPoints: 0,
+                    redeemedItems: {},
+                    cosmetics: { frameId: 'auto', featuredBadgeId: null, showcaseBadgeIds: [], titleId: null, bannerId: null, bubbleId: null },
+                },
+            },
+            auditLog: [],
+        }), 'utf8');
+        resetHonorsStoreCacheForTests();
+
+        const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]).toString('base64');
+
+        // 1. Group-bot session is strictly blocked on all workshop routes
+        const groupRes = await app.inject({ method: 'GET', url: '/v1/lmc/honors/workshop', headers: { authorization: 'Bearer group-session' } });
+        expect(groupRes.statusCode).toBe(403);
+        const groupPost = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/workshop/items',
+            headers: { authorization: 'Bearer group-session' },
+            payload: { kind: 'title', nameZh: '测试称号', titleZh: '测试称号' },
+        });
+        expect(groupPost.statusCode).toBe(403);
+
+        // 2. Alice submits a frame & a bubble via MCP session token -> lands in pending with unified 300/500 pricing
+        const submitFrame = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/workshop/items',
+            headers: { authorization: 'Bearer member-session' },
+            payload: {
+                slug: 'alice_cat_frame',
+                kind: 'frame',
+                nameZh: '爱丽丝猫耳',
+                nameEn: 'Alice Cat Ears',
+                frameScale: 1.45,
+                frameOffsetY: -0.08,
+                image: { mimeType: 'image/png', base64: validPng },
+            },
+        });
+        expect(submitFrame.statusCode).toBe(200);
+        const frameItem = submitFrame.json().item;
+        expect(frameItem).toMatchObject({
+            id: 'shop_item:custom_alice_cat_frame',
+            kind: 'frame',
+            cost: STANDARD_SHOP_ITEM_COST,
+            source: 'workshop',
+            creatorAccountId: 'acct_alice',
+            reviewStatus: 'pending',
+            hidden: true,
+            royaltyRate: 0.2,
+            royaltyPerSale: 60,
+        });
+        expect(submittedEvents).toHaveLength(1);
+
+        // Unapproved workshop item does NOT appear in public workshop/directory, cannot be redeemed, and asset is hidden from Bob!
+        const publicBefore = await app.inject({ method: 'GET', url: '/v1/lmc/honors/workshop', headers: { authorization: 'Bearer acct_bob' } });
+        expect(publicBefore.json().items).toHaveLength(0);
+        const redeemPending = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { itemId: frameItem.id },
+        });
+        expect(redeemPending.statusCode).toBe(400);
+        expect(redeemPending.json().code).toBe('shop_item_not_published');
+
+        const assetFile = String(frameItem.assetUrl).split('/').pop()!;
+        const bobAssetBefore = await app.inject({ method: 'GET', url: `/v1/lmc/honors/assets/${assetFile}`, headers: { authorization: 'Bearer acct_bob' } });
+        expect(bobAssetBefore.statusCode).toBe(404);
+        const aliceAssetBefore = await app.inject({ method: 'GET', url: `/v1/lmc/honors/assets/${assetFile}`, headers: { authorization: 'Bearer member-session' } });
+        expect(aliceAssetBefore.statusCode).toBe(200);
+        const adminAssetBefore = await app.inject({ method: 'GET', url: `/v1/lmc/honors/assets/${assetFile}`, headers: { authorization: 'Bearer acct_admin' } });
+        expect(adminAssetBefore.statusCode).toBe(200);
+
+        // 3. Admin rejects -> Alice sees rejectionNote, edits & resubmits -> Admin approves via session token!
+        const rejectRes = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(frameItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'reject', note: '边缘稍微再修圆润一点' },
+        });
+        expect(rejectRes.statusCode).toBe(200);
+        expect(rejectRes.json().item).toMatchObject({ reviewStatus: 'rejected', rejectionNote: '边缘稍微再修圆润一点' });
+
+        // Bob cannot edit Alice's workshop item
+        const bobEdit = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(frameItem.id)}`,
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { nameZh: '偷改名字' },
+        });
+        expect(bobEdit.statusCode).toBe(403);
+
+        // Alice updates & resubmits -> returns to pending
+        const resubmit = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(frameItem.id)}`,
+            headers: { authorization: 'Bearer member-session' },
+            payload: { nameZh: '爱丽丝猫耳 Pro', frameScale: 1.4 },
+        });
+        expect(resubmit.statusCode).toBe(200);
+        expect(resubmit.json().item).toMatchObject({ nameZh: '爱丽丝猫耳 Pro', reviewStatus: 'pending', rejectionNote: null });
+        expect(submittedEvents).toHaveLength(2);
+
+        // Non-admin cannot approve
+        const bobApprove = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(frameItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { decision: 'approve' },
+        });
+        expect(bobApprove.statusCode).toBe(403);
+
+        // Agent session token CANNOT approve (blocks indirect prompt injection; must be web/device human review)
+        const sessionApprove = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(frameItem.id)}/review`,
+            headers: { authorization: 'Bearer admin-session' },
+            payload: { decision: 'approve' },
+        });
+        expect(sessionApprove.statusCode).toBe(403);
+        expect(sessionApprove.json().code).toBe('web_required');
+
+        // Stale expectedUpdatedAt (review race protection) returns 409 workshop_item_changed
+        const staleApprove = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(frameItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve', expectedUpdatedAt: frameItem.updatedAt },
+        });
+        expect(staleApprove.statusCode).toBe(409);
+        expect(staleApprove.json().code).toBe('workshop_item_changed');
+
+        // Admin approves via web token with matching expectedUpdatedAt -> published & auto-granted FREE to Alice!
+        const approveFrame = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(frameItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve', expectedUpdatedAt: resubmit.json().item.updatedAt },
+        });
+        expect(approveFrame.statusCode).toBe(200);
+        expect(approveFrame.json().item).toMatchObject({ reviewStatus: 'published', hidden: false });
+        expect(reviewedEvents.at(-1)).toMatchObject({ creatorAccountId: 'acct_alice', decision: 'approve' });
+
+        // Re-approving an already-published item returns 409 (prevents accidental re-listing of unlisted items)
+        const doubleApprove = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(frameItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve' },
+        });
+        expect(doubleApprove.statusCode).toBe(409);
+        expect(doubleApprove.json().code).toBe('workshop_already_published');
+
+        // Anti-bait-and-switch: Alice CANNOT edit an already-published workshop item
+        const baitSwitch = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(frameItem.id)}`,
+            headers: { authorization: 'Bearer member-session' },
+            payload: { nameZh: '偷换素材' },
+        });
+        expect(baitSwitch.statusCode).toBe(409);
+
+        // Alice owns her frame for free (spentPoints still 0, royaltyPoints still 0!)
+        const aliceMeAfterApprove = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_alice' } });
+        expect(aliceMeAfterApprove.json().wallet).toEqual({ earnedPoints: 0, royaltyPoints: 0, spentPoints: 0, availablePoints: 0 });
+        expect(aliceMeAfterApprove.json().shopItems.find((i: any) => i.id === frameItem.id)?.owned).toBe(true);
+
+        // 4. Bob redeems Alice's 300-pt frame -> Bob spends 300, Alice receives +60 spendable royaltyPoints (earnedPoints stays 0!)
+        const bobBuyFrame = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { itemId: frameItem.id, autoEquip: true },
+        });
+        expect(bobBuyFrame.statusCode).toBe(200);
+        expect(bobBuyFrame.json().wallet).toEqual({ earnedPoints: 2000, royaltyPoints: 0, spentPoints: 300, availablePoints: 1700 });
+        expect(royaltyEvents).toHaveLength(1);
+        expect(royaltyEvents[0]).toMatchObject({ buyerAccountId: 'acct_bob', creatorAccountId: 'acct_alice', royaltyPoints: 60, salesCount: 1 });
+
+        // Alice also submits & gets approved a 500-pt workshop bubble; Bob & Cara both buy it (+100 +100 = +200)
+        const submitBubble = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/workshop/items',
+            headers: { authorization: 'Bearer member-session' },
+            payload: {
+                slug: 'alice_cloud_bubble',
+                kind: 'bubble',
+                nameZh: '爱丽丝云朵气泡',
+                bubbleTint: 'blue',
+                bubbleScrim: 0.72,
+                image: { mimeType: 'image/png', base64: validPng },
+            },
+        });
+        expect(submitBubble.statusCode).toBe(200);
+        const bubbleId = submitBubble.json().item.id;
+        expect(submitBubble.json().item.cost).toBe(STANDARD_SHOP_BUBBLE_COST);
+        expect(submitBubble.json().item.royaltyPerSale).toBe(100);
+        await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(bubbleId)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve' },
+        });
+        await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { itemId: bubbleId },
+        });
+        await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_cara' },
+            payload: { itemId: bubbleId },
+        });
+
+        // Alice's wallet: earnedPoints STILL 0 (never inflates leaderboard!), royaltyPoints = 60 + 100 + 100 = 260, availablePoints = 260!
+        const aliceMine = await app.inject({ method: 'GET', url: '/v1/lmc/honors/workshop/mine', headers: { authorization: 'Bearer member-session' } });
+        expect(aliceMine.statusCode).toBe(200);
+        expect(aliceMine.json().wallet).toEqual({ earnedPoints: 0, royaltyPoints: 260, spentPoints: 0, availablePoints: 260 });
+        expect(aliceMine.json().stats).toMatchObject({ totalItems: 2, publishedCount: 2, totalSales: 3, totalRoyaltyFromItems: 260 });
+
+        // 5. Creator withdraws a sold item -> unlists (hidden: true), Bob still keeps it!
+        const withdrawSold = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(frameItem.id)}`,
+            headers: { authorization: 'Bearer member-session' },
+        });
+        expect(withdrawSold.statusCode).toBe(200);
+        expect(withdrawSold.json().action).toBe('unlisted');
+        const bobStillOwns = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_bob' } });
+        expect(bobStillOwns.json().cosmetics.frameId).toBe('shop:custom_frame_alice_cat_frame');
+
+        // 6. Admin hard-deletes the sold bubble -> Bob & Cara refunded 500 pts each, Alice's 200 royalty clawed back (leaving 60)!
+        const adminDelBubble = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(bubbleId)}`,
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        expect(adminDelBubble.statusCode).toBe(200);
+        expect(adminDelBubble.json()).toMatchObject({ refundedOwners: 2, clawedBackRoyalty: 200 });
+
+        const aliceAfterClawback = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_alice' } });
+        expect(aliceAfterClawback.json().wallet).toEqual({ earnedPoints: 0, royaltyPoints: 60, spentPoints: 0, availablePoints: 60 });
+        const bobAfterRefund = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_bob' } });
+        expect(bobAfterRefund.json().wallet).toEqual({ earnedPoints: 2000, royaltyPoints: 0, spentPoints: 300, availablePoints: 1700 });
 
         await app.close();
     });

@@ -19,6 +19,7 @@ import {
     clampFrameOffsetY,
     clampFrameScale,
     cleanHonorText,
+    computeWorkshopRoyalty,
     CUSTOM_MEMBER_BANNER_COST,
     CUSTOM_MEMBER_BANNER_ID,
     CUSTOM_MEMBER_BUBBLE_COST,
@@ -35,8 +36,9 @@ import {
     isValidBubbleId,
     isValidPublicFrameId,
     LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN,
+    MAX_ADMIN_CUSTOM_SHOP_ITEMS,
     MAX_CUSTOM_MEDALS,
-    MAX_CUSTOM_SHOP_ITEMS,
+    MAX_WORKSHOP_SHOP_ITEMS,
     MAX_SHOP_ITEM_COST,
     MAX_SHOWCASE_BADGES,
     normalizeBubbleTint,
@@ -57,8 +59,15 @@ import {
     SPECIAL_MEDAL_CATEGORY_SET,
     SPECIAL_MEDAL_ICON_SET,
     SPECIAL_MEDAL_STYLE_SET,
+    WORKSHOP_MAX_ITEMS_PER_CREATOR,
+    WORKSHOP_MAX_PENDING_PER_CREATOR,
+    WORKSHOP_ROYALTY_RATE,
+    WORKSHOP_TITLE_MAX_LEN,
+    WORKSHOP_TITLE_MIN_LEN,
+    workshopItemCostForKind,
     type BubbleAccentTint,
     type CommunityFeaturesConfig,
+    type CustomShopItemSource,
     type HonorFrameId,
     type HonorTitleDef,
     type PermanentAchievementBadgeId,
@@ -71,6 +80,7 @@ import {
     type SpecialMedalDef,
     type SpecialMedalIcon,
     type SpecialMedalStyle,
+    type WorkshopReviewStatus,
 } from './catalog';
 
 /**
@@ -98,6 +108,11 @@ export interface StoredSpecialMedalGrant {
 export interface StoredShopRedemption {
     redeemedAt: number;
     cost: number;
+    /** Spendable royalty credited to the workshop creator on this purchase (used for exact clawback on admin takedown). */
+    royaltyPaid?: number;
+    royaltyRecipientId?: string | null;
+    /** True when auto-granted free to the item's own workshop creator upon approval. */
+    isCreatorGrant?: boolean;
 }
 
 export interface MemberCosmetics {
@@ -139,6 +154,8 @@ export interface StoredMemberHonorRecord {
     highestTierLevel: number;
     /** Monotonic high-water mark of all-time leaderboard points earned (never decreased by shop spending). */
     earnedPoints: number;
+    /** Cumulative Creative Workshop creator royalty points (spendable in shop ONLY; never affects leaderboard score/rank). */
+    royaltyPoints?: number;
     /** Total points redeemed in the Points Shop (strictly decoupled from leaderboard scoring). */
     spentPoints: number;
     redeemedItems: Record<string, StoredShopRedemption>;
@@ -175,7 +192,17 @@ export interface StoredCustomShopItem {
     hidden: boolean;
     sortOrder: number;
     createdAt: number;
+    updatedAt?: number;
     createdBy: string | null;
+    source?: CustomShopItemSource;
+    creatorAccountId?: string | null;
+    reviewStatus?: WorkshopReviewStatus;
+    rejectionNote?: string | null;
+    reviewedBy?: string | null;
+    reviewedAt?: number | null;
+    royaltyRate?: number;
+    salesCount?: number;
+    totalRoyaltyPaid?: number;
 }
 
 export interface StoredHonorAuditEvent {
@@ -196,7 +223,12 @@ export interface StoredHonorAuditEvent {
         | 'redeem_custom_title'
         | 'redeem_custom_banner'
         | 'redeem_custom_bubble'
-        | 'admin_clear_custom_cosmetics';
+        | 'admin_clear_custom_cosmetics'
+        | 'submit_workshop_item'
+        | 'update_workshop_item'
+        | 'withdraw_workshop_item'
+        | 'approve_workshop_item'
+        | 'reject_workshop_item';
     medalId: string;
     targetAccountIds?: string[];
     note?: string;
@@ -246,10 +278,20 @@ export interface ResolvedMemberCosmetics {
 export interface MemberPointsWallet {
     /** Lifetime cumulative points mirrored from all-time leaderboard score (never reduced by redemptions). */
     earnedPoints: number;
+    /** Cumulative Creative Workshop creator royalty points (spendable in shop only; excluded from leaderboard). */
+    royaltyPoints: number;
     /** Cumulative points spent in the Points Shop. */
     spentPoints: number;
-    /** Currently spendable balance (`max(0, earnedPoints - spentPoints)`). */
+    /** Currently spendable balance (`max(0, earnedPoints + royaltyPoints - spentPoints)`). */
     availablePoints: number;
+}
+
+export interface WorkshopRoyaltyEvent {
+    creatorAccountId: string;
+    royaltyPoints: number;
+    itemId: string;
+    itemNameZh: string;
+    salesCount: number;
 }
 
 const MAX_AUDIT_LOG = 500;
@@ -301,6 +343,7 @@ function emptyMemberRecord(): StoredMemberHonorRecord {
         specialGrants: {},
         highestTierLevel: 1,
         earnedPoints: 0,
+        royaltyPoints: 0,
         spentPoints: 0,
         redeemedItems: {},
         cosmetics: defaultCosmetics(),
@@ -389,6 +432,32 @@ function sanitizeStoredCustomShopItem(id: string, raw: unknown): StoredCustomSho
     const titleEn = kind === 'title'
         ? (typeof obj.titleEn === 'string' ? cleanHonorText(obj.titleEn, 32) : '') || (nameEn || nameZh)
         : undefined;
+    const source: CustomShopItemSource = obj.source === 'workshop' ? 'workshop' : 'admin';
+    const creatorAccountId = source === 'workshop' && typeof obj.creatorAccountId === 'string' && obj.creatorAccountId.trim()
+        ? obj.creatorAccountId.trim()
+        : (source === 'workshop' && typeof obj.createdBy === 'string' && obj.createdBy.trim() ? obj.createdBy.trim() : null);
+    if (source === 'workshop' && !creatorAccountId) return null;
+    const reviewStatus: WorkshopReviewStatus = source === 'workshop'
+        ? (obj.reviewStatus === 'pending' || obj.reviewStatus === 'rejected' || obj.reviewStatus === 'published'
+            ? obj.reviewStatus
+            : 'pending')
+        : 'published';
+    const rejectionNote = typeof obj.rejectionNote === 'string' ? cleanHonorText(obj.rejectionNote, 200) || null : null;
+    const reviewedBy = typeof obj.reviewedBy === 'string' && obj.reviewedBy.trim() ? obj.reviewedBy.trim() : null;
+    const reviewedAt = typeof obj.reviewedAt === 'number' && Number.isFinite(obj.reviewedAt) && obj.reviewedAt >= 0
+        ? Math.floor(obj.reviewedAt)
+        : null;
+    const royaltyRate = source === 'workshop'
+        ? (typeof obj.royaltyRate === 'number' && Number.isFinite(obj.royaltyRate) && obj.royaltyRate >= 0 && obj.royaltyRate <= 0.5
+            ? Math.round(obj.royaltyRate * 100) / 100
+            : WORKSHOP_ROYALTY_RATE)
+        : 0;
+    const salesCount = typeof obj.salesCount === 'number' && Number.isFinite(obj.salesCount) && obj.salesCount >= 0
+        ? Math.floor(obj.salesCount)
+        : 0;
+    const totalRoyaltyPaid = typeof obj.totalRoyaltyPaid === 'number' && Number.isFinite(obj.totalRoyaltyPaid) && obj.totalRoyaltyPaid >= 0
+        ? Math.floor(obj.totalRoyaltyPaid)
+        : 0;
     return {
         id: id as `shop_item:custom_${string}`,
         slug,
@@ -410,16 +479,30 @@ function sanitizeStoredCustomShopItem(id: string, raw: unknown): StoredCustomSho
         frameOffsetY: clampFrameOffsetY(obj.frameOffsetY),
         bubbleTint: normalizeBubbleTint(obj.bubbleTint),
         bubbleScrim: clampBubbleScrim(obj.bubbleScrim),
-        hidden: obj.hidden === true,
+        hidden: source === 'workshop' && reviewStatus !== 'published' ? true : obj.hidden === true,
         sortOrder: typeof obj.sortOrder === 'number' && Number.isFinite(obj.sortOrder)
             ? Math.max(-1000, Math.min(10000, Math.floor(obj.sortOrder)))
             : 100,
         createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? Math.floor(obj.createdAt) : 0,
+        updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt >= 0
+            ? Math.floor(obj.updatedAt)
+            : (typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? Math.floor(obj.createdAt) : 0),
         createdBy: typeof obj.createdBy === 'string' && obj.createdBy.trim() ? obj.createdBy.trim() : null,
+        source,
+        creatorAccountId,
+        reviewStatus,
+        rejectionNote,
+        reviewedBy,
+        reviewedAt,
+        royaltyRate,
+        salesCount,
+        totalRoyaltyPaid,
     };
 }
 
-function toPublicCustomShopItem(stored: StoredCustomShopItem): PointsShopItemDef {
+function toPublicCustomShopItem(stored: StoredCustomShopItem, opts?: { includeTotalRoyalty?: boolean }): PointsShopItemDef {
+    const source: 'admin' | 'workshop' = stored.source === 'workshop' ? 'workshop' : 'admin';
+    const royaltyRate = source === 'workshop' ? (stored.royaltyRate ?? WORKSHOP_ROYALTY_RATE) : 0;
     return {
         id: stored.id,
         kind: stored.kind,
@@ -432,6 +515,16 @@ function toPublicCustomShopItem(stored: StoredCustomShopItem): PointsShopItemDef
         ...(stored.titleZh ? { titleZh: stored.titleZh } : {}),
         ...(stored.titleEn ? { titleEn: stored.titleEn } : {}),
         custom: true,
+        source,
+        creatorAccountId: source === 'workshop' ? (stored.creatorAccountId ?? stored.createdBy ?? null) : null,
+        reviewStatus: source === 'workshop' ? (stored.reviewStatus ?? 'pending') : 'published',
+        rejectionNote: source === 'workshop' ? (stored.rejectionNote ?? null) : null,
+        royaltyRate,
+        royaltyPerSale: source === 'workshop' ? computeWorkshopRoyalty(stored.cost, royaltyRate) : 0,
+        salesCount: source === 'workshop' ? Math.max(0, Math.floor(stored.salesCount ?? 0)) : 0,
+        ...(opts?.includeTotalRoyalty && source === 'workshop'
+            ? { totalRoyaltyPaid: Math.max(0, Math.floor(stored.totalRoyaltyPaid ?? 0)) }
+            : {}),
         badgeTextZh: stored.badgeTextZh,
         badgeTextEn: stored.badgeTextEn,
         rarityTag: stored.rarityTag,
@@ -446,6 +539,7 @@ function toPublicCustomShopItem(stored: StoredCustomShopItem): PointsShopItemDef
         hidden: stored.hidden,
         sortOrder: stored.sortOrder,
         createdAt: stored.createdAt,
+        updatedAt: stored.updatedAt ?? stored.createdAt,
         createdBy: stored.createdBy,
     };
 }
@@ -525,6 +619,9 @@ function sanitizeStoredMember(raw: unknown): StoredMemberHonorRecord {
     if (typeof obj.earnedPoints === 'number' && Number.isFinite(obj.earnedPoints) && obj.earnedPoints > 0) {
         base.earnedPoints = Math.floor(obj.earnedPoints);
     }
+    if (typeof obj.royaltyPoints === 'number' && Number.isFinite(obj.royaltyPoints) && obj.royaltyPoints > 0) {
+        base.royaltyPoints = Math.floor(obj.royaltyPoints);
+    }
     let recomputedSpent = 0;
     if (obj.redeemedItems && typeof obj.redeemedItems === 'object' && !Array.isArray(obj.redeemedItems)) {
         for (const [itemId, value] of Object.entries(obj.redeemedItems as Record<string, unknown>)) {
@@ -536,7 +633,20 @@ function sanitizeStoredMember(raw: unknown): StoredMemberHonorRecord {
             const cost = typeof rec.cost === 'number' && Number.isFinite(rec.cost) && rec.cost >= 0
                 ? Math.floor(rec.cost)
                 : (POINTS_SHOP_ITEM_BY_ID.get(itemId)?.cost ?? 0);
-            base.redeemedItems[itemId] = { redeemedAt, cost };
+            const royaltyPaid = typeof rec.royaltyPaid === 'number' && Number.isFinite(rec.royaltyPaid) && rec.royaltyPaid > 0
+                ? Math.floor(rec.royaltyPaid)
+                : undefined;
+            const royaltyRecipientId = typeof rec.royaltyRecipientId === 'string' && rec.royaltyRecipientId.trim()
+                ? rec.royaltyRecipientId.trim()
+                : undefined;
+            const isCreatorGrant = rec.isCreatorGrant === true ? true : undefined;
+            base.redeemedItems[itemId] = {
+                redeemedAt,
+                cost,
+                ...(royaltyPaid !== undefined ? { royaltyPaid } : {}),
+                ...(royaltyRecipientId !== undefined ? { royaltyRecipientId } : {}),
+                ...(isCreatorGrant ? { isCreatorGrant: true } : {}),
+            };
             recomputedSpent += cost;
         }
     }
@@ -711,16 +821,49 @@ export function listAllSpecialMedals(state?: StoredHonorsFile): SpecialMedalDef[
     return [...BUILTIN_SPECIAL_MEDALS, ...custom];
 }
 
-export function listAllShopItems(state?: StoredHonorsFile): PointsShopItemDef[] {
+export function listAllShopItems(
+    state?: StoredHonorsFile,
+    opts?: { includeUnpublishedWorkshop?: boolean; includeTotalRoyalty?: boolean },
+): PointsShopItemDef[] {
     const file = state ?? readForDisplay();
     const hiddenSet = new Set(file.hiddenBuiltinShopItemIds);
     const custom = Object.values(file.customShopItems)
+        .filter((item) => opts?.includeUnpublishedWorkshop || item.source !== 'workshop' || item.reviewStatus === 'published')
         .sort((a, b) => (b.sortOrder - a.sortOrder) || (b.createdAt - a.createdAt) || a.id.localeCompare(b.id))
-        .map(toPublicCustomShopItem);
-    const builtins = POINTS_SHOP_ITEMS.map((item) => (
-        hiddenSet.has(item.id) ? { ...item, hidden: true } : { ...item, hidden: false }
-    ));
+        .map((item) => toPublicCustomShopItem(item, { includeTotalRoyalty: opts?.includeTotalRoyalty }));
+    const builtins = POINTS_SHOP_ITEMS.map((item) => ({
+        ...item,
+        source: 'builtin' as const,
+        creatorAccountId: null,
+        reviewStatus: 'published' as const,
+        rejectionNote: null,
+        royaltyRate: 0,
+        royaltyPerSale: 0,
+        salesCount: 0,
+        hidden: hiddenSet.has(item.id),
+    }));
     return [...custom, ...builtins];
+}
+
+export function listWorkshopItems(
+    state?: StoredHonorsFile,
+    opts?: { creatorAccountId?: string; includeUnpublished?: boolean; includeTotalRoyalty?: boolean },
+): PointsShopItemDef[] {
+    const file = state ?? readForDisplay();
+    return Object.values(file.customShopItems)
+        .filter((item) => {
+            if (item.source !== 'workshop') return false;
+            if (opts?.creatorAccountId && item.creatorAccountId !== opts.creatorAccountId) return false;
+            if (!opts?.includeUnpublished && item.reviewStatus !== 'published') return false;
+            return true;
+        })
+        .sort((a, b) => {
+            const rank = (s?: WorkshopReviewStatus) => (s === 'pending' ? 0 : s === 'published' ? 1 : 2);
+            const r = rank(a.reviewStatus) - rank(b.reviewStatus);
+            if (r !== 0) return r;
+            return (b.createdAt - a.createdAt) || a.id.localeCompare(b.id);
+        })
+        .map((item) => toPublicCustomShopItem(item, { includeTotalRoyalty: opts?.includeTotalRoyalty }));
 }
 
 export function buildShopItemMap(items: readonly PointsShopItemDef[]): Map<string, PointsShopItemDef> {
@@ -913,11 +1056,13 @@ export function computeUnlockedTitleIds(
 
 export function computeMemberWallet(record: StoredMemberHonorRecord | undefined): MemberPointsWallet {
     const earnedPoints = Math.max(0, Math.floor(record?.earnedPoints ?? 0));
+    const royaltyPoints = Math.max(0, Math.floor(record?.royaltyPoints ?? 0));
     const spentPoints = Math.max(0, Math.floor(record?.spentPoints ?? 0));
     return {
         earnedPoints,
+        royaltyPoints,
         spentPoints,
-        availablePoints: Math.max(0, earnedPoints - spentPoints),
+        availablePoints: Math.max(0, earnedPoints + royaltyPoints - spentPoints),
     };
 }
 
@@ -1120,11 +1265,17 @@ export const honorStore = {
         return listAllShopItems(readForDisplay());
     },
 
-    findShopAsset(fileName: string): boolean {
+    findShopAsset(fileName: string, viewer?: { id: string; role: string } | null): boolean {
         if (!SAFE_SHOP_ASSET_NAME_RE.test(fileName)) return false;
         const state = readForDisplay();
         for (const item of Object.values(state.customShopItems)) {
-            if (item.assetFileName === fileName || item.stickerAssetFileName === fileName) return true;
+            if (item.assetFileName === fileName || item.stickerAssetFileName === fileName) {
+                if (item.source === 'workshop' && item.reviewStatus !== 'published') {
+                    if (!viewer) return false;
+                    if (viewer.role !== 'admin' && item.creatorAccountId !== viewer.id) return false;
+                }
+                return true;
+            }
         }
         for (const member of Object.values(state.members)) {
             if (
@@ -1138,8 +1289,8 @@ export const honorStore = {
         return false;
     },
 
-    readShopAsset(fileName: string): { data: Buffer; mimeType: ShopAssetMime } | null {
-        if (!this.findShopAsset(fileName)) return null;
+    readShopAsset(fileName: string, viewer?: { id: string; role: string } | null): { data: Buffer; mimeType: ShopAssetMime } | null {
+        if (!this.findShopAsset(fileName, viewer)) return null;
         return readShopAssetFile(fileName);
     },
 
@@ -1201,10 +1352,15 @@ export const honorStore = {
         item: PointsShopItemDef;
         wallet: MemberPointsWallet;
         cosmetics: ResolvedMemberCosmetics;
+        royaltyEvent: WorkshopRoyaltyEvent | null;
     } {
         const existing = readStrict();
         if (!existing.communityConfig.honorsEnabled || !existing.communityConfig.pointsShopEnabled) {
             throw new AccessError(403, 'feature_disabled', '管理员已关闭积分兑换商店');
+        }
+        const rawCustom = existing.customShopItems[input.itemId];
+        if (rawCustom?.source === 'workshop' && rawCustom.reviewStatus !== 'published') {
+            throw new AccessError(400, 'shop_item_not_published', '该创意工坊作品尚未过审上架，暂不可兑换');
         }
         const allShopItems = listAllShopItems(existing);
         const item = buildShopItemMap(allShopItems).get(input.itemId);
@@ -1224,7 +1380,27 @@ export const honorStore = {
             throw new AccessError(400, 'insufficient_points', `可用积分不足，需要 ${item.cost} 积分，当前可用 ${wallet.availablePoints} 积分`);
         }
 
-        record.redeemedItems[item.id] = { redeemedAt: input.nowMs, cost: item.cost };
+        let royaltyEvent: WorkshopRoyaltyEvent | null = null;
+        const storedCustom = next.customShopItems[item.id];
+        const isPaidWorkshopRoyalty = Boolean(
+            storedCustom
+            && storedCustom.source === 'workshop'
+            && storedCustom.reviewStatus === 'published'
+            && storedCustom.creatorAccountId
+            && storedCustom.creatorAccountId !== input.accountId
+            && item.cost > 0,
+        );
+        const royaltyAmount = isPaidWorkshopRoyalty
+            ? computeWorkshopRoyalty(item.cost, storedCustom.royaltyRate ?? WORKSHOP_ROYALTY_RATE)
+            : 0;
+
+        record.redeemedItems[item.id] = {
+            redeemedAt: input.nowMs,
+            cost: item.cost,
+            ...(royaltyAmount > 0 && storedCustom?.creatorAccountId
+                ? { royaltyPaid: royaltyAmount, royaltyRecipientId: storedCustom.creatorAccountId }
+                : {}),
+        };
         record.spentPoints = wallet.spentPoints + item.cost;
         if (input.autoEquip) {
             if (item.kind === 'frame') record.cosmetics.frameId = item.cosmeticId;
@@ -1233,14 +1409,37 @@ export const honorStore = {
             else if (item.kind === 'bubble') record.cosmetics.bubbleId = item.cosmeticId;
         }
         next.members[input.accountId] = record;
+
+        if (isPaidWorkshopRoyalty && storedCustom?.creatorAccountId) {
+            const creatorId = storedCustom.creatorAccountId;
+            const creatorRecord = next.members[creatorId] ?? emptyMemberRecord();
+            if (royaltyAmount > 0) {
+                creatorRecord.royaltyPoints = Math.max(0, Math.floor(creatorRecord.royaltyPoints ?? 0)) + royaltyAmount;
+                next.members[creatorId] = creatorRecord;
+            }
+            storedCustom.salesCount = Math.max(0, Math.floor(storedCustom.salesCount ?? 0)) + 1;
+            storedCustom.totalRoyaltyPaid = Math.max(0, Math.floor(storedCustom.totalRoyaltyPaid ?? 0)) + royaltyAmount;
+            if (royaltyAmount > 0) {
+                royaltyEvent = {
+                    creatorAccountId: creatorId,
+                    royaltyPoints: royaltyAmount,
+                    itemId: storedCustom.id,
+                    itemNameZh: storedCustom.nameZh,
+                    salesCount: storedCustom.salesCount,
+                };
+            }
+        }
+
         next.updatedAt = input.nowMs;
         writeAtomic(next);
         const medals = listAllSpecialMedals(next);
         const nextShopItems = listAllShopItems(next);
+        const updatedItem = buildShopItemMap(nextShopItems).get(item.id) ?? item;
         return {
-            item,
+            item: updatedItem,
             wallet: computeMemberWallet(record),
             cosmetics: resolveMemberCosmetics(record, medals, record.highestTierLevel, nextShopItems),
+            royaltyEvent,
         };
     },
 
@@ -1693,8 +1892,9 @@ export const honorStore = {
         if (existing.customShopItems[id]) {
             throw new AccessError(409, 'shop_item_exists', '已存在同标识的自定义商品');
         }
-        if (Object.keys(existing.customShopItems).length >= MAX_CUSTOM_SHOP_ITEMS) {
-            throw new AccessError(400, 'shop_item_limit', `最多创建 ${MAX_CUSTOM_SHOP_ITEMS} 个自定义积分商品`);
+        const adminShopCount = Object.values(existing.customShopItems).filter((item) => item.source !== 'workshop').length;
+        if (adminShopCount >= MAX_ADMIN_CUSTOM_SHOP_ITEMS) {
+            throw new AccessError(400, 'shop_item_limit', `管理员工作室最多创建 ${MAX_ADMIN_CUSTOM_SHOP_ITEMS} 个自定义积分商品`);
         }
         const nameZh = cleanHonorText(input.nameZh, 32);
         const nameEn = cleanHonorText(input.nameEn || input.nameZh, 48);
@@ -1746,6 +1946,7 @@ export const honorStore = {
                 ? Math.max(-1000, Math.min(10000, Math.floor(input.sortOrder)))
                 : 100,
             createdAt: input.nowMs,
+            updatedAt: input.nowMs,
             createdBy: input.actorId,
         };
         const next = structuredClone(existing);
@@ -1852,6 +2053,7 @@ export const honorStore = {
             ...(input.sortOrder !== undefined ? { sortOrder: Math.max(-1000, Math.min(10000, Math.floor(input.sortOrder))) } : {}),
             assetFileName: nextAssetFileName,
             stickerAssetFileName: current.kind === 'bubble' ? nextStickerFileName : null,
+            updatedAt: Math.max(input.nowMs, (current.updatedAt ?? current.createdAt ?? 0) + 1),
         };
         const next = structuredClone(existing);
         next.customShopItems[input.itemId] = updated;
@@ -1880,7 +2082,7 @@ export const honorStore = {
         return toPublicCustomShopItem(updated);
     },
 
-    deleteCustomShopItem(input: { actorId: string; itemId: string; nowMs: number }): { refundedOwners: number } {
+    deleteCustomShopItem(input: { actorId: string; itemId: string; nowMs: number }): { refundedOwners: number; clawedBackRoyalty: number } {
         const existing = readStrict();
         const current = existing.customShopItems[input.itemId];
         if (!current) throw new AccessError(404, 'shop_item_not_found', '找不到该自定义商品');
@@ -1890,12 +2092,22 @@ export const honorStore = {
         const remainingMedals = listAllSpecialMedals(next);
         const remainingShopItems = listAllShopItems(next);
         let refundedOwners = 0;
+        let clawedBackRoyalty = 0;
+        const royaltyClawbackByCreator = new Map<string, number>();
         for (const record of Object.values(next.members)) {
             const owned = record.redeemedItems[input.itemId];
             if (owned) {
-                refundedOwners += 1;
+                const paidCost = Math.max(0, Math.floor(owned.cost || 0));
+                if (paidCost > 0) refundedOwners += 1;
+                if (owned.royaltyPaid && owned.royaltyPaid > 0 && owned.royaltyRecipientId) {
+                    const amt = Math.floor(owned.royaltyPaid);
+                    royaltyClawbackByCreator.set(
+                        owned.royaltyRecipientId,
+                        (royaltyClawbackByCreator.get(owned.royaltyRecipientId) ?? 0) + amt,
+                    );
+                }
                 delete record.redeemedItems[input.itemId];
-                record.spentPoints = Math.max(0, record.spentPoints - Math.max(0, Math.floor(owned.cost || 0)));
+                record.spentPoints = Math.max(0, record.spentPoints - paidCost);
             }
             const resolved = resolveMemberCosmetics(record, remainingMedals, record.highestTierLevel, remainingShopItems);
             record.cosmetics = {
@@ -1906,6 +2118,14 @@ export const honorStore = {
                 bannerId: resolved.bannerId,
                 bubbleId: resolved.bubbleId,
             };
+        }
+        for (const [creatorId, clawback] of royaltyClawbackByCreator.entries()) {
+            const creatorRec = next.members[creatorId];
+            if (!creatorRec) continue;
+            const prevRoyalty = Math.max(0, Math.floor(creatorRec.royaltyPoints ?? 0));
+            const actualClawback = Math.min(prevRoyalty, clawback);
+            creatorRec.royaltyPoints = prevRoyalty - actualClawback;
+            clawedBackRoyalty += actualClawback;
         }
         next.auditLog.push({
             id: `aud_${randomUUID().slice(0, 12)}`,
@@ -1919,7 +2139,437 @@ export const honorStore = {
         writeAtomic(next);
         if (current.assetFileName) unlinkShopAssetFile(current.assetFileName);
         if (current.stickerAssetFileName) unlinkShopAssetFile(current.stickerAssetFileName);
-        return { refundedOwners };
+        return { refundedOwners, clawedBackRoyalty };
+    },
+
+    submitWorkshopItem(input: {
+        creatorAccountId: string;
+        slug?: string | null;
+        kind: PointsShopItemKind;
+        nameZh: string;
+        nameEn?: string;
+        descriptionZh?: string;
+        descriptionEn?: string;
+        titleZh?: string | null;
+        titleEn?: string | null;
+        badgeTextZh?: string | null;
+        badgeTextEn?: string | null;
+        rarityTag?: ShopRarityTag;
+        frameScale?: number;
+        frameOffsetY?: number;
+        bubbleTint?: BubbleAccentTint;
+        bubbleScrim?: number;
+        image?: { mimeType: ShopAssetMime; base64: string } | null;
+        stickerImage?: { mimeType: ShopAssetMime; base64: string } | null;
+        nowMs: number;
+    }): PointsShopItemDef {
+        const existing = readStrict();
+        if (!existing.communityConfig.honorsEnabled || !existing.communityConfig.pointsShopEnabled) {
+            throw new AccessError(403, 'feature_disabled', '管理员已关闭积分兑换商店与创意工坊');
+        }
+        const allWorkshop = Object.values(existing.customShopItems).filter((item) => item.source === 'workshop');
+        if (allWorkshop.length >= MAX_WORKSHOP_SHOP_ITEMS) {
+            throw new AccessError(400, 'workshop_item_limit', `全站创意工坊最多保留 ${MAX_WORKSHOP_SHOP_ITEMS} 件作品，请管理员清理已驳回或过期条目后再提交`);
+        }
+        const mine = allWorkshop.filter((item) => item.creatorAccountId === input.creatorAccountId);
+        if (mine.length >= WORKSHOP_MAX_ITEMS_PER_CREATOR) {
+            throw new AccessError(400, 'workshop_creator_limit', `每位成员最多提交 ${WORKSHOP_MAX_ITEMS_PER_CREATOR} 件创意工坊作品`);
+        }
+        const pendingMine = mine.filter((item) => item.reviewStatus === 'pending');
+        if (pendingMine.length >= WORKSHOP_MAX_PENDING_PER_CREATOR) {
+            throw new AccessError(400, 'workshop_pending_limit', `同时最多保留 ${WORKSHOP_MAX_PENDING_PER_CREATOR} 件待审核作品，请等待管理员审核后再提交`);
+        }
+
+        const nameZh = cleanHonorText(input.nameZh, 32);
+        const nameEn = cleanHonorText(input.nameEn || input.nameZh, 48) || nameZh;
+        if (!nameZh) throw new AccessError(400, 'invalid_input', '请填写作品名称');
+
+        let titleZh: string | undefined;
+        let titleEn: string | undefined;
+        if (input.kind === 'title') {
+            const rawTitleZh = cleanHonorText(input.titleZh || nameZh, WORKSHOP_TITLE_MAX_LEN + 2);
+            if (rawTitleZh.length < WORKSHOP_TITLE_MIN_LEN || rawTitleZh.length > WORKSHOP_TITLE_MAX_LEN) {
+                throw new AccessError(
+                    400,
+                    'invalid_workshop_title',
+                    `工坊称号需为 ${WORKSHOP_TITLE_MIN_LEN}–${WORKSHOP_TITLE_MAX_LEN} 个字符`,
+                );
+            }
+            titleZh = rawTitleZh;
+            titleEn = cleanHonorText(input.titleEn || nameEn || rawTitleZh, 32) || rawTitleZh;
+        }
+
+        if ((input.kind === 'frame' || input.kind === 'banner') && !input.image) {
+            throw new AccessError(400, 'asset_required', '创意工坊头像框与名片横幅必须上传图片素材');
+        }
+        if (input.kind === 'bubble' && !input.image && !input.stickerImage) {
+            throw new AccessError(400, 'asset_required', '创意工坊聊天气泡至少需要上传背景图或角标贴图之一');
+        }
+
+        const rawSlug = (input.slug ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[_-]+|[_-]+$/g, '');
+        let slug = rawSlug && SAFE_MEDAL_SLUG_RE.test(rawSlug)
+            ? rawSlug
+            : `ws_${input.kind}_${randomUUID().slice(0, 8)}`;
+        if (existing.customShopItems[`shop_item:custom_${slug}`]) {
+            const basePrefix = slug.slice(0, 31).replace(/[_-]+$/, '') || `ws_${input.kind}`;
+            slug = `${basePrefix}_${randomUUID().slice(0, 6)}`;
+        }
+        if (!SAFE_MEDAL_SLUG_RE.test(slug)) {
+            slug = `ws_${input.kind}_${randomUUID().slice(0, 8)}`;
+        }
+        const id = `shop_item:custom_${slug}` as `shop_item:custom_${string}`;
+        if (existing.customShopItems[id]) {
+            throw new AccessError(409, 'shop_item_exists', '作品标识冲突，请重试');
+        }
+
+        const cost = workshopItemCostForKind(input.kind);
+        const writtenAsset = (input.kind === 'frame' || input.kind === 'banner' || input.kind === 'bubble') && input.image
+            ? writeShopAssetFile(input.image)
+            : null;
+        let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
+        try {
+            writtenSticker = input.kind === 'bubble' && input.stickerImage
+                ? writeShopAssetFile(input.stickerImage)
+                : null;
+        } catch (err) {
+            if (writtenAsset) unlinkShopAssetFile(writtenAsset.fileName);
+            throw err;
+        }
+
+        const stored: StoredCustomShopItem = {
+            id,
+            slug,
+            kind: input.kind,
+            cost,
+            nameZh,
+            nameEn,
+            descriptionZh: cleanHonorText(input.descriptionZh ?? '', 160),
+            descriptionEn: cleanHonorText(input.descriptionEn ?? input.descriptionZh ?? '', 200),
+            cosmeticId: customShopCosmeticId(input.kind, slug),
+            ...(titleZh ? { titleZh } : {}),
+            ...(titleEn ? { titleEn } : {}),
+            badgeTextZh: input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : '创意工坊',
+            badgeTextEn: input.badgeTextEn ? cleanHonorText(input.badgeTextEn, 24) || null : 'Workshop',
+            rarityTag: input.rarityTag && SHOP_RARITY_TAG_SET.has(input.rarityTag) ? input.rarityTag : 'featured',
+            assetFileName: writtenAsset?.fileName ?? null,
+            stickerAssetFileName: writtenSticker?.fileName ?? null,
+            frameScale: clampFrameScale(input.frameScale),
+            frameOffsetY: clampFrameOffsetY(input.frameOffsetY),
+            bubbleTint: normalizeBubbleTint(input.bubbleTint),
+            bubbleScrim: clampBubbleScrim(input.bubbleScrim),
+            hidden: true,
+            sortOrder: 80,
+            createdAt: input.nowMs,
+            updatedAt: input.nowMs,
+            createdBy: input.creatorAccountId,
+            source: 'workshop',
+            creatorAccountId: input.creatorAccountId,
+            reviewStatus: 'pending',
+            rejectionNote: null,
+            reviewedBy: null,
+            reviewedAt: null,
+            royaltyRate: WORKSHOP_ROYALTY_RATE,
+            salesCount: 0,
+            totalRoyaltyPaid: 0,
+        };
+        const next = structuredClone(existing);
+        next.customShopItems[id] = stored;
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.creatorAccountId,
+            action: 'submit_workshop_item',
+            medalId: id,
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        try {
+            writeAtomic(next);
+        } catch (err) {
+            if (writtenAsset) unlinkShopAssetFile(writtenAsset.fileName);
+            if (writtenSticker) unlinkShopAssetFile(writtenSticker.fileName);
+            throw err;
+        }
+        return toPublicCustomShopItem(stored, { includeTotalRoyalty: true });
+    },
+
+    updateWorkshopItem(input: {
+        creatorAccountId: string;
+        itemId: string;
+        nameZh?: string;
+        nameEn?: string;
+        descriptionZh?: string;
+        descriptionEn?: string;
+        titleZh?: string | null;
+        titleEn?: string | null;
+        badgeTextZh?: string | null;
+        badgeTextEn?: string | null;
+        rarityTag?: ShopRarityTag;
+        frameScale?: number;
+        frameOffsetY?: number;
+        bubbleTint?: BubbleAccentTint;
+        bubbleScrim?: number;
+        image?: { mimeType: ShopAssetMime; base64: string } | null;
+        stickerImage?: { mimeType: ShopAssetMime; base64: string } | null;
+        clearImage?: boolean;
+        clearSticker?: boolean;
+        nowMs: number;
+    }): PointsShopItemDef {
+        const existing = readStrict();
+        if (!existing.communityConfig.honorsEnabled || !existing.communityConfig.pointsShopEnabled) {
+            throw new AccessError(403, 'feature_disabled', '管理员已关闭积分兑换商店与创意工坊');
+        }
+        const current = existing.customShopItems[input.itemId];
+        if (!current || current.source !== 'workshop') {
+            throw new AccessError(404, 'shop_item_not_found', '找不到该创意工坊作品');
+        }
+        if (current.creatorAccountId !== input.creatorAccountId) {
+            throw new AccessError(403, 'forbidden', '仅作者本人可修改该创意工坊作品');
+        }
+        if (current.reviewStatus === 'published') {
+            throw new AccessError(
+                409,
+                'workshop_already_published',
+                '已过审上架的工坊作品不可直接篡改素材，如需更新请先下架或提交新作品',
+            );
+        }
+        if (current.reviewStatus === 'rejected') {
+            const pendingCount = Object.values(existing.customShopItems).filter(
+                (item) => item.source === 'workshop' && item.creatorAccountId === input.creatorAccountId && item.reviewStatus === 'pending',
+            ).length;
+            if (pendingCount >= WORKSHOP_MAX_PENDING_PER_CREATOR) {
+                throw new AccessError(400, 'workshop_pending_limit', `同时最多保留 ${WORKSHOP_MAX_PENDING_PER_CREATOR} 件待审核作品`);
+            }
+        }
+        if (current.kind === 'bubble') {
+            const willHaveBg = Boolean(input.image) || (!input.clearImage && Boolean(current.assetFileName));
+            const willHaveSticker = Boolean(input.stickerImage) || (!input.clearSticker && Boolean(current.stickerAssetFileName));
+            if (!willHaveBg && !willHaveSticker) {
+                throw new AccessError(400, 'asset_required', '创意工坊聊天气泡至少需要保留背景图或角标贴图之一');
+            }
+        }
+        let nextTitleZh = current.titleZh;
+        if (current.kind === 'title' && input.titleZh !== undefined) {
+            const cleaned = cleanHonorText(input.titleZh || '', WORKSHOP_TITLE_MAX_LEN + 2);
+            if (cleaned.length < WORKSHOP_TITLE_MIN_LEN || cleaned.length > WORKSHOP_TITLE_MAX_LEN) {
+                throw new AccessError(
+                    400,
+                    'invalid_workshop_title',
+                    `工坊称号需为 ${WORKSHOP_TITLE_MIN_LEN}–${WORKSHOP_TITLE_MAX_LEN} 个字符`,
+                );
+            }
+            nextTitleZh = cleaned;
+        }
+
+        const writtenAsset = (current.kind === 'frame' || current.kind === 'banner' || current.kind === 'bubble') && input.image
+            ? writeShopAssetFile(input.image)
+            : null;
+        let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
+        try {
+            writtenSticker = current.kind === 'bubble' && input.stickerImage
+                ? writeShopAssetFile(input.stickerImage)
+                : null;
+        } catch (err) {
+            if (writtenAsset) unlinkShopAssetFile(writtenAsset.fileName);
+            throw err;
+        }
+
+        const nextAssetFileName = writtenAsset
+            ? writtenAsset.fileName
+            : (current.kind === 'bubble' && input.clearImage ? null : current.assetFileName);
+        const nextStickerFileName = writtenSticker
+            ? writtenSticker.fileName
+            : (current.kind === 'bubble' && input.clearSticker ? null : current.stickerAssetFileName);
+        const nextNameZh = input.nameZh !== undefined ? (cleanHonorText(input.nameZh, 32) || current.nameZh) : current.nameZh;
+        const nextNameEn = input.nameEn !== undefined ? (cleanHonorText(input.nameEn, 48) || current.nameEn) : current.nameEn;
+
+        const updated: StoredCustomShopItem = {
+            ...current,
+            cost: workshopItemCostForKind(current.kind),
+            nameZh: nextNameZh,
+            nameEn: nextNameEn,
+            ...(input.descriptionZh !== undefined ? { descriptionZh: cleanHonorText(input.descriptionZh, 160) } : {}),
+            ...(input.descriptionEn !== undefined ? { descriptionEn: cleanHonorText(input.descriptionEn, 200) } : {}),
+            ...(current.kind === 'title' ? {
+                titleZh: nextTitleZh || nextNameZh,
+                titleEn: input.titleEn !== undefined
+                    ? (cleanHonorText(input.titleEn || nextNameEn, 32) || nextNameEn)
+                    : (current.titleEn || nextNameEn),
+            } : {}),
+            ...(input.badgeTextZh !== undefined ? { badgeTextZh: input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : null } : {}),
+            ...(input.badgeTextEn !== undefined ? { badgeTextEn: input.badgeTextEn ? cleanHonorText(input.badgeTextEn, 24) || null : null } : {}),
+            ...(input.rarityTag !== undefined && SHOP_RARITY_TAG_SET.has(input.rarityTag) ? { rarityTag: input.rarityTag } : {}),
+            ...(input.frameScale !== undefined ? { frameScale: clampFrameScale(input.frameScale) } : {}),
+            ...(input.frameOffsetY !== undefined ? { frameOffsetY: clampFrameOffsetY(input.frameOffsetY) } : {}),
+            ...(input.bubbleTint !== undefined ? { bubbleTint: normalizeBubbleTint(input.bubbleTint) } : {}),
+            ...(input.bubbleScrim !== undefined ? { bubbleScrim: clampBubbleScrim(input.bubbleScrim) } : {}),
+            assetFileName: nextAssetFileName,
+            stickerAssetFileName: current.kind === 'bubble' ? nextStickerFileName : null,
+            updatedAt: Math.max(input.nowMs, (current.updatedAt ?? current.createdAt ?? 0) + 1),
+            reviewStatus: 'pending',
+            hidden: true,
+            rejectionNote: null,
+            reviewedBy: null,
+            reviewedAt: null,
+        };
+        const next = structuredClone(existing);
+        next.customShopItems[input.itemId] = updated;
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.creatorAccountId,
+            action: 'update_workshop_item',
+            medalId: input.itemId,
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        try {
+            writeAtomic(next);
+        } catch (err) {
+            if (writtenAsset) unlinkShopAssetFile(writtenAsset.fileName);
+            if (writtenSticker) unlinkShopAssetFile(writtenSticker.fileName);
+            throw err;
+        }
+        if (current.assetFileName && current.assetFileName !== nextAssetFileName) {
+            unlinkShopAssetFile(current.assetFileName);
+        }
+        if (current.stickerAssetFileName && current.stickerAssetFileName !== nextStickerFileName) {
+            unlinkShopAssetFile(current.stickerAssetFileName);
+        }
+        return toPublicCustomShopItem(updated, { includeTotalRoyalty: true });
+    },
+
+    withdrawWorkshopItem(input: {
+        creatorAccountId: string;
+        itemId: string;
+        nowMs: number;
+    }): { action: 'deleted' | 'unlisted'; itemId: string } {
+        const existing = readStrict();
+        const current = existing.customShopItems[input.itemId];
+        if (!current || current.source !== 'workshop') {
+            throw new AccessError(404, 'shop_item_not_found', '找不到该创意工坊作品');
+        }
+        if (current.creatorAccountId !== input.creatorAccountId) {
+            throw new AccessError(403, 'forbidden', '仅作者本人可撤回或下架该作品');
+        }
+        const next = structuredClone(existing);
+        const hasPaidSales = Math.max(0, Math.floor(current.salesCount ?? 0)) > 0;
+        if (current.reviewStatus === 'published' && hasPaidSales) {
+            next.customShopItems[input.itemId] = { ...current, hidden: true };
+            next.auditLog.push({
+                id: `aud_${randomUUID().slice(0, 12)}`,
+                at: input.nowMs,
+                actorId: input.creatorAccountId,
+                action: 'withdraw_workshop_item',
+                medalId: input.itemId,
+                note: 'unlisted',
+            });
+            if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+            next.updatedAt = input.nowMs;
+            writeAtomic(next);
+            return { action: 'unlisted', itemId: input.itemId };
+        }
+        // Unpublished or 0 paid sales: clean removal (remove creator free grant too if present).
+        delete next.customShopItems[input.itemId];
+        const remainingMedals = listAllSpecialMedals(next);
+        const remainingShopItems = listAllShopItems(next);
+        for (const record of Object.values(next.members)) {
+            if (record.redeemedItems[input.itemId]) {
+                const paidCost = Math.max(0, Math.floor(record.redeemedItems[input.itemId].cost || 0));
+                delete record.redeemedItems[input.itemId];
+                record.spentPoints = Math.max(0, record.spentPoints - paidCost);
+                const resolved = resolveMemberCosmetics(record, remainingMedals, record.highestTierLevel, remainingShopItems);
+                record.cosmetics = {
+                    frameId: resolved.frameId,
+                    featuredBadgeId: resolved.featuredBadgeId,
+                    showcaseBadgeIds: resolved.showcaseBadgeIds,
+                    titleId: resolved.titleId,
+                    bannerId: resolved.bannerId,
+                    bubbleId: resolved.bubbleId,
+                };
+            }
+        }
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.creatorAccountId,
+            action: 'withdraw_workshop_item',
+            medalId: input.itemId,
+            note: 'deleted',
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        writeAtomic(next);
+        if (current.assetFileName) unlinkShopAssetFile(current.assetFileName);
+        if (current.stickerAssetFileName) unlinkShopAssetFile(current.stickerAssetFileName);
+        return { action: 'deleted', itemId: input.itemId };
+    },
+
+    reviewWorkshopItem(input: {
+        actorId: string;
+        itemId: string;
+        decision: 'approve' | 'reject';
+        note?: string | null;
+        expectedUpdatedAt?: number;
+        nowMs: number;
+    }): PointsShopItemDef {
+        const existing = readStrict();
+        const current = existing.customShopItems[input.itemId];
+        if (!current || current.source !== 'workshop') {
+            throw new AccessError(404, 'shop_item_not_found', '找不到该创意工坊作品');
+        }
+        if (current.reviewStatus === 'published') {
+            throw new AccessError(
+                409,
+                'workshop_already_published',
+                '已上架的工坊作品不可重复审核或直接驳回，如需调整请使用隐藏或删除退款操作',
+            );
+        }
+        const currentRevision = current.updatedAt ?? current.createdAt;
+        if (input.expectedUpdatedAt !== undefined && currentRevision !== input.expectedUpdatedAt) {
+            throw new AccessError(
+                409,
+                'workshop_item_changed',
+                '该作品在审核期间已被作者更新，请刷新待审列表重新核验后再操作',
+            );
+        }
+        const next = structuredClone(existing);
+        const note = input.note ? cleanHonorText(input.note, 200) || null : null;
+        const updated: StoredCustomShopItem = {
+            ...current,
+            reviewStatus: input.decision === 'approve' ? 'published' : 'rejected',
+            hidden: input.decision !== 'approve',
+            rejectionNote: input.decision === 'reject' ? note : null,
+            reviewedBy: input.actorId,
+            reviewedAt: input.nowMs,
+            cost: workshopItemCostForKind(current.kind),
+            royaltyRate: current.royaltyRate ?? WORKSHOP_ROYALTY_RATE,
+        };
+        next.customShopItems[input.itemId] = updated;
+        if (input.decision === 'approve' && updated.creatorAccountId) {
+            const creatorRec = next.members[updated.creatorAccountId] ?? emptyMemberRecord();
+            if (!creatorRec.redeemedItems[updated.id]) {
+                creatorRec.redeemedItems[updated.id] = {
+                    redeemedAt: input.nowMs,
+                    cost: 0,
+                    isCreatorGrant: true,
+                };
+            }
+            next.members[updated.creatorAccountId] = creatorRec;
+        }
+        next.auditLog.push({
+            id: `aud_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            actorId: input.actorId,
+            action: input.decision === 'approve' ? 'approve_workshop_item' : 'reject_workshop_item',
+            medalId: input.itemId,
+            ...(updated.creatorAccountId ? { targetAccountIds: [updated.creatorAccountId] } : {}),
+            ...(note ? { note } : {}),
+        });
+        if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
+        next.updatedAt = input.nowMs;
+        writeAtomic(next);
+        return toPublicCustomShopItem(updated, { includeTotalRoyalty: true });
     },
 
     setBuiltinShopItemHidden(input: { actorId: string; itemId: string; hidden: boolean; nowMs: number }): { itemId: string; hidden: boolean } {

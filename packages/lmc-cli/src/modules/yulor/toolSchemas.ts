@@ -16,6 +16,7 @@ export const YULOR_COMMON_TOOL_NAMES = [
     'lan_companion',
     'manage_missions',
     'manage_feedback',
+    'manage_shop_workshop',
 ] as const;
 
 export const YULOR_ADMIN_TOOL_NAMES = [
@@ -44,6 +45,7 @@ export const YULOR_ACCOUNT_TOKEN_TOOL_NAMES = [
     'lan_companion',
     'manage_missions',
     'manage_feedback',
+    'manage_shop_workshop',
 ] as const;
 
 /**
@@ -435,6 +437,56 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         title: 'Read, Submit, Vote, Comment Or Triage Yulor Product Feedback',
         description: 'List or summarize Yulor Product Feedback items, submit a new feedback report, vote or comment on an existing item, or (admin/co-admin only) triage status, fixed version, and admin note.',
         inputSchema: manageFeedbackSchema,
+    },
+    manage_shop_workshop: {
+        title: 'Points Shop Creative Workshop (Publish Cosmetics & Track 20% Creator Royalties)',
+        description: 'Publish original avatar frames, profile banners, chat bubbles, or short titles to the Yulor Points Shop Creative Workshop, track review status & 20% creator royalty earnings (spendable shop points only; never alters leaderboard ranking), withdraw/unlist creations, read art specs (`action: "guide"`), or (admin only, read-only) list pending workshop submissions (`action: "admin_list"`). Final admin approval/rejection stays strictly Web-only in Yulor Community settings. Pass local PNG/WebP/GIF/JPEG file paths via `image_path` / `sticker_path` so the CLI validates and uploads bytes directly.',
+        inputSchema: {
+            action: z.enum(['guide', 'list_workshop', 'list_mine', 'submit', 'update', 'withdraw', 'admin_list'])
+                .describe('Operation: guide (art specs, unified 300/500 pricing & 20% royalty rules), list_workshop (browse published community cosmetics), list_mine (own submissions, sales & royalty wallet), submit (new submission -> pending admin review), update (edit & resubmit own pending/rejected item), withdraw (delete unpublished/0-sale item or unlist sold item), admin_list (admin read-only moderation queue).'),
+            item_id: z.string().min(1).max(80).optional()
+                .describe('Target workshop item ID (`shop_item:custom_*`) for update or withdraw.'),
+            kind: z.enum(['frame', 'banner', 'title', 'bubble']).optional()
+                .describe('Cosmetic kind (required for submit; optional filter for list_workshop / admin_list). Unified pricing: frame/banner/title = 300 pts (60 pt royalty/sale), bubble = 500 pts (100 pt royalty/sale).'),
+            status: z.enum(['pending', 'published', 'rejected']).optional()
+                .describe('Optional review status filter for admin_list.'),
+            slug: z.string().min(2).max(40).optional()
+                .describe('Optional lowercase ASCII slug (`[a-z0-9_-]`) for submit; auto-generated if omitted.'),
+            name_zh: z.string().min(1).max(32).optional()
+                .describe('Chinese display name (required for submit).'),
+            name_en: z.string().max(48).optional()
+                .describe('Optional English display name.'),
+            description_zh: z.string().max(160).optional()
+                .describe('Optional Chinese description.'),
+            description_en: z.string().max(200).optional()
+                .describe('Optional English description.'),
+            title_zh: z.string().min(2).max(6).optional()
+                .describe('Short title text for kind="title" (2–6 characters).'),
+            title_en: z.string().max(32).optional()
+                .describe('Optional English title text for kind="title".'),
+            badge_text_zh: z.string().max(16).nullable().optional()
+                .describe('Optional short Chinese card tag (defaults to "创意工坊").'),
+            badge_text_en: z.string().max(24).nullable().optional()
+                .describe('Optional short English card tag (defaults to "Workshop").'),
+            rarity_tag: z.enum(['common', 'featured', 'limited', 'collab']).optional()
+                .describe('Optional visual tag style (default "featured").'),
+            image_path: z.string().min(1).max(1024).optional()
+                .describe('Local path to PNG/WebP/GIF/JPEG image (<= 4 MiB) for frame, banner, or bubble background. Prefer transparent PNG/WebP for avatar frames.'),
+            sticker_path: z.string().min(1).max(1024).optional()
+                .describe('Optional local path to PNG/WebP/GIF/JPEG corner sticker (<= 4 MiB) for kind="bubble".'),
+            clear_image: z.boolean().optional()
+                .describe('For update on kind="bubble": remove background image (must keep sticker).'),
+            clear_sticker: z.boolean().optional()
+                .describe('For update on kind="bubble": remove corner sticker (must keep background).'),
+            frame_scale: z.number().min(1.0).max(1.75).optional()
+                .describe('Avatar frame diameter multiplier (1.0–1.75, default 1.32).'),
+            frame_offset_y: z.number().min(-0.25).max(0.25).optional()
+                .describe('Avatar frame vertical shift ratio (-0.25..0.25, negative lifts tall ears/hats).'),
+            bubble_tint: z.enum(['auto', 'blue', 'green', 'purple', 'rose', 'amber', 'slate']).optional()
+                .describe('Accent border tint for kind="bubble" (default "auto").'),
+            bubble_scrim: z.number().min(0.45).max(0.92).optional()
+                .describe('Readability scrim opacity over bubble background (0.45–0.92, default 0.72).'),
+        },
     },
     admin_manage_marketplace: {
         title: 'Admin: Manage Team Capability Marketplace',

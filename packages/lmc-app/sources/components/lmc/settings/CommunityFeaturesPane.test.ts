@@ -5,7 +5,7 @@ import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ store: null as any }));
-const spies = vi.hoisted(() => ({ save: vi.fn(), buy: vi.fn(), select: vi.fn() }));
+const spies = vi.hoisted(() => ({ save: vi.fn(), buy: vi.fn(), select: vi.fn(), profile: vi.fn() }));
 
 vi.mock('react-native', () => ({ View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' } }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
@@ -45,6 +45,8 @@ vi.mock('./AdminCustomShopSection', () => ({ AdminCustomShopSection: 'AdminShop'
 vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge' }));
 vi.mock('../honors/UserMessageBubbleShell', () => ({ UserMessageBubbleShell: 'BubbleShell' }));
 vi.mock('../honors/PersonalCustomShop', () => ({ PersonalCustomShop: 'PersonalCustomShop' }));
+vi.mock('../honors/MemberIdentityChip', () => ({ openMemberMiniProfile: spies.profile }));
+vi.mock('../honors/WorkshopPanels', () => ({ MyWorkshopPanel: 'MyWorkshopPanel' }));
 vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview', illustratedPreviewFit: (_id: string, height: number, preferred: number) => ({ size: Math.min(preferred, Math.floor(height / 2.3)), shift: 4 }) }));
 vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
 vi.mock('../honors/HonorBadgePill', () => ({ HonorBadgePill: 'HonorBadgePill', HonorBadgeTile: 'HonorBadgeTile' }));
@@ -160,13 +162,89 @@ describe('CommunityFeaturesPane', () => {
         expect(byId(shop, 'community-shop-shop_item:custom_kept')).toHaveLength(1);
         expect(byId(shop, 'community-shop-shop_item:custom_gone')).toHaveLength(0);
         const filter = shop.root.findAll((n: any) => n.type === 'Segmented' && n.props.testID === 'community-shop-filter')[0];
-        expect(filter.props.options.map((o: any) => o.value)).toEqual(['all', 'frame', 'banner', 'bubble', 'title']);
+        expect(filter.props.options.map((o: any) => o.value)).toEqual(['all', 'frame', 'banner', 'bubble', 'title', 'workshop']);
         act(() => filter.props.onChange('title'));
         expect(byId(shop, 'community-shelf-frame')).toHaveLength(0);
         expect(byId(shop, 'community-shop-shop_item:nick')).toHaveLength(1);
         const wardrobe = render();
         expect(byId(wardrobe, 'community-frame-shop:custom_frame_mascot')).toHaveLength(1);
         expect(byId(wardrobe, 'community-frame-shop:custom_frame_gone')).toHaveLength(0);
+    });
+
+    describe('Creative Workshop', () => {
+        const made = (id: string, extra = {}) => ({
+            ...frameItem(id, 300), id: `shop_item:ws_${id}`, cosmeticId: `shop:custom_frame_ws_${id}`, custom: true, source: 'workshop', reviewStatus: 'published',
+            creatorAccountId: 'maker', creatorName: 'Mika', creatorAvatarUrl: 'mika.png', descriptionEn: 'A long blurb about this frame', descriptionZh: 'blurb', ...extra,
+        });
+        const withWorkshop = (wallet = {}) => {
+            const data: any = honors();
+            data.wallet = { ...data.wallet, ...wallet };
+            data.shopItems = [
+                frameItem('cheap', 100),
+                made('fox', { salesCount: 4 }),
+                made('owl', { creatorAccountId: null, creatorName: null, salesCount: 0 }),
+                made('gone', { hidden: true }),
+                { ...made('motto'), id: 'shop_item:ws_motto', kind: 'title', cosmeticId: 'title:custom_ws_motto' },
+            ];
+            data.myWorkshopItems = [made('fox')];
+            state.store = { ...state.store, myHonors: data };
+            return render('shop');
+        };
+        const filterOf = (tree: any) => tree.root.findAll((n: any) => n.type === 'Segmented' && n.props.testID === 'community-shop-filter')[0];
+        const texts = (node: any) => node.findAllByType('Text').map((n: any) => [n.props.children].flat().join(''));
+
+        it('keeps the Workshop filter to member-made items of every kind, with My Workshop on top', () => {
+            const tree = withWorkshop();
+            expect(filterOf(tree).props.options.at(-1)).toEqual({ value: 'workshop', label: 'Workshop' });
+            // Under All the member-made items sit with the rest and the panel stays out of the way.
+            expect(byId(tree, 'community-shop-shop_item:cheap')).toHaveLength(1);
+            expect(byId(tree, 'community-shop-shop_item:ws_fox')).toHaveLength(1);
+            expect(tree.root.findAllByType('MyWorkshopPanel')).toHaveLength(0);
+            act(() => filterOf(tree).props.onChange('workshop'));
+            expect(byId(tree, 'community-shop-shop_item:cheap')).toHaveLength(0);
+            expect(byId(tree, 'community-shop-shop_item:ws_fox')).toHaveLength(1);
+            expect(byId(tree, 'community-shop-shop_item:ws_motto')).toHaveLength(1);
+            expect(byId(tree, 'community-shop-shop_item:ws_gone')).toHaveLength(0);
+            expect(byId(tree, 'community-shelf-frame')).toHaveLength(1);
+            expect(byId(tree, 'community-shelf-title')).toHaveLength(1);
+            // The one-off personal cards are not workshop items.
+            expect(tree.root.findAllByType('PersonalCustomShop')[0].props.kinds).toEqual([]);
+            const panel = tree.root.findAllByType('MyWorkshopPanel');
+            expect(panel).toHaveLength(1);
+            expect(panel[0].props.myHonors.myWorkshopItems).toHaveLength(1);
+        });
+
+        it('credits the creator on a workshop card, opens their profile card, and shows sales only once there are some', () => {
+            const tree = withWorkshop();
+            const fox = byId(tree, 'community-shop-shop_item:ws_fox')[0];
+            const author = byId(tree, 'community-shop-author-shop_item:ws_fox')[0];
+            expect(author.type).toBe('Pressable');
+            expect(author.findByType('MemberFramedAvatar').props).toMatchObject({ name: 'Mika', avatarUrl: 'mika.png' });
+            expect(texts(author)).toEqual(['Mika']);
+            act(() => author.props.onPress());
+            expect(spies.profile).toHaveBeenCalledWith('maker');
+            expect(byId(tree, 'community-shop-workshop-pill-shop_item:ws_fox')[0].props.label).toBe('Workshop');
+            expect(texts(byId(tree, 'community-shop-sold-shop_item:ws_fox')[0].parent)).toContain('4 sold');
+            // The card stays crisp: no description blurb.
+            expect(texts(fox).join(' ')).not.toContain('blurb');
+            // Without a known creator there is nothing to press, and no sales line at zero.
+            const anonymous = byId(tree, 'community-shop-author-shop_item:ws_owl')[0];
+            expect(anonymous.type).toBe('View');
+            expect(texts(anonymous)).toEqual(['Member submission']);
+            expect(byId(tree, 'community-shop-sold-shop_item:ws_owl')).toHaveLength(0);
+            // A built-in item carries none of this.
+            expect(byId(tree, 'community-shop-workshop-shop_item:cheap')).toHaveLength(0);
+            // The author button never sits inside another button.
+            for (let node = author.parent; node; node = node.parent) expect(node.type).not.toBe('Pressable');
+        });
+
+        it('shows creator royalties in the wallet only when there are some', () => {
+            expect(byId(withWorkshop(), 'community-wallet-royalty')).toHaveLength(0);
+            expect(byId(withWorkshop({ royaltyPoints: 0 }), 'community-wallet-royalty')).toHaveLength(0);
+            const pill = byId(withWorkshop({ royaltyPoints: 160 }), 'community-wallet-royalty');
+            expect(pill).toHaveLength(1);
+            expect(pill[0].props.label).toBe('Creator royalties +160');
+        });
     });
 
     it('offers the personal custom cards under All, Titles, Banners and Bubbles only', () => {

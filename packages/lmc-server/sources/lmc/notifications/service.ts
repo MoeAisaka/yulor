@@ -551,6 +551,138 @@ export async function notifyCommunityPostReply(
     });
 }
 
+/** 7. Admin alert: a member submitted a Creative Workshop cosmetic for review. */
+export async function notifyWorkshopSubmitted(
+    deps: UnifiedNotifierDeps,
+    input: {
+        creatorAccountId: string;
+        creatorName: string;
+        creatorDepartment?: string | null;
+        itemName: string;
+        kind: string;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    const admins = await deps.listAdmins?.().catch(() => []) ?? [];
+    if (admins.length === 0) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const itemName = sanitizeNotificationLine(input.itemName, 40) || '创意工坊装扮';
+    const creatorLine = [
+        sanitizeNotificationLine(input.creatorName, 40) || '团队成员',
+        sanitizeNotificationLine(input.creatorDepartment, 40),
+    ].filter(Boolean).join(' · ');
+    const kindLabel = input.kind === 'frame' ? '头像框'
+        : input.kind === 'banner' ? '名片背景'
+            : input.kind === 'bubble' ? '聊天气泡' : '称号';
+    const pushTitle = '创意工坊有新投稿待审核';
+    const pushBody = '有成员通过创意工坊提交了新装扮，请打开 Yulor 积分商店审核';
+    const lines = [
+        '### 创意工坊待审核投稿',
+        '',
+        `- **作品**：${escapeDingtalkMarkdown(itemName)}（${kindLabel}）`,
+        `- **作者**：${escapeDingtalkMarkdown(creatorLine)}`,
+        '',
+        `前往 ${markdownLink('Yulor 社区管理', safeOriginUrl(deps.origin), 'Yulor 社区管理')} 预览并审核上架。`,
+    ];
+    return fanOutToRecipients(deps, admins, {
+        excludeAccountId: input.creatorAccountId,
+        pushTitle,
+        pushBody,
+        pushKind: 'done',
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        realtimeRefresh: true,
+        shouldSendWebPush: (_r, prefs) => prefs.adminMarketplaceReview,
+        shouldSendDingtalk: (_r, prefs, policy) =>
+            policy.adminMarketplaceReviewDingtalk && prefs.dingtalkEnabled && prefs.adminMarketplaceReview,
+    });
+}
+
+/** 8. Creator alert: admin approved or rejected a Creative Workshop submission. */
+export async function notifyWorkshopReviewed(
+    deps: UnifiedNotifierDeps,
+    input: {
+        actorAccountId: string;
+        creatorAccountId: string;
+        itemName: string;
+        decision: 'approve' | 'reject';
+        note?: string | null;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.creatorAccountId || input.creatorAccountId === input.actorAccountId || !deps.loadRecipient) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const recipient = await deps.loadRecipient(input.creatorAccountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const itemName = sanitizeNotificationLine(input.itemName, 40) || '创意工坊装扮';
+    const note = sanitizeNotificationLine(input.note, 160);
+    const approved = input.decision === 'approve';
+    const pushTitle = approved ? '创意工坊作品已过审上架' : '创意工坊作品审核未通过';
+    const pushBody = approved
+        ? '你的创意工坊作品已上架积分商店并免费为你解锁，队友每兑换 1 份你将获得 20% 积分分成'
+        : '你的创意工坊作品未通过审核，可按反馈修改后重新提交';
+    const lines = [
+        `### ${escapeDingtalkMarkdown(pushTitle)}`,
+        '',
+        `- **作品**：${escapeDingtalkMarkdown(itemName)}`,
+        `- **结果**：${approved ? '已过审上架，已为你免费解锁并开启 20% 积分分成' : '未通过审核，可修改后重新提交'}`,
+        ...(note ? [`- **备注**：${escapeDingtalkMarkdown(note)}`] : []),
+        '',
+        `前往 ${markdownLink('Yulor 积分商店', safeOriginUrl(deps.origin), 'Yulor 积分商店')} 查看。`,
+    ];
+    return fanOutToRecipients(deps, [recipient], {
+        excludeAccountId: input.actorAccountId,
+        pushTitle,
+        pushBody,
+        pushKind: 'done',
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
+    });
+}
+
+/** 9. Creator alert: a teammate redeemed their Creative Workshop item and credited 20% royalty points. */
+export async function notifyWorkshopRoyaltyEarned(
+    deps: UnifiedNotifierDeps,
+    input: {
+        buyerAccountId: string;
+        buyerName: string;
+        creatorAccountId: string;
+        itemName: string;
+        royaltyPoints: number;
+        salesCount: number;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.creatorAccountId || input.creatorAccountId === input.buyerAccountId || !deps.loadRecipient) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const recipient = await deps.loadRecipient(input.creatorAccountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const itemName = sanitizeNotificationLine(input.itemName, 40) || '创意工坊装扮';
+    const buyerName = sanitizeNotificationLine(input.buyerName, 40) || '团队成员';
+    const pts = Math.max(0, Math.floor(input.royaltyPoints));
+    const pushTitle = '创意工坊分成到账';
+    const pushBody = `你的创意工坊作品售出 1 份，获得 +${pts} 可用积分分成`;
+    const lines = [
+        '### 创意工坊分成到账',
+        '',
+        `- **作品**：${escapeDingtalkMarkdown(itemName)}`,
+        `- **兑换成员**：${escapeDingtalkMarkdown(buyerName)}`,
+        `- **分成收益**：+${pts} 商城可用积分（累计售出 ${Math.max(1, Math.floor(input.salesCount))} 份，不计入天梯排名）`,
+        '',
+        `前往 ${markdownLink('Yulor 积分商店', safeOriginUrl(deps.origin), 'Yulor 积分商店')} 查看余额。`,
+    ];
+    return fanOutToRecipients(deps, [recipient], {
+        excludeAccountId: input.buyerAccountId,
+        pushTitle,
+        pushBody,
+        pushKind: 'done',
+        dingtalkTitle: pushTitle,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
+    });
+}
+
 /** 5c. Community author alert: a Plaza post was curated as Featured / Essence (+40 ecosystem & shop points). */
 export async function notifyCommunityPostFeatured(
     deps: UnifiedNotifierDeps,

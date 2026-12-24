@@ -226,6 +226,8 @@ export interface HonorFrameDef {
     group: 'tier' | 'achievement' | 'commemorative';
 }
 
+export type WorkshopReviewStatus = 'pending' | 'published' | 'rejected';
+
 export interface PointsShopItemDef {
     id: string;
     kind: PointsShopItemKind;
@@ -238,6 +240,17 @@ export interface PointsShopItemDef {
     titleZh?: string;
     titleEn?: string;
     custom?: boolean;
+    source?: 'builtin' | 'admin' | 'workshop';
+    creatorAccountId?: string | null;
+    creatorName?: string | null;
+    creatorAvatarUrl?: string | null;
+    creatorDepartment?: string | null;
+    reviewStatus?: WorkshopReviewStatus;
+    rejectionNote?: string | null;
+    royaltyRate?: number;
+    royaltyPerSale?: number;
+    salesCount?: number;
+    totalRoyaltyPaid?: number;
     badgeTextZh?: string | null;
     badgeTextEn?: string | null;
     rarityTag?: ShopRarityTag;
@@ -250,7 +263,29 @@ export interface PointsShopItemDef {
     hidden?: boolean;
     sortOrder?: number;
     createdAt?: number;
+    updatedAt?: number;
     createdBy?: string | null;
+}
+
+export interface WorkshopRulesSummary {
+    royaltyRate: number;
+    pricing: {
+        frame: { cost: number; royaltyPerSale: number };
+        banner: { cost: number; royaltyPerSale: number };
+        title: { cost: number; royaltyPerSale: number };
+        bubble: { cost: number; royaltyPerSale: number };
+    };
+    limits: {
+        maxItemsPerCreator: number;
+        maxPendingPerCreator: number;
+        titleMinLen: number;
+        titleMaxLen: number;
+        frameScaleRange: readonly [number, number];
+        frameOffsetYRange: readonly [number, number];
+        bubbleScrimRange: readonly [number, number];
+    };
+    moderation: 'admin_review';
+    royaltyTarget: 'spendable_only_not_leaderboard';
 }
 
 export interface MyPointsShopItem extends PointsShopItemDef {
@@ -285,6 +320,7 @@ export interface MyHonorBubbleItem {
 
 export interface MemberPointsWallet {
     earnedPoints: number;
+    royaltyPoints?: number;
     spentPoints: number;
     availablePoints: number;
 }
@@ -424,6 +460,8 @@ export interface MyHonorsResponse {
     specialMedals: MyHonorSpecialMedalItem[];
     honorFrames: MyHonorFrameItem[];
     shopItems: MyPointsShopItem[];
+    myWorkshopItems?: PointsShopItemDef[];
+    workshopRules?: WorkshopRulesSummary;
     banners: MyHonorBannerItem[];
     bubbles?: MyHonorBubbleItem[];
     seasonalFrameSkins: string[];
@@ -508,7 +546,31 @@ export interface AdminShopItemView extends PointsShopItemDef {
 export interface AdminShopResponse {
     communityConfig: CommunityFeaturesConfig;
     hiddenBuiltinIds: string[];
+    pendingWorkshopCount?: number;
     items: AdminShopItemView[];
+}
+
+export interface MyWorkshopResponse {
+    accountId: string;
+    communityConfig: CommunityFeaturesConfig;
+    wallet: MemberPointsWallet;
+    stats: {
+        totalItems: number;
+        pendingCount: number;
+        publishedCount: number;
+        rejectedCount: number;
+        totalSales: number;
+        totalRoyaltyFromItems: number;
+    };
+    rules: WorkshopRulesSummary;
+    items: PointsShopItemDef[];
+}
+
+export interface AdminWorkshopResponse {
+    communityConfig: CommunityFeaturesConfig;
+    pendingCount: number;
+    rules: WorkshopRulesSummary;
+    items: PointsShopItemDef[];
 }
 
 export interface ShopAssetUploadInput {
@@ -998,11 +1060,58 @@ export async function adminUpdateCustomShopItem(
 
 export async function adminDeleteCustomShopItem(
     itemId: string,
-): Promise<{ success: boolean; refundedOwners: number }> {
-    return accountRequest<{ success: boolean; refundedOwners: number }>(
+): Promise<{ success: boolean; refundedOwners: number; clawedBackRoyalty?: number }> {
+    return accountRequest<{ success: boolean; refundedOwners: number; clawedBackRoyalty?: number }>(
         `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(itemId)}`,
         {
             method: 'DELETE',
+            signal: AbortSignal.timeout(15_000),
+        },
+    );
+}
+
+export async function fetchMyWorkshop(): Promise<MyWorkshopResponse> {
+    return accountRequest<MyWorkshopResponse>('/v1/lmc/honors/workshop/mine', {
+        method: 'GET',
+        signal: AbortSignal.timeout(15_000),
+    });
+}
+
+export async function withdrawMyWorkshopItem(
+    itemId: string,
+): Promise<{ success: boolean; action: 'deleted' | 'unlisted'; itemId: string }> {
+    return accountRequest<{ success: boolean; action: 'deleted' | 'unlisted'; itemId: string }>(
+        `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}`,
+        {
+            method: 'DELETE',
+            signal: AbortSignal.timeout(15_000),
+        },
+    );
+}
+
+export async function fetchAdminWorkshop(params?: {
+    status?: WorkshopReviewStatus;
+    kind?: PointsShopItemKind;
+}): Promise<AdminWorkshopResponse> {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.kind) qs.set('kind', params.kind);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return accountRequest<AdminWorkshopResponse>(`/v1/lmc/honors/admin/workshop${suffix}`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(15_000),
+    });
+}
+
+export async function adminReviewWorkshopItem(
+    itemId: string,
+    input: { decision: 'approve' | 'reject'; note?: string | null; expectedUpdatedAt?: number },
+): Promise<{ success: boolean; item: PointsShopItemDef }> {
+    return accountRequest<{ success: boolean; item: PointsShopItemDef }>(
+        `/v1/lmc/honors/admin/workshop/${encodeURIComponent(itemId)}/review`,
+        {
+            method: 'POST',
+            body: JSON.stringify(input),
             signal: AbortSignal.timeout(15_000),
         },
     );

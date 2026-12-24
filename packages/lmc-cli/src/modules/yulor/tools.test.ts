@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { GROUP_BOT_EXCLUDED_TOOL_NAMES } from '@/claude/utils/startHappyServer';
 import {
     runAdminManageMarketplace,
     runAdminManageMembers,
@@ -13,6 +17,7 @@ import {
     runManageLanSsh,
     runManageMissions,
     runManageRoutines,
+    runManageShopWorkshop,
     runSearchSessions,
     runSendNotification,
     runWorkflowTool,
@@ -1261,5 +1266,161 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
         });
         const sharedList = JSON.parse((await runManageMissions(sharedPort, { action: 'list' })).text);
         expect(sharedList.path).toBe('/v1/lmc/missions/by-session/sess-owner-1');
+    });
+
+    it('supports manage_shop_workshop: guide, local PNG validation & upload, shared-root confinement, update, withdraw, admin_list, and group-bot exclusion', async () => {
+        expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has('manage_shop_workshop')).toBe(true);
+
+        const calls: Array<{ method: string; path: string; body?: any }> = [];
+        const port = makePort({
+            marketplaceRequest: vi.fn(async (method, path, body) => {
+                calls.push({ method, path, body });
+                return { success: true, method, path };
+            }),
+        });
+
+        const guide = await runManageShopWorkshop(port, { action: 'guide' });
+        expect(guide.isError).toBe(false);
+        const guideJson = JSON.parse(guide.text);
+        expect(guideJson.economics.pricing).toEqual({ frame: 300, banner: 300, title: 300, bubble: 500 });
+        expect(guideJson.economics.creatorRoyaltyRate).toBe('20%');
+        expect(calls).toHaveLength(0);
+
+        const dir = mkdtempSync(join(tmpdir(), 'yulor-ws-tool-'));
+        const sharedRoot = mkdtempSync(join(tmpdir(), 'yulor-ws-member-'));
+        const prevWsRoot = process.env.LMC_SHARED_WORKSPACE_ROOT;
+        const prevUserRoot = process.env.LMC_SHARED_USER_ROOT;
+        try {
+            const pngPath = join(dir, 'frame.png');
+            const fakeSvgPath = join(dir, 'evil.svg');
+            const memberPngPath = join(sharedRoot, 'member-frame.png');
+            const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+            writeFileSync(pngPath, pngBytes);
+            writeFileSync(fakeSvgPath, '<svg><script>alert(1)</script></svg>');
+            writeFileSync(memberPngPath, pngBytes);
+
+            // Rejects SVG/non-image before hitting server
+            const bad = await runManageShopWorkshop(port, {
+                action: 'submit',
+                kind: 'frame',
+                name_zh: '恶意框',
+                image_path: fakeSvgPath,
+            });
+            expect(bad.isError).toBe(true);
+            expect(bad.text).toMatch(/Unsupported or corrupted image/);
+            expect(calls).toHaveLength(0);
+
+            // Shared-runtime fails closed when no isolated root env is set
+            delete process.env.LMC_SHARED_WORKSPACE_ROOT;
+            delete process.env.LMC_SHARED_USER_ROOT;
+            const sharedCalls: Array<{ method: string; path: string; body?: any }> = [];
+            const sharedPort = makePort({
+                isSharedRuntime: true,
+                marketplaceRequest: vi.fn(async (method, path, body) => {
+                    sharedCalls.push({ method, path, body });
+                    return { success: true };
+                }),
+            });
+            const noRoot = await runManageShopWorkshop(sharedPort, {
+                action: 'submit',
+                kind: 'frame',
+                name_zh: '无沙盒根',
+                image_path: memberPngPath,
+            });
+            expect(noRoot.isError).toBe(true);
+            expect(noRoot.text).toMatch(/require an isolated member workspace root/);
+
+            // With LMC_SHARED_WORKSPACE_ROOT set: blocks host files (and non-existent paths with identical error — no existence oracle)
+            process.env.LMC_SHARED_WORKSPACE_ROOT = sharedRoot;
+            const outside = await runManageShopWorkshop(sharedPort, {
+                action: 'submit',
+                kind: 'frame',
+                name_zh: '越界框',
+                image_path: pngPath,
+            });
+            const missingOutside = await runManageShopWorkshop(sharedPort, {
+                action: 'submit',
+                kind: 'frame',
+                name_zh: '越界探针',
+                image_path: join(dir, 'does-not-exist-999.png'),
+            });
+            expect(outside.isError).toBe(true);
+            expect(missingOutside.isError).toBe(true);
+            expect(outside.text).toBe(missingOutside.text);
+            expect(outside.text).toMatch(/isolated member workspace/);
+
+            // Allows genuine image inside LMC_SHARED_WORKSPACE_ROOT
+            const sharedOk = await runManageShopWorkshop(sharedPort, {
+                action: 'submit',
+                kind: 'frame',
+                name_zh: '成员作品',
+                image_path: memberPngPath,
+            });
+            expect(sharedOk.isError).toBe(false);
+            expect(sharedCalls).toHaveLength(1);
+
+            // Valid PNG submit encodes magic-checked image cleanly
+            const sub = await runManageShopWorkshop(port, {
+                action: 'submit',
+                kind: 'frame',
+                name_zh: '测试工坊框',
+                slug: 'test_ws_frame',
+                frame_scale: 1.4,
+                image_path: pngPath,
+            });
+            expect(sub.isError).toBe(false);
+            expect(calls[0]).toEqual({
+                method: 'POST',
+                path: '/v1/lmc/honors/workshop/items',
+                body: {
+                    kind: 'frame',
+                    nameZh: '测试工坊框',
+                    slug: 'test_ws_frame',
+                    frameScale: 1.4,
+                    image: { mimeType: 'image/png', base64: pngBytes.toString('base64') },
+                },
+            });
+
+            expect((await runManageShopWorkshop(port, { action: 'list_mine' })).isError).toBe(false);
+            expect(calls[1].path).toBe('/v1/lmc/honors/workshop/mine');
+
+            expect((await runManageShopWorkshop(port, {
+                action: 'update',
+                item_id: 'shop_item:custom_test_ws_frame',
+                name_zh: '测试工坊框 v2',
+            })).isError).toBe(false);
+            expect(calls[2]).toEqual({
+                method: 'PATCH',
+                path: '/v1/lmc/honors/workshop/items/shop_item%3Acustom_test_ws_frame',
+                body: { nameZh: '测试工坊框 v2' },
+            });
+
+            expect((await runManageShopWorkshop(port, {
+                action: 'admin_list',
+                status: 'pending',
+            })).isError).toBe(false);
+            expect(calls[3]).toEqual({
+                method: 'GET',
+                path: '/v1/lmc/honors/admin/workshop?status=pending',
+                body: undefined,
+            });
+
+            expect((await runManageShopWorkshop(port, {
+                action: 'withdraw',
+                item_id: 'shop_item:custom_test_ws_frame',
+            })).isError).toBe(false);
+            expect(calls[4]).toEqual({
+                method: 'DELETE',
+                path: '/v1/lmc/honors/workshop/items/shop_item%3Acustom_test_ws_frame',
+                body: undefined,
+            });
+        } finally {
+            if (prevWsRoot === undefined) delete process.env.LMC_SHARED_WORKSPACE_ROOT;
+            else process.env.LMC_SHARED_WORKSPACE_ROOT = prevWsRoot;
+            if (prevUserRoot === undefined) delete process.env.LMC_SHARED_USER_ROOT;
+            else process.env.LMC_SHARED_USER_ROOT = prevUserRoot;
+            rmSync(dir, { recursive: true, force: true });
+            rmSync(sharedRoot, { recursive: true, force: true });
+        }
     });
 });

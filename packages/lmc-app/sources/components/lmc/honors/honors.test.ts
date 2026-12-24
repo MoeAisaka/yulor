@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
     shop: {} as Record<string, any>,
     config: { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true },
 }));
+const workshop = vi.hoisted(() => ({ withdraw: vi.fn(), review: vi.fn(), refresh: vi.fn() }));
 const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn(), buyTitle: vi.fn(), buyBanner: vi.fn(), buyBubble: vi.fn(), picked: null as any }));
 
 vi.mock('react-native', () => ({
@@ -30,6 +31,12 @@ vi.mock('@/sync/apiLeaderboard', () => ({ toggleLeaderboardCheer: spies.cheer })
 vi.mock('@/sync/apiHonors', async (load) => ({
     ...(await load<typeof import('@/sync/apiHonors')>()),
     resolveHonorBadgeMeta: (id: string) => ({ id, nameZh: id, nameEn: id, icon: 'ribbon', metal: 'gold' }),
+    withdrawMyWorkshopItem: workshop.withdraw,
+    adminReviewWorkshopItem: workshop.review,
+}));
+vi.mock('../settings/settingsPrimitives', () => ({
+    SettingsBadge: 'SettingsBadge', SettingsButton: 'SettingsButton', SettingsCard: 'SettingsCard',
+    useSettingsTokens: () => ({ theme: { colors: { text: 'black', textSecondary: 'gray' } }, tones: { danger: { fg: 'crimson' } }, radius: { control: 8 }, border: 'silver', inputBg: 'white' }),
 }));
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn() }));
 vi.mock('../christmasSkinArt', () => ({ resolveSvgFactory: () => (tag: string, props: any, ...children: any[]) => React.createElement(tag, props, ...children) }));
@@ -41,6 +48,7 @@ vi.mock('@/sync/useMemberHonors', () => ({
     purchaseCustomBubble: spies.buyBubble,
     useMemberHonor: () => ({ member: state.member, directory: { viewer: { accountId: state.viewerId } }, communityConfig: state.config }),
     patchHonorDirectoryCheer: spies.patch,
+    refreshMyHonors: workshop.refresh,
 }));
 vi.mock('./shopImagePicker', () => ({ pickShopImage: async (done: (result: unknown) => void) => done(spies.picked) }));
 vi.mock('./MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
@@ -69,6 +77,8 @@ import { BUBBLE_ACCENT_TINTS, SHOP_BUBBLE_IDS } from '@/sync/apiHonors';
 import { ProfileBannerArt } from './ProfileBannerArt';
 import { ShopRarityPill } from './ShopRarityPill';
 import { MemberIdentityChip } from './MemberIdentityChip';
+import { MyWorkshopPanel, WorkshopReviewQueue, workshopRoyaltyTerms, workshopTotals } from './WorkshopPanels';
+import { honorCopy } from './honorCopy';
 import { MemberMiniProfileCard } from './MemberMiniProfileCard';
 import { ProfileHonorBlock } from './LeaderboardHonors';
 
@@ -711,5 +721,156 @@ describe('ProfileHonorBlock', () => {
         expect(byId(noShop, 'leaderboard-honor-shop')).toHaveLength(0);
         expect(byId(noShop, 'leaderboard-honor-customize')).toHaveLength(1);
         state.config = { ...state.config, pointsShopEnabled: true };
+    });
+});
+
+describe('Creative Workshop panels', () => {
+    const made = (id: string, extra: Record<string, unknown> = {}) => ({
+        id: `shop_item:ws_${id}`, kind: 'frame', cost: 300, nameZh: id, nameEn: id, descriptionZh: '', descriptionEn: '', cosmeticId: `shop:custom_frame_ws_${id}`,
+        custom: true, source: 'workshop', reviewStatus: 'published', royaltyRate: 0.2, royaltyPerSale: 60, salesCount: 0, totalRoyaltyPaid: 0, ...extra,
+    });
+    const rules = { royaltyRate: 0.2, pricing: { frame: { cost: 300, royaltyPerSale: 60 }, banner: { cost: 300, royaltyPerSale: 60 }, title: { cost: 300, royaltyPerSale: 60 }, bubble: { cost: 500, royaltyPerSale: 100 } } };
+    const copy = honorCopy(false);
+    const text = (node: any) => [node.props.children].flat().join('');
+
+    beforeEach(() => {
+        workshop.withdraw.mockResolvedValue({ success: true });
+        workshop.review.mockResolvedValue({ success: true });
+        workshop.refresh.mockResolvedValue(null);
+    });
+
+    it('reads the royalty terms from the server rules, and falls back to 20% of 300 and 500', () => {
+        expect(workshopRoyaltyTerms(null)).toEqual({ percent: 20, royalties: [60, 100] });
+        expect(workshopRoyaltyTerms(rules as any)).toEqual({ percent: 20, royalties: [60, 100] });
+        expect(workshopRoyaltyTerms({ ...rules, royaltyRate: 0.25, pricing: { ...rules.pricing, bubble: { cost: 800, royaltyPerSale: 200 } } } as any)).toEqual({ percent: 25, royalties: [60, 200] });
+        expect(workshopTotals([made('a', { salesCount: 3, totalRoyaltyPaid: 180 }), made('b', { salesCount: 1, totalRoyaltyPaid: 100 }), made('c')] as any)).toEqual({ sales: 4, royalty: 280 });
+    });
+
+    describe('My Workshop', () => {
+        const mount = (items: unknown[], extra: Record<string, unknown> = {}) => {
+            const run = vi.fn(async (action: () => Promise<unknown>) => { await action(); });
+            const myHonors = { highestTierLevel: 2, wallet: { earnedPoints: 500, spentPoints: 0, availablePoints: 500, royaltyPoints: 220 }, myWorkshopItems: items, workshopRules: rules, ...extra };
+            const tree = render(React.createElement(MyWorkshopPanel, { myHonors, copy, zh: false, run, avatar: { name: 'A' } } as any));
+            return { tree, run };
+        };
+
+        it('explains how to submit, and totals royalties and sales', () => {
+            const { tree } = mount([made('fox', { salesCount: 3, totalRoyaltyPaid: 180 }), made('owl', { salesCount: 1, totalRoyaltyPaid: 60 })]);
+            const guide = text(byId(tree, 'community-my-workshop-guide')[0]);
+            expect(guide).toContain('Ask Yulor in chat');
+            expect(guide).toContain('20%');
+            expect(guide).toContain('60 / 100 pts');
+            expect(guide).toContain('no effect on leaderboard rank');
+            // The wallet is the ledger for royalties; sales are summed from the items.
+            expect(text(byId(tree, 'community-my-workshop-royalty')[0])).toBe('220');
+            expect(text(byId(tree, 'community-my-workshop-sales')[0])).toBe('4');
+            expect(tree.root.findAllByType('MemberFramedAvatar').length).toBeGreaterThan(0);
+        });
+
+        it('shows each submission with its review state, the rejection reason, and sales once published', () => {
+            const { tree } = mount([
+                made('fox', { salesCount: 3, totalRoyaltyPaid: 180 }),
+                made('owl', { reviewStatus: 'pending' }),
+                made('bat', { reviewStatus: 'rejected', rejectionNote: 'Too close to a brand logo' }),
+            ]);
+            const status = (id: string) => byId(tree, `community-my-workshop-status-shop_item:ws_${id}`)[0].props;
+            expect(status('fox')).toMatchObject({ tone: 'success', label: 'Published' });
+            expect(status('owl')).toMatchObject({ tone: 'warning', label: 'In review' });
+            expect(status('bat')).toMatchObject({ tone: 'danger', label: 'Rejected' });
+            expect(text(byId(tree, 'community-my-workshop-note-shop_item:ws_bat')[0])).toBe('Reason: Too close to a brand logo');
+            expect(byId(tree, 'community-my-workshop-note-shop_item:ws_fox')).toHaveLength(0);
+            const row = (id: string) => byId(tree, `community-my-workshop-shop_item:ws_${id}`)[0].findAllByType('Text').map(text).join(' | ');
+            expect(row('fox')).toContain('3 sold · +180 royalties');
+            expect(row('owl')).not.toContain('sold');
+            expect(byId(tree, 'community-my-workshop-empty')).toHaveLength(0);
+            expect(text(byId(mount([]).tree, 'community-my-workshop-empty')[0])).toBe('No submissions yet.');
+        });
+
+        it('asks twice before withdrawing, then withdraws and refreshes', async () => {
+            const { tree, run } = mount([made('fox'), made('owl', { reviewStatus: 'pending' })]);
+            const button = (id: string) => byId(tree, `community-my-workshop-withdraw-shop_item:ws_${id}`)[0];
+            expect(button('fox').props.label).toBe('Unlist');
+            expect(button('owl').props.label).toBe('Withdraw');
+            await act(async () => button('owl').props.onPress());
+            expect(button('owl').props).toMatchObject({ label: 'Confirm withdraw', variant: 'danger' });
+            expect(workshop.withdraw).not.toHaveBeenCalled();
+            // Backing out leaves the submission alone.
+            act(() => byId(tree, 'community-my-workshop-keep-shop_item:ws_owl')[0].props.onPress());
+            expect(button('owl').props.label).toBe('Withdraw');
+            await act(async () => button('fox').props.onPress());
+            expect(button('fox').props.label).toBe('Confirm unlist');
+            await act(async () => button('fox').props.onPress());
+            expect(run).toHaveBeenCalledTimes(1);
+            expect(workshop.withdraw).toHaveBeenCalledWith('shop_item:ws_fox');
+            expect(workshop.refresh).toHaveBeenCalledTimes(1);
+            expect(workshop.withdraw.mock.invocationCallOrder[0]).toBeLessThan(workshop.refresh.mock.invocationCallOrder[0]);
+        });
+    });
+
+    describe('admin review queue', () => {
+        const mount = (items: unknown[], busy = false) => {
+            const run = vi.fn(async (action: () => Promise<unknown>) => { await action(); return true; });
+            const tree = render(React.createElement(WorkshopReviewQueue, { items, busy, run, copy, zh: false, avatar: { name: 'A' } } as any));
+            return { tree, run };
+        };
+        const pending = [
+            made('fox', { reviewStatus: 'pending', creatorName: 'Mika', creatorDepartment: 'Design' }),
+            made('glow', { reviewStatus: 'pending', kind: 'bubble', cost: 500, royaltyPerSale: 100, cosmeticId: 'bubble:custom_ws_glow', creatorName: null }),
+        ];
+
+        it('counts what is waiting, and stays calm when nothing is', () => {
+            const empty = mount([]).tree;
+            expect(empty.root.findAllByType('Text').map(text)).toEqual(['Workshop review queue (0)', 'No submissions are waiting for review.']);
+            const { tree } = mount(pending);
+            expect(tree.root.findAllByType('Text').map(text)[0]).toBe('Workshop review queue (2)');
+            expect(byId(tree, 'workshop-review-empty')).toHaveLength(0);
+        });
+
+        it('shows the author, the fixed price and the creator royalty beside a live preview', () => {
+            const { tree } = mount(pending);
+            expect(text(byId(tree, 'workshop-review-author-shop_item:ws_fox')[0])).toBe('Mika · Design');
+            expect(text(byId(tree, 'workshop-review-pricing-shop_item:ws_fox')[0])).toBe('Avatar frame · 300 pts · creator royalty +60');
+            expect(text(byId(tree, 'workshop-review-author-shop_item:ws_glow')[0])).toBe('Member submission');
+            expect(text(byId(tree, 'workshop-review-pricing-shop_item:ws_glow')[0])).toBe('Chat bubble · 500 pts · creator royalty +100');
+            // The preview is the real item: a worn frame for one, a bubble for the other.
+            expect(byId(tree, 'workshop-review-shop_item:ws_fox')[0].findAllByType('MemberFramedAvatar')[0].props.frameId).toBe('shop:custom_frame_ws_fox');
+            expect(byId(tree, 'shop-bubble-preview').length).toBeGreaterThan(0);
+        });
+
+        it('approves in one press', async () => {
+            const { tree, run } = mount(pending);
+            await act(async () => byId(tree, 'workshop-approve-shop_item:ws_fox')[0].props.onPress());
+            expect(run).toHaveBeenCalledTimes(1);
+            expect(workshop.review).toHaveBeenCalledWith('shop_item:ws_fox', { decision: 'approve' });
+        });
+
+        it('rejects in two steps, with a reason when one is given', async () => {
+            const { tree } = mount(pending);
+            const reject = (id: string) => byId(tree, `workshop-reject-shop_item:ws_${id}`)[0];
+            act(() => reject('fox').props.onPress());
+            expect(workshop.review).not.toHaveBeenCalled();
+            expect(reject('fox').props).toMatchObject({ label: 'Confirm reject', variant: 'danger' });
+            // While deciding on a rejection the approve button steps aside.
+            expect(byId(tree, 'workshop-approve-shop_item:ws_fox')).toHaveLength(0);
+            const note = tree.root.findAll((n: any) => n.type === 'TextInput' && n.props.testID === 'workshop-review-note-shop_item:ws_fox')[0];
+            expect(note.props.placeholder).toBe('Reason (optional)');
+            act(() => note.props.onChangeText('  Too close to a brand logo  '));
+            await act(async () => reject('fox').props.onPress());
+            expect(workshop.review).toHaveBeenCalledWith('shop_item:ws_fox', { decision: 'reject', note: 'Too close to a brand logo' });
+
+            // No reason is fine, and cancelling sends nothing.
+            act(() => reject('glow').props.onPress());
+            act(() => byId(tree, 'workshop-reject-cancel-shop_item:ws_glow')[0].props.onPress());
+            expect(workshop.review).toHaveBeenCalledTimes(1);
+            act(() => reject('glow').props.onPress());
+            await act(async () => reject('glow').props.onPress());
+            expect(workshop.review).toHaveBeenLastCalledWith('shop_item:ws_glow', { decision: 'reject' });
+        });
+
+        it('locks every decision while another admin action runs', () => {
+            const { tree } = mount(pending, true);
+            expect(byId(tree, 'workshop-approve-shop_item:ws_fox')[0].props.disabled).toBe(true);
+            expect(byId(tree, 'workshop-reject-shop_item:ws_fox')[0].props.disabled).toBe(true);
+        });
     });
 });

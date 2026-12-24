@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), hide: vi.fn() }));
+const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), hide: vi.fn(), review: vi.fn() }));
 
 vi.mock('react-native', () => ({ View: 'View', TextInput: 'TextInput', Platform: { OS: 'web' } }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
@@ -19,6 +19,8 @@ vi.mock('@/sync/apiHonors', () => ({
     adminUpdateCustomShopItem: api.update,
     adminDeleteCustomShopItem: api.remove,
     adminSetBuiltinShopItemHidden: api.hide,
+    adminReviewWorkshopItem: api.review,
+    withdrawMyWorkshopItem: vi.fn(),
     SHOP_ASSET_IMAGE_MIMES: ['image/png', 'image/webp', 'image/gif', 'image/jpeg'],
     SHOP_MAX_ASSET_BYTES: 12,
     SHOP_RARITY_TAGS: ['common', 'featured', 'limited', 'collab'],
@@ -69,7 +71,7 @@ async function render() {
 beforeEach(() => {
     vi.clearAllMocks();
     api.list.mockResolvedValue({ communityConfig: {}, hiddenBuiltinIds: [builtin.id], items: [mascot, builtin] });
-    for (const spy of [api.create, api.update, api.remove, api.hide]) spy.mockResolvedValue({ success: true });
+    for (const spy of [api.create, api.update, api.remove, api.hide, api.review]) spy.mockResolvedValue({ success: true });
 });
 
 describe('AdminCustomShopSection', () => {
@@ -167,5 +169,64 @@ describe('AdminCustomShopSection', () => {
         expect(parseShopImage('data:image/png;base64,AAAAAAAAAAAAAAAAAA==')).toBe('size');
         expect(parseShopImage('data:image/svg+xml;base64,AAAA')).toBe('type');
         expect(parseShopImage('data:text/plain,hi')).toBe('read');
+    });
+
+    describe('Creative Workshop', () => {
+        const made = (id: string, extra = {}) => ({
+            id: `shop_item:ws_${id}`, kind: 'frame', cost: 300, nameZh: id, nameEn: id, descriptionZh: '', descriptionEn: '', cosmeticId: `shop:custom_frame_ws_${id}`,
+            custom: true, source: 'workshop', reviewStatus: 'published', creatorName: 'Mika', creatorDepartment: 'Design', royaltyPerSale: 60, salesCount: 0, totalRoyaltyPaid: 0, ownerCount: 0, ...extra,
+        });
+        const text = (node: any) => [node.props.children].flat().join('');
+
+        it('queues pending submissions at the top, keeps them out of the list below, and reloads after a decision', async () => {
+            const waiting = made('fox', { reviewStatus: 'pending', updatedAt: 1735000123456 });
+            api.list.mockResolvedValue({ communityConfig: {}, hiddenBuiltinIds: [], pendingWorkshopCount: 1, items: [mascot, waiting, made('owl'), builtin] });
+            const ui = await render();
+            const queue = ui.all('workshop-review-queue')[0];
+            expect(queue.findAllByType('Text').map(text)[0]).toBe('Workshop review queue (1)');
+            expect(ui.all('workshop-review-shop_item:ws_fox')).toHaveLength(1);
+            // The pending item is decided in the queue, not edited or shelved below.
+            expect(ui.all('shop-custom-shop_item:ws_fox')).toHaveLength(0);
+            expect(ui.all('shop-custom-shop_item:ws_owl')).toHaveLength(1);
+            expect(ui.all('shop-edit-shop_item:ws_owl')).toHaveLength(0);
+            expect(ui.all('shop-custom-shop_item:custom_mascot')).toHaveLength(1);
+            expect(ui.all('shop-edit-shop_item:custom_mascot')).toHaveLength(1);
+            // The queue comes before the studio's own items.
+            const order = ui.all('community-shop-studio')[0].findAll((n: any) => typeof n.type === 'string' && /^(workshop-review-queue|shop-custom-)/.test(n.props.testID ?? '')).map((n: any) => n.props.testID);
+            expect(order[0]).toBe('workshop-review-queue');
+
+            api.list.mockResolvedValue({ communityConfig: {}, hiddenBuiltinIds: [], items: [mascot, made('fox'), made('owl'), builtin] });
+            await ui.press('workshop-approve-shop_item:ws_fox');
+            expect(api.review).toHaveBeenCalledWith('shop_item:ws_fox', { decision: 'approve', expectedUpdatedAt: 1735000123456 });
+            expect(api.list).toHaveBeenCalledTimes(2);
+            expect(ui.all('workshop-review-shop_item:ws_fox')).toHaveLength(0);
+            expect(ui.all('workshop-review-empty')).toHaveLength(1);
+            expect(ui.all('shop-custom-shop_item:ws_fox')).toHaveLength(1);
+        });
+
+        it('stays calm with nothing to review', async () => {
+            const ui = await render();
+            expect(ui.all('workshop-review-queue')[0].findAllByType('Text').map(text)).toEqual(['Workshop review queue (0)', 'No submissions are waiting for review.']);
+        });
+
+        it('marks workshop items with their author, sales and royalties, and warns before deleting one', async () => {
+            api.list.mockResolvedValue({ communityConfig: {}, hiddenBuiltinIds: [], items: [mascot, made('owl', { salesCount: 3, totalRoyaltyPaid: 180, ownerCount: 3 })] });
+            const ui = await render();
+            expect(ui.all('shop-workshop-badge-shop_item:ws_owl')[0].props.label).toBe('Workshop');
+            expect(text(ui.all('shop-workshop-summary-shop_item:ws_owl')[0])).toBe('Mika · Design · 3 sold · 180 royalties paid');
+            expect(ui.all('shop-workshop-badge-shop_item:custom_mascot')).toHaveLength(0);
+            expect(ui.all('shop-workshop-delete-note-shop_item:ws_owl')).toHaveLength(0);
+
+            await ui.press('shop-delete-shop_item:ws_owl');
+            expect(api.remove).not.toHaveBeenCalled();
+            expect(ui.all('shop-delete-shop_item:ws_owl')[0].props.label).toBe('Delete, refund 3 and claw back royalties');
+            expect(text(ui.all('shop-workshop-delete-note-shop_item:ws_owl')[0])).toBe('Deleting refunds buyers in full and claws back the royalties the creator earned.');
+            await ui.press('shop-delete-shop_item:ws_owl');
+            expect(api.remove).toHaveBeenCalledWith('shop_item:ws_owl');
+
+            // An admin-made item keeps its plain confirmation.
+            await ui.press('shop-delete-shop_item:custom_mascot');
+            expect(ui.all('shop-delete-shop_item:custom_mascot')[0].props.label).toBe('Delete and refund 2');
+        });
     });
 });

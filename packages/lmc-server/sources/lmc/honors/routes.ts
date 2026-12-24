@@ -39,6 +39,14 @@ import {
     SPECIAL_MEDAL_CATEGORIES,
     SPECIAL_MEDAL_ICONS,
     SPECIAL_MEDAL_STYLES,
+    STANDARD_SHOP_BUBBLE_COST,
+    STANDARD_SHOP_ITEM_COST,
+    WORKSHOP_MAX_ITEMS_PER_CREATOR,
+    WORKSHOP_MAX_PENDING_PER_CREATOR,
+    WORKSHOP_ROYALTY_RATE,
+    WORKSHOP_TITLE_MAX_LEN,
+    WORKSHOP_TITLE_MIN_LEN,
+    computeWorkshopRoyalty,
     type BubbleAccentTint,
     type CommunityFeaturesConfig,
     type HonorFrameId,
@@ -61,6 +69,7 @@ import {
     listAllShopItems,
     listAllSpecialMedals,
     listAllTitles,
+    listWorkshopItems,
     resolveMemberCosmetics,
     type BadgeRaritySummary,
     type MemberPointsWallet,
@@ -78,6 +87,28 @@ export interface HonorRouteDeps {
         medalName: string;
         note?: string | null;
         hasFrame: boolean;
+    }) => Promise<void> | void;
+    onWorkshopSubmitted?: (input: {
+        creatorAccountId: string;
+        creatorName: string;
+        creatorDepartment?: string | null;
+        itemName: string;
+        kind: string;
+    }) => Promise<void> | void;
+    onWorkshopReviewed?: (input: {
+        actorAccountId: string;
+        creatorAccountId: string;
+        itemName: string;
+        decision: 'approve' | 'reject';
+        note?: string | null;
+    }) => Promise<void> | void;
+    onWorkshopRoyaltyEarned?: (input: {
+        buyerAccountId: string;
+        buyerName: string;
+        creatorAccountId: string;
+        itemName: string;
+        royaltyPoints: number;
+        salesCount: number;
     }) => Promise<void> | void;
     now?: () => number;
 }
@@ -298,6 +329,99 @@ const toggleBuiltinShopSchema = z.object({
     hidden: z.boolean(),
 }).strict();
 
+const submitWorkshopItemSchema = z.object({
+    slug: z.string().trim().max(40).nullable().optional(),
+    kind: z.enum(['frame', 'banner', 'title', 'bubble']),
+    nameZh: z.string().trim().min(1).max(32),
+    nameEn: z.string().trim().max(48).optional().default(''),
+    descriptionZh: z.string().trim().max(160).optional().default(''),
+    descriptionEn: z.string().trim().max(200).optional().default(''),
+    titleZh: z.union([z.string().trim().min(WORKSHOP_TITLE_MIN_LEN).max(WORKSHOP_TITLE_MAX_LEN), z.null()]).optional(),
+    titleEn: z.union([z.string().trim().max(32), z.null()]).optional(),
+    badgeTextZh: z.union([z.string().trim().max(16), z.null()]).optional(),
+    badgeTextEn: z.union([z.string().trim().max(24), z.null()]).optional(),
+    rarityTag: z.enum(SHOP_RARITY_TAGS).optional().default('featured'),
+    frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
+    frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
+    bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
+    bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
+    image: shopAssetInputSchema.nullable().optional(),
+    stickerImage: shopAssetInputSchema.nullable().optional(),
+}).strict();
+
+const updateWorkshopItemSchema = z.object({
+    nameZh: z.string().trim().min(1).max(32).optional(),
+    nameEn: z.string().trim().min(1).max(48).optional(),
+    descriptionZh: z.string().trim().max(160).optional(),
+    descriptionEn: z.string().trim().max(200).optional(),
+    titleZh: z.union([z.string().trim().min(WORKSHOP_TITLE_MIN_LEN).max(WORKSHOP_TITLE_MAX_LEN), z.null()]).optional(),
+    titleEn: z.union([z.string().trim().max(32), z.null()]).optional(),
+    badgeTextZh: z.union([z.string().trim().max(16), z.null()]).optional(),
+    badgeTextEn: z.union([z.string().trim().max(24), z.null()]).optional(),
+    rarityTag: z.enum(SHOP_RARITY_TAGS).optional(),
+    frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
+    frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
+    bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
+    bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
+    image: shopAssetInputSchema.nullable().optional(),
+    stickerImage: shopAssetInputSchema.nullable().optional(),
+    clearImage: z.boolean().optional(),
+    clearSticker: z.boolean().optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one field must be provided',
+});
+
+const reviewWorkshopItemSchema = z.object({
+    decision: z.enum(['approve', 'reject']),
+    note: z.union([z.string().trim().max(200), z.null()]).optional().default(null),
+    expectedUpdatedAt: z.coerce.number().int().min(0).optional(),
+}).strict();
+
+const workshopListQuerySchema = z.object({
+    kind: z.enum(['frame', 'banner', 'title', 'bubble']).optional(),
+    status: z.enum(['pending', 'published', 'rejected']).optional(),
+}).strict();
+
+function enrichShopItemWithCreator(
+    item: PointsShopItemDef,
+    memberById: ReadonlyMap<string, LeaderboardMember>,
+): PointsShopItemDef & {
+    creatorName: string | null;
+    creatorAvatarUrl: string | null;
+    creatorDepartment: string | null;
+} {
+    const creator = item.creatorAccountId ? memberById.get(item.creatorAccountId) ?? null : null;
+    return {
+        ...item,
+        creatorName: creator?.displayName ?? null,
+        creatorAvatarUrl: typeof creator?.avatarUrl === 'string' && creator.avatarUrl.trim() ? creator.avatarUrl.trim() : null,
+        creatorDepartment: creator?.department?.topDeptName ?? null,
+    };
+}
+
+function workshopRulesSummary() {
+    return {
+        royaltyRate: WORKSHOP_ROYALTY_RATE,
+        pricing: {
+            frame: { cost: STANDARD_SHOP_ITEM_COST, royaltyPerSale: computeWorkshopRoyalty(STANDARD_SHOP_ITEM_COST) },
+            banner: { cost: STANDARD_SHOP_ITEM_COST, royaltyPerSale: computeWorkshopRoyalty(STANDARD_SHOP_ITEM_COST) },
+            title: { cost: STANDARD_SHOP_ITEM_COST, royaltyPerSale: computeWorkshopRoyalty(STANDARD_SHOP_ITEM_COST) },
+            bubble: { cost: STANDARD_SHOP_BUBBLE_COST, royaltyPerSale: computeWorkshopRoyalty(STANDARD_SHOP_BUBBLE_COST) },
+        },
+        limits: {
+            maxItemsPerCreator: WORKSHOP_MAX_ITEMS_PER_CREATOR,
+            maxPendingPerCreator: WORKSHOP_MAX_PENDING_PER_CREATOR,
+            titleMinLen: WORKSHOP_TITLE_MIN_LEN,
+            titleMaxLen: WORKSHOP_TITLE_MAX_LEN,
+            frameScaleRange: [MIN_CUSTOM_FRAME_SCALE, MAX_CUSTOM_FRAME_SCALE] as const,
+            frameOffsetYRange: [MIN_CUSTOM_FRAME_OFFSET_Y, MAX_CUSTOM_FRAME_OFFSET_Y] as const,
+            bubbleScrimRange: [MIN_BUBBLE_SCRIM, MAX_BUBBLE_SCRIM] as const,
+        },
+        moderation: 'admin_review' as const,
+        royaltyTarget: 'spendable_only_not_leaderboard' as const,
+    };
+}
+
 const directoryQuerySchema = z.object({
     tzOffsetMinutes: z.coerce.number().int().min(-840).max(840).default(0),
 }).strict();
@@ -464,6 +588,9 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 };
             }
 
+            const memberById = new Map(members.map((m) => [m.id, m]));
+            const enrichedShopItems = allShopItems.map((item) => enrichShopItemWithCreator(item, memberById));
+
             const response: HonorDirectoryResponse = {
                 generatedAt: nowMs,
                 totalMembers: members.length,
@@ -471,7 +598,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 achievements: PERMANENT_ACHIEVEMENTS,
                 specialMedals: medals,
                 honorFrames: HONOR_FRAMES,
-                shopItems: allShopItems,
+                shopItems: enrichedShopItems,
                 seasonalFrameSkins: SEASONAL_FRAME_SKINS,
                 rarity,
                 members: memberViews,
@@ -509,17 +636,23 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const unlockedBubbles = computeUnlockedBubbleIds(record, shopItemMap);
             const wallet: MemberPointsWallet = computeMemberWallet(record);
 
+            const memberById = new Map(members.map((m) => [m.id, m]));
             // Hidden items leave the purchase shelf, but existing owners always retain them in wardrobe & inventory.
             const visibleOrOwnedShopItems = allShopItems
                 .filter((item) => !item.hidden || Boolean(record?.redeemedItems[item.id]))
                 .map((item) => {
                     const owned = record?.redeemedItems[item.id];
                     return {
-                        ...item,
+                        ...enrichShopItemWithCreator(item, memberById),
                         owned: Boolean(owned),
                         redeemedAt: owned?.redeemedAt ?? null,
                     };
                 });
+            const myWorkshopItems = listWorkshopItems(state, {
+                creatorAccountId: actor.id,
+                includeUnpublished: true,
+                includeTotalRoyalty: true,
+            }).map((item) => enrichShopItemWithCreator(item, memberById));
 
             const customTitleObj = record?.customTitle?.text
                 ? { text: record.customTitle.text, updatedAt: record.customTitle.updatedAt }
@@ -585,6 +718,8 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                     unlocked: unlockedFrames.has(def.id),
                 })),
                 shopItems: visibleOrOwnedShopItems,
+                myWorkshopItems,
+                workshopRules: workshopRulesSummary(),
                 banners: [
                     ...(customBannerObj ? [{
                         id: CUSTOM_MEMBER_BANNER_ID as PublicBannerId,
@@ -706,6 +841,21 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 autoEquip: body.autoEquip,
                 nowMs: now(),
             });
+            if (result.royaltyEvent && deps.onWorkshopRoyaltyEarned) {
+                const ev = result.royaltyEvent;
+                void Promise.resolve().then(async () => {
+                    const members = await deps.listMembers().catch(() => []);
+                    const buyer = members.find((m) => m.id === actor.id);
+                    await deps.onWorkshopRoyaltyEarned!({
+                        buyerAccountId: actor.id,
+                        buyerName: buyer?.displayName ?? '团队成员',
+                        creatorAccountId: ev.creatorAccountId,
+                        itemName: ev.itemNameZh,
+                        royaltyPoints: ev.royaltyPoints,
+                        salesCount: ev.salesCount,
+                    });
+                }).catch(() => undefined);
+            }
             return { success: true, ...result };
         });
 
@@ -974,7 +1124,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             if (!SAFE_SHOP_ASSET_NAME_RE.test(fileName)) {
                 throw new AccessError(404, 'not_found', '装扮素材不存在');
             }
-            const asset = honorStore.readShopAsset(fileName);
+            const asset = honorStore.readShopAsset(fileName, { id: actor.id, role: actor.role });
             if (!asset) {
                 throw new AccessError(404, 'not_found', '装扮素材不存在');
             }
@@ -986,12 +1136,250 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             return asset.data;
         });
 
-        /** Admin: lists all custom & built-in Points Shop items with ownership counts and hidden state. */
+        /** Creative Workshop: browse published community creations + unified pricing & 20% royalty rules (Web/Device/MCP session). */
+        scope.get('/v1/lmc/honors/workshop', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可访问创意工坊');
+            }
+            const query = workshopListQuerySchema.parse(req.query ?? {});
+            const members = await deps.listMembers();
+            const memberById = new Map(members.map((m) => [m.id, m]));
+            const state = honorStore.readForDisplay();
+            if (!state.communityConfig.honorsEnabled || !state.communityConfig.pointsShopEnabled) {
+                return {
+                    communityConfig: state.communityConfig,
+                    rules: workshopRulesSummary(),
+                    items: [],
+                };
+            }
+            const record = state.members[actor.id];
+            const items = listWorkshopItems(state, { includeUnpublished: false })
+                .filter((item) => !item.hidden && (!query.kind || item.kind === query.kind))
+                .map((item) => ({
+                    ...enrichShopItemWithCreator(item, memberById),
+                    owned: Boolean(record?.redeemedItems[item.id]),
+                }));
+            return {
+                communityConfig: state.communityConfig,
+                rules: workshopRulesSummary(),
+                items,
+            };
+        });
+
+        /** Creative Workshop: list the signed-in member's own creations (all statuses), sales, and royalty wallet. */
+        scope.get('/v1/lmc/honors/workshop/mine', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可访问创意工坊');
+            }
+            if (deps.ensureSynced) {
+                try {
+                    await deps.ensureSynced();
+                } catch {
+                    // Best-effort sync before wallet readout.
+                }
+            }
+            const members = await deps.listMembers();
+            const memberById = new Map(members.map((m) => [m.id, m]));
+            const state = honorStore.readForDisplay();
+            const items = listWorkshopItems(state, {
+                creatorAccountId: actor.id,
+                includeUnpublished: true,
+                includeTotalRoyalty: true,
+            }).map((item) => enrichShopItemWithCreator(item, memberById));
+            const totalSales = items.reduce((sum, item) => sum + (item.salesCount ?? 0), 0);
+            const totalRoyaltyFromItems = items.reduce((sum, item) => sum + (item.totalRoyaltyPaid ?? 0), 0);
+            return {
+                accountId: actor.id,
+                communityConfig: state.communityConfig,
+                wallet: computeMemberWallet(state.members[actor.id]),
+                stats: {
+                    totalItems: items.length,
+                    pendingCount: items.filter((i) => i.reviewStatus === 'pending').length,
+                    publishedCount: items.filter((i) => i.reviewStatus === 'published' && !i.hidden).length,
+                    rejectedCount: items.filter((i) => i.reviewStatus === 'rejected').length,
+                    totalSales,
+                    totalRoyaltyFromItems,
+                },
+                rules: workshopRulesSummary(),
+                items,
+            };
+        });
+
+        /** Creative Workshop: member submits a new cosmetic creation for admin review (unified 300/500 pricing, 20% royalty). */
+        scope.post('/v1/lmc/honors/workshop/items', { bodyLimit: 14 * 1024 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可提交创意工坊作品');
+            }
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            const body = submitWorkshopItemSchema.parse(req.body ?? {});
+            const item = honorStore.submitWorkshopItem({
+                creatorAccountId: actor.id,
+                slug: body.slug ?? null,
+                kind: body.kind,
+                nameZh: body.nameZh,
+                nameEn: body.nameEn,
+                descriptionZh: body.descriptionZh,
+                descriptionEn: body.descriptionEn,
+                titleZh: body.titleZh,
+                titleEn: body.titleEn,
+                badgeTextZh: body.badgeTextZh,
+                badgeTextEn: body.badgeTextEn,
+                rarityTag: body.rarityTag,
+                frameScale: body.frameScale,
+                frameOffsetY: body.frameOffsetY,
+                bubbleTint: body.bubbleTint,
+                bubbleScrim: body.bubbleScrim,
+                image: body.image ?? null,
+                stickerImage: body.stickerImage ?? null,
+                nowMs,
+            });
+            if (deps.onWorkshopSubmitted) {
+                void Promise.resolve().then(async () => {
+                    const members = await deps.listMembers().catch(() => []);
+                    const creator = members.find((m) => m.id === actor.id);
+                    await deps.onWorkshopSubmitted!({
+                        creatorAccountId: actor.id,
+                        creatorName: creator?.displayName ?? '团队成员',
+                        creatorDepartment: creator?.department?.topDeptName ?? null,
+                        itemName: item.nameZh,
+                        kind: item.kind,
+                    });
+                }).catch(() => undefined);
+            }
+            return { success: true, item, rules: workshopRulesSummary() };
+        });
+
+        /** Creative Workshop: creator updates and resubmits their own pending or rejected creation. */
+        scope.patch('/v1/lmc/honors/workshop/items/:itemId', { bodyLimit: 14 * 1024 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可修改创意工坊作品');
+            }
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            const { itemId } = req.params as { itemId: string };
+            const body = updateWorkshopItemSchema.parse(req.body ?? {});
+            const prev = honorStore.readForDisplay().customShopItems[itemId];
+            const wasRejected = prev?.reviewStatus === 'rejected';
+            const item = honorStore.updateWorkshopItem({
+                creatorAccountId: actor.id,
+                itemId,
+                ...(body.nameZh !== undefined ? { nameZh: body.nameZh } : {}),
+                ...(body.nameEn !== undefined ? { nameEn: body.nameEn } : {}),
+                ...(body.descriptionZh !== undefined ? { descriptionZh: body.descriptionZh } : {}),
+                ...(body.descriptionEn !== undefined ? { descriptionEn: body.descriptionEn } : {}),
+                ...(body.titleZh !== undefined ? { titleZh: body.titleZh } : {}),
+                ...(body.titleEn !== undefined ? { titleEn: body.titleEn } : {}),
+                ...(body.badgeTextZh !== undefined ? { badgeTextZh: body.badgeTextZh } : {}),
+                ...(body.badgeTextEn !== undefined ? { badgeTextEn: body.badgeTextEn } : {}),
+                ...(body.rarityTag !== undefined ? { rarityTag: body.rarityTag } : {}),
+                ...(body.frameScale !== undefined ? { frameScale: body.frameScale } : {}),
+                ...(body.frameOffsetY !== undefined ? { frameOffsetY: body.frameOffsetY } : {}),
+                ...(body.bubbleTint !== undefined ? { bubbleTint: body.bubbleTint } : {}),
+                ...(body.bubbleScrim !== undefined ? { bubbleScrim: body.bubbleScrim } : {}),
+                ...(body.image !== undefined ? { image: body.image } : {}),
+                ...(body.stickerImage !== undefined ? { stickerImage: body.stickerImage } : {}),
+                ...(body.clearImage !== undefined ? { clearImage: body.clearImage } : {}),
+                ...(body.clearSticker !== undefined ? { clearSticker: body.clearSticker } : {}),
+                nowMs,
+            });
+            if (wasRejected && deps.onWorkshopSubmitted) {
+                void Promise.resolve().then(async () => {
+                    const members = await deps.listMembers().catch(() => []);
+                    const creator = members.find((m) => m.id === actor.id);
+                    await deps.onWorkshopSubmitted!({
+                        creatorAccountId: actor.id,
+                        creatorName: creator?.displayName ?? '团队成员',
+                        creatorDepartment: creator?.department?.topDeptName ?? null,
+                        itemName: item.nameZh,
+                        kind: item.kind,
+                    });
+                }).catch(() => undefined);
+            }
+            return { success: true, item };
+        });
+
+        /** Creative Workshop: creator withdraws an unpublished/0-sale item or unlists a sold item. */
+        scope.delete('/v1/lmc/honors/workshop/items/:itemId', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可操作创意工坊作品');
+            }
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            const { itemId } = req.params as { itemId: string };
+            const res = honorStore.withdrawWorkshopItem({
+                creatorAccountId: actor.id,
+                itemId,
+                nowMs,
+            });
+            return { success: true, ...res };
+        });
+
+        /** Admin: lists Creative Workshop submissions (pending first) with creator attribution, sales, and royalty totals. */
+        scope.get('/v1/lmc/honors/admin/workshop', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可审核创意工坊');
+            }
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const query = workshopListQuerySchema.parse(req.query ?? {});
+            const members = await deps.listMembers();
+            const memberById = new Map(members.map((m) => [m.id, m]));
+            const state = honorStore.readForDisplay();
+            const allItems = listWorkshopItems(state, {
+                includeUnpublished: true,
+                includeTotalRoyalty: true,
+            });
+            const items = allItems
+                .filter((item) => (!query.status || item.reviewStatus === query.status) && (!query.kind || item.kind === query.kind))
+                .map((item) => enrichShopItemWithCreator(item, memberById));
+            return {
+                communityConfig: state.communityConfig,
+                pendingCount: allItems.filter((i) => i.reviewStatus === 'pending').length,
+                rules: workshopRulesSummary(),
+                items,
+            };
+        });
+
+        /** Admin: approves (publishes + grants free to creator + enables 20% royalties) or rejects a workshop submission. Strictly Web/Device only (never agent session token) to block indirect prompt injection. */
+        scope.post('/v1/lmc/honors/admin/workshop/:itemId/review', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const { itemId } = req.params as { itemId: string };
+            const body = reviewWorkshopItemSchema.parse(req.body ?? {});
+            const item = honorStore.reviewWorkshopItem({
+                actorId: actor.id,
+                itemId,
+                decision: body.decision,
+                note: body.note ?? null,
+                ...(body.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: body.expectedUpdatedAt } : {}),
+                nowMs: now(),
+            });
+            if (item.creatorAccountId && deps.onWorkshopReviewed) {
+                void Promise.resolve().then(() => deps.onWorkshopReviewed!({
+                    actorAccountId: actor.id,
+                    creatorAccountId: item.creatorAccountId!,
+                    itemName: item.nameZh,
+                    decision: body.decision,
+                    note: body.note ?? null,
+                })).catch(() => undefined);
+            }
+            return { success: true, item };
+        });
+
+        /** Admin: lists all custom, workshop & built-in Points Shop items with ownership counts and hidden state. */
         scope.get('/v1/lmc/honors/admin/shop', async (req) => {
             const actor = await requireAuth(req, ['web', 'device']);
             if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const members = await deps.listMembers();
+            const memberById = new Map(members.map((m) => [m.id, m]));
             const state = honorStore.readForDisplay();
-            const items = listAllShopItems(state);
+            const items = listAllShopItems(state, { includeUnpublishedWorkshop: true, includeTotalRoyalty: true });
             const ownerCounts = new Map<string, number>();
             for (const rec of Object.values(state.members)) {
                 for (const itemId of Object.keys(rec.redeemedItems)) {
@@ -1001,8 +1389,9 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             return {
                 communityConfig: state.communityConfig,
                 hiddenBuiltinIds: state.hiddenBuiltinShopItemIds,
+                pendingWorkshopCount: items.filter((i) => i.source === 'workshop' && i.reviewStatus === 'pending').length,
                 items: items.map((item) => ({
-                    ...item,
+                    ...enrichShopItemWithCreator(item, memberById),
                     ownerCount: ownerCounts.get(item.id) ?? 0,
                 })),
             };

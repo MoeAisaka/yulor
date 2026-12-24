@@ -52,6 +52,9 @@ import {
     notifyPendingMemberApproval,
     notifySessionEventDingtalk,
     notifySpecialMedalGranted,
+    notifyWorkshopReviewed,
+    notifyWorkshopRoyaltyEarned,
+    notifyWorkshopSubmitted,
     type NotificationRecipient,
     type UnifiedNotifierDeps,
 } from './notifications/service';
@@ -775,6 +778,15 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         ensureSynced: () => leaderboardHandle.warmHonors(),
         onMedalGranted: async (input) => {
             await notifySpecialMedalGranted(createUnifiedNotifierDeps(), input);
+        },
+        onWorkshopSubmitted: async (input) => {
+            await notifyWorkshopSubmitted(createUnifiedNotifierDeps(), input);
+        },
+        onWorkshopReviewed: async (input) => {
+            await notifyWorkshopReviewed(createUnifiedNotifierDeps(), input);
+        },
+        onWorkshopRoyaltyEarned: async (input) => {
+            await notifyWorkshopRoyaltyEarned(createUnifiedNotifierDeps(), input);
         },
     });
     const loadHostAccount = async (userId: string) => {

@@ -423,7 +423,7 @@ function UserMessageFrame(props: {
             accessibilityRole="button"
             accessibilityLabel={t('message.openSenderProfile', { name })}
             onPress={() => openMemberMiniProfile(accountId!)}
-            style={({ pressed }) => ({ marginBottom: 6, opacity: pressed ? 0.65 : 1 })}
+            style={({ pressed }) => ({ marginBottom: 6, borderRadius: 6, opacity: pressed ? 0.65 : 1 })}
           >
             <Text numberOfLines={1} style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 16 }}>{name}</Text>
           </Pressable>

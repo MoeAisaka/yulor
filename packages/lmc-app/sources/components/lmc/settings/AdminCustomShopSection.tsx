@@ -27,6 +27,7 @@ import { MemberFramedAvatar } from '../honors/MemberFramedAvatar';
 import { ProfileBannerArt } from '../honors/ProfileBannerArt';
 import { ShopItemPreview } from '../honors/ShopItemPreview';
 import { ShopRarityPill } from '../honors/ShopRarityPill';
+import { WorkshopReviewQueue } from '../honors/WorkshopPanels';
 import { Field, Input, Option } from './AdminSpecialMedalsSection';
 import { useOwnTierAvatar } from './holidayFrameState';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from './settingsPrimitives';
@@ -72,8 +73,12 @@ export function AdminCustomShopSection() {
         }
     }, [load]);
 
-    const custom = data?.items.filter((item) => item.custom) ?? [];
-    const builtin = data?.items.filter((item) => !item.custom) ?? [];
+    const own = useOwnTierAvatar();
+    // A member submission waits in the review queue; it joins the list below once decided.
+    const isPending = (item: AdminShopItemView) => item.source === 'workshop' && item.reviewStatus === 'pending';
+    const pending = data?.items.filter(isPending) ?? [];
+    const custom = data?.items.filter((item) => (item.custom || item.source === 'workshop') && !isPending(item)) ?? [];
+    const builtin = data?.items.filter((item) => !item.custom && item.source !== 'workshop') ?? [];
     const hidden = new Set(data?.hiddenBuiltinIds ?? []);
     const close = () => setEditing(null);
     const meta = { ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() };
@@ -92,6 +97,7 @@ export function AdminCustomShopSection() {
             {!data ? (
                 error ? <SettingsButton testID="shop-studio-retry" size="sm" label={copy.retry} onPress={() => { setError(null); void load(); }} /> : <Text style={meta}>{copy.loadingPane}</Text>
             ) : null}
+            {data ? <WorkshopReviewQueue items={pending} busy={busy} run={run} copy={copy} zh={zh} avatar={{ name: own.fallbackInitial, avatarUrl: own.avatarUrl }} /> : null}
             {editing === 'new' ? <ShopItemForm busy={busy} run={run} copy={copy} onClose={close} /> : null}
             {data && custom.length === 0 && editing !== 'new' ? <Text testID="shop-studio-empty" style={meta}>{copy.studioEmpty}</Text> : null}
             {custom.map((item) => (editing === item.id
@@ -138,8 +144,9 @@ function Thumbnail({ item, zh, faded }: { item: AdminShopItemView; zh: boolean; 
 }
 
 function CustomItemRow({ item, busy, run, copy, zh, onEdit }: { item: AdminShopItemView; busy: boolean; run: Run; copy: HonorCopy; zh: boolean; onEdit: () => void }) {
-    const { theme: { colors } } = useSettingsTokens();
+    const { theme: { colors }, tones } = useSettingsTokens();
     const [confirming, setConfirming] = React.useState(false);
+    const workshop = item.source === 'workshop';
     return (
         <SettingsCard testID={`shop-custom-${item.id}`}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -149,20 +156,32 @@ function CustomItemRow({ item, busy, run, copy, zh, onEdit }: { item: AdminShopI
                         <Text numberOfLines={1} style={{ ...uiSettingsFont.item, color: colors.text, flexShrink: 1, ...Typography.default('semiBold') }}>{zh ? item.nameZh : item.nameEn}</Text>
                         <ShopRarityPill item={item} zh={zh} />
                         {item.hidden ? <SettingsBadge label={copy.hidden} /> : null}
+                        {workshop ? <SettingsBadge testID={`shop-workshop-badge-${item.id}`} icon="color-palette-outline" label={copy.shopWorkshop} /> : null}
+                        {workshop && item.reviewStatus === 'rejected' ? <SettingsBadge tone="danger" label={copy.workshopStatus.rejected} /> : null}
                     </View>
                     <Text numberOfLines={2} style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>
                         {[copy.kinds[item.kind], copy.cost(item.cost), copy.owners(item.ownerCount)].join(' · ')}
                     </Text>
+                    {workshop ? (
+                        <Text testID={`shop-workshop-summary-${item.id}`} numberOfLines={2} style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>
+                            {[item.creatorName || copy.workshopAuthorUnknown, item.creatorDepartment, copy.workshopAdminStats(item.salesCount ?? 0, item.totalRoyaltyPaid ?? 0)].filter(Boolean).join(' · ')}
+                        </Text>
+                    ) : null}
                 </View>
             </View>
+            {workshop && confirming ? (
+                <Text testID={`shop-workshop-delete-note-${item.id}`} accessibilityRole="alert" style={{ ...uiSettingsFont.meta, color: tones.danger.fg, ...Typography.default() }}>{copy.workshopDeleteNote}</Text>
+            ) : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                <SettingsButton testID={`shop-edit-${item.id}`} size="sm" label={copy.edit} disabled={busy} onPress={onEdit} />
-                <SettingsButton testID={`shop-toggle-${item.id}`} size="sm" label={item.hidden ? copy.show : copy.hide} disabled={busy} onPress={() => { void run(() => adminUpdateCustomShopItem(item.id, { hidden: !item.hidden })); }} />
+                {!workshop ? <SettingsButton testID={`shop-edit-${item.id}`} size="sm" label={copy.edit} disabled={busy} onPress={onEdit} /> : null}
+                {(!workshop || item.reviewStatus === 'published') ? (
+                    <SettingsButton testID={`shop-toggle-${item.id}`} size="sm" label={item.hidden ? copy.show : copy.hide} disabled={busy} onPress={() => { void run(() => adminUpdateCustomShopItem(item.id, { hidden: !item.hidden })); }} />
+                ) : null}
                 <SettingsButton
                     testID={`shop-delete-${item.id}`}
                     size="sm"
                     variant="danger"
-                    label={confirming ? copy.confirmDeleteItem(item.ownerCount) : copy.remove}
+                    label={confirming ? (workshop ? copy.confirmDeleteWorkshop(item.ownerCount) : copy.confirmDeleteItem(item.ownerCount)) : copy.remove}
                     disabled={busy}
                     onPress={() => {
                         if (!confirming) { setConfirming(true); return; }

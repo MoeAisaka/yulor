@@ -1,6 +1,7 @@
 import axios from 'axios';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
-import { dirname } from 'node:path';
+import { dirname, isAbsolute, relative, resolve as resolvePath } from 'node:path';
 import { invokeLanCompanionAction, YULOR_COMPANION_VERSION, type LanCompanionAction } from '@/daemon/lanCompanion';
 import {
     mergeMachineQuotaSnapshots,
@@ -490,7 +491,9 @@ export function createHttpYulorPort(opts: {
                     ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
                 },
                 data: body,
-                timeout: 15_000,
+                timeout: body !== undefined ? 30_000 : 15_000,
+                maxBodyLength: 16 * 1024 * 1024,
+                maxContentLength: 16 * 1024 * 1024,
             });
             return res.data;
         },
@@ -2662,5 +2665,284 @@ export async function runManageFeedback(
         }
     } catch (error) {
         return { isError: true, text: `manage_feedback failed: ${extractHttpError(error, 'Unknown error')}` };
+    }
+}
+
+const WORKSHOP_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+type WorkshopImageMime = 'image/png' | 'image/webp' | 'image/gif' | 'image/jpeg';
+
+function detectImageMimeFromMagicBytes(buf: Buffer): WorkshopImageMime | null {
+    if (buf.length >= 8
+        && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+        && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) {
+        return 'image/png';
+    }
+    if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+        return 'image/webp';
+    }
+    if (buf.length >= 6 && (buf.toString('ascii', 0, 6) === 'GIF87a' || buf.toString('ascii', 0, 6) === 'GIF89a')) {
+        return 'image/gif';
+    }
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+        return 'image/jpeg';
+    }
+    return null;
+}
+
+function isPathInsideRoot(candidate: string, root: string): boolean {
+    const rel = relative(root, candidate);
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function resolveSharedWorkshopAllowedRoots(): string[] {
+    const rawRoots = [
+        process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
+        process.env.LMC_SHARED_USER_ROOT?.trim(),
+    ].filter((v): v is string => Boolean(v));
+    const canonical: string[] = [];
+    for (const root of rawRoots) {
+        try {
+            canonical.push(realpathSync(root));
+        } catch {
+            canonical.push(resolvePath(root));
+        }
+    }
+    return canonical;
+}
+
+function readLocalWorkshopImage(
+    rawPath: string,
+    opts?: { isSharedRuntime?: boolean },
+): { mimeType: WorkshopImageMime; base64: string; bytes: number; resolvedPath: string } {
+    const trimmed = rawPath.trim();
+    if (!trimmed) throw new Error('Image path cannot be empty.');
+    const candidate = isAbsolute(trimmed) ? trimmed : resolvePath(process.cwd(), trimmed);
+    let sharedAllowedRoots: string[] | null = null;
+    if (opts?.isSharedRuntime) {
+        sharedAllowedRoots = resolveSharedWorkshopAllowedRoots();
+        if (sharedAllowedRoots.length === 0) {
+            throw new Error('Shared-runtime sessions require an isolated member workspace root to upload workshop images.');
+        }
+        // Lexical pre-check BEFORE touching the filesystem so out-of-root paths never act as an existence oracle.
+        const rawRoots = [
+            process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
+            process.env.LMC_SHARED_USER_ROOT?.trim(),
+        ]
+            .filter((v): v is string => Boolean(v))
+            .map((p) => resolvePath(p));
+        const allLexicalRoots = [...new Set([...rawRoots, ...sharedAllowedRoots])];
+        if (!allLexicalRoots.some((root) => isPathInsideRoot(candidate, root))) {
+            throw new Error('Shared-runtime sessions may only upload existing regular workshop images inside their isolated member workspace.');
+        }
+    }
+    let lstat: ReturnType<typeof lstatSync>;
+    let real: string;
+    try {
+        lstat = lstatSync(candidate);
+        if (!lstat.isFile() && !lstat.isSymbolicLink()) {
+            throw new Error(`Not a regular image file: ${trimmed}`);
+        }
+        real = realpathSync(candidate);
+    } catch (err) {
+        if (sharedAllowedRoots) {
+            throw new Error('Shared-runtime sessions may only upload existing regular workshop images inside their isolated member workspace.');
+        }
+        throw err;
+    }
+    if (sharedAllowedRoots && !sharedAllowedRoots.some((root) => isPathInsideRoot(real, root))) {
+        throw new Error('Shared-runtime sessions may only upload existing regular workshop images inside their isolated member workspace.');
+    }
+    const openFlags = fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+    const fd = openSync(real, openFlags);
+    try {
+        const st = fstatSync(fd);
+        if (!st.isFile()) throw new Error(`Not a regular file: ${trimmed}`);
+        if (st.size <= 0) throw new Error(`Image file is empty: ${trimmed}`);
+        if (st.size > WORKSHOP_MAX_IMAGE_BYTES) {
+            throw new Error(`Image exceeds 4 MiB limit (${(st.size / 1048576).toFixed(2)} MiB): ${trimmed}`);
+        }
+        const buf = readFileSync(fd);
+        const mimeType = detectImageMimeFromMagicBytes(buf);
+        if (!mimeType) {
+            throw new Error(`Unsupported or corrupted image file (only real PNG, WebP, GIF, or JPEG allowed): ${trimmed}`);
+        }
+        return { mimeType, base64: buf.toString('base64'), bytes: buf.length, resolvedPath: real };
+    } finally {
+        closeSync(fd);
+    }
+}
+
+export async function runManageShopWorkshop(
+    port: YulorToolPort,
+    args: {
+        action: 'guide' | 'list_workshop' | 'list_mine' | 'submit' | 'update' | 'withdraw' | 'admin_list';
+        item_id?: string;
+        kind?: 'frame' | 'banner' | 'title' | 'bubble';
+        status?: 'pending' | 'published' | 'rejected';
+        slug?: string;
+        name_zh?: string;
+        name_en?: string;
+        description_zh?: string;
+        description_en?: string;
+        title_zh?: string;
+        title_en?: string;
+        badge_text_zh?: string | null;
+        badge_text_en?: string | null;
+        rarity_tag?: 'common' | 'featured' | 'limited' | 'collab';
+        image_path?: string;
+        sticker_path?: string;
+        clear_image?: boolean;
+        clear_sticker?: boolean;
+        frame_scale?: number;
+        frame_offset_y?: number;
+        bubble_tint?: 'auto' | 'blue' | 'green' | 'purple' | 'rose' | 'amber' | 'slate';
+        bubble_scrim?: number;
+    },
+): Promise<YulorToolResponse> {
+    try {
+        switch (args.action) {
+            case 'guide': {
+                return {
+                    isError: false,
+                    text: compactJson({
+                        workshop: 'Yulor Points Shop Creative Workshop',
+                        moderation: 'Admin approval required before items appear on the public Points Shop. Approved items are granted free to their creator.',
+                        economics: {
+                            pricing: { frame: 300, banner: 300, title: 300, bubble: 500 },
+                            creatorRoyaltyRate: '20%',
+                            creatorRoyaltyPerSale: { frame: 60, banner: 60, title: 60, bubble: 100 },
+                            settlement: 'Credited immediately to creator spendable shop balance (royaltyPoints). Never affects leaderboard points, tier, or ranking. Self-redemption never pays royalties.',
+                        },
+                        artSpecs: {
+                            frame: 'Square 512x512 transparent PNG or WebP (<= 4 MiB). Keep the center circular avatar zone completely transparent; place ears/hats/charms around the rim. Default frame_scale=1.32 (1.0..1.75), frame_offset_y=0 (-0.25..0.25, negative lifts tall toppers).',
+                            banner: 'Landscape 720x192 (or 1080x288, ~15:4) PNG/WebP/JPEG (<= 4 MiB). Ensure balanced contrast on both light and dark cards.',
+                            bubble: 'Background artwork (`image_path`) and/or transparent corner sticker (`sticker_path`), PNG/WebP/GIF/JPEG <= 4 MiB each. Use `bubble_scrim` (0.45..0.92, default 0.72) for text legibility and `bubble_tint` for border accent.',
+                            title: 'Short 2–6 character Chinese title (`title_zh`, optional `title_en`). No image needed.',
+                        },
+                        limits: {
+                            maxItemsPerCreator: 20,
+                            maxPendingPerCreator: 5,
+                            supportedFormats: ['image/png', 'image/webp', 'image/gif', 'image/jpeg'],
+                            maxAssetBytes: WORKSHOP_MAX_IMAGE_BYTES,
+                        },
+                        workflow: [
+                            '1. Generate or prepare the cosmetic artwork locally (e.g. transparent PNG/WebP cutout).',
+                            '2. Preview the image for the user to confirm before submitting.',
+                            '3. Call manage_shop_workshop(action="submit", kind=..., name_zh=..., image_path=...).',
+                            '4. Track status & 20% royalty earnings anytime with manage_shop_workshop(action="list_mine").',
+                        ],
+                    }),
+                };
+            }
+            case 'list_workshop': {
+                const qs = args.kind ? `?kind=${encodeURIComponent(args.kind)}` : '';
+                const res = await port.marketplaceRequest('GET', `/v1/lmc/honors/workshop${qs}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'list_mine': {
+                const res = await port.marketplaceRequest('GET', '/v1/lmc/honors/workshop/mine');
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'submit': {
+                if (!args.kind) return { isError: true, text: 'submit requires kind (frame | banner | title | bubble).' };
+                if (!args.name_zh?.trim()) return { isError: true, text: 'submit requires name_zh.' };
+                const image = args.image_path
+                    ? readLocalWorkshopImage(args.image_path, { isSharedRuntime: port.isSharedRuntime })
+                    : null;
+                const stickerImage = args.sticker_path
+                    ? readLocalWorkshopImage(args.sticker_path, { isSharedRuntime: port.isSharedRuntime })
+                    : null;
+                if ((args.kind === 'frame' || args.kind === 'banner') && !image) {
+                    return { isError: true, text: `submit for kind="${args.kind}" requires image_path (PNG/WebP/GIF/JPEG <= 4 MiB).` };
+                }
+                if (args.kind === 'bubble' && !image && !stickerImage) {
+                    return { isError: true, text: 'submit for kind="bubble" requires image_path, sticker_path, or both.' };
+                }
+                const body: Record<string, unknown> = {
+                    kind: args.kind,
+                    nameZh: args.name_zh.trim(),
+                    ...(args.slug?.trim() ? { slug: args.slug.trim() } : {}),
+                    ...(args.name_en?.trim() ? { nameEn: args.name_en.trim() } : {}),
+                    ...(args.description_zh?.trim() ? { descriptionZh: args.description_zh.trim() } : {}),
+                    ...(args.description_en?.trim() ? { descriptionEn: args.description_en.trim() } : {}),
+                    ...(args.title_zh !== undefined ? { titleZh: args.title_zh } : {}),
+                    ...(args.title_en !== undefined ? { titleEn: args.title_en } : {}),
+                    ...(args.badge_text_zh !== undefined ? { badgeTextZh: args.badge_text_zh } : {}),
+                    ...(args.badge_text_en !== undefined ? { badgeTextEn: args.badge_text_en } : {}),
+                    ...(args.rarity_tag ? { rarityTag: args.rarity_tag } : {}),
+                    ...(typeof args.frame_scale === 'number' ? { frameScale: args.frame_scale } : {}),
+                    ...(typeof args.frame_offset_y === 'number' ? { frameOffsetY: args.frame_offset_y } : {}),
+                    ...(args.bubble_tint ? { bubbleTint: args.bubble_tint } : {}),
+                    ...(typeof args.bubble_scrim === 'number' ? { bubbleScrim: args.bubble_scrim } : {}),
+                    ...(image ? { image: { mimeType: image.mimeType, base64: image.base64 } } : {}),
+                    ...(stickerImage ? { stickerImage: { mimeType: stickerImage.mimeType, base64: stickerImage.base64 } } : {}),
+                };
+                const res = await port.marketplaceRequest('POST', '/v1/lmc/honors/workshop/items', body);
+                return {
+                    isError: false,
+                    text: compactJson({
+                        ...(res as Record<string, unknown>),
+                        note: 'Submitted to the Creative Workshop admin review queue. Once approved, it is granted free to you and earns 20% spendable shop points on every teammate redemption.',
+                    }),
+                };
+            }
+            case 'update': {
+                if (!args.item_id?.trim()) return { isError: true, text: 'update requires item_id.' };
+                const image = args.image_path
+                    ? readLocalWorkshopImage(args.image_path, { isSharedRuntime: port.isSharedRuntime })
+                    : undefined;
+                const stickerImage = args.sticker_path
+                    ? readLocalWorkshopImage(args.sticker_path, { isSharedRuntime: port.isSharedRuntime })
+                    : undefined;
+                const patch: Record<string, unknown> = {
+                    ...(args.name_zh !== undefined ? { nameZh: args.name_zh.trim() } : {}),
+                    ...(args.name_en !== undefined ? { nameEn: args.name_en.trim() } : {}),
+                    ...(args.description_zh !== undefined ? { descriptionZh: args.description_zh.trim() } : {}),
+                    ...(args.description_en !== undefined ? { descriptionEn: args.description_en.trim() } : {}),
+                    ...(args.title_zh !== undefined ? { titleZh: args.title_zh } : {}),
+                    ...(args.title_en !== undefined ? { titleEn: args.title_en } : {}),
+                    ...(args.badge_text_zh !== undefined ? { badgeTextZh: args.badge_text_zh } : {}),
+                    ...(args.badge_text_en !== undefined ? { badgeTextEn: args.badge_text_en } : {}),
+                    ...(args.rarity_tag !== undefined ? { rarityTag: args.rarity_tag } : {}),
+                    ...(typeof args.frame_scale === 'number' ? { frameScale: args.frame_scale } : {}),
+                    ...(typeof args.frame_offset_y === 'number' ? { frameOffsetY: args.frame_offset_y } : {}),
+                    ...(args.bubble_tint !== undefined ? { bubbleTint: args.bubble_tint } : {}),
+                    ...(typeof args.bubble_scrim === 'number' ? { bubbleScrim: args.bubble_scrim } : {}),
+                    ...(image ? { image: { mimeType: image.mimeType, base64: image.base64 } } : {}),
+                    ...(stickerImage ? { stickerImage: { mimeType: stickerImage.mimeType, base64: stickerImage.base64 } } : {}),
+                    ...(typeof args.clear_image === 'boolean' ? { clearImage: args.clear_image } : {}),
+                    ...(typeof args.clear_sticker === 'boolean' ? { clearSticker: args.clear_sticker } : {}),
+                };
+                if (Object.keys(patch).length === 0) {
+                    return { isError: true, text: 'update requires at least one field or image_path/sticker_path to change.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'PATCH',
+                    `/v1/lmc/honors/workshop/items/${encodeURIComponent(args.item_id.trim())}`,
+                    patch,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'withdraw': {
+                if (!args.item_id?.trim()) return { isError: true, text: 'withdraw requires item_id.' };
+                const res = await port.marketplaceRequest(
+                    'DELETE',
+                    `/v1/lmc/honors/workshop/items/${encodeURIComponent(args.item_id.trim())}`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'admin_list': {
+                const params = new URLSearchParams();
+                if (args.status) params.set('status', args.status);
+                if (args.kind) params.set('kind', args.kind);
+                const qs = params.toString();
+                const res = await port.marketplaceRequest('GET', `/v1/lmc/honors/admin/workshop${qs ? `?${qs}` : ''}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            default:
+                return { isError: true, text: `Unsupported manage_shop_workshop action: ${String(args.action)}` };
+        }
+    } catch (error) {
+        return { isError: true, text: `manage_shop_workshop failed: ${extractHttpError(error, 'Unknown error')}` };
     }
 }

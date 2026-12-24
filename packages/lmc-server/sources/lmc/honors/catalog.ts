@@ -96,9 +96,32 @@ export const SHOP_BUBBLE_IDS = [
 ] as const;
 export type ShopBubbleId = (typeof SHOP_BUBBLE_IDS)[number];
 
-/** Unified built-in shop pricing: 500 pts for chat bubble skins, 300 pts for frames, titles & banners. */
+/** Unified built-in & workshop shop pricing: 500 pts for chat bubble skins, 300 pts for frames, titles & banners. */
 export const STANDARD_SHOP_ITEM_COST = 300;
 export const STANDARD_SHOP_BUBBLE_COST = 500;
+
+/** Creative Workshop creator royalty rate (20% of paid teammate redemptions credited to spendable balance only). */
+export const WORKSHOP_ROYALTY_RATE = 0.2;
+export const WORKSHOP_MAX_ITEMS_PER_CREATOR = 20;
+export const WORKSHOP_MAX_PENDING_PER_CREATOR = 5;
+export const MAX_WORKSHOP_SHOP_ITEMS = 220;
+export const MAX_ADMIN_CUSTOM_SHOP_ITEMS = 120;
+export const WORKSHOP_TITLE_MIN_LEN = 2;
+export const WORKSHOP_TITLE_MAX_LEN = 6;
+export const WORKSHOP_REVIEW_STATUSES = ['pending', 'published', 'rejected'] as const;
+export type WorkshopReviewStatus = (typeof WORKSHOP_REVIEW_STATUSES)[number];
+export type CustomShopItemSource = 'admin' | 'workshop';
+
+/** Unified price enforced for every Creative Workshop submission. */
+export function workshopItemCostForKind(kind: PointsShopItemKind): number {
+    return kind === 'bubble' ? STANDARD_SHOP_BUBBLE_COST : STANDARD_SHOP_ITEM_COST;
+}
+
+/** Floor creator royalty in spendable shop points for one paid redemption. */
+export function computeWorkshopRoyalty(cost: number, rate = WORKSHOP_ROYALTY_RATE): number {
+    if (!Number.isFinite(cost) || cost <= 0 || !Number.isFinite(rate) || rate <= 0) return 0;
+    return Math.max(0, Math.floor(Math.floor(cost) * rate));
+}
 
 export const BUBBLE_ACCENT_TINTS = ['auto', 'blue', 'green', 'purple', 'rose', 'amber', 'slate'] as const;
 export type BubbleAccentTint = (typeof BUBBLE_ACCENT_TINTS)[number];
@@ -529,8 +552,24 @@ export interface PointsShopItemDef {
     /** Optional short title labels when `kind === 'title'`. */
     titleZh?: string;
     titleEn?: string;
-    /** True for admin-created custom shop items stored in `lmc-member-honors.json`. */
+    /** True for admin-created or workshop custom shop items stored in `lmc-member-honors.json`. */
     custom?: boolean;
+    /** Origin of this shop item: built-in catalog, admin studio, or member Creative Workshop. */
+    source?: 'builtin' | 'admin' | 'workshop';
+    /** Author account ID for Creative Workshop items (`null` for built-in and admin items). */
+    creatorAccountId?: string | null;
+    /** Review lifecycle state for workshop items (`published` for built-in and admin items). */
+    reviewStatus?: WorkshopReviewStatus;
+    /** Optional admin rejection reason shown to the creator when `reviewStatus === 'rejected'`. */
+    rejectionNote?: string | null;
+    /** Creator royalty rate (0.2 for workshop items, 0 otherwise). */
+    royaltyRate?: number;
+    /** Creator spendable points earned per paid teammate redemption (60 or 100 for workshop items). */
+    royaltyPerSale?: number;
+    /** Total paid teammate redemptions (excludes creator free self-grant). */
+    salesCount?: number;
+    /** Cumulative royalty points paid to the creator (populated for creator/admin views). */
+    totalRoyaltyPaid?: number;
     /** Optional display tag shown on shop cards (e.g. "联名限定", "萌宠系列"). */
     badgeTextZh?: string | null;
     badgeTextEn?: string | null;
@@ -553,6 +592,7 @@ export interface PointsShopItemDef {
     /** Higher values appear earlier in shop listings. */
     sortOrder?: number;
     createdAt?: number;
+    updatedAt?: number;
     createdBy?: string | null;
 }
 
@@ -1255,7 +1295,7 @@ export const SAFE_CUSTOM_SHOP_ITEM_ID_RE = /^shop_item:custom_[a-z0-9][a-z0-9_-]
 export const SHOP_RARITY_TAG_SET = new Set<string>(SHOP_RARITY_TAGS);
 export const MAX_SHOWCASE_BADGES = 3;
 export const MAX_CUSTOM_MEDALS = 100;
-export const MAX_CUSTOM_SHOP_ITEMS = 100;
+export const MAX_CUSTOM_SHOP_ITEMS = 300;
 export const MAX_SHOP_ITEM_COST = 100_000;
 export const DEFAULT_CUSTOM_FRAME_SCALE = 1.32;
 export const MIN_CUSTOM_FRAME_SCALE = 1.0;
