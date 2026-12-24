@@ -107,7 +107,7 @@ export function CommunityAuthorHero({ accountId, name, department, meta }: { acc
         >
             {banner ? (
                 <View style={{ borderTopLeftRadius: 13, borderTopRightRadius: 13, overflow: 'hidden' }}>
-                    <ProfileBannerArt bannerId={banner} assetUrl={member?.equippedBannerAssetUrl} height={56} testID="community-author-banner" />
+                    <ProfileBannerArt bannerId={banner} assetUrl={member?.equippedBannerAssetUrl} responsive={{ aspectRatio: 15 / 4, minHeight: 84, maxHeight: 136 }} testID="community-author-banner" />
                 </View>
             ) : null}
             <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, padding: 12, marginTop: banner ? -22 : 0, overflow: 'visible' }}>

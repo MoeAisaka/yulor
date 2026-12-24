@@ -1284,7 +1284,14 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
         const guideJson = JSON.parse(guide.text);
         expect(guideJson.economics.pricing).toEqual({ frame: 300, banner: 300, title: 300, bubble: 500 });
         expect(guideJson.economics.creatorRoyaltyRate).toBe('20%');
-        expect(calls).toHaveLength(0);
+        expect(guideJson.artSpecs.frame.exactGeometry).toContain('512 / frame_scale');
+        expect(guideJson.artSpecs.banner.safeZone).toContain('y=20%..80%');
+        expect(guideJson.artSpecs.bubble.sticker).toContain('42x42px');
+        expect(guideJson.limits.maxItemsPerCreator).toBe(40);
+        // guide fetches live server rules from /v1/lmc/honors/workshop once
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toEqual({ method: 'GET', path: '/v1/lmc/honors/workshop', body: undefined });
+        calls.length = 0;
 
         const dir = mkdtempSync(join(tmpdir(), 'yulor-ws-tool-'));
         const sharedRoot = mkdtempSync(join(tmpdir(), 'yulor-ws-member-'));

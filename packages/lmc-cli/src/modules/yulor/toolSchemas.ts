@@ -440,10 +440,10 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     manage_shop_workshop: {
         title: 'Points Shop Creative Workshop (Publish Cosmetics & Track 20% Creator Royalties)',
-        description: 'Publish original avatar frames, profile banners, chat bubbles, or short titles to the Yulor Points Shop Creative Workshop, track review status & 20% creator royalty earnings (spendable shop points only; never alters leaderboard ranking), withdraw/unlist creations, read art specs (`action: "guide"`), or (admin only, read-only) list pending workshop submissions (`action: "admin_list"`). Final admin approval/rejection stays strictly Web-only in Yulor Community settings. Pass local PNG/WebP/GIF/JPEG file paths via `image_path` / `sticker_path` so the CLI validates and uploads bytes directly.',
+        description: 'Publish original avatar frames, profile banners, chat bubbles, or short titles to the Yulor Points Shop Creative Workshop, track review status & 20% creator royalty earnings (spendable shop points only; never alters leaderboard ranking), withdraw/unlist creations, read exact canvas geometry & safe-zone specs (`action: "guide"` — ALWAYS call before drawing artwork!), or (admin only, read-only) list pending workshop submissions (`action: "admin_list"`). Final admin approval/rejection stays strictly Web-only in Yulor Community settings. Pass local PNG/WebP/GIF/JPEG file paths via `image_path` / `sticker_path` so the CLI validates and uploads bytes directly.',
         inputSchema: {
             action: z.enum(['guide', 'list_workshop', 'list_mine', 'submit', 'update', 'withdraw', 'admin_list'])
-                .describe('Operation: guide (art specs, unified 300/500 pricing & 20% royalty rules), list_workshop (browse published community cosmetics), list_mine (own submissions, sales & royalty wallet), submit (new submission -> pending admin review), update (edit & resubmit own pending/rejected item), withdraw (delete unpublished/0-sale item or unlist sold item), admin_list (admin read-only moderation queue).'),
+                .describe('Operation: guide (authoritative server pricing/limits, exact canvas sizes, avatar-hole math & banner/bubble safe zones — call first!), list_workshop (browse published community cosmetics), list_mine (own submissions, sales & royalty wallet), submit (new submission -> pending admin review), update (edit & resubmit own pending/rejected item), withdraw (delete unpublished/0-sale item or unlist sold item), admin_list (admin read-only moderation queue).'),
             item_id: z.string().min(1).max(80).optional()
                 .describe('Target workshop item ID (`shop_item:custom_*`) for update or withdraw.'),
             kind: z.enum(['frame', 'banner', 'title', 'bubble']).optional()
@@ -471,9 +471,9 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
             rarity_tag: z.enum(['common', 'featured', 'limited', 'collab']).optional()
                 .describe('Optional visual tag style (default "featured").'),
             image_path: z.string().min(1).max(1024).optional()
-                .describe('Local path to PNG/WebP/GIF/JPEG image (<= 4 MiB) for frame, banner, or bubble background. Prefer transparent PNG/WebP for avatar frames.'),
+                .describe('Local path to PNG/WebP/GIF/JPEG image (<= 4 MiB). Frame: 512x512 transparent PNG/WebP with alpha=0 center hole r=256/frame_scale. Banner: 1080x288 or 1200x320 (15:4) with subjects inside y=20%..80% & x=28%..92%. Bubble bg: 900x360 subtle ambient texture.'),
             sticker_path: z.string().min(1).max(1024).optional()
-                .describe('Optional local path to PNG/WebP/GIF/JPEG corner sticker (<= 4 MiB) for kind="bubble".'),
+                .describe('Optional local path to 256x256 transparent PNG/WebP corner sticker (<= 4 MiB) for kind="bubble", rendered unclipped at 42x42px popping off the top-right corner.'),
             clear_image: z.boolean().optional()
                 .describe('For update on kind="bubble": remove background image (must keep sticker).'),
             clear_sticker: z.boolean().optional()

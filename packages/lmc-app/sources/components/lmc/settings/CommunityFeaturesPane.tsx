@@ -152,7 +152,7 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
     return (
         <SettingsCard padded={false} testID="community-hero">
             {cosmetics?.bannerId && isPublicBannerId(cosmetics.bannerId) && communityConfig.honorsEnabled
-                ? <ProfileBannerArt bannerId={cosmetics.bannerId} assetUrl={cosmetics.bannerAssetUrl ?? myHonors?.customSlots?.customBanner?.assetUrl} height={72} testID="community-hero-banner" />
+                ? <ProfileBannerArt bannerId={cosmetics.bannerId} assetUrl={cosmetics.bannerAssetUrl ?? myHonors?.customSlots?.customBanner?.assetUrl} responsive={{ aspectRatio: 15 / 4, minHeight: 96, maxHeight: 192 }} testID="community-hero-banner" />
                 : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16, padding: 16 }}>
                 <View style={[{ padding: 8 }, pendantRoom]}>

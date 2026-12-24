@@ -2802,34 +2802,95 @@ export async function runManageShopWorkshop(
     try {
         switch (args.action) {
             case 'guide': {
+                // Pull authoritative rules from the live server when reachable; fall back to defaults offline.
+                let liveRules: Record<string, any> | null = null;
+                try {
+                    const live = await port.marketplaceRequest('GET', '/v1/lmc/honors/workshop') as { rules?: Record<string, any> } | null;
+                    if (live && typeof live === 'object' && live.rules) liveRules = live.rules;
+                } catch {
+                    // Best-effort live fetch; static defaults remain valid.
+                }
+                const royaltyRate = typeof liveRules?.royaltyRate === 'number' ? liveRules.royaltyRate : 0.2;
+                const pricing = liveRules?.pricing ?? {
+                    frame: { cost: 300, royaltyPerSale: 60 },
+                    banner: { cost: 300, royaltyPerSale: 60 },
+                    title: { cost: 300, royaltyPerSale: 60 },
+                    bubble: { cost: 500, royaltyPerSale: 100 },
+                };
+                const limits = liveRules?.limits ?? {
+                    maxItemsPerCreator: 40,
+                    maxPendingPerCreator: 5,
+                    titleMinLen: 2,
+                    titleMaxLen: 6,
+                    frameScaleRange: [1.0, 1.75],
+                    frameOffsetYRange: [-0.25, 0.25],
+                    bubbleScrimRange: [0.45, 0.92],
+                };
                 return {
                     isError: false,
                     text: compactJson({
                         workshop: 'Yulor Points Shop Creative Workshop',
-                        moderation: 'Admin approval required before items appear on the public Points Shop. Approved items are granted free to their creator.',
+                        moderation: 'Admin Web-only review required before items appear on the public Points Shop. Approved items are granted free to their creator.',
                         economics: {
-                            pricing: { frame: 300, banner: 300, title: 300, bubble: 500 },
-                            creatorRoyaltyRate: '20%',
-                            creatorRoyaltyPerSale: { frame: 60, banner: 60, title: 60, bubble: 100 },
+                            pricing: {
+                                frame: pricing.frame?.cost ?? 300,
+                                banner: pricing.banner?.cost ?? 300,
+                                title: pricing.title?.cost ?? 300,
+                                bubble: pricing.bubble?.cost ?? 500,
+                            },
+                            creatorRoyaltyRate: `${Math.round(royaltyRate * 100)}%`,
+                            creatorRoyaltyPerSale: {
+                                frame: pricing.frame?.royaltyPerSale ?? 60,
+                                banner: pricing.banner?.royaltyPerSale ?? 60,
+                                title: pricing.title?.royaltyPerSale ?? 60,
+                                bubble: pricing.bubble?.royaltyPerSale ?? 100,
+                            },
                             settlement: 'Credited immediately to creator spendable shop balance (royaltyPoints). Never affects leaderboard points, tier, or ranking. Self-redemption never pays royalties.',
                         },
                         artSpecs: {
-                            frame: 'Square 512x512 transparent PNG or WebP (<= 4 MiB). Keep the center circular avatar zone completely transparent; place ears/hats/charms around the rim. Default frame_scale=1.32 (1.0..1.75), frame_offset_y=0 (-0.25..0.25, negative lifts tall toppers).',
-                            banner: 'Landscape 720x192 (or 1080x288, ~15:4) PNG/WebP/JPEG (<= 4 MiB). Ensure balanced contrast on both light and dark cards.',
-                            bubble: 'Background artwork (`image_path`) and/or transparent corner sticker (`sticker_path`), PNG/WebP/GIF/JPEG <= 4 MiB each. Use `bubble_scrim` (0.45..0.92, default 0.72) for text legibility and `bubble_tint` for border accent.',
-                            title: 'Short 2–6 character Chinese title (`title_zh`, optional `title_en`). No image needed.',
+                            frame: {
+                                canvas: '512x512 square transparent PNG or WebP (<= 4 MiB).',
+                                exactGeometry: 'Avatar circle diameter inside 512px canvas = 512 / frame_scale (e.g. frame_scale=1.32 -> diameter 388px / r=194px; frame_scale=1.42 -> diameter 361px / r=180px; frame_scale=1.60 -> diameter 320px / r=160px). Avatar center inside canvas = (256, 256 - frame_offset_y * 512 / frame_scale). Negative frame_offset_y lifts the frame up so the avatar sits lower, leaving tall top room for ears/hats/bubbles.',
+                                safeZone: 'Keep the ENTIRE inner avatar circle strictly transparent (alpha=0) so the user face is never covered. Place rings right on the avatar radius and mascots/ears/charms in the outer rim. Rendered from 24px (chat/sidebar) to 104px (wardrobe) — keep silhouettes bold, avoid 1px hairlines.',
+                                params: { frame_scale: '1.0..1.75 (default 1.32)', frame_offset_y: '-0.25..0.25 (default 0)' },
+                            },
+                            banner: {
+                                canvas: '1080x288 or 1200x320 landscape PNG/WebP/JPEG (exact 15:4 = 3.75:1 aspect ratio, <= 4 MiB).',
+                                renderSurfaces: [
+                                    'Mini profile card: 360x96 (exact 15:4, 0% crop)',
+                                    'Points Shop Hero card: responsive 15:4 clamped 96px..192px tall (~3.75:1..4.3:1)',
+                                    'Community post author hero: responsive 15:4 clamped 84px..136px tall',
+                                    'Points Shop item card: ~280x96 (~2.9:1..3.75:1)',
+                                ],
+                                safeZone: 'Rendered with resizeMode="cover" centered + subtle top/bottom theme readability gradient. Keep character faces, eyes, and focal subjects strictly inside vertical y=20%..80% (never touch top or bottom edges!) and prefer x=28%..92% because the circular avatar overlaps the bottom-left corner (x<25%, y>55%) on profile cards.',
+                            },
+                            bubble: {
+                                background: 'Optional `image_path`: 900x360 (~5:2) PNG/WebP/JPEG (<= 4 MiB). Rendered with resizeMode="cover" behind a theme-adaptive readability scrim (`bubble_scrim`, 0.45..0.92, default 0.72: soft light veil in Light mode, deep dark veil in Dark mode). Use subtle ambient textures/gradients rather than rigid perimeter borders (bubbles vary dynamically from 1 short word to multi-line paragraphs). Use lower scrim (0.50..0.62) for soft low-contrast art or higher scrim (0.72..0.84) for busy art.',
+                                sticker: 'Optional `sticker_path`: 256x256 square transparent PNG or WebP (<= 4 MiB). Rendered unclipped at 42x42px in chat (26x26px compact preview) popping off the TOP-RIGHT corner of the bubble. Ideal for chibi mascots or crisp emblems with bold silhouettes; avoid tiny details or text.',
+                                requirement: 'Must provide image_path, sticker_path, or both.',
+                                params: { bubble_tint: 'auto | blue | green | purple | rose | amber | slate', bubble_scrim: '0.45..0.92 (default 0.72)' },
+                            },
+                            title: {
+                                rule: `Short ${limits.titleMinLen ?? 2}–${limits.titleMaxLen ?? 6} character Chinese title (\`title_zh\`, optional \`title_en\`). No image needed; rendered inside Yulor's compact single-line title pill.`,
+                            },
                         },
+                        commonMistakes: [
+                            'Banner characters placed too close to the top/bottom edge or bottom-left corner get partially cropped or covered by the avatar — always frame faces inside y=20%..80% and x=28%..92%.',
+                            'Avatar frames drawn with an opaque center background or undersized transparent hole cover the member avatar — strictly enforce alpha=0 inside r = 256 / frame_scale.',
+                            'Bubble backgrounds with tiny crisp edge borders look distorted on tall multi-line messages — keep backgrounds ambient and put crisp focal characters in `sticker_path` (256x256 transparent PNG, rendered at 42x42 top-right).',
+                        ],
                         limits: {
-                            maxItemsPerCreator: 20,
-                            maxPendingPerCreator: 5,
+                            maxItemsPerCreator: limits.maxItemsPerCreator ?? 40,
+                            maxPendingPerCreator: limits.maxPendingPerCreator ?? 5,
                             supportedFormats: ['image/png', 'image/webp', 'image/gif', 'image/jpeg'],
                             maxAssetBytes: WORKSHOP_MAX_IMAGE_BYTES,
                         },
                         workflow: [
-                            '1. Generate or prepare the cosmetic artwork locally (e.g. transparent PNG/WebP cutout).',
-                            '2. Preview the image for the user to confirm before submitting.',
-                            '3. Call manage_shop_workshop(action="submit", kind=..., name_zh=..., image_path=...).',
-                            '4. Track status & 20% royalty earnings anytime with manage_shop_workshop(action="list_mine").',
+                            '1. Call manage_shop_workshop(action="guide") first to read exact geometry and safe zones.',
+                            '2. Generate or prepare artwork locally matching the exact canvas & safe-zone specs above.',
+                            '3. Visually inspect the rendered image (and verify alpha=0 cutout for frames/stickers) before submitting.',
+                            '4. Call manage_shop_workshop(action="submit", kind=..., name_zh=..., image_path=...).',
+                            '5. Track review status, rejection notes & 20% royalty earnings anytime with manage_shop_workshop(action="list_mine").',
                         ],
                     }),
                 };

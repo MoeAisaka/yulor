@@ -102,9 +102,9 @@ export const STANDARD_SHOP_BUBBLE_COST = 500;
 
 /** Creative Workshop creator royalty rate (20% of paid teammate redemptions credited to spendable balance only). */
 export const WORKSHOP_ROYALTY_RATE = 0.2;
-export const WORKSHOP_MAX_ITEMS_PER_CREATOR = 20;
+export const WORKSHOP_MAX_ITEMS_PER_CREATOR = 40;
 export const WORKSHOP_MAX_PENDING_PER_CREATOR = 5;
-export const MAX_WORKSHOP_SHOP_ITEMS = 220;
+export const MAX_WORKSHOP_SHOP_ITEMS = 400;
 export const MAX_ADMIN_CUSTOM_SHOP_ITEMS = 120;
 export const WORKSHOP_TITLE_MIN_LEN = 2;
 export const WORKSHOP_TITLE_MAX_LEN = 6;

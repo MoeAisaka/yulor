@@ -4,11 +4,18 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useCustomShopCosmetic, useHonorAssetUrl } from '@/sync/useMemberHonors';
 import { CUSTOM_BANNER_TOKENS } from './honorFramePalettes';
 
-/** Unsaved artwork and alignment, so the admin studio previews exactly what members will see. */
+/** Unsaved artwork (data URL) or authenticated server asset URL + alignment, so studios & pending workshop previews render before publication. */
 export interface CosmeticPreviewOverride {
     assetSrc?: string | null;
+    assetUrl?: string | null;
     frameScale?: number;
     frameOffsetY?: number;
+}
+
+export interface ResponsiveBannerBox {
+    aspectRatio?: number;
+    minHeight?: number;
+    maxHeight?: number;
 }
 
 export const CUSTOM_FRAME_SCALE = { min: 1, max: 1.75, fallback: 1.32 } as const;
@@ -27,9 +34,10 @@ export function customFrameBox(outerSize: number, frameScale?: number | null, fr
 
 /** Resolves the picture for a cosmetic: the unsaved preview first, then the uploaded asset. */
 function useCosmeticSource(cosmeticId: string | null | undefined, preview?: CosmeticPreviewOverride, assetUrl?: string | null) {
-    // A member's own upload arrives with its URL; shop uploads are looked up by cosmetic id.
-    const item = useCustomShopCosmetic(preview?.assetSrc || assetUrl ? null : cosmeticId);
-    const uploaded = useHonorAssetUrl(assetUrl || item?.assetUrl);
+    // Unsaved data URL first; then explicit authenticated asset URL (member custom or pending workshop); then directory lookup.
+    const resolvedAssetUrl = assetUrl || preview?.assetUrl || null;
+    const item = useCustomShopCosmetic(preview?.assetSrc || resolvedAssetUrl ? null : cosmeticId);
+    const uploaded = useHonorAssetUrl(preview?.assetSrc ? null : resolvedAssetUrl || item?.assetUrl);
     const src = preview?.assetSrc || uploaded;
     const [failed, setFailed] = React.useState<string | null>(null);
     return { item, src: src && failed !== src ? src : null, onError: () => setFailed(src) };
@@ -60,11 +68,12 @@ export const CustomImageAvatarFrame = React.memo(function CustomImageAvatarFrame
 });
 
 /** An uploaded banner, cropped to fill, with a scrim that keeps controls readable in both themes. */
-export function CustomImageBanner({ bannerId, height, previewOverride, assetUrl, testID }: {
+export function CustomImageBanner({ bannerId, height, responsive, previewOverride, assetUrl, testID }: {
     bannerId: string;
-    /** The picture of a per-member banner (`banner:member_custom`), which no shop item describes. */
+    /** Explicit authenticated picture URL (member custom banner or pending/published workshop banner). */
     assetUrl?: string | null;
     height: number;
+    responsive?: ResponsiveBannerBox;
     previewOverride?: CosmeticPreviewOverride;
     testID: string;
 }) {
@@ -72,8 +81,16 @@ export function CustomImageBanner({ bannerId, height, previewOverride, assetUrl,
     const tokens = CUSTOM_BANNER_TOKENS[theme.dark ? 'dark' : 'light'];
     const { src, onError } = useCosmeticSource(bannerId, previewOverride, assetUrl);
     const fill = { position: 'absolute' as const, top: 0, right: 0, bottom: 0, left: 0 };
+    const sizeStyle = responsive
+        ? {
+            width: '100%' as const,
+            aspectRatio: responsive.aspectRatio ?? 15 / 4,
+            ...(responsive.minHeight !== undefined ? { minHeight: responsive.minHeight } : null),
+            ...(responsive.maxHeight !== undefined ? { maxHeight: responsive.maxHeight } : null),
+        }
+        : { height, width: '100%' as const };
     return (
-        <View testID={testID} style={{ height, width: '100%', overflow: 'hidden', backgroundColor: tokens.base }}>
+        <View testID={testID} style={{ ...sizeStyle, overflow: 'hidden', backgroundColor: tokens.base }}>
             {src ? <Image source={{ uri: src }} resizeMode="cover" onError={onError} accessibilityIgnoresInvertColors style={{ ...fill, width: '100%', height: '100%' }} /> : null}
             {src ? (
                 <View

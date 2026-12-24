@@ -34,6 +34,21 @@ export interface BubblePreviewOverride {
     scrim?: number | null;
 }
 
+function resolveRadiusFromStyle(style: StyleProp<ViewStyle>, fallback: number): number {
+    let found: number | undefined;
+    const visit = (s: unknown): void => {
+        if (!s || typeof s !== 'object') return;
+        if (Array.isArray(s)) {
+            for (const item of s) visit(item);
+            return;
+        }
+        const br = (s as { borderRadius?: unknown }).borderRadius;
+        if (typeof br === 'number' && Number.isFinite(br)) found = br;
+    };
+    visit(style);
+    return found ?? fallback;
+}
+
 export function clampBubbleScrim(value: number | null | undefined): number {
     return typeof value === 'number' && Number.isFinite(value) ? Math.max(MIN_BUBBLE_SCRIM, Math.min(MAX_BUBBLE_SCRIM, value)) : DEFAULT_BUBBLE_SCRIM;
 }
@@ -203,17 +218,30 @@ export const UserMessageBubbleShell = React.memo(function UserMessageBubbleShell
         const showBackground = backgroundSrc && failed.background !== backgroundSrc;
         const showSticker = stickerSrc && failed.sticker !== stickerSrc;
         const fill = { position: 'absolute' as const, top: 0, right: 0, bottom: 0, left: 0 };
+        const rawRadius = resolveRadiusFromStyle(style, compact ? 10 : 16);
+        const clipRadius = Math.max(0, rawRadius - 1);
         // Without artwork the scrim color alone is the surface, so text never sits on nothing.
-        surface = { backgroundColor: `rgb(${colors.scrimRgb})`, borderColor: colors.border };
+        // When a corner sticker is present, keep the outer shell unclipped so chibi/mascot stickers float crisply off the top-right corner.
+        surface = {
+            backgroundColor: `rgb(${colors.scrimRgb})`,
+            borderColor: colors.border,
+            ...(showSticker ? { overflow: 'visible' as const } : null),
+        };
+        if (showSticker) {
+            outer = { position: 'relative', overflow: 'visible', marginTop: compact ? 6 : 12 };
+        }
         prose = { text: colors.proseText, accent: colors.proseAccent, tint: colors.proseCodeBg, divider: colors.proseDivider };
-        // A corner badge: tucked into the rounded corner, so it decorates without sitting on the first line.
-        const stickerSize = compact ? 16 : 24;
+        const stickerSize = compact ? 26 : 42;
         layers = (
             <>
-                {showBackground ? <Image source={{ uri: backgroundSrc }} resizeMode="cover" onError={() => setFailed((prev) => ({ ...prev, background: backgroundSrc }))} accessibilityIgnoresInvertColors style={{ ...fill, width: '100%', height: '100%' }} /> : null}
-                {showBackground ? <View testID={testID ? `${testID}-scrim` : undefined} pointerEvents="none" style={{ ...fill, backgroundColor: `rgba(${colors.scrimRgb}, ${scrim})` }} /> : null}
+                {showBackground ? (
+                    <View pointerEvents="none" style={{ ...fill, borderRadius: clipRadius, overflow: 'hidden' }}>
+                        <Image source={{ uri: backgroundSrc }} resizeMode="cover" onError={() => setFailed((prev) => ({ ...prev, background: backgroundSrc }))} accessibilityIgnoresInvertColors style={{ ...fill, width: '100%', height: '100%' }} />
+                        <View testID={testID ? `${testID}-scrim` : undefined} pointerEvents="none" style={{ ...fill, backgroundColor: `rgba(${colors.scrimRgb}, ${scrim})` }} />
+                    </View>
+                ) : null}
                 {showSticker ? (
-                    <View pointerEvents="none" style={{ position: 'absolute', top: -Math.round(stickerSize / 5), right: -Math.round(stickerSize / 5), width: stickerSize, height: stickerSize, opacity: 0.92 }}>
+                    <View pointerEvents="none" style={{ position: 'absolute', top: compact ? -8 : -14, right: compact ? -6 : -8, width: stickerSize, height: stickerSize, zIndex: 3 }}>
                         <Image source={{ uri: stickerSrc }} resizeMode="contain" onError={() => setFailed((prev) => ({ ...prev, sticker: stickerSrc }))} style={{ width: stickerSize, height: stickerSize }} />
                     </View>
                 ) : null}

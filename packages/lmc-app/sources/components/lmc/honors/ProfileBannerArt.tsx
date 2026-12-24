@@ -3,7 +3,7 @@ import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { isCustomShopBannerId, isMemberCustomBannerId, type PublicBannerId, type ShopBannerId } from '@/sync/apiHonors';
 import { resolveSvgFactory, type SvgFactory } from '../christmasSkinArt';
-import { CustomImageBanner, type CosmeticPreviewOverride } from './CustomCosmeticImage';
+import { CustomImageBanner, type CosmeticPreviewOverride, type ResponsiveBannerBox } from './CustomCosmeticImage';
 import { BANNER_PALETTES, type BannerPalette } from './honorFramePalettes';
 
 const W = 360;
@@ -134,31 +134,50 @@ const SCENES: Record<ShopBannerId, (h: SvgFactory, c: BannerPalette) => Art[]> =
     ],
 };
 
-/** Header backdrop for a shop or uploaded banner. Fills its parent's width at `height`. */
-export const ProfileBannerArt = React.memo(function ProfileBannerArt({ bannerId, height = H, testID = 'profile-banner', previewOverride, assetUrl }: {
+/** Header backdrop for a shop or uploaded banner. Fills its parent's width at `height` (or responsive 15:4 box). */
+export const ProfileBannerArt = React.memo(function ProfileBannerArt({ bannerId, height = H, responsive, testID = 'profile-banner', previewOverride, assetUrl }: {
     bannerId: PublicBannerId;
     height?: number;
+    /** Preserves the 15:4 banner proportion across narrow phones and wide desktop modals when provided. */
+    responsive?: ResponsiveBannerBox;
     testID?: string;
     /** Unsaved artwork from the admin studio. */
     previewOverride?: CosmeticPreviewOverride;
-    /** The member's own uploaded picture, for `banner:member_custom`. */
+    /** Explicit authenticated picture URL (member custom banner or pending/published workshop banner). */
     assetUrl?: string | null;
 }) {
     if (previewOverride || isCustomShopBannerId(bannerId) || isMemberCustomBannerId(bannerId)) {
-        return <CustomImageBanner bannerId={bannerId} height={height} testID={testID} previewOverride={previewOverride} assetUrl={isMemberCustomBannerId(bannerId) ? assetUrl : null} />;
+        return (
+            <CustomImageBanner
+                bannerId={bannerId}
+                height={height}
+                responsive={responsive}
+                testID={testID}
+                previewOverride={previewOverride}
+                assetUrl={isMemberCustomBannerId(bannerId) || isCustomShopBannerId(bannerId) ? assetUrl : null}
+            />
+        );
     }
     // A newer server may name a banner this build has no art for.
-    return bannerId in BANNER_PALETTES ? <VectorBanner bannerId={bannerId as ShopBannerId} height={height} testID={testID} /> : null;
+    return bannerId in BANNER_PALETTES ? <VectorBanner bannerId={bannerId as ShopBannerId} height={height} responsive={responsive} testID={testID} /> : null;
 });
 
-function VectorBanner({ bannerId, height, testID }: { bannerId: ShopBannerId; height: number; testID: string }) {
+function VectorBanner({ bannerId, height, responsive, testID }: { bannerId: ShopBannerId; height: number; responsive?: ResponsiveBannerBox; testID: string }) {
     const { theme } = useUnistyles();
     const rawId = React.useId();
     const palette = BANNER_PALETTES[bannerId][theme.dark ? 'dark' : 'light'];
     const h = resolveSvgFactory();
     const gradient = `banner-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    const sizeStyle = responsive
+        ? {
+            width: '100%' as const,
+            aspectRatio: responsive.aspectRatio ?? 15 / 4,
+            ...(responsive.minHeight !== undefined ? { minHeight: responsive.minHeight } : null),
+            ...(responsive.maxHeight !== undefined ? { maxHeight: responsive.maxHeight } : null),
+        }
+        : { height, width: '100%' as const };
     return (
-        <View testID={testID} style={{ height, width: '100%', overflow: 'hidden', backgroundColor: palette.from }}>
+        <View testID={testID} style={{ ...sizeStyle, overflow: 'hidden', backgroundColor: palette.from }}>
             {h ? h(
                 'svg',
                 {

@@ -13,7 +13,7 @@ import { Typography } from '@/constants/Typography';
 
 /** The item itself at the top of a card: a worn frame, a cropped banner or a title plate. */
 export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = false }: {
-    item: Pick<PointsShopItemDef, 'kind' | 'cosmeticId' | 'rarityTag' | 'nameZh' | 'nameEn' | 'titleZh' | 'titleEn' | 'assetUrl' | 'stickerAssetUrl' | 'bubbleTint' | 'bubbleScrim'>;
+    item: Pick<PointsShopItemDef, 'kind' | 'cosmeticId' | 'rarityTag' | 'nameZh' | 'nameEn' | 'titleZh' | 'titleEn' | 'assetUrl' | 'stickerAssetUrl' | 'bubbleTint' | 'bubbleScrim' | 'frameScale' | 'frameOffsetY'>;
     zh: boolean;
     name: string;
     avatarUrl?: string | null;
@@ -24,7 +24,7 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
     const { theme } = useUnistyles();
     const tint = SHOP_RARITY_PALETTES[item.rarityTag ?? 'common'][theme.dark ? 'dark' : 'light'];
     if (item.kind === 'banner' && isPublicBannerId(item.cosmeticId)) {
-        return <ProfileBannerArt bannerId={item.cosmeticId} height={compact ? 48 : 96} />;
+        return <ProfileBannerArt bannerId={item.cosmeticId} assetUrl={item.assetUrl} height={compact ? 48 : 96} />;
     }
     const titleLabel = zh ? item.titleZh || item.nameZh : item.titleEn || item.nameEn;
     const compactTitle = compact || titleLabel.length >= 7;
@@ -50,7 +50,14 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
         <View style={{ height: compact ? 60 : 136, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 4 : 8, backgroundColor: tint.bg, overflow: 'hidden' }}>
             {item.kind === 'frame' && isCustomAvatarFrameId(item.cosmeticId) ? (
                 <View style={pendant ? { transform: [{ translateY: pendant.shift }] } : undefined}>
-                    <MemberFramedAvatar name={name} avatarUrl={avatarUrl} level={level} size={pendant ? pendant.size : compact ? 32 : 72} frameId={item.cosmeticId} />
+                    <MemberFramedAvatar
+                        name={name}
+                        avatarUrl={avatarUrl}
+                        level={level}
+                        size={pendant ? pendant.size : compact ? 32 : 72}
+                        frameId={item.cosmeticId}
+                        previewOverride={item.assetUrl ? { assetUrl: item.assetUrl, frameScale: item.frameScale, frameOffsetY: item.frameOffsetY } : undefined}
+                    />
                 </View>
             ) : (
                 <HonorTitleBadge titleId={item.cosmeticId} label={titleLabel} size={compactTitle ? 'sm' : 'md'} centered wrap={!compact} />
