@@ -111,12 +111,24 @@ describe('CommunityFeaturesPane', () => {
         expect(spies.save).toHaveBeenCalledWith({ showcaseBadgeIds: ['x', 'z'] });
     });
 
-    it('redeems only what is affordable and not yet owned', async () => {
+    it('redeems only what is affordable and not yet owned, and hides item description blurbs on shop cards', async () => {
+        const data = honors();
+        data.shopItems = [
+            { ...frameItem('cheap', 100), descriptionZh: '不应该显示的灰字说明', descriptionEn: 'Hidden gray blurb' },
+            frameItem('dear', 900),
+            frameItem('held', 10, true),
+        ];
+        state.store = { ...state.store, myHonors: data };
         const tree = render('shop');
         const button = (id: string) => byId(tree, `community-redeem-shop_item:${id}`)[0];
         expect(button('dear').props.disabled).toBe(true);
         expect(button('held')).toBeUndefined();
         expect(tree.root.findAll((n: any) => n.type === 'ShopRarityPill')).toHaveLength(0);
+        const cardTexts = byId(tree, 'community-shop-shop_item:cheap')[0]
+            .findAll((n: any) => n.type === 'Text')
+            .map((n: any) => n.props.children);
+        expect(cardTexts).not.toContain('Hidden gray blurb');
+        expect(cardTexts).not.toContain('不应该显示的灰字说明');
         await act(async () => button('cheap').props.onPress());
         expect(spies.buy).toHaveBeenCalledWith('shop_item:cheap');
     });

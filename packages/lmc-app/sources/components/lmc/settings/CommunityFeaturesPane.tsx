@@ -631,16 +631,14 @@ function ShopCard({ item, myHonors, equipped, busy, locked, copy, zh, onRedeem, 
     const { colors } = tokens.theme;
     const own = useOwnTierAvatar();
     const short = item.cost - myHonors.wallet.availablePoints;
-    const description = zh ? item.descriptionZh : item.descriptionEn;
     return (
         <View
             testID={`community-shop-${item.id}`}
             style={{ flex: 1, borderRadius: tokens.radius.card, borderWidth: 1, borderColor: equipped ? tokens.accent : tokens.border, backgroundColor: tokens.cardElevatedBg, overflow: 'hidden' }}
         >
             <ShopItemPreview item={item} zh={zh} name={own.fallbackInitial} avatarUrl={own.avatarUrl} level={myHonors.highestTierLevel} />
-            <View style={{ flex: 1, gap: 6, padding: 12 }}>
+            <View style={{ flex: 1, gap: 8, padding: 12 }}>
                 <Text numberOfLines={2} style={{ ...uiSettingsFont.item, color: colors.text, ...Typography.default('semiBold') }}>{zh ? item.nameZh : item.nameEn}</Text>
-                {description ? <Text numberOfLines={2} style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>{description}</Text> : null}
                 <View style={{ flex: 1 }} />
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', justifyContent: 'space-between', gap: 8, minHeight: 32 }}>
                     {item.owned ? (
