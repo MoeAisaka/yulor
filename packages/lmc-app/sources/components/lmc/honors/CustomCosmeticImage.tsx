@@ -52,7 +52,7 @@ export const CustomImageAvatarFrame = React.memo(function CustomImageAvatarFrame
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             {...(Platform.OS === 'web' ? ({ 'aria-hidden': true } as object) : {})}
-            style={{ position: 'absolute', left: box.left, top: box.top, width: box.size, height: box.size }}
+            style={{ position: 'absolute', left: box.left, top: box.top, width: box.size, height: box.size, zIndex: 2 }}
         >
             <Image source={{ uri: src }} resizeMode="contain" onError={onError} style={{ width: box.size, height: box.size }} />
         </View>

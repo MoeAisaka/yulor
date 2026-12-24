@@ -40,7 +40,7 @@ function IllustratedAvatarPendant({ frameId, outerSize, testID = 'honor-avatar-f
             testID={testID}
             pointerEvents="none"
             {...(Platform.OS === 'web' ? { dataSet: { yulorHonorFrame: frameId } } : {})}
-            style={{ position: 'absolute', left: box.left, top: box.top, width: box.size, height: box.size }}
+            style={{ position: 'absolute', left: box.left, top: box.top, width: box.size, height: box.size, zIndex: 2 }}
         >
             <Image
                 source={ILLUSTRATED_PENDANT_SPECS[frameId].source as never}

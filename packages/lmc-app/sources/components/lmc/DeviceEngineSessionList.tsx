@@ -246,7 +246,7 @@ const styles = StyleSheet.create((theme) => ({
     status: { fontSize: 11, lineHeight: 14, ...Typography.default() },
     trailing: { fontSize: 11, lineHeight: 16, ...Typography.default() },
     empty: { padding: 24, fontSize: 13, textAlign: 'center', color: theme.colors.textSecondary, ...Typography.default() },
-    footer: { paddingTop: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.divider },
+    footer: { paddingTop: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.divider, overflow: 'visible', zIndex: 4 },
 }));
 
 export interface SessionSearchRowProps {

@@ -103,11 +103,15 @@ export function CommunityAuthorHero({ accountId, name, department, meta }: { acc
             accessibilityRole="button"
             accessibilityLabel={copy.profileOf(name)}
             onPress={() => openMemberMiniProfile(accountId)}
-            style={{ borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: banner ? theme.colors.surface : colors.subtle, overflow: 'hidden' }}
+            style={{ borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: banner ? theme.colors.surface : colors.subtle, overflow: 'visible', zIndex: 2 }}
         >
-            {banner ? <ProfileBannerArt bannerId={banner} assetUrl={member?.equippedBannerAssetUrl} height={56} testID="community-author-banner" /> : null}
-            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, padding: 12, marginTop: banner ? -22 : 0 }}>
-                <View style={{ borderRadius: 999, padding: 2, backgroundColor: banner ? theme.colors.surface : 'transparent' }}>
+            {banner ? (
+                <View style={{ borderTopLeftRadius: 13, borderTopRightRadius: 13, overflow: 'hidden' }}>
+                    <ProfileBannerArt bannerId={banner} assetUrl={member?.equippedBannerAssetUrl} height={56} testID="community-author-banner" />
+                </View>
+            ) : null}
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, padding: 12, marginTop: banner ? -22 : 0, overflow: 'visible' }}>
+                <View style={{ borderRadius: 999, padding: 2, backgroundColor: banner ? theme.colors.surface : 'transparent', overflow: 'visible', zIndex: 2 }}>
                     <MemberFramedAvatar name={name} avatarUrl={member?.avatarUrl} level={member?.highestTierLevel ?? 1} size={44} frameId={member?.equippedFrameId} holidayFramesEnabled={communityConfig.holidayFramesEnabled} />
                 </View>
                 <View style={{ flex: 1, minWidth: 0, gap: 5, paddingTop: banner ? 24 : 0 }}>

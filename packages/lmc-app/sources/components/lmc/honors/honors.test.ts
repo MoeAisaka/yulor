@@ -431,7 +431,7 @@ describe('illustrated avatar pendants', () => {
             const box = illustratedPendantBox(frameId, outerSize);
             const node = byId(tree, 'pendant')[0];
             expect(node.props.pointerEvents).toBe('none');
-            expect(node.props.style).toEqual({ position: 'absolute', left: box.left, top: box.top, width: box.size, height: box.size });
+            expect(node.props.style).toEqual({ position: 'absolute', left: box.left, top: box.top, width: box.size, height: box.size, zIndex: 2 });
             expect(node.props.style.overflow).toBeUndefined();
             const image = tree.root.findByType('Image');
             // The picture fills its own box and is contained in it: nothing is cropped.

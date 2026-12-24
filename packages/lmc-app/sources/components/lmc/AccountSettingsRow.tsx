@@ -39,6 +39,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 10,
         paddingVertical: 8,
         borderRadius: 12,
+        overflow: 'visible',
     },
     rowPressed: { backgroundColor: theme.colors.surfacePressed },
     name: { fontSize: 13, color: theme.colors.text, ...Typography.default('semiBold') },
@@ -178,7 +179,7 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
                 Platform.OS !== 'web' && pressed && styles.rowPressed,
             ]}
         >
-            <View pointerEvents="none" style={{ flexShrink: 0 }}>
+            <View pointerEvents="none" style={{ flexShrink: 0, overflow: 'visible', zIndex: 2 }}>
                 <TierAvatar
                     size={30}
                     avatarUrl={avatarUrl}

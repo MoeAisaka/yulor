@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.134 — 积分商城开放创意工坊 MCP 工具与 20% 创作者积分分成",
+  "latestTitle": "Yulor 2.10.135 — 侧边栏账号卡与社区名片头顶头像挂件取消裁切并图层置顶",
   "entries": [
+    {
+      "title": "Yulor 2.10.135 — 侧边栏账号卡与社区名片头顶头像挂件取消裁切并图层置顶",
+      "summary": "2026-12-24 · 修复侧边栏底部账号卡片、手机抽屉底部账号栏与社区帖子作者名片中，较高的插画/自定义头像挂件（如「头像是本人」「凶是何意」「奶蛙」等）超出卡片上边缘时被 `overflow: 'hidden'` 截断的问题（纯前端 `lmc-app` 更新，零服务端与数据库变更）：将 `SidebarView` 底部 `accountCard`、移动抽屉 `footer` 与 `AccountSettingsRow` 统一放开 `overflow: 'visible'` 并提升 `zIndex`，同步提升插画与上传头像挂件层叠优先级并将社区作者卡片的圆角裁切收敛至横幅自身容器，使高挂件完整破框悬浮于卡片顶边之上而不被切顶。",
+      "markdown": "- **头像挂件破框不裁切并置顶（`lmc-app/sources/components/{SidebarView.tsx,lmc/AccountSettingsRow.tsx,lmc/DeviceEngineSessionList.tsx,lmc/honors/HonorAvatarFrame.tsx,lmc/honors/CustomCosmeticImage.tsx,lmc/community/CommunityIdentity.tsx}`）**：\n  - 为桌面端 `SidebarView` 底部 `accountCard` 与移动端抽屉 `DeviceEngineSessionList` `footer` 设置 `overflow: 'visible'` 与 `zIndex: 4`，为 `AccountSettingsRow` 头像包裹层及 `IllustratedAvatarPendant` / `CustomImageAvatarFrame` 明确 `zIndex: 2`，使超出头像框顶部的高挂件完整悬浮在卡片圆角边框与上方卡片之上。\n  - 将社区详情 `CommunityAuthorHero` 的 `overflow: 'hidden'` 仅收敛到顶部横幅 `ProfileBannerArt` 包裹层，外层卡片改用 `overflow: 'visible'`，避免无横幅或高挂件作者头像被顶边裁切。\n- **验证**：`lmc-app`（`tsc --noEmit` + `AccountSettingsRow.test.ts` / `community.test.ts` / `honors.test.ts` / `webPerformanceGuards.test.ts` / `hoverRadiusGuard.test.ts` 全绿）、真浏览器实测侧边栏账号卡计算样式与挂件零裁切及隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.134 — 积分商城开放创意工坊 MCP 工具与 20% 创作者积分分成",
       "summary": "2026-12-24 · 全面开放「积分商城 · 创意工坊」创作投稿、审核上架与 20% 创作者积分分成体系（`lmc-server` + `lmc-app` + `lmc-cli 1.2.330` 同步更新，零数据库迁移）：（1）内置 `manage_shop_workshop` MCP 工具（`lmc-cli 1.2.330`）：成员在任意非群聊会话中可直接用自然语言设计头像框、名片横幅、聊天气泡或 2–6 字称号并一键提交至创意工坊，支持 `guide` 规范查阅、本地图片魔数与 4 MiB 校验上传、查询我的投稿/销量/分成、编辑重提与撤回/下架，并在共享成员运行时严格限制仅读取本人的隔离工作区目录且阻断群聊机器人调用；（2）统一 300/500 定价、20% 独立分成账本与管理员 Web 审核队列（`lmc-server`）：所有工坊投稿实行先审后上与统一定价（头像框/名片横幅/称号 300 积分对应每售出 +60 创作者分成，聊天气泡 500 积分对应每售出 +100 分成），过审后自动免费赠予作者且作者自兑不产生分成；分成独立记入消费余额 `royaltyPoints`，绝不计入历史天梯分与排行榜；管理员删除违规工坊商品时全额退还买家积分并同步收回对应作者分成，审核接口严格限定网页/设备端人工操作并携带修订版本防竞态篡改，同时为管理员工作室与创意工坊设立独立容量配额；（3）积分商城创意工坊专区、我的工坊与管理审核 UI（`lmc-app`）：积分商店新增「创意工坊」筛选分区、卡片作者署名（点击直开成员名片）、销量标签、钱包「创作分成 +N」徽标与「我的创意工坊」收益管理面板；管理员社区设置新增「创意工坊待审核」队列与带退款/收回提示的二次确认删除，同步更新双语 Wiki 与修复共享发件人昵称圆角守卫。",

@@ -126,6 +126,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     accountCard: {
         // Together with the 1px border, a uniform 4px inset: 16 - 4 = 12.
         padding: 3,
+        // Tall avatar pendants (e.g. illustrated toppers) rise above the card rim and must stay unclipped above siblings.
+        overflow: 'visible',
+        zIndex: 4,
     },
 }));
 
