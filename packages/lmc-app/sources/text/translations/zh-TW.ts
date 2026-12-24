@@ -2762,9 +2762,9 @@ export const zhTW: TranslationStructure = {
             renderFailed: "圖片生成失敗。",
         },
         feedback: {
-            menuTitle: "Yulor 社区",
+            menuTitle: "Yulor社区（产品反馈）",
             openBadgeLabel: ({ count }: { count: number }) => `${count} 則待處理回饋`,
-            dialogTitle: "Yulor 社区",
+            dialogTitle: "Yulor社区（产品反馈）",
             filterAll: "全部",
             filterOpen: "待處理",
             filterPlanned: "排程中",

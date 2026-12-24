@@ -2762,9 +2762,9 @@ export const de: TranslationStructure = {
             renderFailed: "Bild konnte nicht erzeugt werden.",
         },
         feedback: {
-            menuTitle: "Yulor Community",
+            menuTitle: "Yulor Community (Feedback)",
             openBadgeLabel: ({ count }: { count: number }) => `${count} offene Feedbacks`,
-            dialogTitle: "Yulor Community",
+            dialogTitle: "Yulor Community (Feedback)",
             filterAll: "Alle",
             filterOpen: "Offen",
             filterPlanned: "Geplant",

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.137 — 放开创意工坊提审数量上限并重构管理员全尺寸清晰审核预览",
+  "latestTitle": "Yulor 2.10.138 — 补全伸长猫咪系列五款九宫格无缝聊天气泡并将社区入口更名为「Yulor社区（产品反馈）」",
   "entries": [
+    {
+      "title": "Yulor 2.10.138 — 补全伸长猫咪系列五款九宫格无缝聊天气泡并将社区入口更名为「Yulor社区（产品反馈）」",
+      "summary": "2026-12-24 · 补齐积分商店热门「伸长猫咪」无缝九宫格气泡全套五款，并明确社区菜单入口的产品反馈定位（`lmc-server` + `lmc-app` 同步更新，零 Agent CLI 改动与零数据库迁移）：（1）新增三款九宫格无接缝伸长猫咪气泡（`lmc-server` + `lmc-app`）：在原有「伸长橘猫」「伸长暹罗猫」基础上补齐「伸长灰条猫」「伸长小橘猫」「伸长奶牛猫」三款全新气泡皮肤，延续统一 500 积分定价；每款均提供亮/暗双模式独立精修透明 WebP 素材与像素级无接缝九宫格边界，其中「伸长奶牛猫」深炭猫身配高对比纯白正文并在暗黑模式下叠加柔亮外描边防融底，确保任意短句与多行长段均不变形、不压头尾与四爪；（2）社区入口文案清晰化（`lmc-app`）：将账户菜单与弹窗标题中的「Yulor 社区」全语言同步更名为「Yulor社区（产品反馈）」（英文等语种为 `Yulor Community (Feedback)`），方便成员一眼定位反馈与交流入口。",
+      "markdown": "- **补全五款「伸长猫咪」九宫格无缝气泡系列（`lmc-server/sources/lmc/honors/catalog.ts` + `lmc-app/sources/{sync/apiHonors.ts,utils/lmc/honorFramePalettes.ts,components/lmc/honors/honorIllustratedAssets.ts,assets/images/honors/bubble-{grey-tabby,cream-orange,tuxedo}-cat-{light,dark}.webp}`）**：\n  - 新增 `bubble:shop_stretch_grey_tabby_cat`（伸长灰条猫）、`bubble:shop_stretch_cream_orange_cat`（伸长小橘猫）与 `bubble:shop_stretch_tuxedo_cat`（伸长奶牛猫）三款内置 500 积分气泡皮肤。\n  - 全部三款均经 640px 透明 RGBA 像素级九宫格边界归一化处理与亮/暗双套调校，正文与链接色均满足 WCAG AA（≥ 4.5）可读对比度；单测覆盖全五款九宫格拉伸规则与统一定价校验。\n- **社区入口与标题更名（`lmc-app/sources/text/translations/*.ts`）**：\n  - 将全部 11 套语言包中的 `lmc.feedback.menuTitle` 与 `dialogTitle` 统一更新为「Yulor社区（产品反馈）」 / `Yulor Community (Feedback)`。\n- **验证**：`lmc-server`（`tsc --noEmit` + 11 项荣誉测试全绿）、`lmc-app`（`tsc --noEmit` + 荣誉/设置/圆角/性能守卫全绿）、九宫格亮暗视觉核验与隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.137 — 放开创意工坊提审数量上限并重构管理员全尺寸清晰审核预览",
       "summary": "2026-12-24 · 大幅放开创意工坊批量提审限制并彻底重构管理员待审队列的视觉预览（`lmc-server` + `lmc-app` 同步更新，零 Agent CLI 改动与零数据库迁移）：（1）放开提审数量与批量频率上限（`lmc-server`）：将单成员同时待审上限与总作品上限均放宽至 200 件（足够连续批量提审 50 套四件套），全站工坊容量池扩容至 2,000 件、素材总存储上限升至 1 GB，并将接口速率上限提至每分钟 120 次，MCP `guide` 自动同步服务端实时新配额；（2）重构管理员审核队列全景清晰预览（`lmc-app`）：彻底告别 200px 窄框裁切预览，按装扮品类提供专属高清检视视图——名片横幅改为全宽 15:4 完整不裁切呈现、头像框改为 84/44/28px 三档真实佩戴尺寸与独立深色原图抠图检验、聊天气泡改为亮暗双模式并排实测预览并附带无遮罩原背景图与原角标贴图、称号展示亮暗大小双规格效果；全部原图均支持点击直开全屏灯箱放大复核，卡片同步完整显示中英文名称、描述、标签与缩放/纵偏/色调/遮罩参数；同时优化积分商店与「我的创意工坊」中自定义头像框与横幅的自动缩放防裁切。",

@@ -2512,9 +2512,9 @@ export const en: TranslationStructure = {
             renderFailed: 'Failed to generate image.',
         },
         feedback: {
-            menuTitle: "Yulor Community",
+            menuTitle: "Yulor Community (Feedback)",
             openBadgeLabel: ({ count }: { count: number }) => `${count} open feedback items`,
-            dialogTitle: "Yulor Community",
+            dialogTitle: "Yulor Community (Feedback)",
             filterAll: "All",
             filterOpen: "Open",
             filterPlanned: "Planned",

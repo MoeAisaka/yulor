@@ -1316,9 +1316,9 @@ describe('honors catalog, store, and routes', () => {
         await app.close();
     });
 
-    it('enforces unified built-in pricing (500 pts bubbles / 300 pts others) and supports all 9 illustrated pendants + 3 illustrated bubbles', async () => {
+    it('enforces unified built-in pricing (500 pts bubbles / 300 pts others) and supports all 9 illustrated pendants + 6 illustrated bubbles', async () => {
         expect(ILLUSTRATED_SHOP_FRAME_IDS).toHaveLength(9);
-        expect(ILLUSTRATED_SHOP_BUBBLE_IDS).toHaveLength(3);
+        expect(ILLUSTRATED_SHOP_BUBBLE_IDS).toHaveLength(6);
         for (const item of POINTS_SHOP_ITEMS) {
             expect(item.cost, item.id).toBe(item.kind === 'bubble' ? STANDARD_SHOP_BUBBLE_COST : STANDARD_SHOP_ITEM_COST);
         }

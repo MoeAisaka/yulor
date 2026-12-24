@@ -142,7 +142,7 @@ export function illustratedPendantBox(id: IllustratedShopFrameId, outerSize: num
     };
 }
 
-/** Three illustrated chat bubbles: two seamless 9-slice stretching cats + one 4-corner comic rival-cats frame. */
+/** Six illustrated chat bubbles: complete 5-cat seamless 9-slice stretch series + 4-corner comic rival-cats frame. */
 export const ILLUSTRATED_BUBBLE_SPECS: Readonly<Record<IllustratedShopBubbleId, IllustratedBubbleSpec>> = {
     'bubble:shop_stretch_orange_cat': {
         kind: 'nine-slice',
@@ -165,6 +165,42 @@ export const ILLUSTRATED_BUBBLE_SPECS: Readonly<Record<IllustratedShopBubbleId, 
         compactScale: 0.20,
         textMargin: { top: -21, right: -14, bottom: 9, left: 3 },
         compactTextMargin: { top: -15, right: -10, bottom: 6, left: 2 },
+        minWidth: 168,
+        compactMinWidth: 112,
+    },
+    'bubble:shop_stretch_grey_tabby_cat': {
+        kind: 'nine-slice',
+        light: require('@/assets/images/honors/bubble-grey-tabby-cat-light.webp'),
+        dark: require('@/assets/images/honors/bubble-grey-tabby-cat-dark.webp'),
+        slices: { top: 145, right: 127, bottom: 74, left: 130 },
+        dispScale: 0.30,
+        compactScale: 0.20,
+        textMargin: { top: -16, right: -10, bottom: 8, left: 4 },
+        compactTextMargin: { top: -11, right: -7, bottom: 5, left: 3 },
+        minWidth: 168,
+        compactMinWidth: 112,
+    },
+    'bubble:shop_stretch_cream_orange_cat': {
+        kind: 'nine-slice',
+        light: require('@/assets/images/honors/bubble-cream-orange-cat-light.webp'),
+        dark: require('@/assets/images/honors/bubble-cream-orange-cat-dark.webp'),
+        slices: { top: 130, right: 129, bottom: 75, left: 143 },
+        dispScale: 0.30,
+        compactScale: 0.20,
+        textMargin: { top: -18, right: -11, bottom: 9, left: 4 },
+        compactTextMargin: { top: -12, right: -7, bottom: 6, left: 3 },
+        minWidth: 168,
+        compactMinWidth: 112,
+    },
+    'bubble:shop_stretch_tuxedo_cat': {
+        kind: 'nine-slice',
+        light: require('@/assets/images/honors/bubble-tuxedo-cat-light.webp'),
+        dark: require('@/assets/images/honors/bubble-tuxedo-cat-dark.webp'),
+        slices: { top: 145, right: 100, bottom: 74, left: 98 },
+        dispScale: 0.30,
+        compactScale: 0.20,
+        textMargin: { top: -24, right: -8, bottom: 11, left: 10 },
+        compactTextMargin: { top: -16, right: -6, bottom: 7, left: 7 },
         minWidth: 168,
         compactMinWidth: 112,
     },

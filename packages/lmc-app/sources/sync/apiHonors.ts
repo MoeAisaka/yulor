@@ -92,6 +92,9 @@ export type PublicBannerId = ShopBannerId | CustomShopBannerId | MemberCustomBan
 export const ILLUSTRATED_SHOP_BUBBLE_IDS = [
     'bubble:shop_stretch_orange_cat',
     'bubble:shop_stretch_siamese_cat',
+    'bubble:shop_stretch_grey_tabby_cat',
+    'bubble:shop_stretch_cream_orange_cat',
+    'bubble:shop_stretch_tuxedo_cat',
     'bubble:shop_rival_cats',
 ] as const;
 export type IllustratedShopBubbleId = (typeof ILLUSTRATED_SHOP_BUBBLE_IDS)[number];

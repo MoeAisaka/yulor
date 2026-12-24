@@ -2493,9 +2493,9 @@ export const zhHans: TranslationStructure = {
             renderFailed: '图片生成失败。',
         },
         feedback: {
-            menuTitle: "Yulor 社区",
+            menuTitle: "Yulor社区（产品反馈）",
             openBadgeLabel: ({ count }: { count: number }) => `${count} 条待处理反馈`,
-            dialogTitle: "Yulor 社区",
+            dialogTitle: "Yulor社区（产品反馈）",
             filterAll: "全部",
             filterOpen: "待处理",
             filterPlanned: "排期中",

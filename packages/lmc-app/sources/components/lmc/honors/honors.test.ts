@@ -490,7 +490,13 @@ describe('UserMessageBubbleShell', () => {
         }
     });
 
-    it.each(['bubble:shop_stretch_orange_cat', 'bubble:shop_stretch_siamese_cat'] as const)('stretches %s as a true nine-slice border image around the text', (bubbleId) => {
+    it.each([
+        'bubble:shop_stretch_orange_cat',
+        'bubble:shop_stretch_siamese_cat',
+        'bubble:shop_stretch_grey_tabby_cat',
+        'bubble:shop_stretch_cream_orange_cat',
+        'bubble:shop_stretch_tuxedo_cat',
+    ] as const)('stretches %s as a true nine-slice border image around the text', (bubbleId) => {
         const spec = ILLUSTRATED_BUBBLE_SPECS[bubbleId];
         if (spec.kind !== 'nine-slice') throw new Error('expected a nine-slice bubble');
         for (const compact of [false, true]) {

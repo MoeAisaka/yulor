@@ -354,6 +354,18 @@ export const ILLUSTRATED_BUBBLE_PALETTES: Record<IllustratedShopBubbleId, { ligh
         ['#F2E7D3', '#2B221E', '#1F1814', '#5B402E', 'rgba(31, 24, 20, 0.09)', 'rgba(31, 24, 20, 0.20)', 'none'],
         ['#D2C8B6', '#211B18', '#1C1612', '#4D3626', 'rgba(28, 22, 18, 0.11)', 'rgba(28, 22, 18, 0.22)', 'none'],
     ),
+    'bubble:shop_stretch_grey_tabby_cat': illustratedBubble(
+        ['#C5CCD4', '#231F20', '#111827', '#1E40AF', 'rgba(17, 24, 39, 0.09)', 'rgba(17, 24, 39, 0.20)', 'none'],
+        ['#ABB1B8', '#1B1819', '#0F172A', '#1E3A8A', 'rgba(15, 23, 42, 0.11)', 'rgba(15, 23, 42, 0.22)', 'none'],
+    ),
+    'bubble:shop_stretch_cream_orange_cat': illustratedBubble(
+        ['#F4E3C9', '#2C1E18', '#1F150E', '#8C3A06', 'rgba(31, 21, 14, 0.09)', 'rgba(31, 21, 14, 0.20)', 'none'],
+        ['#D4C5AF', '#221712', '#1A120C', '#6B2A04', 'rgba(26, 18, 12, 0.11)', 'rgba(26, 18, 12, 0.22)', 'none'],
+    ),
+    'bubble:shop_stretch_tuxedo_cat': illustratedBubble(
+        ['#27282D', '#111216', '#F8FAFC', '#93C5FD', 'rgba(255, 255, 255, 0.12)', 'rgba(255, 255, 255, 0.24)', 'none'],
+        ['#333742', '#15171C', '#F8FAFC', '#93C5FD', 'rgba(255, 255, 255, 0.13)', 'rgba(255, 255, 255, 0.25)', 'none'],
+    ),
     'bubble:shop_rival_cats': illustratedBubble(
         ['#FFFFFF', 'rgba(30, 35, 45, 0.14)', '#191D26', '#0B5ED7', 'rgba(15, 23, 42, 0.07)', 'rgba(15, 23, 42, 0.16)', '0 3px 12px rgba(15, 23, 42, 0.08)'],
         ['#262A34', 'rgba(200, 212, 232, 0.24)', '#F4F7FC', '#8FC0FF', 'rgba(255, 255, 255, 0.11)', 'rgba(255, 255, 255, 0.22)', '0 4px 14px rgba(0, 0, 0, 0.34)'],

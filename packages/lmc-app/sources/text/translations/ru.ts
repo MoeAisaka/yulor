@@ -2762,9 +2762,9 @@ export const ru: TranslationStructure = {
             renderFailed: "Не удалось создать изображение.",
         },
         feedback: {
-            menuTitle: "Yulor Community",
+            menuTitle: "Yulor Community (Feedback)",
             openBadgeLabel: ({ count }: { count: number }) => `Открытых отзывов: ${count}`,
-            dialogTitle: "Yulor Community",
+            dialogTitle: "Yulor Community (Feedback)",
             filterAll: "Все",
             filterOpen: "Открытые",
             filterPlanned: "Запланированы",
