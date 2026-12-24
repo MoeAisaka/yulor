@@ -592,7 +592,7 @@ export const zhHK: TranslationStructure = {
         userMessageBubbleColor: "用戶氣泡顏色",
         userMessageBubbleColorDescription: "讓您的訊息在長聊天中更容易找到",
         showUserMessageAvatar: "顯示發送者頭像",
-        showUserMessageAvatarDescription: "在聊天中的訊息旁顯示發送者的頭像",
+        showUserMessageAvatarDescription: "寬螢幕時在正文外側顯示發送者頭像，窄螢幕空間不足時自動隱藏",
         userMessageBubbleColorOptions: {
             blue: "藍色",
             green: "綠色",

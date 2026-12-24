@@ -293,8 +293,9 @@ function BubbleFileCard({ sessionId, file }: { sessionId: string; file: BubbleFi
 /** Pictures first (one large, several as a grid), then the other files. */
 export const BubbleAttachments = React.memo(function BubbleAttachments({ sessionId, files }: { sessionId: string; files: readonly ToolCallMessage[] }) {
     const { width: windowWidth } = useWindowDimensions();
-    // Reserve room for transcript gutters, the optional right-side user avatar lane (~44px), and bubble padding on narrow phones.
-    const maxWidth = Math.min(BUBBLE_IMAGE_WIDTH, Math.max(150, Math.round((windowWidth - 76) * 0.88) - 18));
+    // Reserve room for transcript horizontal padding (32px) and bubble borders/padding on narrow phones.
+    // User avatars live in the outer right margin and auto-hide on narrow screens, so they consume 0px here.
+    const maxWidth = Math.min(BUBBLE_IMAGE_WIDTH, Math.max(150, Math.round((windowWidth - 32) * 0.88) - 18));
     const parsed = files.flatMap((message): BubbleFile[] => {
         const input = fileInputSchema.safeParse(message.tool.input);
         return input.success ? [{ ...input.data, id: message.id }] : [];

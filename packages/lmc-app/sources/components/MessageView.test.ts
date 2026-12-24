@@ -25,7 +25,14 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mo
 vi.mock('@/constants/PersonalizationStyles', () => ({ conversationMessagePadding: () => 0 }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
-vi.mock('./ChatWidthContext', () => ({ useChatMaxWidth: () => 800 }));
+vi.mock('./ChatWidthContext', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./ChatWidthContext')>();
+    return {
+        ...actual,
+        useChatMaxWidth: () => avatarEnv.chatMaxWidth,
+        useChatOuterGutter: () => avatarEnv.outerGutter,
+    };
+});
 vi.mock('./layout', () => ({ layout: { maxWidth: 800 } }));
 vi.mock('./markdown/MarkdownView', () => ({ MarkdownView: ({ markdown, savedFiles }: any) => React.createElement('MarkdownHost', { savedFiles }, React.createElement('Markdown', null, markdown)) }));
 vi.mock('./tools/ToolView', () => ({ ToolView: 'ToolView' }));
@@ -46,7 +53,14 @@ vi.mock('./lmc/workspaceBusStore', () => ({ useWorkspaceBus: { getState: () => (
 vi.mock('./lmc/ConcurrencyLimitDialog', () => ({ openConcurrencyLimitDialog: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: {} }));
 vi.mock('@/sync/ops', () => ({ spawnFollowupSession: vi.fn() }));
-const avatarEnv = vi.hoisted(() => ({ width: 1280, show: true as boolean | undefined, open: vi.fn(), store: null as any }));
+const avatarEnv = vi.hoisted(() => ({
+    width: 1280,
+    chatMaxWidth: 800 as number | '90%',
+    outerGutter: null as number | null,
+    show: true as boolean | undefined,
+    open: vi.fn(),
+    store: null as any,
+}));
 const bubbleEnv = vi.hoisted(() => ({ session: null as any, viewerId: 'me', equipped: {} as Record<string, unknown>, honorsEnabled: true, calls: [] as unknown[][] }));
 vi.mock('@/sync/storage', () => ({
     useSetting: (key: string) => (key === 'userMessageBubbleColor' ? 'purple' : key === 'personalization' ? { accent: 'rose' } : key === 'showUserMessageAvatar' ? avatarEnv.show : null),
@@ -86,7 +100,8 @@ vi.mock('@/text', () => ({
     isChineseLanguage: (language: string) => language.startsWith('zh'),
 }));
 
-import { MessageView, USER_MESSAGE_AVATAR_SIZE, avatarFrameReach } from './MessageView';
+import { MessageView, USER_MESSAGE_OUTER_AVATAR, avatarFrameReach } from './MessageView';
+import { CHAT_WIDE_WIDTH, computeChatOuterRightGutter } from './ChatWidthContext';
 import { ILLUSTRATED_PENDANT_SPECS, illustratedPendantBox } from './lmc/honors/honorIllustratedAssets';
 
 const ERROR = 'Antigravity: Antigravity did not complete the turn: Unknown model ID: example-model-medium';
@@ -259,53 +274,88 @@ describe('the sender avatar beside a user bubble', () => {
         ownCustomFrameId: null,
         ...extra,
     });
-    const mount = (message: Record<string, unknown>) => {
+    const mount = (message: Record<string, unknown>, extraProps: Record<string, unknown> = {}) => {
         let tree: any;
         act(() => {
-            tree = create(React.createElement(MessageView, { message: { id: 'u1', localId: null, createdAt: 1, ...message } as any, metadata: null, sessionId: 's1' }));
+            tree = create(React.createElement(MessageView, { message: { id: 'u1', localId: null, createdAt: 1, ...message } as any, metadata: null, sessionId: 's1', ...extraProps }));
         });
         return tree;
     };
-    const user = (meta?: unknown) => mount({ kind: 'user-text', text: 'hello', meta });
+    const user = (meta?: unknown, extraProps?: Record<string, unknown>) => mount({ kind: 'user-text', text: 'hello', meta }, extraProps);
     const avatars = (tree: any) => tree.root.findAllByType('MemberFramedAvatar');
     const flat = (style: unknown) => Object.assign({}, ...[style].flat(4).filter(Boolean));
 
     beforeEach(() => {
         Object.assign(bubbleEnv, { session: null, viewerId: 'me', equipped: {}, honorsEnabled: true, calls: [] });
-        Object.assign(avatarEnv, { width: 1280, show: true, store: store() });
+        Object.assign(avatarEnv, { width: 1280, chatMaxWidth: 800, outerGutter: null, show: true, store: store() });
         avatarEnv.open.mockClear();
     });
 
-    it('shows your avatar alone in your own session: 32px on desktop, 26px on a narrow window', () => {
+    it('hangs the avatar in the outer right margin on wide screens and auto-hides when space is tight', () => {
         const wide = user();
         expect(avatars(wide)).toHaveLength(1);
-        expect(avatars(wide)[0].props).toMatchObject({ size: USER_MESSAGE_AVATAR_SIZE.wide, avatarUrl: 'own.png', level: 3, frameId: 'shop:frame_neko_ears' });
+        expect(avatars(wide)[0].props).toMatchObject({ size: USER_MESSAGE_OUTER_AVATAR.size, avatarUrl: 'own.png', level: 3, frameId: 'shop:frame_neko_ears' });
         // No name line and nothing to press: it is quiet in a personal session.
         expect(wide.root.findAll((n: any) => n.props.testID === 'user-message-avatar-open')).toHaveLength(0);
         expect(wide.root.findAllByType('Text').map((n: any) => n.props.children)).not.toContain('Me');
-        // The avatar sits to the right of the bubble, in a full-width top-aligned row whose
-        // bubble column stretches (`flex: 1`) so inner `maxWidth: '88%'` resolves against the
-        // transcript width rather than shrinking short bubbles or clipping images.
-        const row = avatars(wide)[0].parent.parent;
+        // Avatar hangs outside the centred column (position absolute, left: 100%, marginLeft: 16)
+        // while the bubble column keeps full width & standard 16px horizontal padding so it aligns flush with assistant cards.
+        const gutterNode = host(wide, 'user-message-avatar-gutter')[0];
+        const row = gutterNode.parent;
         const container = row.parent;
+        const messageContent = wide.root.findAllByType('View')[1];
         const column = row.children[0];
-        expect(flat(container.props.style)).toMatchObject({ width: '100%' });
-        expect(flat(row.props.style)).toMatchObject({ width: '100%', flexDirection: 'row', alignItems: 'flex-start', gap: 10 });
+        expect(flat(messageContent.props.style)).toMatchObject({ overflow: 'visible' });
+        expect(flat(container.props.style)).toMatchObject({ width: '100%', paddingHorizontal: 16 });
+        expect(flat(container.props.style).paddingRight).toBeUndefined();
+        expect(flat(row.props.style)).toMatchObject({ position: 'relative', width: '100%', flexDirection: 'row', alignItems: 'flex-start' });
         expect(flat(column.props.style)).toMatchObject({ flex: 1, minWidth: 0, alignItems: 'flex-end' });
-        expect(row.children.at(-1)).toBe(avatars(wide)[0].parent);
+        expect(flat(gutterNode.props.style)).toMatchObject({ position: 'absolute', left: '100%', marginLeft: USER_MESSAGE_OUTER_AVATAR.gap });
         act(() => wide.unmount());
 
-        avatarEnv.width = 639;
-        const narrow = user();
-        expect(avatars(narrow)[0].props.size).toBe(USER_MESSAGE_AVATAR_SIZE.narrow);
-        act(() => narrow.unmount());
-        avatarEnv.width = 640;
-        const edge = user();
-        expect(avatars(edge)[0].props.size).toBe(USER_MESSAGE_AVATAR_SIZE.wide);
-        act(() => edge.unmount());
+        // Mobile / narrow viewport: auto-hides the outer avatar without changing the bubble container structure.
+        avatarEnv.width = 390;
+        const phone = user();
+        expect(avatars(phone)).toHaveLength(0);
+        expect(host(phone, 'user-message-avatar-gutter')).toHaveLength(0);
+        expect(phone.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'user-bubble')).toHaveLength(1);
+        act(() => phone.unmount());
+
+        // Exact measured outer-gutter boundary from ChatList.
+        avatarEnv.width = 1440;
+        avatarEnv.outerGutter = USER_MESSAGE_OUTER_AVATAR.minGutter - 1;
+        const tight = user();
+        expect(avatars(tight)).toHaveLength(0);
+        act(() => tight.unmount());
+
+        avatarEnv.outerGutter = USER_MESSAGE_OUTER_AVATAR.minGutter;
+        const exact = user();
+        expect(avatars(exact)).toHaveLength(1);
+        act(() => exact.unmount());
+
+        // Nested withinChatColumn messages never project an outer gutter avatar.
+        const nested = user(undefined, { withinChatColumn: true });
+        expect(avatars(nested)).toHaveLength(0);
+        act(() => nested.unmount());
     });
 
-    it('names the sender in a shared session and opens their profile card from the avatar', () => {
+    it('computes unobstructed outer right gutter across desktop, split-pane, wide mode, and mobile widths', () => {
+        // 1440px laptop with 260px sidebar (pane 1180), standard 910px column, 38px prompt nav rail -> 97px (shows)
+        expect(computeChatOuterRightGutter({ paneWidth: 1180, chatWidth: 910, listMargin: 0, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(97);
+        // 1366px laptop with 260px sidebar (pane 1106), standard 910px column, 38px nav rail -> 60px (shows)
+        expect(computeChatOuterRightGutter({ paneWidth: 1106, chatWidth: 910, listMargin: 0, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(60);
+        // 1280px laptop with 260px sidebar (pane 1020), standard 910px column, 38px nav rail -> 17px (auto-hides, avoids nav overlap)
+        expect(computeChatOuterRightGutter({ paneWidth: 1020, chatWidth: 910, listMargin: 0, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(17);
+        // 1280px laptop with reading 720px column -> 112px (shows)
+        expect(computeChatOuterRightGutter({ paneWidth: 1020, chatWidth: 720, listMargin: 0, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(112);
+        // Wide mode (90%) on 1020px pane -> 13px (auto-hides)
+        expect(computeChatOuterRightGutter({ paneWidth: 1020, chatWidth: CHAT_WIDE_WIDTH, listMargin: 0, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(13);
+        // Split pane / tablet / phone -> 0px (auto-hides)
+        expect(computeChatOuterRightGutter({ paneWidth: 590, chatWidth: 910, listMargin: 38, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(0);
+        expect(computeChatOuterRightGutter({ paneWidth: 390, chatWidth: 910, listMargin: 0, promptNavVisible: false, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(0);
+    });
+
+    it('names the sender in a shared session and opens their profile card from avatar or name', () => {
         bubbleEnv.session = { shared: true, ownerAccountId: 'owner' };
         const tree = user({ actor: { id: 'mate', name: 'Mate' } });
         expect(avatars(tree)[0].props).toMatchObject({ name: 'Mate', avatarUrl: 'mate.png', level: 5, frameId: 'shop:frame_qq_frog_slacking' });
@@ -316,24 +366,42 @@ describe('the sender avatar beside a user bubble', () => {
         expect(avatarEnv.open).toHaveBeenCalledWith('mate');
         act(() => tree.unmount());
 
-        // Someone the directory does not know still gets a name and a plain avatar, with nothing to open.
+        // On mobile where the outer avatar auto-hides, the sender name still opens their profile card.
+        avatarEnv.open.mockClear();
+        avatarEnv.outerGutter = 0;
+        const mobileShared = user({ actor: { id: 'mate', name: 'Mate' } });
+        expect(avatars(mobileShared)).toHaveLength(0);
+        const nameBtn = mobileShared.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'user-message-sender-name');
+        expect(nameBtn).toHaveLength(1);
+        act(() => nameBtn[0].props.onPress());
+        expect(avatarEnv.open).toHaveBeenCalledWith('mate');
+        act(() => mobileShared.unmount());
+
+        // Someone the directory does not know still gets a name and a plain avatar on wide screens, with nothing to open.
+        avatarEnv.outerGutter = null;
         const stranger = user({ actor: { id: 'ghost', name: 'Ghost' } });
         expect(avatars(stranger)[0].props).toMatchObject({ name: 'Ghost', frameId: null });
         expect(stranger.root.findAll((n: any) => n.props.testID === 'user-message-avatar-open')).toHaveLength(0);
+        expect(stranger.root.findAll((n: any) => n.props.testID === 'user-message-sender-name')).toHaveLength(0);
         act(() => stranger.unmount());
     });
 
-    it('leaves room for a tall pendant so the transcript column never clips it', () => {
-        bubbleEnv.session = { shared: true, ownerAccountId: 'owner' };
-        const tree = user({ actor: { id: 'mate', name: 'Mate' } });
-        const container = flat(avatars(tree)[0].parent.parent.parent.props.style);
+    it('reserves vertical headroom for a tall pendant without inflating horizontal bubble padding', () => {
+        const tree = user();
+        // Personal session with tall illustrated pendant directly on own frame.
+        avatarEnv.store = store({ ownCustomFrameId: 'shop:frame_qq_frog_slacking' });
+        const tall = user();
+        const gutterNode = host(tall, 'user-message-avatar-gutter')[0];
+        const container = flat(gutterNode.parent.parent.props.style);
         const reach = avatarFrameReach('shop:frame_qq_frog_slacking', 32);
         const box = illustratedPendantBox('shop:frame_qq_frog_slacking', 32);
         expect(reach).toEqual({ top: Math.ceil(-box.top), right: Math.ceil(-box.left) });
-        // The avatar starts 4px below the row's top; the rest of the pendant's reach is padding.
+        // Avatar sits 4px below row top; vertical padding absorbs the rest while horizontal padding remains 16px.
         expect(container.paddingTop).toBeGreaterThanOrEqual(reach.top - 4);
-        expect(container.paddingRight).toBeGreaterThanOrEqual(reach.right);
+        expect(container.paddingHorizontal).toBe(16);
+        expect(container.paddingRight).toBeUndefined();
         act(() => tree.unmount());
+        act(() => tall.unmount());
         for (const id of Object.keys(ILLUSTRATED_PENDANT_SPECS)) for (const size of [26, 32]) {
             const r = avatarFrameReach(id, size);
             expect(r.top, id).toBeGreaterThan(0);
@@ -357,9 +425,11 @@ describe('the sender avatar beside a user bubble', () => {
         act(() => fresh.unmount());
     });
 
-    it('never puts an avatar on an assistant reply', () => {
+    it('never puts an avatar on an assistant reply and keeps assistant overflow clipped', () => {
         const tree = mount({ kind: 'agent-text', text: 'An answer.' });
         expect(avatars(tree)).toHaveLength(0);
+        const messageContent = tree.root.findAllByType('View')[1];
+        expect(flat(messageContent.props.style).overflow).toBe('clip');
         act(() => tree.unmount());
     });
 

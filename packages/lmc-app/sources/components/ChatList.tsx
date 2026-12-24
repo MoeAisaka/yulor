@@ -32,7 +32,7 @@ import { buildAgentTurnCopyTextByMessageId } from '@/utils/agentTurnCopy';
 import { buildMessageEngineMap } from '@/sync/messageEngine';
 import { MessageEngineProvider } from './MessageEngineContext';
 import { visibleTranscriptMessages } from '@/sync/queuedMessageVisibility';
-import { CHAT_WIDE_WIDTH, useChatMaxWidth } from './ChatWidthContext';
+import { CHAT_WIDE_WIDTH, ChatOuterGutterContext, computeChatOuterRightGutter, useChatMaxWidth } from './ChatWidthContext';
 import { CHAT_PROMPT_NAVIGATION_GUTTER, ChatPromptNavigation, collectChatPrompts, isNavigableChatPromptMessage } from './ChatPromptNavigation';
 import { useChatPromptJump } from './useChatPromptJump';
 import { ChatSearchBar } from './lmc/ChatSearchBar';
@@ -406,6 +406,17 @@ const ChatListInternal = React.memo((props: {
     // Reserve room symmetrically when the configured chat column has little
     // natural gutter, so the transcript stays centred under the composer.
     const listMargin = prompts.length > 0 && gutter < CHAT_PROMPT_NAVIGATION_GUTTER ? CHAT_PROMPT_NAVIGATION_GUTTER : 0;
+    const outerRightGutter = React.useMemo(
+        () => computeChatOuterRightGutter({
+            paneWidth: viewport.width,
+            chatWidth,
+            listMargin,
+            promptNavVisible: showPromptNavigation && prompts.length > 0,
+            promptNavGutter: CHAT_PROMPT_NAVIGATION_GUTTER,
+            scrollbarAllowance: Platform.OS === 'web' ? 12 : 0,
+        }),
+        [viewport.width, chatWidth, listMargin, showPromptNavigation, prompts.length],
+    );
 
     // Historical groups start collapsed; live work and pending approvals start
     // expanded. Finishing a live turn never overrides the user's fold state.
@@ -761,12 +772,13 @@ const ChatListInternal = React.memo((props: {
         <MessageEngineProvider value={messageEngines}>
         <View
             style={{ flex: 1 }}
-            onLayout={allowPromptNavigation ? (event) => {
+            onLayout={(event) => {
                 const { width, height } = event.nativeEvent.layout;
                 setViewport((previous) => previous.width === width && previous.height === height
                     ? previous : { width, height });
-            } : undefined}
+            }}
         >
+            <ChatOuterGutterContext.Provider value={outerRightGutter}>
             <ChatSearchQueryContext.Provider value={highlightQuery}>
             <FlatList
                 style={[listMargin ? { marginHorizontal: listMargin } : null, Platform.OS === 'web' && uiStableGutter]}
@@ -840,6 +852,7 @@ const ChatListInternal = React.memo((props: {
                 onEndReachedThreshold={0.5}
             />
             </ChatSearchQueryContext.Provider>
+            </ChatOuterGutterContext.Provider>
             <ChatSearchBar
                 open={searchOpen}
                 query={searchQuery}

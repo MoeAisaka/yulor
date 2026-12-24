@@ -592,7 +592,7 @@ export const zhSG: TranslationStructure = {
         userMessageBubbleColor: "用户气泡颜色",
         userMessageBubbleColorDescription: "让您的讯息在长聊天中更容易找到",
         showUserMessageAvatar: "显示发送者头像",
-        showUserMessageAvatarDescription: "在聊天中的讯息旁显示发送者的头像",
+        showUserMessageAvatarDescription: "宽屏时在正文外侧显示发送者头像，窄屏空间不足时自动隐藏",
         userMessageBubbleColorOptions: {
             blue: "蓝色",
             green: "绿色",

@@ -1,7 +1,7 @@
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/StyledText';
 import { conversationMessagePadding } from '@/constants/PersonalizationStyles';
-import { useChatMaxWidth } from './ChatWidthContext';
+import { CHAT_WIDE_WIDTH, useChatMaxWidth, useChatOuterGutter } from './ChatWidthContext';
 import * as React from "react";
 import { Platform, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -104,13 +104,20 @@ export const MessageView = React.memo((props: {
   ) {
     return null;
   }
+  const isUserText = props.message.kind === 'user-text';
   return (
     <View
-      {...(Platform.OS === 'web' && animateEntry ? { dataSet: { lmcMessage: props.message.kind === 'user-text' ? 'user' : 'true' } } : {})}
+      {...(Platform.OS === 'web' && animateEntry ? { dataSet: { lmcMessage: isUserText ? 'user' : 'true' } } : {})}
       style={styles.messageContainer}
       renderToHardwareTextureAndroid={Platform.OS !== 'web'}
     >
-      <View style={[styles.messageContent, { maxWidth: props.withinChatColumn ? '100%' : chatMaxWidth }]}>
+      <View
+        style={[
+          styles.messageContent,
+          { maxWidth: props.withinChatColumn ? '100%' : chatMaxWidth },
+          isUserText && !props.withinChatColumn ? styles.messageContentVisibleOverflow : null,
+        ]}
+      >
         <RenderBlock
           message={props.message}
           metadata={props.metadata}
@@ -118,6 +125,7 @@ export const MessageView = React.memo((props: {
           getMessageById={props.getMessageById}
           copyText={props.copyText}
           attachedFiles={props.attachedFiles}
+          withinChatColumn={props.withinChatColumn}
           savedFiles={props.savedFiles}
         />
       </View>
@@ -133,6 +141,7 @@ function RenderBlock(props: {
   getMessageById?: (id: string) => Message | null;
   copyText?: string;
   attachedFiles?: ToolCallMessage[];
+  withinChatColumn?: boolean;
   savedFiles?: ReadonlyMap<string, SavedFileMeta>;
 }): React.ReactElement {
   switch (props.message.kind) {
@@ -143,6 +152,7 @@ function RenderBlock(props: {
           metadata={props.metadata}
           sessionId={props.sessionId}
           attachedFiles={props.attachedFiles}
+          withinChatColumn={props.withinChatColumn}
         />
       );
 
@@ -173,6 +183,7 @@ function UserTextBlock(props: {
   metadata: Metadata | null;
   sessionId: string;
   attachedFiles?: ToolCallMessage[];
+  withinChatColumn?: boolean;
 }) {
   const handleOptionPress = React.useCallback((option: Option) => {
     sync.sendMessage(props.sessionId, option.title, { source: 'option' });
@@ -200,6 +211,7 @@ function UserTextBlock(props: {
     shared: Boolean(session?.shared),
     actorName: props.message.meta?.actor?.name ?? null,
     illustratedBubble: honorsEnabled && Boolean(communityBubble && communityBubble.bubbleId in ILLUSTRATED_BUBBLE_SPECS),
+    withinChatColumn: Boolean(props.withinChatColumn),
   };
   // Claude Agent SDK emits synthetic user messages wrapped in tags like
   // <local-command-caveat>…</local-command-caveat> and
@@ -311,8 +323,12 @@ function UserTextBlock(props: {
   );
 }
 
-/** Avatar sizes beside a user bubble: desktop, and windows narrower than 640. */
-export const USER_MESSAGE_AVATAR_SIZE = { wide: 32, narrow: 26, breakpoint: 640 } as const;
+/**
+ * Outer right-margin avatar layout: hangs outside the centred transcript column
+ * so user bubbles align flush with assistant cards and auto-hides cleanly when
+ * the viewport lacks outer gutter room (phones, split panes, narrow windows).
+ */
+export const USER_MESSAGE_OUTER_AVATAR = { size: 32, gap: 16, minGutter: 52 } as const;
 
 /** How far a frame reaches above and to the right of an avatar of `size`. */
 export function avatarFrameReach(frameId: string | null | undefined, size: number): { top: number; right: number } {
@@ -327,9 +343,10 @@ export function avatarFrameReach(frameId: string | null | undefined, size: numbe
 }
 
 /**
- * A user message with its sender beside it: the bubble column, and to its right the sender's
- * avatar level with the first line. Your own sessions show the avatar alone; a shared session
- * also names the sender, and the avatar opens their profile card.
+ * A user message bubble aligned flush to the transcript column's right edge,
+ * with the sender's avatar hanging in the outer right margin whenever there is
+ * sufficient unobstructed gutter room. Narrow viewports hide the outer avatar
+ * automatically with zero layout shift to the bubble or shared sender label.
  */
 function UserMessageFrame(props: {
   senderAccountId: string | null;
@@ -337,14 +354,25 @@ function UserMessageFrame(props: {
   shared: boolean;
   actorName: string | null;
   illustratedBubble: boolean;
+  withinChatColumn: boolean;
   children: React.ReactNode;
 }) {
   const { theme } = useUnistyles();
-  const showAvatar = useSetting('showUserMessageAvatar') !== false;
-  const { width } = useWindowDimensions();
+  const chatMaxWidth = useChatMaxWidth();
+  const measuredOuterGutter = useChatOuterGutter();
+  const { width: windowWidth } = useWindowDimensions();
+  const effectiveOuterGutter = props.withinChatColumn
+    ? 0
+    : measuredOuterGutter ?? (
+      chatMaxWidth === CHAT_WIDE_WIDTH
+        ? Math.floor(windowWidth * 0.05)
+        : Math.max(0, Math.floor((windowWidth - chatMaxWidth) / 2))
+    );
+  const showAvatar = useSetting('showUserMessageAvatar') !== false
+    && effectiveOuterGutter >= USER_MESSAGE_OUTER_AVATAR.minGutter;
   const honor = useHonorDirectory();
   const own = useOwnTierAvatar();
-  const size = width < USER_MESSAGE_AVATAR_SIZE.breakpoint ? USER_MESSAGE_AVATAR_SIZE.narrow : USER_MESSAGE_AVATAR_SIZE.wide;
+  const size = USER_MESSAGE_OUTER_AVATAR.size;
   const honorsEnabled = honor.communityConfig.honorsEnabled;
   const viewerId = honor.myHonors?.accountId ?? honor.directory?.viewer.accountId ?? null;
   const accountId = props.senderAccountId ?? (props.isSelfSender ? viewerId : null);
@@ -363,10 +391,11 @@ function UserMessageFrame(props: {
         : honorsEnabled
   );
   const reach = showAvatar && frameVisible ? avatarFrameReach(frameId, size) : { top: 0, right: 0 };
-  // The transcript column clips at its edge, so a tall pendant or corner artwork is given room inside it.
+  // Only vertical headroom is reserved for tall toppers; horizontal padding stays
+  // untouched at 16px so bubbles always align flush with assistant cards.
+  const nameOffset = name ? 22 : 0;
   const safe = {
-    paddingTop: Math.max(0, reach.top - avatarTop, props.illustratedBubble ? 4 : 0),
-    paddingRight: Math.max(16, reach.right + 4),
+    paddingTop: Math.max(0, reach.top - (avatarTop + nameOffset), props.illustratedBubble ? 4 : 0),
     paddingBottom: props.illustratedBubble ? 4 : 0,
   };
   const canOpenProfile = props.shared && Boolean(member);
@@ -384,22 +413,40 @@ function UserMessageFrame(props: {
   return (
     <View style={[styles.userMessageContainer, safe]}>
       {name ? (
-        <Text numberOfLines={1} style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 16, marginBottom: 6, marginRight: showAvatar ? size + 10 : 0 }}>{name}</Text>
+        canOpenProfile ? (
+          <Pressable
+            testID="user-message-sender-name"
+            accessibilityRole="button"
+            accessibilityLabel={t('message.openSenderProfile', { name })}
+            onPress={() => openMemberMiniProfile(accountId!)}
+            style={({ pressed }) => ({ marginBottom: 6, opacity: pressed ? 0.65 : 1 })}
+          >
+            <Text numberOfLines={1} style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 16 }}>{name}</Text>
+          </Pressable>
+        ) : (
+          <Text numberOfLines={1} style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 16, marginBottom: 6 }}>{name}</Text>
+        )
       ) : null}
       <View style={styles.userMessageRow}>
         <View style={styles.userMessageColumn}>{props.children}</View>
-        {avatar && canOpenProfile ? (
-          <Pressable
-            testID="user-message-avatar-open"
-            accessibilityRole="button"
-            accessibilityLabel={t('message.openSenderProfile', { name: name ?? '' })}
-            onPress={() => openMemberMiniProfile(accountId!)}
-            style={{ marginTop: avatarTop, borderRadius: 999, flexShrink: 0 }}
+        {avatar ? (
+          <View
+            testID="user-message-avatar-gutter"
+            pointerEvents={canOpenProfile ? 'box-none' : 'none'}
+            style={[styles.userMessageOuterAvatar, { top: avatarTop }]}
           >
-            {avatar}
-          </Pressable>
-        ) : avatar ? (
-          <View style={{ marginTop: avatarTop, flexShrink: 0 }}>{avatar}</View>
+            {canOpenProfile ? (
+              <Pressable
+                testID="user-message-avatar-open"
+                accessibilityRole="button"
+                accessibilityLabel={t('message.openSenderProfile', { name: name ?? '' })}
+                onPress={() => openMemberMiniProfile(accountId!)}
+                style={{ borderRadius: 999 }}
+              >
+                {avatar}
+              </Pressable>
+            ) : avatar}
+          </View>
         ) : null}
       </View>
     </View>
@@ -745,6 +792,9 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: layout.maxWidth,
     overflow: Platform.select({ web: 'clip' as any, default: 'hidden' }),
   },
+  messageContentVisibleOverflow: {
+    overflow: 'visible',
+  },
   userMessageContainer: {
     width: '100%',
     maxWidth: '100%',
@@ -754,18 +804,24 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 16,
   },
   userMessageRow: {
+    position: 'relative',
     width: '100%',
     maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'flex-end',
-    gap: 10,
   },
   userMessageColumn: {
     flex: 1,
     minWidth: 0,
     flexDirection: 'column',
     alignItems: 'flex-end',
+  },
+  userMessageOuterAvatar: {
+    position: 'absolute',
+    left: '100%',
+    marginLeft: USER_MESSAGE_OUTER_AVATAR.gap,
+    zIndex: 1,
   },
   userMessageBubble: {
     backgroundColor: theme.colors.userMessageBackground,

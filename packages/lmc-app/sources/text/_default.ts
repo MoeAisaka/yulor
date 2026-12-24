@@ -271,7 +271,7 @@ export const en = {
         userMessageBubbleColor: 'User Bubble Color',
         userMessageBubbleColorDescription: 'Make your messages easier to spot in long chats',
         showUserMessageAvatar: "Show sender avatar",
-        showUserMessageAvatarDescription: "Show the sender's avatar beside messages in chat",
+        showUserMessageAvatarDescription: "Show the sender's avatar in the outer margin on wide screens; auto-hides when space is tight",
         userMessageBubbleColorOptions: {
             blue: 'Blue',
             green: 'Green',
