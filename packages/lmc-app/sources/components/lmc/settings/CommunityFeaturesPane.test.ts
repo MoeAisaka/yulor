@@ -40,6 +40,7 @@ vi.mock('./settingsPrimitives', () => ({
 vi.mock('./AdminSpecialMedalsSection', () => ({ AdminSpecialMedalsSection: 'AdminSection' }));
 vi.mock('./AdminCustomShopSection', () => ({ AdminCustomShopSection: 'AdminShop' }));
 vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge' }));
+vi.mock('../honors/UserMessageBubbleShell', () => ({ UserMessageBubbleShell: 'BubbleShell' }));
 vi.mock('../honors/PersonalCustomShop', () => ({ PersonalCustomShop: 'PersonalCustomShop' }));
 vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview' }));
 vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
@@ -144,7 +145,7 @@ describe('CommunityFeaturesPane', () => {
         expect(byId(shop, 'community-shop-shop_item:custom_kept')).toHaveLength(1);
         expect(byId(shop, 'community-shop-shop_item:custom_gone')).toHaveLength(0);
         const filter = shop.root.findAll((n: any) => n.type === 'Segmented' && n.props.testID === 'community-shop-filter')[0];
-        expect(filter.props.options.map((o: any) => o.value)).toEqual(['all', 'frame', 'banner', 'title']);
+        expect(filter.props.options.map((o: any) => o.value)).toEqual(['all', 'frame', 'banner', 'bubble', 'title']);
         act(() => filter.props.onChange('title'));
         expect(byId(shop, 'community-shelf-frame')).toHaveLength(0);
         expect(byId(shop, 'community-shop-shop_item:nick')).toHaveLength(1);
@@ -153,11 +154,13 @@ describe('CommunityFeaturesPane', () => {
         expect(byId(wardrobe, 'community-frame-shop:custom_frame_gone')).toHaveLength(0);
     });
 
-    it('offers the personal custom cards under All, Titles and Banners only', () => {
+    it('offers the personal custom cards under All, Titles, Banners and Bubbles only', () => {
         const tree = render('shop');
         const kinds = () => tree.root.findAll((n: any) => n.type === 'PersonalCustomShop')[0].props.kinds;
         const filter = tree.root.findAll((n: any) => n.type === 'Segmented' && n.props.testID === 'community-shop-filter')[0];
-        expect(kinds()).toEqual(['title', 'banner']);
+        expect(kinds()).toEqual(['title', 'banner', 'bubble']);
+        act(() => filter.props.onChange('bubble'));
+        expect(kinds()).toEqual(['bubble']);
         act(() => filter.props.onChange('title'));
         expect(kinds()).toEqual(['title']);
         act(() => filter.props.onChange('banner'));
@@ -183,6 +186,35 @@ describe('CommunityFeaturesPane', () => {
         state.store = { ...state.store, myHonors: data };
         const plaque = render().root.findAll((n: any) => n.type === 'HonorTitleBadge');
         expect(plaque.map((n: any) => [n.props.titleId, n.props.label])).toEqual([['title:member_custom', 'Keyboard bard']]);
+    });
+
+    it('picks a chat bubble by its sample, or goes back to the base theme', async () => {
+        const data: any = honors();
+        data.cosmetics = { ...data.cosmetics, bubbleId: 'bubble:shop_aurora_glass' };
+        data.bubbles = [
+            { id: 'bubble:shop_aurora_glass', nameZh: 'a', nameEn: 'Aurora', unlocked: true },
+            { id: 'bubble:member_custom', nameZh: 'm', nameEn: 'Mine', unlocked: true, assetUrl: '/bg.png', stickerAssetUrl: '/st.png', bubbleTint: 'rose', bubbleScrim: 0.6 },
+            { id: 'bubble:shop_sakura_ink', nameZh: 's', nameEn: 'Sakura', unlocked: false },
+        ];
+        state.store = { ...state.store, myHonors: data };
+        const tree = render('badges');
+        expect(byId(tree, 'community-bubble-picker')).toHaveLength(1);
+        expect(byId(tree, 'community-bubble-bubble:shop_sakura_ink')).toHaveLength(0);
+        expect(byId(tree, 'community-bubble-bubble:shop_aurora_glass')[0].props.accessibilityState).toEqual({ selected: true });
+        expect(byId(tree, 'community-bubble-bubble:member_custom')[0].findByType('BubbleShell' as any).props.bubble).toEqual({ bubbleId: 'bubble:member_custom', assetUrl: '/bg.png', stickerAssetUrl: '/st.png', tint: 'rose', scrim: 0.6 });
+        await act(async () => byId(tree, 'community-bubble-bubble:member_custom')[0].props.onPress());
+        await act(async () => byId(tree, 'community-bubble-none')[0].props.onPress());
+        expect(spies.save.mock.calls).toEqual([[{ bubbleId: 'bubble:member_custom' }], [{ bubbleId: null }]]);
+    });
+
+    it('shelves bubbles in the shop and equips one by its bubble id', async () => {
+        const data: any = honors();
+        data.shopItems = [{ ...frameItem('glass', 10, true), id: 'shop_item:bubble_glass', kind: 'bubble', cosmeticId: 'bubble:shop_aurora_glass' }];
+        state.store = { ...state.store, myHonors: data };
+        const tree = render('shop');
+        expect(byId(tree, 'community-shelf-bubble')).toHaveLength(1);
+        await act(async () => byId(tree, 'community-equip-shop_item:bubble_glass')[0].props.onPress());
+        expect(spies.save).toHaveBeenCalledWith({ bubbleId: 'bubble:shop_aurora_glass' });
     });
 
     it('puts the shop studio in the admin tab', () => {

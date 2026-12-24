@@ -28,7 +28,10 @@ import {
     type Personalization,
     type PersonalizationPreset,
 } from '@/sync/personalization';
-import { resolveUserMessageBubbleColor } from '@/utils/userMessageBubbleColor';
+import { saveMyHonorCosmetics, useHonorDirectory, useOwnHonorBubble } from '@/sync/useMemberHonors';
+import { requestCommunityTab } from '../honors/communityTabRequest';
+import { honorCopy } from '../honors/honorCopy';
+import { UserMessageBubbleShell } from '../honors/UserMessageBubbleShell';
 import { runSidebarTransition } from '@/utils/sidebarMotion';
 import { getCurrentLanguage, t } from '@/text';
 
@@ -160,6 +163,15 @@ function PxFontSizeStepper({
     );
 }
 
+function BubbleLink({ testID, label, onPress }: { testID: string; label: string; onPress: () => void }) {
+    const { theme } = useUnistyles();
+    return (
+        <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={{ minHeight: 28, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.divider, justifyContent: 'center' }}>
+            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.text, fontWeight: '600' }}>{label}</Text>
+        </Pressable>
+    );
+}
+
 type LabelKey = keyof typeof import('@/text/_default').en.personalization;
 const label = (key: LabelKey) => t(`personalization.${key}`);
 
@@ -169,7 +181,14 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
     const [wide, setWide] = useSettingMutable('chatWideMode');
     const [zen, setZen] = useSettingMutable('zenMode');
     const bubbleColor = useSetting('userMessageBubbleColor');
-    const palette = resolveUserMessageBubbleColor(bubbleColor, theme.dark);
+    const { communityConfig } = useHonorDirectory();
+    const communityBubble = useOwnHonorBubble();
+    const equippedBubble = communityConfig.honorsEnabled ? communityBubble : null;
+    const bubbleCopy = honorCopy();
+    const openCommunity = (tab: 'wardrobe' | 'badges' | 'shop') => {
+        requestCommunityTab(tab);
+        void import('./LmcSettingsDialog').then((m) => m.openLmcSettings('community'));
+    };
     const preset = wide ? 'custom' : matchingPersonalizationPreset(value);
     const [replay, setReplay] = React.useState(0);
     const [fontStatus, setFontStatus] = React.useState('loading');
@@ -264,9 +283,9 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
                     </Pressable>
                 </View>
                 <View key={replay} {...{ dataSet: { lmcMessage: 'true', lmcPersonalizationPreview: 'true' } }} style={{ gap: theme.personalization.messageGap }}>
-                    <View {...{dataSet: {lmcSurface: 'panel'}}} style={{ alignSelf: 'flex-end', maxWidth: '88%', backgroundColor: palette.background, borderWidth: 1, borderColor: palette.border, borderRadius: 12, paddingHorizontal: 12 }}>
+                    <UserMessageBubbleShell testID="personalization-preview-bubble" bubble={equippedBubble} baseTheme={bubbleColor} accent={value.accent} dataSet={{ lmcSurface: 'panel' }} style={{ alignSelf: 'flex-end', maxWidth: '88%', borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, overflow: 'hidden' }}>
                         <MarkdownView presentation="plain" markdown={t('personalization.previewUser')} />
-                    </View>
+                    </UserMessageBubbleShell>
                     <MarkdownView markdown={t('personalization.previewReply') + '\n\n```ts\n// LMC · 中文注释 / code\nconst workspace = "LMC";\n```'} />
                 </View>
             </View>
@@ -329,6 +348,19 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
         <ItemGroup title={t('personalization.colors')}>
             {row('accent', (Object.keys(accentColors) as Personalization['accent'][]).map(key => ({ ...option(key), leading: <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: accentColors[key][theme.dark ? 'dark' : 'light'] }} /> })))}
             {colors}
+            {communityConfig.honorsEnabled && (equippedBubble || communityConfig.pointsShopEnabled) ? (
+                <View testID="personalization-bubble-status" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 10 }}>
+                    {equippedBubble ? (
+                        <>
+                            <Text style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>{bubbleCopy.bubbleOverrides}</Text>
+                            <BubbleLink testID="personalization-bubble-unequip" label={bubbleCopy.unequip} onPress={() => { void saveMyHonorCosmetics({ bubbleId: null }).catch(() => {}); }} />
+                            <BubbleLink testID="personalization-bubble-wardrobe" label={bubbleCopy.bubbleWardrobe} onPress={() => openCommunity('badges')} />
+                        </>
+                    ) : (
+                        <BubbleLink testID="personalization-bubble-shop" label={bubbleCopy.bubbleShopLink} onPress={() => openCommunity('shop')} />
+                    )}
+                </View>
+            ) : null}
         </ItemGroup>
         <ItemGroup title={t('personalization.layout')}>
             {row('density', ['compact', 'comfortable'].map(key => option(key as Personalization['density'])))}

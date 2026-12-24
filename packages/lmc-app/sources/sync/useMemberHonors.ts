@@ -9,19 +9,24 @@ import {
     isCustomAvatarFrameId,
     isHonorAssetUrl,
     isHonorsEndpointUnsupportedError,
+    isPublicBubbleId,
     parseSeasonalFrameId,
     peekHonorAssetBlobUrl,
     redeemCustomBanner,
+    redeemCustomBubble,
     redeemCustomTitle,
     redeemPointsShopItem,
     resolveHonorAssetBlobUrl,
     updateMyHonorsCosmetics,
+    type BubbleAccentTint,
     type CommunityFeaturesConfig,
     type CustomAvatarFrameId,
     type HonorDirectoryResponse,
     type MyHonorsResponse,
     type PointsShopItemDef,
+    type PublicBubbleId,
     type PublicMemberHonorView,
+    type RedeemCustomBubbleInput,
     type ResolvedMemberCosmetics,
     type ShopAssetUploadInput,
     type UpdateMyCosmeticsInput,
@@ -316,6 +321,29 @@ export async function purchaseCustomBanner(image: ShopAssetUploadInput, autoEqui
     return res;
 }
 
+export async function purchaseCustomBubble(input: RedeemCustomBubbleInput) {
+    const scope = ensureScopeCurrent();
+    const res = await redeemCustomBubble(input);
+    if (resolveScope() === scope) {
+        snapshot = {
+            ...snapshot,
+            myHonors: snapshot.myHonors
+                ? {
+                    ...snapshot.myHonors,
+                    wallet: res.wallet,
+                    cosmetics: res.cosmetics,
+                    customSlots: snapshot.myHonors.customSlots
+                        ? { ...snapshot.myHonors.customSlots, customBubble: res.customBubble }
+                        : snapshot.myHonors.customSlots,
+                }
+                : snapshot.myHonors,
+        };
+        emit();
+        void Promise.all([refreshMyHonors(), refreshHonorDirectory(true)]);
+    }
+    return res;
+}
+
 export async function saveAdminCommunityConfig(patch: Partial<CommunityFeaturesConfig>): Promise<CommunityFeaturesConfig> {
     const scope = ensureScopeCurrent();
     const res = await adminUpdateCommunityConfig(patch);
@@ -385,6 +413,76 @@ export function useMemberHonor(accountId: string | null | undefined, enabled = t
         ? (state.directory.members[accountId] ?? null)
         : null;
     return { member, directory: state.directory, communityConfig: state.communityConfig };
+}
+
+export interface ResolvedPublicBubble {
+    bubbleId: PublicBubbleId;
+    assetUrl: string | null;
+    stickerAssetUrl: string | null;
+    tint: BubbleAccentTint | null;
+    scrim: number | null;
+}
+
+export function resolveBubbleFromHonorSnapshot(
+    state: Pick<HonorStoreSnapshot, 'communityConfig' | 'directory' | 'myHonors'>,
+    accountId: string | null | undefined,
+    isSelf: boolean,
+): ResolvedPublicBubble | null {
+    if (!state.communityConfig.honorsEnabled) return null;
+    const viewerId = state.myHonors?.accountId ?? state.directory?.viewer.accountId ?? null;
+    const targetIsSelf = isSelf || (Boolean(accountId) && Boolean(viewerId) && accountId === viewerId);
+
+    if (targetIsSelf && state.myHonors?.cosmetics) {
+        const c = state.myHonors.cosmetics;
+        if (isPublicBubbleId(c.bubbleId)) {
+            return {
+                bubbleId: c.bubbleId,
+                assetUrl: c.bubbleAssetUrl ?? null,
+                stickerAssetUrl: c.bubbleStickerUrl ?? null,
+                tint: c.bubbleTint ?? null,
+                scrim: c.bubbleScrim ?? null,
+            };
+        }
+        return null;
+    }
+
+    const lookupId = targetIsSelf ? viewerId : accountId;
+    const member = lookupId && state.directory ? state.directory.members[lookupId] : null;
+    if (member && isPublicBubbleId(member.equippedBubbleId)) {
+        return {
+            bubbleId: member.equippedBubbleId,
+            assetUrl: member.equippedBubbleAssetUrl ?? null,
+            stickerAssetUrl: member.equippedBubbleStickerUrl ?? null,
+            tint: member.equippedBubbleTint ?? null,
+            scrim: member.equippedBubbleScrim ?? null,
+        };
+    }
+    return null;
+}
+
+export function useOwnHonorBubble(enabled = true): ResolvedPublicBubble | null {
+    const state = useHonorDirectory(enabled);
+    return resolveBubbleFromHonorSnapshot(state, null, true);
+}
+
+/**
+ * Resolves a message sender's equipped community bubble theme for both self and shared sessions.
+ * For self messages, reads optimistic `myHonors.cosmetics` first so equip/unequip applies instantaneously.
+ */
+export function useMemberHonorBubble(
+    accountId: string | null | undefined,
+    isSelf: boolean,
+    enabled = true,
+): { bubble: ResolvedPublicBubble | null; isSelfSender: boolean; honorsEnabled: boolean } {
+    const state = useHonorDirectory(enabled);
+    const viewerId = state.myHonors?.accountId ?? state.directory?.viewer.accountId ?? null;
+    const isSelfSender = isSelf || (Boolean(accountId) && Boolean(viewerId) && accountId === viewerId);
+    const bubble = resolveBubbleFromHonorSnapshot(state, accountId, isSelfSender);
+    return {
+        bubble,
+        isSelfSender,
+        honorsEnabled: state.communityConfig.honorsEnabled,
+    };
 }
 
 export function useOwnHonorFrame(enabled = true): CustomAvatarFrameId | null {

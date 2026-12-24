@@ -64,10 +64,25 @@ export const SHOP_BANNER_IDS = [
 ] as const;
 export type ShopBannerId = (typeof SHOP_BANNER_IDS)[number];
 
+export const SHOP_BUBBLE_IDS = [
+    'bubble:shop_aurora_glass',
+    'bubble:shop_sakura_ink',
+    'bubble:shop_cyber_grid',
+    'bubble:shop_matcha_cream',
+    'bubble:shop_sunset_retro',
+    'bubble:shop_obsidian_gold',
+] as const;
+export type ShopBubbleId = (typeof SHOP_BUBBLE_IDS)[number];
+
+export const BUBBLE_ACCENT_TINTS = ['auto', 'blue', 'green', 'purple', 'rose', 'amber', 'slate'] as const;
+export type BubbleAccentTint = (typeof BUBBLE_ACCENT_TINTS)[number];
+
 export const CUSTOM_MEMBER_TITLE_ID = 'title:member_custom' as const;
 export const CUSTOM_MEMBER_BANNER_ID = 'banner:member_custom' as const;
+export const CUSTOM_MEMBER_BUBBLE_ID = 'bubble:member_custom' as const;
 export const CUSTOM_MEMBER_TITLE_COST = 1000;
 export const CUSTOM_MEMBER_BANNER_COST = 1000;
+export const CUSTOM_MEMBER_BUBBLE_COST = 1000;
 export const CUSTOM_MEMBER_TITLE_MIN_LEN = 2;
 export const CUSTOM_MEMBER_TITLE_MAX_LEN = 6;
 /** Preserves already-redeemed legacy custom titles (up to 16 chars) when reading persisted state. */
@@ -75,6 +90,7 @@ export const LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN = 16;
 
 export type CustomFrameId = HonorFrameId | ShopFrameId | `shop:custom_frame_${string}`;
 export type PublicBannerId = ShopBannerId | `banner:custom_${string}` | typeof CUSTOM_MEMBER_BANNER_ID;
+export type PublicBubbleId = ShopBubbleId | `bubble:custom_${string}` | typeof CUSTOM_MEMBER_BUBBLE_ID;
 
 export const SHOP_RARITY_TAGS = ['common', 'featured', 'limited', 'collab'] as const;
 export type ShopRarityTag = (typeof SHOP_RARITY_TAGS)[number];
@@ -472,7 +488,7 @@ export const HONOR_FRAMES: ReadonlyArray<HonorFrameDef> = [
     },
 ];
 
-export type PointsShopItemKind = 'frame' | 'title' | 'banner';
+export type PointsShopItemKind = 'frame' | 'title' | 'banner' | 'bubble';
 
 export interface PointsShopItemDef {
     id: string;
@@ -482,7 +498,7 @@ export interface PointsShopItemDef {
     nameEn: string;
     descriptionZh: string;
     descriptionEn: string;
-    /** Target cosmetic ID unlocked when redeemed (`shop:frame_*`, `shop:custom_frame_*`, `title:shop_*`, or `banner:*`). */
+    /** Target cosmetic ID unlocked when redeemed (`shop:frame_*`, `shop:custom_frame_*`, `title:shop_*`, `banner:*`, or `bubble:*`). */
     cosmeticId: string;
     /** Optional short title labels when `kind === 'title'`. */
     titleZh?: string;
@@ -494,8 +510,14 @@ export interface PointsShopItemDef {
     badgeTextEn?: string | null;
     /** Optional visual rarity tier for shop card emphasis. */
     rarityTag?: ShopRarityTag;
-    /** Authenticated asset URL (`/v1/lmc/honors/assets/<file>`) for custom uploaded frames & banners. */
+    /** Authenticated asset URL (`/v1/lmc/honors/assets/<file>`) for custom uploaded frames, banners, and bubble backgrounds. */
     assetUrl?: string | null;
+    /** Optional authenticated corner sticker URL (`/v1/lmc/honors/assets/<file>`) for custom uploaded chat bubbles. */
+    stickerAssetUrl?: string | null;
+    /** Accent tint palette for custom chat bubbles (`auto` follows viewer accent). */
+    bubbleTint?: BubbleAccentTint;
+    /** Readability scrim strength (`0.45..0.92`) layered over uploaded bubble backgrounds. */
+    bubbleScrim?: number;
     /** Frame overlay diameter multiplier relative to the inner avatar (default 1.32, range 1.0..1.75). */
     frameScale?: number;
     /** Vertical offset ratio relative to the inner avatar (default 0, range -0.25..0.25; negative shifts up for tall ears/hats). */
@@ -886,6 +908,82 @@ export const POINTS_SHOP_ITEMS: ReadonlyArray<PointsShopItemDef> = [
         descriptionEn: 'Warm amber twilight and fine stardust profile header backdrop',
         cosmeticId: 'banner:shop_golden_dusk',
     },
+    // 6 shop-exclusive user message bubble themes for chat transcripts
+    {
+        id: 'shop_item:bubble_aurora_glass',
+        kind: 'bubble',
+        cost: 240,
+        nameZh: '极光流云',
+        nameEn: 'Aurora Mist',
+        descriptionZh: '青翠与靛蓝交融的磨砂流光气泡，附带轻盈星芒角饰',
+        descriptionEn: 'Frosted emerald-to-indigo aurora bubble accented with quiet starlight',
+        cosmeticId: 'bubble:shop_aurora_glass',
+        rarityTag: 'featured',
+        badgeTextZh: '质感推荐',
+        badgeTextEn: 'Featured',
+    },
+    {
+        id: 'shop_item:bubble_sakura_ink',
+        kind: 'bubble',
+        cost: 220,
+        nameZh: '樱笺绯云',
+        nameEn: 'Sakura Stationery',
+        descriptionZh: '柔粉信笺渐变配微樱花瓣角标，明暗模式皆清透易读',
+        descriptionEn: 'Soft sakura stationery gradient with delicate corner petals in light and dark',
+        cosmeticId: 'bubble:shop_sakura_ink',
+        rarityTag: 'featured',
+        badgeTextZh: '清雅笺纸',
+        badgeTextEn: 'Editorial',
+    },
+    {
+        id: 'shop_item:bubble_cyber_grid',
+        kind: 'bubble',
+        cost: 280,
+        nameZh: '赛博脉流',
+        nameEn: 'Cyber Pulse',
+        descriptionZh: '冷青洋红脉冲光边配微网点角框，硬核极客对话氛围',
+        descriptionEn: 'Crisp cyan-and-magenta cyber bevel with subtle holographic corner brackets',
+        cosmeticId: 'bubble:shop_cyber_grid',
+        rarityTag: 'featured',
+        badgeTextZh: '赛博光感',
+        badgeTextEn: 'Cyber',
+    },
+    {
+        id: 'shop_item:bubble_matcha_cream',
+        kind: 'bubble',
+        cost: 220,
+        nameZh: '抹茶云朵',
+        nameEn: 'Matcha Cream',
+        descriptionZh: '柔暖抹茶奶霜分层渐变配浅绿叶芽角饰，久看护眼舒心',
+        descriptionEn: 'Calming matcha cream gradient with a gentle botanical corner leaf',
+        cosmeticId: 'bubble:shop_matcha_cream',
+    },
+    {
+        id: 'shop_item:bubble_sunset_retro',
+        kind: 'bubble',
+        cost: 260,
+        nameZh: '落日蒸汽',
+        nameEn: 'Synthwave Dusk',
+        descriptionZh: '珊瑚琥珀与暮紫渐层气泡，点缀复古水平光条与星闪',
+        descriptionEn: 'Warm coral-amber-violet dusk gradient with retro horizon glint',
+        cosmeticId: 'bubble:shop_sunset_retro',
+        rarityTag: 'featured',
+        badgeTextZh: '蒸汽落日',
+        badgeTextEn: 'Retro',
+    },
+    {
+        id: 'shop_item:bubble_obsidian_gold',
+        kind: 'bubble',
+        cost: 340,
+        nameZh: '黑曜鎏金',
+        nameEn: 'Obsidian Gold',
+        descriptionZh: '曜岩深调与香槟金细边框勾勒，点缀几何菱星徽角',
+        descriptionEn: 'Deep obsidian-and-champagne gold trimmed bubble with a geometric crest',
+        cosmeticId: 'bubble:shop_obsidian_gold',
+        rarityTag: 'limited',
+        badgeTextZh: '典藏鎏金',
+        badgeTextEn: 'Prestige',
+    },
 ];
 
 export interface HonorTitleDef {
@@ -951,6 +1049,8 @@ export const SEASONAL_FRAME_ID_SET = new Set<string>(
 export const HONOR_FRAME_ID_SET = new Set<string>(HONOR_FRAME_IDS);
 export const SHOP_FRAME_ID_SET = new Set<string>(SHOP_FRAME_IDS);
 export const SHOP_BANNER_ID_SET = new Set<string>(SHOP_BANNER_IDS);
+export const SHOP_BUBBLE_ID_SET = new Set<string>(SHOP_BUBBLE_IDS);
+export const BUBBLE_ACCENT_TINT_SET = new Set<string>(BUBBLE_ACCENT_TINTS);
 export const POINTS_SHOP_ITEM_BY_ID = new Map<string, PointsShopItemDef>(
     POINTS_SHOP_ITEMS.map((item) => [item.id, item]),
 );
@@ -967,6 +1067,7 @@ export const SPECIAL_MEDAL_CATEGORY_SET = new Set<string>(SPECIAL_MEDAL_CATEGORI
 export const SAFE_MEDAL_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 export const SAFE_CUSTOM_SHOP_FRAME_ID_RE = /^shop:custom_frame_[a-z0-9][a-z0-9_-]{1,39}$/;
 export const SAFE_CUSTOM_SHOP_BANNER_ID_RE = /^banner:custom_[a-z0-9][a-z0-9_-]{1,39}$/;
+export const SAFE_CUSTOM_SHOP_BUBBLE_ID_RE = /^bubble:custom_[a-z0-9][a-z0-9_-]{1,39}$/;
 export const SAFE_CUSTOM_SHOP_ITEM_ID_RE = /^shop_item:custom_[a-z0-9][a-z0-9_-]{1,39}$/;
 export const SHOP_RARITY_TAG_SET = new Set<string>(SHOP_RARITY_TAGS);
 export const MAX_SHOWCASE_BADGES = 3;
@@ -978,6 +1079,9 @@ export const MIN_CUSTOM_FRAME_SCALE = 1.0;
 export const MAX_CUSTOM_FRAME_SCALE = 1.75;
 export const MIN_CUSTOM_FRAME_OFFSET_Y = -0.25;
 export const MAX_CUSTOM_FRAME_OFFSET_Y = 0.25;
+export const DEFAULT_BUBBLE_SCRIM = 0.72;
+export const MIN_BUBBLE_SCRIM = 0.45;
+export const MAX_BUBBLE_SCRIM = 0.92;
 export const RARE_BADGE_THRESHOLD_PCT = 15;
 
 export function clampFrameScale(raw: unknown): number {
@@ -988,6 +1092,15 @@ export function clampFrameScale(raw: unknown): number {
 export function clampFrameOffsetY(raw: unknown): number {
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
     return Math.round(Math.max(MIN_CUSTOM_FRAME_OFFSET_Y, Math.min(MAX_CUSTOM_FRAME_OFFSET_Y, raw)) * 100) / 100;
+}
+
+export function clampBubbleScrim(raw: unknown): number {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_BUBBLE_SCRIM;
+    return Math.round(Math.max(MIN_BUBBLE_SCRIM, Math.min(MAX_BUBBLE_SCRIM, raw)) * 100) / 100;
+}
+
+export function normalizeBubbleTint(raw: unknown): BubbleAccentTint {
+    return typeof raw === 'string' && BUBBLE_ACCENT_TINT_SET.has(raw) ? raw as BubbleAccentTint : 'auto';
 }
 
 export function isValidPublicFrameId(frameId: string): boolean {
@@ -1007,6 +1120,12 @@ export function isValidBannerId(bannerId: string): boolean {
     return bannerId === CUSTOM_MEMBER_BANNER_ID
         || SHOP_BANNER_ID_SET.has(bannerId)
         || SAFE_CUSTOM_SHOP_BANNER_ID_RE.test(bannerId);
+}
+
+export function isValidBubbleId(bubbleId: string): boolean {
+    return bubbleId === CUSTOM_MEMBER_BUBBLE_ID
+        || SHOP_BUBBLE_ID_SET.has(bubbleId)
+        || SAFE_CUSTOM_SHOP_BUBBLE_ID_RE.test(bubbleId);
 }
 
 /** Strips C0/DEL, zero-width and bidi control characters and truncates strictly by UTF-16 length. */

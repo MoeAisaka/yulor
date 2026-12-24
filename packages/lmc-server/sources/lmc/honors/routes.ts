@@ -13,18 +13,23 @@ import {
     shopAssetUrl,
 } from './assets';
 import {
+    BUBBLE_ACCENT_TINTS,
     CUSTOM_MEMBER_BANNER_COST,
     CUSTOM_MEMBER_BANNER_ID,
+    CUSTOM_MEMBER_BUBBLE_COST,
+    CUSTOM_MEMBER_BUBBLE_ID,
     CUSTOM_MEMBER_TITLE_COST,
     CUSTOM_MEMBER_TITLE_ID,
     CUSTOM_MEMBER_TITLE_MAX_LEN,
     CUSTOM_MEMBER_TITLE_MIN_LEN,
     HONOR_FRAME_IDS,
     HONOR_FRAMES,
+    MAX_BUBBLE_SCRIM,
     MAX_CUSTOM_FRAME_OFFSET_Y,
     MAX_CUSTOM_FRAME_SCALE,
     MAX_SHOP_ITEM_COST,
     MAX_SHOWCASE_BADGES,
+    MIN_BUBBLE_SCRIM,
     MIN_CUSTOM_FRAME_OFFSET_Y,
     MIN_CUSTOM_FRAME_SCALE,
     PERMANENT_ACHIEVEMENTS,
@@ -34,10 +39,12 @@ import {
     SPECIAL_MEDAL_CATEGORIES,
     SPECIAL_MEDAL_ICONS,
     SPECIAL_MEDAL_STYLES,
+    type BubbleAccentTint,
     type CommunityFeaturesConfig,
     type HonorFrameId,
     type PointsShopItemDef,
     type PublicBannerId,
+    type PublicBubbleId,
     type SpecialMedalDef,
 } from './catalog';
 import {
@@ -47,6 +54,7 @@ import {
     computeMemberWallet,
     computeUnlockedBadgeIds,
     computeUnlockedBannerIds,
+    computeUnlockedBubbleIds,
     computeUnlockedCustomFrameIds,
     computeUnlockedTitleIds,
     honorStore,
@@ -96,6 +104,11 @@ export interface PublicMemberHonorView {
     equippedTitle: { id: string; zh: string; en: string } | null;
     equippedBannerId: PublicBannerId | null;
     equippedBannerAssetUrl: string | null;
+    equippedBubbleId: PublicBubbleId | null;
+    equippedBubbleAssetUrl: string | null;
+    equippedBubbleStickerUrl: string | null;
+    equippedBubbleTint: BubbleAccentTint | null;
+    equippedBubbleScrim: number | null;
     totalUnlockedCount: number;
     cheerCount: number;
     cheeredByMe: boolean;
@@ -143,6 +156,7 @@ const updateCosmeticsSchema = z.object({
     showcaseBadgeIds: z.array(z.string().trim().min(1).max(64)).max(MAX_SHOWCASE_BADGES).optional(),
     titleId: z.union([z.string().trim().min(1).max(64), z.null()]).optional(),
     bannerId: z.union([z.string().trim().min(1).max(64), z.null()]).optional(),
+    bubbleId: z.union([z.string().trim().min(1).max(64), z.null()]).optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, {
     message: 'At least one cosmetic field must be provided',
 });
@@ -158,8 +172,9 @@ const redeemCustomTitleSchema = z.object({
 }).strict();
 
 const adminClearCustomCosmeticsSchema = z.object({
-    clearTitle: z.boolean().optional().default(true),
-    clearBanner: z.boolean().optional().default(true),
+    clearTitle: z.boolean().optional(),
+    clearBanner: z.boolean().optional(),
+    clearBubble: z.boolean().optional(),
 }).strict();
 
 const updateCommunityConfigSchema = z.object({
@@ -219,9 +234,21 @@ const redeemCustomBannerSchema = z.object({
     autoEquip: z.boolean().optional().default(true),
 }).strict();
 
+const redeemCustomBubbleSchema = z.object({
+    image: shopAssetInputSchema.nullable().optional(),
+    stickerImage: shopAssetInputSchema.nullable().optional(),
+    keepExistingBackground: z.boolean().optional().default(false),
+    keepExistingSticker: z.boolean().optional().default(false),
+    tint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
+    scrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
+    autoEquip: z.boolean().optional().default(true),
+}).strict().refine((value) => Boolean(value.image || value.stickerImage), {
+    message: 'At least one of image or stickerImage must be provided',
+});
+
 const createShopItemSchema = z.object({
     slug: z.string().trim().toLowerCase().regex(SAFE_MEDAL_SLUG_RE),
-    kind: z.enum(['frame', 'banner', 'title']),
+    kind: z.enum(['frame', 'banner', 'title', 'bubble']),
     cost: z.coerce.number().int().min(0).max(MAX_SHOP_ITEM_COST),
     nameZh: z.string().trim().min(1).max(32),
     nameEn: z.string().trim().max(48).optional().default(''),
@@ -234,9 +261,12 @@ const createShopItemSchema = z.object({
     rarityTag: z.enum(SHOP_RARITY_TAGS).optional().default('featured'),
     frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
+    bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
+    bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
     hidden: z.boolean().optional().default(false),
     sortOrder: z.coerce.number().int().min(-1000).max(10000).optional().default(100),
     image: shopAssetInputSchema.nullable().optional(),
+    stickerImage: shopAssetInputSchema.nullable().optional(),
 }).strict();
 
 const updateShopItemSchema = z.object({
@@ -252,9 +282,14 @@ const updateShopItemSchema = z.object({
     rarityTag: z.enum(SHOP_RARITY_TAGS).optional(),
     frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
+    bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
+    bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
     hidden: z.boolean().optional(),
     sortOrder: z.coerce.number().int().min(-1000).max(10000).optional(),
     image: shopAssetInputSchema.nullable().optional(),
+    stickerImage: shopAssetInputSchema.nullable().optional(),
+    clearImage: z.boolean().optional(),
+    clearSticker: z.boolean().optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, {
     message: 'At least one field must be provided',
 });
@@ -418,6 +453,11 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                     equippedTitle: resolved.title,
                     equippedBannerId: resolved.bannerId,
                     equippedBannerAssetUrl: resolved.bannerAssetUrl,
+                    equippedBubbleId: resolved.bubbleId,
+                    equippedBubbleAssetUrl: resolved.bubbleAssetUrl,
+                    equippedBubbleStickerUrl: resolved.bubbleStickerUrl,
+                    equippedBubbleTint: resolved.bubbleTint,
+                    equippedBubbleScrim: resolved.bubbleScrim,
                     totalUnlockedCount: unlockedCount,
                     cheerCount: cheer?.totalCount ?? 0,
                     cheeredByMe: member.id !== actor.id && Boolean(cheer?.currentWeekFromIds.includes(actor.id)),
@@ -466,6 +506,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const unlockedFrames = computeUnlockedCustomFrameIds(record, medalMap, highestTierLevel, shopItemMap);
             const unlockedTitles = computeUnlockedTitleIds(record, medalMap, highestTierLevel, shopItemMap);
             const unlockedBanners = computeUnlockedBannerIds(record, shopItemMap);
+            const unlockedBubbles = computeUnlockedBubbleIds(record, shopItemMap);
             const wallet: MemberPointsWallet = computeMemberWallet(record);
 
             // Hidden items leave the purchase shelf, but existing owners always retain them in wardrobe & inventory.
@@ -486,6 +527,15 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const customBannerObj = record?.customBanner?.assetFileName
                 ? { assetUrl: shopAssetUrl(record.customBanner.assetFileName), updatedAt: record.customBanner.updatedAt }
                 : null;
+            const customBubbleObj = record?.customBubble && (record.customBubble.assetFileName || record.customBubble.stickerAssetFileName)
+                ? {
+                    assetUrl: record.customBubble.assetFileName ? shopAssetUrl(record.customBubble.assetFileName) : null,
+                    stickerAssetUrl: record.customBubble.stickerAssetFileName ? shopAssetUrl(record.customBubble.stickerAssetFileName) : null,
+                    tint: record.customBubble.tint,
+                    scrim: record.customBubble.scrim,
+                    updatedAt: record.customBubble.updatedAt,
+                }
+                : null;
 
             return {
                 accountId: actor.id,
@@ -498,10 +548,12 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 customSlots: {
                     titleCost: CUSTOM_MEMBER_TITLE_COST,
                     bannerCost: CUSTOM_MEMBER_BANNER_COST,
+                    bubbleCost: CUSTOM_MEMBER_BUBBLE_COST,
                     titleMinLen: CUSTOM_MEMBER_TITLE_MIN_LEN,
                     titleMaxLen: CUSTOM_MEMBER_TITLE_MAX_LEN,
                     customTitle: customTitleObj,
                     customBanner: customBannerObj,
+                    customBubble: customBubbleObj,
                 },
                 achievements: PERMANENT_ACHIEVEMENTS.map((def) => {
                     const unlock = record?.achievements[def.id];
@@ -555,6 +607,34 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                         unlocked: unlockedBanners.has(item.cosmeticId as PublicBannerId),
                     })),
                 ],
+                bubbles: [
+                    ...(customBubbleObj ? [{
+                        id: CUSTOM_MEMBER_BUBBLE_ID as PublicBubbleId,
+                        shopItemId: 'custom_slot:member_bubble',
+                        nameZh: '专属自定义气泡',
+                        nameEn: 'Personal Custom Bubble',
+                        cost: CUSTOM_MEMBER_BUBBLE_COST,
+                        custom: true,
+                        assetUrl: customBubbleObj.assetUrl,
+                        stickerAssetUrl: customBubbleObj.stickerAssetUrl,
+                        bubbleTint: customBubbleObj.tint,
+                        bubbleScrim: customBubbleObj.scrim,
+                        unlocked: true,
+                    }] : []),
+                    ...visibleOrOwnedShopItems.filter((item) => item.kind === 'bubble').map((item) => ({
+                        id: item.cosmeticId as PublicBubbleId,
+                        shopItemId: item.id,
+                        nameZh: item.nameZh,
+                        nameEn: item.nameEn,
+                        cost: item.cost,
+                        custom: Boolean(item.custom),
+                        assetUrl: item.assetUrl ?? null,
+                        stickerAssetUrl: item.stickerAssetUrl ?? null,
+                        bubbleTint: item.bubbleTint ?? null,
+                        bubbleScrim: item.bubbleScrim ?? null,
+                        unlocked: unlockedBubbles.has(item.cosmeticId as PublicBubbleId),
+                    })),
+                ],
                 seasonalFrameSkins: SEASONAL_FRAME_SKINS,
                 titles: [
                     ...(customTitleObj ? [{
@@ -584,7 +664,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const nowMs = now();
             assertCosmeticsRateLimit(actor.id, nowMs);
             const body = updateCosmeticsSchema.parse(req.body ?? {});
-            if (!cfg.honorsEnabled && (body.featuredBadgeId !== undefined || body.showcaseBadgeIds !== undefined || body.titleId !== undefined || body.bannerId !== undefined || (body.frameId !== undefined && (body.frameId.startsWith('honor:') || body.frameId.startsWith('shop:'))))) {
+            if (!cfg.honorsEnabled && (body.featuredBadgeId !== undefined || body.showcaseBadgeIds !== undefined || body.titleId !== undefined || body.bannerId !== undefined || body.bubbleId !== undefined || (body.frameId !== undefined && (body.frameId.startsWith('honor:') || body.frameId.startsWith('shop:'))))) {
                 throw new AccessError(403, 'feature_disabled', '管理员已关闭成就与荣誉装扮功能');
             }
             if (deps.ensureSynced) {
@@ -601,6 +681,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 ...(body.showcaseBadgeIds !== undefined ? { showcaseBadgeIds: body.showcaseBadgeIds } : {}),
                 ...(body.titleId !== undefined ? { titleId: body.titleId } : {}),
                 ...(body.bannerId !== undefined ? { bannerId: body.bannerId } : {}),
+                ...(body.bubbleId !== undefined ? { bubbleId: body.bubbleId } : {}),
                 nowMs: now(),
             });
             return { success: true, cosmetics };
@@ -672,17 +753,46 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             return { success: true, ...result };
         });
 
-        /** Admin moderation: clears a member's custom title and/or custom banner and removes the replaced asset file. */
+        /** Redeems or replaces the member's single personal custom chat bubble theme slot for 1,000 spendable points. */
+        scope.post('/v1/lmc/honors/me/shop/custom-bubble', { bodyLimit: 14 * 1024 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            const body = redeemCustomBubbleSchema.parse(req.body ?? {});
+            if (deps.ensureSynced) {
+                try {
+                    await deps.ensureSynced();
+                } catch {
+                    // Use persisted earnedPoints high-water mark if board warmup fails.
+                }
+            }
+            const result = honorStore.redeemCustomBubble({
+                accountId: actor.id,
+                image: body.image ?? null,
+                stickerImage: body.stickerImage ?? null,
+                keepExistingBackground: body.keepExistingBackground,
+                keepExistingSticker: body.keepExistingSticker,
+                tint: body.tint,
+                scrim: body.scrim,
+                autoEquip: body.autoEquip,
+                nowMs: now(),
+            });
+            return { success: true, ...result };
+        });
+
+        /** Admin moderation: clears a member's custom title, banner, and/or bubble and removes replaced asset files. */
         scope.delete('/v1/lmc/honors/admin/members/:accountId/custom-cosmetics', { bodyLimit: 16 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device']);
             if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
             const { accountId } = req.params as { accountId: string };
             const body = adminClearCustomCosmeticsSchema.parse(req.body ?? {});
+            const noneSpecified = body.clearTitle === undefined && body.clearBanner === undefined && body.clearBubble === undefined;
             const result = honorStore.adminClearMemberCustomCosmetics({
                 actorId: actor.id,
                 targetAccountId: accountId,
-                clearTitle: body.clearTitle,
-                clearBanner: body.clearBanner,
+                clearTitle: noneSpecified ? true : Boolean(body.clearTitle),
+                clearBanner: noneSpecified ? true : Boolean(body.clearBanner),
+                clearBubble: noneSpecified ? true : Boolean(body.clearBubble),
                 nowMs: now(),
             });
             return { success: true, ...result };
@@ -898,8 +1008,8 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             };
         });
 
-        /** Admin: creates a custom Points Shop item (frame/banner with PNG/WebP/GIF/JPEG upload, or custom title). */
-        scope.post('/v1/lmc/honors/admin/shop/items', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
+        /** Admin: creates a custom Points Shop item (frame/banner/bubble with PNG/WebP/GIF/JPEG upload, or custom title). */
+        scope.post('/v1/lmc/honors/admin/shop/items', { bodyLimit: 14 * 1024 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device']);
             if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
             const body = createShopItemSchema.parse(req.body ?? {});
@@ -919,16 +1029,19 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 rarityTag: body.rarityTag,
                 frameScale: body.frameScale,
                 frameOffsetY: body.frameOffsetY,
+                bubbleTint: body.bubbleTint,
+                bubbleScrim: body.bubbleScrim,
                 hidden: body.hidden,
                 sortOrder: body.sortOrder,
                 image: body.image ?? null,
+                stickerImage: body.stickerImage ?? null,
                 nowMs: now(),
             });
             return { success: true, item };
         });
 
         /** Admin: updates a custom Points Shop item metadata, alignment, visibility, or image artwork. */
-        scope.patch('/v1/lmc/honors/admin/shop/items/:itemId', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
+        scope.patch('/v1/lmc/honors/admin/shop/items/:itemId', { bodyLimit: 14 * 1024 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device']);
             if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
             const { itemId } = req.params as { itemId: string };
@@ -948,9 +1061,14 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 ...(body.rarityTag !== undefined ? { rarityTag: body.rarityTag } : {}),
                 ...(body.frameScale !== undefined ? { frameScale: body.frameScale } : {}),
                 ...(body.frameOffsetY !== undefined ? { frameOffsetY: body.frameOffsetY } : {}),
+                ...(body.bubbleTint !== undefined ? { bubbleTint: body.bubbleTint } : {}),
+                ...(body.bubbleScrim !== undefined ? { bubbleScrim: body.bubbleScrim } : {}),
                 ...(body.hidden !== undefined ? { hidden: body.hidden } : {}),
                 ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
                 ...(body.image !== undefined ? { image: body.image } : {}),
+                ...(body.stickerImage !== undefined ? { stickerImage: body.stickerImage } : {}),
+                ...(body.clearImage !== undefined ? { clearImage: body.clearImage } : {}),
+                ...(body.clearSticker !== undefined ? { clearSticker: body.clearSticker } : {}),
                 nowMs: now(),
             });
             return { success: true, item };

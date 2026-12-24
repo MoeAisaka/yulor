@@ -3,6 +3,8 @@
  */
 import type {
     AchievementMetal,
+    BubbleAccentTint,
+    ShopBubbleId,
     BuiltinCustomAvatarFrameId,
     ShopBannerId,
     ShopRarityTag,
@@ -241,3 +243,78 @@ export const MEDAL_METALS: Record<AchievementMetal | SpecialMedalStyle, MedalMet
     amethyst_prism: metalOf(['#F3E8FF', '#A855F7', '#581C87', '#7E22CE', '#7E22CE', '#F0ABFC']),
     champagne_gold: metalOf(['#FFF7D6', '#E7C873', '#A88A2E', '#86703A', '#92600A', '#E7C873']),
 };
+
+/** One built-in shop bubble skin: surface, rim, corner ornament inks and the prose colors that stay readable on it. */
+export interface BubbleThemeInk {
+    bg: string;
+    gradient: string;
+    border: string;
+    accent: string;
+    ornamentA: string;
+    ornamentB: string;
+    proseText: string;
+    proseAccent: string;
+    proseCodeBg: string;
+    proseDivider: string;
+    webShadow: string;
+}
+
+type BubbleInks = [bg: string, gradient: string, border: string, accent: string, ornamentA: string, ornamentB: string, proseText: string, proseAccent: string, proseCodeBg: string, proseDivider: string, webShadow: string];
+const bubbleInk = ([bg, gradient, border, accent, ornamentA, ornamentB, proseText, proseAccent, proseCodeBg, proseDivider, webShadow]: BubbleInks): BubbleThemeInk =>
+    ({ bg, gradient, border, accent, ornamentA, ornamentB, proseText, proseAccent, proseCodeBg, proseDivider, webShadow });
+const bubble = (light: BubbleInks, dark: BubbleInks) => ({ light: bubbleInk(light), dark: bubbleInk(dark) });
+
+export const BUBBLE_THEME_PALETTES: Record<ShopBubbleId, { light: BubbleThemeInk; dark: BubbleThemeInk }> = {
+    'bubble:shop_aurora_glass': bubble(
+        ['#E9FBF7', 'linear-gradient(135deg, #E6FBF6 0%, #E9EEFF 55%, #F3E9FF 100%)', '#8FD9CC', '#0F9C8A', '#2DD4BF', '#A78BFA', '#10262B', '#0B6E78', 'rgba(15, 118, 110, 0.08)', 'rgba(15, 118, 110, 0.18)', '0 3px 12px rgba(45, 212, 191, 0.16)'],
+        ['#0F2A30', 'linear-gradient(135deg, #0E2F33 0%, #18264A 55%, #2A1F4D 100%)', '#2F8F86', '#5EEAD4', '#2DD4BF', '#A78BFA', '#EAFBF8', '#7DE8DA', 'rgba(94, 234, 212, 0.12)', 'rgba(94, 234, 212, 0.22)', '0 3px 14px rgba(0, 0, 0, 0.32)'],
+    ),
+    'bubble:shop_sakura_ink': bubble(
+        ['#FFF3F6', 'linear-gradient(140deg, #FFF7F9 0%, #FDE7EE 100%)', '#F2A9C0', '#C2376B', '#F472B6', '#7C4A3A', '#2E1620', '#A82558', 'rgba(190, 24, 93, 0.07)', 'rgba(190, 24, 93, 0.16)', '0 3px 10px rgba(219, 39, 119, 0.12)'],
+        ['#3A1826', 'linear-gradient(140deg, #45202F 0%, #2E131E 100%)', '#B8527A', '#F9A8D4', '#F472B6', '#E7B9A6', '#FDEEF4', '#FBB6D5', 'rgba(249, 168, 212, 0.12)', 'rgba(249, 168, 212, 0.22)', '0 3px 14px rgba(0, 0, 0, 0.32)'],
+    ),
+    'bubble:shop_cyber_grid': bubble(
+        ['#EEF4FF', 'linear-gradient(135deg, #EAF6FF 0%, #F6ECFF 100%)', '#8DB7F5', '#2557D6', '#38BDF8', '#E879F9', '#111B33', '#1D4ED8', 'rgba(37, 99, 235, 0.08)', 'rgba(37, 99, 235, 0.18)', '0 3px 12px rgba(56, 189, 248, 0.16)'],
+        ['#0C1430', 'linear-gradient(135deg, #0B1B3A 0%, #24103A 100%)', '#3B82F6', '#67E8F9', '#22D3EE', '#E879F9', '#EAF4FF', '#7DD3FC', 'rgba(103, 232, 249, 0.12)', 'rgba(103, 232, 249, 0.24)', '0 0 0 1px rgba(34, 211, 238, 0.18), 0 4px 16px rgba(0, 0, 0, 0.36)'],
+    ),
+    'bubble:shop_matcha_cream': bubble(
+        ['#F3F8E9', 'linear-gradient(150deg, #F8FBEF 0%, #E7F1D6 100%)', '#B5CF94', '#4D7C0F', '#84CC16', '#F9A8B8', '#1E2A14', '#3F6212', 'rgba(77, 124, 15, 0.08)', 'rgba(77, 124, 15, 0.18)', '0 3px 10px rgba(101, 163, 13, 0.12)'],
+        ['#1D2A19', 'linear-gradient(150deg, #24331F 0%, #172214 100%)', '#5E8A45', '#BEF264', '#A3E635', '#F2A7B5', '#F2F8E8', '#BEF264', 'rgba(190, 242, 100, 0.11)', 'rgba(190, 242, 100, 0.22)', '0 3px 14px rgba(0, 0, 0, 0.3)'],
+    ),
+    'bubble:shop_sunset_retro': bubble(
+        ['#FFF3E6', 'linear-gradient(160deg, #FFF6EA 0%, #FFE2D6 60%, #FBDCEB 100%)', '#F2B089', '#C2410C', '#FB923C', '#F472B6', '#2E1A10', '#B03A0A', 'rgba(194, 65, 12, 0.08)', 'rgba(194, 65, 12, 0.18)', '0 3px 12px rgba(251, 146, 60, 0.16)'],
+        ['#33170F', 'linear-gradient(160deg, #3D1D12 0%, #3A1526 100%)', '#C2622E', '#FDBA74', '#FB923C', '#F472B6', '#FFF1E6', '#FDBA74', 'rgba(253, 186, 116, 0.12)', 'rgba(253, 186, 116, 0.22)', '0 3px 14px rgba(0, 0, 0, 0.32)'],
+    ),
+    'bubble:shop_obsidian_gold': bubble(
+        ['#F6F3EA', 'linear-gradient(145deg, #FAF7EE 0%, #ECE6D4 100%)', '#C9A227', '#8A5A00', '#D4A017', '#3A3A44', '#1F1B10', '#7A4E00', 'rgba(138, 90, 0, 0.08)', 'rgba(138, 90, 0, 0.2)', '0 3px 12px rgba(201, 162, 39, 0.16)'],
+        ['#17161B', 'linear-gradient(145deg, #1F1E25 0%, #121116 100%)', '#8F7526', '#F6D365', '#F5C451', '#6B7280', '#F7F1DE', '#F6D365', 'rgba(246, 211, 101, 0.1)', 'rgba(246, 211, 101, 0.24)', '0 0 0 1px rgba(245, 196, 81, 0.14), 0 4px 16px rgba(0, 0, 0, 0.4)'],
+    ),
+};
+
+/** Rim, scrim and prose colors for an uploaded bubble. `scrimRgb` goes into `rgba(scrimRgb, alpha)` over the artwork. */
+export interface BubbleTintInk {
+    border: string;
+    accent: string;
+    scrimRgb: string;
+    proseText: string;
+    proseAccent: string;
+    proseCodeBg: string;
+    proseDivider: string;
+}
+
+type TintInks = [border: string, accent: string, scrimRgb: string, proseText: string, proseAccent: string, proseCodeBg: string, proseDivider: string];
+const tintInk = ([border, accent, scrimRgb, proseText, proseAccent, proseCodeBg, proseDivider]: TintInks): BubbleTintInk => ({ border, accent, scrimRgb, proseText, proseAccent, proseCodeBg, proseDivider });
+const tint = (light: TintInks, dark: TintInks) => ({ light: tintInk(light), dark: tintInk(dark) });
+
+export const BUBBLE_TINT_PALETTES: Record<BubbleAccentTint, { light: BubbleTintInk; dark: BubbleTintInk }> = {
+    auto: tint(['#C7CED9', '#475569', '250, 251, 253', '#161B24', '#0055D4', 'rgba(15, 23, 42, 0.07)', 'rgba(15, 23, 42, 0.16)'], ['#4B5260', '#CBD5E1', '20, 22, 28', '#F3F5F9', '#8FC0FF', 'rgba(255, 255, 255, 0.1)', 'rgba(255, 255, 255, 0.18)']),
+    blue: tint(['#93BFFF', '#0060F0', '240, 246, 255', '#111C30', '#0055D4', 'rgba(0, 96, 240, 0.08)', 'rgba(0, 96, 240, 0.18)'], ['#3870B5', '#70A7FF', '14, 24, 42', '#EEF4FF', '#8FC0FF', 'rgba(112, 167, 255, 0.13)', 'rgba(112, 167, 255, 0.24)']),
+    green: tint(['#8FD1AE', '#167047', '240, 250, 244', '#10241A', '#125F3C', 'rgba(22, 112, 71, 0.08)', 'rgba(22, 112, 71, 0.18)'], ['#2E7856', '#6DD6A4', '12, 28, 20', '#ECFAF2', '#86E2B7', 'rgba(109, 214, 164, 0.13)', 'rgba(109, 214, 164, 0.24)']),
+    purple: tint(['#BDA8F8', '#7047C6', '246, 242, 255', '#1D1533', '#5E38AE', 'rgba(112, 71, 198, 0.08)', 'rgba(112, 71, 198, 0.18)'], ['#6C55B5', '#BDA0FF', '24, 18, 42', '#F3EEFF', '#D2BCFF', 'rgba(189, 160, 255, 0.13)', 'rgba(189, 160, 255, 0.24)']),
+    rose: tint(['#F0A4BE', '#B33566', '255, 243, 247', '#2C1420', '#9C2855', 'rgba(179, 53, 102, 0.08)', 'rgba(179, 53, 102, 0.18)'], ['#B24B74', '#FF9ABD', '40, 16, 26', '#FFEFF5', '#FFB5D0', 'rgba(255, 154, 189, 0.13)', 'rgba(255, 154, 189, 0.24)']),
+    amber: tint(['#E1BE82', '#946200', '253, 247, 235', '#2A1E08', '#7E5200', 'rgba(148, 98, 0, 0.08)', 'rgba(148, 98, 0, 0.18)'], ['#9E7735', '#EFC36C', '36, 27, 12', '#FCF3E0', '#F6D48E', 'rgba(239, 195, 108, 0.13)', 'rgba(239, 195, 108, 0.24)']),
+    slate: tint(['#A8B5C6', '#334155', '241, 244, 248', '#121821', '#1E3A8A', 'rgba(51, 65, 85, 0.08)', 'rgba(51, 65, 85, 0.18)'], ['#5B6779', '#CBD5E1', '16, 20, 27', '#EEF2F7', '#A5C4F5', 'rgba(203, 213, 225, 0.12)', 'rgba(203, 213, 225, 0.22)']),
+};
+
+/** Page colors behind a bubble sample, so one preview can show both themes side by side. */
+export const BUBBLE_PREVIEW_CANVAS = { light: '#FFFFFF', dark: '#18181B' } as const;

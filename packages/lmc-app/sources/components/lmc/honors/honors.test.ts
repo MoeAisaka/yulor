@@ -9,7 +9,7 @@ const state = vi.hoisted(() => ({
     shop: {} as Record<string, any>,
     config: { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true },
 }));
-const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn(), buyTitle: vi.fn(), buyBanner: vi.fn(), picked: null as any }));
+const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn(), buyTitle: vi.fn(), buyBanner: vi.fn(), buyBubble: vi.fn(), picked: null as any }));
 
 vi.mock('react-native', () => ({
     Image: 'Image', TextInput: 'TextInput', View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 390, height: 800 }),
@@ -37,6 +37,7 @@ vi.mock('@/sync/useMemberHonors', () => ({
     useHonorAssetUrl: (url: string | null | undefined) => (url ? `blob:${url}` : null),
     purchaseCustomTitle: spies.buyTitle,
     purchaseCustomBanner: spies.buyBanner,
+    purchaseCustomBubble: spies.buyBubble,
     useMemberHonor: () => ({ member: state.member, directory: { viewer: { accountId: state.viewerId } }, communityConfig: state.config }),
     patchHonorDirectoryCheer: spies.patch,
 }));
@@ -56,7 +57,11 @@ import { honorFrameShapes } from './honorFrameGeometry';
 import { HonorBadgePill, HonorBadgeTile } from './HonorBadgePill';
 import { HonorMedalArt, medalOutline, medalSilhouette } from './HonorMedalArt';
 import { HonorTitleBadge, TITLE_PLAQUE_MOTIFS, titlePlaqueKey } from './HonorTitleBadge';
+import { bubbleDraftArt, bubbleDraftFrom } from './BubbleStudio';
 import { PersonalCustomShop } from './PersonalCustomShop';
+import { UserMessageBubbleShell, bubbleMode, clampBubbleScrim } from './UserMessageBubbleShell';
+import { BUBBLE_THEME_PALETTES, BUBBLE_TINT_PALETTES } from '@/utils/lmc/honorFramePalettes';
+import { BUBBLE_ACCENT_TINTS, SHOP_BUBBLE_IDS } from '@/sync/apiHonors';
 import { ProfileBannerArt } from './ProfileBannerArt';
 import { ShopRarityPill } from './ShopRarityPill';
 import { MemberIdentityChip } from './MemberIdentityChip';
@@ -400,6 +405,145 @@ describe('HonorMedalArt', () => {
         const tile = render(React.createElement(HonorBadgeTile, { look: { icon: 'flame', style: 'crimson_gold' }, name: 'Year one', rarityPercent: 5, isRare: true, testID: 'tile' }));
         expect(tile.root.findByType('svg').props['data-yulor-medal']).toBe('rosette');
         expect(tile.root.findAllByType('path').map((n: any) => n.props['data-part'])).toContain('glint');
+    });
+});
+
+describe('UserMessageBubbleShell', () => {
+    const shell = (props: object) => render(React.createElement(UserMessageBubbleShell, { testID: 'b', ...props } as any, React.createElement('Text', null, 'hi')));
+    const flat = (tree: any) => Object.assign({}, ...[byId(tree, 'b')[0].props.style].flat(3).filter(Boolean));
+
+    it('has a readable palette for every shop skin and every tint, in both themes', () => {
+        // WCAG AA for body text: 4.5:1 between the prose color and the surface it sits on.
+        const lum = (hex: string) => {
+            const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const ratio = (a: string, b: string) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+        const rgbHex = (rgb: string) => `#${rgb.split(',').map((n) => Number(n).toString(16).padStart(2, '0')).join('')}`;
+        expect(Object.keys(BUBBLE_THEME_PALETTES).sort()).toEqual([...SHOP_BUBBLE_IDS].sort());
+        expect(Object.keys(BUBBLE_TINT_PALETTES).sort()).toEqual([...BUBBLE_ACCENT_TINTS].sort());
+        for (const [id, schemes] of Object.entries(BUBBLE_THEME_PALETTES)) for (const scheme of ['light', 'dark'] as const) {
+            expect(ratio(schemes[scheme].proseText, schemes[scheme].bg), `${id} ${scheme} text`).toBeGreaterThanOrEqual(4.5);
+            expect(ratio(schemes[scheme].proseAccent, schemes[scheme].bg), `${id} ${scheme} link`).toBeGreaterThanOrEqual(4.5);
+        }
+        for (const [id, schemes] of Object.entries(BUBBLE_TINT_PALETTES)) for (const scheme of ['light', 'dark'] as const) {
+            expect(ratio(schemes[scheme].proseText, rgbHex(schemes[scheme].scrimRgb)), `${id} ${scheme} text`).toBeGreaterThanOrEqual(4.5);
+            expect(ratio(schemes[scheme].proseAccent, rgbHex(schemes[scheme].scrimRgb)), `${id} ${scheme} link`).toBeGreaterThanOrEqual(4.5);
+        }
+    });
+
+    it('draws a built-in skin with its gradient and a corner ornament that takes no touches', () => {
+        for (const bubbleId of SHOP_BUBBLE_IDS) {
+            const tree = shell({ bubble: { bubbleId } });
+            const colors = BUBBLE_THEME_PALETTES[bubbleId].light;
+            expect(flat(tree), bubbleId).toMatchObject({ backgroundColor: colors.bg, borderColor: colors.border, backgroundImage: colors.gradient });
+            expect(tree.root.findByType('svg').parent.props.pointerEvents, bubbleId).toBe('none');
+            expect(byId(tree, 'b')[0].props.dataSet.yulorBubble).toBe(bubbleId);
+        }
+        expect(flat(shell({ bubble: { bubbleId: 'bubble:shop_cyber_grid' }, forceScheme: 'dark' })).backgroundColor).toBe(BUBBLE_THEME_PALETTES['bubble:shop_cyber_grid'].dark.bg);
+    });
+
+    it('covers uploaded artwork with a clamped scrim and hides a sticker that fails', () => {
+        const tree = shell({ bubble: { bubbleId: 'bubble:member_custom', assetUrl: '/bg.png', stickerAssetUrl: '/st.png', tint: 'rose', scrim: 0.2 } });
+        const images = () => tree.root.findAllByType('Image');
+        expect(images().map((n: any) => [n.props.source.uri, n.props.resizeMode])).toEqual([['blob:/bg.png', 'cover'], ['blob:/st.png', 'contain']]);
+        expect(byId(tree, 'b-scrim')[0].props.style.backgroundColor).toBe(`rgba(${BUBBLE_TINT_PALETTES.rose.light.scrimRgb}, 0.45)`);
+        expect(flat(tree).borderColor).toBe(BUBBLE_TINT_PALETTES.rose.light.border);
+        act(() => images()[1].props.onError());
+        expect(images()).toHaveLength(1);
+        expect([clampBubbleScrim(2), clampBubbleScrim(null), clampBubbleScrim(0.6)]).toEqual([0.92, 0.72, 0.6]);
+    });
+
+    it('previews unsaved artwork, and reads a shop upload from its shop item', () => {
+        const preview = shell({ previewOverride: { assetUrl: 'data:bg', stickerUrl: null, tint: 'blue', scrim: 0.8 } });
+        expect(preview.root.findAllByType('Image').map((n: any) => n.props.source.uri)).toEqual(['data:bg']);
+        expect(bubbleMode(null, { tint: 'blue' })).toBe('image');
+        state.shop = { 'bubble:custom_glow': { assetUrl: '/glow.png', bubbleTint: 'amber', bubbleScrim: 0.9 } };
+        const item = shell({ bubble: { bubbleId: 'bubble:custom_glow' } });
+        expect(item.root.findByType('Image').props.source.uri).toBe('blob:/glow.png');
+        expect(byId(item, 'b-scrim')[0].props.style.backgroundColor).toContain(', 0.9)');
+        state.shop = {};
+    });
+
+    it('draws all ten free base themes, with a stripe for terminal and blur for glass', () => {
+        for (const id of ['gray', 'blue', 'green', 'purple', 'rose', 'sand', 'accent', 'glass', 'terminal', 'paper']) {
+            const tree = shell({ baseTheme: id, accent: 'green' });
+            expect(byId(tree, 'b')[0].props.dataSet.yulorBubble, id).toBe(id);
+            expect(flat(tree).backgroundColor, id).toBeTruthy();
+        }
+        expect(flat(shell({ baseTheme: 'terminal' }))).toMatchObject({ borderLeftWidth: 3, borderRadius: 10 });
+        expect(flat(shell({ baseTheme: 'glass' })).backdropFilter).toBe('blur(14px)');
+        expect(bubbleMode(null)).toBe('base');
+        expect(bubbleMode({ bubbleId: 'bubble:shop_sakura_ink' })).toBe('skin');
+        // Caller data and style survive, and compact drops the shadow.
+        const kept = render(React.createElement(UserMessageBubbleShell, { testID: 'b', baseTheme: 'accent', compact: true, dataSet: { lmcPromptBubble: 'true' }, style: { marginBottom: 4 } } as any));
+        expect(byId(kept, 'b')[0].props.dataSet).toMatchObject({ lmcPromptBubble: 'true', yulorBubble: 'accent' });
+        expect(flat(kept).marginBottom).toBe(4);
+        expect(flat(kept).boxShadow).toBeUndefined();
+    });
+});
+
+describe('custom bubble drafts', () => {
+    const picked = { mimeType: 'image/png' as const, base64: 'AAAA', src: 'data:image/png;base64,AAAA' };
+
+    it('needs a background or a sticker, new or kept', () => {
+        const fresh = bubbleDraftFrom(null);
+        expect(fresh).toMatchObject({ tint: 'auto', scrim: 0.72, keepBackground: true, keepSticker: true });
+        expect(bubbleDraftArt(fresh, null)).toMatchObject({ any: false, changed: false });
+        expect(bubbleDraftArt({ ...fresh, sticker: picked }, null)).toMatchObject({ background: false, sticker: true, any: true, changed: true });
+        const existing = { assetUrl: '/bg.png', stickerAssetUrl: null, tint: 'rose' as const, scrim: 0.6 };
+        const saved = bubbleDraftFrom(existing);
+        expect(bubbleDraftArt(saved, existing)).toMatchObject({ any: true, changed: false });
+        expect(bubbleDraftArt({ ...saved, keepBackground: false }, existing)).toMatchObject({ any: false, changed: true });
+        expect(bubbleDraftArt({ ...saved, scrim: 0.7 }, existing).changed).toBe(true);
+    });
+});
+
+describe('the personal custom bubble card', () => {
+    const honors = (points: number, customBubble: object | null = null, cosmetics: object = {}) => ({
+        highestTierLevel: 2,
+        wallet: { availablePoints: points, earnedPoints: points, spentPoints: 0 },
+        cosmetics: { frameId: 'auto', titleId: null, bannerId: null, bubbleId: null, ...cosmetics },
+        customSlots: { titleCost: 1000, bannerCost: 1000, bubbleCost: 1000, titleMinLen: 2, titleMaxLen: 16, customTitle: null, customBanner: null, customBubble },
+    });
+    const card = (myHonors: object) => {
+        const save = vi.fn().mockResolvedValue(undefined);
+        const run = async (action: () => Promise<unknown>) => { try { await action(); } catch { /* shown by the pane */ } };
+        const tree = render(React.createElement(PersonalCustomShop, { kinds: ['bubble'], myHonors, zh: false, run, save, avatar: { name: 'A' } } as any));
+        return { tree, save, node: (id: string) => byId(tree, id)[0], press: (id: string) => act(async () => { await byId(tree, id)[0].props.onPress(); }) };
+    };
+    const sticker = { mimeType: 'image/png', base64: 'AAAA', src: 'data:image/png;base64,AAAA' };
+
+    beforeEach(() => { spies.buyBubble.mockReset().mockResolvedValue({}); });
+
+    it('buys a sticker-only bubble for 1,000 points after a second confirmation', async () => {
+        spies.picked = sticker;
+        const ui = card(honors(1000));
+        expect(ui.node('personal-custom-bubble-buy').props).toMatchObject({ accessibilityLabel: 'Customize · 1000 pts', disabled: true });
+        await ui.press('personal-custom-bubble-sticker-pick');
+        await ui.press('personal-custom-bubble-tint-rose');
+        await ui.press('personal-custom-bubble-scrim-less');
+        expect(ui.node('personal-custom-bubble-scrim-value').props.children).toBe('67%');
+        await ui.press('personal-custom-bubble-buy');
+        expect(spies.buyBubble).not.toHaveBeenCalled();
+        await ui.press('personal-custom-bubble-confirm-buy');
+        expect(spies.buyBubble).toHaveBeenCalledWith({ stickerImage: { mimeType: 'image/png', base64: 'AAAA' }, keepExistingBackground: true, keepExistingSticker: false, tint: 'rose', scrim: 0.67 });
+    });
+
+    it('keeps or drops saved artwork on replace, and equips for free', async () => {
+        const current = { assetUrl: '/bg.png', stickerAssetUrl: '/st.png', tint: 'blue', scrim: 0.8, updatedAt: 1 };
+        const ui = card(honors(999, current));
+        expect(ui.node('personal-custom-bubble-buy').props).toMatchObject({ accessibilityLabel: '1 pts short', disabled: true });
+        await ui.press('personal-custom-bubble-equip');
+        expect(ui.save).toHaveBeenCalledWith({ bubbleId: 'bubble:member_custom' });
+        const rich = card(honors(2000, current, { bubbleId: 'bubble:member_custom' }));
+        await rich.press('personal-custom-bubble-sticker-keep');
+        expect(rich.node('personal-custom-bubble-buy').props.accessibilityLabel).toBe('Replace · 1000 pts');
+        await rich.press('personal-custom-bubble-buy');
+        await rich.press('personal-custom-bubble-confirm-buy');
+        expect(spies.buyBubble).toHaveBeenCalledWith({ keepExistingBackground: true, keepExistingSticker: false, tint: 'blue', scrim: 0.8 });
+        await rich.press('personal-custom-bubble-equip');
+        expect(rich.save).toHaveBeenCalledWith({ bubbleId: null });
     });
 });
 

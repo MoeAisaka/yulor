@@ -20,6 +20,7 @@ import {
     type ShopRarityTag,
 } from '@/sync/apiHonors';
 import { refreshHonorDirectory, refreshMyHonors, useHonorAssetUrl } from '@/sync/useMemberHonors';
+import { BubbleStudioFields, bubbleDraftArt, bubbleDraftFrom, type BubbleDraft } from '../honors/BubbleStudio';
 import { CUSTOM_FRAME_OFFSET, CUSTOM_FRAME_SCALE } from '../honors/CustomCosmeticImage';
 import { honorCopy, honorZh, type HonorCopy } from '../honors/honorCopy';
 import { MemberFramedAvatar } from '../honors/MemberFramedAvatar';
@@ -30,7 +31,7 @@ import { Field, Input, Option } from './AdminSpecialMedalsSection';
 import { useOwnTierAvatar } from './holidayFrameState';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from './settingsPrimitives';
 
-const KINDS: readonly PointsShopItemKind[] = ['frame', 'banner', 'title'];
+const KINDS: readonly PointsShopItemKind[] = ['frame', 'banner', 'bubble', 'title'];
 
 type Run = (action: () => Promise<unknown>) => Promise<boolean>;
 
@@ -272,10 +273,15 @@ function ShopItemForm({ item, busy, run, copy, onClose }: { item?: AdminShopItem
 
     const cost = wholeNumber(text.cost, 0, 100_000);
     const sortOrder = wholeNumber(text.sortOrder, -1000, 10_000);
-    const needsImage = kind !== 'title';
+    const needsImage = kind === 'frame' || kind === 'banner';
+    const bubbleExisting = item && item.kind === 'bubble' ? { assetUrl: item.assetUrl, stickerAssetUrl: item.stickerAssetUrl, tint: item.bubbleTint, scrim: item.bubbleScrim } : null;
+    const [bubble, setBubble] = React.useState<BubbleDraft>(() => bubbleDraftFrom(bubbleExisting));
+    const bubbleArt = bubbleDraftArt(bubble, bubbleExisting);
     const valid = (Boolean(item) || /^[a-z0-9][a-z0-9_-]{1,39}$/.test(text.slug))
         && text.nameZh.trim().length > 0 && cost !== null && sortOrder !== null
-        && (!needsImage || Boolean(image) || Boolean(item?.assetUrl));
+        && (!needsImage || Boolean(image) || Boolean(item?.assetUrl))
+        // A bubble needs a background or a sticker, new or kept.
+        && (kind !== 'bubble' || bubbleArt.any);
 
     const pick = () => {
         const turn = ++picks.current;
@@ -306,6 +312,14 @@ function ShopItemForm({ item, busy, run, copy, onClose }: { item?: AdminShopItem
             ...(kind === 'title' ? { titleZh: text.titleZh.trim() || nameZh.slice(0, 20), titleEn: text.titleEn.trim() || (nameEn || nameZh).slice(0, 32) } : {}),
             ...(kind === 'frame' ? { frameScale, frameOffsetY } : {}),
             ...(needsImage && image ? { image: { mimeType: image.mimeType, base64: image.base64 } } : {}),
+            ...(kind === 'bubble' ? {
+                bubbleTint: bubble.tint,
+                bubbleScrim: bubble.scrim,
+                ...(bubble.background ? { image: { mimeType: bubble.background.mimeType, base64: bubble.background.base64 } } : {}),
+                ...(bubble.sticker ? { stickerImage: { mimeType: bubble.sticker.mimeType, base64: bubble.sticker.base64 } } : {}),
+                ...(item?.assetUrl && !bubble.background && !bubble.keepBackground ? { clearImage: true } : {}),
+                ...(item?.stickerAssetUrl && !bubble.sticker && !bubble.keepSticker ? { clearSticker: true } : {}),
+            } : {}),
         };
         const ok = await run(() => (item ? adminUpdateCustomShopItem(item.id, fields) : adminCreateCustomShopItem({ slug: text.slug, kind, ...fields })));
         if (ok) onClose();
@@ -329,6 +343,9 @@ function ShopItemForm({ item, busy, run, copy, onClose }: { item?: AdminShopItem
                     ))}
                 </Field>
             )}
+            {kind === 'bubble' ? (
+                <BubbleStudioFields idPrefix="shop-form-bubble" draft={bubble} onChange={(patch) => setBubble((prev) => ({ ...prev, ...patch }))} existing={bubbleExisting} copy={copy} disabled={busy} />
+            ) : null}
             {needsImage ? (
                 <View style={{ gap: 10 }}>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
@@ -344,12 +361,12 @@ function ShopItemForm({ item, busy, run, copy, onClose }: { item?: AdminShopItem
                         ? <FrameAligner src={src} frameScale={frameScale} frameOffsetY={frameOffsetY} onScale={setScale} onOffset={setOffset} copy={copy} />
                         : <BannerPreview src={src} copy={copy} />}
                 </View>
-            ) : (
+            ) : kind === 'title' ? (
                 <View style={row}>
                     {input('titleZh', copy.titleTextZh, { maxLength: 20 })}
                     {input('titleEn', copy.titleTextEn, { maxLength: 32 })}
                 </View>
-            )}
+            ) : null}
             <View style={row}>
                 {input('nameZh', copy.nameZh, { maxLength: 32 })}
                 {input('nameEn', copy.nameEn, { maxLength: 48 })}

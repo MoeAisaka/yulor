@@ -44,14 +44,29 @@ vi.mock('./lmc/workspaceBusStore', () => ({ useWorkspaceBus: { getState: () => (
 vi.mock('./lmc/ConcurrencyLimitDialog', () => ({ openConcurrencyLimitDialog: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: {} }));
 vi.mock('@/sync/ops', () => ({ spawnFollowupSession: vi.fn() }));
-vi.mock('@/sync/storage', () => ({ useSetting: () => null, useSessionMessages: () => ({ messages: [] }), storage: { getState: () => ({}) } }));
+const bubbleEnv = vi.hoisted(() => ({ session: null as any, viewerId: 'me', equipped: {} as Record<string, unknown>, honorsEnabled: true, calls: [] as unknown[][] }));
+vi.mock('@/sync/storage', () => ({
+    useSetting: (key: string) => (key === 'userMessageBubbleColor' ? 'purple' : key === 'personalization' ? { accent: 'rose' } : null),
+    useSession: () => bubbleEnv.session,
+    useSessionMessages: () => ({ messages: [] }),
+    storage: { getState: () => ({}) },
+}));
+vi.mock('@/sync/useMemberHonors', () => ({
+    useMemberHonorBubble: (accountId: string | null, isSelf: boolean) => {
+        bubbleEnv.calls.push([accountId, isSelf]);
+        const isSelfSender = isSelf || accountId === bubbleEnv.viewerId;
+        return { bubble: bubbleEnv.equipped[isSelfSender ? bubbleEnv.viewerId : accountId ?? ''] ?? null, isSelfSender, honorsEnabled: bubbleEnv.honorsEnabled };
+    },
+}));
+vi.mock('./lmc/honors/UserMessageBubbleShell', () => ({
+    UserMessageBubbleShell: ({ children, dataSet, style, testID, ...look }: any) => React.createElement('View', { dataSet, style, testID, look }, children),
+}));
 vi.mock('@/sync/engineHandoff', () => ({ isHandoffDelivery: () => false }));
 vi.mock('@/sync/engineSwitchProgress', () => ({ isEngineSwitchRequest: () => false, switchDurationEndingAt: () => null }));
 vi.mock('@/sync/orchestrationTasks', () => ({ isMailDelivery: () => false }));
 vi.mock('@/sync/orchestrationEnvelope', () => ({ parseEnvelope: () => null }));
 vi.mock('@/utils/lmc/orchestrationTools', () => ({ resolveOrchestrationToolCall: () => null }));
 vi.mock('@/utils/sessionUtils', () => ({ getSessionName: () => 'session' }));
-vi.mock('@/utils/userMessageBubbleColor', () => ({ resolveUserMessageBubbleColor: () => ({}) }));
 vi.mock('@/utils/stoppedByUserNotice', () => ({ isAbortedByUserEventMessage: () => false }));
 vi.mock('@/utils/lmc/messageBranch', () => ({ buildBranchContextPrompt: vi.fn() }));
 vi.mock('@/utils/lmc/sessionConcurrency', () => ({ parseConcurrencyLimitError: () => null }));
@@ -165,5 +180,59 @@ describe('user bubble with attachments', () => {
         const blank = renderPrompt('');
         expect(blank.toJSON()).toBeNull();
         act(() => blank.unmount());
+    });
+});
+
+describe('whose bubble a prompt wears', () => {
+    const prompt = (meta?: unknown, text = 'hello') => {
+        let tree: any;
+        act(() => {
+            tree = create(React.createElement(MessageView, { message: { kind: 'user-text', id: 'u1', localId: null, createdAt: 1, text, meta } as any, metadata: null, sessionId: 's1' }));
+        });
+        const look = tree.root.findAll((node: any) => node.type === 'View' && node.props.testID === 'user-bubble')[0].props.look;
+        act(() => tree.unmount());
+        return look;
+    };
+    const aurora = { bubbleId: 'bubble:shop_aurora_glass' };
+
+    beforeEach(() => {
+        Object.assign(bubbleEnv, { session: null, viewerId: 'me', equipped: {}, honorsEnabled: true, calls: [] });
+    });
+
+    it('takes your free base theme and accent in your own session', () => {
+        expect(prompt()).toEqual({ bubble: null, baseTheme: 'purple', accent: 'rose' });
+        expect(bubbleEnv.calls.at(-1)).toEqual([null, true]);
+    });
+
+    it('lets an equipped community bubble win, unless honors are off', () => {
+        bubbleEnv.equipped = { me: aurora };
+        expect(prompt().bubble).toEqual(aurora);
+        bubbleEnv.honorsEnabled = false;
+        expect(prompt()).toMatchObject({ bubble: null, baseTheme: 'purple' });
+    });
+
+    it('attributes a shared session to the actor, then to the owner', () => {
+        bubbleEnv.session = { shared: true, ownerAccountId: 'owner' };
+        bubbleEnv.equipped = { mate: aurora };
+        expect(prompt({ actor: { id: 'mate', name: 'Mate' } })).toMatchObject({ bubble: aurora });
+        expect(bubbleEnv.calls.at(-1)).toEqual(['mate', false]);
+        // A teammate without a community bubble stays neutral: your color is not theirs.
+        expect(prompt({ actor: { id: 'other', name: 'Other' } })).toEqual({ bubble: null, baseTheme: 'gray', accent: 'rose' });
+        expect(prompt()).toMatchObject({ baseTheme: 'gray' });
+        expect(bubbleEnv.calls.at(-1)).toEqual(['owner', false]);
+        // You, acting in someone's shared session, keep your own theme.
+        expect(prompt({ actor: { id: 'me', name: 'Me' } })).toMatchObject({ bubble: null, baseTheme: 'purple' });
+    });
+
+    it('dresses the command chip and its argument bubble alike', () => {
+        bubbleEnv.equipped = { me: aurora };
+        let tree: any;
+        act(() => {
+            tree = create(React.createElement(MessageView, { message: { kind: 'user-text', id: 'u1', localId: null, createdAt: 1, text: '<command-name>/review</command-name><command-args>the diff</command-args>' } as any, metadata: null, sessionId: 's1' }));
+        });
+        const looks = tree.root.findAll((node: any) => node.type === 'View' && /^user-bubble/.test(node.props.testID ?? '')).map((node: any) => node.props.look.bubble);
+        expect(looks.length).toBeGreaterThan(0);
+        for (const look of looks) expect(look).toEqual(aurora);
+        act(() => tree.unmount());
     });
 });

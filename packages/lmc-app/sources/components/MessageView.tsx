@@ -17,11 +17,12 @@ import { SmoothChevron, SmoothCollapsible } from '@/components/lmc/SmoothCollaps
 import { isAbortedByUserEventMessage } from '@/utils/stoppedByUserNotice';
 import { AgentEvent } from "@/sync/typesRaw";
 import { sync } from '@/sync/sync';
-import { useSetting } from '@/sync/storage';
+import { useSession, useSetting } from '@/sync/storage';
+import { useMemberHonorBubble } from '@/sync/useMemberHonors';
+import { UserMessageBubbleShell } from './lmc/honors/UserMessageBubbleShell';
 import { Option } from './markdown/MarkdownView';
 import { layout } from "./layout";
 import { parseLocalCommandMessage, isUserSlashCommandEcho, isBlankUserText } from './parseLocalCommandMessage';
-import { resolveUserMessageBubbleColor } from '@/utils/userMessageBubbleColor';
 import { LongPressCopyable } from './LongPressCopyable';
 import { MessageCopyButton } from './MessageCopyButton';
 import { MessageRichTextCopyButton } from './MessageRichTextCopyButton';
@@ -167,10 +168,19 @@ function UserTextBlock(props: {
 
   const userMessageBubbleColor = useSetting('userMessageBubbleColor');
   const { theme } = useUnistyles();
-  const bubblePalette = resolveUserMessageBubbleColor(userMessageBubbleColor, theme.dark);
-  const bubbleStyle = {
-    backgroundColor: bubblePalette.background,
-    borderColor: bubblePalette.border,
+  const personalization = useSetting('personalization');
+  // In a shared session each bubble wears its sender's look, not the viewer's.
+  const session = useSession(props.sessionId);
+  const actorId = props.message.meta?.actor?.id ?? null;
+  const senderAccountId = actorId ?? (session?.shared ? (session.ownerAccountId ?? null) : null);
+  const isSelfHint = !session?.shared && !actorId;
+  const { bubble: communityBubble, isSelfSender, honorsEnabled } = useMemberHonorBubble(senderAccountId, isSelfHint);
+  const bubbleLook = {
+    // An equipped community bubble wins; your own messages otherwise take your free base theme,
+    // and a teammate without one stays neutral so your color never passes for theirs.
+    bubble: honorsEnabled ? communityBubble : null,
+    baseTheme: isSelfSender ? userMessageBubbleColor : 'gray',
+    accent: personalization?.accent,
   };
   // Claude Agent SDK emits synthetic user messages wrapped in tags like
   // <local-command-caveat>…</local-command-caveat> and
@@ -224,10 +234,10 @@ function UserTextBlock(props: {
     return (
       <View style={styles.userMessageContainer}>
         <LongPressCopyable style={styles.userCopyTarget} text={parsed.goal}>
-          <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcPromptBubble: 'true'}} : {})} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, bubbleStyle, styles.goalMessageBubble]}>
+          <UserMessageBubbleShell {...bubbleLook} testID="user-bubble" dataSet={{lmcSurface: 'panel', lmcPromptBubble: 'true'}} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, styles.goalMessageBubble]}>
             {attachments ? <View style={styles.bubbleAttachmentsAboveText}>{attachments}</View> : null}
             <MarkdownView presentation="plain" externalCopyHandler markdown={parsed.goal} onOptionPress={handleOptionPress} sessionId={props.sessionId} />
-          </View>
+          </UserMessageBubbleShell>
           <View style={styles.goalSentRow}>
             <Ionicons name="locate-outline" size={16} color={styles.goalSentText.color} />
             <Text style={styles.goalSentText}>{t('message.sentAsGoal')}</Text>
@@ -243,14 +253,14 @@ function UserTextBlock(props: {
       <View style={styles.userMessageContainer}>
         <LongPressCopyable style={styles.userCopyTarget} text={commandText}>
           {parsed.args || attachments ? (
-            <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcPromptBubble: 'true'}} : {})} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, bubbleStyle, styles.commandMessageBubble]}>
+            <UserMessageBubbleShell {...bubbleLook} testID="user-bubble" dataSet={{lmcSurface: 'panel', lmcPromptBubble: 'true'}} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, styles.commandMessageBubble]}>
               {attachments ? <View style={parsed.args ? styles.bubbleAttachmentsAboveText : undefined}>{attachments}</View> : null}
               {parsed.args ? <MarkdownView presentation="plain" externalCopyHandler markdown={parsed.args} onOptionPress={handleOptionPress} sessionId={props.sessionId} /> : null}
-            </View>
+            </UserMessageBubbleShell>
           ) : null}
-          <View {...(Platform.OS === 'web' ? {dataSet: {lmcPromptBubble: 'true'}} : {})} style={[styles.commandChip, styles.userMessageBubbleSolid, bubbleStyle]}>
+          <UserMessageBubbleShell {...bubbleLook} testID="user-bubble-chip" dataSet={{lmcPromptBubble: 'true'}} style={[styles.commandChip, styles.userMessageBubbleSolid]}>
             <Text style={styles.commandChipText}>/{parsed.commandName}</Text>
-          </View>
+          </UserMessageBubbleShell>
         </LongPressCopyable>
         <MessageCopyButton text={commandText} style={styles.userCopyAction} />
       </View>
@@ -262,12 +272,12 @@ function UserTextBlock(props: {
     return null;
   }
   const bubble = (
-    <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcPromptBubble: 'true', lmcSelectableMessage: 'true', lmcSessionId: props.sessionId}} : {})} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, bubbleStyle, hasFiles && styles.userMessageBubbleWithFiles]}>
+    <UserMessageBubbleShell {...bubbleLook} testID="user-bubble" dataSet={{lmcSurface: 'panel', lmcPromptBubble: 'true', lmcSelectableMessage: 'true', lmcSessionId: props.sessionId}} style={[styles.userMessageBubble, styles.userMessageBubbleSolid, hasFiles && styles.userMessageBubbleWithFiles]}>
       {attachments ? <View style={hasText ? styles.bubbleAttachmentsAboveText : undefined}>{attachments}</View> : null}
       {hasText ? <View style={hasFiles ? styles.bubbleTextUnderFiles : undefined}>
         <MarkdownView presentation="plain" externalCopyHandler markdown={parsed.text} onOptionPress={handleOptionPress} sessionId={props.sessionId} />
       </View> : null}
-    </View>
+    </UserMessageBubbleShell>
   );
 
   return (

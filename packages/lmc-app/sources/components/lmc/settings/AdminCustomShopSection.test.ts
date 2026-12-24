@@ -25,6 +25,15 @@ vi.mock('@/sync/apiHonors', () => ({
 }));
 vi.mock('@/sync/useMemberHonors', () => ({ refreshHonorDirectory: vi.fn(), refreshMyHonors: vi.fn(), useHonorAssetUrl: (url: string | null) => (url ? `blob:${url}` : null) }));
 vi.mock('../honors/CustomCosmeticImage', () => ({ CUSTOM_FRAME_SCALE: { min: 1, max: 1.75, fallback: 1.32 }, CUSTOM_FRAME_OFFSET: { min: -0.25, max: 0.25, fallback: 0 } }));
+vi.mock('../honors/BubbleStudio', () => ({
+    BubbleStudioFields: (props: any) => React.createElement('BubbleStudio', props),
+    bubbleDraftFrom: (existing: any) => ({ background: null, sticker: null, keepBackground: true, keepSticker: true, tint: existing?.tint ?? 'auto', scrim: existing?.scrim ?? 0.72 }),
+    bubbleDraftArt: (draft: any, existing: any) => {
+        const background = Boolean(draft.background) || (draft.keepBackground && Boolean(existing?.assetUrl));
+        const sticker = Boolean(draft.sticker) || (draft.keepSticker && Boolean(existing?.stickerAssetUrl));
+        return { background, sticker, any: background || sticker, changed: true };
+    },
+}));
 vi.mock('../honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
 vi.mock('../honors/ProfileBannerArt', () => ({ ProfileBannerArt: 'ProfileBannerArt' }));
 vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview' }));
@@ -118,6 +127,38 @@ describe('AdminCustomShopSection', () => {
         expect(shelf.props.value).toBe(false);
         await act(async () => shelf.props.onValueChange(true));
         expect(api.hide).toHaveBeenCalledWith(builtin.id, false);
+    });
+
+    it('creates a bubble from a sticker alone, with its tint and scrim', async () => {
+        const ui = await render();
+        await ui.press('shop-studio-new');
+        await ui.press('shop-form-kind-bubble');
+        await ui.type('shop-form-nameZh', '联名贴纸气泡');
+        await ui.type('shop-form-slug', 'sticker-bubble');
+        expect(ui.all('shop-form-save')[0].props.disabled).toBe(true);
+        const studio = () => ui.all('shop-form')[0].findByType('BubbleStudio' as any);
+        await act(async () => studio().props.onChange({ sticker: { mimeType: 'image/png', base64: 'AAAA', src: 'data:image/png;base64,AAAA' }, tint: 'rose', scrim: 0.6 }));
+        expect(ui.all('shop-form-save')[0].props.disabled).toBe(false);
+        await ui.press('shop-form-save');
+        const body = api.create.mock.calls[0][0];
+        expect(body).toMatchObject({ slug: 'sticker-bubble', kind: 'bubble', bubbleTint: 'rose', bubbleScrim: 0.6, stickerImage: { mimeType: 'image/png', base64: 'AAAA' } });
+        for (const key of ['image', 'clearImage', 'clearSticker', 'frameScale']) expect(body).not.toHaveProperty(key);
+    });
+
+    it('clears one saved picture of a bubble, but never both', async () => {
+        const saved = { ...mascot, id: 'shop_item:custom_glow', kind: 'bubble', cosmeticId: 'bubble:custom_glow', assetUrl: '/bg.png', stickerAssetUrl: '/st.png', bubbleTint: 'blue', bubbleScrim: 0.8 };
+        api.list.mockResolvedValue({ communityConfig: {}, hiddenBuiltinIds: [], items: [saved] });
+        const ui = await render();
+        await ui.press('shop-edit-shop_item:custom_glow');
+        const studio = () => ui.all('shop-form')[0].findByType('BubbleStudio' as any);
+        expect(studio().props.existing).toEqual({ assetUrl: '/bg.png', stickerAssetUrl: '/st.png', tint: 'blue', scrim: 0.8 });
+        await act(async () => studio().props.onChange({ keepBackground: false, keepSticker: false }));
+        expect(ui.all('shop-form-save')[0].props.disabled).toBe(true);
+        await act(async () => studio().props.onChange({ keepSticker: true }));
+        await ui.press('shop-form-save');
+        const body = api.update.mock.calls[0][1];
+        expect(body).toMatchObject({ clearImage: true, bubbleTint: 'blue', bubbleScrim: 0.8 });
+        expect(body).not.toHaveProperty('clearSticker');
     });
 
     it('checks type and size before an image is accepted', () => {

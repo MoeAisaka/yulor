@@ -1015,4 +1015,279 @@ describe('honors catalog, store, and routes', () => {
 
         await app.close();
     });
+
+    it('supports built-in shop bubbles, admin dual-asset custom bubbles, 1000-pt personal custom bubbles, shared directory sync, and moderation/refunds', async () => {
+        const VALID_PNG = Buffer.from([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        ]);
+        const VALID_GIF = Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.from([0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])]);
+        const VALID_WEBP = Buffer.concat([Buffer.from('RIFF', 'ascii'), Buffer.from([0x10, 0, 0, 0]), Buffer.from('WEBP', 'ascii'), Buffer.from('VP8 ', 'ascii')]);
+        const app = createApp();
+        await app.ready();
+
+        writeFileSync(process.env.LMC_MEMBER_HONORS_PATH!, JSON.stringify({
+            version: 1,
+            updatedAt: NOW,
+            communityConfig: {
+                leaderboardEnabled: true,
+                excludeAdminsFromLeaderboard: true,
+                honorsEnabled: true,
+                pointsShopEnabled: true,
+                holidayFramesEnabled: true,
+                feedbackBoardEnabled: true,
+                communityPlazaEnabled: true,
+                marketplaceCommentsEnabled: true,
+            },
+            customMedals: {},
+            customShopItems: {},
+            hiddenBuiltinShopItemIds: [],
+            members: {
+                acct_alice: {
+                    achievements: {},
+                    specialGrants: {},
+                    highestTierLevel: 4,
+                    earnedPoints: 4000,
+                    spentPoints: 0,
+                    redeemedItems: {},
+                    cosmetics: { frameId: 'auto', featuredBadgeId: null, showcaseBadgeIds: [], titleId: null, bannerId: null, bubbleId: null },
+                },
+                acct_bob: {
+                    achievements: {},
+                    specialGrants: {},
+                    highestTierLevel: 2,
+                    earnedPoints: 500,
+                    spentPoints: 0,
+                    redeemedItems: {},
+                    cosmetics: { frameId: 'auto', featuredBadgeId: null, showcaseBadgeIds: [], titleId: null, bannerId: null, bubbleId: null },
+                },
+            },
+            auditLog: [],
+        }), 'utf8');
+        resetHonorsStoreCacheForTests();
+
+        // Equipping locked built-in bubble -> 403
+        const lockedEquip = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { bubbleId: 'bubble:shop_aurora_glass' },
+        });
+        expect(lockedEquip.statusCode).toBe(403);
+
+        // Redeem built-in bubble (240 pts, autoEquip) -> wallet deducts spentPoints only, directory exposes equippedBubbleId
+        const redeemBuiltin = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { itemId: 'shop_item:bubble_aurora_glass', autoEquip: true },
+        });
+        expect(redeemBuiltin.statusCode).toBe(200);
+        expect(redeemBuiltin.json().wallet).toEqual({ earnedPoints: 4000, spentPoints: 240, availablePoints: 3760 });
+        expect(redeemBuiltin.json().cosmetics.bubbleId).toBe('bubble:shop_aurora_glass');
+        expect(redeemBuiltin.json().cosmetics.bubbleAssetUrl).toBeNull();
+
+        // Grant + revoke a special medal must NOT clear Alice's equipped bubble
+        await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/medals/special%3Aalpha_pioneer/grants',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { accountIds: ['acct_alice'] },
+        });
+        await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/honors/admin/medals/special%3Aalpha_pioneer/grants/acct_alice',
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        const dirAfterRevoke = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(dirAfterRevoke.json().members.acct_alice.equippedBubbleId).toBe('bubble:shop_aurora_glass');
+
+        // Admin creating custom bubble with neither background nor sticker -> 400
+        const badAdminBubble = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/shop/items',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { slug: 'empty_bubble', kind: 'bubble', cost: 300, nameZh: '空气泡' },
+        });
+        expect(badAdminBubble.statusCode).toBe(400);
+        expect(badAdminBubble.json().code).toBe('asset_required');
+
+        // Admin creates dual-asset custom shop bubble (PNG background + GIF corner sticker)
+        const adminCreate = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/shop/items',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: {
+                slug: 'star_bubble',
+                kind: 'bubble',
+                cost: 300,
+                nameZh: '星辰气泡',
+                nameEn: 'Starlight Bubble',
+                bubbleTint: 'purple',
+                bubbleScrim: 0.78,
+                image: { mimeType: 'image/png', base64: VALID_PNG.toString('base64') },
+                stickerImage: { mimeType: 'image/gif', base64: VALID_GIF.toString('base64') },
+            },
+        });
+        expect(adminCreate.statusCode).toBe(200);
+        const customBubbleItem = adminCreate.json().item;
+        expect(customBubbleItem.id).toBe('shop_item:custom_star_bubble');
+        expect(customBubbleItem.cosmeticId).toBe('bubble:custom_star_bubble');
+        expect(customBubbleItem.assetUrl).toMatch(/^\/v1\/lmc\/honors\/assets\/[a-f0-9]{32}\.png$/);
+        expect(customBubbleItem.stickerAssetUrl).toMatch(/^\/v1\/lmc\/honors\/assets\/[a-f0-9]{32}\.gif$/);
+        expect(customBubbleItem.bubbleTint).toBe('purple');
+        expect(customBubbleItem.bubbleScrim).toBe(0.78);
+
+        // Alice redeems admin custom bubble -> directory shows background + sticker URLs + tint/scrim for Bob
+        const redeemCustomShop = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { itemId: customBubbleItem.id, autoEquip: true },
+        });
+        expect(redeemCustomShop.statusCode).toBe(200);
+        expect(redeemCustomShop.json().wallet.spentPoints).toBe(540);
+        const dirShopBubble = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/honors/directory',
+            headers: { authorization: 'Bearer acct_bob' },
+        });
+        expect(dirShopBubble.json().members.acct_alice).toMatchObject({
+            equippedBubbleId: 'bubble:custom_star_bubble',
+            equippedBubbleAssetUrl: customBubbleItem.assetUrl,
+            equippedBubbleStickerUrl: customBubbleItem.stickerAssetUrl,
+            equippedBubbleTint: 'purple',
+            equippedBubbleScrim: 0.78,
+        });
+
+        // Both background and sticker assets are served to Bob and blocked for group-bot sessions
+        const bgRes = await app.inject({ method: 'GET', url: customBubbleItem.assetUrl, headers: { authorization: 'Bearer acct_bob' } });
+        expect(bgRes.statusCode).toBe(200);
+        expect(bgRes.headers['x-content-type-options']).toBe('nosniff');
+        const stRes = await app.inject({ method: 'GET', url: customBubbleItem.stickerAssetUrl, headers: { authorization: 'Bearer acct_bob' } });
+        expect(stRes.statusCode).toBe(200);
+        expect(stRes.headers['content-type']).toBe('image/gif');
+
+        // Admin cannot clear both assets of a custom bubble (400)
+        const clearBoth = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(customBubbleItem.id)}`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { clearImage: true, clearSticker: true },
+        });
+        expect(clearBoth.statusCode).toBe(400);
+
+        // Admin deletes custom bubble -> refunds Alice's 300 pts, resets bubbleId to null, unlinks BOTH PNG & GIF
+        const delCustom = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(customBubbleItem.id)}`,
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        expect(delCustom.statusCode).toBe(200);
+        expect(delCustom.json().refundedOwners).toBe(1);
+        expect((await app.inject({ method: 'GET', url: customBubbleItem.assetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: customBubbleItem.stickerAssetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+        const meAfterDel = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_alice' } });
+        expect(meAfterDel.json().wallet.spentPoints).toBe(240);
+        expect(meAfterDel.json().cosmetics.bubbleId).toBeNull();
+
+        // Bob (500 pts) cannot afford 1,000-pt personal custom bubble
+        const bobPoorBubble = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-bubble',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { image: { mimeType: 'image/png', base64: VALID_PNG.toString('base64') } },
+        });
+        expect(bobPoorBubble.statusCode).toBe(400);
+        expect(bobPoorBubble.json().code).toBe('insufficient_points');
+
+        // Alice uploads 1,000-pt personal custom bubble (PNG background + GIF sticker)
+        const personal1 = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-bubble',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: {
+                image: { mimeType: 'image/png', base64: VALID_PNG.toString('base64') },
+                stickerImage: { mimeType: 'image/gif', base64: VALID_GIF.toString('base64') },
+                tint: 'rose',
+                scrim: 0.68,
+                autoEquip: true,
+            },
+        });
+        expect(personal1.statusCode).toBe(200);
+        expect(personal1.json().replaced).toBe(false);
+        expect(personal1.json().cost).toBe(1000);
+        expect(personal1.json().wallet).toEqual({ earnedPoints: 4000, spentPoints: 1240, availablePoints: 2760 });
+        const p1Bg = personal1.json().customBubble.assetUrl as string;
+        const p1Sticker = personal1.json().customBubble.stickerAssetUrl as string;
+        expect(personal1.json().cosmetics).toMatchObject({
+            bubbleId: 'bubble:member_custom',
+            bubbleAssetUrl: p1Bg,
+            bubbleStickerUrl: p1Sticker,
+            bubbleTint: 'rose',
+            bubbleScrim: 0.68,
+        });
+
+        // Alice replaces only the sticker while keeping existing background (1,000 pts) -> old GIF unlinked, old PNG kept
+        const personal2 = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-bubble',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: {
+                stickerImage: { mimeType: 'image/webp', base64: VALID_WEBP.toString('base64') },
+                keepExistingBackground: true,
+                tint: 'blue',
+                scrim: 0.75,
+            },
+        });
+        expect(personal2.statusCode).toBe(200);
+        expect(personal2.json().replaced).toBe(true);
+        expect(personal2.json().customBubble.assetUrl).toBe(p1Bg);
+        const p2Sticker = personal2.json().customBubble.stickerAssetUrl as string;
+        expect(p2Sticker).toMatch(/\.webp$/);
+        expect((await app.inject({ method: 'GET', url: p1Bg, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(200);
+        expect((await app.inject({ method: 'GET', url: p1Sticker, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: p2Sticker, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(200);
+
+        // /me returns customSlots.customBubble and bubbles[] list
+        const mePersonal = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_alice' } });
+        expect(mePersonal.json().customSlots).toMatchObject({
+            bubbleCost: 1000,
+            customBubble: { assetUrl: p1Bg, stickerAssetUrl: p2Sticker, tint: 'blue', scrim: 0.75 },
+        });
+        expect(mePersonal.json().bubbles[0]).toMatchObject({ id: 'bubble:member_custom', unlocked: true });
+
+        // Admin clearing only title/banner with omitted clearBubble MUST NOT touch Alice's 1000-pt custom bubble
+        const clearOtherOnly = await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/honors/admin/members/acct_alice/custom-cosmetics',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { clearTitle: true, clearBanner: false },
+        });
+        expect(clearOtherOnly.statusCode).toBe(200);
+        expect(clearOtherOnly.json()).toMatchObject({ success: true, clearedBubble: false });
+        expect((await app.inject({ method: 'GET', url: p1Bg, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(200);
+
+        // Admin moderation clears personal custom bubble -> unlinks BOTH PNG & WebP and clears equippedBubbleId
+        const clearBubble = await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/honors/admin/members/acct_alice/custom-cosmetics',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { clearTitle: false, clearBanner: false, clearBubble: true },
+        });
+        expect(clearBubble.statusCode).toBe(200);
+        expect(clearBubble.json()).toMatchObject({ success: true, clearedTitle: false, clearedBanner: false, clearedBubble: true });
+        expect((await app.inject({ method: 'GET', url: p1Bg, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: p2Sticker, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+        const dirAfterClear = await app.inject({ method: 'GET', url: '/v1/lmc/honors/directory', headers: { authorization: 'Bearer acct_bob' } });
+        expect(dirAfterClear.json().members.acct_alice.equippedBubbleId).toBeNull();
+        expect(dirAfterClear.json().members.acct_alice.equippedBubbleAssetUrl).toBeNull();
+        expect(dirAfterClear.json().members.acct_alice.equippedBubbleStickerUrl).toBeNull();
+
+        await app.close();
+    });
 });

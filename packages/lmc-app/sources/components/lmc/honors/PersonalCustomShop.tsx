@@ -5,8 +5,9 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { CUSTOM_MEMBER_BANNER_ID, CUSTOM_MEMBER_TITLE_ID, type MyHonorsResponse, type UpdateMyCosmeticsInput } from '@/sync/apiHonors';
-import { purchaseCustomBanner, purchaseCustomTitle } from '@/sync/useMemberHonors';
+import { CUSTOM_MEMBER_BANNER_ID, CUSTOM_MEMBER_BUBBLE_COST, CUSTOM_MEMBER_BUBBLE_ID, CUSTOM_MEMBER_TITLE_ID, type MyHonorsResponse, type UpdateMyCosmeticsInput } from '@/sync/apiHonors';
+import { purchaseCustomBanner, purchaseCustomBubble, purchaseCustomTitle } from '@/sync/useMemberHonors';
+import { BubbleStudioFields, bubbleDraftArt, bubbleDraftFrom, type BubbleDraft } from './BubbleStudio';
 import { lmcColors } from '../lmcColors';
 import { honorCopy, type HonorCopy } from './honorCopy';
 import { SHOP_RARITY_PALETTES } from './honorFramePalettes';
@@ -15,7 +16,7 @@ import { MemberFramedAvatar } from './MemberFramedAvatar';
 import { ProfileBannerArt } from './ProfileBannerArt';
 import { pickShopImage, type PickedShopImage, type ShopImageProblem } from './shopImagePicker';
 
-export type PersonalCustomKind = 'title' | 'banner';
+export type PersonalCustomKind = 'title' | 'banner' | 'bubble';
 
 type Run = (action: () => Promise<unknown>) => Promise<void>;
 type Save = (input: UpdateMyCosmeticsInput) => Promise<void>;
@@ -56,6 +57,7 @@ export function PersonalCustomShop({ kinds, myHonors, zh, run, save, avatar }: {
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
                 {kinds.includes('title') ? <CustomTitleCard {...shared} /> : null}
                 {kinds.includes('banner') ? <CustomBannerCard {...shared} avatar={avatar} /> : null}
+                {kinds.includes('bubble') ? <CustomBubbleCard {...shared} /> : null}
             </View>
         </View>
     );
@@ -345,6 +347,57 @@ function CustomBannerCard({ myHonors, copy, run, save, locked, onBusy, avatar }:
                         label={equipped ? copy.unequip : copy.equipFree}
                         disabled={locked}
                         onPress={() => { void busyWhile(() => save({ bannerId: equipped ? null : CUSTOM_MEMBER_BANNER_ID })); }}
+                    />
+                </View>
+            ) : null}
+        </Shell>
+    );
+}
+
+function CustomBubbleCard({ myHonors, copy, run, save, locked, onBusy }: CardProps) {
+    const slots = myHonors.customSlots!;
+    const current = slots.customBubble ?? null;
+    const existing = current ? { assetUrl: current.assetUrl, stickerAssetUrl: current.stickerAssetUrl, tint: current.tint, scrim: current.scrim } : null;
+    const [draft, setDraft] = React.useState<BubbleDraft>(() => bubbleDraftFrom(existing));
+    const cost = slots.bubbleCost ?? CUSTOM_MEMBER_BUBBLE_COST;
+    const art = bubbleDraftArt(draft, existing);
+    const equipped = Boolean(current) && myHonors.cosmetics.bubbleId === CUSTOM_MEMBER_BUBBLE_ID;
+
+    const busyWhile = async (action: () => Promise<void>) => {
+        onBusy(true);
+        await action();
+        onBusy(false);
+    };
+    const buy = () => busyWhile(async () => {
+        let done = false;
+        await run(async () => {
+            await purchaseCustomBubble({
+                ...(draft.background ? { image: { mimeType: draft.background.mimeType, base64: draft.background.base64 } } : {}),
+                ...(draft.sticker ? { stickerImage: { mimeType: draft.sticker.mimeType, base64: draft.sticker.base64 } } : {}),
+                keepExistingBackground: !draft.background && draft.keepBackground,
+                keepExistingSticker: !draft.sticker && draft.keepSticker,
+                tint: draft.tint,
+                scrim: draft.scrim,
+            });
+            done = true;
+        });
+        if (done) setDraft((prev) => ({ ...prev, background: null, sticker: null, keepBackground: true, keepSticker: true }));
+    });
+
+    return (
+        <Shell testID="personal-custom-bubble" equipped={equipped} preview={null}>
+            <Header name={copy.customBubbleName} description={copy.customBubbleDesc} cost={copy.cost(cost)} state={current ? (equipped ? copy.equipped : copy.owned) : null} />
+            <BubbleStudioFields idPrefix="personal-custom-bubble" draft={draft} onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))} existing={existing} copy={copy} disabled={locked} />
+            <View style={{ flex: 1 }} />
+            <Purchase id="personal-custom-bubble" cost={cost} available={myHonors.wallet.availablePoints} ready={art.any && art.changed} replaces={Boolean(current)} locked={locked} copy={copy} onConfirm={buy} />
+            {current ? (
+                <View style={{ flexDirection: 'row' }}>
+                    <Action
+                        testID="personal-custom-bubble-equip"
+                        icon={equipped ? 'remove-circle-outline' : 'checkmark-circle-outline'}
+                        label={equipped ? copy.unequip : copy.equipFree}
+                        disabled={locked}
+                        onPress={() => { void busyWhile(() => save({ bubbleId: equipped ? null : CUSTOM_MEMBER_BUBBLE_ID })); }}
                     />
                 </View>
             ) : null}

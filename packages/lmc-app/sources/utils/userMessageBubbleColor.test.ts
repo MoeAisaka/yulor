@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
     DEFAULT_USER_MESSAGE_BUBBLE_COLOR,
+    FREE_USER_BUBBLE_THEMES,
     getNextUserMessageBubbleColor,
     normalizeUserMessageBubbleColor,
+    resolveUserMessageBubbleBaseTheme,
     resolveUserMessageBubbleColor,
     resolveUserMessageBubbleGlassColor,
     USER_MESSAGE_BUBBLE_COLORS,
@@ -52,5 +54,23 @@ describe('user message bubble color', () => {
             tint: 'rgba(10, 132, 255, 0.14)',
         });
         expect(resolveUserMessageBubbleGlassColor('gray', true).border).toBe('rgba(255, 255, 255, 0.18)');
+    });
+
+    it('resolves all four free base bubble themes across light, dark, and personalization accents', () => {
+        for (const themeId of FREE_USER_BUBBLE_THEMES) {
+            const light = resolveUserMessageBubbleBaseTheme(themeId, false, { accent: 'purple' });
+            const dark = resolveUserMessageBubbleBaseTheme(themeId, true, { accent: 'purple' });
+            expect(light.kind).toBe(themeId);
+            expect(dark.kind).toBe(themeId);
+            expect(light.gradient).toBeTruthy();
+            expect(dark.gradient).toBeTruthy();
+            expect(light.background).not.toBe(dark.background);
+        }
+        const accentRose = resolveUserMessageBubbleBaseTheme('accent', false, { accent: 'rose' });
+        const accentGreen = resolveUserMessageBubbleBaseTheme('accent', false, { accent: 'green' });
+        expect(accentRose.indicator).not.toBe(accentGreen.indicator);
+        expect(resolveUserMessageBubbleBaseTheme('glass', true).backdropBlurPx).toBeGreaterThan(0);
+        expect(resolveUserMessageBubbleBaseTheme('terminal', true).accentBarColor).toBeTruthy();
+        expect(resolveUserMessageBubbleBaseTheme('paper', false).accentBarColor).toBeTruthy();
     });
 });

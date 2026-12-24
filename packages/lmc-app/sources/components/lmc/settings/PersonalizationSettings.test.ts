@@ -22,7 +22,12 @@ vi.mock('@/components/markdown/MarkdownView', () => ({ MarkdownView: 'MarkdownVi
 vi.mock('../SettingsSelect', () => ({ SettingsSelect: 'SettingsSelect' }));
 vi.mock('../YulorLogo', () => ({ YulorLogo: 'YulorLogo' }));
 vi.mock('@/utils/sidebarMotion', () => ({ runSidebarTransition: (run: () => void) => run() }));
-vi.mock('@/utils/userMessageBubbleColor', () => ({ resolveUserMessageBubbleColor: () => ({ background: '', border: '' }) }));
+const honorsEnv = vi.hoisted(() => ({ config: { honorsEnabled: true, pointsShopEnabled: true }, bubble: null as any, save: vi.fn(), open: vi.fn(), requested: [] as string[] }));
+vi.mock('@/sync/useMemberHonors', () => ({ useHonorDirectory: () => ({ communityConfig: honorsEnv.config }), useOwnHonorBubble: () => honorsEnv.bubble, saveMyHonorCosmetics: honorsEnv.save }));
+vi.mock('../honors/UserMessageBubbleShell', () => ({ UserMessageBubbleShell: ({ children, ...props }: any) => React.createElement('BubbleShell', props, children) }));
+vi.mock('../honors/honorCopy', () => ({ honorCopy: () => ({ bubbleOverrides: 'overrides', unequip: 'Unequip', bubbleWardrobe: 'Wardrobe', bubbleShopLink: 'Shop' }) }));
+vi.mock('../honors/communityTabRequest', () => ({ requestCommunityTab: (tab: string) => honorsEnv.requested.push(tab) }));
+vi.mock('./LmcSettingsDialog', () => ({ openLmcSettings: honorsEnv.open }));
 vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont, clearUIFontRetryCooldown }));
 vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }));
 vi.mock('@/sync/storage', () => ({
@@ -94,5 +99,53 @@ describe('choosing a font', () => {
         expect(store.setValue).toHaveBeenLastCalledWith(expect.objectContaining({ codeFontSize: 13 }));
 
         act(() => tree.unmount());
+    });
+});
+
+describe('the bubble in the live preview', () => {
+    const render = () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        vi.stubGlobal('document', { documentElement: { dataset: {} } });
+        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() });
+        store.value = { ...Object.values(PERSONALIZATION_PRESETS)[0], accent: 'green' };
+        let tree: any;
+        act(() => { tree = create(React.createElement(PersonalizationSettings, { onReset: vi.fn(), colors: null })); });
+        const ids = (id: string) => tree.root.findAll((n: any) => typeof n.type === 'string' && n.props.testID === id);
+        return { tree, ids };
+    };
+    beforeEach(() => {
+        honorsEnv.config = { honorsEnabled: true, pointsShopEnabled: true };
+        honorsEnv.bubble = null;
+        honorsEnv.requested = [];
+        honorsEnv.save.mockReset().mockResolvedValue({});
+        honorsEnv.open.mockReset();
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('shows the free base theme with the accent, and points to the shop', async () => {
+        const ui = render();
+        expect(ui.tree.root.findByType('BubbleShell').props).toMatchObject({ bubble: null, baseTheme: 'default', accent: 'green' });
+        expect(ui.ids('personalization-bubble-unequip')).toHaveLength(0);
+        await act(async () => { ui.ids('personalization-bubble-shop')[0].props.onPress(); await Promise.resolve(); });
+        expect(honorsEnv.requested).toEqual(['shop']);
+    });
+
+    it('shows an equipped community bubble, and can take it off or open the wardrobe', async () => {
+        honorsEnv.bubble = { bubbleId: 'bubble:shop_sakura_ink' };
+        const ui = render();
+        expect(ui.tree.root.findByType('BubbleShell').props.bubble).toEqual({ bubbleId: 'bubble:shop_sakura_ink' });
+        expect(ui.ids('personalization-bubble-shop')).toHaveLength(0);
+        await act(async () => ui.ids('personalization-bubble-unequip')[0].props.onPress());
+        expect(honorsEnv.save).toHaveBeenCalledWith({ bubbleId: null });
+        await act(async () => { ui.ids('personalization-bubble-wardrobe')[0].props.onPress(); await Promise.resolve(); });
+        expect(honorsEnv.requested).toEqual(['badges']);
+    });
+
+    it('says nothing about community bubbles when honors are off', () => {
+        honorsEnv.config = { honorsEnabled: false, pointsShopEnabled: true };
+        honorsEnv.bubble = { bubbleId: 'bubble:shop_sakura_ink' };
+        const ui = render();
+        expect(ui.ids('personalization-bubble-status')).toHaveLength(0);
+        expect(ui.tree.root.findByType('BubbleShell').props.bubble).toBeNull();
     });
 });

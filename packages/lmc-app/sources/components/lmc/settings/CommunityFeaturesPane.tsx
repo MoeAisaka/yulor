@@ -13,6 +13,7 @@ import {
     isShopFrameId,
     resolveHonorBadgeMeta,
     seasonalPreferenceToPublicFrameId,
+    type MyHonorBubbleItem,
     type MyHonorsResponse,
     type MyPointsShopItem,
     type PointsShopItemKind,
@@ -27,7 +28,9 @@ import { HonorTitleBadge } from '../honors/HonorTitleBadge';
 import { MemberFramedAvatar } from '../honors/MemberFramedAvatar';
 import { ProfileBannerArt } from '../honors/ProfileBannerArt';
 import { PersonalCustomShop, type PersonalCustomKind } from '../honors/PersonalCustomShop';
+import { takeRequestedCommunityTab } from '../honors/communityTabRequest';
 import { ShopItemPreview } from '../honors/ShopItemPreview';
+import { UserMessageBubbleShell } from '../honors/UserMessageBubbleShell';
 import { AdminCustomShopSection } from './AdminCustomShopSection';
 import { AdminSpecialMedalsSection } from './AdminSpecialMedalsSection';
 import { usePaneInset } from './flatSettings';
@@ -53,7 +56,7 @@ export function CommunityFeaturesPane({ initialTab = 'wardrobe', showAdminTab = 
     const copy = honorCopy(zh);
     const { myHonors, directory, communityConfig, supported } = useHonorDirectory();
     const holiday = useHolidayFrames();
-    const [requested, setTab] = React.useState<CommunityTab>(initialTab);
+    const [requested, setTab] = React.useState<CommunityTab>(() => takeRequestedCommunityTab() ?? initialTab);
     const [failed, setFailed] = React.useState<string | null>(null);
     const [width, setWidth] = React.useState(0);
     React.useEffect(() => { setTab(initialTab); }, [initialTab]);
@@ -374,6 +377,31 @@ function BannerChoice({ bannerId, assetUrl, label, selected, onPress }: { banner
     );
 }
 
+/** A bubble is picked by a sample of itself. */
+function BubbleChoice({ bubble, label, sample, selected, onPress }: { bubble: MyHonorBubbleItem; label: string; sample: string; selected: boolean; onPress: () => void }) {
+    const tokens = useSettingsTokens();
+    return (
+        <Pressable
+            testID={`community-bubble-${bubble.id}`}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
+            accessibilityLabel={label}
+            onPress={onPress}
+            style={{ width: 176, maxWidth: '100%', gap: 6, padding: 8, borderRadius: tokens.radius.control, borderWidth: 1, borderColor: selected ? tokens.accent : tokens.border, backgroundColor: selected ? tokens.tones.accent.bg : tokens.cardElevatedBg }}
+        >
+            <View pointerEvents="none" style={{ alignItems: 'flex-end' }}>
+                <UserMessageBubbleShell compact bubble={{ bubbleId: bubble.id, assetUrl: bubble.assetUrl, stickerAssetUrl: bubble.stickerAssetUrl, tint: bubble.bubbleTint, scrim: bubble.bubbleScrim }} style={{ maxWidth: '100%', borderRadius: 12, borderWidth: 1, overflow: 'hidden' }}>
+                    <Text numberOfLines={1} style={{ ...uiSettingsFont.meta, color: tokens.theme.colors.text, ...Typography.default() }}>{sample}</Text>
+                </UserMessageBubbleShell>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                {selected ? <Ionicons name="checkmark" size={13} color={tokens.tones.accent.fg} /> : null}
+                <Text numberOfLines={1} style={{ ...uiSettingsFont.meta, color: tokens.theme.colors.text, flexShrink: 1, ...Typography.default() }}>{label}</Text>
+            </View>
+        </Pressable>
+    );
+}
+
 function Picker({ title, hint, empty, children, testID }: { title: string; hint: string; empty?: string; children: React.ReactNode; testID: string }) {
     const { theme } = useSettingsTokens();
     return (
@@ -427,6 +455,12 @@ function BadgeShowcase({ myHonors, save, copy, zh }: { myHonors: MyHonorsRespons
                     <BannerChoice key={banner.id} bannerId={banner.id} assetUrl={banner.assetUrl ?? myHonors.customSlots?.customBanner?.assetUrl} label={zh ? banner.nameZh : banner.nameEn} selected={cosmetics.bannerId === banner.id} onPress={() => { void save({ bannerId: banner.id }); }} />
                 ))}
             </Picker>
+            <Picker testID="community-bubble-picker" title={copy.bubble} hint={copy.bubbleHint}>
+                <Chip testID="community-bubble-none" label={copy.bubbleDefault} selected={!cosmetics.bubbleId} onPress={() => { void save({ bubbleId: null }); }} />
+                {(myHonors.bubbles ?? []).filter((bubble) => bubble.unlocked).map((bubble) => (
+                    <BubbleChoice key={bubble.id} bubble={bubble} label={zh ? bubble.nameZh : bubble.nameEn} sample={copy.bubbleSample} selected={cosmetics.bubbleId === bubble.id} onPress={() => { void save({ bubbleId: bubble.id }); }} />
+                ))}
+            </Picker>
             <View testID="community-medal-hall" style={{ gap: uiSpace.sm }}>
                 <Heading title={copy.hall} />
                 <Heading title={copy.special} />
@@ -464,15 +498,17 @@ function BadgeShowcase({ myHonors, save, copy, zh }: { myHonors: MyHonorsRespons
 const SHELVES: ReadonlyArray<{ kind: PointsShopItemKind; min: number; max: number; least: number }> = [
     { kind: 'frame', min: 168, max: 4, least: 2 },
     { kind: 'banner', min: 280, max: 2, least: 1 },
+    { kind: 'bubble', min: 200, max: 3, least: 1 },
     { kind: 'title', min: 168, max: 4, least: 2 },
 ];
 
-const PERSONAL_KINDS: readonly PersonalCustomKind[] = ['title', 'banner'];
+const PERSONAL_KINDS: readonly PersonalCustomKind[] = ['title', 'banner', 'bubble'];
 
 const EQUIP: Record<PointsShopItemKind, (cosmeticId: string) => UpdateMyCosmeticsInput> = {
     frame: (frameId) => ({ frameId }),
     banner: (bannerId) => ({ bannerId }),
     title: (titleId) => ({ titleId }),
+    bubble: (bubbleId) => ({ bubbleId }),
 };
 
 function PointsShop({ myHonors, run, save, copy, zh, width }: {
@@ -490,7 +526,7 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
     const own = useOwnTierAvatar();
     const { wallet, cosmetics } = myHonors;
     const personal = PERSONAL_KINDS.filter((kind) => filter === 'all' || filter === kind);
-    const shelfLabel: Record<PointsShopItemKind, string> = { frame: copy.shopFrame, banner: copy.shopBanner, title: copy.shopTitle };
+    const shelfLabel: Record<PointsShopItemKind, string> = { frame: copy.shopFrame, banner: copy.shopBanner, title: copy.shopTitle, bubble: copy.shopBubble };
     const shelves = SHELVES
         .filter(({ kind }) => filter === 'all' || filter === kind)
         .map((shelf) => ({ ...shelf, items: myHonors.shopItems.filter((item) => item.kind === shelf.kind && (!item.hidden || item.owned)) }))
@@ -527,6 +563,7 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                     { value: 'all', label: copy.shopAll },
                     { value: 'frame', label: copy.shopFrame },
                     { value: 'banner', label: copy.shopBanner },
+                    { value: 'bubble', label: copy.shopBubble },
                     { value: 'title', label: copy.shopTitle },
                 ]}
             />
@@ -542,7 +579,7 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                                     key={item.id}
                                     item={item}
                                     myHonors={myHonors}
-                                    equipped={item.owned && (kind === 'frame' ? cosmetics.frameId : kind === 'banner' ? cosmetics.bannerId : cosmetics.titleId) === item.cosmeticId}
+                                    equipped={item.owned && (kind === 'frame' ? cosmetics.frameId : kind === 'banner' ? cosmetics.bannerId : kind === 'bubble' ? cosmetics.bubbleId : cosmetics.titleId) === item.cosmeticId}
                                     busy={busy === item.id}
                                     locked={Boolean(busy)}
                                     copy={copy}

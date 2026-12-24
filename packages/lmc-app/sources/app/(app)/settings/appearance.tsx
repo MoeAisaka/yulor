@@ -1,6 +1,6 @@
 import { PersonalizationSettings } from '@/components/lmc/settings/PersonalizationSettings';
 import { AiPersonalizationPane } from '@/components/lmc/settings/AiPersonalizationPane';
-import { useSettingMutable } from '@/sync/storage';
+import { useSetting, useSettingMutable } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { personalizationDefaults } from '@/sync/personalization';
 import { settingsDefaults } from '@/sync/settings';
@@ -28,6 +28,7 @@ import {
 import { useTabPanel } from '@/hooks/useTabPanel';
 import { usePaneInset } from '@/components/lmc/settings/flatSettings';
 import * as React from 'react';
+import { UserMessageBubbleShell } from '@/components/lmc/honors/UserMessageBubbleShell';
 
 type ThemePreference = 'adaptive' | 'light' | 'dark';
 type PersonalizationTab = 'assistant' | 'visual';
@@ -47,22 +48,27 @@ const getUserMessageBubbleColorLabel = (color: UserMessageBubbleColor): string =
             return t('settingsAppearance.userMessageBubbleColorOptions.sand');
         case 'gray':
             return t('settingsAppearance.userMessageBubbleColorOptions.gray');
+        case 'accent':
+            return t('settingsAppearance.userMessageBubbleColorOptions.accent');
+        case 'glass':
+            return t('settingsAppearance.userMessageBubbleColorOptions.glass');
+        case 'terminal':
+            return t('settingsAppearance.userMessageBubbleColorOptions.terminal');
+        case 'paper':
+            return t('settingsAppearance.userMessageBubbleColorOptions.paper');
     }
 };
 
-/** A dot of the colour itself: the six names mean nothing without it. */
+/** A tiny bubble in the theme itself: gradient, rim, stripe and all, since the names mean little without it. */
 function BubbleColorDot({ color }: { color: UserMessageBubbleColor }) {
-    const { theme } = useUnistyles();
-    const palette = resolveUserMessageBubbleColor(color, theme.dark);
+    const accent = useSetting('personalization')?.accent;
     return (
-        <View style={{
-            width: 16,
-            height: 16,
-            borderRadius: 8,
-            backgroundColor: palette.background,
-            borderWidth: 1,
-            borderColor: palette.border,
-        }} />
+        <UserMessageBubbleShell
+            baseTheme={color}
+            accent={accent}
+            compact
+            style={{ width: 26, height: 16, borderRadius: 6, borderWidth: 1, overflow: 'hidden', paddingHorizontal: 0, paddingVertical: 0 }}
+        />
     );
 }
 

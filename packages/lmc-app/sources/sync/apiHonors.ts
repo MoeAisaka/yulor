@@ -46,10 +46,15 @@ export type CustomAvatarFrameId = BuiltinCustomAvatarFrameId | CustomShopFrameId
 
 export const CUSTOM_MEMBER_TITLE_ID = 'title:member_custom' as const;
 export const CUSTOM_MEMBER_BANNER_ID = 'banner:member_custom' as const;
+export const CUSTOM_MEMBER_BUBBLE_ID = 'bubble:member_custom' as const;
 export const CUSTOM_MEMBER_TITLE_COST = 1000;
 export const CUSTOM_MEMBER_BANNER_COST = 1000;
+export const CUSTOM_MEMBER_BUBBLE_COST = 1000;
 export const CUSTOM_MEMBER_TITLE_MIN_LEN = 2;
 export const CUSTOM_MEMBER_TITLE_MAX_LEN = 16;
+export const DEFAULT_BUBBLE_SCRIM = 0.72;
+export const MIN_BUBBLE_SCRIM = 0.45;
+export const MAX_BUBBLE_SCRIM = 0.92;
 
 export const SHOP_BANNER_IDS = [
     'banner:shop_pixel_sunset',
@@ -63,6 +68,22 @@ export type ShopBannerId = (typeof SHOP_BANNER_IDS)[number];
 export type CustomShopBannerId = `banner:custom_${string}`;
 export type MemberCustomBannerId = typeof CUSTOM_MEMBER_BANNER_ID;
 export type PublicBannerId = ShopBannerId | CustomShopBannerId | MemberCustomBannerId;
+
+export const SHOP_BUBBLE_IDS = [
+    'bubble:shop_aurora_glass',
+    'bubble:shop_sakura_ink',
+    'bubble:shop_cyber_grid',
+    'bubble:shop_matcha_cream',
+    'bubble:shop_sunset_retro',
+    'bubble:shop_obsidian_gold',
+] as const;
+export type ShopBubbleId = (typeof SHOP_BUBBLE_IDS)[number];
+export type CustomShopBubbleId = `bubble:custom_${string}`;
+export type MemberCustomBubbleId = typeof CUSTOM_MEMBER_BUBBLE_ID;
+export type PublicBubbleId = ShopBubbleId | CustomShopBubbleId | MemberCustomBubbleId;
+
+export const BUBBLE_ACCENT_TINTS = ['auto', 'blue', 'green', 'purple', 'rose', 'amber', 'slate'] as const;
+export type BubbleAccentTint = (typeof BUBBLE_ACCENT_TINTS)[number];
 
 export const SHOP_RARITY_TAGS = ['common', 'featured', 'limited', 'collab'] as const;
 export type ShopRarityTag = (typeof SHOP_RARITY_TAGS)[number];
@@ -106,7 +127,7 @@ export type SpecialMedalIcon = (typeof SPECIAL_MEDAL_ICONS)[number];
 
 export type AchievementCategory = 'usage' | 'knowledge' | 'ecosystem' | 'prestige';
 export type AchievementMetal = 'bronze' | 'silver' | 'gold';
-export type PointsShopItemKind = 'frame' | 'title' | 'banner';
+export type PointsShopItemKind = 'frame' | 'title' | 'banner' | 'bubble';
 
 export interface CommunityFeaturesConfig {
     leaderboardEnabled: boolean;
@@ -188,8 +209,11 @@ export interface PointsShopItemDef {
     badgeTextEn?: string | null;
     rarityTag?: ShopRarityTag;
     assetUrl?: string | null;
+    stickerAssetUrl?: string | null;
     frameScale?: number;
     frameOffsetY?: number;
+    bubbleTint?: BubbleAccentTint | null;
+    bubbleScrim?: number | null;
     hidden?: boolean;
     sortOrder?: number;
     createdAt?: number;
@@ -209,6 +233,20 @@ export interface MyHonorBannerItem {
     cost: number;
     custom?: boolean;
     assetUrl?: string | null;
+    unlocked: boolean;
+}
+
+export interface MyHonorBubbleItem {
+    id: PublicBubbleId;
+    shopItemId: string;
+    nameZh: string;
+    nameEn: string;
+    cost: number;
+    custom?: boolean;
+    assetUrl?: string | null;
+    stickerAssetUrl?: string | null;
+    bubbleTint?: BubbleAccentTint | null;
+    bubbleScrim?: number | null;
     unlocked: boolean;
 }
 
@@ -248,6 +286,11 @@ export interface PublicMemberHonorView {
     equippedTitle: { id: string; zh: string; en: string } | null;
     equippedBannerId: PublicBannerId | null;
     equippedBannerAssetUrl?: string | null;
+    equippedBubbleId?: PublicBubbleId | null;
+    equippedBubbleAssetUrl?: string | null;
+    equippedBubbleStickerUrl?: string | null;
+    equippedBubbleTint?: BubbleAccentTint | null;
+    equippedBubbleScrim?: number | null;
     totalUnlockedCount: number;
     cheerCount: number;
     cheeredByMe: boolean;
@@ -278,15 +321,30 @@ export interface ResolvedMemberCosmetics {
     title: { id: string; zh: string; en: string } | null;
     bannerId: PublicBannerId | null;
     bannerAssetUrl?: string | null;
+    bubbleId?: PublicBubbleId | null;
+    bubbleAssetUrl?: string | null;
+    bubbleStickerUrl?: string | null;
+    bubbleTint?: BubbleAccentTint | null;
+    bubbleScrim?: number | null;
+}
+
+export interface MyHonorCustomBubbleSlot {
+    assetUrl: string | null;
+    stickerAssetUrl: string | null;
+    tint: BubbleAccentTint;
+    scrim: number;
+    updatedAt: number;
 }
 
 export interface MyHonorCustomSlots {
     titleCost: number;
     bannerCost: number;
+    bubbleCost?: number;
     titleMinLen: number;
     titleMaxLen: number;
     customTitle: { text: string; updatedAt: number } | null;
     customBanner: { assetUrl: string; updatedAt: number } | null;
+    customBubble?: MyHonorCustomBubbleSlot | null;
 }
 
 export interface MyHonorAchievementItem extends PermanentAchievementDef {
@@ -334,6 +392,7 @@ export interface MyHonorsResponse {
     honorFrames: MyHonorFrameItem[];
     shopItems: MyPointsShopItem[];
     banners: MyHonorBannerItem[];
+    bubbles?: MyHonorBubbleItem[];
     seasonalFrameSkins: string[];
     titles: MyHonorTitleItem[];
 }
@@ -379,6 +438,7 @@ export interface UpdateMyCosmeticsInput {
     showcaseBadgeIds?: string[];
     titleId?: string | null;
     bannerId?: string | null;
+    bubbleId?: string | null;
 }
 
 export interface CreateSpecialMedalInput {
@@ -438,9 +498,12 @@ export interface CreateCustomShopItemInput {
     rarityTag?: ShopRarityTag;
     frameScale?: number;
     frameOffsetY?: number;
+    bubbleTint?: BubbleAccentTint;
+    bubbleScrim?: number;
     hidden?: boolean;
     sortOrder?: number;
     image?: ShopAssetUploadInput | null;
+    stickerImage?: ShopAssetUploadInput | null;
 }
 
 export interface UpdateCustomShopItemInput {
@@ -456,16 +519,33 @@ export interface UpdateCustomShopItemInput {
     rarityTag?: ShopRarityTag;
     frameScale?: number;
     frameOffsetY?: number;
+    bubbleTint?: BubbleAccentTint;
+    bubbleScrim?: number;
     hidden?: boolean;
     sortOrder?: number;
     image?: ShopAssetUploadInput | null;
+    stickerImage?: ShopAssetUploadInput | null;
+    clearImage?: boolean;
+    clearSticker?: boolean;
+}
+
+export interface RedeemCustomBubbleInput {
+    image?: ShopAssetUploadInput | null;
+    stickerImage?: ShopAssetUploadInput | null;
+    keepExistingBackground?: boolean;
+    keepExistingSticker?: boolean;
+    tint?: BubbleAccentTint;
+    scrim?: number;
+    autoEquip?: boolean;
 }
 
 const HONOR_FRAME_SET = new Set<string>(HONOR_FRAME_IDS);
 const SHOP_FRAME_SET = new Set<string>(SHOP_FRAME_IDS);
 const SHOP_BANNER_SET = new Set<string>(SHOP_BANNER_IDS);
+const SHOP_BUBBLE_SET = new Set<string>(SHOP_BUBBLE_IDS);
 const CUSTOM_SHOP_FRAME_RE = /^shop:custom_frame_[a-z0-9][a-z0-9_-]{1,39}$/;
 const CUSTOM_SHOP_BANNER_RE = /^banner:custom_[a-z0-9][a-z0-9_-]{1,39}$/;
+const CUSTOM_SHOP_BUBBLE_RE = /^bubble:custom_[a-z0-9][a-z0-9_-]{1,39}$/;
 const HONOR_ASSET_URL_RE = /^\/v1\/lmc\/honors\/assets\/[a-f0-9]{24,64}\.(?:png|webp|gif|jpg)$/;
 
 export function isHonorFrameId(value: string | null | undefined): value is HonorFrameId {
@@ -498,6 +578,22 @@ export function isMemberCustomBannerId(value: string | null | undefined): value 
 
 export function isPublicBannerId(value: string | null | undefined): value is PublicBannerId {
     return isShopBannerId(value) || isCustomShopBannerId(value) || isMemberCustomBannerId(value);
+}
+
+export function isShopBubbleId(value: string | null | undefined): value is ShopBubbleId {
+    return typeof value === 'string' && SHOP_BUBBLE_SET.has(value);
+}
+
+export function isCustomShopBubbleId(value: string | null | undefined): value is CustomShopBubbleId {
+    return typeof value === 'string' && CUSTOM_SHOP_BUBBLE_RE.test(value);
+}
+
+export function isMemberCustomBubbleId(value: string | null | undefined): value is MemberCustomBubbleId {
+    return value === CUSTOM_MEMBER_BUBBLE_ID;
+}
+
+export function isPublicBubbleId(value: string | null | undefined): value is PublicBubbleId {
+    return isShopBubbleId(value) || isCustomShopBubbleId(value) || isMemberCustomBubbleId(value);
 }
 
 export function isHonorAssetUrl(value: string | null | undefined): value is string {
@@ -678,18 +774,57 @@ export async function redeemCustomBanner(
     );
 }
 
+export async function redeemCustomBubble(
+    input: RedeemCustomBubbleInput,
+): Promise<{
+    success: boolean;
+    customBubble: MyHonorCustomBubbleSlot;
+    replaced: boolean;
+    cost: number;
+    wallet: MemberPointsWallet;
+    cosmetics: ResolvedMemberCosmetics;
+}> {
+    return accountRequest<{
+        success: boolean;
+        customBubble: MyHonorCustomBubbleSlot;
+        replaced: boolean;
+        cost: number;
+        wallet: MemberPointsWallet;
+        cosmetics: ResolvedMemberCosmetics;
+    }>(
+        '/v1/lmc/honors/me/shop/custom-bubble',
+        {
+            method: 'POST',
+            body: JSON.stringify({
+                ...(input.image !== undefined ? { image: input.image } : {}),
+                ...(input.stickerImage !== undefined ? { stickerImage: input.stickerImage } : {}),
+                ...(input.keepExistingBackground !== undefined ? { keepExistingBackground: input.keepExistingBackground } : {}),
+                ...(input.keepExistingSticker !== undefined ? { keepExistingSticker: input.keepExistingSticker } : {}),
+                ...(input.tint !== undefined ? { tint: input.tint } : {}),
+                ...(input.scrim !== undefined ? { scrim: input.scrim } : {}),
+                autoEquip: input.autoEquip ?? true,
+            }),
+            signal: AbortSignal.timeout(30_000),
+        },
+    );
+}
+
 export async function adminClearMemberCustomCosmetics(
     accountId: string,
-    opts?: { clearTitle?: boolean; clearBanner?: boolean },
-): Promise<{ success: boolean; clearedTitle: boolean; clearedBanner: boolean }> {
-    return accountRequest<{ success: boolean; clearedTitle: boolean; clearedBanner: boolean }>(
+    opts?: { clearTitle?: boolean; clearBanner?: boolean; clearBubble?: boolean },
+): Promise<{ success: boolean; clearedTitle: boolean; clearedBanner: boolean; clearedBubble?: boolean }> {
+    const body = opts
+        ? {
+            ...(opts.clearTitle !== undefined ? { clearTitle: opts.clearTitle } : {}),
+            ...(opts.clearBanner !== undefined ? { clearBanner: opts.clearBanner } : {}),
+            ...(opts.clearBubble !== undefined ? { clearBubble: opts.clearBubble } : {}),
+        }
+        : { clearTitle: true, clearBanner: true, clearBubble: true };
+    return accountRequest<{ success: boolean; clearedTitle: boolean; clearedBanner: boolean; clearedBubble?: boolean }>(
         `/v1/lmc/honors/admin/members/${encodeURIComponent(accountId)}/custom-cosmetics`,
         {
             method: 'DELETE',
-            body: JSON.stringify({
-                clearTitle: opts?.clearTitle ?? true,
-                clearBanner: opts?.clearBanner ?? true,
-            }),
+            body: JSON.stringify(body),
             signal: AbortSignal.timeout(15_000),
         },
     );
