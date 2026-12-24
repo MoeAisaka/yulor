@@ -227,6 +227,17 @@ const ZH = {
     workshopAdminStats: (sales: number, royalty: number) => `已售 ${sales} 份 · 已付分成 ${royalty}`,
     confirmDeleteWorkshop: (count: number) => (count > 0 ? `确认删除并退回 ${count} 人积分、收回分成` : '确认删除并收回分成'),
     workshopDeleteNote: '删除后买家积分全额退回，作者已得的分成同步收回。',
+    workshopZoomRaw: '点图放大原图',
+    workshopRawFrame: '头像框原图',
+    workshopRawBanner: '横幅原图',
+    workshopRawBg: '气泡背景原图',
+    workshopRawSticker: '角标贴图原图',
+    workshopFrameParams: (scale: number, offsetY: number) => `缩放 ${scale.toFixed(2)}× · 纵偏 ${offsetY > 0 ? '+' : ''}${offsetY.toFixed(2)}`,
+    workshopBubbleParams: (tint: string, scrimPct: number) => `色调 ${tint} · 遮罩 ${scrimPct}%`,
+    workshopBubbleSample: '聊天气泡亮暗双模式实测预览：检查底图、遮罩文字对比度与右上角贴图。',
+    workshopPreviewLight: '亮色',
+    workshopPreviewDark: '暗色',
+    workshopTitlePreview: (zhText: string, enText?: string) => (enText && enText !== zhText ? `称号文案：${zhText} / ${enText}` : `称号文案：${zhText}`),
 };
 
 export type HonorCopy = typeof ZH;
@@ -458,6 +469,17 @@ const EN: HonorCopy = {
     workshopAdminStats: (sales, royalty) => `${sales} sold · ${royalty} royalties paid`,
     confirmDeleteWorkshop: (count) => (count > 0 ? `Delete, refund ${count} and claw back royalties` : 'Delete and claw back royalties'),
     workshopDeleteNote: 'Deleting refunds buyers in full and claws back the royalties the creator earned.',
+    workshopZoomRaw: 'Tap image to zoom full-size',
+    workshopRawFrame: 'Raw frame',
+    workshopRawBanner: 'Raw banner',
+    workshopRawBg: 'Raw background',
+    workshopRawSticker: 'Raw sticker',
+    workshopFrameParams: (scale, offsetY) => `Scale ${scale.toFixed(2)}× · Offset ${offsetY > 0 ? '+' : ''}${offsetY.toFixed(2)}`,
+    workshopBubbleParams: (tint, scrimPct) => `Tint ${tint} · Scrim ${scrimPct}%`,
+    workshopBubbleSample: 'Live light & dark bubble check: verify artwork, text contrast, and corner sticker.',
+    workshopPreviewLight: 'Light',
+    workshopPreviewDark: 'Dark',
+    workshopTitlePreview: (zhText, enText) => (enText && enText !== zhText ? `Title text: ${zhText} / ${enText}` : `Title text: ${zhText}`),
 };
 
 export function honorZh(): boolean {

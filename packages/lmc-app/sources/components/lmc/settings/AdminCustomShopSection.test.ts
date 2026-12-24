@@ -5,9 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), hide: vi.fn(), review: vi.fn() }));
 
-vi.mock('react-native', () => ({ View: 'View', TextInput: 'TextInput', Platform: { OS: 'web' } }));
+vi.mock('react-native', () => ({ Image: 'Image', View: 'View', TextInput: 'TextInput', Platform: { OS: 'web' } }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
+vi.mock('@/components/ImagePreviewModal', () => ({ openImagePreview: vi.fn() }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
@@ -21,6 +22,7 @@ vi.mock('@/sync/apiHonors', () => ({
     adminSetBuiltinShopItemHidden: api.hide,
     adminReviewWorkshopItem: api.review,
     withdrawMyWorkshopItem: vi.fn(),
+    isPublicBannerId: (id: unknown) => typeof id === 'string' && id.startsWith('banner:'),
     SHOP_ASSET_IMAGE_MIMES: ['image/png', 'image/webp', 'image/gif', 'image/jpeg'],
     SHOP_MAX_ASSET_BYTES: 12,
     SHOP_RARITY_TAGS: ['common', 'featured', 'limited', 'collab'],
@@ -40,6 +42,8 @@ vi.mock('../honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFram
 vi.mock('../honors/ProfileBannerArt', () => ({ ProfileBannerArt: 'ProfileBannerArt' }));
 vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview' }));
 vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
+vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge' }));
+vi.mock('../honors/UserMessageBubbleShell', () => ({ UserMessageBubbleShell: 'UserMessageBubbleShell', clampBubbleScrim: (v: number | null | undefined) => v ?? 0.72 }));
 vi.mock('../honors/HonorBadgePill', () => ({ honorBadgeInk: () => ({}) }));
 vi.mock('./holidayFrameState', () => ({ useOwnTierAvatar: () => ({ avatarUrl: null, fallbackInitial: 'A' }) }));
 vi.mock('./settingsPrimitives', () => ({

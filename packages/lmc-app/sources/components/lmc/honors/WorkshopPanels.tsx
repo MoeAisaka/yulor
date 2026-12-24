@@ -1,19 +1,29 @@
 import * as React from 'react';
-import { TextInput, View } from 'react-native';
+import { Image, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { openImagePreview } from '@/components/ImagePreviewModal';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import {
     adminReviewWorkshopItem,
+    isPublicBannerId,
     withdrawMyWorkshopItem,
     type MyHonorsResponse,
     type PointsShopItemDef,
     type WorkshopReviewStatus,
     type WorkshopRulesSummary,
 } from '@/sync/apiHonors';
-import { refreshMyHonors } from '@/sync/useMemberHonors';
+import { refreshMyHonors, useHonorAssetUrl } from '@/sync/useMemberHonors';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens, type SettingsTone } from '../settings/settingsPrimitives';
+import { CUSTOM_FRAME_OFFSET, CUSTOM_FRAME_SCALE } from './CustomCosmeticImage';
 import type { HonorCopy } from './honorCopy';
+import { BUBBLE_PREVIEW_CANVAS, BUBBLE_TINT_PALETTES } from './honorFramePalettes';
+import { HonorTitleBadge } from './HonorTitleBadge';
+import { MemberFramedAvatar } from './MemberFramedAvatar';
+import { ProfileBannerArt } from './ProfileBannerArt';
 import { ShopItemPreview } from './ShopItemPreview';
+import { UserMessageBubbleShell, clampBubbleScrim } from './UserMessageBubbleShell';
 
 /** Used until the server sends its own rules: 20% of a 300 or 500 point item. */
 const FALLBACK_RULES = { percent: 20, royalties: [60, 100] as number[] };
@@ -48,9 +58,269 @@ function useText() {
 
 function Thumb({ item, zh, avatar, level }: { item: PointsShopItemDef; zh: boolean; avatar: Avatar; level?: number }) {
     const { tokens } = useText();
+    const isBanner = item.kind === 'banner';
     return (
-        <View style={{ width: 92, flexShrink: 0, borderRadius: tokens.radius.control, overflow: 'hidden' }}>
+        <View style={{ width: isBanner ? 150 : 92, flexShrink: 0, borderRadius: tokens.radius.control, overflow: 'hidden' }}>
             <ShopItemPreview compact item={item} zh={zh} name={avatar.name} avatarUrl={avatar.avatarUrl} level={level} />
+        </View>
+    );
+}
+
+/** Clickable raw-asset inspection tile so admins see un-scrimmed, uncropped uploaded artwork at full resolution. */
+function RawAssetTile({ assetUrl, label, zoomHint, aspectRatio = 1, testID }: {
+    assetUrl: string | null | undefined;
+    label: string;
+    zoomHint: string;
+    aspectRatio?: number;
+    testID: string;
+}) {
+    const text = useText();
+    const { tokens } = text;
+    const blobUrl = useHonorAssetUrl(assetUrl);
+    if (!assetUrl) return null;
+    const boxHeight = aspectRatio > 2 ? 72 : 96;
+    const boxWidth = Math.min(260, Math.round(boxHeight * aspectRatio));
+    return (
+        <Pressable
+            testID={testID}
+            accessibilityRole="button"
+            accessibilityLabel={`${label} · ${zoomHint}`}
+            disabled={!blobUrl}
+            onPress={() => { if (blobUrl) openImagePreview(blobUrl, label); }}
+            style={({ pressed }) => ({
+                borderRadius: tokens.radius.control,
+                borderWidth: 1,
+                borderColor: tokens.border,
+                backgroundColor: tokens.inputBg,
+                padding: 6,
+                gap: 4,
+                opacity: pressed ? 0.78 : 1,
+            })}
+        >
+            <View style={{ width: boxWidth, height: boxHeight, maxWidth: '100%', borderRadius: 6, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: BUBBLE_PREVIEW_CANVAS.dark }}>
+                {blobUrl ? (
+                    <Image
+                        source={{ uri: blobUrl }}
+                        resizeMode="contain"
+                        accessibilityIgnoresInvertColors
+                        style={{ width: '100%', height: '100%' }}
+                    />
+                ) : null}
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <Text numberOfLines={1} style={text.meta}>{label}</Text>
+                <Ionicons name="expand-outline" size={12} color={tokens.theme.colors.textSecondary} />
+            </View>
+        </Pressable>
+    );
+}
+
+/**
+ * Full-clarity admin moderation preview tailored to each cosmetic kind:
+ * - banner: full-width 15:4 live preview (zero side crop) + click-to-zoom full raw image
+ * - frame: 3 real worn sizes (88 / 44 / 28 px) in an unclipped stage + raw transparent cutout tile
+ * - bubble: Light + Dark side-by-side live bubble preview with unclipped 42px corner sticker + raw background & sticker tiles
+ * - title: Light + Dark md & sm title plaque preview
+ */
+function WorkshopReviewInspector({ item, copy, zh, avatar }: {
+    item: PointsShopItemDef;
+    copy: HonorCopy;
+    zh: boolean;
+    avatar: Avatar;
+}) {
+    const text = useText();
+    const { tokens } = text;
+    const itemName = zh ? item.nameZh : item.nameEn;
+    const bannerBlob = useHonorAssetUrl(item.kind === 'banner' ? item.assetUrl : null);
+
+    if (item.kind === 'banner' && isPublicBannerId(item.cosmeticId)) {
+        return (
+            <View testID={`workshop-review-preview-${item.id}`} style={{ gap: 8 }}>
+                <Pressable
+                    testID={`workshop-review-zoom-banner-${item.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${copy.workshopRawBanner} · ${copy.workshopZoomRaw}`}
+                    disabled={!bannerBlob}
+                    onPress={() => { if (bannerBlob) openImagePreview(bannerBlob, itemName); }}
+                    style={({ pressed }) => ({
+                        width: '100%',
+                        borderRadius: tokens.radius.control,
+                        borderWidth: 1,
+                        borderColor: tokens.border,
+                        overflow: 'hidden',
+                        opacity: pressed ? 0.85 : 1,
+                    })}
+                >
+                    <ProfileBannerArt
+                        bannerId={item.cosmeticId}
+                        assetUrl={item.assetUrl}
+                        responsive={{ aspectRatio: 15 / 4, minHeight: 96, maxHeight: 200 }}
+                        testID={`workshop-review-banner-${item.id}`}
+                    />
+                </Pressable>
+                {item.assetUrl ? (
+                    <Text style={text.meta}>{copy.workshopZoomRaw}</Text>
+                ) : null}
+            </View>
+        );
+    }
+
+    if (item.kind === 'frame') {
+        const frameScale = typeof item.frameScale === 'number' && Number.isFinite(item.frameScale) ? item.frameScale : CUSTOM_FRAME_SCALE.fallback;
+        const frameOffsetY = typeof item.frameOffsetY === 'number' && Number.isFinite(item.frameOffsetY) ? item.frameOffsetY : CUSTOM_FRAME_OFFSET.fallback;
+        const previewOverride = item.assetUrl ? { assetUrl: item.assetUrl, frameScale, frameOffsetY } : undefined;
+        return (
+            <View testID={`workshop-review-preview-${item.id}`} style={{ gap: 8 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+                    <View
+                        style={{
+                            flexGrow: 1,
+                            flexBasis: 240,
+                            minHeight: 164,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-evenly',
+                            paddingVertical: 18,
+                            paddingHorizontal: 12,
+                            borderRadius: tokens.radius.control,
+                            borderWidth: 1,
+                            borderColor: tokens.border,
+                            backgroundColor: tokens.inputBg,
+                            overflow: 'visible',
+                        }}
+                    >
+                        {[84, 44, 28].map((size) => (
+                            <View key={size} style={{ alignItems: 'center', gap: 6, overflow: 'visible' }}>
+                                <MemberFramedAvatar
+                                    name={avatar.name}
+                                    avatarUrl={avatar.avatarUrl}
+                                    size={size}
+                                    frameId={item.cosmeticId}
+                                    previewOverride={previewOverride}
+                                    testID={`workshop-review-frame-${item.id}-${size}`}
+                                />
+                                <Text style={text.meta}>{`${size}px`}</Text>
+                            </View>
+                        ))}
+                    </View>
+                    <RawAssetTile
+                        testID={`workshop-review-raw-frame-${item.id}`}
+                        assetUrl={item.assetUrl}
+                        label={copy.workshopRawFrame}
+                        zoomHint={copy.workshopZoomRaw}
+                        aspectRatio={1}
+                    />
+                </View>
+                <Text testID={`workshop-review-params-${item.id}`} style={text.meta}>
+                    {copy.workshopFrameParams(frameScale, frameOffsetY)}
+                </Text>
+            </View>
+        );
+    }
+
+    if (item.kind === 'bubble') {
+        const tintKey = item.bubbleTint ?? 'auto';
+        const scrim = clampBubbleScrim(item.bubbleScrim);
+        const scrimPct = Math.round(scrim * 100);
+        return (
+            <View testID={`workshop-review-preview-${item.id}`} style={{ gap: 8 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    {(['light', 'dark'] as const).map((scheme) => (
+                        <View
+                            key={scheme}
+                            style={{
+                                flexGrow: 1,
+                                flexBasis: 220,
+                                minWidth: 0,
+                                gap: 6,
+                                padding: 12,
+                                borderRadius: tokens.radius.control,
+                                borderWidth: 1,
+                                borderColor: tokens.border,
+                                backgroundColor: BUBBLE_PREVIEW_CANVAS[scheme],
+                            }}
+                        >
+                            <Text style={[text.meta, { color: BUBBLE_TINT_PALETTES[tintKey][scheme].proseText, opacity: 0.7 }]}>
+                                {scheme === 'light' ? copy.workshopPreviewLight : copy.workshopPreviewDark}
+                            </Text>
+                            <View style={{ alignItems: 'flex-end', overflow: 'visible' }}>
+                                <UserMessageBubbleShell
+                                    testID={scheme === 'light' ? 'shop-bubble-preview' : `workshop-review-bubble-dark-${item.id}`}
+                                    forceScheme={scheme}
+                                    bubble={{
+                                        bubbleId: item.cosmeticId,
+                                        assetUrl: item.assetUrl,
+                                        stickerAssetUrl: item.stickerAssetUrl,
+                                        tint: tintKey,
+                                        scrim,
+                                    }}
+                                    style={{ maxWidth: '100%', borderRadius: 16, borderWidth: 1, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 10 }}
+                                >
+                                    <Text style={{ fontSize: 13, lineHeight: 19, color: BUBBLE_TINT_PALETTES[tintKey][scheme].proseText, ...Typography.default() }}>
+                                        {copy.workshopBubbleSample}
+                                    </Text>
+                                </UserMessageBubbleShell>
+                            </View>
+                        </View>
+                    ))}
+                </View>
+                {(item.assetUrl || item.stickerAssetUrl) ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                        <RawAssetTile
+                            testID={`workshop-review-raw-bg-${item.id}`}
+                            assetUrl={item.assetUrl}
+                            label={copy.workshopRawBg}
+                            zoomHint={copy.workshopZoomRaw}
+                            aspectRatio={2.5}
+                        />
+                        <RawAssetTile
+                            testID={`workshop-review-raw-sticker-${item.id}`}
+                            assetUrl={item.stickerAssetUrl}
+                            label={copy.workshopRawSticker}
+                            zoomHint={copy.workshopZoomRaw}
+                            aspectRatio={1}
+                        />
+                    </View>
+                ) : null}
+                <Text testID={`workshop-review-params-${item.id}`} style={text.meta}>
+                    {copy.workshopBubbleParams(tintKey, scrimPct)}
+                </Text>
+            </View>
+        );
+    }
+
+    const titleZh = item.titleZh || item.nameZh;
+    const titleEn = item.titleEn || item.nameEn;
+    const titleLabel = zh ? titleZh : titleEn;
+    return (
+        <View testID={`workshop-review-preview-${item.id}`} style={{ gap: 8 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {(['light', 'dark'] as const).map((scheme) => (
+                    <View
+                        key={scheme}
+                        style={{
+                            flexGrow: 1,
+                            flexBasis: 160,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 10,
+                            paddingVertical: 14,
+                            paddingHorizontal: 12,
+                            borderRadius: tokens.radius.control,
+                            borderWidth: 1,
+                            borderColor: tokens.border,
+                            backgroundColor: BUBBLE_PREVIEW_CANVAS[scheme],
+                        }}
+                    >
+                        <HonorTitleBadge titleId={item.cosmeticId} label={titleLabel} size="md" centered />
+                        <HonorTitleBadge titleId={item.cosmeticId} label={titleLabel} size="sm" centered />
+                    </View>
+                ))}
+            </View>
+            <Text testID={`workshop-review-params-${item.id}`} style={text.meta}>
+                {copy.workshopTitlePreview(titleZh, titleEn)}
+            </Text>
         </View>
     );
 }
@@ -141,8 +411,8 @@ export function MyWorkshopPanel({ myHonors, copy, zh, run, avatar }: {
 }
 
 /**
- * Admin only: member submissions waiting for a decision. Approving puts the item on the shelf at
- * its fixed price; rejecting may carry a reason the creator will read.
+ * Admin only: member submissions waiting for a decision. Renders full-width, uncropped previews
+ * plus raw asset click-to-zoom inspection so moderators see every detail before approving.
  */
 export function WorkshopReviewQueue({ items, busy, run, copy, zh, avatar }: {
     items: readonly PointsShopItemDef[];
@@ -166,20 +436,28 @@ export function WorkshopReviewQueue({ items, busy, run, copy, zh, avatar }: {
             {items.map((item) => {
                 const asking = rejecting === item.id;
                 const royalty = item.royaltyPerSale ?? Math.round(item.cost * (item.royaltyRate ?? FALLBACK_RULES.percent / 100));
+                const primaryName = zh ? item.nameZh : item.nameEn;
+                const secondaryName = zh ? (item.nameEn && item.nameEn !== item.nameZh ? item.nameEn : '') : (item.nameZh && item.nameZh !== item.nameEn ? item.nameZh : '');
+                const desc = (zh ? item.descriptionZh : item.descriptionEn) || item.descriptionZh || item.descriptionEn || '';
+                const badgeText = zh ? item.badgeTextZh : item.badgeTextEn;
                 return (
-                    <View key={item.id} testID={`workshop-review-${item.id}`} style={{ gap: 8, paddingTop: 12, borderTopWidth: 1, borderTopColor: tokens.border }}>
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
-                            <View style={{ width: 200, maxWidth: '100%', borderRadius: tokens.radius.control, overflow: 'hidden' }}>
-                                <ShopItemPreview item={item} zh={zh} name={avatar.name} avatarUrl={avatar.avatarUrl} />
-                            </View>
-                            <View style={{ flex: 1, minWidth: 180, gap: 4 }}>
-                                <Text numberOfLines={2} style={[text.body, { ...Typography.default('semiBold') }]}>{zh ? item.nameZh : item.nameEn}</Text>
-                                <Text testID={`workshop-review-author-${item.id}`} numberOfLines={1} style={text.meta}>
-                                    {[item.creatorName || copy.workshopAuthorUnknown, item.creatorDepartment].filter(Boolean).join(' · ')}
+                    <View key={item.id} testID={`workshop-review-${item.id}`} style={{ gap: 10, paddingTop: 14, borderTopWidth: 1, borderTopColor: tokens.border }}>
+                        <View style={{ gap: 4 }}>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                <Text numberOfLines={2} style={[text.body, { ...Typography.default('semiBold') }]}>
+                                    {secondaryName ? `${primaryName} · ${secondaryName}` : primaryName}
                                 </Text>
-                                <Text testID={`workshop-review-pricing-${item.id}`} style={text.meta}>{[copy.kinds[item.kind], copy.workshopPricing(item.cost, royalty)].join(' · ')}</Text>
+                                {badgeText ? <SettingsBadge label={badgeText} /> : null}
                             </View>
+                            <Text testID={`workshop-review-author-${item.id}`} numberOfLines={1} style={text.meta}>
+                                {[item.creatorName || copy.workshopAuthorUnknown, item.creatorDepartment].filter(Boolean).join(' · ')}
+                            </Text>
+                            <Text testID={`workshop-review-pricing-${item.id}`} style={text.meta}>{[copy.kinds[item.kind], copy.workshopPricing(item.cost, royalty)].join(' · ')}</Text>
+                            {desc ? (
+                                <Text testID={`workshop-review-desc-${item.id}`} style={text.meta}>{desc}</Text>
+                            ) : null}
                         </View>
+                        <WorkshopReviewInspector item={item} copy={copy} zh={zh} avatar={avatar} />
                         {asking ? (
                             <TextInput
                                 testID={`workshop-review-note-${item.id}`}

@@ -163,7 +163,7 @@ export interface HonorDirectoryResponse {
 }
 
 const COSMETICS_RATE_WINDOW_MS = 60_000;
-const COSMETICS_RATE_LIMIT = 30;
+const COSMETICS_RATE_LIMIT = 120;
 const cosmeticsRateBuckets = new Map<string, number[]>();
 
 export function resetHonorRateLimitsForTests(): void {

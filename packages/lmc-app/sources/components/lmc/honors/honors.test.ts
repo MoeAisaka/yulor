@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
     config: { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true },
 }));
 const workshop = vi.hoisted(() => ({ withdraw: vi.fn(), review: vi.fn(), refresh: vi.fn() }));
-const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn(), buyTitle: vi.fn(), buyBanner: vi.fn(), buyBubble: vi.fn(), picked: null as any }));
+const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn(), buyTitle: vi.fn(), buyBanner: vi.fn(), buyBubble: vi.fn(), zoomImage: vi.fn(), picked: null as any }));
 
 vi.mock('react-native', () => ({
     Image: 'Image', TextInput: 'TextInput', View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 390, height: 800 }),
@@ -21,6 +21,7 @@ vi.mock('react-native-unistyles', () => ({
 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
+vi.mock('@/components/ImagePreviewModal', () => ({ openImagePreview: spies.zoomImage }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en' }));
@@ -827,14 +828,30 @@ describe('Creative Workshop panels', () => {
         });
 
         it('shows the author, the fixed price and the creator royalty beside a live preview', () => {
-            const { tree } = mount(pending);
+            const { tree } = mount([
+                made('fox', { reviewStatus: 'pending', creatorName: 'Mika', creatorDepartment: 'Design', descriptionEn: 'Pixel ears frame', assetUrl: '/v1/lmc/honors/assets/a1.png', frameScale: 1.42, frameOffsetY: -0.04 }),
+                made('glow', { reviewStatus: 'pending', kind: 'bubble', cost: 500, royaltyPerSale: 100, cosmeticId: 'bubble:custom_ws_glow', creatorName: null, assetUrl: '/v1/lmc/honors/assets/bg.png', stickerAssetUrl: '/v1/lmc/honors/assets/st.png', bubbleTint: 'blue', bubbleScrim: 0.7 }),
+                made('sky', { reviewStatus: 'pending', kind: 'banner', cost: 300, royaltyPerSale: 60, cosmeticId: 'banner:custom_ws_sky', creatorName: 'Lin', assetUrl: '/v1/lmc/honors/assets/bn.png' }),
+            ]);
             expect(text(byId(tree, 'workshop-review-author-shop_item:ws_fox')[0])).toBe('Mika · Design');
             expect(text(byId(tree, 'workshop-review-pricing-shop_item:ws_fox')[0])).toBe('Avatar frame · 300 pts · creator royalty +60');
+            expect(text(byId(tree, 'workshop-review-desc-shop_item:ws_fox')[0])).toBe('Pixel ears frame');
+            expect(text(byId(tree, 'workshop-review-params-shop_item:ws_fox')[0])).toBe('Scale 1.42× · Offset -0.04');
             expect(text(byId(tree, 'workshop-review-author-shop_item:ws_glow')[0])).toBe('Member submission');
             expect(text(byId(tree, 'workshop-review-pricing-shop_item:ws_glow')[0])).toBe('Chat bubble · 500 pts · creator royalty +100');
-            // The preview is the real item: a worn frame for one, a bubble for the other.
-            expect(byId(tree, 'workshop-review-shop_item:ws_fox')[0].findAllByType('MemberFramedAvatar')[0].props.frameId).toBe('shop:custom_frame_ws_fox');
-            expect(byId(tree, 'shop-bubble-preview').length).toBeGreaterThan(0);
+            expect(text(byId(tree, 'workshop-review-params-shop_item:ws_glow')[0])).toBe('Tint blue · Scrim 70%');
+            // Frame renders 3 worn sizes + raw zoom tile; bubble renders Light + Dark + raw bg & sticker zoom tiles; banner renders full-width 15:4 + zoom.
+            const foxAvatars = byId(tree, 'workshop-review-shop_item:ws_fox')[0].findAllByType('MemberFramedAvatar');
+            expect(foxAvatars).toHaveLength(3);
+            expect(foxAvatars[0].props.frameId).toBe('shop:custom_frame_ws_fox');
+            expect(byId(tree, 'shop-bubble-preview')).toHaveLength(1);
+            expect(byId(tree, 'workshop-review-bubble-dark-shop_item:ws_glow')).toHaveLength(1);
+            expect(byId(tree, 'workshop-review-raw-bg-shop_item:ws_glow')).toHaveLength(1);
+            expect(byId(tree, 'workshop-review-raw-sticker-shop_item:ws_glow')).toHaveLength(1);
+            expect(byId(tree, 'workshop-review-banner-shop_item:ws_sky')).toHaveLength(1);
+            // Tapping raw banner opens full-resolution lightbox with resolved blob URL.
+            act(() => byId(tree, 'workshop-review-zoom-banner-shop_item:ws_sky')[0].props.onPress());
+            expect(spies.zoomImage).toHaveBeenCalledWith('blob:/v1/lmc/honors/assets/bn.png', 'sky');
         });
 
         it('approves in one press', async () => {

@@ -44,17 +44,23 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
             </View>
         );
     }
-    // A tall pendant reaches well past the avatar: the avatar shrinks and shifts so the whole drawing stays inside the tile.
-    const pendant = item.kind === 'frame' && isIllustratedShopFrameId(item.cosmeticId) ? illustratedPreviewFit(item.cosmeticId, compact ? 60 : 136, compact ? 32 : 72) : null;
+    // A tall pendant or large custom frame reaches well past the avatar: shrink and shift so the whole drawing stays inside the tile.
+    const tileHeight = compact ? 60 : 136;
+    const preferredSize = compact ? 32 : 72;
+    const pendant = item.kind === 'frame' && isIllustratedShopFrameId(item.cosmeticId)
+        ? illustratedPreviewFit(item.cosmeticId, tileHeight, preferredSize)
+        : item.kind === 'frame' && item.assetUrl
+            ? customFramePreviewFit(item.frameScale, item.frameOffsetY, tileHeight, preferredSize)
+            : null;
     return (
-        <View style={{ height: compact ? 60 : 136, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 4 : 8, backgroundColor: tint.bg, overflow: 'hidden' }}>
+        <View style={{ height: tileHeight, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compact ? 4 : 8, backgroundColor: tint.bg, overflow: 'hidden' }}>
             {item.kind === 'frame' && isCustomAvatarFrameId(item.cosmeticId) ? (
                 <View style={pendant ? { transform: [{ translateY: pendant.shift }] } : undefined}>
                     <MemberFramedAvatar
                         name={name}
                         avatarUrl={avatarUrl}
                         level={level}
-                        size={pendant ? pendant.size : compact ? 32 : 72}
+                        size={pendant ? pendant.size : preferredSize}
                         frameId={item.cosmeticId}
                         previewOverride={item.assetUrl ? { assetUrl: item.assetUrl, frameScale: item.frameScale, frameOffsetY: item.frameOffsetY } : undefined}
                     />
@@ -64,6 +70,15 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
             )}
         </View>
     );
+}
+
+/** Auto-fits uploaded/workshop avatar frames inside preview tiles so high scale or offset never clips. */
+export function customFramePreviewFit(frameScale: number | null | undefined, frameOffsetY: number | null | undefined, height: number, preferred: number): { size: number; shift: number } {
+    const scale = typeof frameScale === 'number' && Number.isFinite(frameScale) ? Math.max(1, Math.min(1.75, frameScale)) : 1.32;
+    const offsetY = typeof frameOffsetY === 'number' && Number.isFinite(frameOffsetY) ? Math.max(-0.25, Math.min(0.25, frameOffsetY)) : 0;
+    const room = height - 10;
+    const size = Math.floor(Math.min(preferred, room / scale));
+    return { size, shift: Math.round(-offsetY * size) };
 }
 
 /**
