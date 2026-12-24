@@ -348,6 +348,8 @@ describe('the sender avatar beside a user bubble', () => {
         expect(computeChatOuterRightGutter({ paneWidth: 1020, chatWidth: 910, listMargin: 0, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(17);
         // 1280px laptop with reading 720px column -> 112px (shows)
         expect(computeChatOuterRightGutter({ paneWidth: 1020, chatWidth: 720, listMargin: 0, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(112);
+        // 1920px desktop in wide mode (90%) with 360px sidebar (pane 1552), 38px nav rail -> 39px (>= 36px, shows cleanly)
+        expect(computeChatOuterRightGutter({ paneWidth: 1552, chatWidth: CHAT_WIDE_WIDTH, listMargin: 0, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(39);
         // Wide mode (90%) on 1020px pane -> 13px (auto-hides)
         expect(computeChatOuterRightGutter({ paneWidth: 1020, chatWidth: CHAT_WIDE_WIDTH, listMargin: 0, promptNavVisible: true, promptNavGutter: 38, scrollbarAllowance: 12 })).toBe(13);
         // Split pane / tablet / phone -> 0px (auto-hides)

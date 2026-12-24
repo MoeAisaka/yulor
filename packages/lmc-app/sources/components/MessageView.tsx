@@ -327,8 +327,12 @@ function UserTextBlock(props: {
  * Outer right-margin avatar layout: hangs outside the centred transcript column
  * so user bubbles align flush with assistant cards and auto-hides cleanly when
  * the viewport lacks outer gutter room (phones, split panes, narrow windows).
+ * Because user bubbles sit 16px inside `messageContent`, `gap: 12` places the
+ * 32px circle 12px right of the bubble (+28px past `messageContent`), so
+ * `minGutter: 36` leaves 52px+ clear from bubble edge to nav rail/scrollbar
+ * and cleanly supports both 1920px wide mode (90%) and 1366px+ standard mode.
  */
-export const USER_MESSAGE_OUTER_AVATAR = { size: 32, gap: 16, minGutter: 52 } as const;
+export const USER_MESSAGE_OUTER_AVATAR = { size: 32, gap: 12, minGutter: 36 } as const;
 
 /** How far a frame reaches above and to the right of an avatar of `size`. */
 export function avatarFrameReach(frameId: string | null | undefined, size: number): { top: number; right: number } {
