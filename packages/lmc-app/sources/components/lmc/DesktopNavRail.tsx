@@ -16,11 +16,12 @@ import { isNewTabGesture, NEW_SESSION_PATH, openInNewTab } from '@/utils/lmc/ope
 import { openAccountMenu } from './AccountMenu';
 import { useAutomationAttention } from './automationHub';
 import { useBriefings } from './briefings/briefingsStore';
-import { DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './desktopShell';
+import { DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './desktopShell';
 import { lmcColors } from './lmcColors';
 import { NavCountBadge, NavDot } from './NavBadge';
 import { openNotificationInbox } from './NotificationInboxDialog';
 import { openAutomationHub } from './ScheduledRoutinesDialog';
+import { SidebarStageManager } from './SidebarStageManager';
 import { openLmcSettings } from './settings/LmcSettingsDialog';
 import { YulorIcon } from './YulorIcon';
 import { YulorLogoEasterEgg } from './YulorLogoEasterEgg';
@@ -28,6 +29,8 @@ import { TierAvatar } from './YulorTierCard';
 
 const BUTTON = 36;
 const GAP = 6;
+/** From the top of the rail's first button to the logo centred in it. */
+export const RAIL_LOGO_OFFSET = (BUTTON - DESKTOP_LOGO_SIZE) / 2;
 const ACCOUNT_MENU_WIDTH = 340;
 
 const data = (attributes: Record<string, string>) => (Platform.OS === 'web' ? ({ dataSet: attributes } as object) : {});
@@ -80,6 +83,9 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
     const automation = useAutomationAttention();
     const unread = useUnreadInboxCount(true);
     const zh = isChineseLanguage(getCurrentLanguage());
+    // What is left between the two groups of buttons; the session thumbnails fill it and never push them.
+    const [middle, setMiddle] = React.useState(0);
+    const expand = React.useCallback(() => setCollapsed(false), [setCollapsed]);
 
     const search = React.useCallback(() => {
         setCollapsed(false);
@@ -105,12 +111,15 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
             style={[
                 {
                     position: 'absolute', left: 0, top: 0, bottom: 0, width: DESKTOP_NAV_RAIL_WIDTH, zIndex: 20,
-                    paddingTop: topInset, paddingBottom: bottomInset + 10, alignItems: 'center', justifyContent: 'space-between',
-                    backgroundColor: theme.colors.surface, borderRightWidth: 1, borderRightColor: theme.colors.divider,
+                    paddingTop: topInset, paddingBottom: bottomInset + 10, alignItems: 'center',
                 },
                 Platform.OS !== 'web' && !visible ? { display: 'none' } : null,
             ]}
         >
+            {/* The hairline takes no width, so the middle of the rail is the middle of its icons. */}
+            <View pointerEvents="none" {...data({ lmcRailFade: 'true' })} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.surface }}>
+                <View testID="rail-hairline" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: 1, backgroundColor: theme.colors.divider }} />
+            </View>
             <View accessibilityRole="toolbar" style={{ gap: GAP, alignItems: 'center' }}>
                 {/* The logo is only a picture here: the button over it has the press, the name and the Tab stop. */}
                 <View {...data({ lmcRailToggle: 'true' })} style={{ width: BUTTON, height: BUTTON, alignItems: 'center', justifyContent: 'center' }}>
@@ -122,7 +131,7 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
                         accessibilityState={{ expanded: false }}
                         tooltip={expandLabel}
                         tooltipPlacement="right"
-                        onPress={() => setCollapsed(false)}
+                        onPress={expand}
                         style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }}
                     >
                         {Platform.OS === 'web' ? (
@@ -132,27 +141,36 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
                         ) : null}
                     </Pressable>
                 </View>
-                <RailButton testID="rail-new-chat" icon="create-outline" label={t('lmc.list.newSession')} onPress={newChat} />
-                <RailButton testID="rail-search" icon="search-outline" label={t('lmc.list.search')} onPress={search} />
-                {account.canViewBriefings ? (
-                    <RailButton
-                        testID="rail-briefings-button"
-                        icon="newspaper-outline"
-                        active={onBriefings}
-                        label={unreadIssue ? `${readingRoom}${zh ? '，有未读期刊' : ', unread issue'}` : readingRoom}
-                        tooltip={readingRoom}
-                        onPress={() => router.navigate('/briefings')}
-                    >
-                        {unreadIssue ? <NavDot testID="rail-briefings-unread" tone="accent" /> : null}
+                <View {...data({ lmcRailFade: 'true' })} style={{ gap: GAP, alignItems: 'center' }}>
+                    <RailButton testID="rail-new-chat" icon="create-outline" label={t('lmc.list.newSession')} onPress={newChat} />
+                    <RailButton testID="rail-search" icon="search-outline" label={t('lmc.list.search')} onPress={search} />
+                    {account.canViewBriefings ? (
+                        <RailButton
+                            testID="rail-briefings-button"
+                            icon="newspaper-outline"
+                            active={onBriefings}
+                            label={unreadIssue ? `${readingRoom}${zh ? '，有未读期刊' : ', unread issue'}` : readingRoom}
+                            tooltip={readingRoom}
+                            onPress={() => router.navigate('/briefings')}
+                        >
+                            {unreadIssue ? <NavDot testID="rail-briefings-unread" tone="accent" /> : null}
+                        </RailButton>
+                    ) : null}
+                    <RailButton testID="rail-automation-button" icon="rocket-outline" label={automation.label} onPress={() => openAutomationHub()}>
+                        {automation.count > 0
+                            ? <NavCountBadge testID="rail-automation-badge" count={automation.count} corner />
+                            : automation.running > 0 ? <NavDot testID="rail-automation-running" tone="success" /> : null}
                     </RailButton>
-                ) : null}
-                <RailButton testID="rail-automation-button" icon="rocket-outline" label={automation.label} onPress={() => openAutomationHub()}>
-                    {automation.count > 0
-                        ? <NavCountBadge testID="rail-automation-badge" count={automation.count} corner />
-                        : automation.running > 0 ? <NavDot testID="rail-automation-running" tone="success" /> : null}
-                </RailButton>
+                </View>
             </View>
-            <View style={{ gap: 8, alignItems: 'center' }}>
+            <View
+                {...data({ lmcRailFade: 'true' })}
+                onLayout={(event) => setMiddle(Math.floor(event.nativeEvent.layout.height))}
+                style={{ flex: 1, minHeight: 0, alignSelf: 'stretch' }}
+            >
+                <SidebarStageManager visible={visible} maxHeight={middle} onExpand={expand} />
+            </View>
+            <View {...data({ lmcRailFade: 'true' })} style={{ gap: 8, alignItems: 'center' }}>
                 <RailButton testID="rail-inbox-button" icon="notifications-outline" label={unread > 0 ? `${inbox} (${unread})` : inbox} tooltip={inbox} onPress={() => openNotificationInbox()}>
                     {unread > 0 ? <NavCountBadge testID="rail-inbox-badge" count={unread} corner /> : null}
                 </RailButton>
@@ -168,7 +186,7 @@ const RailLogo = React.memo(function RailLogo() {
     useInert(ref, true);
     return (
         <View ref={ref} aria-hidden pointerEvents="none" {...data({ lmcRailLogo: 'true' })}>
-            <YulorLogoEasterEgg size={26} borderRadius={8} testID="rail-logo" />
+            <YulorLogoEasterEgg size={DESKTOP_LOGO_SIZE} borderRadius={8} testID="rail-logo" />
         </View>
     );
 });

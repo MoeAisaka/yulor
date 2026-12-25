@@ -13,12 +13,14 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { DINGTALK_API_BASE, type FetchLike } from './client';
+import { DINGTALK_API_BASE, DINGTALK_OAPI_BASE, type FetchLike } from './client';
 
 export const DINGTALK_CARD_CREATE_URL = `${DINGTALK_API_BASE}/v1.0/card/instances/createAndDeliver`;
 export const DINGTALK_CARD_STREAM_URL = `${DINGTALK_API_BASE}/v1.0/card/streaming`;
 export const DINGTALK_CARD_UPDATE_URL = `${DINGTALK_API_BASE}/v1.0/card/instances`;
 export const DINGTALK_PROACTIVE_DM_URL = `${DINGTALK_API_BASE}/v1.0/robot/oToMessages/batchSend`;
+export const DINGTALK_GROUP_SEND_URL = `${DINGTALK_API_BASE}/v1.0/robot/groupMessages/send`;
+export const DINGTALK_MEDIA_UPLOAD_URL = `${DINGTALK_OAPI_BASE}/media/upload`;
 export const BOT_REPLY_MAX_CHARS = 12_000;
 /** A single-chat answer longer than one message is split into at most this many messages. */
 export const BOT_REPLY_MAX_CHUNKS = 4;
@@ -129,6 +131,208 @@ export async function replyViaSessionWebhook(deps: { fetch: FetchLike; timeoutMs
     return errcode === undefined || errcode === null || errcode === 0 || errcode === '0';
 }
 
+export type DingtalkSendMsgKey = 'sampleMarkdown' | 'sampleImageMsg' | 'sampleFile';
+export type DingtalkSendFailure = {
+    stage: 'token' | 'http' | 'network' | 'invalid';
+    status?: number;
+    code?: string;
+};
+export type DingtalkSendResult = { ok: true } | ({ ok: false } & DingtalkSendFailure);
+
+function parseDingtalkSendResponse(
+    result: { status: number; body: unknown } | null,
+    opts?: { checkDmStaffLists?: boolean },
+): DingtalkSendResult {
+    if (!result) return { ok: false, stage: 'network' };
+    const body = result.body as {
+        code?: unknown;
+        errcode?: unknown;
+        invalidStaffIdList?: unknown;
+        flowControlledStaffIdList?: unknown;
+    } | null;
+    const errcode = body?.errcode;
+    const hasErrcodeFailure = errcode !== undefined && errcode !== null && errcode !== 0 && errcode !== '0';
+    if (result.status !== 200 || hasErrcodeFailure) {
+        const rawCode = typeof body?.code === 'string'
+            ? body.code
+            : (hasErrcodeFailure ? String(errcode) : undefined);
+        return {
+            ok: false,
+            stage: 'http',
+            status: result.status,
+            ...(rawCode ? { code: rawCode.slice(0, 64) } : {}),
+        };
+    }
+    if (opts?.checkDmStaffLists) {
+        if (Array.isArray(body?.invalidStaffIdList) && body.invalidStaffIdList.length > 0) {
+            return { ok: false, stage: 'http', status: result.status, code: 'invalid_staff' };
+        }
+        if (Array.isArray(body?.flowControlledStaffIdList) && body.flowControlledStaffIdList.length > 0) {
+            return { ok: false, stage: 'http', status: result.status, code: 'flow_controlled' };
+        }
+    }
+    return { ok: true };
+}
+
+export type DingtalkMediaFetchLike = (input: string, init?: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string | FormData;
+    signal?: AbortSignal;
+    redirect?: 'error' | 'follow' | 'manual';
+}) => ReturnType<FetchLike>;
+
+/**
+ * Uploads one image or file via DingTalk's media upload API so robot messages can deliver
+ * external-network-readable attachments (`sampleImageMsg` / `sampleFile`).
+ * Never leaks tokens, URLs, or raw upstream bodies.
+ */
+export async function uploadDingtalkRobotMedia(
+    deps: {
+        fetch: DingtalkMediaFetchLike;
+        getAppToken: () => Promise<string>;
+        timeoutMs?: number;
+    },
+    input: {
+        type: 'image' | 'file';
+        fileName: string;
+        mimeType: string;
+        bytes: Uint8Array;
+    },
+): Promise<{ ok: true; mediaId: string } | ({ ok: false } & DingtalkSendFailure)> {
+    if (!input.fileName || input.bytes.byteLength === 0) {
+        return { ok: false, stage: 'invalid', code: 'empty_media' };
+    }
+    let token: string;
+    try {
+        token = await deps.getAppToken();
+    } catch {
+        return { ok: false, stage: 'token' };
+    }
+    const form = new FormData();
+    const copy = new Uint8Array(input.bytes.byteLength);
+    copy.set(input.bytes);
+    const blob = new Blob([copy], { type: input.mimeType || 'application/octet-stream' });
+    form.append('media', blob, input.fileName);
+    const url = `${DINGTALK_MEDIA_UPLOAD_URL}?access_token=${encodeURIComponent(token)}&type=${encodeURIComponent(input.type)}`;
+    let response;
+    try {
+        response = await deps.fetch(url, {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+            body: form,
+            redirect: 'error',
+            signal: AbortSignal.timeout(deps.timeoutMs ?? 25_000),
+        });
+    } catch {
+        return { ok: false, stage: 'network' };
+    }
+    let parsed: unknown = null;
+    try {
+        parsed = await response.json();
+    } catch {
+        parsed = null;
+    }
+    const body = parsed as { errcode?: unknown; media_id?: unknown; code?: unknown } | null;
+    const errcode = body?.errcode;
+    const okErrcode = errcode === 0 || errcode === '0';
+    const mediaId = typeof body?.media_id === 'string' && body.media_id.trim().length > 0 && body.media_id.trim().length <= 512
+        ? body.media_id.trim()
+        : null;
+    if (response.status !== 200 || !okErrcode || !mediaId) {
+        const rawCode = typeof body?.code === 'string'
+            ? body.code
+            : (errcode !== undefined && errcode !== null && !okErrcode ? String(errcode) : 'media_upload_failed');
+        return {
+            ok: false,
+            stage: 'http',
+            status: response.status,
+            code: rawCode.slice(0, 64),
+        };
+    }
+    return { ok: true, mediaId };
+}
+
+/** Sends one robot message (`sampleMarkdown` / `sampleImageMsg` / `sampleFile`) to one user in single chat. */
+export async function sendProactiveDmMessage(
+    deps: {
+        fetch: FetchLike;
+        getAppToken: () => Promise<string>;
+        timeoutMs?: number;
+        onFailure?: (detail: { stage: 'token' | 'http' | 'network'; status?: number; code?: string }) => void;
+    },
+    input: {
+        robotCode: string;
+        userId: string;
+        msgKey: DingtalkSendMsgKey;
+        msgParam: Record<string, string>;
+    },
+): Promise<DingtalkSendResult> {
+    if (!input.robotCode || !input.userId) return { ok: false, stage: 'invalid', code: 'missing_target' };
+    let token: string;
+    try {
+        token = await deps.getAppToken();
+    } catch {
+        deps.onFailure?.({ stage: 'token' });
+        return { ok: false, stage: 'token' };
+    }
+    const result = await postJson(deps.fetch, DINGTALK_PROACTIVE_DM_URL, 'POST', {
+        robotCode: input.robotCode,
+        userIds: [input.userId],
+        msgKey: input.msgKey,
+        msgParam: JSON.stringify(input.msgParam),
+    }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
+    const parsed = parseDingtalkSendResponse(result, { checkDmStaffLists: true });
+    if (!parsed.ok && parsed.stage !== 'invalid') {
+        deps.onFailure?.({
+            stage: parsed.stage,
+            ...(parsed.status !== undefined ? { status: parsed.status } : {}),
+            ...(parsed.code ? { code: parsed.code } : {}),
+        });
+    }
+    return parsed;
+}
+
+/** Sends one robot message (`sampleMarkdown` / `sampleImageMsg` / `sampleFile`) to an allowlisted group chat. */
+export async function sendProactiveGroupMessage(
+    deps: {
+        fetch: FetchLike;
+        getAppToken: () => Promise<string>;
+        timeoutMs?: number;
+        onFailure?: (detail: { stage: 'token' | 'http' | 'network'; status?: number; code?: string }) => void;
+    },
+    input: {
+        robotCode: string;
+        openConversationId: string;
+        msgKey: DingtalkSendMsgKey;
+        msgParam: Record<string, string>;
+    },
+): Promise<DingtalkSendResult> {
+    if (!input.robotCode || !input.openConversationId) return { ok: false, stage: 'invalid', code: 'missing_target' };
+    let token: string;
+    try {
+        token = await deps.getAppToken();
+    } catch {
+        deps.onFailure?.({ stage: 'token' });
+        return { ok: false, stage: 'token' };
+    }
+    const result = await postJson(deps.fetch, DINGTALK_GROUP_SEND_URL, 'POST', {
+        robotCode: input.robotCode,
+        openConversationId: input.openConversationId,
+        msgKey: input.msgKey,
+        msgParam: JSON.stringify(input.msgParam),
+    }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
+    const parsed = parseDingtalkSendResponse(result, { checkDmStaffLists: true });
+    if (!parsed.ok && parsed.stage !== 'invalid') {
+        deps.onFailure?.({
+            stage: parsed.stage,
+            ...(parsed.status !== undefined ? { status: parsed.status } : {}),
+            ...(parsed.code ? { code: parsed.code } : {}),
+        });
+    }
+    return parsed;
+}
+
 /**
  * One Markdown message sent by the robot to one member in single chat, without a `sessionWebhook`.
  * It is the way out when a turn outlives its webhook, and it carries every message after the first
@@ -148,39 +352,13 @@ export async function sendProactiveDmMarkdown(
         text: string;
     },
 ): Promise<boolean> {
-    if (!input.robotCode || !input.userId) return false;
-    let token: string;
-    try {
-        token = await deps.getAppToken();
-    } catch {
-        deps.onFailure?.({ stage: 'token' });
-        return false;
-    }
-    const result = await postJson(deps.fetch, DINGTALK_PROACTIVE_DM_URL, 'POST', {
+    const result = await sendProactiveDmMessage(deps, {
         robotCode: input.robotCode,
-        userIds: [input.userId],
+        userId: input.userId,
         msgKey: 'sampleMarkdown',
-        msgParam: JSON.stringify({ title: input.title, text: input.text }),
-    }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
-    if (!result) {
-        deps.onFailure?.({ stage: 'network' });
-        return false;
-    }
-    const body = result.body as { code?: unknown; errcode?: unknown } | null;
-    const errcode = body?.errcode;
-    const hasErrcodeFailure = errcode !== undefined && errcode !== null && errcode !== 0 && errcode !== '0';
-    if (result.status !== 200 || hasErrcodeFailure) {
-        const rawCode = typeof body?.code === 'string'
-            ? body.code
-            : (hasErrcodeFailure ? String(errcode) : undefined);
-        deps.onFailure?.({
-            stage: 'http',
-            status: result.status,
-            ...(rawCode ? { code: rawCode.slice(0, 64) } : {}),
-        });
-        return false;
-    }
-    return true;
+        msgParam: { title: input.title, text: input.text },
+    });
+    return result.ok;
 }
 
 export type AiCardTarget = { isGroup: boolean; conversationId: string; senderStaffId: string; robotCode: string };

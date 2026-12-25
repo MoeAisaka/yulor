@@ -6,11 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
     path: '/session/a', canViewBriefings: true, unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, label: 'Automation' },
-    navigate: vi.fn(), zen: vi.fn(), account: vi.fn(), hub: vi.fn(), inbox: vi.fn(), briefings: vi.fn(),
+    navigate: vi.fn(), zen: vi.fn(), account: vi.fn(), hub: vi.fn(), inbox: vi.fn(), briefings: vi.fn(), stage: null as any,
 }));
 const inert: string[] = [];
+const layouts: Array<(event: any) => void> = [];
 function dom(tag: string) {
-    return React.forwardRef(({ children, testID, onPress, accessibilityLabel, accessibilityState, dataSet, pointerEvents, 'aria-hidden': hidden }: any, ref: any) => {
+    return React.forwardRef(({ children, testID, onPress, accessibilityLabel, accessibilityState, dataSet, pointerEvents, onLayout, 'aria-hidden': hidden }: any, ref: any) => {
+    if (onLayout) layouts.push(onLayout);
     React.useImperativeHandle(ref, () => ({ measureInWindow: (done: any) => done(8, 750, 40, 40), toggleAttribute: (name: string, on: boolean) => { inert.push(`${testID ?? tag}:${name}:${on}`); } }));
     return React.createElement(tag, {
         'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, 'aria-selected': accessibilityState?.selected, 'aria-hidden': hidden, 'data-events': pointerEvents,
@@ -45,6 +47,7 @@ vi.mock('./NavBadge', () => ({
 vi.mock('./NotificationInboxDialog', () => ({ openNotificationInbox: state.inbox }));
 vi.mock('./ScheduledRoutinesDialog', () => ({ openAutomationHub: state.hub }));
 vi.mock('./settings/LmcSettingsDialog', () => ({ openLmcSettings: vi.fn() }));
+vi.mock('./SidebarStageManager', () => ({ SidebarStageManager: (props: any) => { state.stage = props; return React.createElement('div', { 'data-testid': 'stage-manager' }); } }));
 vi.mock('./YulorIcon', () => ({ YulorIcon: dom('i') }));
 vi.mock('./YulorLogoEasterEgg', () => ({ YulorLogoEasterEgg: dom('i') }));
 vi.mock('./YulorTierCard', () => ({ TierAvatar: dom('i') }));
@@ -105,7 +108,7 @@ describe('DesktopNavRail', () => {
         press('rail-inbox-button');
         expect([state.hub.mock.calls, state.inbox.mock.calls]).toEqual([[[]], [[]]]);
         press('rail-account-button');
-        expect(state.account).toHaveBeenCalledWith(expect.objectContaining({ beside: { right: 56, bottom: 790 } }));
+        expect(state.account).toHaveBeenCalledWith(expect.objectContaining({ beside: { right: 64, bottom: 790 } }));
     });
 
     it('opens the sidebar for good in a chat, and only for the visit in the reading room', () => {
@@ -120,6 +123,28 @@ describe('DesktopNavRail', () => {
         press('rail-search');
         expect(state.zen).not.toHaveBeenCalled();
         expect(useDesktopShell.getState()).toMatchObject({ loungeExpanded: true, searchRequests: 2 });
+    });
+
+    it('gives the session thumbnails exactly the room between its two groups of buttons', () => {
+        layouts.length = 0;
+        render();
+        expect(state.stage).toMatchObject({ visible: true, maxHeight: 0 });
+        act(() => layouts.at(-1)!({ nativeEvent: { layout: { height: 412.6 } } }));
+        expect(state.stage.maxHeight).toBe(412);
+        const order = ['rail-automation-button', 'stage-manager', 'rail-inbox-button'].map((id) => [...host.querySelectorAll('[data-testid]')].indexOf($(id)!));
+        expect(order).toEqual([...order].sort((a, b) => a - b));
+        expect($('stage-manager')!.closest('[role="toolbar"], button')).toBeNull();
+        act(() => state.stage.onExpand());
+        expect(state.zen).toHaveBeenLastCalledWith(false);
+        state.path = '/briefings';
+        render();
+        expect(state.stage.visible).toBe(true);
+        state.zen.mockClear();
+        act(() => state.stage.onExpand());
+        expect(state.zen).not.toHaveBeenCalled();
+        expect(useDesktopShell.getState().loungeExpanded).toBe(true);
+        render(false);
+        expect(state.stage.visible).toBe(false);
     });
 
     it('takes no clicks and no Tab stop while the open sidebar covers it', () => {

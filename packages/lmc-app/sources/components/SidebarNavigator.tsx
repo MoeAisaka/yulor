@@ -19,8 +19,8 @@ import { DEFAULT_APP_ZOOM } from '@/hooks/useTauriZoom';
 import { canRouteForward, canUseRouteBack, getNavigatorCanGoBack } from '@/navigation/browserNavigation';
 import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
 import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
-import { DesktopNavRail } from './lmc/DesktopNavRail';
-import { DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './lmc/desktopShell';
+import { DesktopNavRail, RAIL_LOGO_OFFSET } from './lmc/DesktopNavRail';
+import { DESKTOP_LOGO_TOP, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './lmc/desktopShell';
 import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
@@ -153,7 +153,7 @@ export const SidebarNavigator = React.memo(() => {
             {isDesktopLayout && (
                 <DesktopNavRail
                     visible={!showSidebar}
-                    topInset={(Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top) + (isMacTauriShell() ? DESKTOP_HEADER_HEIGHT : 6)}
+                    topInset={(Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top) + (isMacTauriShell() ? DESKTOP_HEADER_HEIGHT : DESKTOP_LOGO_TOP - RAIL_LOGO_OFFSET)}
                     bottomInset={safeArea.bottom}
                 />
             )}

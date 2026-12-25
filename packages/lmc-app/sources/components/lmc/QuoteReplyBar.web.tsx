@@ -18,11 +18,15 @@ import { writePlainTextToClipboard, writeRichTextToClipboard } from '@/utils/lmc
 import { showToast } from './Toast';
 import { useWorkspaceBus } from './workspaceBusStore';
 import { lmcColors } from './lmcColors';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { openDingtalkForwardForMessage } from './dingtalk/dingtalkForwardController';
 
 interface SelectionSnapshot extends ExtractedSelection {
     left: number;
     top: number;
     isAgentMessage: boolean;
+    /** The reply the selection starts in. */
+    messageId?: string;
 }
 
 interface ImageExportJob {
@@ -69,6 +73,7 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const canForward = useCurrentLmcAccount().dingtalkForward;
     const [selection, setSelection] = React.useState<SelectionSnapshot | null>(null);
     const [barState, setBarState] = React.useState<'entering' | 'open' | 'closing'>('entering');
     const [canReposition, setCanReposition] = React.useState(false);
@@ -233,7 +238,7 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                 || isCoarsePointer
                 || (window.innerWidth < 768 && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
             const rawEstimatedWidth = isAgentMessage
-                ? (props.allowSideAsk ? 428 : 332)
+                ? (props.allowSideAsk ? 428 : 332) + (canForward && anchorHost.dataset.lmcMessageId ? 96 : 0)
                 : 226;
             const estimatedWidth = Math.min(rawEstimatedWidth, Math.max(180, window.innerWidth - 16));
             let touchDock: { topSafeEdge: number; bottomSafeEdge: number; selectionClearance: number } | undefined;
@@ -264,6 +269,7 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                 left: pos.left,
                 top: pos.top,
                 isAgentMessage,
+                messageId: anchorHost.dataset.lmcMessageId,
             });
         };
 
@@ -333,7 +339,7 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
             document.removeEventListener('scroll', onScroll, true);
             document.removeEventListener('keydown', onKeyDown);
         };
-    }, [props.sessionId, props.allowSideAsk, dismissBar, showBar]);
+    }, [props.sessionId, props.allowSideAsk, canForward, dismissBar, showBar]);
 
     if (typeof document === 'undefined') return null;
 
@@ -453,6 +459,13 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
             useWorkspaceBus.getState().askInSideChat(props.sessionId, quoted);
         }
         clearDomSelection();
+    };
+
+    const onForward = () => {
+        if (!selection?.messageId) return;
+        const { messageId, markdown, plainText } = selection;
+        clearDomSelection();
+        openDingtalkForwardForMessage(props.sessionId, messageId, { excerpt: markdown.trim() || plainText });
     };
 
     const btnStyle: React.CSSProperties = {
@@ -620,6 +633,17 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                                         >
                                             <Ionicons name="git-branch-outline" size={14} color={theme.colors.textSecondary} />
                                             <span>{t('lmc.workspace.quoteSideAsk')}</span>
+                                        </button>
+                                    )}
+                                    {canForward && selection.messageId && (
+                                        <button
+                                            type="button"
+                                            data-testid="selection-dingtalk-forward-button"
+                                            onClick={onForward}
+                                            style={btnStyle}
+                                        >
+                                            <Ionicons name="paper-plane-outline" size={14} color={theme.colors.text} />
+                                            <span>{t('dingtalk.forward.action')}</span>
                                         </button>
                                     )}
                                 </>

@@ -167,6 +167,19 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         },
     },
     {
+        id: 'dingtalk-forward', category: 'quickstart', audience: 'all', icon: 'paper-plane-outline',
+        title: { zh: '回复气泡一键发到钉钉', en: 'Forward replies to DingTalk' },
+        summary: { zh: '在任意助手回复下方点「发到钉钉」，或划词选中段落直接转给同事、自己或已接入机器人的群聊，连同外网可读文件一起送达。', en: 'Press Send to DingTalk under any assistant reply, or select a passage to forward formatted text and external-network-readable files to colleagues, yourself, or bot-connected groups.' },
+        steps: {
+            zh: ['在启用企业钉钉机器人的中心里，点回复气泡底部的「发到钉钉」按钮，或在划词浮条里点「发到钉钉」。', '点顶部「发给自己」或「最近发送」快速选中对象，也可按姓名、部门或群名搜索并多选同事与群聊。', '按需切换「整条回复」「选中段落」或「仅文件」，可编辑正文、勾选附件并补充一句留言，发送前可切换到钉钉效果预览。', '确认发送后，表格会自动转为手机易读排版，图片与文件会直接上传为钉钉原生图片或文件，离开公司网络也能打开；气泡下方会保留发送回执并支持一键重试失败对象。'],
+            en: ['On servers with the company DingTalk robot enabled, press Send to DingTalk below any reply bubble or from the text-selection bar.', 'Pick Send to myself or a recent recipient at the top, or search and multi-select colleagues and bot-connected groups.', 'Switch between Full reply, Selected excerpt, or Files only, edit the text, choose attachments, add an optional note, and preview how it will read in DingTalk.', 'Once sent, Markdown tables are adapted for mobile reading and attached files are delivered as native DingTalk images or files readable outside the office LAN; delivery receipts stay under the bubble with one-click retry for failed recipients.'],
+        },
+        tips: {
+            zh: ['仅展示已接入 Yulor 机器人的群聊；文本、CSV、SQL 等非 Office/PDF 文件会自动打包为 `.zip` 投递以确保外网可直接打开。', '若检测到保密、凭据、财务或手机号等敏感提示，发送前会要求二次确认，且转发不会自动扩大 Yulor 内部查看权限。'],
+            en: ['Only groups connected to a Yulor robot appear in the group list; non-Office/PDF text files such as `.md`, `.csv`, or `.sql` are automatically packed as `.zip` so they open outside the office network.', 'When sensitive hints (restricted marks, credentials, financial details, or phone numbers) are detected, an explicit confirmation check is required before sending, and forwarding never widens Yulor internal permissions.'],
+        },
+    },
+    {
         id: 'files-review', category: 'quickstart', audience: 'all', icon: 'document-text-outline',
         title: { zh: '文件交付、代码阅读与改动审查', en: 'Files, code reading and reviewing changes' },
         summary: { zh: '生成的文件以卡片交付，改动可以逐个文件查看，不用离开会话。', en: 'Finished files arrive as cards and every change can be read without leaving the session.' },
@@ -196,8 +209,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             en: ['Open the session menu, choose Collaboration… and make this session the controller. It is now a hub.', 'Ask the hub to start a worker, or link an existing session on the same page.', 'The hub hands out tasks, waits for reports and checks each one. You follow progress there.', 'For important changes, ask for a review by a different model.'],
         },
         tips: {
-            zh: ['小改动直接在一个会话里做更快，任务能真正并行时再用中枢。', '你的会话默认能感知彼此在做什么，并提示同一文件夹的冲突；可在「设置 → 通用与对话」关闭，单个会话也能在会话菜单里设为私密隔离。'],
-            en: ['Small changes are quicker in one session. Use a hub when work can really run in parallel.', 'Your sessions are aware of each other and flag work in the same folder. Turn this off in Settings → General & Chat, or keep one session private from its menu.'],
+            zh: ['小改动直接在一个会话里做更快，任务能真正并行时再用中枢。', '中枢会话顶部栏的「执行节点编排胶囊」实时汇总运行中、休眠中与已挂载定时巡检的节点，点开即可一键跳转、分屏或停止，不遮挡对话正文；左侧栏收起后是 64px 竖栏，中间的会话缩略图悬停即可速览并切换会话。', '你的会话默认能感知彼此在做什么，并提示同一文件夹的冲突；可在「设置 → 通用与对话」关闭，单个会话也能在会话菜单里设为私密隔离。'],
+            en: ['Small changes are quicker in one session. Use a hub when work can really run in parallel.', 'The Hub Orchestration Capsule in the top session header shows live, sleeping, and routine-bound workers so you can jump, split-view, or stop without covering chat text; collapse the sidebar to a 64px rail and hover over its session thumbnails to look through and switch sessions.', 'Your sessions are aware of each other and flag work in the same folder. Turn this off in Settings → General & Chat, or keep one session private from its menu.'],
         },
     },
     {
@@ -240,7 +253,20 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             zh: ['点侧栏的「自动化中心」，切到「定时巡检」，再点「新建任务」。', '选择目标会话，写好要执行的指令。', '选择周期：每 N 分钟、每天、工作日或 Cron 表达式，并确认时区。', '保存后可以先点「立即执行」试一次。'],
             en: ['Open Automation in the sidebar, switch to Routines, then press New routine.', 'Choose the session and write the instruction to run.', 'Choose every N minutes, daily, weekdays or a cron expression, and check the time zone.', 'After saving, press Run now to try it once.'],
         },
-        tips: { zh: ['任务保存在服务端，页面关闭后仍会触发，但运行会话的设备需要在线。'], en: ['Routines live on the server and run with the page closed, but the session’s device must be online.'] },
+        tips: { zh: ['任务保存在服务端，页面关闭后仍会触发，但运行会话的设备需要在线。', '默认开启「独立执行节点」模式：定时巡检在隔离节点里自动唤醒执行，完成后把一行结论回传中枢会话并自动休眠释放资源，不打断你的日常对话。'], en: ['Routines live on the server and run with the page closed, but the session’s device must be online.', 'By default, routines run in Isolated worker mode: an isolated worker wakes on schedule, reports a concise one-line summary back to the Hub session, and auto-sleeps without interrupting your chat.'] },
+    },
+    {
+        id: 'reading-room', category: 'autonomy', audience: 'all', icon: 'newspaper-outline',
+        title: { zh: 'Yulor 阅览室', en: 'Yulor Reading Room' },
+        summary: { zh: '面向管理员与受邀高管的杂志式周报阅览空间，一眼掌握团队进展、数字员工战报并随时发问。', en: 'An editorial briefing lounge for administrators and granted executives to browse visual weekly editions, digital staff showcases, and ask follow-up questions directly.' },
+        steps: {
+            zh: ['管理员或已授权高管可在左侧 64px 导航栏点「Yulor 阅览室」进入，高管账号打开首页时也会默认直达。', '顶部问答栏可直接向 AI 发问并顺滑进入会话；下方按刊期浏览封面、按月份或关键词检索过刊，点开进入全屏缩放阅读。', '想回到日常工作台时，点右上角「退出阅览」即可返回上一个工作页面或最近活跃会话。'],
+            en: ['Administrators and granted executives can open Yulor Reading Room from the 64px left rail; executive accounts also land there by default.', 'Ask a question from the top bar to start a chat right away, browse or filter editions by month and keyword below, and open any issue in the fullscreen zoom reader.', 'Press Exit reading in the top right anytime to return to your previous page or latest active chat.'],
+        },
+        tips: {
+            zh: ['管理员可在阅览室顶部的「发布与管理」上传封面与多页长图、管理草稿与查看已读名单，并在成员治理里为指定高管开启阅览室权限。'],
+            en: ['Admins can upload covers and multi-page spreads, manage drafts, and check reader lists under Publish & manage, and grant Reading Room access to executives in member governance.'],
+        },
     },
     {
         id: 'review-queue', category: 'autonomy', audience: 'all', formFactor: 'phone', icon: 'file-tray-full-outline', action: 'review_queue',

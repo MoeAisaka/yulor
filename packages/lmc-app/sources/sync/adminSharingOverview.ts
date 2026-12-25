@@ -29,6 +29,8 @@ export interface AdminSharingOverviewState {
     effectivePolicy: EffectiveMemberPolicy | null;
     /** True only while an admin has DingTalk sign-in switched on. */
     dingtalkLogin: boolean;
+    /** True only while DingTalk sign-in and the company robot are active for reply forwarding. */
+    dingtalkForward: boolean;
     /** True only while an admin has OpenID Connect sign-in switched on. */
     oidcLogin: boolean;
     /** Signed in but waiting for an administrator to assign permissions (server refuses everything else). */
@@ -51,6 +53,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     canViewBriefings: false,
     effectivePolicy: null,
     dingtalkLogin: false,
+    dingtalkForward: false,
     oidcLogin: false,
     approvalPending: false,
     hasOtherAccounts: false,
@@ -159,6 +162,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             canViewBriefings,
             effectivePolicy: normalizedPolicy,
             dingtalkLogin: meRes.capabilities?.dingtalkLogin === true,
+            dingtalkForward: meRes.capabilities?.dingtalkForward === true,
             oidcLogin: meRes.capabilities?.oidcLogin === true,
             approvalPending: me.role !== 'admin' && me.approvalPending === true,
             hasOtherAccounts,
@@ -295,6 +299,7 @@ export function useCurrentLmcAccount() {
         executiveBriefing: overview.executiveBriefing,
         canViewBriefings: overview.canViewBriefings,
         dingtalkLogin: overview.dingtalkLogin,
+        dingtalkForward: overview.dingtalkForward,
         oidcLogin: overview.oidcLogin,
         approvalPending: overview.approvalPending,
         showQuota,

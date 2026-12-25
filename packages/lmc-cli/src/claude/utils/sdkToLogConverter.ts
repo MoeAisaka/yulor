@@ -36,6 +36,7 @@ function getGitBranch(cwd: string): string | undefined {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'ignore'],
             windowsHide: true,
+            timeout: 3000,
         }).trim()
         return branch || undefined
     } catch {

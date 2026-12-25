@@ -34,6 +34,7 @@ import { parseLocalCommandMessage, isUserSlashCommandEcho, isBlankUserText } fro
 import { LongPressCopyable } from './LongPressCopyable';
 import { MessageCopyButton } from './MessageCopyButton';
 import { MessageRichTextCopyButton } from './MessageRichTextCopyButton';
+import { MessageDingtalkForwardButton, MessageDingtalkReceipts } from './MessageDingtalkForwardButton';
 import { MessageImageCopyButton } from './MessageImageCopyButton';
 import { useMessageFlavor } from './MessageEngineContext';
 import { isHandoffDelivery } from '@/sync/engineHandoff';
@@ -686,6 +687,7 @@ function AgentTextBlock(props: {
               lmcAgentMessage: 'true',
               lmcSelectableMessage: 'true',
               lmcSessionId: props.sessionId,
+              lmcMessageId: props.message.id,
               ...(isStreaming ? { lmcAgentStream: 'true' } : {}),
             },
           }
@@ -701,9 +703,12 @@ function AgentTextBlock(props: {
         <MessageCopyButton text={props.copyText} />
         <MessageRichTextCopyButton text={props.copyText} />
         <MessageImageCopyButton text={props.copyText} sessionId={props.sessionId} />
+        <MessageDingtalkForwardButton sessionId={props.sessionId} messageId={props.message.id} text={props.copyText} />
         <MessageBranchButton sessionId={props.sessionId} messageId={props.message.id} />
         {timestampNode}
       </View> : null}
+      {/* Also under a reply in the middle of a turn: an excerpt can be sent from any of them. */}
+      <MessageDingtalkReceipts sessionId={props.sessionId} messageId={props.message.id} />
     </View>
   );
 }

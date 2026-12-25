@@ -77,6 +77,10 @@ import { dingtalkConfigView, rememberDingtalkAllowedGroupName, resolveDingtalkRu
 import { prismaDingtalkRepo } from './access/dingtalk/repo';
 import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
+import { registerDingtalkForwardRoutes } from './access/dingtalk/forwardRoutes';
+import type { DingtalkMediaFetchLike } from './access/dingtalk/botReply';
+import { readableFile } from './access/resources';
+import { readableSession } from './access/sessions';
 import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
 import { sendProactiveDmMarkdown } from './access/dingtalk/botReply';
 import { getActiveBotTurnChannel } from './access/dingtalk/botTurnAttribution';
@@ -392,6 +396,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         accounts: accountsService,
         extraCapabilities: (): Record<string, true> => ({
             ...(dingtalk.active() ? { dingtalkLogin: true as const } : {}),
+            ...(multiAccountEnabled() && dingtalk.active() && resolveDingtalkRuntime().botActive ? { dingtalkForward: true as const } : {}),
             ...(oidc.active() ? { oidcLogin: true as const } : {}),
         }),
     });
@@ -1527,6 +1532,134 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             await db.lmcAccessAudit.create({ data: { actorId: entry.actorId, targetId: entry.targetId, kind: 'account', action: entry.action, ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}) } });
         },
         sessionCookie: (token: string) => cookie(token, 30 * 86400),
+    });
+    registerDingtalkForwardRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        multiAccountEnabled,
+        fetch: fetch as unknown as DingtalkMediaFetchLike,
+        companyChannel: () => {
+            const runtime = resolveDingtalkRuntime();
+            if (!runtime.botActive || !runtime.credentials) return null;
+            const credentials = runtime.credentials;
+            return {
+                robotCode: credentials.appKey,
+                corpId: credentials.corpId,
+                getAppToken: () => dingtalkClientFor(credentials).getAppToken(),
+                allowGroup: runtime.botAllowGroup,
+                allowedGroups: runtime.botAllowedGroups.map((cid) => ({
+                    conversationId: cid,
+                    label: runtime.botAllowedGroupNames[cid] || `钉钉群 ${cid.slice(0, 12)}`,
+                })),
+            };
+        },
+        personalChannel: async (accountId: string) => {
+            const access = await personalBotAccess(accountId).catch(() => null);
+            if (!access?.enabled || access.approvalPending || !access.personalBot) return null;
+            const runtime = personalBotStore.runtime(accountId, true);
+            if (!runtime.botActive || !runtime.credentials) return null;
+            const credentials = runtime.credentials;
+            return {
+                robotCode: credentials.appKey,
+                corpId: credentials.corpId,
+                getAppToken: () => personalBotAppTokenFor(credentials),
+                allowGroup: runtime.botAllowGroup,
+                allowedGroups: runtime.botAllowedGroups.map((cid) => ({
+                    conversationId: cid,
+                    label: runtime.botAllowedGroupNames[cid] || `个人机器人群 ${cid.slice(0, 12)}`,
+                })),
+            };
+        },
+        loadActor: async (accountId: string, corpId: string | null) => {
+            const acct = await db.account.findUnique({
+                where: { id: accountId },
+                select: { id: true, role: true, enabled: true, username: true, firstName: true, lastName: true },
+            });
+            if (!acct) return null;
+            const role = (multiAccountEnabled() ? acct.role : 'admin') as AccountRole;
+            const approvalPending = role !== 'admin' && memberPolicyStore.isApprovalPending(acct.id);
+            const botAccess = resolveDingtalkBotAccess(role, memberPolicyStore.getDingtalkBotAccess(acct.id));
+            const [binding, depts] = await Promise.all([
+                db.lmcDingtalkBinding.findUnique({
+                    where: { accountId: acct.id },
+                    select: { corpId: true, userId: true, offboardedAt: true },
+                }),
+                resolveAccountDepartments([acct.id]).catch(() => null),
+            ]);
+            const validBinding = Boolean(
+                binding
+                && !binding.offboardedAt
+                && binding.userId
+                && (!corpId || binding.corpId === corpId),
+            );
+            const fullName = [acct.firstName, acct.lastName]
+                .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                .join(' ')
+                .trim();
+            return {
+                id: acct.id,
+                role,
+                enabled: acct.enabled,
+                approvalPending,
+                displayName: fullName || acct.username?.trim() || acct.id.slice(0, 8),
+                department: depts?.get(acct.id)?.topDeptName ?? null,
+                companyBotAllowed: botAccess.companyBot,
+                personalBotAllowed: botAccess.personalBot,
+                dingtalkUserId: validBinding ? binding!.userId : null,
+                dingtalkCorpId: validBinding ? binding!.corpId : null,
+            };
+        },
+        listColleagues: async (corpId: string) => {
+            const bindings = await db.lmcDingtalkBinding.findMany({
+                where: { corpId, offboardedAt: null },
+                include: {
+                    account: {
+                        select: { id: true, role: true, enabled: true, username: true, firstName: true, lastName: true, avatar: true },
+                    },
+                },
+                take: 1000,
+            });
+            const activeRows = bindings.filter((row) =>
+                row.account.enabled
+                && (row.account.role === 'admin' || !memberPolicyStore.isApprovalPending(row.account.id)),
+            );
+            const depts = await resolveAccountDepartments(activeRows.map((row) => row.account.id)).catch(() => null);
+            return activeRows.map((row) => {
+                const acct = row.account;
+                const fullName = [acct.firstName, acct.lastName]
+                    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                    .join(' ')
+                    .trim();
+                const avatarObj = acct.avatar && typeof acct.avatar === 'object'
+                    ? (acct.avatar as { path?: unknown; url?: unknown })
+                    : null;
+                const avatarUrl = typeof avatarObj?.path === 'string' && avatarObj.path.trim()
+                    ? getPublicUrl(avatarObj.path.trim())
+                    : (typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null);
+                return {
+                    accountId: acct.id,
+                    username: acct.username?.trim() || null,
+                    displayName: fullName || acct.username?.trim() || acct.id.slice(0, 8),
+                    department: depts?.get(acct.id)?.topDeptName ?? null,
+                    avatarUrl,
+                    dingtalkUserId: row.userId,
+                };
+            });
+        },
+        canReadSession: async (accountId: string, sessionId: string) => Boolean(await readableSession(accountId, sessionId, 'web')),
+        canReadFile: async (accountId: string, assetId: string) => Boolean(await readableFile(accountId, assetId, 'web')),
+        audit: async (entry) => {
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: entry.actorId,
+                    targetId: entry.targetId,
+                    kind: 'session',
+                    action: entry.action,
+                    ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}),
+                },
+            });
+        },
+        log: (message: string) => console.warn(message),
     });
     dingtalk.reconcileScheduler();
     dingtalkBot.reconcile();

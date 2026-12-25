@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { settingsDefaults } from '@/sync/settings';
 import { localSettingsDefaults } from '@/sync/localSettings';
+import { SIDEBAR_MOTION_CSS } from '@/utils/sidebarMotion.web';
 
 const sourcesDir = resolve(__dirname, '..');
 
@@ -32,11 +33,28 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(navigatorSrc).toContain('left: DESKTOP_NAV_RAIL_WIDTH');
     });
 
-    it('keeps the open sidebar to one header button, and the message box right above the account', () => {
+    it('keeps every destination in the brand row, so the list below starts right after the search field', () => {
         const source = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
         const brandRow = source.slice(source.indexOf('<View style={styles.brandRow}>'), source.indexOf('<SessionSearchRow'));
-        expect(brandRow.match(/<Pressable/g)).toHaveLength(1);
-        expect(source).toMatch(/testID="sidebar-inbox-button"[^\n]*\n(?:[^\n]*\n){1,8}?\s*\/><\/View>\s*<View[^\n]*accountCardRef/);
+        const ids = [...brandRow.matchAll(/testID="([^"]+)"/g)].map((match) => match[1]);
+        expect(ids).toEqual(['sidebar-inbox-button', 'sidebar-automation-button', 'sidebar-briefings-button', 'sidebar-toggle-button']);
+        expect(brandRow).toMatch(/\{canViewBriefings \? \(\s*<BrandAction\s*testID="sidebar-briefings-button"/);
+        const rest = source.slice(source.indexOf('<SessionSearchRow'));
+        // The only rows left are the two the native app cannot reach from an account menu.
+        expect(rest).toMatch(/Platform\.OS !== 'web' \? \(\s*<View style=\{styles\.navRows\}>/);
+        expect([...rest.matchAll(/<SidebarNavRow testID="([^"]+)"/g)].map((match) => match[1])).toEqual(['sidebar-reflect-button', 'sidebar-wiki-button']);
+    });
+
+    it('puts the logo on one spot in both states, and never slides the rail', () => {
+        const sidebar = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
+        const navigator = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
+        const rail = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
+        expect(sidebar).toContain('paddingLeft: DESKTOP_LOGO_LEFT - CONTAINER_PADDING - CARD_BORDER - CARD_PADDING_LEFT');
+        expect(sidebar).toContain('topInset + DESKTOP_LOGO_TOP -');
+        expect(navigator).toContain('DESKTOP_LOGO_TOP - RAIL_LOGO_OFFSET');
+        expect(rail).not.toContain('borderRightWidth');
+        for (const rule of SIDEBAR_MOTION_CSS.match(/\[data-lmc-nav-rail[^\]]*\]\{[^}]*\}/g)!) expect(rule).not.toContain('transform');
+        expect(SIDEBAR_MOTION_CSS).toContain('[data-lmc-sidebar-panel="collapsed"] [data-lmc-brand-logo]{visibility:hidden');
     });
 
     it('gives the phone drawer to phones only', () => {

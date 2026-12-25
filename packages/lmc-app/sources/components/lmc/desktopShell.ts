@@ -11,7 +11,11 @@ import { runSidebarTransition } from '@/utils/sidebarMotion';
 import { resolveDesktopSidebarWidth } from './sidebarMetrics';
 
 /** What the collapsed sidebar leaves on screen. */
-export const DESKTOP_NAV_RAIL_WIDTH = 56;
+export const DESKTOP_NAV_RAIL_WIDTH = 64;
+export const DESKTOP_LOGO_SIZE = 26;
+/** The logo stands on this one spot, from the window's left edge and the top safe area, whether the sidebar is open or not. */
+export const DESKTOP_LOGO_LEFT = (DESKTOP_NAV_RAIL_WIDTH - DESKTOP_LOGO_SIZE) / 2;
+export const DESKTOP_LOGO_TOP = 22;
 const NATIVE_SIDEBAR_WIDTH = 360;
 
 interface DesktopShellState {
