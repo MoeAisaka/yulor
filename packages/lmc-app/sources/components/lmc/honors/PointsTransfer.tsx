@@ -1,7 +1,9 @@
 import * as React from 'react';
-import { Platform, ScrollView, TextInput, View } from 'react-native';
+import { Animated, Easing, Platform, ScrollView, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { BusySlot } from '@/components/ui/BusySlot';
+import { touchSlop, uiDangerSolid, uiHeight, uiSettingsFont } from '@/components/ui/tokens';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -21,6 +23,7 @@ import { honorCopy, honorZh, type HonorCopy } from './honorCopy';
 import { MemberFramedAvatar } from './MemberFramedAvatar';
 
 const QUICK_AMOUNTS = [100, 300, 500] as const;
+export const GIFT_CONFIRM_TIMEOUT_MS = 5_000;
 
 /** Digits only, so a pasted "1,000 pts" still reads as an amount and a decimal or minus never slips in. */
 export function parsePoints(text: string): number {
@@ -64,6 +67,7 @@ export function PointsTransferDialog({ onClose }: { onClose?: () => void }) {
     const [amountText, setAmountText] = React.useState('');
     const [note, setNote] = React.useState('');
     const [confirming, setConfirming] = React.useState(false);
+    const [confirmCycle, setConfirmCycle] = React.useState(0);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
     const [ledger, setLedger] = React.useState<HonorPointsLedgerEntry[] | null>(null);
@@ -95,10 +99,22 @@ export function PointsTransferDialog({ onClose }: { onClose?: () => void }) {
     const ready = Boolean(recipient) && amount >= rules.minAmount && !problem;
     // A changed draft is a new question.
     React.useEffect(() => { setConfirming(false); }, [recipientId, amountText]);
+    // Second-step confirmation automatically expires after 5 seconds unless clicked or in flight.
+    React.useEffect(() => {
+        if (!confirming || busy) return;
+        const timer = setTimeout(() => {
+            if (mounted.current) setConfirming(false);
+        }, GIFT_CONFIRM_TIMEOUT_MS);
+        return () => clearTimeout(timer);
+    }, [confirming, busy, confirmCycle]);
 
     const send = async () => {
         if (busy || !ready || !recipient) return;
-        if (!confirming) { setConfirming(true); return; }
+        if (!confirming) {
+            setConfirmCycle((c) => c + 1);
+            setConfirming(true);
+            return;
+        }
         setBusy(true);
         setError(null);
         try {
@@ -180,14 +196,14 @@ export function PointsTransferDialog({ onClose }: { onClose?: () => void }) {
                 <TextInput testID="points-transfer-note" value={note} onChangeText={(value) => setNote(value.slice(0, 80))} maxLength={80} placeholder={copy.giftNote} accessibilityLabel={copy.giftNote} placeholderTextColor={colors.textSecondary} editable={!busy} style={input} />
                 {error ? <Text testID="points-transfer-error" accessibilityRole="alert" style={{ ...meta, color: tokens.tones.danger.fg }}>{error}</Text> : null}
                 <View style={{ gap: 6 }}>
-                    {confirming ? <Text testID="points-transfer-confirm-hint" style={meta}>{copy.giftConfirmHint}</Text> : null}
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                        <SettingsButton
+                    {confirming && recipient ? <Text testID="points-transfer-confirm-hint" style={meta}>{copy.giftConfirmHint(amount, recipient.displayName)}</Text> : null}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                        <ConfirmGiftButton
                             testID="points-transfer-send"
-                            size="sm"
-                            variant="primary"
-                            icon={confirming ? undefined : 'gift-outline'}
-                            label={confirming && recipient ? copy.giftConfirm(amount, recipient.displayName) : copy.giftSubmit}
+                            label={confirming ? copy.giftConfirm : copy.giftSubmit}
+                            confirming={confirming}
+                            confirmCycle={confirmCycle}
+                            minWidth={zh ? 92 : 108}
                             loading={busy}
                             disabled={!ready || busy}
                             onPress={() => { void send(); }}
@@ -203,6 +219,145 @@ export function PointsTransferDialog({ onClose }: { onClose?: () => void }) {
                 </View>
             </ScrollView>
         </UtilityDialog>
+    );
+}
+
+function ConfirmCountdownBar({ durationMs, trackColor, fillColor }: { durationMs: number; trackColor: string; fillColor: string }) {
+    const isWeb = Platform.OS === 'web';
+    const [draining, setDraining] = React.useState(false);
+    const nativeProgress = React.useRef<Animated.Value | null>(null);
+    if (!isWeb && !nativeProgress.current) nativeProgress.current = new Animated.Value(1);
+
+    React.useEffect(() => {
+        if (isWeb) {
+            if (typeof requestAnimationFrame !== 'function') { setDraining(true); return; }
+            let raf2 = 0;
+            const raf1 = requestAnimationFrame(() => {
+                raf2 = requestAnimationFrame(() => setDraining(true));
+            });
+            return () => {
+                cancelAnimationFrame(raf1);
+                if (raf2) cancelAnimationFrame(raf2);
+            };
+        }
+        const value = nativeProgress.current;
+        if (!value) return;
+        value.setValue(1);
+        const anim = Animated.timing(value, {
+            toValue: 0,
+            duration: durationMs,
+            easing: Easing.linear,
+            useNativeDriver: false,
+        });
+        anim.start();
+        return () => anim.stop();
+    }, [durationMs, isWeb]);
+
+    return (
+        <View
+            testID="points-transfer-confirm-progress"
+            pointerEvents="none"
+            style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: trackColor }}
+        >
+            {isWeb ? (
+                <View
+                    style={{
+                        height: '100%',
+                        width: '100%',
+                        backgroundColor: fillColor,
+                        transform: draining ? 'scaleX(0)' as any : 'scaleX(1)' as any,
+                        ...( { transformOrigin: 'left center', transition: draining ? `transform ${durationMs}ms linear` : 'none' } as any ),
+                    }}
+                />
+            ) : (
+                <Animated.View
+                    style={{
+                        height: '100%',
+                        backgroundColor: fillColor,
+                        width: nativeProgress.current!.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }),
+                    }}
+                />
+            )}
+        </View>
+    );
+}
+
+function ConfirmGiftButton({
+    label,
+    confirming,
+    confirmCycle,
+    minWidth,
+    disabled,
+    loading,
+    onPress,
+    testID,
+}: {
+    label: string;
+    confirming: boolean;
+    confirmCycle: number;
+    minWidth: number;
+    disabled: boolean;
+    loading: boolean;
+    onPress: () => void;
+    testID: string;
+}) {
+    const tokens = useSettingsTokens();
+    const dangerSolid = uiDangerSolid(tokens.theme);
+    const bg = confirming ? dangerSolid.bg : tokens.accent;
+    const fg = confirming ? dangerSolid.fg : tokens.onAccent;
+    const text = (
+        <Text
+            numberOfLines={1}
+            style={{
+                ...uiSettingsFont.meta,
+                color: fg,
+                ...Typography.default('semiBold'),
+                ...(Platform.OS === 'web' ? ({ whiteSpace: 'nowrap' } as any) : {}),
+            }}
+        >
+            {label}
+        </Text>
+    );
+
+    return (
+        <Pressable
+            testID={testID}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            disabled={disabled || loading}
+            onPress={onPress}
+            hitSlop={touchSlop(uiHeight.sm, uiHeight.lg)}
+            style={({ pressed }) => ({
+                position: 'relative',
+                overflow: 'hidden',
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 4,
+                minWidth,
+                minHeight: uiHeight.sm,
+                paddingHorizontal: 12,
+                paddingVertical: 4,
+                borderRadius: tokens.radius.control,
+                borderWidth: 1,
+                borderColor: bg,
+                backgroundColor: bg,
+                opacity: disabled || loading ? 0.5 : pressed ? 0.8 : 1,
+                flexShrink: 0,
+                ...(Platform.OS === 'web' ? ({ transition: 'background-color 140ms ease, border-color 140ms ease' } as any) : {}),
+            })}
+        >
+            {!confirming ? <BusySlot busy={loading} color={fg}><Ionicons name="gift-outline" size={13} color={fg} /></BusySlot> : null}
+            {!confirming ? text : <BusySlot busy={loading} color={fg}>{text}</BusySlot>}
+            {confirming && !loading ? (
+                <ConfirmCountdownBar
+                    key={confirmCycle}
+                    durationMs={GIFT_CONFIRM_TIMEOUT_MS}
+                    trackColor={dangerSolid.track}
+                    fillColor={dangerSolid.fill}
+                />
+            ) : null}
+        </Pressable>
     );
 }
 

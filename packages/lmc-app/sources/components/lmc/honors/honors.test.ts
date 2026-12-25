@@ -15,7 +15,10 @@ const points = vi.hoisted(() => ({ toast: vi.fn(), versions: vi.fn(), rollback: 
 const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn(), buyTitle: vi.fn(), buyBanner: vi.fn(), buyBubble: vi.fn(), zoomImage: vi.fn(), picked: null as any }));
 
 vi.mock('react-native', () => ({
-    ActivityIndicator: 'ActivityIndicator', Image: 'Image', TextInput: 'TextInput', View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 390, height: 800 }),
+    ActivityIndicator: 'ActivityIndicator',
+    Animated: { Value: class { setValue() {} interpolate() { return '100%'; } }, View: 'AnimatedView', timing: () => ({ start: () => {}, stop: () => {} }) },
+    Easing: { linear: (v: number) => v },
+    Image: 'Image', TextInput: 'TextInput', View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 390, height: 800 }),
 }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: { dark: false, colors: { surface: 'white', surfaceHigh: 'gainsboro', divider: 'silver', text: 'black', textSecondary: 'gray', textDestructive: 'red' } } }),
@@ -27,7 +30,14 @@ vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en' }));
 vi.mock('@/modal', () => ({ Modal: { show: spies.show } }));
-vi.mock('@/components/ui/tokens', () => ({ lmcElevation: () => ({}) }));
+vi.mock('@/components/ui/tokens', () => ({
+    lmcElevation: () => ({}),
+    touchSlop: () => 0,
+    uiHeight: { sm: 28, md: 32, lg: 44 },
+    uiSettingsFont: { meta: { fontSize: 12, lineHeight: 16 } },
+    uiDangerSolid: () => ({ bg: 'crimson', fg: 'white', track: 'black', fill: 'white' }),
+}));
+vi.mock('@/components/ui/BusySlot', () => ({ BusySlot: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../lmcColors', () => ({ lmcColors: () => ({ brand: 'blue', brandInk: 'navy', subtle: 'whitesmoke' }) }));
 vi.mock('@/sync/apiLeaderboard', () => ({ toggleLeaderboardCheer: spies.cheer }));
 vi.mock('@/sync/apiHonors', async (load) => ({
@@ -91,7 +101,7 @@ import { MyWorkshopPanel, WorkshopReviewQueue, workshopRoyaltyTerms, workshopTot
 import { honorCopy } from './honorCopy';
 import { MemberMiniProfileCard } from './MemberMiniProfileCard';
 import { HonorNameBadge, ProfileBannerHeader, ProfileHonorBlock } from './LeaderboardHonors';
-import { giftProblem, parsePoints, pointsText, PointsTransferDialog, wasRefused } from './PointsTransfer';
+import { GIFT_CONFIRM_TIMEOUT_MS, giftProblem, parsePoints, pointsText, PointsTransferDialog, wasRefused } from './PointsTransfer';
 import { awaitsWorkshopReview, revisionInReview, VersionChip, withWorkshopSnapshot, WorkshopVersionsDialog } from './WorkshopVersions';
 import { computePointsTransferTax, DEFAULT_POINTS_TRANSFER_RULES } from '@/sync/apiHonors';
 
@@ -1152,7 +1162,7 @@ describe('points transfer', () => {
         await settle();
         const node = (id: string) => byId(tree, id)[0];
         return {
-            tree, node,
+            tree, node, maybe: node,
             press: (id: string) => act(async () => { await node(id).props.onPress(); }),
             type: (id: string, value: string) => act(async () => { node(id).props.onChangeText(value); }),
             members: () => tree.root.findAll((n: any) => typeof n.type === 'string' && /^points-transfer-member-/.test(n.props.testID ?? '')).map((n: any) => n.props.testID.slice(23)),
@@ -1196,10 +1206,13 @@ describe('points transfer', () => {
         await ui.type('points-transfer-note', '  Thanks!  ');
         await ui.press('points-transfer-send');
         expect(points.transfer).not.toHaveBeenCalled();
-        expect(send().label).toBe('Confirm: 300 pts to Bo');
+        expect(send().accessibilityLabel).toBe('Confirm gift');
+        expect(text(ui.node('points-transfer-confirm-hint'))).toBe('Send 300 pts to Bo. A gift cannot be taken back.');
+        expect(ui.node('points-transfer-confirm-progress')).toBeDefined();
         // Changing the draft asks again.
         await ui.type('points-transfer-amount', '100');
-        expect(send().label).toBe('Gift');
+        expect(send().accessibilityLabel).toBe('Gift');
+        expect(ui.maybe('points-transfer-confirm-progress')).toBeUndefined();
         await ui.press('points-transfer-quick-300');
         await ui.press('points-transfer-send');
         await ui.press('points-transfer-send');
@@ -1208,6 +1221,26 @@ describe('points transfer', () => {
         expect(workshop.refresh).toHaveBeenCalledTimes(2);
         expect(points.ledger).toHaveBeenCalledTimes(2);
         expect(ui.node('points-transfer-amount').props.value).toBe('');
+    });
+
+    it('auto-cancels gift confirmation after the 5-second countdown expires', async () => {
+        vi.useFakeTimers();
+        try {
+            const ui = await open();
+            await ui.press('points-transfer-member-bo');
+            await ui.press('points-transfer-quick-100');
+            await ui.press('points-transfer-send');
+            expect(ui.node('points-transfer-send').props.accessibilityLabel).toBe('Confirm gift');
+            expect(ui.node('points-transfer-confirm-progress')).toBeDefined();
+            await act(async () => { vi.advanceTimersByTime(GIFT_CONFIRM_TIMEOUT_MS - 1); });
+            expect(ui.node('points-transfer-send').props.accessibilityLabel).toBe('Confirm gift');
+            await act(async () => { vi.advanceTimersByTime(1); });
+            expect(ui.node('points-transfer-send').props.accessibilityLabel).toBe('Gift');
+            expect(ui.maybe('points-transfer-confirm-progress')).toBeUndefined();
+            expect(points.transfer).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('repeats a refusal, but never calls a lost answer a failure', async () => {

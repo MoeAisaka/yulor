@@ -139,6 +139,17 @@ export function uiTones(theme: Theme): Record<UiTone, UiTonePalette> {
     };
 }
 
+/** Solid destructive fill (e.g. in-place second-step confirm) with ≥ 4.5:1 white contrast in both themes. */
+export function uiDangerSolid(theme: Theme): { bg: string; fg: string; track: string; fill: string } {
+    const dark = Boolean(theme?.dark);
+    return {
+        bg: dark ? '#DC2626' : '#C81E1E',
+        fg: '#FFFFFF',
+        track: 'rgba(0, 0, 0, 0.24)',
+        fill: 'rgba(255, 255, 255, 0.86)',
+    };
+}
+
 /**
  * One segmented control, three layouts (equal columns, content width, and the
  * scrolling device strip). Track 32 = 3 padding + 26 thumb + 3 padding.
