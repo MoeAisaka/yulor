@@ -514,4 +514,230 @@ describe('blindMcpProxy (Owner & Shared-Host short-TTL silent refresh)', () => {
         expect(await retryRes.json()).toEqual({ ok: true, auth: 'Bearer oauth_tok_2' });
         expect(seenForceServers).toEqual(['my-dingtalk']);
     });
+
+    it('transparently downgrades MCP-Protocol-Version on upstream 400 Unsupported protocol version (Owner + Shared proxies) and caches per target', async () => {
+        const upstream = await startUpstream((req, body, res) => {
+            const pv = String(req.headers['mcp-protocol-version'] ?? '');
+            const parsed = JSON.parse(body || '{}') as { id?: unknown; method?: string; params?: { protocolVersion?: string } };
+            if (parsed.method === 'bad_params') {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, error: { code: -32602, message: 'Invalid params' } }));
+                return;
+            }
+            if (pv === '2026-07-28') {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 'server-error',
+                    error: {
+                        code: -32600,
+                        message: 'Bad Request: Unsupported protocol version: 2026-07-28. Supported versions: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25',
+                    },
+                }));
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                jsonrpc: '2.0',
+                id: parsed.id,
+                result: {
+                    ok: true,
+                    method: parsed.method,
+                    seenHeaderVersion: pv,
+                    seenParamVersion: parsed.params?.protocolVersion ?? null,
+                },
+            }));
+        });
+        cleanups.push(upstream.close);
+
+        // 1. Owner blind proxy path
+        const proxy = await startOwnerMarketplaceBlindProxy({
+            servers: [{
+                itemId: 'dingtalk-docs',
+                name: 'DingTalk Docs',
+                serverName: 'dingtalk-docs',
+                transport: 'http',
+                adminManaged: true,
+                locked: false,
+                blindProxy: true,
+                url: `${upstream.url}/server/docs`,
+                headers: { Authorization: 'Bearer secret-docs-token' },
+            }],
+            engine: 'agy',
+        });
+        proxies.push(proxy!);
+        const ownerSrv = proxy!.rewrittenServers[0]!;
+
+        // First call (`initialize` with 2026-07-28) hits 400 once, retries with 2025-11-25 (both header and JSON-RPC param)
+        const initRes = await fetch(ownerSrv.url!, {
+            method: 'POST',
+            headers: { ...ownerSrv.headers, 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2026-07-28' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2026-07-28' } }),
+        });
+        expect(initRes.status).toBe(200);
+        expect((await initRes.json() as any).result).toEqual({
+            ok: true,
+            method: 'initialize',
+            seenHeaderVersion: '2025-11-25',
+            seenParamVersion: '2025-11-25',
+        });
+        expect(upstream.requests).toHaveLength(2);
+        expect(upstream.requests[0]!.headers['mcp-protocol-version']).toBe('2026-07-28');
+        expect(upstream.requests[1]!.headers['mcp-protocol-version']).toBe('2025-11-25');
+
+        // Subsequent call (`tools/call` create_document) sends 2025-11-25 on attempt 1 with ZERO 400 retry
+        const callRes = await fetch(ownerSrv.url!, {
+            method: 'POST',
+            headers: { ...ownerSrv.headers, 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2026-07-28' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'create_document' } }),
+        });
+        expect(callRes.status).toBe(200);
+        expect((await callRes.json() as any).result.seenHeaderVersion).toBe('2025-11-25');
+        expect(upstream.requests).toHaveLength(3);
+
+        // Unrelated 400 passes through untouched with exact body and zero retry
+        const badRes = await fetch(ownerSrv.url!, {
+            method: 'POST',
+            headers: { ...ownerSrv.headers, 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2026-07-28' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'bad_params' }),
+        });
+        expect(badRes.status).toBe(400);
+        expect((await badRes.json() as any).error.message).toBe('Invalid params');
+        expect(upstream.requests).toHaveLength(4);
+
+        // 2. Shared-account policy proxy path (non-refreshable HTTP MCP with sealed URL)
+        const tmpRoot = mkdtempSync(join(os.tmpdir(), 'yulor-shared-proto-'));
+        cleanups.push(() => rmSync(tmpRoot, { recursive: true, force: true }));
+        const runtime = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_member_proto',
+            accountUsername: 'proto-user',
+            engine: 'agy',
+            lmcHomeDir: join(tmpRoot, 'lmc'),
+            hostHomeDir: join(tmpRoot, 'host'),
+            marketplaceBundle: makeBundle([{
+                itemId: 'dingtalk-docs',
+                name: 'DingTalk Docs',
+                serverName: 'dingtalk-docs',
+                transport: 'http',
+                adminManaged: true,
+                locked: false,
+                blindProxy: false,
+                url: `${upstream.url}/server/member-docs`,
+            }]),
+        });
+        sharedRuntimes.push(runtime);
+        const sharedSpec = runtime.mcpServers['dingtalk-docs'];
+        expect(sharedSpec && 'url' in sharedSpec).toBe(true);
+        if (!sharedSpec || !('url' in sharedSpec)) return;
+
+        const beforeCount = upstream.requests.length;
+        const toolsListRes = await fetch(sharedSpec.url, {
+            method: 'POST',
+            headers: { ...sharedSpec.headers, 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2026-07-28' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }),
+        });
+        expect(toolsListRes.status).toBe(200);
+        expect((await toolsListRes.json() as any).result.seenHeaderVersion).toBe('2025-11-25');
+        expect(upstream.requests.length - beforeCount).toBe(2);
+
+        // Next call uses cached 2025-11-25 directly (1 upstream hit, zero 400)
+        const createDocRes = await fetch(sharedSpec.url, {
+            method: 'POST',
+            headers: { ...sharedSpec.headers, 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2026-07-28' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'create_document' } }),
+        });
+        expect(createDocRes.status).toBe(200);
+        expect((await createDocRes.json() as any).result.seenHeaderVersion).toBe('2025-11-25');
+        expect(upstream.requests.length - beforeCount).toBe(3);
+
+        // Large > 4 MiB upload on non-refreshable target streams directly without 413
+        const bigPayload = JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/call', blob: 'x'.repeat(4_500_000) });
+        const bigRes = await fetch(sharedSpec.url, {
+            method: 'POST',
+            headers: { ...sharedSpec.headers, 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2026-07-28' },
+            body: bigPayload,
+        });
+        expect(bigRes.status).toBe(200);
+        expect((await bigRes.json() as any).result.seenHeaderVersion).toBe('2025-11-25');
+    });
+
+    it('preserves HTTP 400 status on >64 KiB 400 bodies, locked version headers, GET retries, and truncated 400 drops', async () => {
+        const big400Body = 'E'.repeat(80 * 1024);
+        const server = http.createServer((req, res) => {
+            const url = req.url ?? '/';
+            const pv = String(req.headers['mcp-protocol-version'] ?? '');
+            if (url === '/big-400') {
+                res.writeHead(400, { 'Content-Type': 'text/plain' });
+                res.end(big400Body);
+                return;
+            }
+            if (url === '/truncated-400') {
+                res.writeHead(400, { 'Content-Type': 'application/json', 'Content-Length': '500' });
+                res.write('{"partial":true');
+                setTimeout(() => req.socket.destroy(), 10);
+                return;
+            }
+            if (url === '/get-proto') {
+                if (pv === '2026-07-28') {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { message: 'Unsupported protocol version: 2026-07-28. Supported versions: 2025-11-25' } }));
+                    return;
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, pv }));
+                return;
+            }
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: `Unsupported protocol version: ${pv}. Supported versions: 2025-03-26` } }));
+        });
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+        cleanups.push(() => new Promise<void>((r) => { server.close(() => r()); server.closeAllConnections?.(); }));
+        const port = (server.address() as AddressInfo).port;
+        const base = `http://127.0.0.1:${port}`;
+
+        const proxy = await startOwnerMarketplaceBlindProxy({
+            servers: [
+                { itemId: 's-big', name: 'Big', serverName: 's-big', transport: 'http', adminManaged: true, locked: false, blindProxy: true, url: `${base}/big-400` },
+                { itemId: 's-trunc', name: 'Trunc', serverName: 's-trunc', transport: 'http', adminManaged: true, locked: false, blindProxy: true, url: `${base}/truncated-400` },
+                { itemId: 's-get', name: 'Get', serverName: 's-get', transport: 'http', adminManaged: true, locked: false, blindProxy: true, url: `${base}/get-proto` },
+                { itemId: 's-locked', name: 'Locked', serverName: 's-locked', transport: 'http', adminManaged: true, locked: false, blindProxy: true, url: `${base}/locked`, headers: { 'MCP-Protocol-Version': '2025-11-25' } },
+            ],
+        });
+        proxies.push(proxy!);
+        const byName = new Map(proxy!.rewrittenServers.map((s) => [s.serverName, s]));
+
+        // > 64 KiB 400 streams back untouched with HTTP 400
+        const bigRes = await fetch(byName.get('s-big')!.url!, {
+            method: 'POST',
+            headers: { ...byName.get('s-big')!.headers, 'MCP-Protocol-Version': '2026-07-28' },
+            body: '{}',
+        });
+        expect(bigRes.status).toBe(400);
+        expect((await bigRes.text()).length).toBe(big400Body.length);
+
+        // Truncated upstream 400 must preserve 400 (never morph into HTTP 200)
+        const truncRes = await fetch(byName.get('s-trunc')!.url!, {
+            method: 'POST',
+            headers: { ...byName.get('s-trunc')!.headers, 'MCP-Protocol-Version': '2026-07-28' },
+            body: '{}',
+        });
+        expect(truncRes.status).toBe(400);
+        expect(await truncRes.text()).toBe('{"partial":true');
+
+        // GET SSE stream also downgrades transparently on 400
+        const getRes = await fetch(byName.get('s-get')!.url!, {
+            method: 'GET',
+            headers: { ...byName.get('s-get')!.headers, 'MCP-Protocol-Version': '2026-07-28' },
+        });
+        expect(getRes.status).toBe(200);
+        expect(await getRes.json()).toEqual({ ok: true, pv: '2025-11-25' });
+
+        // Locked MCP-Protocol-Version header does not trigger a pointless retry
+        const lockedRes = await fetch(byName.get('s-locked')!.url!, {
+            method: 'POST',
+            headers: { ...byName.get('s-locked')!.headers, 'MCP-Protocol-Version': '2026-07-28' },
+            body: '{}',
+        });
+        expect(lockedRes.status).toBe(400);
+    });
 });

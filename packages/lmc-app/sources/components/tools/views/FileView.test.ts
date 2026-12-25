@@ -25,6 +25,7 @@ vi.mock('@/hooks/useAttachmentImage', () => ({
 vi.mock('@/utils/deliverResourceFile', () => ({ deliverResourceFile: vi.fn() }));
 vi.mock('@/text', () => ({ t: (k: string) => k }));
 
+import { useUnistyles } from 'react-native-unistyles';
 import { resolveCustomFileIcon } from '@/components/FileIcon';
 import { BubbleAttachments, isImageAttachmentInput } from './FileView';
 
@@ -75,5 +76,23 @@ describe('BubbleAttachments layout', () => {
         expect(layout(['a.png', 'b.png', 'c.png', 'd.png']).widths).toEqual([128, 128, 128, 128]);
         expect(layout(['a.png', 'b.png', 'c.png', 'd.png', 'e.png']).widths).toEqual([84, 84, 84, 84, 84]);
         expect(layout(['a.png', 'report.pdf'])).toEqual({ widths: [260], cards: 1 });
+    });
+
+    it('gives a file card its own opaque surface, so no bubble shows through its text', () => {
+        const { colors } = useUnistyles().theme;
+        let tree: any;
+        act(() => { tree = create(React.createElement(BubbleAttachments, { sessionId: 's', files: files(['report.xlsx']) })); });
+        const card = tree.root.findAll((node: any) => node.type === 'Pressable' && node.props.testID === 'bubble-file-f0')[0];
+        for (const pressed of [false, true]) {
+            const style = Object.assign({}, ...[card.props.style({ pressed })].flat(3).filter(Boolean));
+            // Solid theme colors: nothing translucent, faded or borrowed from the bubble.
+            expect([colors.surface, colors.surfaceHigh]).toContain(style.backgroundColor);
+            expect(style.borderColor).toBe(colors.divider);
+            expect(style.opacity ?? 1).toBe(1);
+            expect(style.boxShadow).toMatch(/rgba\(15,23,42,0\.08\)/);
+        }
+        const inks = card.findAll((node: any) => node.type === 'Text').map((node: any) => Object.assign({}, ...[node.props.style].flat(3).filter(Boolean)).color);
+        expect(inks).toEqual([colors.text, colors.textSecondary]);
+        act(() => tree.unmount());
     });
 });

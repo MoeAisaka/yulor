@@ -27,12 +27,16 @@ import { showToast } from './Toast';
 import { UtilityDialog } from './UtilityDialog';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { SessionStatusRing } from './SessionStatusRing';
+import { SortableSessionRows } from '@/components/SortableSessionRows';
 import { openPinnedProjectModal } from './PinnedProjectModal';
+import { SortablePinnedProjects } from './SortablePinnedProjects';
 import { YulorIcon } from './YulorIcon';
 import {
     assignSessionToPinnedProject,
     deletePinnedProject,
+    movePinnedProject,
     renamePinnedProject,
+    reorderPinnedProject,
     setPinnedProjectCollapsed,
 } from './pinnedProjectActions';
 
@@ -150,6 +154,9 @@ export function describePinnedProjectSubtitle(project: PinnedProject, machines: 
     return `${device} · ${project.path}`;
 }
 
+/** Marks what a press may use without starting a folder drag. */
+const SORT_IGNORE = Platform.OS === 'web' ? { dataSet: { projectSortIgnore: 'true' } } : {};
+
 const ProjectHeader = React.memo(function ProjectHeader({ group, expanded, onToggle, onNewSession }: {
     group: PinnedProjectGroup<PinnedProjectSessionLike>;
     expanded: boolean;
@@ -189,6 +196,7 @@ const ProjectHeader = React.memo(function ProjectHeader({ group, expanded, onTog
             </Pressable>
             <Pressable
                 testID={`pinned-project-new-session-${project.id}`}
+                {...SORT_IGNORE}
                 accessibilityRole="button"
                 accessibilityLabel={t('lmc.pinnedProjects.newSessionInProject', { name: project.name })}
                 onPress={onNewSession}
@@ -199,6 +207,7 @@ const ProjectHeader = React.memo(function ProjectHeader({ group, expanded, onTog
             </Pressable>
             <Pressable
                 testID={`pinned-project-more-${project.id}`}
+                {...SORT_IGNORE}
                 accessibilityRole="button"
                 accessibilityLabel={t('lmc.pinnedProjects.projectActions', { name: project.name })}
                 onPress={() => openPinnedProjectActions(project)}
@@ -215,11 +224,13 @@ const ProjectHeader = React.memo(function ProjectHeader({ group, expanded, onTog
  * Pinned project folders above the regular session list. Rows are drawn by the
  * caller so the folders use exactly the list's own session row.
  */
-export function PinnedProjectGroups<S extends PinnedProjectSessionLike>({ groups, renderRow, forceExpanded = false, onNavigate }: {
+export function PinnedProjectGroups<S extends PinnedProjectSessionLike>({ groups, renderRow, forceExpanded = false, manualSortEnabled = false, onNavigate }: {
     groups: Array<PinnedProjectGroup<S>>;
     renderRow: (session: S) => React.ReactNode;
     /** While searching or filtering every folder opens and empty ones are hidden. */
     forceExpanded?: boolean;
+    /** The list is in manual order, so sessions inside a folder can be dragged too. */
+    manualSortEnabled?: boolean;
     onNavigate?: () => void;
 }) {
     const { theme } = useUnistyles();
@@ -227,12 +238,15 @@ export function PinnedProjectGroups<S extends PinnedProjectSessionLike>({ groups
     const router = useRouter();
     const visible = forceExpanded ? groups.filter((group) => group.sessions.length > 0) : groups;
     if (visible.length === 0) return null;
+    const byId = new Map(visible.map((group) => [group.project.id, group]));
     return (
         <View style={styles.groups} testID="pinned-project-groups">
-            {visible.map((group) => {
+            <SortablePinnedProjects ids={[...byId.keys()]} disabled={forceExpanded || visible.length <= 1} onReorder={reorderPinnedProject} renderItem={(id) => {
+                const group = byId.get(id);
+                if (!group) return null;
                 const expanded = forceExpanded || !group.project.collapsed;
                 return (
-                    <View key={group.project.id}>
+                    <View>
                         <ProjectHeader
                             group={group as PinnedProjectGroup<PinnedProjectSessionLike>}
                             expanded={expanded}
@@ -243,9 +257,18 @@ export function PinnedProjectGroups<S extends PinnedProjectSessionLike>({ groups
                             }}
                         />
                         <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
-                            <View style={styles.projectBody}>
+                            <View style={styles.projectBody} {...SORT_IGNORE}>
                                 {group.sessions.length === 0 ? (
                                     <Text style={[styles.emptyText, { color: colors.tertiary }]}>{t('lmc.pinnedProjects.emptyProject')}</Text>
+                                ) : manualSortEnabled ? (
+                                    <SortableSessionRows
+                                        groupId={`lmc:project:${group.project.id}`}
+                                        sessions={group.sessions}
+                                        // A search shows only part of the folder; saving that order would drop the rest.
+                                        disabled={forceExpanded}
+                                        highlightInset={24}
+                                        renderRow={renderRow}
+                                    />
                                 ) : group.sessions.map((session) => (
                                     <React.Fragment key={session.id}>{renderRow(session)}</React.Fragment>
                                 ))}
@@ -254,7 +277,7 @@ export function PinnedProjectGroups<S extends PinnedProjectSessionLike>({ groups
                         </SmoothCollapsible>
                     </View>
                 );
-            })}
+            }} />
         </View>
     );
 }
@@ -263,10 +286,11 @@ export function PinnedProjectGroups<S extends PinnedProjectSessionLike>({ groups
 // Project actions
 //
 
-function ActionRow({ icon, label, destructive, onPress, testID }: {
+function ActionRow({ icon, label, destructive, disabled = false, onPress, testID }: {
     icon: keyof typeof Ionicons.glyphMap;
     label: string;
     destructive?: boolean;
+    disabled?: boolean;
     onPress: () => void;
     testID?: string;
 }) {
@@ -278,8 +302,10 @@ function ActionRow({ icon, label, destructive, onPress, testID }: {
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={label}
+            accessibilityState={{ disabled }}
+            disabled={disabled}
             onPress={onPress}
-            style={({ pressed }) => [styles.actionRow, { backgroundColor: pressed ? colors.subtle : 'transparent' }]}
+            style={({ pressed }) => [styles.actionRow, { backgroundColor: pressed ? colors.subtle : 'transparent', opacity: disabled ? 0.4 : 1 }]}
         >
             <Ionicons name={icon} size={17} color={color} />
             <Text numberOfLines={1} style={[styles.actionLabel, { color }]}>{label}</Text>
@@ -288,6 +314,9 @@ function ActionRow({ icon, label, destructive, onPress, testID }: {
 }
 
 function PinnedProjectActionsDialog({ project, onClose }: { project: PinnedProject; onClose?: () => void }) {
+    // Read live: the dialog stays open while a folder is moved several places.
+    const projects = (useSetting('pinnedProjects') ?? []) as PinnedProject[];
+    const index = projects.findIndex((entry) => entry.id === project.id);
     const rename = async () => {
         onClose?.();
         const next = await Modal.prompt(t('lmc.pinnedProjects.rename'), undefined, {
@@ -317,6 +346,12 @@ function PinnedProjectActionsDialog({ project, onClose }: { project: PinnedProje
             <View style={styles.actionList}>
                 <ActionRow testID="pinned-project-action-rename" icon="create-outline" label={t('lmc.pinnedProjects.rename')} onPress={() => void rename()} />
                 <ActionRow testID="pinned-project-action-edit" icon={project.kind === 'manual' ? 'albums-outline' : 'folder-open-outline'} label={t('lmc.pinnedProjects.editProject')} onPress={editDirectory} />
+                {projects.length > 1 && index >= 0 ? (
+                    <>
+                        <ActionRow testID="pinned-project-action-move-up" icon="arrow-up-outline" label={t('lmc.pinnedProjects.moveUp')} disabled={index === 0} onPress={() => { movePinnedProject(project.id, -1); }} />
+                        <ActionRow testID="pinned-project-action-move-down" icon="arrow-down-outline" label={t('lmc.pinnedProjects.moveDown')} disabled={index === projects.length - 1} onPress={() => { movePinnedProject(project.id, 1); }} />
+                    </>
+                ) : null}
                 <ActionRow testID="pinned-project-action-remove" icon="trash-outline" label={t('lmc.pinnedProjects.remove')} destructive onPress={() => void remove()} />
             </View>
         </UtilityDialog>

@@ -3026,6 +3026,8 @@ export const ru: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'Вид списка сессий',
+            moveUp: 'Переместить выше',
+            moveDown: 'Переместить ниже',
             viewAll: "Чаты",
             viewProjects: 'Проекты',
             addProject: 'Добавить проект',

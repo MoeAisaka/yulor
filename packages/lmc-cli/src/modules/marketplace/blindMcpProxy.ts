@@ -17,6 +17,13 @@ import {
     type MarketplaceRuntimeBundle,
     type RuntimeMcpServerSpec,
 } from './marketplaceRuntime';
+import {
+    chooseLowerMcpProtocolVersion,
+    handlePossibleProtocol400,
+    readOptionalBufferedBody,
+    rewriteMcpInitializeProtocolVersion,
+    shouldClampMcpProtocolVersion,
+} from './mcpProtocolCompat';
 
 export const IDENTITY_TOKEN_REFRESH_LEAD_SECONDS = 300;
 export const MAX_REFRESHABLE_MCP_BODY_BYTES = 4 * 1024 * 1024;
@@ -137,6 +144,8 @@ export interface RefreshableUpstreamTarget {
     identityTokenExpiresAt: number | null;
     refreshable: boolean;
     revoked: boolean;
+    /** Learned upstream-compatible `MCP-Protocol-Version` after an upstream 400 Unsupported protocol version response. */
+    clampedProtocolVersion?: string;
 }
 
 /**
@@ -430,6 +439,9 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
                 out[lower] = val;
             }
         }
+        if (target.clampedProtocolVersion && shouldClampMcpProtocolVersion(out['mcp-protocol-version'], target.clampedProtocolVersion)) {
+            out['mcp-protocol-version'] = target.clampedProtocolVersion;
+        }
         for (const [k, v] of Object.entries(target.lockedHeaders)) {
             out[k] = v;
         }
@@ -458,7 +470,9 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
         target: RefreshableUpstreamTarget,
         method: string,
         bufferedBody: Buffer | null,
+        streamPrefix: Buffer | null,
         allowRetryOn401: boolean,
+        allowRetryOnProtocol400: boolean,
     ): Promise<void> => {
         if (target.revoked) {
             sendJson(res, 403, { error: 'upstream_mcp_revoked' });
@@ -472,7 +486,11 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
         }
         if (res.destroyed) return;
 
-        const upstreamHeaders = buildUpstreamHeaders(req, target, bufferedBody?.length);
+        const outboundBody = bufferedBody !== null && target.clampedProtocolVersion
+            ? rewriteMcpInitializeProtocolVersion(bufferedBody, target.clampedProtocolVersion)
+            : bufferedBody;
+        const upstreamHeaders = buildUpstreamHeaders(req, target, outboundBody?.length);
+        const sentProtocolVersion = upstreamHeaders['mcp-protocol-version'];
         const badHeader = findInvalidHeaderName(upstreamHeaders);
         if (badHeader) {
             sendJson(res, 502, { error: 'invalid_upstream_mcp_headers', header: badHeader });
@@ -499,9 +517,14 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
 
         await new Promise<void>((resolveDone) => {
             let settled = false;
+            let onResClose: (() => void) | null = null;
             const done = () => {
                 if (!settled) {
                     settled = true;
+                    if (onResClose) {
+                        res.off('close', onResClose);
+                        onResClose = null;
+                    }
                     resolveDone();
                 }
             };
@@ -527,7 +550,7 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
                             }
                             const nextHeadersSnapshot = JSON.stringify(target.lockedHeaders);
                             if (refreshed && nextHeadersSnapshot !== prevHeadersSnapshot) {
-                                await forwardOnce(req, res, target, method, bufferedBody, false);
+                                await forwardOnce(req, res, target, method, bufferedBody, null, false, allowRetryOnProtocol400);
                                 done();
                                 return;
                             }
@@ -545,6 +568,30 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
                         const val = upstreamRes.headers[h];
                         if (val !== undefined) responseHeaders[h] = val;
                     }
+
+                    if (status === 400 && allowRetryOnProtocol400 && sentProtocolVersion && (method !== 'POST' || bufferedBody !== null) && !res.destroyed) {
+                        handlePossibleProtocol400({
+                            upstreamRes,
+                            res,
+                            status,
+                            responseHeaders,
+                            sentProtocolVersion,
+                            lockedHeaders: target.lockedHeaders,
+                            onDowngrade: async (fallbackVersion) => {
+                                target.clampedProtocolVersion = chooseLowerMcpProtocolVersion(target.clampedProtocolVersion, fallbackVersion);
+                                logger.debug(`[blindMcpProxy] Clamped MCP-Protocol-Version for ${target.serverName}: ${sentProtocolVersion} -> ${target.clampedProtocolVersion}`);
+                                await forwardOnce(req, res, target, method, bufferedBody, null, allowRetryOn401, false);
+                            },
+                            onRetryError: () => {
+                                if (!res.headersSent && !res.destroyed) {
+                                    sendJson(res, 502, { error: 'upstream_mcp_request_failed' });
+                                }
+                            },
+                            onDone: done,
+                        });
+                        return;
+                    }
+
                     res.writeHead(status, responseHeaders);
                     upstreamRes.pipe(res);
                     upstreamRes.on('end', done);
@@ -565,17 +612,22 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
                 sendJson(res, 502, { error: 'upstream_mcp_unreachable' });
                 done();
             });
-            res.on('close', () => {
+            onResClose = () => {
                 if (!res.writableEnded) {
                     upstreamReq.destroy();
                 }
                 done();
-            });
+            };
+            res.once('close', onResClose);
 
-            if (bufferedBody !== null) {
-                upstreamReq.end(bufferedBody);
+            if (outboundBody !== null) {
+                upstreamReq.end(outboundBody);
             } else {
+                if (streamPrefix && streamPrefix.length > 0) {
+                    upstreamReq.write(streamPrefix);
+                }
                 req.pipe(upstreamReq);
+                req.resume();
             }
         });
     };
@@ -623,7 +675,11 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
                 sendJson(res, 403, { error: 'upstream_mcp_revoked' });
                 return;
             }
+            const hasProtocolHeader = typeof req.headers['mcp-protocol-version'] === 'string'
+                && req.headers['mcp-protocol-version'].trim().length > 0;
+            const shouldBufferForProtocol = method === 'POST' && hasProtocolHeader;
             let bufferedBody: Buffer | null = null;
+            let streamPrefix: Buffer | null = null;
             if (target.refreshable) {
                 try {
                     bufferedBody = await readBodyLimited(req, MAX_REFRESHABLE_MCP_BODY_BYTES);
@@ -645,8 +701,18 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
                         return;
                     }
                 }
+            } else if (shouldBufferForProtocol) {
+                try {
+                    const bodyRes = await readOptionalBufferedBody(req, MAX_REFRESHABLE_MCP_BODY_BYTES);
+                    if (bodyRes.kind === 'buffered') bufferedBody = bodyRes.body;
+                    else streamPrefix = bodyRes.prefix;
+                } catch {
+                    sendJson(res, 400, { error: 'invalid_request_body' });
+                    return;
+                }
             }
-            await forwardOnce(req, res, target, method, bufferedBody, target.refreshable);
+            const allowProtocolRetry = hasProtocolHeader && (method !== 'POST' || bufferedBody !== null);
+            await forwardOnce(req, res, target, method, bufferedBody, streamPrefix, target.refreshable, allowProtocolRetry);
         })().catch((error) => {
             logger.debug(`[blindMcpProxy] Unhandled Owner proxy error for ${serverName}:`, error);
             sendJson(res, 500, { error: 'proxy_internal_error' });

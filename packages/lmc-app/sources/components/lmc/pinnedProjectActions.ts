@@ -6,7 +6,9 @@ import {
     buildPinnedProject,
     findEquivalentPinnedProject,
     overridesClearedForProject,
+    movePinnedProjectByOffset,
     removePinnedProject,
+    reorderPinnedProjects,
     updatePinnedProject,
     type PinnedProject,
     type PinnedProjectDraft,
@@ -71,6 +73,24 @@ export function setPinnedProjectCollapsed(id: string, collapsed: boolean): void 
     const projects = currentProjects();
     if (!projects.some((project) => project.id === id && Boolean(project.collapsed) !== collapsed)) return;
     sync.applySettings({ pinnedProjects: updatePinnedProject(projects, id, { collapsed }) });
+}
+
+function saveOrder(projects: readonly PinnedProject[], next: readonly PinnedProject[]): boolean {
+    if (next === projects) return false;
+    sync.applySettings({ pinnedProjects: [...next] });
+    return true;
+}
+
+/** Drops a project directly before or after another one. False when the order stays as it was. */
+export function reorderPinnedProject(id: string, targetId: string, after: boolean): boolean {
+    const projects = currentProjects();
+    return saveOrder(projects, reorderPinnedProjects(projects, id, targetId, after));
+}
+
+/** Moves a project up (-1) or down (1). False when it is already at that end. */
+export function movePinnedProject(id: string, delta: number): boolean {
+    const projects = currentProjects();
+    return saveOrder(projects, movePinnedProjectByOffset(projects, id, delta));
 }
 
 /** Removes the project only: its sessions stay, and manual assignments to it are forgotten. */

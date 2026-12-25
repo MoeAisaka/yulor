@@ -365,6 +365,25 @@ export function removePinnedProject(projects: readonly PinnedProject[], id: stri
     return projects.filter((project) => project.id !== id);
 }
 
+/** `id` placed directly before or after `targetId`. Returns the same array when nothing moves. */
+export function reorderPinnedProjects(projects: readonly PinnedProject[], id: string, targetId: string, after: boolean): readonly PinnedProject[] {
+    const moved = projects.find((project) => project.id === id);
+    if (!moved || id === targetId) return projects;
+    const rest = projects.filter((project) => project.id !== id);
+    const target = rest.findIndex((project) => project.id === targetId);
+    if (target < 0) return projects;
+    const next = [...rest.slice(0, target + (after ? 1 : 0)), moved, ...rest.slice(target + (after ? 1 : 0))];
+    return next.every((project, index) => project === projects[index]) ? projects : next;
+}
+
+/** `id` moved `delta` places, stopping at either end. Returns the same array when nothing moves. */
+export function movePinnedProjectByOffset(projects: readonly PinnedProject[], id: string, delta: number): readonly PinnedProject[] {
+    const from = projects.findIndex((project) => project.id === id);
+    if (from < 0 || !Number.isFinite(delta)) return projects;
+    const to = Math.max(0, Math.min(projects.length - 1, from + Math.trunc(delta)));
+    return reorderPinnedProjects(projects, id, projects[to].id, to > from);
+}
+
 /** The override delta that forgets every manual assignment to a removed project. */
 export function overridesClearedForProject(overrides: SessionProjectOverrides | null | undefined, projectId: string): SessionProjectOverrides {
     const delta: SessionProjectOverrides = {};

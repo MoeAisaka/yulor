@@ -2757,6 +2757,8 @@ export const zhHans: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: '会话列表视图',
+            moveUp: '上移',
+            moveDown: '下移',
             viewAll: "会话",
             viewProjects: '项目',
             addProject: '添加项目',

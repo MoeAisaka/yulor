@@ -2776,6 +2776,8 @@ export const en: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'Session list view',
+            moveUp: 'Move up',
+            moveDown: 'Move down',
             viewAll: "Chats",
             viewProjects: 'Projects',
             addProject: 'Add project',

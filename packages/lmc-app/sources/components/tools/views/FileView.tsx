@@ -267,11 +267,12 @@ function BubbleFileCard({ sessionId, file }: { sessionId: string; file: BubbleFi
             accessibilityLabel={file.name}
             disabled={!canDownload || downloading}
             onPress={handleDownload}
-            // Translucent, so it reads on every bubble colour in both themes.
+            // A bubble may be any colour, picture or photo, light even in dark mode. The card brings
+            // its own opaque surface, so theme text always sits on the surface it was chosen for.
             style={({ pressed }) => [styles.bubbleFile, {
-                backgroundColor: theme.dark ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.72)',
-                borderColor: theme.dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.10)',
-                opacity: pressed && canDownload ? 0.78 : 1,
+                backgroundColor: pressed && canDownload ? theme.colors.surfaceHigh : theme.colors.surface,
+                borderColor: theme.colors.divider,
+                ...(Platform.OS === 'web' ? { boxShadow: theme.dark ? '0 2px 8px rgba(0,0,0,0.24)' : '0 1px 4px rgba(15,23,42,0.08)' } : null),
             }]}
         >
             <FileIcon fileName={file.name} size={24} />

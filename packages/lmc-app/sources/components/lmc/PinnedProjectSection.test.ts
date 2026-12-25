@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
     assignSessionToPinnedProject: vi.fn(),
     modalShow: vi.fn(),
     showToast: vi.fn(),
+    movePinnedProject: vi.fn(),
+    reorderPinnedProject: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({ View: 'View', ScrollView: 'ScrollView', TextInput: 'TextInput', Platform: { OS: 'web' } }));
@@ -48,16 +50,20 @@ vi.mock('./BoundLanWorkspacePicker', () => ({
     usePersonalPcDevices: () => ({ devices: h.devices, hosts: [] }),
     BoundLanWorkspacePicker: 'BoundLanWorkspacePicker',
 }));
+vi.mock('@/components/SortableSessionRows', () => ({ SortableSessionRows: ({ sessions, renderRow, ...props }: any) => React.createElement('SortableSessionRows', props, sessions.map((session: any) => renderRow(session))) }));
+vi.mock('./SortablePinnedProjects', () => ({ SortablePinnedProjects: ({ ids, renderItem, ...props }: any) => React.createElement('SortablePinnedProjects', { ids, ...props }, ids.map((id: string) => React.createElement(React.Fragment, { key: id }, renderItem(id)))) }));
 vi.mock('./pinnedProjectActions', () => ({
     savePinnedProject: h.savePinnedProject,
     assignSessionToPinnedProject: h.assignSessionToPinnedProject,
     deletePinnedProject: vi.fn(),
     renamePinnedProject: vi.fn(),
+    movePinnedProject: h.movePinnedProject,
+    reorderPinnedProject: h.reorderPinnedProject,
     setPinnedProjectCollapsed: vi.fn(),
 }));
 
 import { PinnedProjectModal } from './PinnedProjectModal';
-import { AddProjectIconButton, PinnedProjectsEmptyGuide, SessionListViewTabs, describePinnedProjectSubtitle, openPinnedProjectActions, openSessionProjectAssign } from './PinnedProjectSection';
+import { AddProjectIconButton, PinnedProjectGroups, PinnedProjectsEmptyGuide, SessionListViewTabs, describePinnedProjectSubtitle, openPinnedProjectActions, openSessionProjectAssign } from './PinnedProjectSection';
 import type { PinnedProject } from '@/sync/pinnedProjects';
 
 const NOW = 1_700_000_000_000;
@@ -323,5 +329,79 @@ describe('unified sidebar toolbar pieces', () => {
         expect(byTestId(tree, 'pinned-projects-empty-guide')[0].props.dataSet).toEqual({ yulorTabPanel: 'true' });
         await act(async () => byTestId(tree, 'pinned-projects-empty-add')[0].props.onPress());
         expect(onAdd).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('pinned project order', () => {
+    const project = (id: string, extra: Partial<PinnedProject> = {}): PinnedProject => ({ id, name: id.toUpperCase(), kind: 'manual', path: '', createdAt: NOW, updatedAt: NOW, ...extra });
+    const group = (id: string, sessions: string[] = []) => ({ project: project(id), sessions: sessions.map((session) => ({ id: session })), thinkingCount: 0, unreadCount: 0 });
+
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        h.movePinnedProject.mockReset();
+        h.reorderPinnedProject.mockReset();
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    async function mountGroups(props: Record<string, unknown>) {
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(PinnedProjectGroups as any, { renderRow: (session: any) => React.createElement('Row', { key: session.id, id: session.id }), ...props })); });
+        return { tree, sorter: () => tree.root.findByType('SortablePinnedProjects'), inner: () => tree.root.findAllByType('SortableSessionRows') };
+    }
+
+    it('lets folders be dragged unless there is one, or a search is on', async () => {
+        const groups = [group('a', ['s1']), group('b', ['s2'])];
+        const two = await mountGroups({ groups });
+        expect(two.sorter().props).toMatchObject({ ids: ['a', 'b'], disabled: false });
+        two.sorter().props.onReorder('a', 'b', true);
+        expect(h.reorderPinnedProject).toHaveBeenCalledWith('a', 'b', true);
+        expect((await mountGroups({ groups: groups.slice(0, 1) })).sorter().props.disabled).toBe(true);
+        expect((await mountGroups({ groups, forceExpanded: true })).sorter().props.disabled).toBe(true);
+    });
+
+    it('keeps the header buttons and the sessions out of the folder drag', async () => {
+        const { tree } = await mountGroups({ groups: [group('a', ['s1']), group('b')] });
+        const ignored = tree.root.findAll((n: any) => typeof n.type === 'string' && n.props.dataSet?.projectSortIgnore === 'true');
+        const ids = ignored.map((n: any) => n.props.testID).filter(Boolean);
+        expect(ids).toEqual(expect.arrayContaining(['pinned-project-new-session-a', 'pinned-project-more-a', 'pinned-project-new-session-b', 'pinned-project-more-b']));
+        // The session row is inside an ignored body; the folder name is not.
+        const isIgnored = (node: any) => { for (let at = node; at; at = at.parent) if (at.props?.dataSet?.projectSortIgnore) return true; return false; };
+        expect(isIgnored(tree.root.findByType('Row'))).toBe(true);
+        expect(isIgnored(tree.root.findAll((n: any) => n.type === 'Text' && n.props.children === 'A')[0])).toBe(false);
+    });
+
+    it('lets sessions inside a folder be dragged in manual order only', async () => {
+        const groups = [group('a', ['s1', 's2']), group('b')];
+        expect((await mountGroups({ groups })).inner()).toHaveLength(0);
+        const manual = await mountGroups({ groups, manualSortEnabled: true });
+        expect(manual.inner()).toHaveLength(1);
+        expect(manual.inner()[0].props).toMatchObject({ groupId: 'lmc:project:a', disabled: false });
+        expect(manual.tree.root.findAllByType('Row')).toHaveLength(2);
+        expect((await mountGroups({ groups, manualSortEnabled: true, forceExpanded: true })).inner()[0].props.disabled).toBe(true);
+    });
+
+    it('moves a project from its menu, stopping at the ends', async () => {
+        const open = async (id: string, all: string[]) => {
+            h.settings = { pinnedProjects: all.map((entry) => project(entry)) };
+            openPinnedProjectActions(project(id));
+            const { component, props } = h.modalShow.mock.lastCall![0];
+            const onClose = vi.fn();
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(component, { ...props, onClose })); });
+            return { up: byTestId(tree, 'pinned-project-action-move-up')[0], down: byTestId(tree, 'pinned-project-action-move-down')[0], onClose };
+        };
+        const middle = await open('b', ['a', 'b', 'c']);
+        expect([middle.up.props.disabled, middle.down.props.disabled]).toEqual([false, false]);
+        expect(middle.up.props.accessibilityLabel).toBe('lmc.pinnedProjects.moveUp');
+        act(() => middle.up.props.onPress());
+        act(() => middle.down.props.onPress());
+        expect(h.movePinnedProject.mock.calls).toEqual([['b', -1], ['b', 1]]);
+        // The menu stays open for another step.
+        expect(middle.onClose).not.toHaveBeenCalled();
+        const first = await open('a', ['a', 'b']);
+        expect([first.up.props.disabled, first.down.props.disabled]).toEqual([true, false]);
+        const last = await open('b', ['a', 'b']);
+        expect([last.up.props.disabled, last.down.props.disabled]).toEqual([false, true]);
+        expect((await open('a', ['a'])).up).toBeUndefined();
     });
 });

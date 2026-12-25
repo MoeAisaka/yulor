@@ -3026,6 +3026,8 @@ export const zhHK: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: '對話列表檢視',
+            moveUp: '上移',
+            moveDown: '下移',
             viewAll: "對話",
             viewProjects: '項目',
             addProject: '新增項目',

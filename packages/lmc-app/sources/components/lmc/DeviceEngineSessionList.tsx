@@ -25,13 +25,15 @@ import { getSessionName } from '@/utils/sessionUtils';
 import { Image } from 'expo-image';
 import { SortableSessionRows } from '@/components/SortableSessionRows';
 import { engineKeyForSession, groupSessionsByEngine, isHiddenWorkerSession, machineDisplayName, sessionNeedsReply, type LmcEngineGroup } from '@/utils/lmc/deviceEngineGroups';
-import { listArchiveRule } from '@/sync/sessionArchive';
+import { isSessionArchived, listArchiveRule } from '@/sync/sessionArchive';
 import type { Machine } from '@/sync/storageTypes';
 import { resolveSessionRowTone } from './sessionRowTone';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { resolveSessionModelDisplay } from './sessionModelDisplay';
 import { groupSessionsByPinnedProjects, resolveSessionListViewMode, type PinnedProjectGroup } from '@/sync/pinnedProjects';
+import { getSessionActivityAt } from '@/utils/sessionActivity';
+import { getSessionRecencyCopy, localDayNumber, resolveSessionRecency, type SessionRecency } from '@/utils/lmc/sessionRecency';
 import { AddProjectIconButton, PinnedProjectGroups, PinnedProjectsEmptyGuide, SessionListViewTabs } from './PinnedProjectSection';
 import { openPinnedProjectModal } from './PinnedProjectModal';
 
@@ -92,7 +94,7 @@ import { SessionActionsPopover } from '@/components/SessionActionsPopover';
 import { SessionStatusRing } from './SessionStatusRing';
 import { AccountSettingsRow } from './AccountSettingsRow';
 import { DingtalkLinkPrompt } from './dingtalk/DingtalkLinkPrompt';
-import { lmcColors } from './lmcColors';
+import { lmcColors, withAlpha } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { NewSessionButton } from './NewSessionButton';
 import { isNewTabGesture, openInNewTab, sessionTabPath } from '@/utils/lmc/openInNewTab';
@@ -226,6 +228,10 @@ const styles = StyleSheet.create((theme) => ({
     // The list's type scale: titles 14, meta 11, pills 10.5. Three steps and no others.
     rowLine: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
     metaText: { fontSize: 11, lineHeight: 15, ...Typography.default() },
+    // The border sits in the line's own gap, so a badge never makes a row taller than its neighbours.
+    recencyBadge: { flexShrink: 0, marginVertical: -1, paddingHorizontal: 5, borderRadius: 5, borderWidth: 1 },
+    recencyText: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
+    recencyEdge: { position: 'absolute', left: 0, top: 10, bottom: 10, width: 2, borderRadius: 1 },
     suffix: { fontSize: 11, maxWidth: 120, ...Typography.default() },
     toggle: { flexDirection: 'row', alignItems: 'center', gap: 2, minWidth: 20, minHeight: 20, paddingHorizontal: 3, borderRadius: 6 },
     hubGroup: { marginTop: 8, marginHorizontal: 2, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
@@ -369,16 +375,51 @@ function useSelectedSessionId(): string | undefined {
     }, [pathname]);
 }
 
-/** Re-renders every 15s so the "12s" elapsed counters stay honest. */
+/**
+ * Re-renders every 15s while something runs, so the "12s" elapsed counters stay honest. An idle
+ * list only looks once a minute, and when the window comes back, and re-renders on a new day.
+ */
 function useTicker(active: boolean): number {
     const [now, setNow] = React.useState(() => Date.now());
     React.useEffect(() => {
-        if (!active) return;
-        const timer = setInterval(() => setNow(Date.now()), 15_000);
-        return () => clearInterval(timer);
+        const checkDay = () => setNow((prev) => (localDayNumber(prev) === localDayNumber(Date.now()) ? prev : Date.now()));
+        const timer = active ? setInterval(() => setNow(Date.now()), 15_000) : setInterval(checkDay, 60_000);
+        if (Platform.OS !== 'web' || typeof document === 'undefined' || typeof window === 'undefined') return () => clearInterval(timer);
+        document.addEventListener('visibilitychange', checkDay);
+        window.addEventListener('focus', checkDay);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener('visibilitychange', checkDay);
+            window.removeEventListener('focus', checkDay);
+        };
     }, [active]);
     return now;
 }
+
+/** "Today", "Yesterday" or "2d ago", quietest for the oldest; yesterday keeps full-strength text. */
+function SessionRecencyBadge({ bucket }: { bucket: SessionRecency }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const today = bucket === 'today';
+    return (
+        <View
+            testID="session-row-recency-badge"
+            {...(Platform.OS === 'web' ? { dataSet: { recency: bucket } } : {})}
+            style={[styles.recencyBadge, { backgroundColor: today ? colors.brandSoft : colors.subtle, borderColor: today ? 'transparent' : colors.border }]}
+        >
+            <Text numberOfLines={1} style={[styles.recencyText, { color: today ? colors.brandInk : bucket === 'yesterday' ? theme.colors.text : theme.colors.textSecondary }]}>
+                {getSessionRecencyCopy(getCurrentLanguage())[bucket]}
+            </Text>
+        </View>
+    );
+}
+
+/** The wash behind a recent row, fading with age. */
+const RECENCY_WASH: Record<SessionRecency, { dark: number; light: number; edge: number }> = {
+    today: { dark: 0.10, light: 0.055, edge: 0.75 },
+    yesterday: { dark: 0.065, light: 0.035, edge: 0.45 },
+    day_before: { dark: 0.035, light: 0.02, edge: 0.25 },
+};
 
 type RowMeta = {
     /** Device name, drawn with a laptop mark; omitted when the row sits under its device already. */
@@ -399,7 +440,7 @@ type RowMeta = {
  * grouping above it does not already say: device, engine, model, and for a
  * worker how many tasks it has.
  */
-const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge = false, suffix, alert = false, hasWorkingWorker = false, meta, indent = 24 }: { session: Session; selected: boolean; now: number; onNavigate?: () => void; engineBadge?: boolean; suffix?: string | null; /** One of this worker's tasks is waiting on a person. Shown by the task rows, never by the session's own mark. */ alert?: boolean; /** True when this Hub session currently has at least one bound worker running. */ hasWorkingWorker?: boolean; meta?: RowMeta | null; indent?: number }) => {
+const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge = false, suffix, alert = false, hasWorkingWorker = false, meta, indent = 24, isArchived = false }: { session: Session; selected: boolean; now: number; onNavigate?: () => void; engineBadge?: boolean; suffix?: string | null; /** One of this worker's tasks is waiting on a person. Shown by the task rows, never by the session's own mark. */ alert?: boolean; /** True when this Hub session currently has at least one bound worker running. */ hasWorkingWorker?: boolean; meta?: RowMeta | null; indent?: number; /** Archived rows never count as recent. */ isArchived?: boolean }) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const navigate = useNavigateToSession();
@@ -417,7 +458,14 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     // unless the Hub itself requires immediate user attention.
     const effectiveLineTone = line.tone === 'attention' ? 'attention' : hasWorkingWorker ? 'working' : line.tone;
     const tone = resolveSessionRowTone({ lineTone: effectiveLineTone, unread, taskAttention: alert });
-    const background = tone === 'attention' ? colors.attentionSoft : selected ? colors.rowSelected : undefined;
+    // `now` only moves while something runs, so an idle list would see a fresh message as future; a
+    // row that re-renders for that message asks the clock itself. Dormant (offline) sessions stay
+    // in active lists and pinned projects until archived, so only archived rows are excluded.
+    const recency = isArchived || isSessionArchived(session) ? null : resolveSessionRecency(getSessionActivityAt(session), Math.max(now, Date.now()));
+    // A selected row and one waiting on the person speak louder than its age.
+    const wash = recency && !selected && tone !== 'attention' ? RECENCY_WASH[recency] : null;
+    const background = tone === 'attention' ? colors.attentionSoft : selected ? colors.rowSelected
+        : wash ? withAlpha(colors.brandInk, theme.dark ? wash.dark : wash.light) : undefined;
     // The status mark is the row's only trailing element now, so it stays put
     // instead of stepping aside for a hover button.
     const showRing = tone === 'working' || tone === 'attention' || tone === 'done';
@@ -464,6 +512,7 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                 {...menuProps}
             >
                 {contextHitOverlay}
+                {wash ? <View testID="session-row-recency-edge" pointerEvents="none" style={[styles.recencyEdge, { backgroundColor: withAlpha(colors.brandInk, wash.edge) }]} /> : null}
                 <View pointerEvents={hasNestedToggle ? 'box-none' : undefined} style={[{ flex: 1, minWidth: 0, gap: 3 }, hasNestedToggle ? ({ zIndex: 2 } as any) : null]}>
                     <View pointerEvents={hasNestedToggle ? 'none' : undefined} style={styles.rowLine}>
                         {engineBadge && !meta && <EngineBadge session={session} />}
@@ -483,11 +532,13 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                             </View>
                         )}
                         <View style={{ flex: 1 }} />
+                        {recency && !secondLine ? <SessionRecencyBadge bucket={recency} /> : null}
                         {!!suffix && !meta && <Text numberOfLines={1} style={[styles.suffix, { color: colors.tertiary }]}>{suffix}</Text>}
                     </View>
                     {secondLine && (
                         <View pointerEvents={hasNestedToggle ? 'box-none' : undefined} style={styles.rowLine}>
                             <View pointerEvents={hasNestedToggle ? 'none' : undefined} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 }}>
+                                {recency ? <SessionRecencyBadge bucket={recency} /> : null}
                                 {!!meta!.device && <><Ionicons name="laptop-outline" size={12} color={colors.tertiary} /><Text numberOfLines={1} style={[styles.metaText, { color: colors.tertiary, maxWidth: 96 }]}>{meta!.device}</Text></>}
                                 {!!meta!.engine && <ProviderIcon kind={meta!.engine} size={12} />}
                                 {(meta!.extras ?? []).map((extra, index) => <Text key={index} numberOfLines={1} style={[styles.metaText, { color: colors.tertiary, flexShrink: 1 }]}>{extra}</Text>)}
@@ -720,6 +771,7 @@ const ArchivedSection = React.memo(({ sessions, open, onToggle, selectedSessionI
                                 now={now}
                                 onNavigate={onNavigate}
                                 indent={nested ? 24 : 0}
+                                isArchived
                                 meta={buildRowMeta ? buildRowMeta(session) : undefined}
                             />
                         ))}
@@ -1266,6 +1318,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
                         groups={projectGroups}
                         renderRow={renderProjectRow}
                         forceExpanded={forceExpanded}
+                        manualSortEnabled={sortMode === 'manual'}
                         onNavigate={onNavigate}
                     />
                 )}

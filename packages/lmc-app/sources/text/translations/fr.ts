@@ -3026,6 +3026,8 @@ export const fr: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'Vue de la liste des sessions',
+            moveUp: 'Monter',
+            moveDown: 'Descendre',
             viewAll: "Discussions",
             viewProjects: 'Projets',
             addProject: 'Ajouter un projet',

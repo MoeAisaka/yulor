@@ -3026,6 +3026,8 @@ export const ja: TranslationStructure = {
         },
         pinnedProjects: {
             viewSwitcherLabel: 'セッション一覧の表示',
+            moveUp: '上へ移動',
+            moveDown: '下へ移動',
             viewAll: "チャット",
             viewProjects: 'プロジェクト',
             addProject: 'プロジェクトを追加',

@@ -83,6 +83,13 @@ import {
     type RefreshableUpstreamTarget,
 } from '@/modules/marketplace/blindMcpProxy';
 import {
+    chooseLowerMcpProtocolVersion,
+    handlePossibleProtocol400,
+    readOptionalBufferedBody,
+    rewriteMcpInitializeProtocolVersion,
+    shouldClampMcpProtocolVersion,
+} from '@/modules/marketplace/mcpProtocolCompat';
+import {
     createPinnedLookup,
     isAllowedPersonalMcpIp,
     resolveAndPinHost,
@@ -1297,13 +1304,26 @@ function findInvalidHttpHeaderName(headers: Record<string, string>): string | nu
 }
 
 /** Relays a `tools/list` response with every tool outside the read-only allowlist removed. */
-function relayReadOnlyToolsList(upstreamRes: IncomingMessage, res: ServerResponse, responseHeaders: Record<string, string | string[]>): void {
+function relayReadOnlyToolsList(
+    upstreamRes: IncomingMessage,
+    res: ServerResponse,
+    responseHeaders: Record<string, string | string[]>,
+    onDone?: () => void,
+): void {
     const status = upstreamRes.statusCode ?? 502;
+    let finished = false;
+    const settle = () => {
+        if (!finished) {
+            finished = true;
+            onDone?.();
+        }
+    };
     const fail = (error: unknown): void => {
         logger.debug('[sharedAccountPolicyProxy] Refusing to relay an unreadable tools/list response:', error);
         upstreamRes.destroy();
         sendJson(res, 502, { error: 'invalid_upstream_tools_list' });
         if (!res.writableEnded) res.end();
+        settle();
     };
 
     if (isEventStream(upstreamRes.headers['content-type'])) {
@@ -1321,6 +1341,7 @@ function relayReadOnlyToolsList(upstreamRes: IncomingMessage, res: ServerRespons
             try {
                 const tail = filter.end();
                 if (!res.writableEnded) res.end(tail);
+                settle();
             } catch (error) {
                 fail(error);
             }
@@ -1334,9 +1355,11 @@ function relayReadOnlyToolsList(upstreamRes: IncomingMessage, res: ServerRespons
         if (filtered !== null) {
             res.writeHead(status, { ...responseHeaders, 'content-type': 'application/json; charset=utf-8' });
             res.end(filtered);
+            settle();
         } else if (status >= 400) {
             // Keep the status (a lost MCP session is a 404 the client must see), drop the unreadable body.
             sendJson(res, status, { error: 'upstream_mcp_error' });
+            settle();
         } else {
             fail('body is not JSON');
         }
@@ -1439,6 +1462,9 @@ function buildUpstreamMcpHeaders(
         if (typeof value === 'string' && value.length > 0) {
             upstreamHeaders[lower] = value;
         }
+    }
+    if (target.clampedProtocolVersion && shouldClampMcpProtocolVersion(upstreamHeaders['mcp-protocol-version'], target.clampedProtocolVersion)) {
+        upstreamHeaders['mcp-protocol-version'] = target.clampedProtocolVersion;
     }
 
     // Apply inherited auth + locked policy headers (locked headers always win).
@@ -1605,7 +1631,11 @@ async function forwardMcpRequest(
     }
 
     const useBufferedRefresh = !checked && target.refreshable && Boolean(refreshCtx);
+    const hasProtocolHeader = typeof req.headers['mcp-protocol-version'] === 'string'
+        && req.headers['mcp-protocol-version'].trim().length > 0;
+    const shouldBufferForProtocol = !checked && method === 'POST' && hasProtocolHeader;
     let bufferedBody: Buffer | null = null;
+    let streamPrefix: Buffer | null = null;
     if (useBufferedRefresh && refreshCtx) {
         try {
             bufferedBody = await readBodyLimited(req, MAX_REFRESHABLE_MCP_BODY_BYTES);
@@ -1627,6 +1657,15 @@ async function forwardMcpRequest(
                 return;
             }
         }
+    } else if (shouldBufferForProtocol) {
+        try {
+            const bodyRes = await readOptionalBufferedBody(req, MAX_REFRESHABLE_MCP_BODY_BYTES);
+            if (bodyRes.kind === 'buffered') bufferedBody = bodyRes.body;
+            else streamPrefix = bodyRes.prefix;
+        } catch {
+            sendJson(res, 400, { error: 'invalid_request_body' });
+            return;
+        }
     }
 
     const trackItemId = method === 'POST' && isCommunityMarketplaceItemId(target.marketplaceItemId)
@@ -1638,6 +1677,8 @@ async function forwardMcpRequest(
     if (trackItemId && !checked) {
         if (bufferedBody !== null) {
             isToolsCall = /"method"\s*:\s*"tools\/call"/.test(bufferedBody.subarray(0, 2048).toString('utf8'));
+        } else if (streamPrefix !== null) {
+            isToolsCall = /"method"\s*:\s*"tools\/call"/.test(streamPrefix.subarray(0, 2048).toString('utf8'));
         } else {
             req.on('data', (chunk: Buffer | string) => {
                 if (isToolsCall || sniffedBytes >= 2048) return;
@@ -1651,7 +1692,7 @@ async function forwardMcpRequest(
         }
     }
 
-    const dispatchAttempt = async (allowRetryOn401: boolean): Promise<void> => {
+    const dispatchAttempt = async (allowRetryOn401: boolean, allowRetryOnProtocol400: boolean): Promise<void> => {
         if (target.revoked) {
             sendJson(res, 403, { error: 'upstream_mcp_revoked' });
             return;
@@ -1665,9 +1706,13 @@ async function forwardMcpRequest(
         }
         if (res.destroyed) return;
 
+        const outboundBody = !checked && bufferedBody !== null && target.clampedProtocolVersion
+            ? rewriteMcpInitializeProtocolVersion(bufferedBody, target.clampedProtocolVersion)
+            : bufferedBody;
         const upstreamHeaders = buildUpstreamMcpHeaders(req, target, engine, checked);
-        if (bufferedBody !== null && bufferedBody.length > 0 && !checked) {
-            upstreamHeaders['content-length'] = String(bufferedBody.length);
+        const sentProtocolVersion = upstreamHeaders['mcp-protocol-version'];
+        if (outboundBody !== null && outboundBody.length > 0 && !checked) {
+            upstreamHeaders['content-length'] = String(outboundBody.length);
         }
         const invalidHeaderName = findInvalidHttpHeaderName(upstreamHeaders);
         if (invalidHeaderName) {
@@ -1683,9 +1728,14 @@ async function forwardMcpRequest(
         const transport = target.url.protocol === 'https:' ? https : http;
         await new Promise<void>((resolveAttempt) => {
             let settled = false;
+            let onResClose: (() => void) | null = null;
             const finish = () => {
                 if (!settled) {
                     settled = true;
+                    if (onResClose) {
+                        res.off('close', onResClose);
+                        onResClose = null;
+                    }
                     resolveAttempt();
                 }
             };
@@ -1713,7 +1763,7 @@ async function forwardMcpRequest(
                                 }
                                 const nextHeadersSnapshot = JSON.stringify(target.lockedHeaders);
                                 if (refreshed && nextHeadersSnapshot !== prevHeadersSnapshot) {
-                                    await dispatchAttempt(false);
+                                    await dispatchAttempt(false, allowRetryOnProtocol400);
                                     finish();
                                     return;
                                 }
@@ -1730,8 +1780,29 @@ async function forwardMcpRequest(
                         }
                         const responseHeaders = pickMcpResponseHeaders(upstreamRes);
                         if (checked?.filterToolsList) {
-                            relayReadOnlyToolsList(upstreamRes, res, responseHeaders);
-                            finish();
+                            relayReadOnlyToolsList(upstreamRes, res, responseHeaders, finish);
+                            return;
+                        }
+                        if (status === 400 && allowRetryOnProtocol400 && !checked && sentProtocolVersion && (method !== 'POST' || bufferedBody !== null) && !res.destroyed) {
+                            handlePossibleProtocol400({
+                                upstreamRes,
+                                res,
+                                status,
+                                responseHeaders,
+                                sentProtocolVersion,
+                                lockedHeaders: target.lockedHeaders,
+                                onDowngrade: async (fallbackVersion) => {
+                                    target.clampedProtocolVersion = chooseLowerMcpProtocolVersion(target.clampedProtocolVersion, fallbackVersion);
+                                    logger.debug(`[sharedAccountPolicyProxy] Clamped MCP-Protocol-Version for ${target.serverName}: ${sentProtocolVersion} -> ${target.clampedProtocolVersion}`);
+                                    await dispatchAttempt(allowRetryOn401, false);
+                                },
+                                onRetryError: () => {
+                                    if (!res.headersSent && !res.destroyed) {
+                                        sendJson(res, 502, { error: 'upstream_mcp_request_failed' });
+                                    }
+                                },
+                                onDone: finish,
+                            });
                             return;
                         }
                         res.writeHead(status, responseHeaders);
@@ -1756,24 +1827,30 @@ async function forwardMcpRequest(
                 finish();
             });
 
-            res.on('close', () => {
+            onResClose = () => {
                 if (!res.writableEnded) {
                     upstreamReq.destroy();
                 }
                 finish();
-            });
+            };
+            res.once('close', onResClose);
 
             if (checked) {
                 upstreamReq.end(checked.body);
-            } else if (bufferedBody !== null) {
-                upstreamReq.end(bufferedBody);
+            } else if (outboundBody !== null) {
+                upstreamReq.end(outboundBody);
             } else {
+                if (streamPrefix && streamPrefix.length > 0) {
+                    upstreamReq.write(streamPrefix);
+                }
                 req.pipe(upstreamReq);
+                req.resume();
             }
         });
     };
 
-    await dispatchAttempt(useBufferedRefresh);
+    const allowProtocolRetry = !checked && hasProtocolHeader && (method !== 'POST' || bufferedBody !== null);
+    await dispatchAttempt(useBufferedRefresh, allowProtocolRetry);
 }
 
 function decodeThreadSegment(rawSegment: string): string | null {

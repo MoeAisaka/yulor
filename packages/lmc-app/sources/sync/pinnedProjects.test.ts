@@ -11,6 +11,7 @@ import {
     isWindowsProjectPath,
     matchSessionToPinnedProject,
     mergeSessionProjectOverrides,
+    movePinnedProjectByOffset,
     normalizeProjectPath,
     overridesClearedForProject,
     parsePinnedProjects,
@@ -19,6 +20,7 @@ import {
     pinnedProjectDraftFromSession,
     pinnedProjectToBoundLanWorkspace,
     removePinnedProject,
+    reorderPinnedProjects,
     resolveSessionListViewMode,
     updatePinnedProject,
     type PinnedProject,
@@ -314,5 +316,36 @@ describe('manual categories and member-only personal PC binding', () => {
 
     it('never maps a manual category to a linked folder', () => {
         expect(pinnedProjectToBoundLanWorkspace(manual('m1', 'x'))).toBeNull();
+    });
+});
+
+describe('pinned project order', () => {
+    const projects = ['a', 'b', 'c', 'd'].map((id) => lanProject(id, 'pc', `/work/${id}`));
+    const ids = (list: readonly PinnedProject[]) => list.map((project) => project.id).join('');
+
+    it('drops a project directly before or after another one', () => {
+        expect(ids(reorderPinnedProjects(projects, 'a', 'c', true))).toBe('bcad');
+        expect(ids(reorderPinnedProjects(projects, 'a', 'c', false))).toBe('bacd');
+        expect(ids(reorderPinnedProjects(projects, 'd', 'a', false))).toBe('dabc');
+        expect(ids(reorderPinnedProjects(projects, 'b', 'd', true))).toBe('acdb');
+        // The projects themselves are untouched, edit time included.
+        expect(reorderPinnedProjects(projects, 'a', 'c', true)[2]).toBe(projects[0]);
+        expect(ids(projects)).toBe('abcd');
+    });
+
+    it('returns the same list when nothing moves or a project is gone', () => {
+        for (const next of [
+            reorderPinnedProjects(projects, 'a', 'a', true), reorderPinnedProjects(projects, 'a', 'b', false), reorderPinnedProjects(projects, 'b', 'a', true),
+            reorderPinnedProjects(projects, 'x', 'a', true), reorderPinnedProjects(projects, 'a', 'x', true),
+            movePinnedProjectByOffset(projects, 'a', -1), movePinnedProjectByOffset(projects, 'd', 1), movePinnedProjectByOffset(projects, 'x', 1),
+            movePinnedProjectByOffset(projects, 'b', 0), movePinnedProjectByOffset(projects, 'b', Number.NaN), movePinnedProjectByOffset([], 'a', 1),
+        ]) expect(next === projects || next.length === 0).toBe(true);
+    });
+
+    it('moves by places and stops at either end', () => {
+        expect(ids(movePinnedProjectByOffset(projects, 'c', -1))).toBe('acbd');
+        expect(ids(movePinnedProjectByOffset(projects, 'b', 1))).toBe('acbd');
+        expect(ids(movePinnedProjectByOffset(projects, 'c', -9))).toBe('cabd');
+        expect(ids(movePinnedProjectByOffset(projects, 'b', 9))).toBe('acdb');
     });
 });
