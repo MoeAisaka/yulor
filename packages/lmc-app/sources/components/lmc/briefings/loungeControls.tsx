@@ -5,9 +5,10 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { BusySlot } from '@/components/ui/BusySlot';
 import { Typography } from '@/constants/Typography';
-import { isZh, serif, useLoungePalette, webStyle } from './loungeTheme';
+import { Appear } from './loungeMotion';
+import { isWeb, isZh, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
 
-export function LoungeButton({ label, onPress, kind = 'quiet', icon, busy, disabled, testID, size = 40, style }: {
+export function LoungeButton({ label, onPress, kind = 'quiet', icon, busy, disabled, testID, size = 40, trail, style }: {
     label: string;
     onPress: () => void;
     kind?: 'primary' | 'outline' | 'quiet';
@@ -16,6 +17,8 @@ export function LoungeButton({ label, onPress, kind = 'quiet', icon, busy, disab
     disabled?: boolean;
     testID?: string;
     size?: number;
+    /** A small arrow after the label, for a button that leads on to a conversation. */
+    trail?: boolean;
     style?: StyleProp<ViewStyle>;
 }) {
     const c = useLoungePalette();
@@ -28,6 +31,7 @@ export function LoungeButton({ label, onPress, kind = 'quiet', icon, busy, disab
             accessibilityState={{ disabled: disabled || busy, busy }}
             disabled={disabled || busy}
             onPress={onPress}
+            {...webData({ lmcLoungePress: 'true' })}
             style={({ pressed }) => [{
                 height: size, borderRadius: size / 2, paddingHorizontal: kind === 'quiet' ? 12 : 18, flexShrink: 0,
                 flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7,
@@ -39,6 +43,7 @@ export function LoungeButton({ label, onPress, kind = 'quiet', icon, busy, disab
             <BusySlot busy={busy === true} color={ink} gap={7}>
                 {icon ? <Ionicons name={icon} size={16} color={ink} /> : null}
                 <Text numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, color: ink, ...Typography.default(kind === 'quiet' ? 'regular' : 'semiBold') }}>{label}</Text>
+                {trail ? <View {...webData({ lmcLoungeNudge: 'right' })}><Ionicons name="arrow-forward" size={14} color={ink} /></View> : null}
             </BusySlot>
         </Pressable>
     );
@@ -69,16 +74,19 @@ export const AskCapsule = React.forwardRef<TextInput, {
     const [focused, setFocused] = React.useState(false);
     const zh = isZh();
     const ready = value.trim().length > 0 && !busy;
+    const lit = ready || busy;
     const submit = async () => {
         if (ready && await onAsk(value)) setValue('');
     };
     return (
-        <View style={[
-            { minHeight: 60, borderRadius: 30, paddingLeft: 22, paddingRight: 8, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.paper, borderWidth: 1, borderColor: focused ? c.sub : c.line },
-            webStyle({ boxShadow: c.dark ? '0 12px 32px rgba(0,0,0,.35)' : '0 1px 2px rgba(24,24,27,.05), 0 14px 36px rgba(24,24,27,.08)', transition: 'border-color 160ms ease' }),
+        <View {...webData({ lmcLoungeCapsule: 'true' })} style={[
+            { minHeight: 60, borderRadius: 30, paddingLeft: 22, paddingRight: 8, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.paper, borderWidth: 1, borderColor: focused && !isWeb ? c.sub : c.line },
+            webStyle({ boxShadow: c.dark ? '0 12px 32px rgba(0,0,0,.35)' : '0 1px 2px rgba(24,24,27,.05), 0 14px 36px rgba(24,24,27,.08)' }),
         ]}>
+            {/* Drawn once and faded in while the capsule holds the cursor. */}
+            {isWeb ? <View pointerEvents="none" {...webData({ lmcLoungeHalo: 'true' })} style={[{ position: 'absolute', top: -1, right: -1, bottom: -1, left: -1, borderRadius: 30, borderWidth: 1, borderColor: c.sub }, webStyle({ boxShadow: `0 0 0 5px ${c.soft}, ${c.dark ? '0 18px 44px rgba(0,0,0,.35)' : '0 18px 44px rgba(24,24,27,.10)'}` })]} /> : null}
             {scope ? (
-                <Pressable
+                <Appear motion="pop" style={{ flexShrink: 0 }}><Pressable
                     testID={`${testID}-scope`}
                     accessibilityRole="button"
                     accessibilityLabel={zh ? `不再限定${scope}` : `Stop asking about ${scope}`}
@@ -87,7 +95,7 @@ export const AskCapsule = React.forwardRef<TextInput, {
                 >
                     <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: c.ink }}>{scope}</Text>
                     <Ionicons name="close" size={13} color={c.sub} />
-                </Pressable>
+                </Pressable></Appear>
             ) : null}
             <TextInput
                 ref={ref}
@@ -113,9 +121,11 @@ export const AskCapsule = React.forwardRef<TextInput, {
                 accessibilityState={{ disabled: !ready, busy }}
                 disabled={!ready}
                 onPress={() => void submit()}
-                style={({ pressed }) => ({ width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: ready || busy ? c.ink : c.soft, opacity: pressed ? 0.75 : 1 })}
+                {...webData({ lmcLoungePress: 'true' })}
+                style={({ pressed }) => ({ width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: c.soft, opacity: pressed ? 0.75 : 1 })}
             >
-                <BusySlot busy={busy} color={c.canvas} size={20}><Ionicons name="arrow-up" size={20} color={ready ? c.canvas : c.mute} /></BusySlot>
+                <View testID={`${testID}-send-ink`} pointerEvents="none" {...webData({ lmcLoungeLayer: 'true' })} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: 22, backgroundColor: c.ink, opacity: lit ? 1 : 0, transform: [{ scale: lit ? 1 : 0.6 }] }} />
+                <BusySlot busy={busy} color={c.canvas} size={20}><View {...webData(ready ? { lmcLoungeNudge: 'up' } : {})}><Ionicons name="arrow-up" size={20} color={ready ? c.canvas : c.mute} /></View></BusySlot>
             </Pressable>
         </View>
     );

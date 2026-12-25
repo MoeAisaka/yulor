@@ -241,3 +241,35 @@ export function briefingFormInput(form: BriefingForm, status: BriefingIssueStatu
         },
     };
 }
+
+/** How far a page is read, from 0 to 1. A page that fits on the screen has no progress to show. */
+export function scrollProgress(top: number, contentHeight: number, viewHeight: number): number {
+    const travel = contentHeight - viewHeight;
+    if (!(travel > 1) || !Number.isFinite(top)) return 0;
+    return Math.min(1, Math.max(0, top / travel));
+}
+
+/** Which way the reader turns between two issues. The shelf runs newest first, so an older issue comes in from the right. */
+export function turnDirection(issues: readonly Pick<BriefingIssue, 'id'>[], fromId: string, toId: string): 'next' | 'prev' | null {
+    const from = issues.findIndex((item) => item.id === fromId);
+    const to = issues.findIndex((item) => item.id === toId);
+    if (from < 0 || to < 0 || from === to) return null;
+    return to > from ? 'next' : 'prev';
+}
+
+/** Where a zoomed page starts settling from: the way it changed, never far enough to swing. */
+export function zoomSettleScale(previousWidth: number, width: number): number {
+    if (!(previousWidth > 0) || !(width > 0)) return 1;
+    return Math.min(1.04, Math.max(0.94, previousWidth / width));
+}
+
+/** Left edge of the thumb in a strip of equal segments. */
+export function segmentOffset(index: number, segmentWidth: number, gap: number): number {
+    return Math.max(0, index) * (segmentWidth + gap);
+}
+
+/** After a section is chosen, its tab stays chosen while the page travels there and rests, instead of lighting every tab it passes. */
+export function holdsSection(goal: { y: number; until: number } | null, y: number, maxY: number, now: number): boolean {
+    if (!goal) return false;
+    return now < goal.until || Math.abs(y - Math.min(goal.y, Math.max(0, maxY))) < 3;
+}

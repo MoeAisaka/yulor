@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BriefingIssue } from '@/sync/apiBriefings';
 import {
     BRIEFING_IMAGE_MAX_BYTES, adoptionRate, briefingDownloadName, briefingForm, briefingFormInput, briefingImageProblem, clampPercent, composeBriefingAsk, filterIssues,
-    formatIssueNumber, highlightAsk, isBriefingsPath, issueMonths, loungeGreeting, mergeDraftInput, neighbourIssue, readerImageWidth, resolveLandingRoute, shelfIssues, staffAsk, staffOnDuty, wallColumns,
+    formatIssueNumber, highlightAsk, holdsSection, isBriefingsPath, issueMonths, loungeGreeting, mergeDraftInput, neighbourIssue, readerImageWidth, resolveLandingRoute, scrollProgress, segmentOffset, shelfIssues, staffAsk, staffOnDuty, turnDirection, wallColumns, zoomSettleScale,
 } from './briefingsViewModel';
 
 function issue(over: Partial<BriefingIssue> = {}): BriefingIssue {
@@ -116,5 +116,37 @@ describe('publisher', () => {
         expect(briefingImageProblem({ type: 'image/webp', size: BRIEFING_IMAGE_MAX_BYTES })).toBeNull();
         expect(briefingImageProblem({ type: 'image/png', size: BRIEFING_IMAGE_MAX_BYTES + 1 })).toBe('size');
         expect(briefingImageProblem({ type: 'image/gif', size: 1 })).toBe('type');
+    });
+});
+
+describe('lounge motion', () => {
+    it('measures reading progress without ever leaving 0 to 1', () => {
+        expect(scrollProgress(450, 1800, 900)).toBe(0.5);
+        expect(scrollProgress(-40, 1800, 900)).toBe(0);
+        expect(scrollProgress(2000, 1800, 900)).toBe(1);
+        // Nothing to scroll, not laid out yet, and a bad reading.
+        expect([scrollProgress(0, 900, 900), scrollProgress(10, 0, 0), scrollProgress(NaN, 1800, 900)]).toEqual([0, 0, 0]);
+    });
+    it('turns towards the side an issue stands on', () => {
+        const shelf = [{ id: 'new' }, { id: 'mid' }, { id: 'old' }];
+        expect(turnDirection(shelf, 'mid', 'old')).toBe('next');
+        expect(turnDirection(shelf, 'old', 'new')).toBe('prev');
+        // The same issue, and a draft that is not on the shelf.
+        expect([turnDirection(shelf, 'mid', 'mid'), turnDirection(shelf, 'draft', 'mid'), turnDirection(shelf, 'mid', 'draft')]).toEqual([null, null, null]);
+    });
+    it('places the zoom thumb and settles a zoomed page from the way it came', () => {
+        expect([0, 1, 2].map((index) => segmentOffset(index, 84, 2))).toEqual([0, 86, 172]);
+        expect(segmentOffset(-1, 84, 2)).toBe(0);
+        expect(zoomSettleScale(1000, 980)).toBeCloseTo(1.02, 2);
+        expect([zoomSettleScale(1300, 1000), zoomSettleScale(1000, 1300), zoomSettleScale(0, 1000)]).toEqual([1.04, 0.94, 1]);
+    });
+    it('keeps a chosen section while the page travels to it and rests there', () => {
+        const goal = { y: 1200, until: 1000 };
+        expect(holdsSection(null, 0, 2000, 0)).toBe(false);
+        expect(holdsSection(goal, 300, 2000, 500)).toBe(true);
+        expect(holdsSection(goal, 1201, 2000, 5000)).toBe(true);
+        // The page ends before the section reaches the top.
+        expect(holdsSection(goal, 900, 900, 5000)).toBe(true);
+        expect(holdsSection(goal, 700, 2000, 5000)).toBe(false);
     });
 });

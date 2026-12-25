@@ -6,11 +6,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { BusySlot } from '@/components/ui/BusySlot';
+import { useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import type { BriefingIssue } from '@/sync/apiBriefings';
-import { composeBriefingAsk, formatIssueNumber, highlightAsk, loungeGreeting, shelfIssues, staffAsk, staffOnDuty } from '@/utils/lmc/briefingsViewModel';
+import { composeBriefingAsk, formatIssueNumber, highlightAsk, holdsSection, loungeGreeting, shelfIssues, staffAsk, staffOnDuty } from '@/utils/lmc/briefingsViewModel';
 import { openSessionDrawer } from '../sessionDrawerStore';
 import { YulorLogo } from '../YulorLogo';
 import { BriefingPublisherDialog } from './BriefingPublisherDialog';
@@ -18,11 +19,15 @@ import { loadBriefings, useBriefings } from './briefingsStore';
 import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
 import { AskCapsule, LoungeButton } from './loungeControls';
 import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, ProductionBand, StaffWall } from './LoungeSections';
-import { installLoungeStyle, isZh, serif, useLoungePalette } from './loungeTheme';
+import { ProgressLine, installLoungeStyle, motionAllowed, play, useScrollProgress } from './loungeMotion';
+import { isWeb, isZh, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
 type SectionKey = 'overview' | 'shelf' | 'staff' | 'impact';
 const MASTHEAD = 68;
+const TAB_PADDING = 14;
+/** Longer than the browser takes to scroll the page from one end to the other. */
+const TRAVEL_MS = 900;
 
 const openPublisher = () => Modal.show({ component: BriefingPublisherDialog, props: {}, blurBackdrop: true });
 
@@ -37,10 +42,18 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const { ask, pending } = useExecutiveAsk();
     const [aboutIssue, setAboutIssue] = React.useState(false);
     const [section, setSection] = React.useState<SectionKey>('overview');
-    const scrollRef = React.useRef<ScrollView>(null);
+    const scrollRef = React.useRef<ScrollView | null>(null);
     const askRef = React.useRef<TextInput>(null);
     const offsets = React.useRef<Partial<Record<SectionKey, number>>>({});
-    React.useEffect(installLoungeStyle, []);
+    const travelling = React.useRef<{ y: number; until: number } | null>(null);
+    const pageRef = React.useRef<View>(null);
+    const progress = useScrollProgress();
+    const attachScroll = React.useCallback((node: ScrollView | null) => { scrollRef.current = node; progress.attach(node); }, [progress.attach]);
+    const ready = overview !== null;
+    React.useLayoutEffect(() => {
+        installLoungeStyle();
+        return ready ? play(pageRef.current, 'enter') : undefined;
+    }, [ready]);
 
     const issues = React.useMemo(() => shelfIssues(overview?.issues ?? []), [overview]);
     const latest = issues[0] ?? null;
@@ -54,12 +67,17 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
         { key: 'staff' as const, label: zh ? '数字员工' : 'Digital staff', shown: Boolean(latest && latest.digitalStaff.length > 0) },
         { key: 'impact' as const, label: zh ? '提效精选' : 'Highlights', shown: Boolean(latest && (latest.highlights.length > 0 || latest.adoption)) },
     ].filter((item) => item.shown);
+    const tabs = useSlidingThumb(wide ? section : null, sections.map((item) => item.label).join(' '));
     const goTo = (key: SectionKey) => {
+        const y = key === 'overview' ? 0 : Math.max(0, (offsets.current[key] ?? 0) - 32);
+        travelling.current = { y, until: Date.now() + TRAVEL_MS };
         setSection(key);
-        scrollRef.current?.scrollTo({ y: key === 'overview' ? 0 : Math.max(0, (offsets.current[key] ?? 0) - 32), animated: true });
+        scrollRef.current?.scrollTo({ y, animated: !isWeb || motionAllowed() });
     };
     const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
+        if (holdsSection(travelling.current, contentOffset.y, contentSize.height - layoutMeasurement.height, Date.now())) return;
+        travelling.current = null;
         const atEnd = contentOffset.y + layoutMeasurement.height >= contentSize.height - 8;
         const line = contentOffset.y + layoutMeasurement.height * 0.35;
         const reached = sections.filter((item) => item.key === 'overview' || (offsets.current[item.key] ?? Infinity) <= line);
@@ -91,8 +109,10 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const impactWidth = wide && latest?.highlights.length && latest.adoption ? Math.floor((width - 64) * 0.66) : width;
 
     return (
-        <View testID="executive-lounge" style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}>
-            <View style={{ height: MASTHEAD, borderBottomWidth: 1, borderBottomColor: c.line, alignItems: 'center' }}>
+        <View ref={pageRef} testID="executive-lounge" style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}>
+            <View style={{ height: MASTHEAD, borderBottomWidth: 1, borderBottomColor: c.line, alignItems: 'center', zIndex: 1 }}>
+                {isWeb ? <View pointerEvents="none" {...webData({ lmcLoungeEdge: 'true' })} style={[{ position: 'absolute', left: 0, right: 0, top: MASTHEAD, height: 16 }, webStyle({ backgroundImage: `linear-gradient(180deg, ${c.dark ? 'rgba(0,0,0,.34)' : 'rgba(24,24,27,.07)'}, rgba(0,0,0,0))` })]} /> : null}
+                <ProgressLine ref={progress.bar} testID="lounge-progress" color={c.ink} />
                 <View style={{ width: windowWidth - (windowWidth >= 700 ? 64 : 28), height: MASTHEAD, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                     <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                         <YulorLogo size={30} borderRadius={8} />
@@ -106,13 +126,15 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                             {sections.map((item) => {
                                 const active = section === item.key;
                                 return (
-                                    <Pressable key={item.key} testID={`lounge-tab-${item.key}`} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => goTo(item.key)}
-                                        style={{ height: MASTHEAD, borderRadius: 4, paddingHorizontal: 14, justifyContent: 'center' }}>
+                                    <Pressable key={item.key} {...tabs.segmentProps(item.key)} testID={`lounge-tab-${item.key}`} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => goTo(item.key)}
+                                        style={{ height: MASTHEAD, borderRadius: 4, paddingHorizontal: TAB_PADDING, justifyContent: 'center' }}>
                                         <Text style={{ fontSize: 14, lineHeight: 20, color: active ? c.ink : c.sub, ...Typography.default(active ? 'semiBold' : 'regular') }}>{item.label}</Text>
-                                        {active ? <View style={{ position: 'absolute', left: 14, right: 14, bottom: 0, height: 2, backgroundColor: c.ink }} /> : null}
+                                        {/* Until the tab is measured it draws its own underline. */}
+                                        {active && !tabs.box ? <View style={{ position: 'absolute', left: TAB_PADDING, right: TAB_PADDING, bottom: 0, height: 2, backgroundColor: c.ink }} /> : null}
                                     </Pressable>
                                 );
                             })}
+                            {tabs.box ? <TabInk x={tabs.box.x + TAB_PADDING} width={tabs.box.width - TAB_PADDING * 2} armed={tabs.armed} color={c.ink} /> : null}
                         </View>
                     ) : null}
                     <View style={{ flex: wide ? 1 : undefined, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 6 }}>
@@ -122,21 +144,21 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     </View>
                 </View>
             </View>
-            <ScrollView ref={scrollRef} testID="lounge-scroll" onScroll={onScroll} scrollEventThrottle={64} keyboardShouldPersistTaps="handled" style={{ flex: 1 }}
+            <ScrollView ref={attachScroll} testID="lounge-scroll" onScroll={onScroll} scrollEventThrottle={64} keyboardShouldPersistTaps="handled" style={{ flex: 1 }}
                 contentContainerStyle={{ width, alignSelf: 'center', paddingTop: wide ? 44 : 32, paddingBottom: insets.bottom + 96, gap }}>
                 <View style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'flex-start' : 'stretch', gap: wide ? 64 : 20 }}>
-                    <View style={{ width: wide ? Math.round(width * 0.34) : undefined, gap: 6 }}>
+                    <View {...webData({ lmcLoungeEnter: '0' })} style={{ width: wide ? Math.round(width * 0.34) : undefined, gap: 6 }}>
                         <Text testID="lounge-greeting" style={{ fontSize: wide ? 36 : 30, lineHeight: wide ? 48 : 40, color: c.ink, ...serif }}>{loungeGreeting(new Date().getHours(), zh)}{name ? (zh ? `，${name}` : `, ${name}`) : ''}</Text>
                         <Text style={{ fontSize: 15, lineHeight: 24, color: c.sub }}>{status ? (zh ? `${status}，想了解什么直接问。` : `${status}. Ask anything.`) : (zh ? '想了解什么，直接问就好。' : 'Ask anything.')}</Text>
                     </View>
                     <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 14 }}>
-                        <AskCapsule ref={askRef} testID="lounge-ask" busy={pending === 'hero'} scope={aboutIssue && number ? number : null} onClearScope={() => setAboutIssue(false)}
+                        <View {...webData({ lmcLoungeEnter: '1' })}><AskCapsule ref={askRef} testID="lounge-ask" busy={pending === 'hero'} scope={aboutIssue && number ? number : null} onClearScope={() => setAboutIssue(false)}
                             placeholder={wide ? (zh ? '问一个问题，或交代一件事' : 'Ask a question or hand over a task') : (zh ? '问一个问题' : 'Ask a question')}
-                            onAsk={(question) => ask(composeBriefingAsk(question, aboutIssue ? latest : null, zh), 'hero')} />
+                            onAsk={(question) => ask(composeBriefingAsk(question, aboutIssue ? latest : null, zh), 'hero')} /></View>
                         {latest && latest.askPrompts.length > 0 ? (
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                 {latest.askPrompts.map((prompt, index) => (
-                                    <Pressable key={prompt} testID={`lounge-prompt-${index}`} accessibilityRole="button" disabled={pending !== null} onPress={() => void ask(composeBriefingAsk(prompt, latest, zh), `prompt-${index}`)}
+                                    <Pressable key={prompt} testID={`lounge-prompt-${index}`} {...webData({ lmcLoungeChip: 'true', lmcLoungeEnter: String(2 + Math.min(index, 3)) })} accessibilityRole="button" disabled={pending !== null} onPress={() => void ask(composeBriefingAsk(prompt, latest, zh), `prompt-${index}`)}
                                         style={({ pressed }) => ({ maxWidth: '100%', minHeight: 36, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: c.line, opacity: pressed || (pending !== null && pending !== `prompt-${index}`) ? 0.6 : 1 })}>
                                         <BusySlot busy={pending === `prompt-${index}`} color={c.ink} style={{ flexShrink: 1, minWidth: 0 }}>
                                             <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 20, color: c.ink }}>{prompt}</Text>
@@ -183,6 +205,12 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
         </View>
     );
 });
+
+/** One line under the tabs. A pixel wide, so sliding and stretching it are both a transform. */
+function TabInk({ x, width, armed, color }: { x: number; width: number; armed: boolean; color: string }) {
+    return <View testID="lounge-tab-ink" pointerEvents="none" {...webData({ lmcLoungeSlide: armed ? 'true' : 'placing' })}
+        style={[{ position: 'absolute', left: 0, bottom: 0, height: 2, backgroundColor: color }, isWeb ? { width: 1, transform: [{ translateX: x }, { scaleX: width }] } : { left: x, width }]} />;
+}
 
 export function Notice({ title, body, action, onPress }: { title: string; body: string; action: string; onPress: () => void }) {
     const c = useLoungePalette();

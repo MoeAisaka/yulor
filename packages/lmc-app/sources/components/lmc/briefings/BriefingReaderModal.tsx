@@ -6,16 +6,18 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import type { BriefingIssue } from '@/sync/apiBriefings';
-import { composeBriefingAsk, formatIssueNumber, neighbourIssue, readerImageWidth, type ReaderZoom } from '@/utils/lmc/briefingsViewModel';
+import { composeBriefingAsk, formatIssueNumber, neighbourIssue, readerImageWidth, segmentOffset, turnDirection, zoomSettleScale, type ReaderZoom } from '@/utils/lmc/briefingsViewModel';
 import { markRead } from './briefingsStore';
 import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
 import { IssueCover } from './IssueCover';
 import { AskCapsule, LoungeButton } from './loungeControls';
 import { KpiGrid } from './LoungeSections';
-import { isWeb, isZh, serif, useBriefingImage, useLoungePalette, webStyle } from './loungeTheme';
+import { Appear, ProgressLine, installLoungeStyle, play, useScrollProgress, type LoungeMotion } from './loungeMotion';
+import { isWeb, isZh, serif, useBriefingImage, useLoungePalette, webData, webStyle } from './loungeTheme';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
 const BAR = 60;
+const ZOOM_GAP = 2;
 
 /** One issue, full screen. Left and right turn to the neighbouring issues, Escape closes. */
 export const BriefingReaderModal = React.memo(function BriefingReaderModal({ issue, issues, active, onTurn, onClose }: {
@@ -39,7 +41,11 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
     const newer = neighbourIssue(issues, issue.id, -1);
     const older = neighbourIssue(issues, issue.id, 1);
     const number = formatIssueNumber(issue.issueNumber);
-    const stageRef = React.useRef<View>(null);
+    const stageRef = React.useRef<View | null>(null);
+    const rootRef = React.useRef<View>(null);
+    const pageRef = React.useRef<View>(null);
+    const progress = useScrollProgress();
+    const attachStage = React.useCallback((node: View | null) => { stageRef.current = node; progress.attach(node); }, [progress.attach]);
 
     React.useEffect(() => { if (active) void markRead(issue); }, [issue.id, active]);
     React.useEffect(() => {
@@ -70,7 +76,34 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
 
     const gutter = roomy ? 88 : 12;
     const imageWidth = readerImageWidth(zoom, width - gutter * 2, image.width);
+
+    React.useLayoutEffect(() => {
+        installLoungeStyle();
+        return play(rootRef.current, 'fade');
+    }, []);
+    // Opening rises; after that each issue comes in from the side it stands on. A picture that is still
+    // on its way makes the same entrance when it arrives.
+    const shownId = React.useRef<string | null>(null);
+    const entrance = React.useRef<LoungeMotion>('open');
+    const loading = image.state === 'loading';
+    React.useLayoutEffect(() => {
+        if (shownId.current && shownId.current !== issue.id) entrance.current = turnDirection(issues, shownId.current, issue.id) ?? 'open';
+        shownId.current = issue.id;
+        play(pageRef.current, entrance.current);
+        progress.refresh();
+    }, [issue.id, loading]);
+    const settled = React.useRef({ zoom, width: imageWidth });
+    React.useLayoutEffect(() => {
+        const before = settled.current;
+        settled.current = { zoom, width: imageWidth };
+        if (before.zoom === zoom) return;
+        play(pageRef.current, 'zoom', { from: zoomSettleScale(before.width, imageWidth) });
+        progress.refresh();
+    }, [zoom, imageWidth]);
+
     const zooms: Array<{ value: ReaderZoom; label: string }> = [{ value: 'fit', label: zh ? '适配宽度' : 'Fit width' }, { value: '100', label: '100%' }, { value: '130', label: '130%' }];
+    // Equal segments, so the thumb only ever slides.
+    const zoomWidth = roomy ? 84 : 66;
     const page = image.state === 'ready' && image.src ? (
         <Image source={{ uri: image.src }} accessibilityLabel={`${number} ${issue.title}`} testID="reader-image"
             style={[{ width: imageWidth, height: Math.round((imageWidth * image.height) / image.width) }, webStyle({ boxShadow: c.dark ? '0 24px 60px rgba(0,0,0,.5)' : '0 1px 3px rgba(24,24,27,.12), 0 24px 60px rgba(24,24,27,.14)' })]} />
@@ -78,12 +111,14 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
         <View style={{ height: height * 0.6, width: width - gutter * 2, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={c.sub} /></View>
     ) : <TypeEdition issue={issue} width={Math.min(760, width - gutter * 2)} failed={image.state === 'failed'} />;
     const zoomControl = image.state === 'ready' ? (
-        <View testID="reader-zoom" style={{ flexDirection: 'row', gap: 2, padding: 3, borderRadius: 19, backgroundColor: c.soft }}>
+        <View testID="reader-zoom" style={{ flexDirection: 'row', gap: ZOOM_GAP, padding: 3, borderRadius: 19, backgroundColor: c.soft }}>
+            <View testID="reader-zoom-thumb" pointerEvents="none" {...webData({ lmcLoungeSlide: 'true' })}
+                style={{ position: 'absolute', left: 3, top: 3, width: zoomWidth, height: 32, borderRadius: 16, backgroundColor: c.dark ? 'rgba(255,255,255,0.16)' : c.paper, transform: [{ translateX: segmentOffset(zooms.findIndex((item) => item.value === zoom), zoomWidth, ZOOM_GAP) }] }} />
             {zooms.map((item) => {
                 const selected = zoom === item.value;
                 return (
                     <Pressable key={item.value} testID={`reader-zoom-${item.value}`} accessibilityRole="button" accessibilityState={{ selected }} onPress={() => setZoom(item.value)}
-                        style={{ height: 32, borderRadius: 16, paddingHorizontal: 13, justifyContent: 'center', backgroundColor: selected ? c.paper : 'transparent' }}>
+                        style={{ width: zoomWidth, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' }}>
                         <Text style={{ fontSize: 13, lineHeight: 18, color: selected ? c.ink : c.sub, ...Typography.default(selected ? 'semiBold' : 'regular') }}>{item.label}</Text>
                     </Pressable>
                 );
@@ -92,8 +127,9 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
     ) : null;
 
     return (
-        <View testID="briefing-reader" role="dialog" aria-label={`${number} ${issue.title}`} style={{ flex: 1, backgroundColor: c.dark ? c.band : c.canvas, paddingTop: insets.top }}>
-            <View style={{ height: BAR, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: roomy ? 24 : 10, borderBottomWidth: 1, borderBottomColor: c.line, backgroundColor: c.canvas }}>
+        <View ref={rootRef} testID="briefing-reader" role="dialog" aria-label={`${number} ${issue.title}`} style={{ flex: 1, backgroundColor: c.dark ? c.band : c.canvas, paddingTop: insets.top }}>
+            <View style={{ height: BAR, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: roomy ? 24 : 10, borderBottomWidth: 1, borderBottomColor: c.line, backgroundColor: c.canvas, zIndex: 1 }}>
+                <ProgressLine ref={progress.bar} testID="reader-progress" color={c.ink} />
                 <RoundButton testID="reader-close" icon="close" label={zh ? '关闭' : 'Close'} onPress={onClose} />
                 <View style={{ flex: 1, minWidth: 0 }}>
                     <Text numberOfLines={roomy ? 1 : 2} style={{ fontSize: roomy ? 16 : 14, lineHeight: roomy ? 22 : 18, color: c.ink, ...serif }}>{issue.title}</Text>
@@ -113,17 +149,17 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
             )}
             <View style={{ flex: 1, minHeight: 0 }}>
                 {isWeb ? (
-                    <View ref={stageRef} testID="reader-stage" style={[{ flex: 1 }, webStyle({ overflow: 'auto' })]}>
-                        <View style={[{ alignSelf: 'flex-start', minWidth: '100%', flexShrink: 0, alignItems: 'center', paddingHorizontal: gutter, paddingTop: 28, paddingBottom: 120 }, webStyle({ width: 'max-content' })]}>{page}</View>
+                    <View ref={attachStage} testID="reader-stage" style={[{ flex: 1 }, webStyle({ overflow: 'auto' })]}>
+                        <View style={[{ alignSelf: 'flex-start', minWidth: '100%', flexShrink: 0, alignItems: 'center', paddingHorizontal: gutter, paddingTop: 28, paddingBottom: 120 }, webStyle({ width: 'max-content' })]}><View ref={pageRef} testID="reader-page">{page}</View></View>
                     </View>
                 ) : <ScrollView contentContainerStyle={{ paddingVertical: 24 }}><ScrollView horizontal contentContainerStyle={{ minWidth: width, justifyContent: 'center' }}>{page}</ScrollView></ScrollView>}
                 {roomy && newer ? <View style={{ position: 'absolute', left: 22, top: '46%' }}><TurnButton raised issue={newer} newer onTurn={onTurn} /></View> : null}
                 {roomy && older ? <View style={{ position: 'absolute', right: 22, top: '46%' }}><TurnButton raised issue={older} onTurn={onTurn} /></View> : null}
                 {asking ? (
                     <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: Math.max(24, insets.bottom + 12), alignItems: 'center', paddingHorizontal: 16 }}>
-                        <View style={{ width: '100%', maxWidth: 680 }}>
+                        <Appear motion="dock" style={{ width: '100%', maxWidth: 680 }}>
                             <AskCapsule testID="reader-ask-input" autoFocus busy={pending !== null} placeholder={zh ? `关于 ${number}，想了解什么？` : `What about ${number}?`} onAsk={(question) => ask(composeBriefingAsk(question, issue, zh), 'reader')} />
-                        </View>
+                        </Appear>
                     </View>
                 ) : null}
             </View>
@@ -134,16 +170,16 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
 function TurnButton({ issue, newer = false, raised, onTurn }: { issue: BriefingIssue; newer?: boolean; raised?: boolean; onTurn: (issue: BriefingIssue) => void }) {
     const number = formatIssueNumber(issue.issueNumber);
     const label = isZh() ? `${newer ? '上一本' : '下一本'} ${number}` : `${newer ? 'Newer' : 'Older'}, ${number}`;
-    return <RoundButton raised={raised} testID={newer ? 'reader-newer' : 'reader-older'} icon={newer ? 'chevron-back' : 'chevron-forward'} label={label} onPress={() => onTurn(issue)} />;
+    return <RoundButton raised={raised} nudge={newer ? 'left' : 'right'} testID={newer ? 'reader-newer' : 'reader-older'} icon={newer ? 'chevron-back' : 'chevron-forward'} label={label} onPress={() => onTurn(issue)} />;
 }
 
-function RoundButton({ icon, label, onPress, testID, raised }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void; testID: string; raised?: boolean }) {
+function RoundButton({ icon, label, onPress, testID, raised, nudge }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void; testID: string; raised?: boolean; nudge?: 'left' | 'right' }) {
     const c = useLoungePalette();
     return (
-        <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} tooltip={label} onPress={onPress}
+        <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} tooltip={label} onPress={onPress} {...webData({ lmcLoungePress: 'true' })}
             style={({ pressed }) => [{ width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 },
                 raised ? { backgroundColor: c.paper, borderWidth: 1, borderColor: c.line, ...webStyle({ boxShadow: '0 6px 18px rgba(0,0,0,.14)' }) } : null]}>
-            <Ionicons name={icon} size={21} color={c.ink} />
+            <View {...webData(nudge ? { lmcLoungeNudge: nudge } : {})}><Ionicons name={icon} size={21} color={c.ink} /></View>
         </Pressable>
     );
 }
