@@ -36,6 +36,7 @@ const SWITCHES: Array<{ key: keyof CommunityFeaturesConfig; label: (copy: HonorC
     { key: 'feedbackBoardEnabled', label: (copy) => copy.switchFeedback },
     { key: 'marketplaceCommentsEnabled', label: (copy) => copy.switchMarketplaceComments },
     { key: 'communityPlazaEnabled', label: (copy) => copy.switchPlaza },
+    { key: 'memberWeeklyQuotaEnabled', label: (copy) => copy.switchMemberWeeklyQuota },
 ];
 
 const allSwitches = (on: boolean): CommunityFeaturesConfig => ({
@@ -47,6 +48,7 @@ const allSwitches = (on: boolean): CommunityFeaturesConfig => ({
     feedbackBoardEnabled: on,
     marketplaceCommentsEnabled: on,
     communityPlazaEnabled: on,
+    memberWeeklyQuotaEnabled: on,
 });
 
 type Run = (action: () => Promise<unknown>) => Promise<boolean>;
@@ -101,7 +103,7 @@ export function AdminSpecialMedalsSection({ children }: { children?: React.React
                         <Switch
                             testID={`community-switch-${key}`}
                             accessibilityLabel={label(copy, zh)}
-                            value={communityConfig[key]}
+                            value={Boolean(communityConfig[key])}
                             disabled={busy}
                             onValueChange={(value) => { void run(() => saveAdminCommunityConfig({ [key]: value })); }}
                         />

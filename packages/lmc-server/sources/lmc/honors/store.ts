@@ -304,6 +304,7 @@ const DISABLED_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig> = {
     feedbackBoardEnabled: false,
     communityPlazaEnabled: false,
     marketplaceCommentsEnabled: false,
+    memberWeeklyQuotaEnabled: false,
 };
 
 /**
@@ -366,6 +367,7 @@ function sanitizeCommunityConfig(raw: unknown): CommunityFeaturesConfig {
     if (typeof obj.feedbackBoardEnabled === 'boolean') base.feedbackBoardEnabled = obj.feedbackBoardEnabled;
     if (typeof obj.communityPlazaEnabled === 'boolean') base.communityPlazaEnabled = obj.communityPlazaEnabled;
     if (typeof obj.marketplaceCommentsEnabled === 'boolean') base.marketplaceCommentsEnabled = obj.marketplaceCommentsEnabled;
+    if (typeof obj.memberWeeklyQuotaEnabled === 'boolean') base.memberWeeklyQuotaEnabled = obj.memberWeeklyQuotaEnabled;
     return base;
 }
 

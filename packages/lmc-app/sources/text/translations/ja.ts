@@ -2781,9 +2781,9 @@ export const ja: TranslationStructure = {
             renderFailed: "画像の生成に失敗しました。",
         },
         feedback: {
-            menuTitle: "Yulor Community (Feedback)",
+            menuTitle: "Yulor Community & Feedback",
             openBadgeLabel: ({ count }: { count: number }) => `未対応のフィードバック ${count} 件`,
-            dialogTitle: "Yulor Community (Feedback)",
+            dialogTitle: "Yulor Community & Feedback",
             filterAll: "すべて",
             filterOpen: "未対応",
             filterPlanned: "予定",

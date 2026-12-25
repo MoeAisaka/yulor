@@ -29,6 +29,9 @@ const state = vi.hoisted(() => ({
     openAccountMenu: vi.fn(),
     openFeedback: 0,
     feedbackEnabled: [] as boolean[],
+    weeklyQuotaTight: false,
+    weeklyQuotaEnabled: [] as boolean[],
+    memberWeeklyQuotaFlag: true,
 }));
 
 vi.mock('react-native', () => {
@@ -135,8 +138,22 @@ vi.mock('@/sync/useAccountQuota', () => ({
 }));
 
 vi.mock('@/sync/useMemberHonors', () => ({
-    useCommunityFeatures: () => ({ leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true }),
+    useCommunityFeatures: () => ({
+        leaderboardEnabled: true,
+        honorsEnabled: true,
+        pointsShopEnabled: true,
+        holidayFramesEnabled: true,
+        feedbackBoardEnabled: true,
+        communityPlazaEnabled: true,
+        memberWeeklyQuotaEnabled: state.memberWeeklyQuotaFlag,
+    }),
     useOwnHonorFrame: () => null,
+}));
+vi.mock('./MemberResourceCard', () => ({
+    useMemberWeeklyQuotaTight: (_accountId: string | null | undefined, enabled: boolean) => {
+        state.weeklyQuotaEnabled.push(enabled);
+        return enabled && state.weeklyQuotaTight;
+    },
 }));
 vi.mock('@/sync/apiFeedback', () => ({
     useOpenFeedbackCount: (enabled: boolean) => {
@@ -146,7 +163,10 @@ vi.mock('@/sync/apiFeedback', () => ({
 }));
 
 vi.mock('@/components/ui/tokens', () => ({
-    uiTones: () => ({ danger: { fg: 'crimson', bg: 'mistyrose', border: 'pink' } }),
+    uiTones: () => ({
+        danger: { fg: 'crimson', bg: 'mistyrose', border: 'pink' },
+        warning: { fg: 'darkorange', bg: 'moccasin', border: 'orange' },
+    }),
 }));
 
 vi.mock('@/sync/adminSharingOverview', () => ({
@@ -163,6 +183,7 @@ vi.mock('@/utils/lmc/deviceEngineGroups', () => ({
 
 vi.mock('@/text', () => ({
     getCurrentLanguage: () => 'zh-Hans',
+    isChineseLanguage: () => true,
     t: (key: string, params?: Record<string, any>) => {
         if (key === 'lmc.menu.devicesOnline') return `${params?.count} 台设备在线`;
         if (key === 'lmc.menu.settings') return '设置';
@@ -373,5 +394,44 @@ describe('AccountSettingsRow', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('shows a quiet amber tight-quota dot only for non-admin members when weekly quota is tight and enabled', () => {
+        state.account = { loaded: true, accountId: 'u-member', username: 'member-a', role: 'member', isAdmin: false, showQuota: false };
+        state.memberWeeklyQuotaFlag = true;
+        state.weeklyQuotaTight = true;
+        state.weeklyQuotaEnabled = [];
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow, { key: 'tight-on' } as any));
+        });
+        expect(state.weeklyQuotaEnabled.at(-1)).toBe(true);
+        expect(container.querySelector('[data-testid="account-row-quota-tight-dot"]')).not.toBeNull();
+
+        state.weeklyQuotaTight = false;
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow, { key: 'tight-off' } as any));
+        });
+        expect(container.querySelector('[data-testid="account-row-quota-tight-dot"]')).toBeNull();
+
+        // Admin toggle off disables polling and dot
+        state.weeklyQuotaTight = true;
+        state.memberWeeklyQuotaFlag = false;
+        state.weeklyQuotaEnabled = [];
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow, { key: 'switch-off' } as any));
+        });
+        expect(state.weeklyQuotaEnabled.at(-1)).toBe(false);
+        expect(container.querySelector('[data-testid="account-row-quota-tight-dot"]')).toBeNull();
+
+        // Admin with full quota cards never polls member tight dot
+        state.memberWeeklyQuotaFlag = true;
+        state.account = { loaded: true, accountId: 'u-admin', username: 'admin-a', role: 'admin', isAdmin: true, showQuota: true };
+        state.weeklyQuotaEnabled = [];
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow, { key: 'admin' } as any));
+        });
+        expect(state.weeklyQuotaEnabled.at(-1)).toBe(false);
+        expect(container.querySelector('[data-testid="account-row-quota-tight-dot"]')).toBeNull();
+        state.weeklyQuotaTight = false;
     });
 });

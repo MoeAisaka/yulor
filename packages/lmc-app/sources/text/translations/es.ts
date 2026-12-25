@@ -2781,9 +2781,9 @@ export const es: TranslationStructure = {
             renderFailed: "Error al generar la imagen.",
         },
         feedback: {
-            menuTitle: "Yulor Community (Feedback)",
+            menuTitle: "Yulor Community & Feedback",
             openBadgeLabel: ({ count }: { count: number }) => `${count} comentarios pendientes`,
-            dialogTitle: "Yulor Community (Feedback)",
+            dialogTitle: "Yulor Community & Feedback",
             filterAll: "Todos",
             filterOpen: "Abiertos",
             filterPlanned: "Planificados",

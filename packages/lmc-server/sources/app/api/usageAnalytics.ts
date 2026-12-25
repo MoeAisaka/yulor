@@ -1,4 +1,6 @@
 import { quotaHistoryHandler, quotaHistoryRoutes } from './quotaHistory';
+import { resolveMemberWeeklyQuotaForAccount, type MemberWeeklyQuotaSummary } from './memberWeeklyQuota';
+import { honorStore } from '@/lmc/honors/store';
 import { z } from 'zod';
 import { USAGE_CHANNELS, UsageRecordSchema, usageTotal, type UsageChannel, type UsageRecord } from 'lmc-wire';
 import { db } from '@/storage/db';
@@ -963,6 +965,8 @@ export interface MemberResourceCardResponse {
         liveBytes: number;
         peakBytes: number;
     };
+    /** Sanitized merged team weekly quota across engines this member may interactively use. */
+    weeklyQuota?: MemberWeeklyQuotaSummary;
     generatedAt: number;
     truncated?: boolean;
 }
@@ -1849,8 +1853,13 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const accountId = request.userId;
         const force = request.query.force === '1' || request.query.force === 'true';
         const now = Date.now();
+        const weeklyQuotaEnabled = honorStore.getCommunityConfig().memberWeeklyQuotaEnabled;
         const cached = meResourceCardCache.get(accountId);
         if (!force && cached && now - cached.fetchedAt < ME_RESOURCE_CARD_CACHE_TTL_MS) {
+            if (!weeklyQuotaEnabled && cached.value.weeklyQuota) {
+                const { weeklyQuota: _stripped, ...rest } = cached.value;
+                return rest;
+            }
             return cached.value;
         }
 
@@ -1859,7 +1868,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const startDate = new Date(start);
         const endDate = new Date(end);
 
-        const [fileAssets, activeGroups] = await Promise.all([
+        const [fileAssets, activeGroups, weeklyQuotaResult] = await Promise.all([
             db.fileAsset.findMany({
                 where: { accountId, createdAt: { gte: startDate, lt: endDate } },
                 select: { size: true },
@@ -1870,7 +1879,11 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 where: { accountId, active: true },
                 _count: { _all: true },
             }),
+            weeklyQuotaEnabled
+                ? resolveMemberWeeklyQuotaForAccount(accountId, { now })
+                : Promise.resolve({ summary: null, timedOut: false }),
         ]);
+        const weeklyQuota = weeklyQuotaResult.summary;
 
         let attachmentBytes = 0;
         for (const asset of fileAssets) {
@@ -1999,11 +2012,14 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 liveBytes: telemetry.liveMemoryBytes,
                 peakBytes: telemetry.peakMemoryBytes,
             },
+            ...(weeklyQuota ? { weeklyQuota } : {}),
             generatedAt: now,
             ...(truncated ? { truncated: true } : {}),
         };
 
-        meResourceCardCache.set(accountId, { value: response, fetchedAt: now });
+        if (!(weeklyQuotaResult.timedOut && !weeklyQuota)) {
+            meResourceCardCache.set(accountId, { value: response, fetchedAt: now });
+        }
         return response;
     });
 

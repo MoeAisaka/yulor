@@ -30,12 +30,15 @@ export interface TeamQuotaMachineEntry {
 
 const TEAM_QUOTA_CACHE_TTL_MS = 25_000;
 const TEAM_QUOTA_FORCE_MIN_INTERVAL_MS = 10_000;
+const TEAM_QUOTA_FAILURE_BACKOFF_MS = 10_000;
 let cachedTeamQuota: { fetchedAt: number; machines: TeamQuotaMachineEntry[] } | null = null;
 let inFlightTeamQuota: Promise<TeamQuotaMachineEntry[]> | null = null;
+let lastTeamQuotaFailureAt = 0;
 
 export function __resetTeamQuotaCacheForTest() {
     cachedTeamQuota = null;
     inFlightTeamQuota = null;
+    lastTeamQuotaFailureAt = 0;
 }
 
 /**
@@ -63,6 +66,58 @@ export function getCachedTeamQuotaByMachine(maxAgeMs = 10 * 60_000): Map<string,
             });
     }
     return out;
+}
+
+/**
+ * Returns the cached live quota entries across active admin machines for member-facing
+ * projections, coalescing onto the shared 25s background refresh with failure backoff and
+ * a bounded wait so members can never force-trigger RPCs or stall a resource-card load.
+ */
+export async function getLiveTeamQuotaMachinesCached(options?: {
+    timeoutMs?: number;
+}): Promise<{ machines: TeamQuotaMachineEntry[]; timedOut: boolean }> {
+    const timeoutMs = Math.max(250, Math.min(12_000, options?.timeoutMs ?? 2_500));
+    const now = Date.now();
+    const age = cachedTeamQuota ? now - cachedTeamQuota.fetchedAt : Infinity;
+    if (cachedTeamQuota && age < TEAM_QUOTA_CACHE_TTL_MS) {
+        return { machines: cachedTeamQuota.machines, timedOut: false };
+    }
+    if (!inFlightTeamQuota && now - lastTeamQuotaFailureAt >= TEAM_QUOTA_FAILURE_BACKOFF_MS) {
+        inFlightTeamQuota = fetchLiveTeamQuotaMachines(false)
+            .then((machines) => {
+                cachedTeamQuota = { fetchedAt: Date.now(), machines };
+                return machines;
+            })
+            .catch(() => {
+                lastTeamQuotaFailureAt = Date.now();
+                return cachedTeamQuota?.machines ?? [];
+            })
+            .finally(() => {
+                inFlightTeamQuota = null;
+            });
+    }
+    if (cachedTeamQuota && age < 5 * 60_000) {
+        return { machines: cachedTeamQuota.machines, timedOut: false };
+    }
+    if (!inFlightTeamQuota) {
+        return { machines: cachedTeamQuota?.machines ?? [], timedOut: false };
+    }
+    const TIMEOUT_SENTINEL = Symbol('team-quota-timeout');
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+        const settled = await Promise.race([
+            inFlightTeamQuota,
+            new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
+                timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), timeoutMs);
+            }),
+        ]);
+        if (settled === TIMEOUT_SENTINEL) {
+            return { machines: cachedTeamQuota?.machines ?? [], timedOut: true };
+        }
+        return { machines: settled, timedOut: false };
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
 }
 
 async function fetchLiveTeamQuotaMachines(force: boolean): Promise<TeamQuotaMachineEntry[]> {

@@ -2781,9 +2781,9 @@ export const zhSG: TranslationStructure = {
             renderFailed: "图片生成失败。",
         },
         feedback: {
-            menuTitle: "Yulor社区（产品反馈）",
+            menuTitle: "Yulor社区与反馈",
             openBadgeLabel: ({ count }: { count: number }) => `${count} 条待处理反馈`,
-            dialogTitle: "Yulor社区（产品反馈）",
+            dialogTitle: "Yulor社区与反馈",
             filterAll: "全部",
             filterOpen: "待处理",
             filterPlanned: "排期中",

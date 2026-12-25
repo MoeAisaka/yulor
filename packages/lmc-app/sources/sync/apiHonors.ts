@@ -174,6 +174,7 @@ export interface CommunityFeaturesConfig {
     feedbackBoardEnabled: boolean;
     communityPlazaEnabled: boolean;
     marketplaceCommentsEnabled: boolean;
+    memberWeeklyQuotaEnabled?: boolean;
 }
 
 export const DEFAULT_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig> = {
@@ -185,6 +186,7 @@ export const DEFAULT_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig
     feedbackBoardEnabled: true,
     communityPlazaEnabled: true,
     marketplaceCommentsEnabled: true,
+    memberWeeklyQuotaEnabled: true,
 };
 
 export interface PermanentAchievementDef {

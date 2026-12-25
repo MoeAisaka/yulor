@@ -394,6 +394,22 @@ export async function fetchMachineDispatchMetrics(
     });
 }
 
+export type MemberWeeklyQuotaEngineId = 'gemini' | 'claude' | 'codex';
+export type MemberWeeklyQuotaStatus = 'plenty' | 'steady' | 'tight';
+
+export interface MemberWeeklyQuotaEngine {
+    engine: MemberWeeklyQuotaEngineId;
+    remainingPct: number;
+    status: MemberWeeklyQuotaStatus;
+    nextResetAt: number | null;
+}
+
+export interface MemberWeeklyQuotaSummary {
+    overallStatus: MemberWeeklyQuotaStatus;
+    engines: MemberWeeklyQuotaEngine[];
+    updatedAt: number;
+}
+
 export interface MemberResourceCardResponse {
     windowHours: number;
     range: { start: number; end: number };
@@ -421,6 +437,7 @@ export interface MemberResourceCardResponse {
         liveBytes: number;
         peakBytes: number;
     };
+    weeklyQuota?: MemberWeeklyQuotaSummary;
     generatedAt: number;
     truncated?: boolean;
 }

@@ -12,7 +12,7 @@ import { filterVisibleQuotaProviders } from '@/sync/quotaDisplay';
 import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { lmcColors } from './lmcColors';
 import { machineAgentVersion } from '@/utils/lmc/deviceEngineGroups';
-import { getCurrentLanguage, t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { useAccountQuota } from '@/sync/useAccountQuota';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useOpenFeedbackCount } from '@/sync/apiFeedback';
@@ -22,6 +22,7 @@ import { useYulorTier } from '@/sync/useYulorTier';
 import { getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
 import { QuotaRings } from './QuotaRings';
 import { TierAvatar } from './YulorTierCard';
+import { useMemberWeeklyQuotaTight } from './MemberResourceCard';
 import { measureUntransformedElementRect } from './PopoverPresence';
 
 /** What the row spends before the name and the rings: its padding, the ringed avatar, the chevron and three gaps. */
@@ -70,6 +71,13 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     // Admins and co-admins get a quiet dot when product feedback is waiting for triage.
     const community = useCommunityFeatures(currentAccount.accountId !== null);
     const openFeedbackCount = useOpenFeedbackCount(isAdminView && community.feedbackBoardEnabled);
+    // Non-admin members get a quiet amber dot only when merged weekly quota is tight (< 20%).
+    const memberWeeklyQuotaEligible = !showQuota
+        && (currentAccount.role === 'member' || currentAccount.role === 'co_admin')
+        && community.memberWeeklyQuotaEnabled !== false;
+    const weeklyQuotaTight = useMemberWeeklyQuotaTight(currentAccount.accountId, memberWeeklyQuotaEligible);
+    const tones = uiTones(theme);
+    const zh = isChineseLanguage();
     const tierState = useYulorTier();
     const tierCopy = getYulorTierCopy(getCurrentLanguage());
     const hiddenQuotaProviders = useSetting('hiddenQuotaProviders');
@@ -200,11 +208,18 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
                 <QuotaRings snapshot={quota.snapshot} now={quota.now} availableWidth={Math.max(0, rowWidth - ROW_CHROME - NAME_ROOM)} hiddenProviders={hiddenQuotaProviders} />
             )}
             <View pointerEvents="none" style={{ flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                {weeklyQuotaTight ? (
+                    <View
+                        testID="account-row-quota-tight-dot"
+                        accessibilityLabel={zh ? 'Yulor 本周额度偏紧，建议错峰' : 'Yulor weekly quota is tight'}
+                        style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: tones.warning?.fg ?? colors.brandInk }}
+                    />
+                ) : null}
                 {openFeedbackCount > 0 ? (
                     <View
                         testID="account-row-feedback-dot"
                         accessibilityLabel={t('lmc.feedback.openBadgeLabel', { count: openFeedbackCount })}
-                        style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: uiTones(theme).danger.fg }}
+                        style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: tones.danger.fg }}
                     />
                 ) : null}
                 <Ionicons name="chevron-forward" size={16} color={theme.colors.textSecondary} />

@@ -461,6 +461,7 @@ describe('honors catalog, store, and routes', () => {
             feedbackBoardEnabled: false,
             communityPlazaEnabled: false,
             marketplaceCommentsEnabled: false,
+            memberWeeklyQuotaEnabled: false,
         });
         const writeCorrupt = await app.inject({
             method: 'PUT',

@@ -3,8 +3,9 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { fetchMyResourceCard } = vi.hoisted(() => ({
+const { fetchMyResourceCard, mockCommunityConfig } = vi.hoisted(() => ({
     fetchMyResourceCard: vi.fn(),
+    mockCommunityConfig: { current: { memberWeeklyQuotaEnabled: true } as { memberWeeklyQuotaEnabled?: boolean } },
 }));
 
 vi.mock('react-native', () => ({
@@ -18,7 +19,16 @@ vi.mock('@/components/StyledText', () => ({
 }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/text', () => ({ isChineseLanguage: () => true, getCurrentLanguage: () => 'zh-Hans' }));
-vi.mock('./lmcColors', () => ({ lmcColors: () => ({ brandInk: '#2563eb' }) }));
+vi.mock('./lmcColors', () => ({ lmcColors: () => ({ brandInk: '#2563eb', brandSoft: 'rgba(37,99,235,0.1)' }) }));
+vi.mock('@/components/ui/tokens', () => ({
+    uiTones: () => ({
+        success: { fg: '#047857', bg: 'rgba(16,185,129,0.12)', border: '#10b981' },
+        warning: { fg: '#b45309', bg: 'rgba(217,119,6,0.13)', border: '#f59e0b' },
+    }),
+}));
+vi.mock('@/sync/useMemberHonors', () => ({
+    useCommunityFeatures: () => mockCommunityConfig.current,
+}));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({
         theme: {
@@ -39,6 +49,7 @@ import {
     MemberResourceCard,
     formatCompactBytes,
     formatCompactTokens,
+    formatWeeklyQuotaReset,
     resetMemberResourceCardCacheForTests,
 } from './MemberResourceCard';
 
@@ -74,6 +85,7 @@ const sampleData = {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockCommunityConfig.current = { memberWeeklyQuotaEnabled: true };
     resetMemberResourceCardCacheForTests();
 });
 
@@ -134,6 +146,56 @@ describe('MemberResourceCard', () => {
             .join('\n');
         expect(refreshedText).toContain('当前空闲');
 
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('renders embedded merged weekly quota bars above 72h stats and respects memberWeeklyQuotaEnabled switch', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const now = new Date(2026, 11, 25, 8, 0, 0).getTime();
+        const todayReset = new Date(2026, 11, 25, 15, 42, 0).getTime();
+        const tomorrowReset = new Date(2026, 11, 26, 9, 5, 0).getTime();
+        expect(formatWeeklyQuotaReset(todayReset, now, true)).toBe('今日 15:42 补充');
+        expect(formatWeeklyQuotaReset(tomorrowReset, now, true)).toBe('明天 09:05 补充');
+        expect(formatWeeklyQuotaReset(todayReset, now, false)).toBe('Today 15:42');
+        expect(formatWeeklyQuotaReset(now - 1000, now, true)).toBeNull();
+
+        fetchMyResourceCard.mockResolvedValueOnce({
+            ...sampleData,
+            weeklyQuota: {
+                overallStatus: 'steady' as const,
+                updatedAt: now,
+                engines: [
+                    { engine: 'gemini' as const, remainingPct: 42, status: 'steady' as const, nextResetAt: todayReset },
+                    { engine: 'claude' as const, remainingPct: 99, status: 'plenty' as const, nextResetAt: null },
+                ],
+            },
+        });
+
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(MemberResourceCard, { accountId: 'member-quota' }));
+        });
+        const text = tree.root
+            .findAllByType('Text')
+            .map((n: any) => (Array.isArray(n.props.children) ? n.props.children.join('') : String(n.props.children ?? '')))
+            .join('\n');
+        expect(text).toContain('Yulor 本周额度');
+        expect(text).toContain('平稳');
+        expect(text).toContain('Gemini');
+        expect(text).toContain('42%');
+        expect(text).toContain('Claude');
+        expect(text).toContain('99%');
+        expect(text).toContain('近 72h 资源概览');
+        expect(tree.root.findAllByProps({ testID: 'member-weekly-quota-section' })).toHaveLength(1);
+        await act(async () => tree.unmount());
+
+        // When admin turns off memberWeeklyQuotaEnabled, section stays hidden even with cached payload
+        mockCommunityConfig.current = { memberWeeklyQuotaEnabled: false };
+        await act(async () => {
+            tree = create(React.createElement(MemberResourceCard, { accountId: 'member-quota' }));
+        });
+        expect(tree.root.findAllByProps({ testID: 'member-weekly-quota-section' })).toHaveLength(0);
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
     });

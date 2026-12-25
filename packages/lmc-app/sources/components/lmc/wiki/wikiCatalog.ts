@@ -63,7 +63,7 @@ export const WIKI_CATEGORIES: ReadonlyArray<{ key: WikiCategory; label: WikiText
 export const WIKI_ACTION_LABELS: Record<WikiActionKey, WikiText> = {
     new_session: { zh: '新建会话', en: 'New session' },
     marketplace: { zh: '打开能力市场', en: 'Open Marketplace' },
-    feedback: { zh: '打开 Yulor 社区', en: 'Open Yulor Community' },
+    feedback: { zh: '打开 Yulor社区与反馈', en: 'Open Yulor Community & Feedback' },
     changelog: { zh: '查看更新日志', en: "See what's new" },
     leaderboard: { zh: '打开天梯榜', en: 'Open leaderboard' },
     routines: { zh: '打开定时任务', en: 'Open routines' },
@@ -351,11 +351,11 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
     },
     {
         id: 'community-plaza', category: 'team', audience: 'multi_account', icon: 'chatbox-ellipses-outline', action: 'feedback',
-        title: { zh: 'Yulor 社区：日常交流与产品反馈', en: 'Yulor Community: chat and product feedback' },
+        title: { zh: 'Yulor社区与反馈：日常交流与产品反馈', en: 'Yulor Community & Feedback: chat and product feedback' },
         summary: { zh: '一个信息流里有两类帖子：日常交流和产品反馈。帖子和评论都带着部门与个人装扮。', en: 'One feed holds two kinds of post: everyday chat and product feedback. Posts and comments carry your department and your cosmetics.' },
         steps: {
-            zh: ['从账户菜单打开「Yulor 社区」。所有帖子在同一个信息流里，没有单独的版块页。', '用顶部的「全部 / 日常交流 / 产品反馈 / 精华 / 我的」筛选；选中「产品反馈」时，下面会多出状态和类型筛选。管理员关闭的帖子类型不会出现。', '点「发帖」，在表单顶部选「日常交流」或「产品反馈」，写标题和正文，最多附 6 张图片。产品反馈还要选类型，没发出的内容会自动存成草稿。', '帖子和每层评论都显示作者的部门、头像框、称号牌匾和勋章，点作者可以打开迷你名片；评论可以回复某一层，也可以删除自己的评论。'],
-            en: ['Open Yulor Community from the account menu. Every post is in one feed; there are no separate board pages.', 'Filter with All, Chat, Product feedback, Featured and Mine at the top. Picking Product feedback adds status and type filters below. A post type an admin has turned off does not appear.', 'Press New post, pick Chat or Product feedback at the top of the form, write a title and body, and attach up to 6 images. Product feedback also asks for a type, and what you have not sent is kept as a draft.', 'Posts and every comment floor show the author’s department, avatar frame, title plaque and badges; press the author to open their mini profile card. You can reply to a floor and delete your own comments.'],
+            zh: ['从账户菜单打开「Yulor社区与反馈」。所有帖子在同一个信息流里，没有单独的版块页。', '用顶部的「全部 / 日常交流 / 产品反馈 / 精华 / 我的」筛选；选中「产品反馈」时，下面会多出状态和类型筛选。管理员关闭的帖子类型不会出现。', '点「发帖」，在表单顶部选「日常交流」或「产品反馈」，写标题和正文，最多附 6 张图片。产品反馈还要选类型，没发出的内容会自动存成草稿。', '帖子和每层评论都显示作者的部门、头像框、称号牌匾和勋章，点作者可以打开迷你名片；评论可以回复某一层，也可以删除自己的评论。'],
+            en: ['Open Yulor Community & Feedback from the account menu. Every post is in one feed; there are no separate board pages.', 'Filter with All, Chat, Product feedback, Featured and Mine at the top. Picking Product feedback adds status and type filters below. A post type an admin has turned off does not appear.', 'Press New post, pick Chat or Product feedback at the top of the form, write a title and body, and attach up to 6 images. Product feedback also asks for a type, and what you have not sent is kept as a draft.', 'Posts and every comment floor show the author’s department, avatar frame, title plaque and badges; press the author to open their mini profile card. You can reply to a floor and delete your own comments.'],
         },
         tips: {
             zh: ['正文满 30 字或带图的日常交流帖计 15 生态积分，被设为精华再加 40，每获得一个赞加 6；生态积分计入天梯榜，也会变成积分商店的可用积分。', '置顶和精华由管理员设置；日常交流不显示管理员身份标签，只显示部门。「官方回复」只出现在产品反馈里。'],
@@ -367,8 +367,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '提交产品反馈', en: 'Send feedback' },
         summary: { zh: '遇到问题或有想法，直接在产品里提，还能看到处理进度。', en: 'Report a problem or an idea inside the app, and follow what happens to it.' },
         steps: {
-            zh: ['打开「Yulor 社区」，选「产品反馈」，先搜索有没有人提过，有的话点「我也遇到」。', '没有就点「提反馈」，选好类型，写清现象和期望，可以附上截图。', '在「我的反馈」里查看状态和回复。'],
-            en: ['Open Yulor Community, pick Product feedback and search first. If someone has reported it, add your vote.', 'Otherwise press New feedback, choose a type, describe what happened and what you expected, and add screenshots.', 'Follow the status and replies under Mine.'],
+            zh: ['打开「Yulor社区与反馈」，选「产品反馈」，先搜索有没有人提过，有的话点「我也遇到」。', '没有就点「提反馈」，选好类型，写清现象和期望，可以附上截图。', '在「我的反馈」里查看状态和回复。'],
+            en: ['Open Yulor Community & Feedback, pick Product feedback and search first. If someone has reported it, add your vote.', 'Otherwise press New feedback, choose a type, describe what happened and what you expected, and add screenshots.', 'Follow the status and replies under Mine.'],
         },
         tips: {
             zh: ['附带的环境信息只有版本、平台、主题、窗口尺寸和语言，不含会话内容。', '反馈在未被管理员认领或回复前，提出人可以随时编辑内容、增删截图或撤回删除。'],
