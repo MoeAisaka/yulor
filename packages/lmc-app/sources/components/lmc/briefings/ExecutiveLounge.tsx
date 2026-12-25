@@ -21,6 +21,7 @@ import { AskCapsule, LoungeButton } from './loungeControls';
 import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, ProductionBand, StaffWall } from './LoungeSections';
 import { ProgressLine, installLoungeStyle, motionAllowed, play, useScrollProgress } from './loungeMotion';
 import { isWeb, isZh, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
+import { useLoungeExit } from './ExecutiveLoungeExit';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
 type SectionKey = 'overview' | 'shelf' | 'staff' | 'impact';
@@ -40,6 +41,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const account = useCurrentLmcAccount();
     const { overview, error } = useBriefings(account.canViewBriefings);
     const { ask, pending } = useExecutiveAsk();
+    const exit = useLoungeExit();
     const [aboutIssue, setAboutIssue] = React.useState(false);
     const [section, setSection] = React.useState<SectionKey>('overview');
     const scrollRef = React.useRef<ScrollView | null>(null);
@@ -140,7 +142,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     <View style={{ flex: wide ? 1 : undefined, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 6 }}>
                         {overview.canManage && wide ? <LoungeButton testID="lounge-manage" size={38} label={zh ? '发布与管理' : 'Publish'} onPress={openPublisher} /> : null}
                         <LoungeButton testID="lounge-history" size={38} label={zh ? '历史对话' : 'History'} onPress={openSessionDrawer} />
-                        <LoungeButton testID="lounge-new-chat" kind="outline" size={38} label={zh ? (wide ? '新建对话' : '新对话') : 'New chat'} onPress={() => router.push('/new')} style={{ paddingHorizontal: wide ? 18 : 13 }} />
+                        <LoungeButton testID="lounge-exit" kind="outline" size={38} label={zh ? (windowWidth >= 700 ? '退出阅览' : '退出') : (windowWidth >= 700 ? 'Exit reading' : 'Exit')} onPress={exit} style={{ paddingHorizontal: wide ? 18 : 13 }} />
                     </View>
                 </View>
             </View>

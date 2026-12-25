@@ -4,7 +4,7 @@ import type { StageWorker } from '@/components/lmc/HubWorkersStageTab';
 import type { ScheduledRoutine } from '@/sync/settings';
 import type { Session } from '@/sync/storageTypes';
 import {
-    buildHubOrchestration, isolatedRunPrompt, isRoutineRunPending, patchRoutine, planRoutineRun, routineExecutionMode, routineModeLabel,
+    buildHubOrchestration, hubPodPopoverBox, isolatedRunPrompt, isRoutineRunPending, patchRoutine, planRoutineRun, routineExecutionMode, routineModeLabel,
     routineScheduleLabel, switchModePatch, toggleRoutinePatch, usesFloatingHubPod, type HubOrchestrationInput,
 } from './hubOrchestrationNodes';
 
@@ -169,5 +169,18 @@ describe('routines', () => {
         expect(routineModeLabel(isolated, true)).toBe('独立子节点 · 每次回传');
         expect(routineModeLabel(routine('r'), true)).toBe('本会话直跑');
         expect(routineModeLabel({ ...isolated, reportToHub: 'never' }, false)).toBe('Own worker · no report');
+    });
+});
+
+describe('hubPodPopoverBox', () => {
+    const wide = { width: 1440, height: 900 };
+    it('hangs under the capsule with their right edges in line', () => {
+        expect(hubPodPopoverBox({ bottom: 44, right: 1200 }, wide, 368)).toEqual({ top: 52, right: 240, maxHeight: 540 });
+    });
+    it('stays inside the window on both sides and above its lower edge', () => {
+        expect(hubPodPopoverBox({ bottom: 44, right: 1438 }, wide, 368).right).toBe(12);
+        expect(hubPodPopoverBox({ bottom: 44, right: 300 }, { width: 800, height: 900 }, 368).right).toBe(420);
+        const short = hubPodPopoverBox({ bottom: 300, right: 1200 }, { width: 1440, height: 500 }, 368);
+        expect(short.top + short.maxHeight).toBe(488);
     });
 });

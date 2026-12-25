@@ -28,6 +28,7 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: {} } }) }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+vi.mock('./ExecutiveLoungeExit', () => ({ useLoungeExit: () => vi.fn() }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: host('i') }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: host('button') }));
 vi.mock('@/components/StyledText', () => ({ Text: host('span') }));

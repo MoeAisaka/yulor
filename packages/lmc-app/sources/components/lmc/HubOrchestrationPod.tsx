@@ -2,9 +2,9 @@
  * The orchestration pod: everything working for this chat in one place. Execution workers come
  * first, then its autopilot mission and its scheduled routines.
  *
- * Desktop web floats a capsule at the top right of the chat that opens a panel beneath it. Phones
- * and narrow panes get a tinted capsule in the header that opens the same panel as a dialog. Only
- * one of the two is ever on screen, and a chat with nothing bound to it shows neither.
+ * It lives in the chat header and never covers a message. Wide desktop web shows a capsule that
+ * opens a panel beneath it; phones, narrow panes and native show a small tinted pill that opens the
+ * same panel as a dialog. A chat with nothing bound to it shows neither.
  */
 import * as React from 'react';
 import { Platform, ScrollView, View, useWindowDimensions, type ViewStyle } from 'react-native';
@@ -28,8 +28,8 @@ import { storage, useAllSessions, useSession, useSetting } from '@/sync/storage'
 import { sync } from '@/sync/sync';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import {
-    buildHubOrchestration, isRoutineFailing, isRoutineRunPending, patchRoutine, planRoutineRun, routineExecutionMode, routineModeLabel, routineScheduleLabel,
-    switchModePatch, toggleRoutinePatch, usesFloatingHubPod, type HubOrchestration, type HubPodGroup, type HubPodSeverity, type RoutinePatch,
+    HUB_POD_CHIPS_MIN_PANE_WIDTH, buildHubOrchestration, hubPodPopoverBox, isRoutineFailing, isRoutineRunPending, patchRoutine, planRoutineRun, routineExecutionMode, routineModeLabel, routineScheduleLabel,
+    switchModePatch, toggleRoutinePatch, usesFloatingHubPod, type HubOrchestration, type HubPodGroup, type HubPodPopoverBox, type HubPodSeverity, type RoutinePatch,
 } from '@/utils/lmc/hubOrchestrationNodes';
 import { isSessionLocked, useLockedChatsStore } from '@/utils/lmc/lockedChats';
 import { formatElapsed } from '@/utils/lmc/sessionStatusLine';
@@ -48,8 +48,7 @@ import { UtilityDialog } from './UtilityDialog';
 import { useWorkspaceBus } from './workspaceBusStore';
 
 const POPOVER_WIDTH = 368;
-const CAPSULE_HEIGHT = 36;
-const POPOVER_GAP = 8;
+const CAPSULE_HEIGHT = 32;
 const EXIT_MS = 140;
 const STYLE_ID = 'lmc-hub-pod-motion';
 const isWeb = Platform.OS === 'web';
@@ -123,30 +122,35 @@ function SeverityMark({ model }: { model: HubOrchestration }) {
     );
 }
 
-export interface HubOrchestrationFloatingPodProps {
-    sessionId: string;
-    /** Width of the chat pane the pod sits in, without the sidebar and any split pane. */
-    paneWidth: number;
-    /** Distance from the pane's top edge, below the session header and any notice. */
-    top: number;
-    /** Distance from the pane's right edge; grows when the resource window is open there. */
-    right?: number;
-    embedded?: boolean;
-}
+/** What the entry says to screen readers: the headline and every figure beside it. */
+const podSummary = (model: HubOrchestration) => [model.headline, ...model.chips.map((chip) => chip.label)].join(isZh() ? '，' : ', ');
+const keepCaret = { onMouseDown: (event: { preventDefault?: () => void }) => event.preventDefault?.() } as object;
 
-export const HubOrchestrationFloatingPod = React.memo(function HubOrchestrationFloatingPod({ sessionId, paneWidth, top, right = 16, embedded }: HubOrchestrationFloatingPodProps) {
-    const { theme } = useUnistyles();
-    const { height } = useWindowDimensions();
+/** The chat header's way in: the full capsule on wide desktop web, a small tinted pill everywhere else. */
+export const HubOrchestrationHeaderPill = React.memo(function HubOrchestrationHeaderPill({ sessionId, paneWidth, embedded }: {
+    sessionId: string;
+    /** Width of the chat pane the header spans, without the sidebar and any split pane. */
+    paneWidth: number;
+    embedded?: boolean;
+}) {
     const isTablet = useIsTablet();
-    const floating = usesFloatingHubPod({ isTablet, isWeb, paneWidth });
+    return usesFloatingHubPod({ isTablet, isWeb, paneWidth })
+        ? <HubPodCapsule key={sessionId} sessionId={sessionId} paneWidth={paneWidth} embedded={embedded} />
+        : <HubPodPill sessionId={sessionId} embedded={embedded} />;
+});
+
+/** The capsule and its panel. The panel is drawn on the page itself, so neither the header nor the chat can clip it. */
+function HubPodCapsule({ sessionId, paneWidth, embedded }: { sessionId: string; paneWidth: number; embedded?: boolean }) {
+    const { theme } = useUnistyles();
     const [phase, setPhase] = React.useState<'closed' | 'open' | 'closing'>('closed');
-    const model = useHubOrchestration(sessionId, { enabled: floating, live: phase === 'open', embedded });
-    const rootRef = React.useRef<View>(null);
+    const [box, setBox] = React.useState<HubPodPopoverBox>({ top: 0, right: 0, maxHeight: 0 });
+    const model = useHubOrchestration(sessionId, { enabled: true, live: phase === 'open', embedded });
     const capsuleRef = React.useRef<View>(null);
-    const shown = floating && model.visible;
+    const panelRef = React.useRef<View>(null);
+    const { visible } = model;
 
     React.useEffect(installPodMotion, []);
-    React.useEffect(() => { setPhase('closed'); }, [sessionId, shown]);
+    React.useEffect(() => { if (!visible) setPhase('closed'); }, [visible]);
     React.useEffect(() => {
         if (phase !== 'closing') return;
         const timer = setTimeout(() => setPhase('closed'), EXIT_MS);
@@ -154,114 +158,141 @@ export const HubOrchestrationFloatingPod = React.memo(function HubOrchestrationF
     }, [phase]);
     const close = React.useCallback(() => setPhase((value) => (value === 'open' ? 'closing' : value)), []);
 
+    const place = React.useCallback(() => {
+        const capsule = capsuleRef.current as unknown as HTMLElement | null;
+        if (!capsule) return;
+        const { clientWidth, clientHeight } = document.documentElement;
+        const next = hubPodPopoverBox(capsule.getBoundingClientRect(), { width: clientWidth || window.innerWidth, height: clientHeight || window.innerHeight }, POPOVER_WIDTH);
+        setBox((prev) => (prev.top === next.top && prev.right === next.right && prev.maxHeight === next.maxHeight ? prev : next));
+    }, []);
+    // Before each paint while open: new figures, a split or the sidebar can all move the capsule.
+    React.useLayoutEffect(() => { if (phase === 'open') place(); });
+
     React.useEffect(() => {
-        if (phase !== 'open' || !isWeb) return;
-        const root = () => rootRef.current as unknown as HTMLElement | null;
+        if (phase !== 'open') return;
+        const capsule = () => capsuleRef.current as unknown as HTMLElement | null;
+        const panel = () => panelRef.current as unknown as HTMLElement | null;
+        const within = (node: EventTarget | null) => Boolean(panel()?.contains(node as Node) || capsule()?.contains(node as Node));
+        let frame = 0;
+        const onMove = (event: Event) => {
+            // Scrolling the panel's own list, or the chat, moves nothing the capsule sits on.
+            if (event.type === 'scroll' && event.target instanceof Element && !event.target.contains(capsule())) return;
+            if (!frame) frame = requestAnimationFrame(() => { frame = 0; place(); });
+        };
         const onKeyDown = (event: KeyboardEvent) => {
+            // The panel sits at the end of the page; Tab reaches it as if it followed the capsule.
+            if (event.key === 'Tab') {
+                const first = panel()?.querySelector<HTMLElement>('button:not([disabled]), [role="button"]:not([aria-disabled="true"]), [tabindex="0"]');
+                const target = !event.shiftKey && document.activeElement === capsule() ? first
+                    : event.shiftKey && first && document.activeElement === first ? capsule() : null;
+                if (target) { event.preventDefault(); target.focus(); }
+                return;
+            }
             if (event.key !== 'Escape' || event.isComposing) return;
             // A dialog opened on top closes first.
             if (document.querySelector('[data-lmc-dialog="true"], [aria-modal="true"]')) return;
             // The chat also acts on Escape; this press only closes the panel.
             event.preventDefault();
             event.stopPropagation();
-            if (root()?.contains(document.activeElement)) (capsuleRef.current as unknown as HTMLElement | null)?.focus();
+            if (panel()?.contains(document.activeElement)) capsule()?.focus();
             close();
         };
-        const onPointerDown = (event: Event) => {
-            if (!root()?.contains(event.target as Node)) close();
-        };
+        const onPointerDown = (event: Event) => { if (!within(event.target)) close(); };
         window.addEventListener('keydown', onKeyDown, true);
         window.addEventListener('pointerdown', onPointerDown, true);
+        window.addEventListener('resize', onMove);
+        window.addEventListener('scroll', onMove, true);
         return () => {
+            cancelAnimationFrame(frame);
             window.removeEventListener('keydown', onKeyDown, true);
             window.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('resize', onMove);
+            window.removeEventListener('scroll', onMove, true);
         };
-    }, [phase, close]);
+    }, [phase, close, place]);
 
-    if (!shown) return null;
+    if (!visible) return null;
 
     const tone = severityTone(theme, model.severity);
     const surface = lmcPopoverSurface(theme);
-    const glass = (opacity: number) => ({
-        backgroundColor: `color-mix(in srgb, ${surface.backgroundColor} ${opacity}%, transparent)`,
-        backdropFilter: 'blur(20px) saturate(1.4)',
-        WebkitBackdropFilter: 'blur(20px) saturate(1.4)',
-    }) as object;
-    const summary = [model.headline, ...model.chips.map((chip) => chip.label)].join(isZh() ? '，' : ', ');
+    const attention = model.severity === 'attention';
     // The badge already carries the count.
     const shortHeadline = model.attentionCount > 1 ? (isZh() ? '待处理' : 'need you') : model.headline;
-    const maxHeight = Math.max(200, Math.min(height * 0.68, 540, height - top - CAPSULE_HEIGHT - POPOVER_GAP - 16));
 
     return (
-        <View
-            ref={rootRef}
-            testID="hub-pod"
-            pointerEvents="box-none"
-            // Pressing a button here must not take the caret out of the message box.
-            {...({ onMouseDown: (event: { preventDefault?: () => void }) => event.preventDefault?.() } as object)}
-            style={{ position: 'absolute', top, right, zIndex: 1060, alignItems: 'flex-end' }}
-        >
+        <>
             <Pressable
                 ref={capsuleRef}
                 testID="hub-pod-capsule"
                 accessibilityRole="button"
-                accessibilityLabel={summary}
+                accessibilityLabel={podSummary(model)}
                 accessibilityState={{ expanded: phase === 'open' }}
                 aria-expanded={phase === 'open'}
+                aria-haspopup="dialog"
+                // Pressing it must not take the caret out of the message box.
+                {...keepCaret}
                 onPress={() => setPhase((value) => (value === 'open' ? 'closing' : 'open'))}
-                style={[
-                    surface as unknown as ViewStyle,
-                    glass(78),
-                    { height: CAPSULE_HEIGHT, borderRadius: CAPSULE_HEIGHT / 2, flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 4, paddingRight: 12 },
-                ]}
+                style={{
+                    height: CAPSULE_HEIGHT, borderRadius: CAPSULE_HEIGHT / 2, marginRight: 6, paddingLeft: 3, paddingRight: 12,
+                    flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 0, borderWidth: 1,
+                    borderColor: surface.borderColor, backgroundColor: attention ? tone.bg : surface.backgroundColor,
+                }}
             >
-                <View style={{ width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.bg }}>
-                    <Ionicons name="git-network-outline" size={15} color={tone.fg} />
+                <View style={{ width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: tone.bg }}>
+                    <Ionicons name="git-network-outline" size={14} color={tone.fg} />
                 </View>
                 <SeverityMark model={model} />
-                <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{shortHeadline}</Text>
-                {model.chips.map((chip) => (
+                <Text numberOfLines={1} style={{ maxWidth: 180, fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>{shortHeadline}</Text>
+                {paneWidth >= HUB_POD_CHIPS_MIN_PANE_WIDTH ? model.chips.map((chip) => (
                     <View key={chip.group} testID={`hub-pod-chip-${chip.group}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
                         <Ionicons name={GROUP_ICONS[chip.group]} size={13} color={chip.tone === 'neutral' ? theme.colors.textSecondary : severityTone(theme, chip.tone).fg} />
                         <Text style={{ fontSize: 12, lineHeight: 16, color: chip.tone === 'neutral' ? theme.colors.textSecondary : severityTone(theme, chip.tone).fg, ...Typography.default() }}>{chip.value}</Text>
                     </View>
-                ))}
+                )) : null}
             </Pressable>
-            {phase === 'closed' ? null : (
+            {phase === 'closed' ? null : createWebPortal(
                 <View
+                    ref={panelRef}
                     testID="hub-pod-popover"
                     role="dialog"
                     aria-label={isZh() ? '中枢协同' : 'Hub orchestration'}
                     {...data({ lmcHubPodPanel: phase })}
+                    {...keepCaret}
                     style={[
                         surface as unknown as ViewStyle,
-                        glass(97),
-                        { position: 'absolute', top: CAPSULE_HEIGHT + POPOVER_GAP, right: 0, width: POPOVER_WIDTH, maxHeight, borderRadius: 18, overflow: 'hidden' },
+                        {
+                            backgroundColor: `color-mix(in srgb, ${surface.backgroundColor} 97%, transparent)`,
+                            backdropFilter: 'blur(20px) saturate(1.4)',
+                            WebkitBackdropFilter: 'blur(20px) saturate(1.4)',
+                        } as object,
+                        { position: 'fixed' as 'absolute', ...box, zIndex: 1120, width: POPOVER_WIDTH, borderRadius: 18, overflow: 'hidden' },
                     ]}
                 >
                     <HubOrchestrationPanel model={model} onLeave={close} />
-                </View>
+                </View>,
             )}
-        </View>
+        </>
     );
-});
+}
 
-/** The header's way in where the pod does not float. Tinted, so it does not read as one more tool button. */
-export const HubOrchestrationHeaderPill = React.memo(function HubOrchestrationHeaderPill({ sessionId, paneWidth, embedded }: { sessionId: string; paneWidth: number; embedded?: boolean }) {
+function createWebPortal(node: React.ReactNode) {
+    const reactDom = require('react-dom') as typeof import('react-dom');
+    return reactDom.createPortal(node, document.body);
+}
+
+/** Phones, narrow panes and native. Tinted, so it does not read as one more tool button. */
+function HubPodPill({ sessionId, embedded }: { sessionId: string; embedded?: boolean }) {
     const { theme } = useUnistyles();
-    const isTablet = useIsTablet();
-    const floating = usesFloatingHubPod({ isTablet, isWeb, paneWidth });
-    const model = useHubOrchestration(sessionId, { enabled: !floating, live: false, embedded });
-    if (floating || !model.visible) return null;
+    const model = useHubOrchestration(sessionId, { enabled: true, live: false, embedded });
+    if (!model.visible) return null;
     const tone = severityTone(theme, model.severity);
     const { workers, routines, mission } = model;
     const count = workers.workingCount || workers.active.length || (mission ? 1 : 0) || routines.enabledCount;
-    const summary = [model.headline, ...model.chips.map((chip) => chip.label)].join(isZh() ? '，' : ', ');
     return (
         <Pressable
             testID="hub-orchestration-header-pill"
             accessibilityRole="button"
-            accessibilityLabel={summary}
+            accessibilityLabel={podSummary(model)}
             tooltip={model.headline}
             onPress={() => Modal.show({ component: HubOrchestrationDialog, props: { sessionId }, blurBackdrop: true, animateExit: true })}
             {...touchTarget(30, 2)}
@@ -278,7 +309,7 @@ export const HubOrchestrationHeaderPill = React.memo(function HubOrchestrationHe
             {model.severity === 'working' && count > 1 ? <Text style={{ fontSize: 12, lineHeight: 16, color: tone.fg, ...Typography.default('semiBold') }}>{count}</Text> : null}
         </Pressable>
     );
-});
+}
 
 export const HubOrchestrationDialog = React.memo(function HubOrchestrationDialog({ sessionId, onClose }: { sessionId: string; onClose?: () => void }) {
     const model = useHubOrchestration(sessionId, { enabled: true, live: true });

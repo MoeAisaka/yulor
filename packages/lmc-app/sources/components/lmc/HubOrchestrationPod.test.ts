@@ -33,6 +33,7 @@ function dom(tag: string) {
     return ({ children, testID, onPress, accessibilityLabel, disabled, style, dataSet, onMouseDown, ref }: any) => React.createElement(tag, {
         'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, disabled, onMouseDown, ref,
         'data-radius': tag === 'button' ? String(flat(style).borderRadius) : undefined,
+        'data-top': flat(style).top, 'data-right': flat(style).right, 'data-position': flat(style).position,
         'data-width': flat(style).width, 'data-max-height': flat(style).maxHeight,
         ...(dataSet?.lmcHubPodPanel ? { 'data-lmc-hub-pod-panel': dataSet.lmcHubPodPanel } : {}),
     }, children);
@@ -110,7 +111,7 @@ vi.mock('./Toast', () => ({ showToast: state.toast }));
 vi.mock('./UtilityDialog', () => ({ UtilityDialog: ({ children, testID }: any) => React.createElement('div', { 'data-testid': testID }, children) }));
 vi.mock('./workspaceBusStore', () => ({ useWorkspaceBus: { getState: () => ({ focusStageTab: vi.fn() }) } }));
 
-import { HubOrchestrationDialog, HubOrchestrationFloatingPod, HubOrchestrationHeaderPill } from './HubOrchestrationPod';
+import { HubOrchestrationDialog, HubOrchestrationHeaderPill } from './HubOrchestrationPod';
 
 const worker = (sessionId: string, over: Record<string, any> = {}) => ({ sessionId, title: `T ${sessionId}`, duty: 'Build', engine: 'claude', modelLabel: 'opus', state: 'idle', tone: 'idle', ...over });
 const routine = (id: string, over: Record<string, any> = {}) => ({ id, title: `R ${id}`, sessionId: 'hub', prompt: 'check', scheduleKind: 'daily', timeOfDay: '09:00', enabled: true, ...over });
@@ -143,24 +144,62 @@ describe('HubOrchestrationPod', () => {
         vi.useRealTimers();
     });
 
-    const el = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+    // The panel is drawn on the page, outside the header.
+    const el = (id: string) => document.body.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
     const click = (id: string) => act(async () => { el(id)!.click(); });
-    // A new `top` makes the memoized pod read the changed stores again.
-    const pod = (over: Record<string, any> = {}) => act(() => root.render(React.createElement(HubOrchestrationFloatingPod, { sessionId: 'hub', paneWidth: 1000, top: 60 + (seq += 1), ...over })));
+    // A new width makes the memoized entry read the changed stores again.
+    const pod = (over: Record<string, any> = {}) => act(() => root.render(React.createElement(HubOrchestrationHeaderPill, { sessionId: 'hub', paneWidth: 1000 + (seq += 1), ...over })));
     const header = (paneWidth: number) => act(() => root.render(React.createElement(HubOrchestrationHeaderPill, { sessionId: 'hub', paneWidth })));
     const useRoutines = (...list: any[]) => { state.workers = []; state.settings = { ...state.settings, scheduledRoutines: list }; state.server = list; };
 
     it('shows exactly one entry point at any size, and none on an idle chat', () => {
-        pod(); expect(el('hub-pod-capsule')).not.toBeNull();
-        header(1000); expect(host.innerHTML).toBe('');
-        pod({ paneWidth: 700 }); expect(host.innerHTML).toBe('');
-        header(700); expect(el('hub-orchestration-header-pill')).not.toBeNull();
+        const entries = () => ['hub-pod-capsule', 'hub-orchestration-header-pill'].filter((id) => el(id));
+        header(760); expect(entries()).toEqual(['hub-pod-capsule']);
+        header(759); expect(entries()).toEqual(['hub-orchestration-header-pill']);
         state.tablet = false;
-        pod(); expect(host.innerHTML).toBe('');
+        pod(); expect(entries()).toEqual(['hub-orchestration-header-pill']);
         state.tablet = true;
         state.workers = [];
         pod(); expect(host.innerHTML).toBe('');
         pod({ embedded: true }); expect(host.innerHTML).toBe('');
+    });
+
+    it('keeps the figures to the panel when the header is short of room', () => {
+        state.mission = mission();
+        header(1000); expect(el('hub-pod-chip-missions')).not.toBeNull();
+        header(800); expect(el('hub-pod-chip-missions')).toBeNull();
+        expect(el('hub-pod-capsule')!.getAttribute('aria-label')).toContain('3');
+    });
+
+    it('hangs the panel on the page under the capsule, and follows it', async () => {
+        pod();
+        let rect = { bottom: 40, right: 900 };
+        el('hub-pod-capsule')!.getBoundingClientRect = () => rect as DOMRect;
+        await click('hub-pod-capsule');
+        const panel = el('hub-pod-popover')!;
+        expect([panel.parentElement, host.contains(panel)]).toEqual([document.body, false]);
+        expect(panel.dataset).toMatchObject({ top: '48', right: String(window.innerWidth - 900), position: 'fixed' });
+        rect = { bottom: 60, right: 800 };
+        act(() => { window.dispatchEvent(new Event('resize')); vi.advanceTimersByTime(50); });
+        expect(panel.dataset).toMatchObject({ top: '68', right: String(window.innerWidth - 800) });
+        // Another chat in the same header starts closed.
+        state.sessions.other = { id: 'other', metadata: {} };
+        pod({ sessionId: 'other' });
+        expect(el('hub-pod-popover')).toBeNull();
+    });
+
+    it('reaches the panel with Tab from the capsule and hands focus back on Escape', async () => {
+        pod();
+        await click('hub-pod-capsule');
+        el('hub-pod-capsule')!.focus();
+        const tab = (shiftKey = false) => act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })); });
+        tab();
+        expect(el('hub-pod-popover')!.contains(document.activeElement)).toBe(true);
+        tab(true);
+        expect(document.activeElement).toBe(el('hub-pod-capsule'));
+        tab();
+        act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+        expect(document.activeElement).toBe(el('hub-pod-capsule'));
     });
 
     it('opens the dialog from the header capsule', async () => {
@@ -178,7 +217,7 @@ describe('HubOrchestrationPod', () => {
         el('hub-pod-capsule')!.dispatchEvent(down);
         expect(down.defaultPrevented).toBe(true);
         await click('hub-pod-capsule');
-        expect(el('hub-pod-popover')!.dataset).toMatchObject({ width: '368', maxHeight: '540' });
+        expect(el('hub-pod-popover')!.dataset).toMatchObject({ width: '368', maxHeight: String(Math.floor(window.innerHeight * 0.68)) });
         expect(document.activeElement).toBe(composer);
 
         const chatEscape = vi.fn();
@@ -210,7 +249,7 @@ describe('HubOrchestrationPod', () => {
         const remove = vi.spyOn(window, 'removeEventListener');
         act(() => root.render(null));
         expect(vi.getTimerCount()).toBe(0);
-        expect(remove.mock.calls.map(([name]) => name)).toEqual(expect.arrayContaining(['keydown', 'pointerdown']));
+        expect(remove.mock.calls.map(([name]) => name)).toEqual(expect.arrayContaining(['keydown', 'pointerdown', 'resize', 'scroll']));
         remove.mockRestore();
     });
 
@@ -240,7 +279,7 @@ describe('HubOrchestrationPod', () => {
         state.settings.lockedSessionIds = ['secret'];
         pod();
         await click('hub-pod-capsule');
-        expect(host.textContent).not.toContain('T secret');
+        expect(document.body.textContent).not.toContain('T secret');
         expect(el('hub-pod-worker-old')).toBeNull();
         await click('hub-pod-archived-toggle');
         expect(el('hub-pod-worker-old')).not.toBeNull();
@@ -331,8 +370,8 @@ describe('HubOrchestrationPod', () => {
         state.settings.scheduledRoutines = [routine('r', { lastStatus: 'error' })];
         pod();
         await click('hub-pod-capsule');
-        expect(host.querySelectorAll('button button')).toHaveLength(0);
-        for (const button of host.querySelectorAll<HTMLElement>('button[data-radius]')) expect(Number(button.dataset.radius)).toBeGreaterThan(0);
-        expect(host.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+        expect(document.body.querySelectorAll('button button')).toHaveLength(0);
+        for (const button of document.body.querySelectorAll<HTMLElement>('button[data-radius]')) expect(Number(button.dataset.radius)).toBeGreaterThan(0);
+        expect(document.body.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     });
 });

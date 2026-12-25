@@ -5,6 +5,9 @@
 import type {
     BriefingAdoption, BriefingDigitalStaff, BriefingHighlight, BriefingIssue, BriefingIssueStatus, BriefingIssueUpsertInput, BriefingKpi, BriefingProductionLine,
 } from '@/sync/apiBriefings';
+import { isSessionArchived } from '@/sync/sessionArchive';
+import type { Session } from '@/sync/storageTypes';
+import { isSessionLocked } from './lockedChats';
 
 export const BRIEFING_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 export const BRIEFING_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
@@ -19,6 +22,34 @@ export function resolveLandingRoute(input: { ready: boolean; accountLoaded: bool
     if (!input.ready) return null;
     if (!input.accountLoaded) return input.waitedOut ? '/new' : null;
     return input.executiveBriefing ? '/briefings' : '/new';
+}
+
+export type LoungeExit = { kind: 'back'; count: number } | { kind: 'session'; sessionId: string } | { kind: 'new' };
+
+/**
+ * Where leaving the lounge leads. `index` is skipped as well as the lounge's own pages: it is the
+ * landing page, and it would send an executive straight back here.
+ */
+export function resolveLoungeExit({ history, sessions, lockedSessionIds, lockedUnlocked }: {
+    history: { index?: number; routes: readonly { name: string; params?: object }[] } | undefined;
+    sessions: readonly Session[];
+    lockedSessionIds: readonly string[];
+    lockedUnlocked: boolean;
+}): LoungeExit {
+    const open = sessions.filter((session) => !isSessionArchived(session) && (lockedUnlocked || !isSessionLocked(session.id, lockedSessionIds)));
+    const routes = history?.routes ?? [];
+    const here = history?.index ?? routes.length - 1;
+    for (let at = here - 1; at >= 0; at -= 1) {
+        const { name, params } = routes[at];
+        if (name === 'index' || isBriefingsPath(`/${name}`)) continue;
+        // A chat that was archived, deleted or locked since is no place to go back to.
+        if (/^session\//.test(name) && !open.some((session) => session.id === (params as { id?: string } | undefined)?.id)) continue;
+        return { kind: 'back', count: here - at };
+    }
+    const latest = open
+        .filter((session) => session.active && session.metadata?.orchestration?.role !== 'worker')
+        .reduce<Session | null>((best, session) => (!best || session.updatedAt > best.updatedAt ? session : best), null);
+    return latest ? { kind: 'session', sessionId: latest.id } : { kind: 'new' };
 }
 
 export function loungeGreeting(hour: number, zh: boolean): string {

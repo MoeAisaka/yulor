@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BriefingIssue } from '@/sync/apiBriefings';
 import {
     BRIEFING_IMAGE_MAX_BYTES, adoptionRate, briefingDownloadName, briefingForm, briefingFormInput, briefingImageProblem, clampPercent, composeBriefingAsk, filterIssues,
-    formatIssueNumber, highlightAsk, holdsSection, isBriefingsPath, issueMonths, loungeGreeting, mergeDraftInput, neighbourIssue, readerImageWidth, resolveLandingRoute, scrollProgress, segmentOffset, shelfIssues, staffAsk, staffOnDuty, turnDirection, wallColumns, zoomSettleScale,
+    formatIssueNumber, highlightAsk, holdsSection, isBriefingsPath, issueMonths, loungeGreeting, mergeDraftInput, neighbourIssue, readerImageWidth, resolveLandingRoute, resolveLoungeExit, scrollProgress, segmentOffset, shelfIssues, staffAsk, staffOnDuty, turnDirection, wallColumns, zoomSettleScale,
 } from './briefingsViewModel';
 
 function issue(over: Partial<BriefingIssue> = {}): BriefingIssue {
@@ -148,5 +148,31 @@ describe('lounge motion', () => {
         // The page ends before the section reaches the top.
         expect(holdsSection(goal, 900, 900, 5000)).toBe(true);
         expect(holdsSection(goal, 700, 2000, 5000)).toBe(false);
+    });
+});
+
+describe('leaving the lounge', () => {
+    const chat = (id: string, updatedAt: number, over: object = {}) => ({ id, active: true, updatedAt, metadata: {}, ...over }) as any;
+    const leave = (names: Array<string | [string, string]>, sessions: any[] = [], over: object = {}) => resolveLoungeExit({
+        history: { index: names.length - 1, routes: names.map((item) => (typeof item === 'string' ? { name: item } : { name: item[0], params: { id: item[1] } })) },
+        sessions, lockedSessionIds: [], lockedUnlocked: false, ...over,
+    });
+
+    it('goes back over every lounge page at once', () => {
+        expect(leave(['new/index', 'briefings/index'])).toEqual({ kind: 'back', count: 1 });
+        expect(leave(['settings/index', 'briefings/index', 'briefings/[id]', 'briefings/index'])).toEqual({ kind: 'back', count: 3 });
+        expect(leave([['session/[id]', 'a'], 'briefings/index'], [chat('a', 1)])).toEqual({ kind: 'back', count: 1 });
+    });
+    it('never returns to the landing page, which would lead straight back', () => {
+        expect(leave(['index', 'briefings/index'])).toEqual({ kind: 'new' });
+        expect(leave(['index', 'briefings/index'], [chat('a', 1), chat('b', 9), chat('c', 3)])).toEqual({ kind: 'session', sessionId: 'b' });
+        expect(resolveLoungeExit({ history: undefined, sessions: [], lockedSessionIds: [], lockedUnlocked: false })).toEqual({ kind: 'new' });
+    });
+    it('opens no chat that is archived, locked, asleep, gone or a worker', () => {
+        const shut = [chat('archived', 9, { metadata: { lifecycleState: 'archived' } }), chat('locked', 8), chat('asleep', 7, { active: false }), chat('worker', 6, { metadata: { orchestration: { role: 'worker' } } })];
+        const locks = { lockedSessionIds: ['locked'] };
+        expect(leave(['briefings/index'], shut, locks)).toEqual({ kind: 'new' });
+        expect(leave(['briefings/index'], shut, { ...locks, lockedUnlocked: true })).toEqual({ kind: 'session', sessionId: 'locked' });
+        expect(leave(['new/index', ['session/[id]', 'locked'], ['session/[id]', 'gone'], 'briefings/index'], shut, locks)).toEqual({ kind: 'back', count: 3 });
     });
 });

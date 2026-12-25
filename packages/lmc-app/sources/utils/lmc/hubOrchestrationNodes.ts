@@ -13,8 +13,10 @@ import { isSessionArchived } from '@/sync/sessionArchive';
 import { isSessionLocked } from './lockedChats';
 import { formatNextRunLabel, formatRoutineScheduleSummary } from './scheduledRoutines';
 
-/** Below this the chat pane has no room for a floating pod; the header capsule takes over. */
+/** Below this the header has no room for the full capsule; the small pill takes over. */
 export const HUB_POD_MIN_PANE_WIDTH = 760;
+/** Below this the capsule keeps its headline and leaves the figures to its panel, so the header's other tools keep their room. */
+export const HUB_POD_CHIPS_MIN_PANE_WIDTH = 920;
 /** The daemon drops a requested run it could not pick up within this time. */
 export const PENDING_RUN_FRESH_MS = 10 * 60_000;
 
@@ -60,6 +62,17 @@ export interface HubOrchestrationInput {
 
 export function usesFloatingHubPod({ isTablet, isWeb, paneWidth }: { isTablet: boolean; isWeb: boolean; paneWidth: number }): boolean {
     return isTablet && isWeb && paneWidth >= HUB_POD_MIN_PANE_WIDTH;
+}
+
+export interface HubPodPopoverBox { top: number; right: number; maxHeight: number }
+
+/** The panel hangs under the capsule with their right edges in line, kept inside the window. */
+export function hubPodPopoverBox(anchor: { bottom: number; right: number }, viewport: { width: number; height: number }, width: number): HubPodPopoverBox {
+    const gap = 8;
+    const margin = 12;
+    const top = Math.round(anchor.bottom + gap);
+    const right = Math.max(margin, Math.min(Math.round(viewport.width - anchor.right), viewport.width - width - margin));
+    return { top, right, maxHeight: Math.max(120, Math.floor(Math.min(540, viewport.height * 0.68, viewport.height - top - margin))) };
 }
 
 /** A routine without a stored mode runs in this chat, which is what the runner does with it. */

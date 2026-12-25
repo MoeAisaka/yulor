@@ -63,7 +63,7 @@ import {
 } from '@/components/modelModeOptions';
 import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { CHAT_HEADER_WEB_FEATHER_HEIGHT, ChatHeaderView } from '@/components/ChatHeaderView';
-import { HubOrchestrationFloatingPod, HubOrchestrationHeaderPill } from '@/components/lmc/HubOrchestrationPod';
+import { HubOrchestrationHeaderPill } from '@/components/lmc/HubOrchestrationPod';
 import { SessionBoundLanWorkspacePill } from '@/components/lmc/BoundLanWorkspacePicker';
 import { buildMobileToolboxItems, resolveMobileToolboxDotTone, type MobileHeaderToolboxProps } from '@/components/lmc/MobileHeaderToolbox';
 import { openLmcSettings } from '@/components/lmc/settings/LmcSettingsDialog';
@@ -1242,18 +1242,6 @@ export const SessionView = React.memo((props: { id: string }) => {
                     messageId={toolOverlayMessageId}
                     top={effectiveTopInset + mobileHeaderHeight + 8}
                     onClose={closeOverlay}
-                />
-            )}
-
-            {/* Top right of the chat pane, below the header. It steps left of the open resource
-                window, and down under search and any notice centred over the chat. */}
-            {session && (
-                <HubOrchestrationFloatingPod
-                    sessionId={sessionId}
-                    paneWidth={paneWidth}
-                    top={effectiveTopInset + mobileHeaderHeight + 8 + (inChatSearchOpen ? 68 : 0)
-                        + (paneHasGutter ? 0 : platformPillClearance + (mobileBannerHeight > 0 ? mobileBannerHeight + 8 : 0))}
-                    right={showSidebar && !showRightSplitPane ? sidebarWidth + 28 : 16}
                 />
             )}
 
