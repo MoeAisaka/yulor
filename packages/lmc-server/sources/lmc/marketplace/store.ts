@@ -4240,6 +4240,59 @@ export const marketplaceStore = {
         }));
     },
 
+    /** Read-only summary of team/community published capabilities (never includes personal/private or draft items). */
+    listPublishedTeamKnowledge(viewer?: { accountId: string; role: AccountRole; audienceCtx?: AccountAudienceContext | null }): Array<{
+        id: string;
+        kind: string;
+        name: string;
+        description: string;
+        authorAccountId: string | null;
+        usageCount: number;
+        scope: 'team' | 'community';
+    }> {
+        const state = readState();
+        const out: Array<{
+            id: string;
+            kind: string;
+            name: string;
+            description: string;
+            authorAccountId: string | null;
+            usageCount: number;
+            scope: 'team' | 'community';
+        }> = [];
+        for (const item of Object.values(state.adminItems ?? {})) {
+            if (state.catalogPolicies[item.id] === 'disabled') continue;
+            if (viewer && viewer.role !== 'admin') {
+                const audience = state.catalogAudiences?.[item.id] ?? item.audience;
+                if (!matchesMarketplaceAudience(audience, viewer.accountId, viewer.audienceCtx)) {
+                    continue;
+                }
+            }
+            out.push({
+                id: item.id,
+                kind: item.kind,
+                name: item.name,
+                description: item.description,
+                authorAccountId: null,
+                usageCount: Object.values(state.accounts).reduce((sum, acct) => sum + (acct.subscriptions[item.id]?.enabled ? 1 : 0), 0),
+                scope: 'team',
+            });
+        }
+        for (const item of Object.values(state.communityItems ?? {})) {
+            if (item.status !== 'published') continue;
+            out.push({
+                id: item.id,
+                kind: item.kind,
+                name: item.name,
+                description: item.description,
+                authorAccountId: item.authorAccountId ?? null,
+                usageCount: communitySubscribers(state, item).length,
+                scope: 'community',
+            });
+        }
+        return out;
+    },
+
     // ── Admin Catalog Management ─────────────────────────────────────────────
 
     setAdminItemPolicy(

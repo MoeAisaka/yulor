@@ -3098,3 +3098,129 @@ export async function runManageShopWorkshop(
         return { isError: true, text: `manage_shop_workshop failed: ${extractHttpError(error, 'Unknown error')}` };
     }
 }
+
+export async function runTeamLiaison(
+    port: YulorToolPort,
+    args: {
+        action: 'directory' | 'ask' | 'coordinate' | 'status' | 'inbox' | 'reply' | 'escalate_to_owner' | 'prefs';
+        query?: string;
+        department?: string;
+        to_account_id?: string;
+        target_session_id?: string;
+        subject?: string;
+        question?: string;
+        context_snippet?: string;
+        request_id?: string;
+        answer?: string;
+        reason?: string;
+        direction?: 'incoming' | 'outgoing' | 'all';
+    },
+): Promise<YulorToolResponse> {
+    if (!port.marketplaceRequest) {
+        return { isError: true, text: 'team_liaison is unavailable because server HTTP transport is not configured.' };
+    }
+    try {
+        switch (args.action) {
+            case 'prefs': {
+                const res = await port.marketplaceRequest('GET', '/v1/lmc/liaison/prefs');
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'directory': {
+                const params = new URLSearchParams();
+                if (args.query?.trim()) params.set('q', args.query.trim());
+                if (args.department?.trim()) params.set('department', args.department.trim());
+                const qs = params.toString();
+                const res = await port.marketplaceRequest('GET', `/v1/lmc/liaison/directory${qs ? `?${qs}` : ''}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'ask':
+            case 'coordinate': {
+                if (!args.to_account_id?.trim()) {
+                    return { isError: true, text: `${args.action} requires to_account_id (call action="directory" first to find colleagues).` };
+                }
+                if (!args.subject?.trim() || !args.question?.trim()) {
+                    return { isError: true, text: `${args.action} requires both subject and question.` };
+                }
+                const res = await port.marketplaceRequest('POST', '/v1/lmc/liaison/requests', {
+                    toAccountId: args.to_account_id.trim(),
+                    ...(args.target_session_id?.trim() ? { targetSessionId: args.target_session_id.trim() } : {}),
+                    ...(port.sessionId ? { fromSessionId: port.sessionId } : {}),
+                    kind: args.action === 'coordinate' ? 'coordinate' : 'readonly_query',
+                    subject: args.subject.trim(),
+                    question: args.question.trim(),
+                    ...(args.context_snippet?.trim() ? { contextSnippet: args.context_snippet.trim() } : {}),
+                });
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'status': {
+                if (!args.request_id?.trim()) return { isError: true, text: 'status requires request_id.' };
+                const res = await port.marketplaceRequest('GET', `/v1/lmc/liaison/requests/${encodeURIComponent(args.request_id.trim())}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'inbox': {
+                const params = new URLSearchParams();
+                if (args.direction) params.set('direction', args.direction);
+                const qs = params.toString();
+                const res = await port.marketplaceRequest('GET', `/v1/lmc/liaison/requests${qs ? `?${qs}` : ''}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'reply': {
+                if (!args.request_id?.trim()) return { isError: true, text: 'reply requires request_id.' };
+                if (!args.answer?.trim()) return { isError: true, text: 'reply requires answer.' };
+                if (!port.sessionId) return { isError: true, text: 'reply requires an active session context.' };
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/liaison/requests/${encodeURIComponent(args.request_id.trim())}/reply`,
+                    { sessionId: port.sessionId, action: 'reply', answer: args.answer.trim() },
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'escalate_to_owner': {
+                if (!args.request_id?.trim()) return { isError: true, text: 'escalate_to_owner requires request_id.' };
+                if (!port.sessionId) return { isError: true, text: 'escalate_to_owner requires an active session context.' };
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/liaison/requests/${encodeURIComponent(args.request_id.trim())}/reply`,
+                    {
+                        sessionId: port.sessionId,
+                        action: 'escalate_to_owner',
+                        ...(args.reason?.trim() ? { reason: args.reason.trim() } : {}),
+                    },
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            default:
+                return { isError: true, text: `Unsupported team_liaison action: ${String(args.action)}` };
+        }
+    } catch (error) {
+        return { isError: true, text: `team_liaison failed: ${extractHttpError(error, 'Unknown error')}` };
+    }
+}
+
+export async function runExecutiveIntelSearch(
+    port: YulorToolPort,
+    args: {
+        query?: string;
+        department?: string;
+        sources?: Array<'knowledge' | 'briefings_routines' | 'community_feedback' | 'shared_sessions' | 'open_work_digests'>;
+        limit?: number;
+    },
+): Promise<YulorToolResponse> {
+    if (!port.marketplaceRequest) {
+        return { isError: true, text: 'executive_intel_search is unavailable because server HTTP transport is not configured.' };
+    }
+    try {
+        const params = new URLSearchParams();
+        if (args.query?.trim()) params.set('q', args.query.trim());
+        if (args.department?.trim()) params.set('department', args.department.trim());
+        if (Array.isArray(args.sources) && args.sources.length > 0) params.set('sources', args.sources.join(','));
+        if (typeof args.limit === 'number' && Number.isFinite(args.limit)) {
+            params.set('limit', String(Math.max(1, Math.min(20, Math.floor(args.limit)))));
+        }
+        const qs = params.toString();
+        const res = await port.marketplaceRequest('GET', `/v1/lmc/executive/intelligence${qs ? `?${qs}` : ''}`);
+        return { isError: false, text: compactJson(res) };
+    } catch (error) {
+        return { isError: true, text: `executive_intel_search failed: ${extractHttpError(error, 'Unknown error')}` };
+    }
+}

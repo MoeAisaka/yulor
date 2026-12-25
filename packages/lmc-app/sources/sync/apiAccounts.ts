@@ -71,6 +71,8 @@ export type EffectiveMemberPolicy = {
     dingtalkBotAccess?: MemberDingtalkBotAccess;
     /** Admin-granted Executive Briefing Room landing & shelf (default false). */
     executiveBriefing?: boolean;
+    /** Older servers omit it; a missing value means on. */
+    teamLiaisonEnabled?: boolean;
     departmentOverrideId?: string | null;
     /** Role Profile the member is bound to. Absent on older servers. */
     roleProfileId?: string | null;
@@ -83,6 +85,7 @@ export type MemberGovernancePolicyPatch = {
     clusterAccess?: MemberClusterAccess;
     dingtalkBotAccess?: Partial<MemberDingtalkBotAccess>;
     executiveBriefing?: boolean;
+    teamLiaison?: { enabled?: boolean };
     /** Omit to keep the binding; null removes it. */
     roleProfileId?: string | null;
 };
@@ -135,7 +138,7 @@ export type LmcAccount = {
     extraClusterPoolIds?: string[];
     effectiveMultiPoolMode?: ClusterMultiPoolMode;
 };
-export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true; dingtalkForward?: true; oidcLogin?: true } };
+export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true; dingtalkForward?: true; oidcLogin?: true; teamLiaison?: true } };
 export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };
 export type OnboardingPreset = {
     machines: OnboardingMachineGrantPreset[];

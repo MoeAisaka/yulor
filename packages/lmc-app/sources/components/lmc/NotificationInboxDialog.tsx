@@ -70,6 +70,9 @@ function inboxCopy(zh: boolean) {
                 workshop_review: '工坊审核',
                 workshop_royalty: '工坊分成',
                 special_medal: '荣誉勋章',
+                liaison_request: '协同请求',
+                liaison_reply: '协同回复',
+                liaison_auto_reply: '自动回复',
             } as Record<InboxNotificationKind, string>,
         }
         : {
@@ -113,11 +116,16 @@ function inboxCopy(zh: boolean) {
                 workshop_review: 'Workshop',
                 workshop_royalty: 'Royalty',
                 special_medal: 'Medal',
+                liaison_request: 'Colleague request',
+                liaison_reply: 'Colleague reply',
+                liaison_auto_reply: 'Auto-reply',
             } as Record<InboxNotificationKind, string>,
         };
 }
 
 function badgeToneFor(item: InboxNotificationItem): UiTone {
+    if (item.kind === 'liaison_request') return 'warning';
+    if (item.kind === 'liaison_reply') return 'accent';
     const b = item.statusBadge ?? '';
     if (b === 'resolved' || b === 'approve' || b === 'restore' || b === 'promote_to_team' || b === 'royalty') return 'success';
     if (b === 'confirmed' || b === 'featured' || b === 'promote' || b === 'medal') return 'warning';
@@ -143,6 +151,10 @@ function kindIconFor(kind: InboxNotificationKind): React.ComponentProps<typeof I
             return 'color-palette-outline';
         case 'special_medal':
             return 'ribbon-outline';
+        case 'liaison_request':
+        case 'liaison_reply':
+        case 'liaison_auto_reply':
+            return 'people-outline';
     }
 }
 
@@ -164,6 +176,12 @@ function openInboxTarget(item: InboxNotificationItem): void {
     if (target.type === 'marketplace') {
         void import('./MarketplaceDialog')
             .then((m) => m.openMarketplace(target.id ? { initialItemId: target.id } : undefined))
+            .catch(() => {});
+        return;
+    }
+    if (target.type === 'liaison') {
+        void import('./ScheduledRoutinesDialog')
+            .then((m) => m.openLiaisonHub(target.id ?? undefined))
             .catch(() => {});
         return;
     }

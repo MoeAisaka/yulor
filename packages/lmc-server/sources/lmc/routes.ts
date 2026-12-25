@@ -25,7 +25,7 @@ import { resolveAccountClusterPoolAccess } from './access/clusterPools';
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
-import { notifyAccountAccessChanged, notifyInboxChanged } from './access/sessionNotifications';
+import { notifyAccountAccessChanged, notifyInboxChanged, notifyLiaisonChanged } from './access/sessionNotifications';
 import { memberPolicyStore } from './access/memberPolicies';
 import { isUserActive } from '@/app/push/focusTracker';
 import { setSessionDingtalkNotifier, type SessionDingtalkNotifier } from '@/app/push/pushDispatch';
@@ -78,6 +78,16 @@ import { prismaDingtalkRepo } from './access/dingtalk/repo';
 import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
 import { registerDingtalkForwardRoutes } from './access/dingtalk/forwardRoutes';
+import { registerLiaisonAndExecutiveRoutes } from './liaison/routes';
+import { teamLiaisonStore } from './liaison/store';
+import { parseStoredRoutinesBuffer } from '@/app/api/routes/kvRoutes';
+import { loadSharedSessionGrants } from './access/sessions';
+import { marketplaceStore } from './marketplace/store';
+import {
+    notifyLiaisonApprovalRequired,
+    notifyLiaisonAutoAnswered,
+    notifyLiaisonReplyReceived,
+} from './notifications/service';
 import type { DingtalkMediaFetchLike } from './access/dingtalk/botReply';
 import { readableFile } from './access/resources';
 import { readableSession } from './access/sessions';
@@ -88,7 +98,7 @@ import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
 import { onBeforeShutdown, onShutdown } from '@/utils/shutdown';
 import { createDepartmentSyncCache, listKnownDepartments, prismaDepartmentStore, resolveAccountDepartments, resolveDepartmentFromDeptIds, syncAllDingtalkDepartments, syncMemberDepartment, type AccountDepartmentInfo } from './access/dingtalk/departments';
 import { createPersonalBotManager, installPersonalBotManager, personalBotStore, uninstallPersonalBotManager } from './access/dingtalk/personalBots';
-import { resolveDingtalkBotAccess } from './access/memberPolicies';
+import { resolveDingtalkBotAccess, resolveTeamLiaisonEnabled } from './access/memberPolicies';
 import type { AccountRole } from './access/policy';
 import { createOidcClient, type OidcClient, type FetchLike as OidcFetchLike } from './access/oidc/client';
 import { oidcConfigView, resolveOidcRuntime, updateOidcConfig, type OidcCredentials } from './access/oidc/config';
@@ -397,6 +407,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         extraCapabilities: (): Record<string, true> => ({
             ...(dingtalk.active() ? { dingtalkLogin: true as const } : {}),
             ...(multiAccountEnabled() && dingtalk.active() && resolveDingtalkRuntime().botActive ? { dingtalkForward: true as const } : {}),
+            ...(multiAccountEnabled() ? { teamLiaison: true as const } : {}),
             ...(oidc.active() ? { oidcLogin: true as const } : {}),
         }),
     });
@@ -1648,6 +1659,271 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         canReadSession: async (accountId: string, sessionId: string) => Boolean(await readableSession(accountId, sessionId, 'web')),
         canReadFile: async (accountId: string, assetId: string) => Boolean(await readableFile(accountId, assetId, 'web')),
+        audit: async (entry) => {
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: entry.actorId,
+                    targetId: entry.targetId,
+                    kind: 'session',
+                    action: entry.action,
+                    ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}),
+                },
+            });
+        },
+        log: (message: string) => console.warn(message),
+    });
+    registerLiaisonAndExecutiveRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        multiAccountEnabled,
+        loadActor: async (accountId: string) => {
+            const acct = await db.account.findUnique({
+                where: { id: accountId },
+                select: { id: true, role: true, enabled: true, username: true, firstName: true, lastName: true },
+            });
+            if (!acct) return null;
+            const role = (multiAccountEnabled() ? acct.role : 'admin') as AccountRole;
+            const approvalPending = role !== 'admin' && memberPolicyStore.isApprovalPending(acct.id);
+            const depts = await resolveAccountDepartments([acct.id]).catch(() => null);
+            const fullName = [acct.firstName, acct.lastName]
+                .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                .join(' ')
+                .trim();
+            return {
+                id: acct.id,
+                role,
+                enabled: acct.enabled,
+                approvalPending,
+                displayName: fullName || acct.username?.trim() || acct.id.slice(0, 8),
+                department: depts?.get(acct.id)?.topDeptName ?? null,
+                teamLiaisonEnabled: resolveTeamLiaisonEnabled(role, memberPolicyStore.getTeamLiaisonPolicy(acct.id)),
+                executiveBriefing: role === 'admin' || memberPolicyStore.getExecutiveBriefing(acct.id),
+            };
+        },
+        listMembers: async () => {
+            const rows = await db.account.findMany({
+                where: { enabled: true },
+                select: { id: true, role: true, enabled: true, username: true, firstName: true, lastName: true, avatar: true },
+                take: 1000,
+            });
+            const activeAccounts = rows.filter((acct) =>
+                acct.role === 'admin' || !memberPolicyStore.isApprovalPending(acct.id),
+            );
+            const ids = activeAccounts.map((a) => a.id);
+            const [depts, activeSessions] = await Promise.all([
+                resolveAccountDepartments(ids).catch(() => null),
+                ids.length > 0
+                    ? db.session.findMany({
+                        where: { accountId: { in: ids }, active: true },
+                        select: { accountId: true },
+                        distinct: ['accountId'],
+                    })
+                    : Promise.resolve([]),
+            ]);
+            const activeAccountSet = new Set(activeSessions.map((s) => s.accountId));
+            return activeAccounts.map((acct) => {
+                const role = (multiAccountEnabled() ? acct.role : 'admin') as AccountRole;
+                const fullName = [acct.firstName, acct.lastName]
+                    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                    .join(' ')
+                    .trim();
+                const avatarObj = acct.avatar && typeof acct.avatar === 'object'
+                    ? (acct.avatar as { path?: unknown; url?: unknown })
+                    : null;
+                const avatarUrl = typeof avatarObj?.path === 'string' && avatarObj.path.trim()
+                    ? getPublicUrl(avatarObj.path.trim())
+                    : (typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null);
+                return {
+                    accountId: acct.id,
+                    username: acct.username?.trim() || null,
+                    displayName: fullName || acct.username?.trim() || acct.id.slice(0, 8),
+                    department: depts?.get(acct.id)?.topDeptName ?? null,
+                    avatarUrl,
+                    role,
+                    teamLiaisonEnabled: resolveTeamLiaisonEnabled(role, memberPolicyStore.getTeamLiaisonPolicy(acct.id)),
+                    hasActiveSession: activeAccountSet.has(acct.id),
+                };
+            });
+        },
+        ownsSession: async (accountId: string, sessionId: string) => {
+            const row = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true } });
+            return Boolean(row);
+        },
+        isSessionLive: async (accountId: string, sessionId: string) => {
+            const row = await db.session.findFirst({
+                where: { id: sessionId, accountId, active: true },
+                select: { id: true },
+            });
+            return Boolean(row);
+        },
+        listLiveSessionIds: async (accountIds?: string[]) => {
+            const rows = await db.session.findMany({
+                where: {
+                    active: true,
+                    ...(accountIds && accountIds.length > 0 ? { accountId: { in: accountIds } } : {}),
+                },
+                select: { id: true },
+                take: 2000,
+            });
+            return new Set(rows.map((r) => r.id));
+        },
+        listTeamKnowledge: async (viewer) => {
+            const audienceCtx = viewer.role === 'admin'
+                ? null
+                : await loadAccountAudienceContext(viewer.accountId).catch(() => null);
+            const raw = marketplaceStore.listPublishedTeamKnowledge({
+                accountId: viewer.accountId,
+                role: viewer.role,
+                audienceCtx,
+            });
+            const authorIds = [...new Set(raw.map((r) => r.authorAccountId).filter((id): id is string => Boolean(id)))];
+            const authors = authorIds.length > 0
+                ? await db.account.findMany({
+                    where: { id: { in: authorIds } },
+                    select: { id: true, username: true, firstName: true, lastName: true },
+                })
+                : [];
+            const nameById = new Map(authors.map((a) => {
+                const full = [a.firstName, a.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+                return [a.id, full || a.username?.trim() || a.id.slice(0, 8)];
+            }));
+            return raw.map((item) => ({
+                id: item.id,
+                kind: item.kind,
+                name: item.name,
+                description: item.description,
+                authorName: item.authorAccountId ? (nameById.get(item.authorAccountId) ?? null) : null,
+                usageCount: item.usageCount,
+                scope: item.scope,
+            }));
+        },
+        listTeamRoutineRecaps: async (viewer) => {
+            const kvRows = await db.userKVStore.findMany({
+                where: { key: 'lmc:routines:v1', value: { not: null } },
+                select: { accountId: true, value: true },
+                take: 200,
+            });
+            const acctIds = [...new Set(kvRows.map((r) => r.accountId))];
+            if (acctIds.length === 0) return [];
+            const [accts, depts] = await Promise.all([
+                db.account.findMany({
+                    where: { id: { in: acctIds }, enabled: true },
+                    select: { id: true, role: true, username: true, firstName: true, lastName: true },
+                }),
+                resolveAccountDepartments(acctIds).catch(() => null),
+            ]);
+            const acctMap = new Map(accts.map((a) => {
+                const full = [a.firstName, a.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+                return [a.id, {
+                    name: full || a.username?.trim() || a.id.slice(0, 8),
+                    role: (multiAccountEnabled() ? a.role : 'admin') as AccountRole,
+                }];
+            }));
+            const out: Array<{
+                id: string;
+                title: string;
+                ownerAccountId: string;
+                ownerName: string;
+                department: string | null;
+                scheduleKind: string;
+                enabled: boolean;
+                lastStatus: 'ok' | 'error' | null;
+                lastSummary: string | null;
+                lastRunAt: number | null;
+            }> = [];
+            for (const row of kvRows) {
+                const owner = acctMap.get(row.accountId);
+                if (!owner) continue;
+                // Hide admin personal routines from non-admin executives (matches kvRoutes.ts:129).
+                if (viewer.role !== 'admin' && owner.role === 'admin') continue;
+                // Honor member & admin liaison opt-out / work-digest sharing preferences.
+                const liaisonPolicyAllowed = resolveTeamLiaisonEnabled(owner.role, memberPolicyStore.getTeamLiaisonPolicy(row.accountId));
+                const ownerPrefs = teamLiaisonStore.getPrefs(row.accountId);
+                if (!liaisonPolicyAllowed || !ownerPrefs.enabled || !ownerPrefs.shareWorkDigest) continue;
+                const routines = parseStoredRoutinesBuffer(row.value);
+                for (const r of routines) {
+                    if (!r.enabled && !r.lastRunAt) continue;
+                    out.push({
+                        id: r.id,
+                        title: r.title,
+                        ownerAccountId: row.accountId,
+                        ownerName: owner.name,
+                        department: depts?.get(row.accountId)?.topDeptName ?? null,
+                        scheduleKind: r.scheduleKind,
+                        enabled: r.enabled,
+                        lastStatus: r.lastStatus ?? null,
+                        lastSummary: r.lastSummary ?? null,
+                        lastRunAt: r.lastRunAt ?? null,
+                    });
+                }
+            }
+            return out;
+        },
+        listSharedSessionsForActor: async (accountId: string, authKind) => {
+            const loaded = await loadSharedSessionGrants(accountId, authKind);
+            if (loaded.sharedIds.length === 0) return [];
+            const rows = await db.session.findMany({
+                where: { id: { in: loaded.sharedIds } },
+                select: { id: true, accountId: true, active: true, updatedAt: true },
+                orderBy: { updatedAt: 'desc' },
+                take: 100,
+            });
+            const ownerIds = [...new Set(rows.map((r) => r.accountId))];
+            const [owners, depts] = await Promise.all([
+                db.account.findMany({
+                    where: { id: { in: ownerIds } },
+                    select: { id: true, username: true, firstName: true, lastName: true },
+                }),
+                resolveAccountDepartments(ownerIds).catch(() => null),
+            ]);
+            const ownerNames = new Map(owners.map((a) => {
+                const full = [a.firstName, a.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+                return [a.id, full || a.username?.trim() || a.id.slice(0, 8)];
+            }));
+            return rows.map((row) => ({
+                sessionId: row.id,
+                ownerAccountId: row.accountId,
+                ownerName: ownerNames.get(row.accountId) ?? row.accountId.slice(0, 8),
+                department: depts?.get(row.accountId)?.topDeptName ?? null,
+                active: row.active === true,
+                updatedAt: row.updatedAt.getTime(),
+            }));
+        },
+        onApprovalRequired: async (rec) => {
+            await notifyLiaisonApprovalRequired(createUnifiedNotifierDeps(), {
+                requestId: rec.id,
+                toAccountId: rec.toAccountId,
+                fromAccountId: rec.fromAccountId,
+                fromName: rec.fromDisplayName,
+                fromDepartment: rec.fromDepartment,
+                kind: rec.kind,
+                subject: rec.subject,
+                question: rec.question,
+                escalatedReason: rec.escalatedReason,
+            });
+        },
+        onAutoAnswered: async (rec) => {
+            await notifyLiaisonAutoAnswered(createUnifiedNotifierDeps(), {
+                requestId: rec.id,
+                ownerAccountId: rec.toAccountId,
+                fromAccountId: rec.fromAccountId,
+                fromName: rec.fromDisplayName,
+                subject: rec.subject,
+                answerPreview: rec.answer ?? '',
+            });
+        },
+        onReplyReceived: async (rec) => {
+            await notifyLiaisonReplyReceived(createUnifiedNotifierDeps(), {
+                requestId: rec.id,
+                requesterAccountId: rec.fromAccountId,
+                responderAccountId: rec.toAccountId,
+                responderName: rec.toDisplayName,
+                subject: rec.subject,
+                outcome: rec.status === 'declined' ? 'declined' : rec.status === 'expired' ? 'expired' : 'answered',
+                preview: rec.answer ?? '',
+            });
+        },
+        notifyRealtime: (accountIds: string[]) => notifyLiaisonChanged(accountIds),
         audit: async (entry) => {
             await db.lmcAccessAudit.create({
                 data: {

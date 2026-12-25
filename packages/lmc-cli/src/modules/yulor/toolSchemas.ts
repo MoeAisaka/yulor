@@ -17,6 +17,8 @@ export const YULOR_COMMON_TOOL_NAMES = [
     'manage_missions',
     'manage_feedback',
     'manage_shop_workshop',
+    'team_liaison',
+    'executive_intel_search',
 ] as const;
 
 export const YULOR_ADMIN_TOOL_NAMES = [
@@ -46,6 +48,8 @@ export const YULOR_ACCOUNT_TOKEN_TOOL_NAMES = [
     'manage_missions',
     'manage_feedback',
     'manage_shop_workshop',
+    'team_liaison',
+    'executive_intel_search',
 ] as const;
 
 /**
@@ -533,5 +537,35 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         title: 'Manage 24/7 Persistent Scheduled Routines',
         description: 'List, create/update, enable/disable, delete, or immediately trigger persistent Yulor 24/7 scheduled routines (supports interval, daily, weekdays, 5-field cron_expression + IANA timezone + optional max_runs one-shot limit) stored in account KV and executed by active daemons even when browsers close or CLI/agy processes restart. Prefer this over volatile in-memory CLI schedule timers for all durable recurring crons and scheduled alerts.',
         inputSchema: manageRoutinesSchema,
+    },
+    team_liaison: {
+        title: 'Team Colleague AI Liaison (Open Work Q&A & Owner-Confirmed Coordination)',
+        description: 'Connect with colleagues\' Yulor AI sessions across the team: discover colleagues and their non-private open work digests (`action="directory"`), ask a read-only question about open work (`action="ask"` — automatically answered read-only when target allows and has a live session, otherwise routed to owner confirmation with latest open digest fallback), request cross-team coordination or sync (`action="coordinate"` — always confirmed by the target session owner in Yulor Web before answering), check request status (`action="status"`), inspect liaison list/prefs (`action="inbox"` / `"prefs"`), reply to an inbound colleague query (`action="reply"`), or escalate a disguised write/coordination/private request to your own session owner (`action="escalate_to_owner"`). Private/locked sessions are never exposed.',
+        inputSchema: {
+            action: z.enum(['directory', 'ask', 'coordinate', 'status', 'inbox', 'reply', 'escalate_to_owner', 'prefs'])
+                .describe('Operation: directory (list colleagues & open work digests), ask (read-only query on open work), coordinate (owner-confirmed collaboration/sync), status (inspect one request by request_id), inbox (list own incoming/outgoing requests), reply (submit answer to inbound liaison request), escalate_to_owner (hand an inbound auto-query to your human owner for approval), prefs (read own effective liaison privacy switches).'),
+            query: z.string().max(120).optional().describe('Search keyword for action="directory" (colleague name, department, project, or topic).'),
+            department: z.string().max(64).optional().describe('Optional department filter for action="directory".'),
+            to_account_id: z.string().min(1).max(191).optional().describe('Target colleague accountId from action="directory" (required for ask / coordinate).'),
+            target_session_id: z.string().min(1).max(191).optional().describe('Optional open work sessionId from action="directory" to direct the question to.'),
+            subject: z.string().min(1).max(120).optional().describe('Short subject line (required for ask / coordinate).'),
+            question: z.string().min(1).max(2_000).optional().describe('Clear question or coordination message (required for ask / coordinate).'),
+            context_snippet: z.string().max(600).optional().describe('Optional concise background context (no secrets or private data).'),
+            request_id: z.string().min(1).max(128).optional().describe('Target liaison request id (required for status / reply / escalate_to_owner).'),
+            answer: z.string().min(1).max(4_000).optional().describe('Concise factual answer (required for action="reply").'),
+            reason: z.string().max(240).optional().describe('Why the request needs human owner confirmation (for action="escalate_to_owner").'),
+            direction: z.enum(['incoming', 'outgoing', 'all']).optional().describe('Filter for action="inbox" (default "all").'),
+        },
+    },
+    executive_intel_search: {
+        title: 'Executive & Admin 5-Source Cross-Team Intelligence Search',
+        description: 'Read-only cross-team intelligence search strictly for administrators and granted executives (same permission gate as Yulor Reading Room). Aggregates 5 live team sources in one call: (1) team published capabilities & knowledge (`knowledge` — also pair with Nowledge Mem `shared-all` when mounted), (2) published weekly briefings & team scheduled routine recaps (`briefings_routines`), (3) community plaza & product feedback (`community_feedback`), (4) shared work sessions (`shared_sessions`), and (5) members\' non-private open work digests (`open_work_digests`). Private/locked chats are strictly excluded.',
+        inputSchema: {
+            query: z.string().max(160).optional().describe('Optional search keywords (matches across all selected sources). Omit for a latest cross-team snapshot.'),
+            department: z.string().max(64).optional().describe('Optional department filter.'),
+            sources: z.array(z.enum(['knowledge', 'briefings_routines', 'community_feedback', 'shared_sessions', 'open_work_digests'])).max(5).optional()
+                .describe('Optional subset of sources to query (defaults to all 5).'),
+            limit: z.number().int().min(1).max(20).optional().describe('Maximum items returned per source (1–20, default 8).'),
+        },
     },
 };

@@ -47,6 +47,7 @@ vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: 1440, deskto
 vi.mock('../YulorLogo', () => ({ YulorLogo: host('i') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: host('div') }));
+vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: host('section') }));
 vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: vi.fn(async () => true), pending: null }) }));
 
 import { BriefingReaderModal } from './BriefingReaderModal';

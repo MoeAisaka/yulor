@@ -49,6 +49,8 @@ vi.mock('@/modal', () => ({
 vi.mock('@/constants/Typography', () => ({
     Typography: { default: () => ({}) },
 }));
+const viewer = vi.hoisted(() => ({ canUseTeamLiaison: false }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => viewer }));
 vi.mock('@/sync/sync', () => ({
     sync: { getCredentials: () => ({ token: 'web-token-123', secret: 's' }) },
 }));
@@ -99,7 +101,20 @@ describe('executive lounge permission', () => {
             await act(async () => { find(member)[0].props.onPress(); });
             await save(member);
             expect(saved.at(-1).executiveBriefing).toBe(true);
+            expect(member.root.findAll((node: any) => node.props.testID === 'member-policy-team-liaison')).toHaveLength(0);
             await act(async () => { member.unmount(); });
+
+            // Team liaison: on by default, offered only where the server has it, saved only when changed.
+            const liaison = (tree: any) => tree.root.findAll((node: any) => node.props.testID === 'member-policy-team-liaison' && typeof node.props.onPress === 'function');
+            viewer.canUseTeamLiaison = true;
+            const colleague = await open('member');
+            expect(liaison(colleague)[0].props.accessibilityState).toEqual({ checked: true });
+            await save(colleague);
+            expect('teamLiaison' in saved.at(-1)).toBe(false);
+            await act(async () => { liaison(colleague)[0].props.onPress(); });
+            await save(colleague);
+            expect(saved.at(-1).teamLiaison).toEqual({ enabled: false });
+            await act(async () => { colleague.unmount(); });
             const admin = await open('admin');
             expect(find(admin)).toHaveLength(0);
             await act(async () => { admin.unmount(); });

@@ -20,11 +20,13 @@ import {
     type AdminRoutinesSummary,
 } from '@/sync/scheduledRoutinesKv';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
+import { useLiaisonPendingCount } from '@/sync/apiLiaison';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import type { ScheduledRoutine } from '@/sync/settings';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { UtilityDialog } from './UtilityDialog';
+import { LiaisonHubPane } from './LiaisonHubPane';
 import { MissionsDashboard } from './MissionsDashboard';
 import { MissionSegmented } from './missionUi';
 import { automationHubTitle, countOpenReviews, resolveAutomationHubTab, reviewsTabLabel, type AutomationHubTab } from './automationHub';
@@ -86,11 +88,13 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     onClose,
     initialTab = 'mine',
     focusMissionId,
+    focusLiaisonRequestId,
 }: {
     onClose?: () => void;
     /** `auto` opens on whatever waits for a person. */
     initialTab?: ScheduledRoutinesTab | 'auto';
     focusMissionId?: string;
+    focusLiaisonRequestId?: string;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -125,9 +129,19 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     const pendingApprovals = countPendingApprovals(missions);
     const reviewItems = useReviewQueueStore((state) => state.items);
     const openReviews = countOpenReviews(reviewItems, lockedSessionIds);
-    const [viewMode, setViewMode] = React.useState<ScheduledRoutinesTab>(() => (initialTab === 'auto'
-        ? resolveAutomationHubTab({ pendingApprovals, openReviews, missions: missions.length, routines: routines.length })
+    const canUseTeamLiaison = adminOverview.canUseTeamLiaison;
+    const liaisonPending = useLiaisonPendingCount(canUseTeamLiaison);
+    const [selectedTab, setViewMode] = React.useState<ScheduledRoutinesTab>(() => (initialTab === 'auto'
+        ? resolveAutomationHubTab({ pendingApprovals, openReviews, liaisonPending, missions: missions.length, routines: routines.length })
         : initialTab));
+    // A link can arrive before the account is known, or after an administrator switched liaison off.
+    const viewMode = selectedTab === 'liaison' && !canUseTeamLiaison && adminOverview.loaded ? 'missions' : selectedTab;
+    const tabStripRef = React.useRef<ScrollView>(null);
+    React.useEffect(() => {
+        const strip = tabStripRef.current as unknown as { getScrollableNode?: () => HTMLElement; scrollToEnd?: (options: object) => void } | null;
+        if (Platform.OS === 'web') strip?.getScrollableNode?.()?.querySelector?.(`[data-testid="routines-scope-${viewMode}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        else if (viewMode === 'liaison' || viewMode === 'team') strip?.scrollToEnd?.({ animated: false });
+    }, [viewMode, canUseTeamLiaison, canViewTeam]);
     const [teamSummary, setTeamSummary] = React.useState<AdminRoutinesSummary | null>(null);
     const [teamLoading, setTeamLoading] = React.useState(false);
     const now = Date.now();
@@ -394,19 +408,25 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
 
     return (
         <UtilityDialog title={automationHubTitle()} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="scheduled-routines-dialog">
-            <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: viewMode === 'missions' ? 10 : 0 }}>
-                <MissionSegmented
-                    testID="routines-scope"
-                    fit
-                    value={viewMode}
-                    onChange={setViewMode}
-                    options={[
-                        { value: 'missions', label: t('lmc.missions.tabMissions'), badge: pendingApprovals },
-                        { value: 'mine', label: t('lmc.missions.tabRoutines', { count: routines.length }) },
-                        { value: 'reviews', label: reviewsTabLabel(), badge: openReviews },
-                        ...(canViewTeam ? [{ value: 'team' as const, label: t('lmc.missions.tabTeam') }] : []),
-                    ]}
-                />
+            <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: viewMode === 'missions' || viewMode === 'liaison' ? 10 : 0 }}>
+                {/* Five tabs are wider than a phone: labels stay whole and the strip scrolls. */}
+                <ScrollView ref={tabStripRef} horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ flexGrow: 1 }}>
+                    <View style={{ flexGrow: 1 }}>
+                        <MissionSegmented
+                            testID="routines-scope"
+                            fit
+                            value={viewMode}
+                            onChange={setViewMode}
+                            options={[
+                                { value: 'missions', label: t('lmc.missions.tabMissions'), badge: pendingApprovals },
+                                { value: 'mine', label: t('lmc.missions.tabRoutines', { count: routines.length }) },
+                                { value: 'reviews', label: reviewsTabLabel(), badge: openReviews },
+                                ...(canUseTeamLiaison ? [{ value: 'liaison' as const, label: t('lmc.liaison.tab'), badge: liaisonPending }] : []),
+                                ...(canViewTeam ? [{ value: 'team' as const, label: t('lmc.missions.tabTeam') }] : []),
+                            ]}
+                        />
+                    </View>
+                </ScrollView>
             </View>
             {viewMode === 'missions' ? (
                 <MissionsDashboard
@@ -416,6 +436,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                         navigateToSession(sessionId);
                     }}
                 />
+            ) : viewMode === 'liaison' ? (
+                <LiaisonHubPane focusRequestId={focusLiaisonRequestId} />
             ) : viewMode === 'reviews' ? (
                 <ReviewQueueContent onClose={onClose} />
             ) : (
@@ -1021,6 +1043,15 @@ export function openScheduledRoutines() {
 /** The missions tab itself, for buttons: takes no argument, so a press event is never read as a mission id. */
 export function openMissionsHub() {
     openMissionsDashboard();
+}
+
+/** Opens straight on colleague AI liaison, with one request brought to the top. */
+export function openLiaisonHub(requestId?: string) {
+    Modal.show({
+        component: ScheduledRoutinesDialog,
+        props: { initialTab: 'liaison', focusLiaisonRequestId: requestId },
+        blurBackdrop: true,
+    });
 }
 
 /** Opens straight on the missions tab, with one mission brought to the top. */

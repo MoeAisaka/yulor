@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     openFeedback: vi.fn(),
     openMarketplace: vi.fn(),
     openLmcSettings: vi.fn(),
+    openLiaisonHub: vi.fn(),
     showToast: vi.fn(),
     refreshInbox: vi.fn(),
     markInboxItemReadOptimistic: vi.fn(),
@@ -86,6 +87,7 @@ vi.mock('./settings/settingsPrimitives', () => {
 });
 vi.mock('./Toast', () => ({ showToast: mocks.showToast }));
 vi.mock('./FeedbackDialog', () => ({ openFeedback: mocks.openFeedback }));
+vi.mock('./ScheduledRoutinesDialog', () => ({ openLiaisonHub: mocks.openLiaisonHub }));
 vi.mock('./MarketplaceDialog', () => ({ openMarketplace: mocks.openMarketplace }));
 vi.mock('./settings/LmcSettingsDialog', () => ({ openLmcSettings: mocks.openLmcSettings }));
 vi.mock('@/sync/apiInbox', () => ({
@@ -168,6 +170,17 @@ describe('NotificationInboxDialog & NotificationInboxButton', () => {
         openNotificationInbox();
         expect(mocks.modalHide).toHaveBeenCalledWith('inbox-modal-1');
         expect(mocks.modalShow).toHaveBeenCalledTimes(2);
+    });
+
+    it('names each colleague notice in the reader’s language and opens the request itself', async () => {
+        const notice = (id: string, kind: string, statusBadge: string) => ({ ...mocks.inboxState.items[0], id, kind, statusBadge, title: id, target: { type: 'liaison', id: `req-${id}` } });
+        mocks.inboxState = { ...mocks.inboxState, items: [notice('l1', 'liaison_request', '待确认应答'), notice('l2', 'liaison_reply', '已回复'), notice('l3', 'liaison_auto_reply', '自动只读应答')] };
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(NotificationInboxDialog, { onClose: vi.fn() })); });
+        await flush();
+        expect(['l1', 'l2', 'l3'].map((id) => byTestId(tree, `inbox-open-${id}`)[0].props.accessibilityLabel)).toEqual(['协同请求 l1', '协同回复 l2', '自动回复 l3']);
+        await act(async () => { byTestId(tree, 'inbox-open-l1')[0].props.onPress(); });
+        await vi.waitFor(() => expect(mocks.openLiaisonHub).toHaveBeenCalledWith('req-l1'));
     });
 
     it('filters All/Unread, marks read and jumps to exact feedback target, and keeps delete sibling-only', async () => {

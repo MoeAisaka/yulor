@@ -67,9 +67,11 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     // The team leaderboard and feedback board name members; a public group robot never reads them.
     if (pathname === '/v1/lmc/leaderboard' || pathname.startsWith('/v1/lmc/leaderboard/')) return true;
     if (pathname === '/v1/lmc/feedback' || pathname.startsWith('/v1/lmc/feedback/')) return true;
-    // Autopilot missions, Red-Gate approvals, and voice transcription are strictly forbidden for public group bots.
+    // Autopilot missions, Red-Gate approvals, voice transcription, team liaison, and executive intelligence are strictly forbidden for public group bots.
     if (pathname === '/v1/lmc/missions' || pathname.startsWith('/v1/lmc/missions/')) return true;
     if (pathname === '/v1/lmc/voice' || pathname.startsWith('/v1/lmc/voice/')) return true;
+    if (pathname === '/v1/lmc/liaison' || pathname.startsWith('/v1/lmc/liaison/')) return true;
+    if (pathname === '/v1/lmc/executive' || pathname.startsWith('/v1/lmc/executive/')) return true;
     // Account-wide published files, cloud file uploads/shares, and shared machine directories are private to the hosting account.
     if (/^\/v1\/lmc\/runtime\/[^/]+\/published-files$/.test(pathname)) return true;
     if (pathname === '/v1/files' || pathname.startsWith('/v1/files/') || pathname.startsWith('/v1/file-shares/')) return true;
@@ -210,6 +212,31 @@ export async function allowsRuntimeHttp(
     if (method === 'POST' && pathname === '/v1/lmc/agent/mail/ack') {
         return body?.sessionId === scope.sessionId;
     }
+
+    // Team Colleague AI Liaison (strictly excludes Web-only prefs PATCH & owner decision POST, and group bots denied above).
+    if (method === 'GET' && (pathname === '/v1/lmc/liaison/prefs' || pathname === '/v1/lmc/liaison/directory' || pathname === '/v1/lmc/liaison/requests')) return true;
+    if (method === 'GET' && /^\/v1\/lmc\/liaison\/requests\/[A-Za-z0-9._:@/-]{1,128}$/.test(pathname)) return true;
+    if (method === 'GET' && pathname === '/v1/lmc/liaison/inbox') {
+        return searchParams?.get('sessionId') === scope.sessionId;
+    }
+    if (method === 'POST' && pathname === '/v1/lmc/liaison/inbox/ack') {
+        return body?.sessionId === scope.sessionId;
+    }
+    if (method === 'PUT' && pathname === '/v1/lmc/liaison/directory') {
+        return body?.sessionId === scope.sessionId;
+    }
+    if (method === 'DELETE' && pathname === `/v1/lmc/liaison/directory/${sid}`) return true;
+    if (method === 'POST' && pathname === '/v1/lmc/liaison/requests') {
+        return body?.fromSessionId === undefined || body?.fromSessionId === scope.sessionId;
+    }
+    if (method === 'POST' && /^\/v1\/lmc\/liaison\/requests\/[A-Za-z0-9._:@/-]{1,128}\/reply$/.test(pathname)) {
+        return body?.sessionId === scope.sessionId;
+    }
+    if (method === 'POST' && /^\/v1\/lmc\/liaison\/requests\/[A-Za-z0-9._:@/-]{1,128}\/cancel$/.test(pathname)) {
+        return true;
+    }
+    // Executive & Admin 5-source cross-team intelligence (route additionally enforces admin || executiveBriefing).
+    if (method === 'GET' && pathname === '/v1/lmc/executive/intelligence') return true;
 
     if (method === 'GET' && (pathname === '/v1/lmc/feedback' || pathname === '/v1/lmc/feedback/summary' || /^\/v1\/lmc\/feedback\/attachments\/[A-Za-z0-9_-]{8,64}\.(png|jpg|webp)$/.test(pathname) || /^\/v1\/lmc\/honors\/assets\/[a-f0-9]{24,64}\.(png|webp|gif|jpg)$/.test(pathname))) return true;
     if (method === 'GET' && (pathname === '/v1/lmc/honors/workshop' || pathname === '/v1/lmc/honors/workshop/mine' || pathname === '/v1/lmc/honors/admin/workshop')) return true;

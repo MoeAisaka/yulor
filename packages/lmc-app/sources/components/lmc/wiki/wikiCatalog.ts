@@ -269,6 +269,19 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         },
     },
     {
+        id: 'executive-intelligence', category: 'autonomy', audience: 'multi_account', icon: 'search-outline',
+        title: { zh: '跨团队检索', en: 'Search across teams' },
+        summary: { zh: '在 Yulor 阅览室里一次搜遍团队知识、期刊与定时报告、社区与反馈、共享会话和同事开放的工作，面向管理员与已授权高管。', en: 'Search team knowledge, issues and scheduled reports, community and feedback, shared chats, and open work in one go inside Yulor Reading Room. For administrators and granted executives.' },
+        steps: {
+            zh: ['打开「Yulor 阅览室」，在问答栏下方找到「跨团队检索」。', '输入项目、同事或主题，停顿片刻结果就会按来源分组列出；也可以只点一个来源，直接看它的最新内容。', '期刊、社区帖子和共享会话可以点开查看原文。', '点「让 AI 解读这些结果」，会带着当前结果开一个新会话，继续追问即可。'],
+            en: ['Open Yulor Reading Room and find Search across teams under the question bar.', 'Type a project, person or topic. After a short pause the results appear, grouped by source. Pick a single source to see its latest entries without typing.', 'Open an issue, a community post or a shared chat to read the original.', 'Press Ask AI about these to start a new chat with the current results, then keep asking there.'],
+        },
+        tips: {
+            zh: ['同事的工作只显示本人愿意公开的摘要，看不到对话内容；关闭「开放工作摘要」的同事不会出现。', '共享会话只列出已经共享给你的那些，检索不会扩大任何人的查看权限。'],
+            en: ['Work in progress shows only the summary a colleague chose to share, never the chat. Anyone who turned sharing off does not appear.', 'Only chats already shared with you are listed. Searching does not widen anyone’s access.'],
+        },
+    },
+    {
         id: 'review-queue', category: 'autonomy', audience: 'all', formFactor: 'phone', icon: 'file-tray-full-outline', action: 'review_queue',
         title: { zh: '随时审查与审批', en: 'Review and approve anywhere' },
         summary: { zh: '审查队列把各个会话里等你决定的事集中到一处，手机上也能处理。', en: 'The review queue gathers everything that waits for your decision, on your phone too.' },
@@ -406,6 +419,19 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '更新日志', en: "What's new" },
         summary: { zh: '每个版本改了什么，一处看全。', en: 'What changed in each version.' },
         steps: { zh: ['点下方按钮，或在「设置 → 关于」里打开更新日志。', '遇到界面和以前不一样时，先看最近一版的说明。'], en: ['Use the button below, or open it from Settings → About.', 'When something looks different, check the latest entry first.'] },
+    },
+    {
+        id: 'team-liaison', category: 'team', audience: 'multi_account', icon: 'people-outline',
+        title: { zh: '同事 AI 互联', en: 'Colleague AI liaison' },
+        summary: { zh: '想知道同事手上的进展，可以直接问对方的 AI；需要对方动手的事，会先请本人确认。', en: 'Ask a colleague’s AI how their work is going. Anything they would have to do waits for them to confirm first.' },
+        steps: {
+            zh: ['打开「自动化中心」，切到「AI 互联」。', '在「团队开放目录」里找到同事，点「发起互联」，或在某项工作旁直接提问；也可以在会话里让 AI 帮你问。', '收到需要确认的请求时，在「待我确认」里选择「让 AI 回复」并指定由哪个会话回答，或者自己回复、婉拒。', '「收到的互联」保留每一次应答，AI 自动回复过什么都能查到；对方的答复在「我发起的」和消息盒子里查看。'],
+            en: ['Open Automation and switch to AI Liaison.', 'Find a colleague in Open directory and press Ask, or ask about one piece of their work. You can also have the AI in a chat ask for you.', 'When a request needs you, open Needs you and choose Let AI answer with the chat that should reply, or reply yourself, or decline.', 'Received keeps every answer, including what your AI sent on its own. Replies to you are under Sent and in Message Box.'],
+        },
+        tips: {
+            zh: ['「自动只读应答」只让 AI 回答进度和结论，不会改动文件或执行操作；关掉后每次都由你确认。', '「开放工作摘要」只公开标题和简短进展，设为私密隔离或锁定的会话不会出现；不想公开时随时可以关闭。', '没有看到「AI 互联」时，可能是管理员在成员权限里关闭了它。'],
+            en: ['Answer read-only questions lets the AI share progress and findings without changing files or running actions. Turn it off to confirm every request yourself.', 'Share work summaries publishes a title and a short status only. Private and locked chats never appear, and you can switch it off at any time.', 'If AI Liaison is missing, an administrator may have turned it off in member permissions.'],
+        },
     },
     {
         id: 'shared-sessions', category: 'team', audience: 'multi_account', icon: 'share-social-outline',

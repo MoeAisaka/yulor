@@ -7,6 +7,21 @@ vi.mock('./agentMail', () => ({
     AgentMailClient: class { supportsReceipts = vi.fn(async () => false); acknowledge = vi.fn(async () => true); publish = vi.fn(); list = vi.fn(async () => [{ sessionId: 'H' }]); receive = vi.fn(async () => []); send = vi.fn(async () => ({ ok: true })); },
     formatIncomingMail: (mail: any) => mail.text,
 }));
+const mockLiaisonPublish = vi.fn(async () => true);
+const mockLiaisonRevoke = vi.fn(async () => true);
+const mockLiaisonPoll = vi.fn(async () => ({ inboundTasks: [] as any[], outboundReplies: [] as any[], digestPresent: true as boolean | null, needsRepublish: false }));
+const mockLiaisonAck = vi.fn(async () => true);
+vi.mock('@/modules/liaison/liaisonClient', () => ({
+    basenameForLiaisonProject: (p?: string) => p?.split(/[/\\]/).filter(Boolean).pop(),
+    formatInboundLiaisonTask: (t: any) => `[liaison-in:${t.id}]`,
+    formatOutboundLiaisonReply: (t: any) => `[liaison-out:${t.id}]`,
+    LiaisonClient: class {
+        publishDigest = mockLiaisonPublish;
+        revokeDigest = mockLiaisonRevoke;
+        pollInbox = mockLiaisonPoll;
+        ackInbox = mockLiaisonAck;
+    },
+}));
 
 import { startAgentMail } from './agentMailLoop';
 import { WorkerConfigValidationError } from '@/modules/orchestration/workerConfig';
@@ -26,6 +41,10 @@ function sessionWith(metadata: any) {
 
 afterEach(() => {
     mockGetSharedRuntime.mockReset().mockReturnValue(null);
+    mockLiaisonPublish.mockReset().mockResolvedValue(true);
+    mockLiaisonRevoke.mockReset().mockResolvedValue(true);
+    mockLiaisonPoll.mockReset().mockResolvedValue({ inboundTasks: [], outboundReplies: [], digestPresent: true, needsRepublish: false });
+    mockLiaisonAck.mockReset().mockResolvedValue(true);
     vi.useRealTimers();
 });
 
@@ -395,5 +414,65 @@ describe('stale pre-boot review-accepted auto-archive guard', () => {
         await loop.pollNow();
         expect(loop.autoArchive.pendingKind()).toBe('accepted');
         loop.stop();
+    });
+
+    it('syncs colleague liaison with awaited persistence before ACK, dispatchAttempt localId, stop() DELETE-only isolation guard, and republish on digestPresent=false', async () => {
+        vi.useFakeTimers();
+        const regular = sessionWith({ summary: { text: '推进订单重构' } });
+        mockLiaisonPoll.mockResolvedValueOnce({
+            inboundTasks: [
+                { id: 'lia_in_fail', status: 'pending_auto', dispatchAttempt: 1 },
+                { id: 'lia_in_ok', status: 'approved_for_ai', dispatchAttempt: 2 },
+            ],
+            outboundReplies: [{ id: 'lia_out_1', status: 'answered' }],
+            digestPresent: false,
+            needsRepublish: true,
+        });
+        regular.sendUserTextMessage = vi.fn()
+            .mockRejectedValueOnce(new Error('persist timeout'))
+            .mockResolvedValue(undefined);
+        const loop = startAgentMail(regular, 'token', () => ({ machine: 'm', engine: 'agy', title: '订单系统', path: '/work/order-svc' }));
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(mockLiaisonPublish).toHaveBeenCalledTimes(1);
+        expect(regular.sendUserTextMessage).toHaveBeenCalledWith('[liaison-in:lia_in_ok]', undefined, { localId: 'liaison-in:lia_in_ok:approved_for_ai:2' });
+        expect(regular.sendUserTextMessage).toHaveBeenCalledWith('[liaison-out:lia_out_1]', undefined, { localId: 'liaison-out:lia_out_1:answered' });
+        // Failed delivery MUST NOT be ACKed; succeeded deliveries ARE ACKed!
+        expect(mockLiaisonAck).toHaveBeenCalledWith(['lia_in_ok'], ['lia_out_1']);
+
+        // Because server returned digestPresent=false, next tick republishes even with identical fingerprint (P3-C)
+        await loop.pollNow();
+        expect(mockLiaisonPublish).toHaveBeenCalledTimes(2);
+
+        // Switching to isolated: first revoke fails -> stop() re-checks live metadata and fires DELETE (never PUT!)
+        mockLiaisonPoll.mockClear();
+        mockLiaisonRevoke.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        await regular.updateMetadata((m: any) => ({ ...m, peerCollaborationIsolated: true }));
+        await loop.pollNow();
+        expect(mockLiaisonRevoke).toHaveBeenCalledTimes(1);
+        expect(mockLiaisonPoll).not.toHaveBeenCalled();
+        loop.stop();
+        expect(mockLiaisonRevoke).toHaveBeenCalledTimes(2);
+        expect(mockLiaisonPublish).toHaveBeenCalledTimes(2);
+
+        // Worker revokes once on boot (P3-B) and never publishes/polls; group-bot never touches liaison at all
+        mockLiaisonPublish.mockClear();
+        mockLiaisonPoll.mockClear();
+        mockLiaisonRevoke.mockClear();
+        const worker = sessionWith({ orchestration: { role: 'worker', hub: { sessionId: 'H', by: 'auto', boundAt: 1 } } });
+        const wLoop = startAgentMail(worker, 'token', () => ({ machine: 'm', engine: 'codex', title: 'w' }));
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(mockLiaisonPublish).not.toHaveBeenCalled();
+        expect(mockLiaisonPoll).not.toHaveBeenCalled();
+        expect(mockLiaisonRevoke).toHaveBeenCalledTimes(1);
+        wLoop.stop();
+
+        mockLiaisonRevoke.mockClear();
+        const group = sessionWith({});
+        const gLoop = startAgentMail(group, 'token', () => ({ machine: 'm', engine: 'agy', title: 'g' }), undefined, { isGroupBot: true });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(mockLiaisonPublish).not.toHaveBeenCalled();
+        expect(mockLiaisonPoll).not.toHaveBeenCalled();
+        expect(mockLiaisonRevoke).not.toHaveBeenCalled();
+        gLoop.stop();
     });
 });

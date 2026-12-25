@@ -236,6 +236,20 @@ describe('adminSharingOverview', () => {
         expect(getAdminSharingOverviewSnapshot().accountDisplayName).toBeNull();
     });
 
+    it('offers team liaison only when the server has it and no admin switched it off', async () => {
+        accountDirectoryMock.mockResolvedValue({ accounts: [] });
+        const answer = async (capabilities: object | undefined, effectivePolicy?: object) => {
+            accountMeMock.mockResolvedValueOnce({ account: { id: 'm-1', username: 'm', role: 'member', enabled: true, accessVersion: 1, effectivePolicy }, capabilities });
+            refreshAdminSharingOverview(true);
+            await flushMicrotasks();
+            return getAdminSharingOverviewSnapshot().canUseTeamLiaison;
+        };
+        expect(await answer(undefined)).toBe(false);
+        expect(await answer({ teamLiaison: true })).toBe(true);
+        expect(await answer({ teamLiaison: true }, { teamLiaisonEnabled: false })).toBe(false);
+        expect(await answer({}, { teamLiaisonEnabled: true })).toBe(false);
+    });
+
     it('useCurrentLmcAccount returns displayName alongside username', async () => {
         getCredentialsMock.mockReturnValue({ token: 'tok-1' });
         accountMeMock.mockResolvedValue({

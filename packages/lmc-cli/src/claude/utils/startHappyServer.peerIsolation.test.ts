@@ -130,6 +130,8 @@ describe('startHappyServer bidirectional peer isolation gates', () => {
         expect((await callTool(mcp, 'search_sessions', {})).isError).toBe(true);
         expect((await callTool(mcp, 'get_workspace_recap', {})).isError).toBe(true);
         expect((await callTool(mcp, 'get_reflect_recap', {})).isError).toBe(true);
+        expect((await callTool(mcp, 'team_liaison', { action: 'directory' })).isError).toBe(true);
+        expect((await callTool(mcp, 'executive_intel_search', { query: 'test' })).isError).toBe(true);
         // Reading own transcript still works cleanly.
         expect((await callTool(mcp, 'read_session_transcript', {})).isError).toBe(false);
     });

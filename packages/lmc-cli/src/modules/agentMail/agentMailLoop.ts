@@ -2,6 +2,13 @@ import type { ApiSessionClient } from '@/api/apiSession';
 import { createHash } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { AgentMailClient, formatIncomingMail, type AgentDescriptor } from './agentMail';
+import {
+    basenameForLiaisonProject,
+    formatInboundLiaisonTask,
+    formatOutboundLiaisonReply,
+    LiaisonClient,
+    type LiaisonDigestInput,
+} from '@/modules/liaison/liaisonClient';
 import { relationTo } from '@/modules/orchestration/roles';
 import { boardOf, boardUpdate } from '@/modules/orchestration/board';
 import { formatReportEnvelope, parseEnvelope } from '@/modules/orchestration/envelope';
@@ -43,6 +50,9 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         };
     }) {
     const mail = new AgentMailClient(token, session.sessionId);
+    const liaison = new LiaisonClient(token, session.sessionId);
+    let publishedLiaison: string | null = null;
+    let liaisonDigestRevoked = false;
     const noopAutoArchive: WorkerAutoArchiveController = {
         scheduleAfterAccepted: () => {},
         scheduleAfterReportDone: () => {},
@@ -339,6 +349,108 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                     }
                 }
                 if (reliable && !stopped) await acknowledgeProcessedMail(session, mail, () => !stopped);
+                // Team Colleague AI Liaison: run after agent-mail delivery/ack so liaison HTTP never blocks hub/worker mail.
+                // Strictly scoped to regular non-isolated peer sessions; if a session is ineligible (isolated, worker,
+                // sidechat, or group), retry digest revocation until server confirms deletion — even after restart.
+                const liaisonEligibleRole = derivedRole !== 'worker' && derivedRole !== 'group' && derivedRole !== 'sidechat';
+                if (!stopped && derivedRole !== 'group') {
+                    try {
+                        if (!liaisonEligibleRole || isIsolated) {
+                            if (publishedLiaison !== null || !liaisonDigestRevoked) {
+                                const confirmed = await liaison.revokeDigest();
+                                if (confirmed) {
+                                    publishedLiaison = null;
+                                    liaisonDigestRevoked = true;
+                                }
+                            }
+                        } else {
+                            liaisonDigestRevoked = false;
+                            const digestInput: LiaisonDigestInput = {
+                                title: descriptor.title || '工作会话',
+                                project: basenameForLiaisonProject(descriptor.path),
+                                engine: descriptor.engine || 'agent',
+                                status: (autoArchiveOptions?.isBusy?.() ? 'working' : 'idle') as 'working' | 'idle',
+                                ...(typeof (currentMeta as Record<string, unknown> | null)?.summary === 'object'
+                                    && typeof ((currentMeta as Record<string, unknown>).summary as { text?: unknown })?.text === 'string'
+                                    ? { summary: String(((currentMeta as Record<string, unknown>).summary as { text: string }).text).slice(0, 400) }
+                                    : {}),
+                            };
+                            const digestFp = JSON.stringify(digestInput);
+                            // Re-check live metadata right before publish/poll so mid-tick isolation skips both steps.
+                            const freshMeta = session.getMetadata();
+                            const freshIsolated =
+                                freshMeta?.peerCollaborationIsolated === true
+                                || freshMeta?.peerCollaborationLocked === true
+                                || freshMeta?.agentMail === false;
+                            if (!freshIsolated && !stopped) {
+                                if (digestFp !== publishedLiaison) {
+                                    const ok = await liaison.publishDigest(digestInput);
+                                    if (ok) publishedLiaison = digestFp;
+                                }
+                                if (!stopped) {
+                                    const { inboundTasks, outboundReplies, needsRepublish } = await liaison.pollInbox();
+                                    // Server signals needsRepublish ONLY when sharing is enabled, this digest is missing,
+                                    // AND account is below the 24-digest cap (prevents thrash with >24 sessions).
+                                    if (needsRepublish && publishedLiaison !== null) {
+                                        publishedLiaison = null;
+                                    }
+                                    const ackInbound: string[] = [];
+                                    const ackOutbound: string[] = [];
+                                    for (const task of inboundTasks) {
+                                        if (stopped) break;
+                                        try {
+                                            const attempt = typeof task.dispatchAttempt === 'number' && task.dispatchAttempt >= 1 ? task.dispatchAttempt : 1;
+                                            await session.sendUserTextMessage(
+                                                formatInboundLiaisonTask(task),
+                                                undefined,
+                                                { localId: `liaison-in:${task.id}:${task.status}:${attempt}` },
+                                            );
+                                            ackInbound.push(task.id);
+                                            autoArchive.touchActivity();
+                                        } catch (deliveryErr) {
+                                            logger.debug(`[agent-mail] Liaison inbound delivery ${task.id} unconfirmed (${deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr)}); skipping ACK so lease redelivers`);
+                                        }
+                                    }
+                                    for (const rep of outboundReplies) {
+                                        if (stopped) break;
+                                        try {
+                                            await session.sendUserTextMessage(
+                                                formatOutboundLiaisonReply(rep),
+                                                undefined,
+                                                { localId: `liaison-out:${rep.id}:${rep.status}` },
+                                            );
+                                            ackOutbound.push(rep.id);
+                                            autoArchive.touchActivity();
+                                        } catch (deliveryErr) {
+                                            logger.debug(`[agent-mail] Liaison reply delivery ${rep.id} unconfirmed (${deliveryErr instanceof Error ? deliveryErr.message : String(deliveryErr)}); skipping ACK so lease redelivers`);
+                                        }
+                                    }
+                                    if (ackInbound.length > 0 || ackOutbound.length > 0) {
+                                        await liaison.ackInbox(ackInbound, ackOutbound);
+                                    }
+                                }
+                            }
+                        }
+                    } catch (liaisonErr) {
+                        logger.debug(`[agent-mail] Liaison sync failed (${liaisonErr instanceof Error ? liaisonErr.message : String(liaisonErr)})`);
+                    }
+                }
+            } else if (!stopped && autoArchiveOptions?.isGroupBot !== true) {
+                // Even when agentMail=false (including after restart), revoke any server-side digest until confirmed.
+                const m = session.getMetadata();
+                const ineligibleNow =
+                    m?.agentMail === false
+                    || m?.peerCollaborationIsolated === true
+                    || m?.peerCollaborationLocked === true
+                    || m?.orchestration?.role === 'worker'
+                    || m?.isSideChat === true;
+                if (ineligibleNow && (publishedLiaison !== null || !liaisonDigestRevoked)) {
+                    const confirmed = await liaison.revokeDigest().catch(() => false);
+                    if (confirmed) {
+                        publishedLiaison = null;
+                        liaisonDigestRevoked = true;
+                    }
+                }
             }
         } catch (error) {
             logger.debug(`[agent-mail] Poll failed (${error instanceof Error ? error.message : String(error)})`);
@@ -365,6 +477,28 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         pollNow: tick,
         stop: () => {
             stopped = true;
+            // Re-check live metadata on stop: NEVER re-PUT a digest here (server cross-checks live sessions for offline status).
+            // If isolated, locked, worker/sidechat/group, or agentMail=false, fire a best-effort DELETE immediately.
+            try {
+                const m = session.getMetadata();
+                const rawDesc = describe();
+                const ineligible =
+                    m?.agentMail === false
+                    || m?.peerCollaborationIsolated === true
+                    || m?.peerCollaborationLocked === true
+                    || m?.orchestration?.role === 'worker'
+                    || m?.isSideChat === true
+                    || autoArchiveOptions?.isGroupBot === true
+                    || rawDesc.isolated === true
+                    || rawDesc.role === 'worker'
+                    || rawDesc.role === 'group'
+                    || rawDesc.role === 'sidechat';
+                if (ineligible && autoArchiveOptions?.isGroupBot !== true && rawDesc.role !== 'group' && !liaisonDigestRevoked) {
+                    void liaison.revokeDigest().catch(() => false);
+                }
+            } catch {
+                // Never block clean shutdown.
+            }
             autoArchive.stop();
             session.setHubRequestHandler?.(null);
             if (timer) clearTimeout(timer);

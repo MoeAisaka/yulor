@@ -1039,3 +1039,148 @@ export async function notifyMissionApprovalRequired(
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkSessionAttention,
     });
 }
+
+/**
+ * 9. Colleague AI Liaison notifications:
+ *   - Blocking coordination / owner-approval requests fan out to Message Box + Web Push + DingTalk DM.
+ *   - Auto read-only replies and completed replies write a clean audit/result card into Message Box.
+ */
+export async function notifyLiaisonApprovalRequired(
+    deps: UnifiedNotifierDeps,
+    input: {
+        requestId: string;
+        toAccountId: string;
+        fromAccountId: string;
+        fromName: string;
+        fromDepartment?: string | null;
+        kind: 'readonly_query' | 'coordinate';
+        subject: string;
+        question: string;
+        escalatedReason?: string | null;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.toAccountId || !deps.loadRecipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const recipient = await deps.loadRecipient(input.toAccountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const sender = sanitizeNotificationLine(input.fromName, 40) || '同事';
+    const dept = sanitizeNotificationLine(input.fromDepartment, 40);
+    const senderLabel = dept ? `${sender} · ${dept}` : sender;
+    const subject = sanitizeNotificationLine(input.subject, 80) || '同事 AI 协同请求';
+    const preview = sanitizeNotificationLine(input.question, 160);
+    const escalated = sanitizeNotificationLine(input.escalatedReason, 120);
+    const badge = input.kind === 'coordinate' ? '协同待确认' : '待确认应答';
+    const url = safeOriginUrl(deps.origin, '/');
+
+    const lines = [
+        `### Yulor · ${badge}`,
+        '',
+        `- **发起人**：${escapeDingtalkMarkdown(senderLabel)}`,
+        `- **主题**：${escapeDingtalkMarkdown(subject)}`,
+    ];
+    if (preview) lines.push(`- **内容**：${escapeDingtalkMarkdown(preview)}`);
+    if (escalated) lines.push(`- **转人工原因**：${escapeDingtalkMarkdown(escalated)}`);
+    lines.push('');
+    lines.push(`请前往 ${markdownLink('Yulor 自动化中心 · AI 互联', url, 'Yulor 自动化中心 · AI 互联')} 确认交由 AI 应答、亲自回复或婉拒。`);
+
+    return fanOutToRecipients(deps, [recipient], {
+        excludeAccountId: input.fromAccountId,
+        pushTitle: `${sender} 发来 AI 协同请求`,
+        pushBody: preview ? `${subject}：${preview}` : subject,
+        pushKind: 'question',
+        pushUrl: '/',
+        dingtalkTitle: `${badge} · ${sender}：${subject}`,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkSessionAttention,
+        inbox: {
+            kind: 'liaison_request',
+            title: `${sender} 请求协同：${subject}`,
+            body: escalated ? `${preview}（转确认：${escalated}）` : preview,
+            statusBadge: badge,
+            target: { type: 'liaison', id: input.requestId },
+        },
+    });
+}
+
+export async function notifyLiaisonAutoAnswered(
+    deps: UnifiedNotifierDeps,
+    input: {
+        requestId: string;
+        ownerAccountId: string;
+        fromAccountId: string;
+        fromName: string;
+        subject: string;
+        answerPreview: string;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.ownerAccountId || !deps.loadRecipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const recipient = await deps.loadRecipient(input.ownerAccountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const sender = sanitizeNotificationLine(input.fromName, 40) || '同事';
+    const subject = sanitizeNotificationLine(input.subject, 80) || '开放工作询问';
+    const answer = sanitizeNotificationLine(input.answerPreview, 180);
+
+    return fanOutToRecipients(deps, [recipient], {
+        excludeAccountId: input.fromAccountId,
+        pushTitle: `已自动只读应答 ${sender}`,
+        pushBody: answer || subject,
+        pushKind: 'done',
+        pushUrl: '/',
+        dingtalkTitle: `已自动只读应答 ${sender}`,
+        dingtalkMarkdown: '',
+        shouldSendWebPush: () => false,
+        shouldSendDingtalk: () => false,
+        inbox: {
+            kind: 'liaison_auto_reply',
+            title: `已自动只读应答 ${sender}：${subject}`,
+            body: answer || '已按你的开放工作内容只读回复，可点开查看完整记录或关闭自动应答。',
+            statusBadge: '自动只读应答',
+            target: { type: 'liaison', id: input.requestId },
+        },
+    });
+}
+
+export async function notifyLiaisonReplyReceived(
+    deps: UnifiedNotifierDeps,
+    input: {
+        requestId: string;
+        requesterAccountId: string;
+        responderAccountId: string;
+        responderName: string;
+        subject: string;
+        outcome: 'answered' | 'declined' | 'expired';
+        preview: string;
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!input.requesterAccountId || !deps.loadRecipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const recipient = await deps.loadRecipient(input.requesterAccountId).catch(() => null);
+    if (!recipient) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const responder = sanitizeNotificationLine(input.responderName, 40) || '同事';
+    const subject = sanitizeNotificationLine(input.subject, 80) || 'AI 互联请求';
+    const preview = sanitizeNotificationLine(input.preview, 180);
+    const badge = input.outcome === 'answered' ? '已回复' : input.outcome === 'declined' ? '已婉拒' : '已过期';
+    const pushTitle = input.outcome === 'answered'
+        ? `${responder} 回复了协同请求`
+        : input.outcome === 'declined'
+            ? `${responder} 婉拒了协同请求`
+            : `发给 ${responder} 的协同请求已过期`;
+
+    return fanOutToRecipients(deps, [recipient], {
+        excludeAccountId: input.responderAccountId,
+        pushTitle,
+        pushBody: preview || subject,
+        pushKind: 'done',
+        pushUrl: '/',
+        dingtalkTitle: `${responder} ${badge} · ${subject}`,
+        dingtalkMarkdown: '',
+        shouldSendDingtalk: () => false,
+        inbox: {
+            kind: 'liaison_reply',
+            title: `${responder} ${badge}：${subject}`,
+            body: preview || subject,
+            statusBadge: badge,
+            target: { type: 'liaison', id: input.requestId },
+        },
+    });
+}

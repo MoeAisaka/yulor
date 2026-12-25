@@ -64,6 +64,7 @@ vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: state.width,
 vi.mock('../YulorLogo', () => ({ YulorLogo: dom('i') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: dom('div') }));
+vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: ({ ask, pending, width }: any) => React.createElement('div', { 'data-testid': 'executive-intel', 'data-ready': String(ask === state.ask && pending === null && width > 0) }) }));
 vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
 
 import { BriefingReaderModal } from './BriefingReaderModal';
@@ -116,6 +117,10 @@ describe('ExecutiveLounge', () => {
         expect(host.querySelectorAll('[data-testid="lounge-showcase"] [data-testid="issue-unread"]')).toHaveLength(1);
         expect(host.querySelectorAll('button button')).toHaveLength(0);
         for (const button of host.querySelectorAll('button')) expect(button.dataset.radius, button.dataset.testid).not.toBe('undefined');
+    });
+    it('offers the cross-team search with the same way to start a chat', async () => {
+        await lounge();
+        expect($('executive-intel')!.dataset.ready).toBe('true');
     });
     it('sends the question, prompt or colleague to a chat with its facts', async () => {
         await lounge();
@@ -183,6 +188,7 @@ describe('ExecutiveLounge', () => {
         state.account = { loaded: true, canViewBriefings: false };
         await lounge();
         expect($('lounge-notice')).toBeTruthy();
+        expect($('executive-intel')).toBeNull();
         expect(state.fetch).not.toHaveBeenCalled();
     });
     it('handles one issue, none, and an unreachable server', async () => {

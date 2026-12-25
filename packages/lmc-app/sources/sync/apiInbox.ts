@@ -11,9 +11,12 @@ export type InboxNotificationKind =
     | 'marketplace_comment'
     | 'workshop_review'
     | 'workshop_royalty'
-    | 'special_medal';
+    | 'special_medal'
+    | 'liaison_request'
+    | 'liaison_reply'
+    | 'liaison_auto_reply';
 
-export type InboxTargetType = 'feedback' | 'plaza' | 'marketplace' | 'workshop' | 'honors';
+export type InboxTargetType = 'feedback' | 'plaza' | 'marketplace' | 'workshop' | 'honors' | 'liaison';
 
 export interface InboxNotificationTarget {
     type: InboxTargetType;

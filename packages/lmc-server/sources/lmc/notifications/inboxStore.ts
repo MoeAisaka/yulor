@@ -21,11 +21,14 @@ export const INBOX_NOTIFICATION_KINDS = [
     'workshop_review',
     'workshop_royalty',
     'special_medal',
+    'liaison_request',
+    'liaison_reply',
+    'liaison_auto_reply',
 ] as const;
 
 export type InboxNotificationKind = (typeof INBOX_NOTIFICATION_KINDS)[number];
 
-export const INBOX_TARGET_TYPES = ['feedback', 'plaza', 'marketplace', 'workshop', 'honors'] as const;
+export const INBOX_TARGET_TYPES = ['feedback', 'plaza', 'marketplace', 'workshop', 'honors', 'liaison'] as const;
 export type InboxTargetType = (typeof INBOX_TARGET_TYPES)[number];
 
 export interface InboxNotificationTarget {

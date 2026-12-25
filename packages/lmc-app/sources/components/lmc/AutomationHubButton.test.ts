@@ -5,7 +5,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const store = vi.hoisted(() => ({ missions: [] as unknown[], poll: 0, reviews: [] as unknown[], locked: [] as string[], refresh: vi.fn() }));
+const store = vi.hoisted(() => ({ missions: [] as unknown[], poll: 0, reviews: [] as unknown[], locked: [] as string[], refresh: vi.fn(), liaison: false, liaisonPending: 0 }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: true, colors: { surface: '#111', text: '#fff', textSecondary: '#999', textLink: '#60a5fa' } } }) }));
@@ -14,6 +14,8 @@ vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pre
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { mono: () => ({}) } }));
 vi.mock('@/sync/missionsStore', () => ({ useMissions: (poll: number) => { store.poll = poll; return { missions: store.missions, loaded: true, failed: false }; } }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ canUseTeamLiaison: store.liaison }) }));
+vi.mock('@/sync/apiLiaison', () => ({ useLiaisonPendingCount: (enabled: boolean) => (enabled ? store.liaisonPending : 0) }));
 vi.mock('@/sync/storage', () => ({ useSetting: () => store.locked }));
 vi.mock('@/sync/reviewQueueKv', () => ({ useReviewQueueStore: (pick: any) => pick({ items: store.reviews, refresh: store.refresh }) }));
 vi.mock('@/text', () => ({ t: (key: string) => key.split('.').pop(), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
@@ -57,9 +59,18 @@ describe('AutomationHubButton', () => {
         expect(countOpenReviews(reviews as never, [])).toBe(3);
     });
 
+    it('counts colleague requests only where liaison is available', async () => {
+        Object.assign(store, { liaison: true, liaisonPending: 2 });
+        expect((await render([waiting])).text).toEqual(['3']);
+        store.liaison = false;
+        expect((await render([waiting])).text).toEqual(['1']);
+    });
+
     it('opens the hub on the tab that needs a look', () => {
         const quiet = { pendingApprovals: 0, openReviews: 0, missions: 0, routines: 0 };
         expect(resolveAutomationHubTab({ ...quiet, pendingApprovals: 1, openReviews: 4 })).toBe('missions');
+        expect(resolveAutomationHubTab({ ...quiet, liaisonPending: 1, openReviews: 4 })).toBe('liaison');
+        expect(resolveAutomationHubTab({ ...quiet, liaisonPending: 1, pendingApprovals: 1 })).toBe('missions');
         expect(resolveAutomationHubTab({ ...quiet, openReviews: 1, missions: 3, routines: 2 })).toBe('reviews');
         expect(resolveAutomationHubTab({ ...quiet, routines: 2 })).toBe('mine');
         expect(resolveAutomationHubTab({ ...quiet, missions: 1, routines: 2 })).toBe('missions');
@@ -80,6 +91,7 @@ describe('AutomationHubButton', () => {
         expect(dialog).toMatch(/openScheduledRoutines\(\) \{[^}]*props: \{\}/);
         expect(dialog).toMatch(/openMissionsHub\(\) \{\s*openMissionsDashboard\(\);/);
         expect(dialog).toContain("props: { initialTab: 'missions', focusMissionId }");
+        expect(dialog).toMatch(/openLiaisonHub\(requestId\?: string\) \{[^}]*props: \{ initialTab: 'liaison', focusLiaisonRequestId: requestId \}/);
         expect(dialog).toContain('<ReviewQueueContent onClose={onClose} />');
         expect(read('./ReviewQueueDialog.tsx')).toMatch(/<UtilityDialog[\s\S]*testID="review-queue-dialog"[\s\S]*<ReviewQueueContent/);
     });

@@ -74,6 +74,8 @@ import {
     runManageExtensions,
     runManageFeedback,
     runManageShopWorkshop,
+    runTeamLiaison,
+    runExecutiveIntelSearch,
     runManageLanSsh,
     runLanCompanion,
     runManageMissions,
@@ -122,6 +124,8 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'manage_missions',
     'manage_feedback',
     'manage_shop_workshop',
+    'team_liaison',
+    'executive_intel_search',
     // Admin governance, extension management, outbound notification/sharing and review-queue writes:
     // a group-bot session may be hosted under an admin account, but it acts for the whole chat.
     'admin_manage_marketplace',
@@ -493,6 +497,18 @@ export function createMcpServer(
             if (offered('manage_missions')) mcp.registerTool('manage_missions', YULOR_PLATFORM_TOOL_DEFS.manage_missions, (args) => wrapYulor(() => runManageMissions(yulor, args as any))());
             if (offered('manage_feedback')) mcp.registerTool('manage_feedback', YULOR_PLATFORM_TOOL_DEFS.manage_feedback, (args) => wrapYulor(() => runManageFeedback(yulor, args as any))());
             if (offered('manage_shop_workshop')) mcp.registerTool('manage_shop_workshop', YULOR_PLATFORM_TOOL_DEFS.manage_shop_workshop, (args) => wrapYulor(() => runManageShopWorkshop(yulor, args as any))());
+            if (offered('team_liaison')) mcp.registerTool('team_liaison', YULOR_PLATFORM_TOOL_DEFS.team_liaison, async (args) => {
+                if (isCallerIsolated()) {
+                    return { content: [{ type: 'text', text: 'This session is privately isolated and cannot participate in colleague AI liaison.' }], isError: true };
+                }
+                return wrapYulor(() => runTeamLiaison(yulor, args as any))();
+            });
+            if (offered('executive_intel_search')) mcp.registerTool('executive_intel_search', YULOR_PLATFORM_TOOL_DEFS.executive_intel_search, async (args) => {
+                if (isCallerIsolated()) {
+                    return { content: [{ type: 'text', text: 'This session is privately isolated and cannot run cross-team executive intelligence search.' }], isError: true };
+                }
+                return wrapYulor(() => runExecutiveIntelSearch(yulor, args as any))();
+            });
         }
         if (includeAdmin) {
             mcp.registerTool('admin_manage_marketplace', YULOR_PLATFORM_TOOL_DEFS.admin_manage_marketplace, (args) => wrapYulor(() => runAdminManageMarketplace(yulor, args as any))());

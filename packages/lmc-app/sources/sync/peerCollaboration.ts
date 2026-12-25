@@ -47,6 +47,9 @@ export async function setSessionPeerCollaborationIsolated(
         }
         return next;
     });
+    if (isolated) {
+        void import('./apiLiaison').then((m) => m.revokeLiaisonDigest(sessionId)).catch(() => {});
+    }
 }
 
 /**
@@ -66,6 +69,9 @@ export async function setSessionPeerCollaborationLocked(
         }
         return next;
     });
+    if (locked) {
+        void import('./apiLiaison').then((m) => m.revokeLiaisonDigest(sessionId)).catch(() => {});
+    }
 }
 
 const mirroredLockOps = new Set<string>();

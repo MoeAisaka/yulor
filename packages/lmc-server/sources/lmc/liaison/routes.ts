@@ -1,0 +1,1058 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { AccessError, type AccountRole } from '../access/policy';
+import { assertPromptAllowed } from '../access/promptGuardrails';
+import { parseRuntimeScope } from '../access/runtimeScope';
+import { briefingStore } from '../briefings/store';
+import { feedbackStore } from '../feedback/store';
+import {
+    LIAISON_MAX_HOPS,
+    presentLiaisonRequestForViewer,
+    scrubLiaisonText,
+    teamLiaisonStore,
+    type LiaisonRequestKind,
+    type LiaisonRequestRecord,
+    type OpenWorkDigestRecord,
+} from './store';
+
+/**
+ * Team Colleague AI Liaison & Executive Global Intelligence routes (v2.10.158).
+ *
+ * Security boundaries:
+ *   - Public DingTalk group-bot sessions (`botMode === 'group'`) are strictly forbidden on ALL routes.
+ *   - Member preference updates (`PATCH /v1/lmc/liaison/prefs`) and owner coordination decisions
+ *     (`POST /v1/lmc/liaison/requests/:id/decision`) require a Web bearer token (`tokenKind === 'web'`)
+ *     so neither session tokens nor local CLI device tokens (access.key) can self-approve or weaken privacy.
+ *   - Prompt guardrails (`assertPromptAllowed`) screen colleague questions and replies before storage
+ *     so policy-blocked text never enters a target session's encrypted outbox.
+ *   - Private/locked/isolated sessions never publish open digests; `DELETE /directory/:sessionId`
+ *     immediately removes the digest AND scrubs any cached `fallbackDigest` snapshots.
+ *   - `readonly_query` auto-routes to target's pinned open session ONLY when admin policy & target prefs
+ *     allow `autoReadOnlyReply` AND THAT EXACT pinned session is live; otherwise falls back to the latest
+ *     sanitized digest and parks as `awaiting_owner_approval`. `coordinate` ALWAYS parks for owner approval.
+ *   - Hop depth is derived strictly server-side from active/recent inbound requests on `fromSessionId`.
+ *   - Inbox delivery uses claim lease + explicit `POST /v1/lmc/liaison/inbox/ack`.
+ *   - `GET /v1/lmc/executive/intelligence` requires `role === 'admin' || executiveBriefing === true`
+ *     and aggregates all 5 team sources strictly read-only with secret/path scrubbing & audience isolation.
+ */
+
+export interface LiaisonMemberDirectoryItem {
+    accountId: string;
+    username: string | null;
+    displayName: string;
+    department: string | null;
+    avatarUrl: string | null;
+    role: AccountRole;
+    teamLiaisonEnabled: boolean;
+    hasActiveSession: boolean;
+}
+
+export interface LiaisonActorContext {
+    id: string;
+    role: AccountRole;
+    enabled: boolean;
+    approvalPending: boolean;
+    displayName: string;
+    department: string | null;
+    teamLiaisonEnabled: boolean;
+    executiveBriefing: boolean;
+    tokenKind: 'web' | 'device' | 'session';
+    scopedSessionId: string | null;
+    groupBot: boolean;
+}
+
+export interface ExecutiveKnowledgeHit {
+    id: string;
+    kind: string;
+    name: string;
+    description: string;
+    authorName: string | null;
+    usageCount: number;
+    scope: string;
+}
+
+export interface ExecutiveRoutineRecapHit {
+    id: string;
+    title: string;
+    ownerAccountId: string;
+    ownerName: string;
+    department: string | null;
+    scheduleKind: string;
+    enabled: boolean;
+    lastStatus: 'ok' | 'error' | null;
+    lastSummary: string | null;
+    lastRunAt: number | null;
+}
+
+export interface ExecutiveSharedSessionHit {
+    sessionId: string;
+    ownerAccountId: string;
+    ownerName: string;
+    department: string | null;
+    active: boolean;
+    updatedAt: number;
+}
+
+export interface LiaisonAndExecutiveRouteDeps {
+    origin: string;
+    verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
+    multiAccountEnabled: () => boolean;
+    loadActor: (accountId: string) => Promise<{
+        id: string;
+        role: AccountRole;
+        enabled: boolean;
+        approvalPending: boolean;
+        displayName: string;
+        department: string | null;
+        teamLiaisonEnabled: boolean;
+        executiveBriefing: boolean;
+    } | null>;
+    listMembers: () => Promise<LiaisonMemberDirectoryItem[]>;
+    ownsSession: (accountId: string, sessionId: string) => Promise<boolean>;
+    /** Verifies whether THAT SPECIFIC sessionId belonging to accountId is currently live/active. */
+    isSessionLive: (accountId: string, sessionId: string) => Promise<boolean>;
+    /** Returns the set of currently live/active sessionIds (for specified accountIds or all accounts when omitted). */
+    listLiveSessionIds: (accountIds?: string[]) => Promise<Set<string>>;
+    listTeamKnowledge?: (viewer: { accountId: string; role: AccountRole }) => Promise<ExecutiveKnowledgeHit[]>;
+    listTeamRoutineRecaps?: (viewer: { accountId: string; role: AccountRole }) => Promise<ExecutiveRoutineRecapHit[]>;
+    listSharedSessionsForActor?: (accountId: string, authKind: 'web' | 'device' | 'session') => Promise<ExecutiveSharedSessionHit[]>;
+    onApprovalRequired?: (rec: LiaisonRequestRecord) => Promise<void>;
+    onAutoAnswered?: (rec: LiaisonRequestRecord) => Promise<void>;
+    onReplyReceived?: (rec: LiaisonRequestRecord) => Promise<void>;
+    notifyRealtime?: (accountIds: string[]) => void;
+    audit?: (entry: { actorId: string; targetId: string; action: string; after?: Record<string, unknown> }) => Promise<void>;
+    store?: typeof teamLiaisonStore;
+    now?: () => number;
+    log?: (message: string) => void;
+}
+
+const SAFE_ID = z.string().min(1).max(191).regex(/^[A-Za-z0-9._:@/-]+$/);
+
+const prefsPatchSchema = z.object({
+    enabled: z.boolean().optional(),
+    autoReadOnlyReply: z.boolean().optional(),
+    shareWorkDigest: z.boolean().optional(),
+}).strict().refine((v) => Object.keys(v).length > 0, '至少提供一个配置字段');
+
+const directoryQuerySchema = z.object({
+    q: z.string().max(120).optional(),
+    department: z.string().max(64).optional(),
+    includeSelf: z.enum(['0', '1', 'false', 'true']).optional(),
+}).strict();
+
+const upsertDigestSchema = z.object({
+    sessionId: SAFE_ID,
+    title: z.string().min(1).max(120),
+    project: z.string().max(260).optional(),
+    engine: z.string().max(32).optional(),
+    status: z.enum(['working', 'idle', 'offline']).optional(),
+    summary: z.string().max(600).optional(),
+    tags: z.array(z.string().min(1).max(32)).max(8).optional(),
+}).strict();
+
+const createRequestSchema = z.object({
+    clientRequestId: SAFE_ID.optional(),
+    toAccountId: SAFE_ID,
+    targetSessionId: SAFE_ID.optional(),
+    fromSessionId: SAFE_ID.optional(),
+    kind: z.enum(['readonly_query', 'coordinate']).default('readonly_query'),
+    subject: z.string().min(1).max(120),
+    question: z.string().min(1).max(2_000),
+    contextSnippet: z.string().max(600).optional(),
+}).strict();
+
+const listRequestsQuerySchema = z.object({
+    direction: z.enum(['incoming', 'outgoing', 'all']).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+}).strict();
+
+const sessionInboxQuerySchema = z.object({
+    sessionId: SAFE_ID,
+}).strict();
+
+const sessionInboxAckSchema = z.object({
+    sessionId: SAFE_ID,
+    inboundIds: z.array(SAFE_ID).max(20).optional(),
+    outboundIds: z.array(SAFE_ID).max(20).optional(),
+}).strict();
+
+const sessionReplySchema = z.object({
+    sessionId: SAFE_ID,
+    action: z.enum(['reply', 'escalate_to_owner']).default('reply'),
+    answer: z.string().max(4_000).optional(),
+    reason: z.string().max(240).optional(),
+}).strict();
+
+const ownerDecisionSchema = z.object({
+    decision: z.enum(['approve_ai', 'manual_reply', 'decline']),
+    targetSessionId: SAFE_ID.optional(),
+    message: z.string().max(4_000).optional(),
+}).strict();
+
+const executiveIntelQuerySchema = z.object({
+    q: z.string().max(160).optional(),
+    department: z.string().max(64).optional(),
+    sources: z.string().max(200).optional(),
+    limit: z.coerce.number().int().min(1).max(20).optional(),
+}).strict();
+
+function bearerToken(req: FastifyRequest): string {
+    const header = req.headers.authorization;
+    return typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+}
+
+function parseInput<T>(schema: z.ZodType<T>, value: unknown): T {
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) {
+        throw new AccessError(400, 'invalid_input', '输入参数无效');
+    }
+    return parsed.data;
+}
+
+function matchesSearch(query: string, fields: ReadonlyArray<string | null | undefined>): boolean {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    const words = q.split(/\s+/).filter(Boolean);
+    const haystack = fields.filter(Boolean).join(' ').toLowerCase();
+    return words.every((w) => haystack.includes(w));
+}
+
+function matchesDepartment(filter: string | undefined, value: string | null | undefined): boolean {
+    const f = filter?.trim().toLowerCase();
+    if (!f) return true;
+    return (value ?? '').toLowerCase().includes(f);
+}
+
+const ALL_EXEC_SOURCES = new Set([
+    'knowledge',
+    'briefings_routines',
+    'community_feedback',
+    'shared_sessions',
+    'open_work_digests',
+]);
+
+export function registerLiaisonAndExecutiveRoutes(
+    app: FastifyInstance<any, any, any, any>,
+    deps: LiaisonAndExecutiveRouteDeps,
+): void {
+    const store = deps.store ?? teamLiaisonStore;
+    const now = deps.now ?? Date.now;
+    const log = deps.log ?? (() => {});
+
+    const buckets = new Map<string, { count: number; until: number }>();
+    const allow = (key: string, max: number) => {
+        const ts = now();
+        if (buckets.size > 5_000) {
+            for (const [k, v] of buckets) {
+                if (v.until <= ts) buckets.delete(k);
+            }
+        }
+        const cur = buckets.get(key);
+        const bucket = cur && cur.until > ts ? cur : { count: 0, until: ts + 15 * 60_000 };
+        if (bucket.count >= max) return false;
+        bucket.count += 1;
+        buckets.set(key, bucket);
+        return true;
+    };
+
+    const flushStaleResults = (res: { escalated: LiaisonRequestRecord[]; expired: LiaisonRequestRecord[] }) => {
+        for (const rec of res.escalated) {
+            deps.notifyRealtime?.([rec.fromAccountId, rec.toAccountId]);
+            void deps.onApprovalRequired?.(rec).catch((err) => {
+                log(`[liaison] escalation notify failed: ${err instanceof Error ? err.message : 'unknown'}`);
+            });
+        }
+        for (const rec of res.expired) {
+            deps.notifyRealtime?.([rec.fromAccountId, rec.toAccountId]);
+            void deps.onReplyReceived?.(rec).catch((err) => {
+                log(`[liaison] expiry notify failed: ${err instanceof Error ? err.message : 'unknown'}`);
+            });
+        }
+    };
+
+    const sweepAndFlush = () => {
+        const res = store.sweepStaleRequests(now());
+        flushStaleResults(res);
+    };
+
+    const buildAdminAllowedLookup = async (): Promise<(accountId: string) => boolean> => {
+        const members = await deps.listMembers().catch(() => []);
+        const map = new Map(members.map((m) => [m.accountId, m.teamLiaisonEnabled]));
+        return (accountId: string) => map.get(accountId) === true;
+    };
+
+    const screenLiaisonPrompt = (
+        parts: Array<{ raw?: string | null; maxChars: number; allowNewlines?: boolean }>,
+        opts: { engine?: string | null; actorRole: AccountRole },
+    ) => {
+        const rawCombined = parts.map((p) => p.raw ?? '').filter(Boolean).join('\n');
+        const scrubbedCombined = parts
+            .map((p) => (p.raw ? scrubLiaisonText(p.raw, p.maxChars, p.allowNewlines === true) : ''))
+            .filter(Boolean)
+            .join('\n');
+        // Screen BOTH raw and exact post-scrubbed stored text so newline/control-char normalization can never bypass guardrails.
+        if (rawCombined) {
+            assertPromptAllowed({ text: rawCombined, level: 'strict', engine: opts.engine ?? null, actorRole: opts.actorRole });
+        }
+        if (scrubbedCombined && scrubbedCombined !== rawCombined) {
+            assertPromptAllowed({ text: scrubbedCombined, level: 'strict', engine: opts.engine ?? null, actorRole: opts.actorRole });
+        }
+    };
+
+    const viewRequest = async (rec: LiaisonRequestRecord, viewerAccountId: string) => {
+        const targetPrefs = store.getPrefs(rec.toAccountId);
+        // Fail-closed when loadActor fails or returns null so a requester never sees fallbackDigest on lookup error.
+        const targetAdminAllowed = viewerAccountId === rec.toAccountId
+            ? true
+            : await deps.loadActor(rec.toAccountId)
+                .then((targetActor) => Boolean(targetActor && targetActor.enabled && targetActor.teamLiaisonEnabled))
+                .catch(() => false);
+        const digestSid = rec.fallbackDigestSessionId ?? rec.targetSessionId;
+        const hasOpenDigest = Boolean(
+            targetAdminAllowed
+            && digestSid
+            && store.findDigest(digestSid)
+            && targetPrefs.enabled
+            && targetPrefs.shareWorkDigest,
+        );
+        return presentLiaisonRequestForViewer(rec, viewerAccountId, { hasOpenDigest });
+    };
+
+    app.register(async (scope) => {
+        scope.addHook('onRequest', async (req, reply) => {
+            reply.header('Cache-Control', 'no-store');
+            if (req.headers.origin && req.headers.origin !== deps.origin) {
+                return reply.code(403).send({ error: '请求来源无效', code: 'origin_invalid' });
+            }
+        });
+        scope.setErrorHandler((error, _req, reply) => {
+            if (error instanceof AccessError) {
+                return reply.code(error.status).send({ error: error.message, code: error.code });
+            }
+            const statusCode = (error as { statusCode?: number } | null)?.statusCode;
+            if (statusCode && statusCode >= 400 && statusCode < 500) {
+                return reply.code(statusCode).send({ error: '输入无效', code: 'invalid_input' });
+            }
+            return reply.code(500).send({ error: '团队协同服务暂时不可用，请稍后重试', code: 'liaison_internal_error' });
+        });
+
+        const requireActor = async (
+            req: FastifyRequest,
+            opts?: { webOnly?: boolean; requireLiaison?: boolean; requireExecutive?: boolean },
+        ): Promise<LiaisonActorContext> => {
+            const verified = await deps.verifyToken(bearerToken(req));
+            if (!verified) {
+                throw new AccessError(401, 'unauthorized', '请先登录');
+            }
+            if (verified.kind !== 'web' && verified.kind !== 'device' && verified.kind !== 'session') {
+                throw new AccessError(401, 'unauthorized', '凭证类型无效');
+            }
+            const rawKind = verified.kind;
+            const runtimeScope = rawKind === 'session' ? parseRuntimeScope(verified.extras) : null;
+            if (rawKind === 'session' && !runtimeScope) {
+                throw new AccessError(401, 'unauthorized', '会话凭证无效');
+            }
+            if (runtimeScope?.botMode === 'group') {
+                throw new AccessError(403, 'group_bot_forbidden', '公开群聊机器人不可访问团队成员互联或高管检索');
+            }
+            if (opts?.webOnly && rawKind !== 'web') {
+                throw new AccessError(403, 'web_required', '该隐私或确认操作仅支持在网页端执行');
+            }
+            const loaded = await deps.loadActor(verified.userId);
+            if (!loaded || !loaded.enabled) {
+                throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
+            }
+            if (loaded.role !== 'admin' && loaded.approvalPending) {
+                throw new AccessError(403, 'approval_pending', '账号正在等待管理员审核');
+            }
+            if (opts?.requireExecutive && loaded.role !== 'admin' && !loaded.executiveBriefing) {
+                throw new AccessError(403, 'executive_required', '仅管理员与已授权高管可使用跨团队全局信息检索');
+            }
+            if (opts?.requireLiaison && !loaded.teamLiaisonEnabled) {
+                throw new AccessError(403, 'liaison_disabled_by_admin', '管理员已关闭当前账号的团队 AI 互联权限');
+            }
+            return {
+                ...loaded,
+                tokenKind: rawKind,
+                scopedSessionId: runtimeScope?.sessionId ?? null,
+                groupBot: false,
+            };
+        };
+
+        // 1. Member self-service preferences (read: Web/Device/Session; write: Web ONLY)
+        scope.get('/v1/lmc/liaison/prefs', async (req) => {
+            const actor = await requireActor(req);
+            const prefs = store.getPrefs(actor.id);
+            return {
+                adminAllowed: actor.teamLiaisonEnabled,
+                prefs,
+                effective: {
+                    enabled: actor.teamLiaisonEnabled && prefs.enabled,
+                    autoReadOnlyReply: actor.teamLiaisonEnabled && prefs.enabled && prefs.autoReadOnlyReply,
+                    shareWorkDigest: actor.teamLiaisonEnabled && prefs.enabled && prefs.shareWorkDigest,
+                },
+            };
+        });
+
+        scope.patch('/v1/lmc/liaison/prefs', { bodyLimit: 16_384 }, async (req) => {
+            const actor = await requireActor(req, { webOnly: true });
+            const patch = parseInput(prefsPatchSchema, req.body);
+            const { prefs, escalated } = store.patchPrefs(actor.id, patch, now());
+            flushStaleResults({ escalated, expired: [] });
+            void deps.audit?.({
+                actorId: actor.id,
+                targetId: actor.id,
+                action: 'liaison.prefs.update',
+                after: { ...prefs },
+            }).catch(() => {});
+            return {
+                adminAllowed: actor.teamLiaisonEnabled,
+                prefs,
+                effective: {
+                    enabled: actor.teamLiaisonEnabled && prefs.enabled,
+                    autoReadOnlyReply: actor.teamLiaisonEnabled && prefs.enabled && prefs.autoReadOnlyReply,
+                    shareWorkDigest: actor.teamLiaisonEnabled && prefs.enabled && prefs.shareWorkDigest,
+                },
+            };
+        });
+
+        // 2. Open colleague & open-work directory (strictly sanitized, excludes private/isolated sessions)
+        scope.get('/v1/lmc/liaison/directory', async (req) => {
+            const actor = await requireActor(req, { requireLiaison: true });
+            const query = parseInput(directoryQuerySchema, req.query ?? {});
+            const includeSelf = query.includeSelf === '1' || query.includeSelf === 'true';
+            const [members, liveSessionIds] = await Promise.all([
+                deps.listMembers(),
+                deps.listLiveSessionIds().catch(() => new Set<string>()),
+            ]);
+            const allDigests = store.listDigests(now());
+            const digestsByAccount = new Map<string, OpenWorkDigestRecord[]>();
+            for (const d of allDigests) {
+                const list = digestsByAccount.get(d.accountId) ?? [];
+                list.push({
+                    ...d,
+                    status: liveSessionIds.has(d.sessionId) ? d.status : 'offline',
+                });
+                digestsByAccount.set(d.accountId, list);
+            }
+
+            const q = query.q ?? '';
+            const colleagues = [];
+            for (const member of members) {
+                if (!includeSelf && member.accountId === actor.id) continue;
+                if (!member.teamLiaisonEnabled) continue;
+                const memberPrefs = store.getPrefs(member.accountId);
+                if (!memberPrefs.enabled) continue;
+                if (!matchesDepartment(query.department, member.department)) continue;
+
+                const memberDigests = memberPrefs.shareWorkDigest
+                    ? (digestsByAccount.get(member.accountId) ?? []).slice(0, 8)
+                    : [];
+                const memberMatches = matchesSearch(q, [
+                    member.displayName,
+                    member.username,
+                    member.department,
+                    ...memberDigests.flatMap((d) => [d.title, d.project, d.summary, ...d.tags]),
+                ]);
+                if (!memberMatches) continue;
+
+                const matchingDigests = q.trim()
+                    ? memberDigests.filter((d) =>
+                        matchesSearch(q, [member.displayName, member.department, d.title, d.project, d.summary, ...d.tags]),
+                    )
+                    : memberDigests;
+                const shownDigests = matchingDigests.length > 0 ? matchingDigests : memberDigests.slice(0, 4);
+
+                colleagues.push({
+                    accountId: member.accountId,
+                    displayName: member.displayName,
+                    department: member.department,
+                    avatarUrl: member.avatarUrl,
+                    hasActiveSession: member.hasActiveSession,
+                    autoReadOnlyReply: memberPrefs.autoReadOnlyReply,
+                    openWork: shownDigests.map((d) => ({
+                        sessionId: d.sessionId,
+                        title: d.title,
+                        project: d.project,
+                        engine: d.engine,
+                        status: d.status,
+                        summary: d.summary,
+                        tags: d.tags,
+                        updatedAt: d.updatedAt,
+                    })),
+                });
+            }
+
+            colleagues.sort((a, b) => {
+                if (a.hasActiveSession !== b.hasActiveSession) return a.hasActiveSession ? -1 : 1;
+                if (a.openWork.length !== b.openWork.length) return b.openWork.length - a.openWork.length;
+                return a.displayName.localeCompare(b.displayName, 'zh-Hans-CN');
+            });
+
+            return {
+                available: true,
+                colleagues,
+            };
+        });
+
+        // 3. Publish / revoke a session's open non-private work digest
+        scope.put('/v1/lmc/liaison/directory', { bodyLimit: 16_384 }, async (req) => {
+            const actor = await requireActor(req);
+            const body = parseInput(upsertDigestSchema, req.body);
+            if (actor.scopedSessionId && body.sessionId !== actor.scopedSessionId) {
+                throw new AccessError(403, 'forbidden', '会话凭证只能更新自身工作摘要');
+            }
+            if (!(await deps.ownsSession(actor.id, body.sessionId))) {
+                throw new AccessError(404, 'not_found', '会话不存在或不属于当前账号');
+            }
+            const prefs = store.getPrefs(actor.id);
+            if (!actor.teamLiaisonEnabled || !prefs.enabled || !prefs.shareWorkDigest) {
+                store.deleteDigest(body.sessionId, actor.id, now());
+                return { published: false, reason: 'sharing_disabled' };
+            }
+            const digest = store.upsertDigest({ ...body, accountId: actor.id }, now());
+            return { published: true, digest };
+        });
+
+        scope.delete<{ Params: { sessionId: string } }>('/v1/lmc/liaison/directory/:sessionId', async (req) => {
+            const actor = await requireActor(req);
+            const sessionId = parseInput(SAFE_ID, req.params.sessionId);
+            if (actor.scopedSessionId && sessionId !== actor.scopedSessionId) {
+                throw new AccessError(403, 'forbidden', '会话凭证只能撤销自身工作摘要');
+            }
+            const removed = store.deleteDigest(sessionId, actor.id, now());
+            return { removed };
+        });
+
+        // 4. Create colleague liaison request (`readonly_query` vs `coordinate`)
+        scope.post('/v1/lmc/liaison/requests', { bodyLimit: 32_768 }, async (req) => {
+            const actor = await requireActor(req, { requireLiaison: true });
+            sweepAndFlush();
+            if (!allow(`liaison-create:${actor.id}`, 40)) {
+                throw new AccessError(429, 'rate_limit', '发起协同请求过于频繁，请稍后再试');
+            }
+            const body = parseInput(createRequestSchema, req.body);
+            if (body.toAccountId === actor.id) {
+                throw new AccessError(400, 'self_target', '无需向自己发起同事互联，请直接使用跨会话工具');
+            }
+            const fromSessionId = actor.scopedSessionId ?? body.fromSessionId ?? null;
+            if (fromSessionId && !(await deps.ownsSession(actor.id, fromSessionId))) {
+                throw new AccessError(404, 'not_found', '来源会话不存在或不属于当前账号');
+            }
+            const derivedHop = store.deriveOutboundHop(actor.id, fromSessionId, now());
+            if (derivedHop > LIAISON_MAX_HOPS) {
+                throw new AccessError(429, 'liaison_hop_limit_exceeded', '同事 AI 互联链式转交已达最大跳数限制');
+            }
+
+            const target = await deps.loadActor(body.toAccountId);
+            if (!target || !target.enabled || (target.role !== 'admin' && target.approvalPending)) {
+                throw new AccessError(404, 'target_unavailable', '目标同事账号不可用');
+            }
+            if (!target.teamLiaisonEnabled) {
+                throw new AccessError(403, 'target_liaison_disabled', '目标同事当前未开放团队 AI 互联');
+            }
+            const targetPrefs = store.getPrefs(target.id);
+            if (!targetPrefs.enabled) {
+                throw new AccessError(403, 'target_liaison_disabled', '目标同事已关闭团队 AI 互联接收');
+            }
+
+            // Pick and verify the exact target open session (must be live for pending_auto).
+            let resolvedTargetDigest: OpenWorkDigestRecord | null = null;
+            let pinnedSessionLive = false;
+            if (body.targetSessionId) {
+                const digest = store.findDigest(body.targetSessionId);
+                if (!digest || digest.accountId !== target.id || !targetPrefs.shareWorkDigest) {
+                    throw new AccessError(404, 'target_session_not_open', '目标会话未对外开放工作摘要或已设为私密隔离');
+                }
+                resolvedTargetDigest = digest;
+                pinnedSessionLive = await deps.isSessionLive(target.id, digest.sessionId).catch(() => false);
+            } else if (targetPrefs.shareWorkDigest) {
+                const targetDigests = store.listDigests(now()).filter((d) => d.accountId === target.id);
+                if (targetDigests.length > 0) {
+                    const liveSet = await deps.listLiveSessionIds([target.id]).catch(() => new Set<string>());
+                    const liveDigest = targetDigests.find((d) => liveSet.has(d.sessionId));
+                    if (liveDigest) {
+                        resolvedTargetDigest = liveDigest;
+                        pinnedSessionLive = true;
+                    } else {
+                        resolvedTargetDigest = targetDigests[0];
+                        pinnedSessionLive = false;
+                    }
+                }
+            }
+
+            // Pre-screen BOTH raw and exact scrubbed colleague prompt BEFORE storing, so blocked text
+            // never enters the target session's encrypted message outbox.
+            screenLiaisonPrompt(
+                [
+                    { raw: body.subject, maxChars: 120, allowNewlines: false },
+                    { raw: body.question, maxChars: 2_000, allowNewlines: true },
+                    { raw: body.contextSnippet ?? null, maxChars: 600, allowNewlines: true },
+                ],
+                { engine: resolvedTargetDigest?.engine ?? null, actorRole: target.role },
+            );
+
+            const kind: LiaisonRequestKind = body.kind;
+            const canAutoReadOnly =
+                kind === 'readonly_query'
+                && targetPrefs.autoReadOnlyReply
+                && resolvedTargetDigest !== null
+                && pinnedSessionLive;
+            const initialStatus = canAutoReadOnly ? 'pending_auto' : 'awaiting_owner_approval';
+            const fallbackDigest = resolvedTargetDigest
+                ? `${resolvedTargetDigest.title}${resolvedTargetDigest.project ? `（${resolvedTargetDigest.project}）` : ''}${resolvedTargetDigest.summary ? `：${resolvedTargetDigest.summary}` : ''}`
+                : null;
+
+            const { record, duplicate } = store.createRequest({
+                clientRequestId: body.clientRequestId ?? null,
+                kind,
+                status: initialStatus,
+                hop: derivedHop,
+                fromAccountId: actor.id,
+                fromSessionId,
+                fromDisplayName: actor.displayName,
+                fromDepartment: actor.department,
+                toAccountId: target.id,
+                toDisplayName: target.displayName,
+                toDepartment: target.department,
+                targetSessionId: resolvedTargetDigest?.sessionId ?? null,
+                subject: body.subject,
+                question: body.question,
+                contextSnippet: body.contextSnippet ?? null,
+                fallbackDigest,
+                fallbackDigestSessionId: resolvedTargetDigest?.sessionId ?? null,
+            }, now());
+
+            if (!duplicate) {
+                deps.notifyRealtime?.([actor.id, target.id]);
+                if (record.status === 'awaiting_owner_approval') {
+                    void deps.onApprovalRequired?.(record).catch((err) => {
+                        log(`[liaison] approval notify failed: ${err instanceof Error ? err.message : 'unknown'}`);
+                    });
+                }
+                void deps.audit?.({
+                    actorId: actor.id,
+                    targetId: target.id,
+                    action: 'liaison.request.create',
+                    after: { id: record.id, kind: record.kind, status: record.status, hop: record.hop },
+                }).catch(() => {});
+            }
+
+            return {
+                request: await viewRequest(record, actor.id),
+                duplicate,
+                routing: record.status === 'pending_auto'
+                    ? 'auto_readonly_dispatched'
+                    : (kind === 'coordinate' ? 'awaiting_owner_confirmation' : 'target_offline_or_manual_approval'),
+            };
+        });
+
+        // 5. List, inspect, and cancel caller's liaison requests
+        scope.get('/v1/lmc/liaison/requests', async (req) => {
+            const actor = await requireActor(req);
+            sweepAndFlush();
+            const query = parseInput(listRequestsQuerySchema, req.query ?? {});
+            const isAccountAdminAllowed = await buildAdminAllowedLookup();
+            return store.listRequestsForAccount(actor.id, {
+                direction: query.direction ?? 'all',
+                limit: query.limit ?? 50,
+                isAccountAdminAllowed,
+            });
+        });
+
+        scope.get<{ Params: { id: string } }>('/v1/lmc/liaison/requests/:id', async (req) => {
+            const actor = await requireActor(req);
+            sweepAndFlush();
+            const id = parseInput(SAFE_ID, req.params.id);
+            const rec = store.getRequest(id);
+            if (!rec || (rec.fromAccountId !== actor.id && rec.toAccountId !== actor.id)) {
+                throw new AccessError(404, 'not_found', '互联请求不存在或无权查看');
+            }
+            return { request: await viewRequest(rec, actor.id) };
+        });
+
+        scope.post<{ Params: { id: string } }>('/v1/lmc/liaison/requests/:id/cancel', async (req) => {
+            const actor = await requireActor(req);
+            sweepAndFlush();
+            const id = parseInput(SAFE_ID, req.params.id);
+            const updated = store.cancelOutgoingRequest(id, actor.id, now());
+            deps.notifyRealtime?.([updated.fromAccountId, updated.toAccountId]);
+            void deps.audit?.({
+                actorId: actor.id,
+                targetId: updated.toAccountId,
+                action: 'liaison.request.cancel',
+                after: { id: updated.id, status: updated.status },
+            }).catch(() => {});
+            return { request: await viewRequest(updated, actor.id) };
+        });
+
+        // 6. Session inbox poll (claim lease + digestPresent sync) + explicit ACK
+        scope.get('/v1/lmc/liaison/inbox', async (req) => {
+            const actor = await requireActor(req);
+            const query = parseInput(sessionInboxQuerySchema, req.query ?? {});
+            if (actor.scopedSessionId && query.sessionId !== actor.scopedSessionId) {
+                throw new AccessError(403, 'forbidden', '会话凭证只能拉取自身互联收件箱');
+            }
+            if (!(await deps.ownsSession(actor.id, query.sessionId))) {
+                throw new AccessError(404, 'not_found', '会话不存在或不属于当前账号');
+            }
+            const isAccountAdminAllowed = await buildAdminAllowedLookup();
+            const res = store.claimSessionInbox(
+                actor.id,
+                query.sessionId,
+                { adminAllowed: actor.teamLiaisonEnabled, isAccountAdminAllowed },
+                now(),
+            );
+            flushStaleResults(res);
+            return {
+                inboundTasks: res.inboundTasks,
+                outboundReplies: res.outboundReplies,
+                digestPresent: res.digestPresent,
+                needsRepublish: res.needsRepublish,
+            };
+        });
+
+        scope.post('/v1/lmc/liaison/inbox/ack', { bodyLimit: 16_384 }, async (req) => {
+            const actor = await requireActor(req);
+            const body = parseInput(sessionInboxAckSchema, req.body);
+            if (actor.scopedSessionId && body.sessionId !== actor.scopedSessionId) {
+                throw new AccessError(403, 'forbidden', '会话凭证只能确认自身互联收件箱');
+            }
+            if (!(await deps.ownsSession(actor.id, body.sessionId))) {
+                throw new AccessError(404, 'not_found', '会话不存在或不属于当前账号');
+            }
+            return store.ackSessionInbox(actor.id, body.sessionId, {
+                inboundIds: body.inboundIds,
+                outboundIds: body.outboundIds,
+            }, now());
+        });
+
+        // 7. Target session submits AI reply or escalates a disguised write/coordination ask to owner
+        scope.post<{ Params: { id: string } }>('/v1/lmc/liaison/requests/:id/reply', { bodyLimit: 32_768 }, async (req) => {
+            const actor = await requireActor(req);
+            sweepAndFlush();
+            const id = parseInput(SAFE_ID, req.params.id);
+            const body = parseInput(sessionReplySchema, req.body);
+            if (actor.scopedSessionId && body.sessionId !== actor.scopedSessionId) {
+                throw new AccessError(403, 'forbidden', '会话凭证只能代表自身会话回复');
+            }
+            if (!(await deps.ownsSession(actor.id, body.sessionId))) {
+                throw new AccessError(404, 'not_found', '会话不存在或不属于当前账号');
+            }
+            if (body.action === 'reply' && body.answer?.trim()) {
+                const existing = store.getRequest(id);
+                const requester = existing ? await deps.loadActor(existing.fromAccountId).catch(() => null) : null;
+                screenLiaisonPrompt(
+                    [{ raw: body.answer, maxChars: 4_000, allowNewlines: true }],
+                    { actorRole: requester?.role ?? 'member' },
+                );
+            }
+            const updated = store.submitSessionReply({
+                requestId: id,
+                actorAccountId: actor.id,
+                sessionId: body.sessionId,
+                adminAllowed: actor.teamLiaisonEnabled,
+                action: body.action,
+                answer: body.answer,
+                reason: body.reason,
+            }, now());
+
+            deps.notifyRealtime?.([updated.fromAccountId, updated.toAccountId]);
+            if (updated.status === 'awaiting_owner_approval') {
+                void deps.onApprovalRequired?.(updated).catch(() => {});
+            } else if (updated.status === 'answered') {
+                if (updated.answerSource === 'ai_auto_readonly') {
+                    void deps.onAutoAnswered?.(updated).catch(() => {});
+                }
+                void deps.onReplyReceived?.(updated).catch(() => {});
+            }
+            void deps.audit?.({
+                actorId: actor.id,
+                targetId: updated.fromAccountId,
+                action: body.action === 'escalate_to_owner' ? 'liaison.request.escalate' : 'liaison.request.reply',
+                after: { id: updated.id, status: updated.status, answerSource: updated.answerSource },
+            }).catch(() => {});
+
+            return { request: await viewRequest(updated, actor.id) };
+        });
+
+        // 8. Owner Web-ONLY decision (`approve_ai` / `manual_reply` / `decline`)
+        scope.post<{ Params: { id: string } }>('/v1/lmc/liaison/requests/:id/decision', { bodyLimit: 32_768 }, async (req) => {
+            const actor = await requireActor(req, { webOnly: true });
+            sweepAndFlush();
+            const id = parseInput(SAFE_ID, req.params.id);
+            const body = parseInput(ownerDecisionSchema, req.body);
+            let resolvedApproveSessionId: string | null = null;
+            if ((body.decision === 'manual_reply' || body.decision === 'decline') && body.message?.trim()) {
+                const existing = store.getRequest(id);
+                const requester = existing ? await deps.loadActor(existing.fromAccountId).catch(() => null) : null;
+                screenLiaisonPrompt(
+                    [{ raw: body.message, maxChars: body.decision === 'decline' ? 400 : 4_000, allowNewlines: body.decision === 'manual_reply' }],
+                    { actorRole: requester?.role ?? 'member' },
+                );
+            }
+            if (body.decision === 'approve_ai') {
+                if (!actor.teamLiaisonEnabled) {
+                    throw new AccessError(403, 'liaison_disabled_by_admin', '管理员已关闭当前账号的团队 AI 互联权限');
+                }
+                const current = store.getRequest(id);
+                if (!current || current.toAccountId !== actor.id) {
+                    throw new AccessError(404, 'not_found', '互联请求不存在或无权操作');
+                }
+                const candidateSessionId = body.targetSessionId?.trim() || current.targetSessionId || null;
+                if (candidateSessionId) {
+                    if (!(await deps.ownsSession(actor.id, candidateSessionId))) {
+                        throw new AccessError(404, 'not_found', '所选应答会话不存在或不属于当前账号');
+                    }
+                    const openDigest = store.findDigest(candidateSessionId);
+                    const live = await deps.isSessionLive(actor.id, candidateSessionId).catch(() => false);
+                    if (!openDigest || openDigest.accountId !== actor.id || !live) {
+                        throw new AccessError(409, 'target_session_unavailable', '所选会话当前不在线或处于私密隔离状态，请先唤醒开放会话或改为亲自回复');
+                    }
+                    resolvedApproveSessionId = candidateSessionId;
+                } else {
+                    const liveSet = await deps.listLiveSessionIds([actor.id]).catch(() => new Set<string>());
+                    const liveOpen = store.listDigests(now()).find((d) => d.accountId === actor.id && liveSet.has(d.sessionId));
+                    if (!liveOpen) {
+                        throw new AccessError(409, 'target_session_unavailable', '当前暂无在线的开放工作会话可代答，请直接亲自回复或先唤醒一个开放会话');
+                    }
+                    resolvedApproveSessionId = liveOpen.sessionId;
+                }
+            }
+            const updated = store.applyOwnerDecision({
+                requestId: id,
+                ownerAccountId: actor.id,
+                decision: body.decision,
+                targetSessionId: resolvedApproveSessionId,
+                message: body.message ?? null,
+            }, now());
+
+            deps.notifyRealtime?.([updated.fromAccountId, updated.toAccountId]);
+            if (updated.status === 'answered' || updated.status === 'declined') {
+                void deps.onReplyReceived?.(updated).catch(() => {});
+            }
+            void deps.audit?.({
+                actorId: actor.id,
+                targetId: updated.fromAccountId,
+                action: `liaison.decision.${body.decision}`,
+                after: { id: updated.id, status: updated.status },
+            }).catch(() => {});
+
+            return { request: await viewRequest(updated, actor.id) };
+        });
+
+        // 9. Executive & Admin 5-Source Cross-Team Global Intelligence (strictly read-only!)
+        scope.get('/v1/lmc/executive/intelligence', async (req) => {
+            const actor = await requireActor(req, { requireExecutive: true });
+            if (!allow(`exec-intel:${actor.id}`, 60)) {
+                throw new AccessError(429, 'rate_limit', '检索过于频繁，请稍后再试');
+            }
+            const query = parseInput(executiveIntelQuerySchema, req.query ?? {});
+            const q = query.q ?? '';
+            const deptFilter = query.department;
+            const limit = query.limit ?? 8;
+
+            let requestedSources: Set<string>;
+            if (query.sources !== undefined && query.sources.trim().length > 0) {
+                const rawTokens = query.sources.split(',').map((s) => s.trim()).filter(Boolean);
+                const invalid = rawTokens.filter((s) => !ALL_EXEC_SOURCES.has(s));
+                if (rawTokens.length === 0 || invalid.length > 0) {
+                    throw new AccessError(400, 'invalid_sources', '指定的数据源无效');
+                }
+                requestedSources = new Set(rawTokens);
+            } else {
+                requestedSources = ALL_EXEC_SOURCES;
+            }
+            const want = (name: string) => requestedSources.has(name);
+
+            const viewer = { accountId: actor.id, role: actor.role };
+            const [members, liveSessionIds, rawKnowledge, rawRoutines, rawSharedSessions] = await Promise.all([
+                deps.listMembers(),
+                want('open_work_digests') ? deps.listLiveSessionIds().catch(() => new Set<string>()) : Promise.resolve(new Set<string>()),
+                want('knowledge') && deps.listTeamKnowledge ? deps.listTeamKnowledge(viewer).catch(() => []) : Promise.resolve([]),
+                want('briefings_routines') && deps.listTeamRoutineRecaps ? deps.listTeamRoutineRecaps(viewer).catch(() => []) : Promise.resolve([]),
+                want('shared_sessions') && deps.listSharedSessionsForActor ? deps.listSharedSessionsForActor(actor.id, actor.tokenKind).catch(() => []) : Promise.resolve([]),
+            ]);
+            const memberById = new Map(members.map((m) => [m.accountId, m]));
+
+            // Source 1: Team Knowledge & Shared Capabilities (audience-filtered & scrubbed)
+            const knowledgeItems = want('knowledge')
+                ? rawKnowledge
+                    .map((item) => ({
+                        ...item,
+                        name: scrubLiaisonText(item.name, 120, false),
+                        description: scrubLiaisonText(item.description, 320, false),
+                    }))
+                    .filter((item) => matchesSearch(q, [item.name, item.description, item.authorName, item.kind]))
+                    .sort((a, b) => b.usageCount - a.usageCount)
+                    .slice(0, limit)
+                : [];
+
+            // Source 2: Published Briefings & Opted-in Team Scheduled Routine Recaps (all text + kpis scrubbed)
+            const briefingItems = want('briefings_routines')
+                ? briefingStore.listIssues({ includeDrafts: false })
+                    .filter((issue) => matchesSearch(q, [
+                        issue.issueNumber,
+                        issue.periodLabel,
+                        issue.title,
+                        issue.subtitle,
+                        ...issue.kpis.map((k) => `${k.label} ${k.value} ${k.sub ?? ''}`),
+                        ...issue.highlights.map((h) => `${h.title} ${h.summary} ${h.contributor ?? ''}`),
+                        ...issue.digitalStaff.map((s) => `${s.name} ${s.role} ${s.duty}`),
+                    ]))
+                    .slice(0, limit)
+                    .map((issue) => ({
+                        id: issue.id,
+                        issueNumber: issue.issueNumber,
+                        periodLabel: issue.periodLabel,
+                        title: scrubLiaisonText(issue.title, 120, false),
+                        subtitle: issue.subtitle ? scrubLiaisonText(issue.subtitle, 200, false) : null,
+                        publishedAt: issue.publishedAt ?? issue.updatedAt,
+                        kpis: issue.kpis.slice(0, 4).map((k) => ({
+                            label: scrubLiaisonText(k.label, 48, false),
+                            value: scrubLiaisonText(k.value, 48, false),
+                            ...(k.unit ? { unit: scrubLiaisonText(k.unit, 24, false) } : {}),
+                            ...(k.sub ? { sub: scrubLiaisonText(k.sub, 80, false) } : {}),
+                        })),
+                        highlightTitles: issue.highlights.slice(0, 4).map((h) => scrubLiaisonText(h.title, 120, false)),
+                    }))
+                : [];
+
+            const routineItems = want('briefings_routines')
+                ? rawRoutines
+                    .map((r) => ({
+                        ...r,
+                        title: scrubLiaisonText(r.title, 100, false),
+                        lastSummary: r.lastSummary ? scrubLiaisonText(r.lastSummary, 220, false) : null,
+                    }))
+                    .filter((r) => matchesDepartment(deptFilter, r.department))
+                    .filter((r) => matchesSearch(q, [r.title, r.ownerName, r.department, r.lastSummary]))
+                    .sort((a, b) => (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0))
+                    .slice(0, limit)
+                : [];
+
+            // Source 3: Community Plaza & Product Feedback (scrubbed)
+            const communityItems = want('community_feedback')
+                ? feedbackStore.list()
+                    .filter((item) => matchesDepartment(deptFilter, item.authorDepartment))
+                    .filter((item) => matchesSearch(q, [
+                        item.title,
+                        item.description,
+                        item.authorName,
+                        item.authorDepartment,
+                        item.category,
+                        item.status,
+                        item.fixedInVersion,
+                        ...item.comments.slice(-3).map((c) => c.body),
+                    ]))
+                    .sort((a, b) => b.updatedAt - a.updatedAt)
+                    .slice(0, limit)
+                    .map((item) => ({
+                        id: item.id,
+                        board: item.board,
+                        category: item.category,
+                        status: item.status,
+                        fixedInVersion: item.fixedInVersion,
+                        featured: item.featured,
+                        title: scrubLiaisonText(item.title, 120, false),
+                        excerpt: scrubLiaisonText(item.description, 220, false),
+                        authorName: item.authorName,
+                        department: item.authorDepartment,
+                        upvotes: item.voterIds.length,
+                        commentCount: item.comments.length,
+                        updatedAt: item.updatedAt,
+                    }))
+                : [];
+
+            // Source 4: Explicitly Shared Sessions visible to this executive/admin (honors real authKind!)
+            const sharedSessionItems = want('shared_sessions')
+                ? rawSharedSessions
+                    .filter((s) => matchesDepartment(deptFilter, s.department))
+                    .filter((s) => matchesSearch(q, [s.ownerName, s.department, s.sessionId]))
+                    .sort((a, b) => b.updatedAt - a.updatedAt)
+                    .slice(0, limit)
+                : [];
+
+            // Source 5: Project-Scoped Open Non-Private Work Session Digests
+            const openWorkItems = want('open_work_digests')
+                ? store.listDigests(now())
+                    .filter((d) => {
+                        const owner = memberById.get(d.accountId);
+                        if (!owner || !owner.teamLiaisonEnabled) return false;
+                        const prefs = store.getPrefs(d.accountId);
+                        if (!prefs.enabled || !prefs.shareWorkDigest) return false;
+                        if (!matchesDepartment(deptFilter, owner.department)) return false;
+                        return matchesSearch(q, [owner.displayName, owner.department, d.title, d.project, d.summary, ...d.tags]);
+                    })
+                    .slice(0, limit)
+                    .map((d) => {
+                        const owner = memberById.get(d.accountId)!;
+                        const prefs = store.getPrefs(d.accountId);
+                        return {
+                            sessionId: d.sessionId,
+                            accountId: d.accountId,
+                            ownerName: owner.displayName,
+                            department: owner.department,
+                            title: d.title,
+                            project: d.project,
+                            engine: d.engine,
+                            status: liveSessionIds.has(d.sessionId) ? d.status : 'offline',
+                            summary: d.summary,
+                            tags: d.tags,
+                            updatedAt: d.updatedAt,
+                            canAskLiaison: prefs.enabled && owner.teamLiaisonEnabled,
+                            autoReadOnlyReply: prefs.autoReadOnlyReply,
+                        };
+                    })
+                : [];
+
+            void deps.audit?.({
+                actorId: actor.id,
+                targetId: 'executive_intelligence',
+                action: 'executive.intelligence.query',
+                after: {
+                    hasQuery: Boolean(q.trim()),
+                    department: deptFilter ?? null,
+                    counts: {
+                        knowledge: knowledgeItems.length,
+                        briefings: briefingItems.length,
+                        routines: routineItems.length,
+                        community: communityItems.length,
+                        sharedSessions: sharedSessionItems.length,
+                        openWork: openWorkItems.length,
+                    },
+                },
+            }).catch(() => {});
+
+            return {
+                generatedAt: now(),
+                query: q.trim(),
+                department: deptFilter?.trim() || null,
+                sources: {
+                    knowledge: {
+                        label: '团队能力与知识沉淀',
+                        sharedAllHint: '如当前会话已挂载 Nowledge Mem 团队共享空间，可一并检索 shared-all 团队知识沉淀。',
+                        items: knowledgeItems,
+                    },
+                    briefingsRoutines: {
+                        label: '周报战报与定时巡检',
+                        briefings: briefingItems,
+                        routines: routineItems,
+                    },
+                    communityFeedback: {
+                        label: '社区广场与产品反馈',
+                        items: communityItems,
+                    },
+                    sharedSessions: {
+                        label: '团队共享会话',
+                        items: sharedSessionItems,
+                    },
+                    openWorkDigests: {
+                        label: '成员开放工作进展',
+                        items: openWorkItems,
+                    },
+                },
+            };
+        });
+    });
+}

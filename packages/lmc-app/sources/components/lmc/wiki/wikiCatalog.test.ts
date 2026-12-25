@@ -57,6 +57,13 @@ describe('who the guide is for', () => {
         expect(filterWikiArticles(WIKI_ARTICLES, owner).filter((article) => article.category === 'team').map((article) => article.id)).toEqual(['changelog']);
     });
 
+    it('explains colleague liaison and the cross-team search only where there are colleagues', () => {
+        for (const id of ['team-liaison', 'executive-intelligence']) {
+            expect(visible(account()), id).toContain(id);
+            expect(visible(account({ accountId: null, role: null })), id).not.toContain(id);
+        }
+    });
+
     it('hides an article about an engine the member may not use, and unknown audiences', () => {
         const codex = { ...WIKI_ARTICLES[0], id: 'x', requiresEngine: 'codex' } as WikiArticle;
         const ids = (patch: object) => filterWikiArticles([codex], account(patch)).length;

@@ -16,6 +16,7 @@ import { openSessionDrawer } from '../sessionDrawerStore';
 import { YulorLogo } from '../YulorLogo';
 import { BriefingPublisherDialog } from './BriefingPublisherDialog';
 import { loadBriefings, useBriefings } from './briefingsStore';
+import { ExecutiveIntelPanel } from './ExecutiveIntelPanel';
 import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
 import { AskCapsule, LoungeButton } from './loungeControls';
 import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, ProductionBand, StaffWall } from './LoungeSections';
@@ -174,6 +175,8 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                         ) : null}
                     </View>
                 </View>
+
+                <ExecutiveIntelPanel width={width} ask={ask} pending={pending} />
 
                 {latest ? (
                     <IssueShowcase issue={latest} width={width} onRead={() => read(latest)} onAsk={askAboutIssue} onDownload={canDownloadBriefing(latest) ? () => void downloadBriefing(latest) : null} />

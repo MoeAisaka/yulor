@@ -21,6 +21,7 @@ import {
     type PolicyEngine,
     type PromptReviewLevel,
 } from '@/sync/apiAccounts';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { Modal } from '@/modal';
 import { isMachineOnline } from '@/utils/machineUtils';
 import type { Machine } from '@/sync/storageTypes';
@@ -119,6 +120,10 @@ export function MemberGovernanceEditor({
     const showBotAccess = dingtalkEnabled && member.role !== 'admin';
     const [executiveBriefing, setExecutiveBriefing] = React.useState(member.effectivePolicy?.executiveBriefing === true);
     const savedExecutiveBriefing = React.useRef(executiveBriefing);
+    // On by default; only written back when the admin changes it.
+    const [teamLiaison, setTeamLiaison] = React.useState(member.effectivePolicy?.teamLiaisonEnabled !== false);
+    const savedTeamLiaison = React.useRef(teamLiaison);
+    const showTeamLiaison = useCurrentLmcAccount().canUseTeamLiaison && member.role !== 'admin';
     // Compute pools for the member-level override; stays empty on servers without pools.
     const [clusterPools, setClusterPools] = React.useState<ClusterPoolView[]>([]);
     React.useEffect(() => {
@@ -192,6 +197,8 @@ export function MemberGovernanceEditor({
                 setBotAccess(loadedBotAccess);
                 savedExecutiveBriefing.current = policyRes.policy.executiveBriefing === true;
                 setExecutiveBriefing(savedExecutiveBriefing.current);
+                savedTeamLiaison.current = policyRes.policy.teamLiaisonEnabled !== false;
+                setTeamLiaison(savedTeamLiaison.current);
                 setPromptReviewLevel(policyRes.policy.promptReviewLevel);
                 setAllowFastMode(policyRes.policy.modelPolicy.allowFastMode !== false);
                 setAutoUpgradeModels(policyRes.policy.modelPolicy.autoUpgradeModels !== false);
@@ -356,6 +363,7 @@ export function MemberGovernanceEditor({
                         ...(clusterChanged ? { clusterAccess, previousClusterAccess: savedClusterAccess.current } : {}),
                         ...(botAccessChanged ? { dingtalkBotAccess: botAccess } : {}),
                         ...(executiveBriefing !== savedExecutiveBriefing.current ? { executiveBriefing } : {}),
+                        ...(showTeamLiaison && teamLiaison !== savedTeamLiaison.current ? { teamLiaison } : {}),
                     }),
                 );
             const saveGrants = () => {
@@ -382,6 +390,7 @@ export function MemberGovernanceEditor({
             savedClusterAccess.current = clusterAccess;
             savedBotAccess.current = botAccess;
             savedExecutiveBriefing.current = executiveBriefing;
+            savedTeamLiaison.current = teamLiaison;
             await onSaved();
             const mergedDrain = mergeClientDrainSummaries(policyRes?.drainSummary, grantsRes?.drainSummary);
             const drainToast = formatMachineRevocationDrainNotice(mergedDrain);
@@ -846,6 +855,8 @@ export function MemberGovernanceEditor({
                 authorizedEngines={authorizedEngines}
                 executiveBriefing={executiveBriefing}
                 onChangeExecutiveBriefing={member.role === 'admin' ? undefined : setExecutiveBriefing}
+                teamLiaison={teamLiaison}
+                onChangeTeamLiaison={showTeamLiaison ? setTeamLiaison : undefined}
                 disabled={saving}
                 testIDPrefix="member-policy"
             />

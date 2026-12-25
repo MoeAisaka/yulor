@@ -175,12 +175,31 @@ export function resolveDingtalkBotAccess(role: AccountRole, raw?: MemberDingtalk
     return { companyBot: raw?.companyBot !== false, personalBot: raw?.personalBot === true };
 }
 
+/**
+ * Team Colleague AI Liaison access (v2.10.158).
+ * Enabled by default in multi-account teams (`raw?.enabled !== false`); an admin may explicitly
+ * set `enabled: false` to exclude a member from colleague AI discovery and cross-member queries.
+ */
+export const MemberTeamLiaisonPolicySchema = z
+    .object({
+        enabled: z.boolean().optional(),
+    })
+    .strict();
+export type MemberTeamLiaisonPolicy = z.infer<typeof MemberTeamLiaisonPolicySchema>;
+
+export function resolveTeamLiaisonEnabled(role: AccountRole, raw?: MemberTeamLiaisonPolicy | null): boolean {
+    if (role === 'admin') return true;
+    return raw?.enabled !== false;
+}
+
 export const MemberGovernancePolicySchema = z
     .object({
         promptReviewLevel: z.enum(PROMPT_REVIEW_LEVELS).optional(),
         modelPolicy: MemberModelPolicySchema.optional(),
         clusterAccess: MemberClusterAccessSchema.optional(),
         dingtalkBotAccess: MemberDingtalkBotAccessSchema.optional(),
+        /** Admin-level switch for Team Colleague AI Liaison (default true; explicit false revokes for non-admins). */
+        teamLiaison: MemberTeamLiaisonPolicySchema.optional(),
         /** Admin-granted access to the Executive Briefing Room & Weekly Journal Shelf (default false). */
         executiveBriefing: z.boolean().optional(),
         /** Admin-set department that replaces the one synced from DingTalk (usage accounting and pool routing). */
@@ -227,6 +246,7 @@ export const MemberGovernancePolicyPatchSchema = z
         modelPolicy: MemberModelPolicySchema.optional(),
         clusterAccess: MemberClusterAccessSchema.optional(),
         dingtalkBotAccess: MemberDingtalkBotAccessSchema.optional(),
+        teamLiaison: MemberTeamLiaisonPolicySchema.optional(),
         executiveBriefing: z.boolean().optional(),
         departmentOverrideId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable().optional(),
         roleProfileId: z.string().regex(MEMBER_ROLE_PROFILE_ID_RE).nullable().optional(),
@@ -251,6 +271,7 @@ export interface EffectiveMemberPolicy {
     };
     clusterAccess: MemberClusterAccess;
     dingtalkBotAccess: EffectiveDingtalkBotAccess;
+    teamLiaisonEnabled: boolean;
     executiveBriefing: boolean;
     departmentOverrideId: string | null;
     roleProfileId: string | null;
@@ -467,6 +488,7 @@ export function resolveEffectiveMemberPolicy(
         },
         clusterAccess: normalizeClusterAccess(record?.clusterAccess),
         dingtalkBotAccess: resolveDingtalkBotAccess(role, record?.dingtalkBotAccess),
+        teamLiaisonEnabled: resolveTeamLiaisonEnabled(role, record?.teamLiaison),
         executiveBriefing: record?.executiveBriefing === true,
         departmentOverrideId: normalizeDepartmentOverrideId(record?.departmentOverrideId),
         roleProfileId: normalizeRoleProfileId(record?.roleProfileId),
@@ -863,6 +885,9 @@ export const memberPolicyStore = {
             ...(parsed.dingtalkBotAccess !== undefined
                 ? { dingtalkBotAccess: { ...(prev.dingtalkBotAccess ?? {}), ...parsed.dingtalkBotAccess } }
                 : {}),
+            ...(parsed.teamLiaison !== undefined
+                ? { teamLiaison: { ...(prev.teamLiaison ?? {}), ...parsed.teamLiaison } }
+                : {}),
             ...(parsed.executiveBriefing !== undefined
                 ? { executiveBriefing: parsed.executiveBriefing === true }
                 : {}),
@@ -978,6 +1003,11 @@ export const memberPolicyStore = {
     getDingtalkBotAccess(accountId: string): MemberDingtalkBotAccess | null {
         if (!SAFE_ID.test(accountId)) return null;
         return readState().accounts[accountId]?.dingtalkBotAccess ?? null;
+    },
+    /** Whether this account is allowed by admin policy to participate in Team Colleague AI Liaison. */
+    getTeamLiaisonPolicy(accountId: string): MemberTeamLiaisonPolicy | null {
+        if (!SAFE_ID.test(accountId)) return null;
+        return readState().accounts[accountId]?.teamLiaison ?? null;
     },
     /** Whether an administrator explicitly granted this account the Executive Briefing Room landing & shelf. */
     getExecutiveBriefing(accountId: string): boolean {

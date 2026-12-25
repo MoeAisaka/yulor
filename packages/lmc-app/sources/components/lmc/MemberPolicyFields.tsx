@@ -162,6 +162,8 @@ export function buildMemberGovernancePolicyPatch(input: {
     dingtalkBotAccess?: MemberDingtalkBotAccess;
     /** Omit to leave the stored executive lounge access untouched. */
     executiveBriefing?: boolean;
+    /** Omit to leave the stored team liaison permission untouched. */
+    teamLiaison?: boolean;
 }): MemberGovernancePolicyPatch {
     const workerOnlyEnginesPayload = normalizeWorkerOnlyEngines(input.workerOnlyEngines);
     const workerOnlyModelsPayload: Partial<Record<PolicyEngine, string[]>> = {};
@@ -212,6 +214,7 @@ export function buildMemberGovernancePolicyPatch(input: {
             ? { dingtalkBotAccess: { companyBot: input.dingtalkBotAccess.companyBot !== false, personalBot: input.dingtalkBotAccess.personalBot === true } }
             : {}),
         ...(input.executiveBriefing !== undefined ? { executiveBriefing: input.executiveBriefing } : {}),
+        ...(input.teamLiaison !== undefined ? { teamLiaison: { enabled: input.teamLiaison } } : {}),
     };
 }
 
@@ -294,6 +297,8 @@ export function MemberPolicyFields({
     authorizedEngines,
     executiveBriefing,
     onChangeExecutiveBriefing,
+    teamLiaison = true,
+    onChangeTeamLiaison,
     disabled = false,
     testIDPrefix,
 }: {
@@ -325,6 +330,9 @@ export function MemberPolicyFields({
     /** Shown only where `onChangeExecutiveBriefing` is given. */
     executiveBriefing?: boolean;
     onChangeExecutiveBriefing?: (enabled: boolean) => void;
+    /** Shown only where `onChangeTeamLiaison` is given; on by default. */
+    teamLiaison?: boolean;
+    onChangeTeamLiaison?: (enabled: boolean) => void;
     disabled?: boolean;
     testIDPrefix?: string;
 }) {
@@ -698,6 +706,30 @@ export function MemberPolicyFields({
                             />
                             <Text numberOfLines={1} style={chipTextStyle(executiveBriefing === true)}>
                                 {executiveBriefing ? (zh ? '已开通' : 'On') : (zh ? '未开通' : 'Off')}
+                            </Text>
+                        </Pressable>
+                    </View>
+                ) : null}
+
+                {/* Team liaison */}
+                {onChangeTeamLiaison ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>{t('lmc.liaison.policyTitle')}</Text>
+                            <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>{t('lmc.liaison.policyHint')}</Text>
+                        </View>
+                        <Pressable
+                            testID={tid('team-liaison')}
+                            accessibilityRole="switch"
+                            accessibilityLabel={t('lmc.liaison.policyTitle')}
+                            accessibilityState={{ checked: teamLiaison }}
+                            disabled={disabled}
+                            onPress={() => onChangeTeamLiaison(!teamLiaison)}
+                            style={chipStyle(teamLiaison)}
+                        >
+                            <Ionicons name="people-outline" size={12} color={teamLiaison ? tokens.accentInk : theme.colors.textSecondary} />
+                            <Text numberOfLines={1} style={chipTextStyle(teamLiaison)}>
+                                {teamLiaison ? t('lmc.sharing.policyAllowed') : t('lmc.sharing.policyBlocked')}
                             </Text>
                         </Pressable>
                     </View>

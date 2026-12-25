@@ -40,6 +40,14 @@ describe('member governance policy patch: DingTalk robot permissions', () => {
     });
 });
 
+describe('member governance policy patch: team liaison', () => {
+    it('is sent only when the editor changed it, as an explicit value', () => {
+        expect('teamLiaison' in buildMemberGovernancePolicyPatch(base)).toBe(false);
+        expect(buildMemberGovernancePolicyPatch({ ...base, teamLiaison: false }).teamLiaison).toEqual({ enabled: false });
+        expect(buildMemberGovernancePolicyPatch({ ...base, teamLiaison: true }).teamLiaison).toEqual({ enabled: true });
+    });
+});
+
 describe('member governance policy patch: same-family model upgrades', () => {
     it('keeps the default off the wire, so older servers never see the field', () => {
         expect(buildMemberGovernancePolicyPatch(base).modelPolicy).not.toHaveProperty('autoUpgradeModels');
