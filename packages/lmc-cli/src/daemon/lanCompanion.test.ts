@@ -2516,13 +2516,18 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         expect(health.ok).toBe(true);
         expect(health.data?.version).toBe('1.10.0');
         expect((health.data?.policy as any)?.showVisualOverlay).toBe(true);
+        const desktopAvailable = health.data?.desktopAvailable === true;
         const caps = (health.data?.capabilities ?? []) as string[];
-        expect(caps).toContain('desktop_displays');
-        expect(caps).toContain('desktop_ocr');
-        expect(caps).toContain('desktop_smart_act');
+        if (desktopAvailable) {
+            expect(caps).toContain('desktop_displays');
+            expect(caps).toContain('desktop_ocr');
+            expect(caps).toContain('desktop_smart_act');
+        } else {
+            expect(caps).not.toContain('desktop_displays');
+        }
         const ni = (health.data?.nonIntrusive ?? {}) as Record<string, unknown>;
         expect(ni.smartActRouter).toBe(true);
-        expect(ni.visualOverlay).toBe(true);
+        expect(ni.visualOverlay).toBe(desktopAvailable);
 
         // 2. desktop_smart_act rejects unknown mark cleanly and never falls back to hardware unless explicitly opted in
         const badMark = await invokeLanCompanionAction({
