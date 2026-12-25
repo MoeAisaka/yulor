@@ -143,7 +143,7 @@ export function uiTones(theme: Theme): Record<UiTone, UiTonePalette> {
 export function uiDangerSolid(theme: Theme): { bg: string; fg: string; track: string; fill: string } {
     const dark = Boolean(theme?.dark);
     return {
-        bg: dark ? '#DC2626' : '#C81E1E',
+        bg: dark ? '#DC2626' : '#B91C1C',
         fg: '#FFFFFF',
         track: 'rgba(0, 0, 0, 0.24)',
         fill: 'rgba(255, 255, 255, 0.86)',
