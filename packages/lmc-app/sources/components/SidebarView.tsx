@@ -1,21 +1,20 @@
 import { APP_NAME } from '@/brand';
 import * as React from 'react';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Platform, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { InteractionPressable as Pressable } from './InteractionPressable';
-import { Ionicons } from '@expo/vector-icons';
 import { YulorIcon } from './lmc/YulorIcon';
 import { YulorLogoEasterEgg } from './lmc/YulorLogoEasterEgg';
 import { YulorTierBrandBadge } from './lmc/YulorTierCard';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
-import { openMissionsHub, openScheduledRoutines } from './lmc/ScheduledRoutinesDialog';
+import { openAutomationHub } from './lmc/ScheduledRoutinesDialog';
+import { automationHubTitle, useAutomationAttention } from './lmc/automationHub';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import { BriefingsNavButton } from './lmc/briefings/BriefingsNavButton';
-import { MissionsHubButton } from './lmc/MissionsHubButton';
-import { NotificationInboxButton } from './lmc/NotificationInboxDialog';
-import { openReviewQueueDialog } from './lmc/ReviewQueueDialog';
-import { useReviewQueueStore } from '@/sync/reviewQueueKv';
-import { useSetting, useSettingMutable } from '@/sync/storage';
-import { runSidebarTransition } from '@/utils/sidebarMotion';
+import { useUnreadInboxCount } from '@/sync/apiInbox';
+import { useBriefings } from './lmc/briefings/briefingsStore';
+import { openNotificationInbox } from './lmc/NotificationInboxDialog';
+import { SidebarNavRow } from './lmc/SidebarNavRow';
+import { useDesktopShell, useSidebarCollapse } from './lmc/desktopShell';
 import { openReflectDialog } from './lmc/ReflectDialog';
 import { openWiki } from './lmc/wiki/WikiDialog';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -28,23 +27,12 @@ import { DeviceEngineSessionList, SessionSearchRow } from './lmc/DeviceEngineSes
 import { AccountSettingsRow } from './lmc/AccountSettingsRow';
 import { DingtalkLinkPrompt } from './lmc/dingtalk/DingtalkLinkPrompt';
 import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
-import { resolveDesktopSidebarWidth, useSidebarMetrics } from './lmc/sidebarMetrics';
+import { useSidebarMetrics } from './lmc/sidebarMetrics';
 import { PinnedMiniAppsShelf } from './lmc/PinnedMiniAppsShelf';
-import { touchTarget, uiFont, uiHeight, uiRadius } from './ui/tokens';
+import { touchTarget, uiHeight, uiRadius } from './ui/tokens';
 
-const ACTION_GAP = 2;
-// Full 44px height; sideways it stops halfway to the next icon so presses never cross over.
-const ACTION_TOUCH_TARGET = touchTarget(uiHeight.sm, ACTION_GAP);
-
-/** Below this the tier badge would be cut off, so it goes; the account menu shows it too. */
-const BADGE_MIN_SIDEBAR_WIDTH = 354;
-/** Below this the seven buttons tighten so both the brand name and tier badge stay whole at 360px. */
-const ROOMY_MIN_SIDEBAR_WIDTH = 388;
-const TIGHT_MIN_SIDEBAR_WIDTH = 318;
-const COMPACT_ACTION_WIDTH = 26;
-const TIGHT_ACTION_WIDTH = 24;
-const COMPACT_ACTION_TOUCH_TARGET = touchTarget(COMPACT_ACTION_WIDTH, 0);
-const TIGHT_ACTION_TOUCH_TARGET = touchTarget(TIGHT_ACTION_WIDTH, 0);
+/** The header card's own padding and border around its lead part. */
+const HEADER_CARD_CHROME = 6 + 8 + 2;
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -92,12 +80,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     },
-    brandActions: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: ACTION_GAP,
-        flexShrink: 0,
-    },
     brandAction: {
         width: uiHeight.sm,
         height: uiHeight.sm,
@@ -105,23 +87,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
-    actionBadge: {
-        position: 'absolute',
-        top: -2,
-        right: -2,
-        minWidth: 16,
-        height: 16,
-        borderRadius: uiRadius.pill,
-        paddingHorizontal: 4,
-        backgroundColor: '#DC2626',
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    actionBadgeText: {
-        ...uiFont.micro,
-        color: '#FFFFFF',
-        ...Typography.mono('semiBold'),
-    },
+    headerLead: { gap: 4, zIndex: 1 },
+    navRows: { gap: 2, marginTop: 2 },
+    inboxRow: { paddingHorizontal: 9, marginVertical: -2 },
     listCard: {
         flex: 1,
         minHeight: 0,
@@ -146,126 +114,77 @@ export const SidebarView = React.memo(() => {
     const realtimeStatus = useRealtimeStatus();
 
     const [query, setQuery] = React.useState('');
-    const windowWidth = useWindowDimensions().width;
-    const sidebarWidth = resolveDesktopSidebarWidth(windowWidth, theme.personalization.sidebarWidth);
+    const router = useRouter();
+    const zh = isChineseLanguage(getCurrentLanguage());
     const { canViewBriefings } = useCurrentLmcAccount();
-    const compactActions = sidebarWidth < ROOMY_MIN_SIDEBAR_WIDTH;
-    const tightActions = sidebarWidth < TIGHT_MIN_SIDEBAR_WIDTH;
-    const actionWidth = tightActions ? TIGHT_ACTION_WIDTH : compactActions ? COMPACT_ACTION_WIDTH : uiHeight.sm;
-    const actionStyle = compactActions ? [styles.brandAction, { width: actionWidth }] : styles.brandAction;
-    const actionTouchTarget = tightActions ? TIGHT_ACTION_TOUCH_TARGET : compactActions ? COMPACT_ACTION_TOUCH_TARGET : ACTION_TOUCH_TARGET;
-    const wikiLabel = isChineseLanguage(getCurrentLanguage()) ? '使用指南' : 'Yulor Wiki';
+    const { overview } = useBriefings(canViewBriefings);
+    const unreadIssue = (overview?.unreadCount ?? 0) > 0;
+    const readingRoom = zh ? 'Yulor 阅览室' : 'Yulor Reading Room';
+    const automation = useAutomationAttention();
+    const unreadMessages = useUnreadInboxCount(true);
+    const inboxLabel = zh ? '消息盒子' : 'Message Box';
+    const collapseLabel = zh ? '收起侧边栏' : 'Collapse sidebar';
+    const { inLounge, setCollapsed } = useSidebarCollapse();
+    const searchRequests = useDesktopShell((state) => state.searchRequests);
     const setHeaderCardHeight = useSidebarMetrics((state) => state.setHeaderCardHeight);
-    const reviewItems = useReviewQueueStore((s) => s.items);
-    const refreshReviewQueue = useReviewQueueStore((s) => s.refresh);
-    const lockedSessionIds = useSetting('lockedSessionIds');
-    const [, setZenMode] = useSettingMutable('zenMode');
-    const handleCollapseSidebar = React.useCallback(() => {
-        runSidebarTransition(() => setZenMode(true));
-    }, [setZenMode]);
-    const openReviewCount = React.useMemo(() => {
-        const locked = new Set(lockedSessionIds);
-        return reviewItems.filter((i) => i.status === 'open' && (!i.sessionId || !locked.has(i.sessionId))).length;
-    }, [reviewItems, lockedSessionIds]);
-
-    React.useEffect(() => {
-        void refreshReviewQueue();
-    }, [refreshReviewQueue]);
 
     return (
         <View style={[styles.container, { paddingTop: safeArea.top + 8 }]}>
             <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel'}} : {})}
-                onLayout={(event) => setHeaderCardHeight(event.nativeEvent.layout.height)}
                 style={[styles.card, styles.headerCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}
             >
-                <View style={[styles.brandRow, compactActions && { gap: 6 }]}>
-                    <YulorLogoEasterEgg size={26} borderRadius={8} />
-                    <View style={styles.brandIdentity}>
-                        <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
-                        {sidebarWidth >= BADGE_MIN_SIDEBAR_WIDTH + (canViewBriefings ? actionWidth + 2 : 0) ? <YulorTierBrandBadge /> : null}
-                    </View>
-                    <View style={[styles.brandActions, compactActions && { gap: 0 }]}>
-                        <NotificationInboxButton
-                            testID="sidebar-inbox-button"
-                            size={actionWidth}
-                            rowGap={compactActions ? 0 : ACTION_GAP}
-                            style={actionStyle}
-                        />
-                        <Pressable
-                            testID="sidebar-review-queue-button"
-                            accessibilityRole="button"
-                            accessibilityLabel={openReviewCount > 0 ? `${t('lmc.workspace.reviewQueueTitle')} (${openReviewCount})` : t('lmc.workspace.reviewQueueTitle')}
-                            tooltip={t('lmc.workspace.reviewQueueTitle')}
-                            onPress={openReviewQueueDialog}
-                            {...actionTouchTarget}
-                            style={({ pressed }) => [actionStyle, { opacity: pressed ? 0.6 : 0.85 }]}
-                        >
-                            <Ionicons
-                                name={openReviewCount > 0 ? 'file-tray-full-outline' : 'file-tray-outline'}
-                                size={17}
-                                color={openReviewCount > 0 ? '#D97706' : theme.colors.textSecondary}
-                            />
-                            {openReviewCount > 0 ? (
-                                <View
-                                    pointerEvents="none"
-                                    style={styles.actionBadge}
-                                >
-                                    <Text style={styles.actionBadgeText}>
-                                        {openReviewCount > 9 ? '9+' : openReviewCount}
-                                    </Text>
-                                </View>
-                            ) : null}
-                        </Pressable>
-                        <Pressable
-                            testID="sidebar-routines-button"
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.routinesTitle')}
-                            tooltip={t('lmc.workspace.routinesTitle')}
-                            onPress={openScheduledRoutines}
-                            {...actionTouchTarget}
-                            style={({ pressed }) => [actionStyle, { opacity: pressed ? 0.6 : 0.85 }]}
-                        >
-                            <Ionicons name="time-outline" size={17} color={theme.colors.textSecondary} />
-                        </Pressable>
-                        <MissionsHubButton testID="sidebar-missions-button" onOpen={openMissionsHub} size={actionWidth} rowGap={compactActions ? 0 : ACTION_GAP} style={actionStyle} />
-                        <Pressable
-                            testID="sidebar-reflect-button"
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.reflectTitle')}
-                            tooltip={t('lmc.workspace.reflectTitle')}
-                            onPress={openReflectDialog}
-                            {...actionTouchTarget}
-                            style={({ pressed }) => [actionStyle, { opacity: pressed ? 0.6 : 0.85 }]}
-                        >
-                            <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
-                        </Pressable>
-                        <BriefingsNavButton testID="sidebar-briefings-button" size={actionWidth} rowGap={compactActions ? 0 : ACTION_GAP} style={actionStyle} />
-                        <Pressable
-                            testID="sidebar-wiki-button"
-                            accessibilityRole="button"
-                            accessibilityLabel={wikiLabel}
-                            tooltip={wikiLabel}
-                            onPress={() => openWiki()}
-                            {...actionTouchTarget}
-                            style={({ pressed }) => [actionStyle, { opacity: pressed ? 0.6 : 0.85 }]}
-                        >
-                            <Ionicons name="book-outline" size={16} color={theme.colors.textSecondary} />
-                        </Pressable>
+                {/* The chat's status card lines up with this part, whatever the rows below add. */}
+                <View style={styles.headerLead} onLayout={(event) => setHeaderCardHeight(event.nativeEvent.layout.height + HEADER_CARD_CHROME)}>
+                    <View style={styles.brandRow}>
+                        <YulorLogoEasterEgg size={26} borderRadius={8} />
+                        <View style={styles.brandIdentity}>
+                            <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
+                            <YulorTierBrandBadge />
+                        </View>
                         <Pressable
                             testID="sidebar-toggle-button"
                             accessibilityRole="button"
-                            accessibilityLabel={t('lmc.common.collapseList')}
+                            accessibilityLabel={collapseLabel}
                             accessibilityState={{ expanded: true }}
-                            tooltip={t('lmc.common.collapseList')}
-                            onPress={handleCollapseSidebar}
-                            {...actionTouchTarget}
-                            style={({ pressed }) => [actionStyle, { opacity: pressed ? 0.6 : 0.85 }]}
+                            tooltip={collapseLabel}
+                            onPress={() => setCollapsed(true)}
+                            {...touchTarget(uiHeight.sm, 8)}
+                            style={({ pressed }) => [styles.brandAction, { opacity: pressed ? 0.6 : 0.85 }]}
                         >
-                            <YulorIcon name="panel-left" size={16.5} color={theme.colors.textSecondary} strokeWidth={1.75} />
+                            <YulorIcon name="panel-left" size={17} color={theme.colors.textSecondary} strokeWidth={1.75} />
                         </Pressable>
                     </View>
+                    <SessionSearchRow query={query} onQueryChange={setQuery} focusRequest={searchRequests} />
                 </View>
-                <SessionSearchRow query={query} onQueryChange={setQuery} />
+                <View style={styles.navRows}>
+                    {canViewBriefings ? (
+                        <SidebarNavRow
+                            testID="sidebar-briefings-button"
+                            icon="newspaper-outline"
+                            label={readingRoom}
+                            accessibilityLabel={unreadIssue ? `${readingRoom}${zh ? '，有未读期刊' : ', unread issue'}` : readingRoom}
+                            active={inLounge}
+                            dot={unreadIssue ? 'accent' : null}
+                            onPress={() => router.navigate('/briefings')}
+                        />
+                    ) : null}
+                    <SidebarNavRow
+                        testID="sidebar-automation-button"
+                        icon="rocket-outline"
+                        label={automationHubTitle()}
+                        accessibilityLabel={automation.label}
+                        count={automation.count}
+                        dot={automation.running > 0 ? 'success' : null}
+                        onPress={openAutomationHub}
+                    />
+                    {/* The account menu holds these two on the web; the native app has no such menu. */}
+                    {Platform.OS !== 'web' ? (
+                        <>
+                            <SidebarNavRow testID="sidebar-reflect-button" icon="sparkles-outline" label={t('lmc.workspace.reflectTitle')} onPress={openReflectDialog} />
+                            <SidebarNavRow testID="sidebar-wiki-button" icon="book-outline" label="Yulor Wiki" onPress={() => openWiki()} />
+                        </>
+                    ) : null}
+                </View>
             </View>
 
             {realtimeStatus !== 'disconnected' && (
@@ -278,6 +197,15 @@ export const SidebarView = React.memo(() => {
 
             <PinnedMiniAppsShelf />
             <DingtalkLinkPrompt inset={0} />
+            {/* Indented like the rows in the cards above it. */}
+            <View style={styles.inboxRow}><SidebarNavRow
+                testID="sidebar-inbox-button"
+                icon="notifications-outline"
+                label={inboxLabel}
+                accessibilityLabel={unreadMessages > 0 ? `${inboxLabel} (${unreadMessages})` : inboxLabel}
+                count={unreadMessages}
+                onPress={openNotificationInbox}
+            /></View>
             <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcTourAnchor: 'account-settings'}} : {})} ref={accountCardRef} style={[styles.card, styles.accountCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}>
                 <AccountSettingsRow menuCardRef={accountCardRef} />
             </View>

@@ -43,6 +43,7 @@ vi.mock('@/sync/apiBriefings', () => ({
     useBriefingAssetUrl: (url: string | null) => url ?? null, isBriefingAssetUrl: () => false, resolveBriefingAssetBlobUrl: async (url: string) => url,
 }));
 vi.mock('../sessionDrawerStore', () => ({ openSessionDrawer: vi.fn() }));
+vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: 1440, desktop: true, leftInset: 56 }) }));
 vi.mock('../YulorLogo', () => ({ YulorLogo: host('i') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: host('div') }));

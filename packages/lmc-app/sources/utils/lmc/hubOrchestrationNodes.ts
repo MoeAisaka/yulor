@@ -64,6 +64,15 @@ export function usesFloatingHubPod({ isTablet, isWeb, paneWidth }: { isTablet: b
     return isTablet && isWeb && paneWidth >= HUB_POD_MIN_PANE_WIDTH;
 }
 
+const WORKER_RANK: Record<StageWorker['state'], number> = { attention: 0, working: 1, idle: 2, offline: 3, archived: 4 };
+
+/** One fixed order wherever workers are listed: who needs someone first, then the latest, then by id so equals never trade places. */
+export function compareStageWorkers(a: StageWorker, b: StageWorker): number {
+    return WORKER_RANK[a.state] - WORKER_RANK[b.state]
+        || b.updatedAt - a.updatedAt
+        || (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0);
+}
+
 export interface HubPodPopoverBox { top: number; right: number; maxHeight: number }
 
 /** The panel hangs under the capsule with their right edges in line, kept inside the window. */
@@ -99,7 +108,7 @@ export function buildHubOrchestration(input: HubOrchestrationInput): HubOrchestr
     const hidden = (id: string) => !lockedUnlocked && isSessionLocked(id, lockedSessionIds);
 
     // Locked chats stay hidden here too, so their titles do not leak.
-    const workers = input.workers.filter((worker) => !hidden(worker.sessionId));
+    const workers = input.workers.filter((worker) => !hidden(worker.sessionId)).sort(compareStageWorkers);
     const active = workers.filter((worker) => worker.state !== 'archived');
     const archived = workers.filter((worker) => worker.state === 'archived');
     const workingCount = active.filter((worker) => worker.state === 'working').length;

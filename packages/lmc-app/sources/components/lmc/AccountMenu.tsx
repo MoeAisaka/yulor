@@ -4,6 +4,7 @@ import { openMarketplace } from '@/components/lmc/MarketplaceDialog';
 import { openFeedback } from '@/components/lmc/FeedbackDialog';
 import { useCommunityFeatures, useOwnHonorFrame } from '@/sync/useMemberHonors';
 import { openWiki } from '@/components/lmc/wiki/WikiDialog';
+import { openReflectDialog } from '@/components/lmc/ReflectDialog';
 import { formatFeedbackBadgeCount, useOpenFeedbackCount } from '@/sync/apiFeedback';
 import * as React from 'react';
 import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
@@ -48,6 +49,8 @@ export interface AccountMenuAnchor {
     inset?: number;
     /** Vertical counterpart; cards rarely pad both axes equally. */
     insetY?: number;
+    /** Open to the right of a narrow trigger, bottoms level, rather than above it. */
+    beside?: { right: number; bottom: number };
 }
 
 /** Open/closed state of the desktop account popover; any row can open it, the layer renders it. */
@@ -146,13 +149,14 @@ export function AccountMenu({
     const { width: windowWidth, height } = useWindowDimensions();
     // Keep the bubble above its avatar, and cap long content at the available height.
     const gap = 8;
+    const { beside } = anchor;
     const menuWidth = Math.min(anchor.width, windowWidth - 16);
-    const left = Math.max(8, Math.min(anchor.x - (anchor.inset ?? 0), windowWidth - menuWidth - 8));
+    const left = beside ? Math.max(8, Math.min(beside.right + gap, windowWidth - menuWidth - 8)) : Math.max(8, Math.min(anchor.x - (anchor.inset ?? 0), windowWidth - menuWidth - 8));
     const cardTop = anchor.y - (anchor.insetY ?? anchor.inset ?? 0);
     const spaceAbove = cardTop - gap - 8;
     const top = Math.max(8, anchor.panelTop ?? 8);
-    const bottom = anchor.panelTop !== undefined || spaceAbove >= 120 ? height - cardTop + gap : 8;
-    const maxHeight = anchor.panelTop !== undefined
+    const bottom = beside ? Math.max(8, height - beside.bottom) : anchor.panelTop !== undefined || spaceAbove >= 120 ? height - cardTop + gap : 8;
+    const maxHeight = beside ? height - bottom - 8 : anchor.panelTop !== undefined
         ? Math.max(0, Math.min(cardTop - gap, height - 8) - top)
         : spaceAbove >= 120 ? Math.min(height - 16, spaceAbove) : height - 16;
 
@@ -289,6 +293,7 @@ export function AccountMenu({
                     <AccountMenuItem icon="trophy-outline" label={t('lmc.leaderboard.tab')} onPress={go(() => openLeaderboard())} />
                 )}
                 <AccountMenuItem icon="book-outline" label="Yulor Wiki" onPress={go(() => openWiki())} />
+                <AccountMenuItem icon="sparkles-outline" label={t('lmc.workspace.reflectTitle')} onPress={go(() => openReflectDialog())} />
                 {(community.communityPlazaEnabled || community.feedbackBoardEnabled) && (
                     <AccountMenuItem icon="chatbubbles-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} />
                 )}
@@ -353,12 +358,14 @@ export function AccountMenuLayer() {
     React.useEffect(() => {
         if (Platform.OS !== 'web' || !anchor || typeof document === 'undefined') return;
         const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                close();
-            }
+            if (event.key !== 'Escape' || event.isComposing) return;
+            // Escape also leaves a chat; this press only closes the menu.
+            event.preventDefault();
+            event.stopPropagation();
+            close();
         };
-        document.addEventListener('keydown', onKeyDown);
-        return () => document.removeEventListener('keydown', onKeyDown);
+        document.addEventListener('keydown', onKeyDown, true);
+        return () => document.removeEventListener('keydown', onKeyDown, true);
     }, [anchor, close]);
 
     // A drag on the menu or the dimmed page behind it must not move that page (iOS Safari).

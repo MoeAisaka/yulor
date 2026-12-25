@@ -257,10 +257,12 @@ export interface SessionSearchRowProps {
     query: string;
     onQueryChange: (value: string) => void;
     onNavigate?: () => void;
+    /** Each new value opens the field and puts the cursor in it. */
+    focusRequest?: number;
 }
 
 /** Search field plus the new-session button; the sidebar renders it in its own capsule. */
-export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate }: SessionSearchRowProps) => {
+export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, focusRequest = 0 }: SessionSearchRowProps) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const router = useRouter();
@@ -296,6 +298,14 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate }
     const composeStyle = useAnimatedStyle(() => ({ opacity: 1 - progress.value }));
 
     const close = React.useCallback(() => { setSearching(false); onQueryChange(''); }, [onQueryChange]);
+    // The field mounts closed, so the cursor goes in once it is there.
+    const openSearch = React.useCallback(() => { setSearching(true); setTimeout(() => inputRef.current?.focus(), 120); }, []);
+    const answered = React.useRef(focusRequest);
+    React.useEffect(() => {
+        if (answered.current === focusRequest) return;
+        answered.current = focusRequest;
+        openSearch();
+    }, [focusRequest, openSearch]);
 
     return (
         <View style={styles.searchRow} onLayout={(event) => setRowWidth(event.nativeEvent.layout.width)}>
@@ -317,7 +327,7 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate }
                 accessibilityLabel={open ? t('lmc.list.closeSearch') : t('lmc.list.search')}
                 accessibilityState={{ expanded: open }}
                 tooltip={open ? t('lmc.list.closeSearch') : t('lmc.list.search')}
-                onPress={() => { if (open) close(); else { setSearching(true); setTimeout(() => inputRef.current?.focus(), 120); } }}
+                onPress={() => { if (open) close(); else openSearch(); }}
                 style={({ pressed }) => [styles.searchToggle, { backgroundColor: open ? 'transparent' : colors.subtle, opacity: pressed ? 0.75 : 1 }]}
             >
                 <Ionicons name={open ? 'close' : 'search-outline'} size={18} color={theme.colors.text} />

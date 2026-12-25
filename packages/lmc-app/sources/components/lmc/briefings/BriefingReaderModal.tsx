@@ -14,6 +14,7 @@ import { AskCapsule, LoungeButton } from './loungeControls';
 import { KpiGrid } from './LoungeSections';
 import { Appear, ProgressLine, installLoungeStyle, play, useScrollProgress, type LoungeMotion } from './loungeMotion';
 import { isWeb, isZh, serif, useBriefingImage, useLoungePalette, webData, webStyle } from './loungeTheme';
+import { useDesktopPane } from '../desktopShell';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
 const BAR = 60;
@@ -31,7 +32,8 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
 }) {
     const c = useLoungePalette();
     const zh = isZh();
-    const { width, height } = useWindowDimensions();
+    const { height } = useWindowDimensions();
+    const { width } = useDesktopPane();
     const insets = useSafeAreaInsets();
     const roomy = width >= 900;
     const [zoom, setZoom] = React.useState<ReaderZoom>('fit');

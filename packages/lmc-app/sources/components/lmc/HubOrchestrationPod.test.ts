@@ -30,11 +30,13 @@ function flat(style: any): any {
     return Array.isArray(value) ? Object.assign({}, ...value.map(flat)) : value ?? {};
 }
 function dom(tag: string) {
-    return ({ children, testID, onPress, accessibilityLabel, disabled, style, dataSet, onMouseDown, ref }: any) => React.createElement(tag, {
-        'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, disabled, onMouseDown, ref,
+    return ({ children, testID, onPress, accessibilityLabel, disabled, style, contentContainerStyle, dataSet, onMouseDown, onKeyDown, tabIndex, role, accessibilityRole, ref, 'aria-selected': selected }: any) => React.createElement(tag, {
+        'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, disabled, onMouseDown, onKeyDown, tabIndex, ref, role: role ?? accessibilityRole, 'aria-selected': selected,
+        'data-gutter': flat(style).scrollbarGutter, 'data-pad-right': flat(contentContainerStyle).paddingRight, 'data-border-top': flat(style).borderTopWidth,
         'data-radius': tag === 'button' ? String(flat(style).borderRadius) : undefined,
         'data-top': flat(style).top, 'data-right': flat(style).right, 'data-position': flat(style).position,
         'data-width': flat(style).width, 'data-max-height': flat(style).maxHeight,
+        ...(dataSet?.lmcHubRowReveal ? { 'data-lmc-hub-row-reveal': 'true' } : {}),
         ...(dataSet?.lmcHubPodPanel ? { 'data-lmc-hub-pod-panel': dataSet.lmcHubPodPanel } : {}),
     }, children);
 }
@@ -55,7 +57,7 @@ vi.mock('@/components/Switch', () => ({ Switch: ({ testID, value, onValueChange 
 vi.mock('@/components/ui/tokens', () => {
     const tone = { fg: 'a', bg: 'b', border: 'c' };
     return {
-        lmcColors: () => ({}), uiDangerSolid: () => ({ bg: 'b', fg: 'a' }), uiTones: () => ({ neutral: tone, danger: tone }), touchTarget: () => ({}),
+        lmcColors: () => ({}), uiDangerSolid: () => ({ bg: 'b', fg: 'a' }), uiTones: () => ({ neutral: tone, danger: tone }), touchTarget: () => ({}), uiSegmentedColors: () => ({}), uiStableGutter: { scrollbarGutter: 'stable' },
         uiFont: { caption: {}, bodySm: {} }, uiRadius: { tag: 6, control: 8, card: 12, pill: 999 },
     };
 });
@@ -102,7 +104,6 @@ vi.mock('./HubWorkersStageTab', () => ({
 vi.mock('./missionUi', () => ({
     MissionBadge: dom('span'), MissionNotice: dom('div'),
     MissionButton: ({ testID, label, onPress, disabled }: any) => React.createElement('button', { 'data-testid': testID, onClick: onPress, disabled }, label),
-    MissionSegmented: ({ options, onChange, testID }: any) => React.createElement('div', { 'data-testid': testID }, options.map((o: any) => React.createElement('button', { key: o.value, 'data-testid': `${testID}-${o.value}`, onClick: () => onChange(o.value) }, o.label))),
 }));
 vi.mock('./ScheduledRoutinesDialog', () => ({ openMissionsDashboard: state.dashboard }));
 vi.mock('./SessionStatusRing', () => ({ SessionStatusRing: ({ tone }: any) => React.createElement('i', { 'data-tone': tone }) }));
@@ -265,6 +266,42 @@ describe('HubOrchestrationPod', () => {
         await click('hub-pod-capsule');
         await click('hub-pod-open-w2');
         expect(state.navigate).toHaveBeenCalledWith('w2');
+    });
+
+    it('opens a worker from its whole row, with the other actions beside that button', async () => {
+        pod();
+        await click('hub-pod-capsule');
+        const open = el('hub-pod-open-w1')!;
+        expect(open.textContent).toContain('T w1');
+        expect(open.getAttribute('aria-label')).toContain('Build');
+        for (const id of ['hub-pod-split-w1', 'hub-pod-stop-w1']) expect(open.contains(el(id))).toBe(false);
+        // Split waits for the pointer or the focus; Stop is always there.
+        expect(el('hub-pod-split-w1')!.closest('[data-lmc-hub-row-reveal]')).not.toBeNull();
+        expect(el('hub-pod-stop-w1')!.closest('[data-lmc-hub-row-reveal]')).toBeNull();
+        expect(el('hub-pod-popover')!.querySelector('[data-icon="arrow-forward-outline"]')).toBeNull();
+    });
+
+    it('keeps the scrollbar lane on every tab and draws lines between groups only', async () => {
+        state.settings.scheduledRoutines = [routine('r')];
+        pod();
+        await click('hub-pod-capsule');
+        for (const tab of ['all', 'workers', 'routines']) {
+            await click(`hub-pod-filter-${tab}`);
+            expect(el('hub-pod-scroll')!.dataset).toMatchObject({ gutter: 'stable', padRight: expect.stringContaining('--lmc-scrollbar-lane') });
+            const lines = [...el('hub-pod-scroll')!.querySelectorAll<HTMLElement>('[data-border-top="1"]')].map((node) => node.dataset.testid);
+            expect(lines).toEqual(tab === 'all' ? ['hub-pod-section-routines'] : []);
+        }
+    });
+
+    it('moves between filter tabs with the arrow keys', async () => {
+        state.settings.scheduledRoutines = [routine('r')];
+        pod();
+        await click('hub-pod-capsule');
+        el('hub-pod-filter-all')!.focus();
+        act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })); });
+        expect(document.activeElement).toBe(el('hub-pod-filter-routines'));
+        expect(el('hub-pod-filter-routines')!.getAttribute('aria-selected')).toBe('true');
+        expect(el('hub-pod-section-workers')).toBeNull();
     });
 
     it('offers no Stop on a shared worker without that permission', async () => {

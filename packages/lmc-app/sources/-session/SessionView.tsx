@@ -108,7 +108,8 @@ import { FilesSidebar, SidebarMode } from '@/components/FilesSidebar';
 import { SessionPreviewDialog } from '@/components/lmc/SessionPreviewDialog';
 import { GitFileStatus } from '@/sync/gitStatusFiles';
 import { useOverlayNav } from '@/-session/sessionOverlayNav';
-import { resolveDesktopSidebarWidth, useSidebarMetrics } from '@/components/lmc/sidebarMetrics';
+import { useDesktopPane } from '@/components/lmc/desktopShell';
+import { useSidebarMetrics } from '@/components/lmc/sidebarMetrics';
 import { openSessionDrawer } from '@/components/lmc/sessionDrawerStore';
 import { useToolOverlay } from '@/components/lmc/toolOverlayStore';
 import { SessionToolOverlay } from '@/components/lmc/SessionToolOverlay';
@@ -888,10 +889,9 @@ export const SessionView = React.memo((props: { id: string }) => {
     const sessionColumnWidth = Number.isFinite(layout.maxWidth) ? theme.personalization.contentWidth : layout.maxWidth;
     const showsSessionHeader = !(Platform.OS === 'web' && isTablet);
     // Keep the fixed header inside the chat pane, including personalized drawer
-    // widths and zen mode. Its actions share one row with file edit/close actions.
-    const desktopSidebarWidth = Platform.OS === 'web' && isTablet && !zenMode
-        ? resolveDesktopSidebarWidth(windowWidth, theme.personalization.sidebarWidth)
-        : 0;
+    // widths and the collapsed rail. Its actions share one row with file edit/close actions.
+    const { leftInset } = useDesktopPane();
+    const desktopSidebarWidth = Platform.OS === 'web' ? leftInset : 0;
     const platformPillClearance = usePlatformPillClearance();
     const cliOutdated = useCliOutdated(session?.metadata);
     const inChatSearchOpen = useWorkspaceBus((state) => state.inChatSearchSessionId === sessionId);

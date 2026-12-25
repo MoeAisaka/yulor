@@ -6,13 +6,14 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openMarketplace, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, feedbackSummaryRequest, mockCurrentAccount, mockOwnHonorFrame } = vi.hoisted(() => ({
+const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openReflectDialog, openMarketplace, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, feedbackSummaryRequest, mockCurrentAccount, mockOwnHonorFrame } = vi.hoisted(() => ({
     tierSession: { token: null as string | null },
     fetchPortableSshProfile: vi.fn(),
     modalShow: vi.fn(),
     openLmcSettings: vi.fn(),
     openUsage: vi.fn(),
     openLeaderboard: vi.fn(),
+    openReflectDialog: vi.fn(),
     openMarketplace: vi.fn(),
     openFeedback: vi.fn(),
     openChangelog: vi.fn(),
@@ -121,6 +122,7 @@ vi.mock('@/sync/sync', () => ({ sync: { refreshProfile: vi.fn(), getCredentials:
 vi.mock('@/components/lmc/UsageDialog', () => ({ openUsage }));
 const communityFlags = { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true };
 vi.mock('@/sync/useMemberHonors', () => ({ useCommunityFeatures: () => communityFlags, useOwnHonorFrame: () => mockOwnHonorFrame.current }));
+vi.mock('@/components/lmc/ReflectDialog', () => ({ openReflectDialog }));
 vi.mock('@/components/lmc/LeaderboardDialog', () => ({ openLeaderboard }));
 vi.mock('@/components/lmc/MarketplaceDialog', () => ({ openMarketplace }));
 vi.mock('@/components/lmc/FeedbackDialog', () => ({ openFeedback }));
@@ -143,6 +145,7 @@ vi.mock('@/text', () => ({
         typeof language === 'string' && /^zh(?:[-_]|$)/i.test(language.trim()),
     t: (key: string) => ({
         'lmc.menu.usage': '仪表盘',
+        'lmc.workspace.reflectTitle': '工作复盘',
         'lmc.leaderboard.tab': '天梯榜',
         'lmc.feedback.menuTitle': '产品反馈',
         'lmc.menu.settings': '设置',
@@ -195,7 +198,7 @@ describe('AccountMenu and Settings consolidation', () => {
             tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
         });
         const labels = tree.root.findAllByType('Text').map((node: any) => node.children.join(''));
-        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', 'Yulor Wiki', '产品反馈', '能力市场', '设置', '退出登录']);
+        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', 'Yulor Wiki', '工作复盘', '产品反馈', '能力市场', '设置', '退出登录']);
         // Signed out as far as the sync client knows: no tier request is made.
         expect(fetchPortableSshProfile).not.toHaveBeenCalled();
         expect(labels).not.toContain('设备与 Agent 升级');
@@ -228,7 +231,8 @@ describe('AccountMenu and Settings consolidation', () => {
         expect(memberLabels).toContain('天梯榜');
         expect(memberLabels).toContain('Yulor Wiki');
         expect(memberLabels.indexOf('Yulor Wiki')).toBe(memberLabels.indexOf('天梯榜') + 1);
-        expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('Yulor Wiki') + 1);
+        expect(memberLabels.indexOf('工作复盘')).toBe(memberLabels.indexOf('Yulor Wiki') + 1);
+        expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('工作复盘') + 1);
         expect(memberLabels).toContain('能力市场');
         expect(memberLabels).toContain('设置');
         openLeaderboard.mockClear();
@@ -276,6 +280,24 @@ describe('AccountMenu and Settings consolidation', () => {
         await act(async () => feedbackBtn.props.onPress());
         expect(openFeedback).toHaveBeenCalledTimes(1);
         await act(async () => singleMenuTree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('opens beside a narrow trigger with bottoms level, inside the window, and offers the recap', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const render = async (anchor: any) => {
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(AccountMenu, { anchor })); });
+            const style = Object.assign({}, ...tree.root.findByProps({ testID: 'account-menu-card' }).props.style.filter(Boolean));
+            return { tree, style };
+        };
+        const { tree, style } = await render({ x: 8, y: 750, width: 340, beside: { right: 56, bottom: 790 } });
+        expect(style).toMatchObject({ left: 64, width: 340, bottom: 10, maxHeight: 782 });
+        // Hanging over the bottom edge, it is pulled back in.
+        expect((await render({ x: 8, y: 790, width: 340, beside: { right: 56, bottom: 830 } })).style).toMatchObject({ bottom: 8, maxHeight: 784 });
+        const recap = tree.root.findAllByType('Pressable').find((node: any) => node.findAllByType('Text').some((label: any) => label.children.join('') === '工作复盘'));
+        await act(async () => recap.props.onPress());
+        expect(openReflectDialog).toHaveBeenCalledTimes(1);
         vi.unstubAllGlobals();
     });
 

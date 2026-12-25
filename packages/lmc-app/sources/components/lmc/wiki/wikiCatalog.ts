@@ -237,8 +237,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '定时任务与巡检', en: 'Routines' },
         summary: { zh: '让固定的指令按时发到指定会话，例如每天早上汇总进展。', en: 'Send a fixed instruction to a session on schedule, such as a summary every morning.' },
         steps: {
-            zh: ['点侧栏顶部的时钟按钮，再点「新建任务」。', '选择目标会话，写好要执行的指令。', '选择周期：每 N 分钟、每天、工作日或 Cron 表达式，并确认时区。', '保存后可以先点「立即执行」试一次。'],
-            en: ['Press the clock at the top of the sidebar, then New routine.', 'Choose the session and write the instruction to run.', 'Choose every N minutes, daily, weekdays or a cron expression, and check the time zone.', 'After saving, press Run now to try it once.'],
+            zh: ['点侧栏的「自动化中心」，切到「定时巡检」，再点「新建任务」。', '选择目标会话，写好要执行的指令。', '选择周期：每 N 分钟、每天、工作日或 Cron 表达式，并确认时区。', '保存后可以先点「立即执行」试一次。'],
+            en: ['Open Automation in the sidebar, switch to Routines, then press New routine.', 'Choose the session and write the instruction to run.', 'Choose every N minutes, daily, weekdays or a cron expression, and check the time zone.', 'After saving, press Run now to try it once.'],
         },
         tips: { zh: ['任务保存在服务端，页面关闭后仍会触发，但运行会话的设备需要在线。'], en: ['Routines live on the server and run with the page closed, but the session’s device must be online.'] },
     },
@@ -247,8 +247,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '随时审查与审批', en: 'Review and approve anywhere' },
         summary: { zh: '审查队列把各个会话里等你决定的事集中到一处，手机上也能处理。', en: 'The review queue gathers everything that waits for your decision, on your phone too.' },
         steps: {
-            zh: ['点侧栏或手机会话抽屉顶部的收件箱按钮，数字表示还有几项待处理。', '看过方案、改动、告警等条目的摘要后，批准或忽略。', '需要上下文时点「打开会话」跳回原处。'],
-            en: ['Press the tray at the top of the sidebar, or of the session drawer on a phone. The number shows how many items are open.', 'Read the summary of each plan, change or alert, then approve or dismiss it.', 'Press Open session when you need the context.'],
+            zh: ['点侧栏的「自动化中心」（手机在会话抽屉顶部），切到「待审队列」，数字表示还有几项待处理。', '看过方案、改动、告警等条目的摘要后，批准或忽略。', '需要上下文时点「打开会话」跳回原处。'],
+            en: ['Open Automation in the sidebar, or at the top of the session drawer on a phone, and switch to Reviews. The number shows how many items are open.', 'Read the summary of each plan, change or alert, then approve or dismiss it.', 'Press Open session when you need the context.'],
         },
     },
     {
@@ -256,8 +256,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '工作复盘（Reflect）', en: 'Reflect on your work' },
         summary: { zh: '按时间范围回看做过的会话，快速整理成周报或复盘。', en: 'Look back over your sessions and turn them into a weekly update.' },
         steps: {
-            zh: ['点侧栏顶部的星星按钮打开工作复盘。', '选择近 7 天、近 30 天或全部。', '用「AI 润色」整理成文，或复制为 Markdown。'],
-            en: ['Press the sparkle at the top of the sidebar.', 'Choose the last 7 days, 30 days or everything loaded.', 'Let AI refine it, or copy it as Markdown.'],
+            zh: ['点左下角头像打开账户菜单，选择「工作复盘」。', '选择近 7 天、近 30 天或全部。', '用「AI 润色」整理成文，或复制为 Markdown。'],
+            en: ['Press your avatar at the bottom left and choose Work Recap.', 'Choose the last 7 days, 30 days or everything loaded.', 'Let AI refine it, or copy it as Markdown.'],
         },
     },
     // ── Devices & extensions ─────────────────────────────────────────────────

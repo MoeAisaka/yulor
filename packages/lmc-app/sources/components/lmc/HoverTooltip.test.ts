@@ -83,6 +83,13 @@ function mockRect(el: Element, rect: { left: number; top: number; width: number;
 }
 
 describe('computeHoverTooltipPosition', () => {
+    it('sits beside a rail icon, inside the window, and falls back below where there is no room', () => {
+        const input = { tip: { width: 90, height: 28 }, viewport: { width: 1200, height: 800 }, preferredPlacement: 'right' as const };
+        expect(computeHoverTooltipPosition({ ...input, anchor: { left: 10, top: 48, width: 36, height: 36 } })).toEqual({ left: 53, top: 52, placement: 'right' });
+        expect(computeHoverTooltipPosition({ ...input, anchor: { left: 10, top: 780, width: 36, height: 36 } }).top).toBe(764);
+        expect(computeHoverTooltipPosition({ ...input, anchor: { left: 1150, top: 48, width: 36, height: 36 } }).placement).toBe('bottom');
+    });
+
     it('centers below the anchor when space permits', () => {
         const pos = computeHoverTooltipPosition({
             anchor: { left: 500, top: 10, width: 36, height: 36 },

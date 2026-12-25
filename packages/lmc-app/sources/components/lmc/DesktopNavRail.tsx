@@ -1,0 +1,213 @@
+import * as React from 'react';
+import { Platform, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { usePathname, useRouter } from 'expo-router';
+import { useUnistyles } from 'react-native-unistyles';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { uiTones } from '@/components/ui/tokens';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { useUnreadInboxCount } from '@/sync/apiInbox';
+import { getAvatarUrl, getDisplayName } from '@/sync/profile';
+import { useProfile } from '@/sync/storage';
+import { useYulorTier } from '@/sync/useYulorTier';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
+import { isNewTabGesture, NEW_SESSION_PATH, openInNewTab } from '@/utils/lmc/openInNewTab';
+import { openAccountMenu } from './AccountMenu';
+import { useAutomationAttention } from './automationHub';
+import { useBriefings } from './briefings/briefingsStore';
+import { DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './desktopShell';
+import { lmcColors } from './lmcColors';
+import { NavCountBadge, NavDot } from './NavBadge';
+import { openNotificationInbox } from './NotificationInboxDialog';
+import { openAutomationHub } from './ScheduledRoutinesDialog';
+import { openLmcSettings } from './settings/LmcSettingsDialog';
+import { YulorIcon } from './YulorIcon';
+import { YulorLogoEasterEgg } from './YulorLogoEasterEgg';
+import { TierAvatar } from './YulorTierCard';
+
+const BUTTON = 36;
+const GAP = 6;
+const ACCOUNT_MENU_WIDTH = 340;
+
+const data = (attributes: Record<string, string>) => (Platform.OS === 'web' ? ({ dataSet: attributes } as object) : {});
+
+const RailButton = React.memo(function RailButton({ testID, icon, label, tooltip, active = false, onPress, children }: {
+    testID: string;
+    icon: keyof typeof Ionicons.glyphMap;
+    label: string;
+    tooltip?: string;
+    active?: boolean;
+    onPress: (event?: unknown) => void;
+    children?: React.ReactNode;
+}) {
+    const { theme } = useUnistyles();
+    const accent = uiTones(theme).accent;
+    return (
+        <Pressable
+            testID={testID}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ selected: active }}
+            tooltip={tooltip ?? label}
+            tooltipPlacement="right"
+            onPress={onPress}
+            style={({ pressed }) => ({ width: BUTTON, height: BUTTON, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? accent.bg : 'transparent', opacity: pressed ? 0.6 : 1 })}
+        >
+            <Ionicons name={icon} size={19} color={active ? accent.fg : theme.colors.textSecondary} />
+            {children}
+        </Pressable>
+    );
+});
+
+/**
+ * The collapsed desktop sidebar: the same destinations as the open one, as icons. It stays mounted
+ * under the open sidebar so the two can cross-fade; hidden, it takes no clicks and no Tab stop.
+ */
+export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topInset, bottomInset }: {
+    visible: boolean;
+    topInset: number;
+    bottomInset: number;
+}) {
+    const { theme } = useUnistyles();
+    const railRef = React.useRef<View>(null);
+    useInert(railRef, !visible);
+    const router = useRouter();
+    const onBriefings = isBriefingsPath(usePathname());
+    const { setCollapsed } = useSidebarCollapse();
+    const account = useCurrentLmcAccount();
+    const { overview } = useBriefings(account.canViewBriefings);
+    const automation = useAutomationAttention();
+    const unread = useUnreadInboxCount(true);
+    const zh = isChineseLanguage(getCurrentLanguage());
+
+    const search = React.useCallback(() => {
+        setCollapsed(false);
+        useDesktopShell.getState().requestSearch();
+    }, [setCollapsed]);
+    const newChat = React.useCallback((event?: unknown) => {
+        if (isNewTabGesture(event)) openInNewTab(NEW_SESSION_PATH);
+        else router.navigate(NEW_SESSION_PATH);
+    }, [router]);
+
+    const expandLabel = zh ? '展开侧边栏' : 'Expand sidebar';
+    const readingRoom = zh ? 'Yulor 阅览室' : 'Yulor Reading Room';
+    const unreadIssue = (overview?.unreadCount ?? 0) > 0;
+    const inbox = zh ? '消息盒子' : 'Message Box';
+
+    return (
+        <View
+            ref={railRef}
+            testID="desktop-nav-rail"
+            aria-hidden={!visible}
+            pointerEvents={visible ? 'auto' : 'none'}
+            {...data({ lmcNavRail: visible ? 'open' : 'closed' })}
+            style={[
+                {
+                    position: 'absolute', left: 0, top: 0, bottom: 0, width: DESKTOP_NAV_RAIL_WIDTH, zIndex: 20,
+                    paddingTop: topInset, paddingBottom: bottomInset + 10, alignItems: 'center', justifyContent: 'space-between',
+                    backgroundColor: theme.colors.surface, borderRightWidth: 1, borderRightColor: theme.colors.divider,
+                },
+                Platform.OS !== 'web' && !visible ? { display: 'none' } : null,
+            ]}
+        >
+            <View accessibilityRole="toolbar" style={{ gap: GAP, alignItems: 'center' }}>
+                {/* The logo is only a picture here: the button over it has the press, the name and the Tab stop. */}
+                <View {...data({ lmcRailToggle: 'true' })} style={{ width: BUTTON, height: BUTTON, alignItems: 'center', justifyContent: 'center' }}>
+                    <RailLogo />
+                    <Pressable
+                        testID="sidebar-toggle-button"
+                        accessibilityRole="button"
+                        accessibilityLabel={expandLabel}
+                        accessibilityState={{ expanded: false }}
+                        tooltip={expandLabel}
+                        tooltipPlacement="right"
+                        onPress={() => setCollapsed(false)}
+                        style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }}
+                    >
+                        {Platform.OS === 'web' ? (
+                            <View pointerEvents="none" {...data({ lmcRailToggleIcon: 'true' })}>
+                                <YulorIcon name="panel-left" size={19} color={theme.colors.text} strokeWidth={1.75} />
+                            </View>
+                        ) : null}
+                    </Pressable>
+                </View>
+                <RailButton testID="rail-new-chat" icon="create-outline" label={t('lmc.list.newSession')} onPress={newChat} />
+                <RailButton testID="rail-search" icon="search-outline" label={t('lmc.list.search')} onPress={search} />
+                {account.canViewBriefings ? (
+                    <RailButton
+                        testID="rail-briefings-button"
+                        icon="newspaper-outline"
+                        active={onBriefings}
+                        label={unreadIssue ? `${readingRoom}${zh ? '，有未读期刊' : ', unread issue'}` : readingRoom}
+                        tooltip={readingRoom}
+                        onPress={() => router.navigate('/briefings')}
+                    >
+                        {unreadIssue ? <NavDot testID="rail-briefings-unread" tone="accent" /> : null}
+                    </RailButton>
+                ) : null}
+                <RailButton testID="rail-automation-button" icon="rocket-outline" label={automation.label} onPress={() => openAutomationHub()}>
+                    {automation.count > 0
+                        ? <NavCountBadge testID="rail-automation-badge" count={automation.count} corner />
+                        : automation.running > 0 ? <NavDot testID="rail-automation-running" tone="success" /> : null}
+                </RailButton>
+            </View>
+            <View style={{ gap: 8, alignItems: 'center' }}>
+                <RailButton testID="rail-inbox-button" icon="notifications-outline" label={unread > 0 ? `${inbox} (${unread})` : inbox} tooltip={inbox} onPress={() => openNotificationInbox()}>
+                    {unread > 0 ? <NavCountBadge testID="rail-inbox-badge" count={unread} corner /> : null}
+                </RailButton>
+                <RailAccountButton />
+            </View>
+        </View>
+    );
+});
+
+const RailLogo = React.memo(function RailLogo() {
+    const ref = React.useRef<View>(null);
+    // The logo brings a button of its own, which here must not take the Tab key.
+    useInert(ref, true);
+    return (
+        <View ref={ref} aria-hidden pointerEvents="none" {...data({ lmcRailLogo: 'true' })}>
+            <YulorLogoEasterEgg size={26} borderRadius={8} testID="rail-logo" />
+        </View>
+    );
+});
+
+const RailAccountButton = React.memo(function RailAccountButton() {
+    const { theme } = useUnistyles();
+    const ref = React.useRef<View>(null);
+    const profile = useProfile();
+    const account = useCurrentLmcAccount();
+    const tierState = useYulorTier();
+    const displayName = getDisplayName(profile) || account.username || 'Yulor';
+    const label = t('lmc.list.accountAndSettings');
+    return (
+        <Pressable
+            ref={ref}
+            testID="rail-account-button"
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            tooltip={label}
+            tooltipPlacement="right"
+            onPress={() => {
+                if (Platform.OS !== 'web') { openLmcSettings(); return; }
+                ref.current?.measureInWindow((x, y, width, height) => {
+                    openAccountMenu({ x, y, width: ACCOUNT_MENU_WIDTH, cardRadius: 16, beside: { right: Math.max(x + width, DESKTOP_NAV_RAIL_WIDTH), bottom: y + height } });
+                });
+            }}
+            style={({ pressed }) => ({ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', overflow: 'visible', opacity: pressed ? 0.7 : 1 })}
+        >
+            <View pointerEvents="none" style={{ overflow: 'visible' }}>
+                <TierAvatar
+                    size={32}
+                    avatarUrl={getAvatarUrl(profile)}
+                    fallbackInitial={displayName.trim().charAt(0).toUpperCase()}
+                    fallbackBg={lmcColors(theme).brand}
+                    tier={tierState.loaded ? tierState.summary.tier : null}
+                    hasCompanionUpdate={tierState.loaded && tierState.summary.outdatedCompanionCount > 0}
+                    testID="rail-account-avatar"
+                />
+            </View>
+        </Pressable>
+    );
+});

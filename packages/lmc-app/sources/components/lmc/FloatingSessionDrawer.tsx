@@ -15,31 +15,24 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { DeviceEngineSessionList } from './DeviceEngineSessionList';
-import { openMissionsHub, openScheduledRoutines } from './ScheduledRoutinesDialog';
-import { MissionsHubButton } from './MissionsHubButton';
-import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { openAutomationHub } from './ScheduledRoutinesDialog';
+import { AutomationHubButton } from './AutomationHubButton';
 import { BriefingsNavButton } from './briefings/BriefingsNavButton';
 import { NotificationInboxButton, openNotificationInbox } from './NotificationInboxDialog';
-import { openReviewQueueDialog } from './ReviewQueueDialog';
-import { useReviewQueueStore } from '@/sync/reviewQueueKv';
-import { useSetting } from '@/sync/storage';
 import { openReflectDialog } from './ReflectDialog';
 import { openWiki } from './wiki/WikiDialog';
 import { useSessionDrawer } from './sessionDrawerStore';
 import { refreshAdminSharingOverviewIfStale } from '@/sync/adminSharingOverview';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { touchTarget } from '@/components/ui/tokens';
-import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { t } from '@/text';
 
 const DRAWER_MARGIN = 12;
 const DRAWER_MAX_WIDTH = 326;
 const OPEN_MS = 260;
-const HEADER_ACTION_SIZE = 28;
-const HEADER_ACTION_GAP = 0;
-// Six buttons sit edge to edge here, so each one's touch area only grows up and down.
+const HEADER_ACTION_SIZE = 32;
+const HEADER_ACTION_GAP = 2;
 const HEADER_TOUCH_TARGET = touchTarget(HEADER_ACTION_SIZE, HEADER_ACTION_GAP);
-/** Narrower drawers keep the name and drop the tier badge, which the account menu also has. */
-const BADGE_MIN_PANEL_WIDTH = 316;
 
 const styles = StyleSheet.create((theme) => ({
     layer: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2000 },
@@ -80,7 +73,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     },
-    // Packed like the desktop sidebar's, so the sixth button does not squeeze the brand.
     headerActions: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -118,7 +110,6 @@ export const FloatingSessionDrawer = React.memo(() => {
     const keyboard = useKeyboardState();
     const { theme } = useUnistyles();
     const panelRef = React.useRef<View>(null);
-    const { canViewBriefings } = useCurrentLmcAccount();
     const panelWidth = Math.min(DRAWER_MAX_WIDTH, width - DRAWER_MARGIN * 2 - 40);
     const top = Math.max(insets.top, 12) + 40;
     // Match AgentContentView's dock inset plus the measured space under the
@@ -187,12 +178,10 @@ export const FloatingSessionDrawer = React.memo(() => {
                         <YulorLogoEasterEgg size={24} borderRadius={7} />
                         <View style={styles.brandIdentity}>
                             <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
-                            {panelWidth >= BADGE_MIN_PANEL_WIDTH + (canViewBriefings ? HEADER_ACTION_SIZE : 0) ? (
-                                <YulorTierBrandBadge
-                                    testID="drawer-yulor-tier-badge"
-                                    onPress={() => { close(); openYulorTierDialog(); }}
-                                />
-                            ) : null}
+                            <YulorTierBrandBadge
+                                testID="drawer-yulor-tier-badge"
+                                onPress={() => { close(); openYulorTierDialog(); }}
+                            />
                         </View>
                         <View style={styles.headerActions}>
                             <NotificationInboxButton
@@ -202,102 +191,33 @@ export const FloatingSessionDrawer = React.memo(() => {
                                 rowGap={HEADER_ACTION_GAP}
                                 style={styles.headerAction}
                             />
-                            <DrawerReviewQueueButton onOpen={() => { close(); openReviewQueueDialog(); }} />
-                            <Pressable
-                                testID="drawer-routines-button"
-                                accessibilityRole="button"
-                                accessibilityLabel={t('lmc.workspace.routinesTitle')}
-                                onPress={() => { close(); openScheduledRoutines(); }}
-                                {...HEADER_TOUCH_TARGET}
-                                style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
-                            >
-                                <Ionicons name="time-outline" size={17} color={theme.colors.textSecondary} />
-                            </Pressable>
-                            <MissionsHubButton
-                                testID="drawer-missions-button"
-                                onOpen={() => { close(); openMissionsHub(); }}
+                            <AutomationHubButton
+                                testID="drawer-automation-button"
+                                onOpen={() => { close(); openAutomationHub(); }}
                                 size={HEADER_ACTION_SIZE}
                                 rowGap={HEADER_ACTION_GAP}
                                 style={styles.headerAction}
                             />
-                            <Pressable
-                                testID="drawer-reflect-button"
-                                accessibilityRole="button"
-                                accessibilityLabel={t('lmc.workspace.reflectTitle')}
-                                onPress={() => { close(); openReflectDialog(); }}
-                                {...HEADER_TOUCH_TARGET}
-                                style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
-                            >
-                                <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
-                            </Pressable>
                             <BriefingsNavButton testID="drawer-briefings-button" size={HEADER_ACTION_SIZE} rowGap={HEADER_ACTION_GAP} style={styles.headerAction} onOpen={close} />
-                            <Pressable
-                                testID="drawer-wiki-button"
-                                accessibilityRole="button"
-                                accessibilityLabel={isChineseLanguage(getCurrentLanguage()) ? '使用指南' : 'Yulor Wiki'}
-                                onPress={() => { close(); openWiki(); }}
-                                {...HEADER_TOUCH_TARGET}
-                                style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
-                            >
-                                <Ionicons name="book-outline" size={16} color={theme.colors.textSecondary} />
-                            </Pressable>
+                            {/* The account menu holds these two on the web; the native app has no such menu. */}
+                            {Platform.OS !== 'web' ? ([['drawer-reflect-button', 'sparkles-outline', t('lmc.workspace.reflectTitle'), openReflectDialog], ['drawer-wiki-button', 'book-outline', 'Yulor Wiki', () => openWiki()]] as const).map(([testID, icon, label, open]) => (
+                                <Pressable
+                                    key={testID}
+                                    testID={testID}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={label}
+                                    onPress={() => { close(); open(); }}
+                                    {...HEADER_TOUCH_TARGET}
+                                    style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
+                                >
+                                    <Ionicons name={icon} size={16} color={theme.colors.textSecondary} />
+                                </Pressable>
+                            )) : null}
                         </View>
                     </View>
                     <DeviceEngineSessionList onNavigate={close} accountMenuPanelRef={panelRef} searchPlacement="bottom" />
                 </Animated.View>
             </GestureDetector>
         </View>
-    );
-});
-
-const DrawerReviewQueueButton = React.memo(function DrawerReviewQueueButton({ onOpen }: { onOpen: () => void }) {
-    const { theme } = useUnistyles();
-    const items = useReviewQueueStore((s) => s.items);
-    const refresh = useReviewQueueStore((s) => s.refresh);
-    const lockedSessionIds = useSetting('lockedSessionIds');
-    const openCount = React.useMemo(() => {
-        const locked = new Set(lockedSessionIds);
-        return items.filter((i) => i.status === 'open' && (!i.sessionId || !locked.has(i.sessionId))).length;
-    }, [items, lockedSessionIds]);
-
-    React.useEffect(() => {
-        void refresh();
-    }, [refresh]);
-
-    return (
-        <Pressable
-            testID="drawer-review-queue-button"
-            accessibilityRole="button"
-            accessibilityLabel={t('lmc.workspace.reviewQueueTitle')}
-            onPress={onOpen}
-            {...HEADER_TOUCH_TARGET}
-            style={({ pressed }) => [styles.headerAction, { position: 'relative', opacity: pressed ? 0.6 : 0.85 }]}
-        >
-            <Ionicons
-                name={openCount > 0 ? 'file-tray-full-outline' : 'file-tray-outline'}
-                size={17}
-                color={openCount > 0 ? '#D97706' : theme.colors.textSecondary}
-            />
-            {openCount > 0 ? (
-                <View
-                    style={{
-                        position: 'absolute',
-                        top: 1,
-                        right: 1,
-                        minWidth: 14,
-                        height: 14,
-                        borderRadius: 7,
-                        paddingHorizontal: 3,
-                        backgroundColor: '#DC2626',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                    }}
-                >
-                    <Text style={{ ...Typography.mono('semiBold'), fontSize: 9, color: '#FFFFFF' }}>
-                        {openCount > 9 ? '9+' : openCount}
-                    </Text>
-                </View>
-            ) : null}
-        </Pressable>
     );
 });

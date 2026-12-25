@@ -10,7 +10,7 @@ import {
 
 const now = new Date(2026, 5, 10, 8, 0).getTime();
 const session = (over: Record<string, unknown> = {}, metadata: Record<string, unknown> = {}) => ({ id: 'hub', active: true, presence: 'online', metadata, ...over }) as unknown as Session;
-const worker = (sessionId: string, state: StageWorker['state']): StageWorker => ({ sessionId, title: sessionId, duty: null, engine: 'claude', modelLabel: '', state, tone: 'idle', durationMs: null });
+const worker = (sessionId: string, state: StageWorker['state'], updatedAt = 0): StageWorker => ({ sessionId, title: sessionId, duty: null, engine: 'claude', modelLabel: '', state, tone: 'idle', durationMs: null, updatedAt });
 const mission = (over: Record<string, unknown> = {}) => ({
     id: 'm', sessionId: 'hub', title: 'M', goal: 'Reach  the\ngoal', status: 'running', pendingApproval: null,
     budget: { usedTurns: 12, maxTurns: 30, usedTotalTokens: 1, maxTotalTokens: 2 }, ...over,
@@ -47,9 +47,18 @@ describe('buildHubOrchestration', () => {
 
     it('splits active from archived workers and counts what they do', () => {
         const model = build({ workers: [worker('a', 'working'), worker('b', 'idle'), worker('c', 'offline'), worker('d', 'archived'), worker('e', 'attention')] });
-        expect(model.workers.active.map((w) => w.sessionId)).toEqual(['a', 'b', 'c', 'e']);
+        expect(model.workers.active.map((w) => w.sessionId)).toEqual(['e', 'a', 'b', 'c']);
         expect(model.workers.archived.map((w) => w.sessionId)).toEqual(['d']);
         expect(model.workers).toMatchObject({ total: 5, workingCount: 1, attentionCount: 1 });
+    });
+
+    it('lists workers in one fixed order whatever order they arrive in', () => {
+        const workers = [worker('z', 'idle', 5), worker('b', 'idle', 5), worker('new', 'idle', 9), worker('w', 'working', 1), worker('off', 'offline', 99), worker('ask', 'attention'), worker('old', 'archived', 1), worker('older', 'archived')];
+        for (const input of [workers, [...workers].reverse()]) {
+            const model = build({ workers: input });
+            expect(model.workers.active.map((w) => w.sessionId)).toEqual(['ask', 'w', 'new', 'b', 'z', 'off']);
+            expect(model.workers.archived.map((w) => w.sessionId)).toEqual(['old', 'older']);
+        }
     });
 
     it('ranks waiting over working over ready', () => {

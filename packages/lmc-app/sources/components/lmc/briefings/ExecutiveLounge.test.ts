@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
     width: 1440,
+    desktop: false,
     account: { loaded: true, canViewBriefings: true, displayName: 'Sam', username: 'sam' } as Record<string, unknown>,
     overview: null as any,
     ask: vi.fn(async (_question: string, _key: string) => true),
@@ -59,6 +60,7 @@ vi.mock('@/sync/apiBriefings', () => ({
     useBriefingAssetUrl: (url: string | null) => url ?? null, isBriefingAssetUrl: () => false, resolveBriefingAssetBlobUrl: async (url: string) => url,
 }));
 vi.mock('../sessionDrawerStore', () => ({ openSessionDrawer: state.drawer }));
+vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: state.width, desktop: state.desktop, leftInset: 0 }) }));
 vi.mock('../YulorLogo', () => ({ YulorLogo: dom('i') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: dom('div') }));
@@ -96,7 +98,7 @@ const lounge = () => act(async () => { root.render(React.createElement(Executive
 beforeEach(() => {
     vi.clearAllMocks();
     state.width = 1440;
-    Object.assign(state, { history: undefined, sessions: {}, locked: [] });
+    Object.assign(state, { desktop: false, history: undefined, sessions: {}, locked: [] });
     state.account = { loaded: true, canViewBriefings: true, displayName: 'Sam', username: 'sam' };
     state.overview = overview();
     useBriefingsStore.setState({ token: null, overview: null, error: null, fetchedAt: 0 });
@@ -152,6 +154,18 @@ describe('ExecutiveLounge', () => {
         await press('lounge-exit');
         expect(state.dismiss).toHaveBeenLastCalledWith(1);
         expect([state.replace.mock.calls.length, state.push.mock.calls.length]).toEqual([2, 0]);
+    });
+    it('leaves the chat list to the sidebar on a desktop', async () => {
+        state.desktop = true;
+        await lounge();
+        expect($('lounge-history')).toBeNull();
+        expect($('lounge-exit')).toBeTruthy();
+        // A narrow page beside an open sidebar is laid out for its own width, not the window's.
+        act(() => root.render(null));
+        state.width = 680;
+        await lounge();
+        expect($('lounge-exit')!.textContent).toBe('退出');
+        expect($('lounge-tab-overview')).toBeNull();
     });
     it('shortens the way out on a phone', async () => {
         state.width = 390;

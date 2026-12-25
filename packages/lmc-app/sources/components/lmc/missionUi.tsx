@@ -142,11 +142,13 @@ export function MissionField({ label, hint, style, ...input }: TextInputProps & 
 }
 
 /** Equal-width segments, so switching never changes any button's size. */
-export function MissionSegmented<T extends string>({ options, value, onChange, testID }: {
+export function MissionSegmented<T extends string>({ options, value, onChange, testID, fit }: {
     options: ReadonlyArray<{ value: T; label: string; disabled?: boolean; badge?: number }>;
     value: T;
     onChange: (value: T) => void;
     testID?: string;
+    /** Longer labels take more of the row, for four tabs on a phone. */
+    fit?: boolean;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -165,14 +167,14 @@ export function MissionSegmented<T extends string>({ options, value, onChange, t
                         disabled={option.disabled}
                         onPress={() => onChange(option.value)}
                         style={{
-                            flex: 1,
+                            ...(fit ? { flexGrow: 1, flexShrink: 1, flexBasis: 'auto' as const } : { flex: 1 }),
                             minWidth: 0,
                             flexDirection: 'row',
                             alignItems: 'center',
                             justifyContent: 'center',
                             gap: 5,
                             minHeight: 32,
-                            paddingHorizontal: 8,
+                            paddingHorizontal: fit ? 4 : 8,
                             borderRadius: uiRadius.control,
                             backgroundColor: active ? colors.brand : 'transparent',
                             opacity: option.disabled ? 0.4 : 1,

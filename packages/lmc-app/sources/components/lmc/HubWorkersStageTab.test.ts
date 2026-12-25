@@ -92,6 +92,11 @@ describe('HubWorkersStageTab', () => {
         expect(workers[1]).toMatchObject({ title: 'check the diff', duty: 'Review', engine: 'claude', modelLabel: 'fable', durationMs: null });
     });
 
+    it('orders idle workers by last change, then id, however the sessions are stored', () => {
+        const idle = ['b', 'a', 'c'].map((id) => session(id, { updatedAt: id === 'c' ? 9 : 5 }, { parentSessionId: 'hub' }));
+        for (const list of [idle, [...idle].reverse()]) expect(collectStageWorkers(state.primary, 'hub', list as any[]).map((w) => w.sessionId)).toEqual(['c', 'a', 'b']);
+    });
+
     it('splits beside the hub or opens the worker', () => {
         act(() => root.render(React.createElement(HubWorkersStageTab, { primarySessionId: 'hub' })));
         act(() => byTestId('stage-worker-split-bound')!.click());

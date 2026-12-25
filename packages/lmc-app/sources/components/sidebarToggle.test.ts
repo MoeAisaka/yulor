@@ -12,25 +12,37 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(localSettingsDefaults.zenMode).toBe(false);
     });
 
-    it('renders a persistent sidebar toggle button in both expanded SidebarView and collapsed PersistentHeader', () => {
+    it('has one toggle in the open sidebar and one on the rail that replaces it', () => {
         const sidebarViewSrc = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
         const navigatorSrc = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
+        const railSrc = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
 
-        expect(sidebarViewSrc).toContain('testID="sidebar-toggle-button"');
-        expect(sidebarViewSrc).toContain("t('lmc.common.collapseList')");
-        expect(sidebarViewSrc).toContain("name=\"panel-left\"");
-        expect(sidebarViewSrc).toContain('setZenMode(true)');
-
-        expect(navigatorSrc).toContain('testID="sidebar-toggle-button"');
-        expect(navigatorSrc).toContain("t('lmc.common.expandList')");
-        expect(navigatorSrc).toContain("name=\"panel-left\"");
-        expect(navigatorSrc).toContain('setZenMode(false)');
-        expect(navigatorSrc).not.toContain('const leftSidebarCollapsed = false');
-        expect(navigatorSrc).toContain("lmcSidebarPanel: zenMode ? 'collapsed' : 'open'");
-        expect(navigatorSrc).toContain("marginLeft: showSidebar ? 0 : -fullDrawerWidth");
-        expect(navigatorSrc).toContain("transitionProperty: 'margin-left, opacity'");
+        for (const source of [sidebarViewSrc, railSrc]) {
+            expect(source.match(/testID="sidebar-toggle-button"/g)).toHaveLength(1);
+            expect(source).toContain('name="panel-left"');
+        }
+        expect(sidebarViewSrc).toContain('setCollapsed(true)');
+        expect(railSrc).toContain('setCollapsed(false)');
+        expect(navigatorSrc).not.toContain('testID="sidebar-toggle-button"');
+        expect(navigatorSrc).toContain("lmcSidebarPanel: collapsed ? 'collapsed' : 'open'");
+        expect(navigatorSrc).toContain('marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth');
+        expect(navigatorSrc).toContain("transitionProperty: 'margin-left, opacity, visibility'");
+        expect(navigatorSrc).toContain('useInert(ref, collapsed)');
         expect(navigatorSrc).toContain("lmcSidebarShell: 'true'");
-        expect(navigatorSrc).toContain("lmcSidebarToggle: 'true'");
+        expect(navigatorSrc).toContain('left: DESKTOP_NAV_RAIL_WIDTH');
+    });
+
+    it('keeps the open sidebar to one header button, and the message box right above the account', () => {
+        const source = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
+        const brandRow = source.slice(source.indexOf('<View style={styles.brandRow}>'), source.indexOf('<SessionSearchRow'));
+        expect(brandRow.match(/<Pressable/g)).toHaveLength(1);
+        expect(source).toMatch(/testID="sidebar-inbox-button"[^\n]*\n(?:[^\n]*\n){1,8}?\s*\/><\/View>\s*<View[^\n]*accountCardRef/);
+    });
+
+    it('gives the phone drawer to phones only', () => {
+        const source = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
+        expect(source).toContain('{workspaceReady && !isDesktopLayout && !isStandalonePreview && <FloatingSessionDrawer />}');
+        expect(source.match(/<FloatingSessionDrawer/g)).toHaveLength(1);
     });
 
     it('scopes focus mode strictly to collapsing the desktop left sidebar without hiding composer controls or right split panes', () => {

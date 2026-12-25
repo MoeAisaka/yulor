@@ -27,6 +27,9 @@ import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { UtilityDialog } from './UtilityDialog';
 import { MissionsDashboard } from './MissionsDashboard';
 import { MissionSegmented } from './missionUi';
+import { automationHubTitle, countOpenReviews, resolveAutomationHubTab, reviewsTabLabel, type AutomationHubTab } from './automationHub';
+import { ReviewQueueContent } from './ReviewQueueDialog';
+import { useReviewQueueStore } from '@/sync/reviewQueueKv';
 import { countPendingApprovals } from './missionsViewModel';
 import { useMissions } from '@/sync/missionsStore';
 import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
@@ -77,7 +80,7 @@ function makeEmptyDraft(defaultSessionId: string, supportsIsolatedWorker = true)
     };
 }
 
-export type ScheduledRoutinesTab = 'missions' | 'mine' | 'team';
+export type ScheduledRoutinesTab = AutomationHubTab;
 
 export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDialog({
     onClose,
@@ -85,7 +88,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     focusMissionId,
 }: {
     onClose?: () => void;
-    initialTab?: ScheduledRoutinesTab;
+    /** `auto` opens on whatever waits for a person. */
+    initialTab?: ScheduledRoutinesTab | 'auto';
     focusMissionId?: string;
 }) {
     const { theme } = useUnistyles();
@@ -117,8 +121,13 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     const [notice, setNotice] = React.useState<string | null>(null);
     const adminOverview = useAdminSharingOverview(allSessions.length);
     const canViewTeam = adminOverview.isAdmin || adminOverview.isCoAdmin;
-    const [viewMode, setViewMode] = React.useState<ScheduledRoutinesTab>(initialTab);
-    const pendingApprovals = countPendingApprovals(useMissions(30_000).missions);
+    const { missions } = useMissions(30_000);
+    const pendingApprovals = countPendingApprovals(missions);
+    const reviewItems = useReviewQueueStore((state) => state.items);
+    const openReviews = countOpenReviews(reviewItems, lockedSessionIds);
+    const [viewMode, setViewMode] = React.useState<ScheduledRoutinesTab>(() => (initialTab === 'auto'
+        ? resolveAutomationHubTab({ pendingApprovals, openReviews, missions: missions.length, routines: routines.length })
+        : initialTab));
     const [teamSummary, setTeamSummary] = React.useState<AdminRoutinesSummary | null>(null);
     const [teamLoading, setTeamLoading] = React.useState(false);
     const now = Date.now();
@@ -384,15 +393,17 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     };
 
     return (
-        <UtilityDialog title={t('lmc.workspace.routinesTitle')} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="scheduled-routines-dialog">
+        <UtilityDialog title={automationHubTitle()} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="scheduled-routines-dialog">
             <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: viewMode === 'missions' ? 10 : 0 }}>
                 <MissionSegmented
                     testID="routines-scope"
+                    fit
                     value={viewMode}
                     onChange={setViewMode}
                     options={[
                         { value: 'missions', label: t('lmc.missions.tabMissions'), badge: pendingApprovals },
                         { value: 'mine', label: t('lmc.missions.tabRoutines', { count: routines.length }) },
+                        { value: 'reviews', label: reviewsTabLabel(), badge: openReviews },
                         ...(canViewTeam ? [{ value: 'team' as const, label: t('lmc.missions.tabTeam') }] : []),
                     ]}
                 />
@@ -405,6 +416,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                         navigateToSession(sessionId);
                     }}
                 />
+            ) : viewMode === 'reviews' ? (
+                <ReviewQueueContent onClose={onClose} />
             ) : (
                 <>
             <View style={{ paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.divider, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -987,6 +1000,15 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
         </UtilityDialog>
     );
 });
+
+/** The one automation button: missions, routines and reviews, on the tab that needs a look. */
+export function openAutomationHub() {
+    Modal.show({
+        component: ScheduledRoutinesDialog,
+        props: { initialTab: 'auto' },
+        blurBackdrop: true,
+    });
+}
 
 export function openScheduledRoutines() {
     Modal.show({

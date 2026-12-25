@@ -1,5 +1,5 @@
 import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
-import { installSidebarMotion, runSidebarTransition } from '@/utils/sidebarMotion';
+import { installSidebarMotion } from '@/utils/sidebarMotion';
 import { useAuth } from '@/auth/AuthContext';
 import * as React from 'react';
 import { Drawer } from 'expo-router/drawer';
@@ -7,10 +7,8 @@ import { useIsTablet, useHeaderHeight } from '@/utils/responsive';
 import { SidebarView } from './SidebarView';
 import { View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { useSetting, useSettingMutable } from '@/sync/storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
-import { YulorIcon } from './lmc/YulorIcon';
 import { DESKTOP_HEADER_HEIGHT, resolveWebTopSafeAreaInset } from './navigation/headerMetrics';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
@@ -21,27 +19,32 @@ import { DEFAULT_APP_ZOOM } from '@/hooks/useTauriZoom';
 import { canRouteForward, canUseRouteBack, getNavigatorCanGoBack } from '@/navigation/browserNavigation';
 import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
 import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
-import { SidebarStageManager } from './lmc/SidebarStageManager';
+import { DesktopNavRail } from './lmc/DesktopNavRail';
+import { DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './lmc/desktopShell';
 import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
 import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
 import { isStandaloneFilePreviewParams } from '@/utils/lmc/sessionFileUrl';
 
 const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
 
+/** The Mac shell draws its window buttons over the page's top-left corner. */
+const isMacTauriShell = () => isTauri() && typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
+
 const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
-    const zen = useSetting('zenMode');
-    const zenMode = isBriefingsPath(usePathname()) || zen;
+    const { collapsed } = useSidebarCollapse();
+    const ref = React.useRef<View>(null);
+    useInert(ref, collapsed);
     return (
         <View
+            ref={ref}
             style={{ flex: 1, width }}
-            aria-hidden={zenMode}
-            pointerEvents={zenMode ? 'none' : 'auto'}
+            aria-hidden={collapsed}
+            pointerEvents={collapsed ? 'none' : 'auto'}
             {...(Platform.OS === 'web'
-                ? ({ dataSet: { lmcSidebarPanel: zenMode ? 'collapsed' : 'open' } } as any)
+                ? ({ dataSet: { lmcSidebarPanel: collapsed ? 'collapsed' : 'open' } } as any)
                 : {})}
         >
             <SidebarView />
@@ -61,15 +64,15 @@ export const SidebarNavigator = React.memo(() => {
         typeof window !== 'undefined' ? window.location.search : undefined,
     );
     const isTablet = useIsTablet();
-    const zenMode = useSetting('zenMode');
+    const { collapsed, inLounge } = useSidebarCollapse();
     const currentAccount = useCurrentLmcAccount();
     // An account awaiting admin approval sees only the waiting screen: no sidebar, drawer or account menu.
     const pendingApproval = auth.isAuthenticated && currentAccount.loaded && currentAccount.approvalPending;
     const workspaceReady = auth.isAuthenticated && !pendingApproval;
     const isDesktopLayout = workspaceReady && isTablet && !isStandalonePreview;
-    // The executive lounge uses the whole window, whatever the sidebar was set to.
-    const inLounge = isBriefingsPath(pathname);
-    const showSidebar = isDesktopLayout && !zenMode && !inLounge;
+    const showSidebar = isDesktopLayout && !collapsed;
+    // The reading room opens on the rail every time, so what was opened there ends with the visit.
+    React.useEffect(() => { if (!inLounge) useDesktopShell.getState().setLoungeExpanded(false); }, [inLounge]);
     const { width: windowWidth } = useLayoutWindowDimensions();
     const safeArea = useSafeAreaInsets();
 
@@ -78,9 +81,8 @@ export const SidebarNavigator = React.memo(() => {
         ? resolveDesktopSidebarWidth(windowWidth, theme.personalization.sidebarWidth)
         : 360;
     // Collapsed keeps a rail of icons rather than nothing, so new session,
-    // the list and the account stay one click away. Zen mode still hides all.
-    const drawerWidth = showSidebar ? fullDrawerWidth : 0;
-
+    // search and the account stay one click away.
+    const drawerWidth = showSidebar ? fullDrawerWidth : DESKTOP_NAV_RAIL_WIDTH;
 
     const drawerNavigationOptions = React.useMemo(() => {
         if (!isDesktopLayout) {
@@ -98,17 +100,19 @@ export const SidebarNavigator = React.memo(() => {
         }
 
         // Desktop Web keeps the drawer at its full width and slides it off-screen
-        // via negative marginLeft inside the same flex row as the main pane, so
+        // (all but the rail's width) via negative marginLeft inside the same flex row as the main pane, so
         // the sidebar edge and chat content move in 1:1 lockstep with zero squishing
         // and zero View Transitions cross-fade lag.
         const webLockstepDrawerStyle = Platform.OS === 'web'
             ? {
                 width: fullDrawerWidth,
                 flexShrink: 0,
-                marginLeft: showSidebar ? 0 : -fullDrawerWidth,
+                marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth,
                 opacity: showSidebar ? 1 : 0,
                 pointerEvents: (showSidebar ? 'auto' : 'none') as 'auto' | 'none',
-                transitionProperty: 'margin-left, opacity',
+                // Hidden once it has faded, so Tab goes to the rail and not through an invisible list.
+                visibility: (showSidebar ? 'visible' : 'hidden') as 'visible' | 'hidden',
+                transitionProperty: 'margin-left, opacity, visibility',
                 transitionDuration: 'var(--lmc-motion-duration, 220ms)',
                 transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
                 willChange: 'margin-left, opacity',
@@ -145,19 +149,22 @@ export const SidebarNavigator = React.memo(() => {
             style={{ flex: 1, overflow: Platform.OS === 'web' ? 'hidden' : undefined }}
             {...(Platform.OS === 'web' ? ({ dataSet: { lmcSidebarShell: 'true' } } as any) : {})}
         >
+            {/* First in the page, so Tab starts on it as it would on the open sidebar. */}
+            {isDesktopLayout && (
+                <DesktopNavRail
+                    visible={!showSidebar}
+                    topInset={(Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top) + (isMacTauriShell() ? DESKTOP_HEADER_HEIGHT : 6)}
+                    bottomInset={safeArea.bottom}
+                />
+            )}
             <Drawer
                 screenOptions={drawerNavigationOptions}
                 drawerContent={isDesktopLayout ? drawerContent : undefined}
             />
-            {/* Persistent header overlay — always visible on desktop, same position regardless of zen mode */}
-            {!inLounge && (
-                <>
-                    {isDesktopLayout && !showSidebar && <PersistentHeader />}
-                    {isDesktopLayout && !showSidebar && <SidebarStageManager topInset={resolveWebTopSafeAreaInset(safeArea.top) + DESKTOP_HEADER_HEIGHT} />}
-                </>
-            )}
-            {/* Phone, and the lounge at any size: the session list is a floating card over whatever screen is open. */}
-            {workspaceReady && (!isDesktopLayout || inLounge) && !isStandalonePreview && <FloatingSessionDrawer />}
+            {/* Back and Forward, beside the rail. The reading room has its own way out. */}
+            {isDesktopLayout && !showSidebar && !inLounge && <PersistentHeader />}
+            {/* Phone: the session list is a floating card over whatever screen is open. */}
+            {workspaceReady && !isDesktopLayout && !isStandalonePreview && <FloatingSessionDrawer />}
             {workspaceReady && !isStandalonePreview && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}
             <HoverTooltipLayer />
             <ToastLayer />
@@ -165,16 +172,15 @@ export const SidebarNavigator = React.memo(() => {
     );
 });
 
-// Persistent top-left header shown on desktop whenever the left sidebar is collapsed,
-// pairing with SidebarView's collapse button so sidebar toggle stays always reachable.
+// Back and Forward at the top left of the page while the sidebar is collapsed;
+// the button that opens the sidebar again is the first one on the rail.
 const PersistentHeader = React.memo(() => {
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
     const headerHeight = useHeaderHeight();
     const router = useRouter();
-    const [zenMode, setZenMode] = useSettingMutable('zenMode');
     const inTauri = isTauri();
-    const isMacTauri = inTauri && typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
+    const isMacTauri = isMacTauriShell();
 
     const routeHistory = useBrowserNavigationStore((s) => s.routeHistory);
     const canGoForward = useBrowserNavigationStore((s) => s.routeHistory ? canRouteForward(s.routeHistory) : false);
@@ -183,10 +189,6 @@ const PersistentHeader = React.memo(() => {
     const canGoBack = routeHistory
         ? canUseRouteBack(routeHistory, getNavigatorCanGoBack(router))
         : false;
-
-    const handleExpandSidebar = React.useCallback(() => {
-        runSidebarTransition(() => setZenMode(false));
-    }, [setZenMode]);
 
     const handleBack = React.useCallback(() => {
         // Intra-session overlay (file diff / file view) consumes back first,
@@ -218,10 +220,10 @@ const PersistentHeader = React.memo(() => {
             style={{
                 position: Platform.OS === 'web' ? 'fixed' as any : 'absolute',
                 top: Platform.OS === 'web' ? 'var(--lmc-session-header-offset, 0px)' as any : 0,
-                left: 0,
+                left: DESKTOP_NAV_RAIL_WIDTH,
                 right: 0,
                 paddingTop: effectiveTopInset,
-                paddingLeft: isMacTauri ? TAURI_HEADER_CONTROL_LEFT : 16,
+                paddingLeft: isMacTauri ? Math.max(8, TAURI_HEADER_CONTROL_LEFT - DESKTOP_NAV_RAIL_WIDTH) : 8,
                 paddingRight: 16,
                 height: effectiveTopInset + effectiveHeaderHeight,
                 flexDirection: 'row',
@@ -231,7 +233,7 @@ const PersistentHeader = React.memo(() => {
             pointerEvents="box-none"
             {...(inTauri ? { dataSet: { tauriDragRegion: 'true' } } : {})}
         >
-            {/* Sidebar expand / Back / Forward buttons */}
+            {/* Back / Forward buttons */}
             <View
                 style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                 pointerEvents="auto"
@@ -244,25 +246,6 @@ const PersistentHeader = React.memo(() => {
                     } as any)
                     : (inTauri ? { dataSet: { tauriDragRegion: 'false' } } : {}))}
             >
-                <Pressable
-                    testID="sidebar-toggle-button"
-                    onPress={handleExpandSidebar}
-                    hitSlop={10}
-                    style={({ pressed }) => ({
-                        borderRadius: 9,
-                        width: 34,
-                        height: 34,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        opacity: pressed ? 0.6 : 1,
-                    })}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('lmc.common.expandList')}
-                    accessibilityState={{ expanded: !zenMode }}
-                    tooltip={t('lmc.common.expandList')}
-                >
-                    <YulorIcon name="panel-left" size={19} color={theme.colors.header.tint} strokeWidth={1.75} />
-                </Pressable>
                 {/* Detail screens (message, files, info) have no back button of their own on desktop; this one is always available. */}
                 <Pressable
                     onPress={handleBack}

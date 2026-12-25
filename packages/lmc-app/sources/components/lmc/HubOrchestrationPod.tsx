@@ -15,7 +15,8 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { Text } from '@/components/StyledText';
 import { Switch } from '@/components/Switch';
-import { lmcColors, touchTarget, uiDangerSolid, uiFont, uiRadius, uiTones } from '@/components/ui/tokens';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
+import { lmcColors, touchTarget, uiDangerSolid, uiFont, uiRadius, uiSegmentedColors, uiStableGutter, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { Modal } from '@/modal';
@@ -38,7 +39,7 @@ import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { useIsTablet } from '@/utils/responsive';
 import { lmcPopoverSurface } from './elevation';
 import { collectStageWorkers, type StageWorker } from './HubWorkersStageTab';
-import { MissionBadge, MissionButton, MissionNotice, MissionSegmented } from './missionUi';
+import { MissionBadge, MissionButton, MissionNotice } from './missionUi';
 import { MISSION_STATUS_KEYS, missionControls, missionErrorKey, missionStatusTone } from './missionsViewModel';
 import { openMissionsDashboard } from './ScheduledRoutinesDialog';
 import { SessionStatusRing } from './SessionStatusRing';
@@ -49,6 +50,9 @@ import { useWorkspaceBus } from './workspaceBusStore';
 
 const POPOVER_WIDTH = 368;
 const CAPSULE_HEIGHT = 32;
+/** Rows sit this far inside the panel, so their corners follow its own (18 - 8 = 10). */
+const PANEL_INSET = 8;
+const ROW_PAD = 8;
 const EXIT_MS = 140;
 const STYLE_ID = 'lmc-hub-pod-motion';
 const isWeb = Platform.OS === 'web';
@@ -63,8 +67,16 @@ function installPodMotion() {
 @keyframes lmc-hub-pod-in{from{opacity:0;transform:translateY(-6px) scale(.97)}to{opacity:1;transform:none}}
 [data-lmc-hub-pod-panel]{transform-origin:top right;animation:lmc-hub-pod-in 200ms cubic-bezier(.16,1,.3,1)}
 [data-lmc-hub-pod-panel="closing"]{opacity:0;transform:translateY(-4px) scale(.98);pointer-events:none;animation:none;transition:opacity ${EXIT_MS}ms cubic-bezier(.4,0,1,1),transform ${EXIT_MS}ms cubic-bezier(.4,0,1,1)}
-html[data-lmc-motion="off"] [data-lmc-hub-pod-panel]{animation:none;transition:none;transform:none}
-@media(prefers-reduced-motion:reduce){[data-lmc-hub-pod-panel]{animation:none!important;transition:none!important;transform:none!important}}
+[data-lmc-hub-row="open"]{transition:background-color 120ms ease}
+@media(hover:hover) and (pointer:fine){
+[data-lmc-hub-row="open"]:hover{background-color:rgba(var(--yulor-feedback-ink),.05)}
+[data-lmc-hub-row-reveal]{opacity:0;transition:opacity 120ms ease}
+[data-lmc-hub-row]:hover [data-lmc-hub-row-reveal]{opacity:1}
+}
+[data-lmc-hub-row="open"]:focus-within{background-color:rgba(var(--yulor-feedback-ink),.05)}
+[data-lmc-hub-row]:focus-within [data-lmc-hub-row-reveal]{opacity:1}
+html[data-lmc-motion="off"] :is([data-lmc-hub-pod-panel],[data-lmc-hub-row],[data-lmc-hub-row-reveal]){animation:none;transition:none;transform:none}
+@media(prefers-reduced-motion:reduce){[data-lmc-hub-pod-panel],[data-lmc-hub-row],[data-lmc-hub-row-reveal]{animation:none!important;transition:none!important;transform:none!important}}
 `;
     document.head.appendChild(style);
 }
@@ -134,6 +146,7 @@ export const HubOrchestrationHeaderPill = React.memo(function HubOrchestrationHe
     embedded?: boolean;
 }) {
     const isTablet = useIsTablet();
+    React.useEffect(installPodMotion, []);
     return usesFloatingHubPod({ isTablet, isWeb, paneWidth })
         ? <HubPodCapsule key={sessionId} sessionId={sessionId} paneWidth={paneWidth} embedded={embedded} />
         : <HubPodPill sessionId={sessionId} embedded={embedded} />;
@@ -149,7 +162,6 @@ function HubPodCapsule({ sessionId, paneWidth, embedded }: { sessionId: string; 
     const panelRef = React.useRef<View>(null);
     const { visible } = model;
 
-    React.useEffect(installPodMotion, []);
     React.useEffect(() => { if (!visible) setPhase('closed'); }, [visible]);
     React.useEffect(() => {
         if (phase !== 'closing') return;
@@ -320,6 +332,54 @@ export const HubOrchestrationDialog = React.memo(function HubOrchestrationDialog
     );
 });
 
+/** The panel's quiet filter: equal tabs on a soft track, with one raised thumb that slides between them. */
+function PodFilter<T extends string>({ options, value, onChange, label, roomy }: {
+    options: ReadonlyArray<{ value: T; label: string }>;
+    value: T;
+    onChange: (value: T) => void;
+    label: string;
+    roomy: boolean;
+}) {
+    const { theme } = useUnistyles();
+    const palette = uiSegmentedColors(theme);
+    const colors = lmcColors(theme);
+    const thumb = useSlidingThumb(value, options.map((option) => option.label).join('|'));
+    const height = roomy ? 34 : 26;
+    const surface = { backgroundColor: palette.thumb, ...(isWeb ? { boxShadow: `0 0 0 1px ${colors.border}, ${palette.thumbShadow}` } : {}) } as ViewStyle;
+    const onKeyDown = (event: React.KeyboardEvent, index: number) => {
+        const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+        if (!step) return;
+        event.preventDefault();
+        const next = (index + step + options.length) % options.length;
+        (event.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus();
+        onChange(options[next].value);
+    };
+    return (
+        <View testID="hub-pod-filter" accessibilityRole="tablist" accessibilityLabel={label} style={{ flexDirection: 'row', padding: 3, borderRadius: 10, backgroundColor: colors.subtle }}>
+            <SlidingThumb testID="hub-pod-filter-thumb" state={thumb} style={[{ top: 3, height, borderRadius: 7 }, surface]} />
+            {options.map((option, index) => {
+                const active = option.value === value;
+                return (
+                    <Pressable
+                        key={option.value}
+                        {...thumb.segmentProps(option.value)}
+                        testID={`hub-pod-filter-${option.value}`}
+                        interaction="none"
+                        accessibilityRole="tab"
+                        accessibilityLabel={option.label}
+                        accessibilityState={{ selected: active }}
+                        {...(isWeb ? { 'aria-selected': active, tabIndex: active ? 0 : -1, onKeyDown: (event: React.KeyboardEvent) => onKeyDown(event, index) } as object : {})}
+                        onPress={() => { if (!active) onChange(option.value); }}
+                        style={[{ flex: 1, flexBasis: 0, minWidth: 0, height, paddingHorizontal: 4, borderRadius: 7, alignItems: 'center', justifyContent: 'center' }, active && !thumb.box ? surface : null]}
+                    >
+                        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{option.label}</Text>
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
+}
+
 /** `roomy` is the dialog: larger buttons for fingers, and the dialog already has its own title. */
 function HubOrchestrationPanel({ model, onLeave, roomy = false }: { model: HubOrchestration; onLeave: () => void; roomy?: boolean }) {
     const { theme } = useUnistyles();
@@ -338,10 +398,10 @@ function HubOrchestrationPanel({ model, onLeave, roomy = false }: { model: HubOr
         missions: '',
         routines: `${model.routines.enabledCount}/${model.routines.items.length}`,
     };
-    const inset = roomy ? 16 : 12;
+    const first = model.groups.find(shows);
     const section = (group: HubPodGroup, children: React.ReactNode) => (shows(group) ? (
-        <View key={group} testID={`hub-pod-section-${group}`} style={{ gap: 2 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 26 }}>
+        <View key={group} testID={`hub-pod-section-${group}`} style={[{ gap: 2 }, group === first ? null : { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8 }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 26, paddingHorizontal: ROW_PAD }}>
                 <Ionicons name={GROUP_ICONS[group]} size={14} color={theme.colors.textSecondary} />
                 <Text accessibilityRole="header" style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{names[group]}</Text>
                 <Text style={{ fontSize: 12, lineHeight: 16, color: colors.tertiary, ...Typography.default() }}>{counts[group]}</Text>
@@ -353,21 +413,31 @@ function HubOrchestrationPanel({ model, onLeave, roomy = false }: { model: HubOr
     return (
         <View style={{ flexShrink: 1, minHeight: 0 }}>
             {model.groups.length > 1 ? (
-                <View style={{ paddingHorizontal: inset, paddingTop: 12, paddingBottom: 4 }}>
-                    <MissionSegmented
-                        testID="hub-pod-filter"
+                <View style={{ paddingHorizontal: roomy ? PANEL_INSET + ROW_PAD : PANEL_INSET, paddingTop: PANEL_INSET, paddingBottom: 2 }}>
+                    <PodFilter
+                        label={zh ? '筛选' : 'Filter'}
+                        roomy={roomy}
                         value={chosen}
                         onChange={setFilter}
                         options={[{ value: 'all' as const, label: zh ? '全部' : 'All' }, ...model.groups.map((group) => ({ value: group, label: short[group] }))]}
                     />
                 </View>
             ) : null}
-            <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ paddingHorizontal: inset, paddingTop: 6, paddingBottom: 12, gap: 12 }}>
+            {/* The scrollbar's lane is always kept, and taken out of the right padding: nothing
+                moves sideways when one tab scrolls and the next one does not. */}
+            <ScrollView
+                testID="hub-pod-scroll"
+                style={[{ flexShrink: 1, minHeight: 0 }, isWeb ? uiStableGutter : null]}
+                contentContainerStyle={[
+                    { paddingLeft: PANEL_INSET, paddingRight: PANEL_INSET, paddingTop: 6, paddingBottom: PANEL_INSET, gap: 8 },
+                    isWeb ? { paddingRight: `max(0px, calc(${PANEL_INSET}px - var(--lmc-scrollbar-lane, 0px)))` } as object : null,
+                ]}
+            >
                 {model.groups.length === 0 ? (
                     <Text testID="hub-pod-empty" style={{ ...uiFont.bodySm, paddingVertical: 16, textAlign: 'center', color: theme.colors.textSecondary }}>{zh ? '当前没有执行节点或任务' : 'Nothing is bound to this chat now'}</Text>
                 ) : null}
                 {section('workers', <WorkersSection workers={model.workers} onLeave={onLeave} roomy={roomy} />)}
-                {section('missions', model.mission ? <MissionSection key={model.mission.record.id} mission={model.mission} onLeave={onLeave} /> : null)}
+                {section('missions', model.mission ? <View style={{ paddingHorizontal: ROW_PAD, paddingBottom: 6 }}><MissionSection key={model.mission.record.id} mission={model.mission} onLeave={onLeave} /></View> : null)}
                 {section('routines', <RoutinesSection routines={model.routines.items} onLeave={onLeave} roomy={roomy} />)}
             </ScrollView>
         </View>
@@ -389,6 +459,7 @@ function useSessionJump(onLeave: () => void) {
     };
 }
 
+/** A frameless icon button; only Stop carries a tint, because it ends work. */
 function IconAction({ testID, icon, label, onPress, disabled, danger, roomy }: {
     testID: string;
     icon?: keyof typeof Ionicons.glyphMap;
@@ -399,8 +470,8 @@ function IconAction({ testID, icon, label, onPress, disabled, danger, roomy }: {
     roomy: boolean;
 }) {
     const { theme } = useUnistyles();
-    const tone = uiTones(theme)[danger ? 'danger' : 'neutral'];
-    const size = roomy ? 34 : 28;
+    const tone = uiTones(theme).danger;
+    const size = roomy ? 34 : 26;
     return (
         <Pressable
             testID={testID}
@@ -411,29 +482,35 @@ function IconAction({ testID, icon, label, onPress, disabled, danger, roomy }: {
             disabled={disabled}
             onPress={onPress}
             {...touchTarget(size, 4)}
-            style={({ pressed }) => ({ width: size, height: size, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: tone.bg, opacity: disabled ? 0.4 : pressed ? 0.7 : 1 })}
+            style={({ pressed }) => ({ width: size, height: size, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: danger ? tone.bg : 'transparent', opacity: disabled ? 0.4 : pressed ? 0.7 : 1 })}
         >
-            {icon ? <Ionicons name={icon} size={15} color={danger ? tone.fg : theme.colors.text} /> : <StopSquareGlyph size={9} color={tone.fg} />}
+            {icon ? <Ionicons name={icon} size={15} color={theme.colors.textSecondary} /> : <StopSquareGlyph size={9} color={tone.fg} />}
         </Pressable>
     );
 }
 
-function useDivider() {
+/** Shown while the pointer or the focus is in its row; fingers get it at all times. */
+function RowReveal({ roomy, children }: { roomy: boolean; children: React.ReactNode }) {
+    return <View {...(roomy ? {} : data({ lmcHubRowReveal: 'true' }))}>{children}</View>;
+}
+
+/** Colour and motion are for work in progress and for questions; anything at rest is a small grey dot. */
+function WorkerMark({ worker }: { worker: StageWorker }) {
     const { theme } = useUnistyles();
-    return (index: number): ViewStyle | null => (index > 0 ? { borderTopWidth: 1, borderTopColor: lmcColors(theme).border } : null);
+    if (worker.state === 'working' || worker.state === 'attention') return <SessionStatusRing tone={worker.tone} size={13} />;
+    return <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: lmcColors(theme).idle, opacity: worker.state === 'idle' ? 1 : 0.45 }} />;
 }
 
 function WorkersSection({ workers, onLeave, roomy }: { workers: HubOrchestration['workers']; onLeave: () => void; roomy: boolean }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const zh = isZh();
-    const divider = useDivider();
     const [showArchived, setShowArchived] = React.useState(false);
-    const row = (worker: StageWorker, index: number) => <WorkerRow key={worker.sessionId} worker={worker} style={divider(index)} onLeave={onLeave} roomy={roomy} />;
+    const row = (worker: StageWorker) => <WorkerRow key={worker.sessionId} worker={worker} onLeave={onLeave} roomy={roomy} />;
     return (
         <>
             {workers.active.map(row)}
-            {workers.active.length === 0 ? <Text style={{ ...uiFont.caption, color: colors.tertiary }}>{zh ? '当前没有活跃节点' : 'No active workers'}</Text> : null}
+            {workers.active.length === 0 ? <Text style={{ ...uiFont.caption, paddingHorizontal: ROW_PAD, color: colors.tertiary }}>{zh ? '当前没有活跃节点' : 'No active workers'}</Text> : null}
             {workers.archived.length > 0 ? (
                 <>
                     <Pressable
@@ -442,19 +519,19 @@ function WorkersSection({ workers, onLeave, roomy }: { workers: HubOrchestration
                         accessibilityState={{ expanded: showArchived }}
                         aria-expanded={showArchived}
                         onPress={() => setShowArchived((value) => !value)}
-                        style={({ pressed }) => ({ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: roomy ? 40 : 28, paddingHorizontal: 6, marginLeft: -6, borderRadius: uiRadius.tag, opacity: pressed ? 0.7 : 1 })}
+                        style={({ pressed }) => ({ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: roomy ? 40 : 28, paddingHorizontal: ROW_PAD, borderRadius: uiRadius.control, opacity: pressed ? 0.7 : 1 })}
                     >
                         <Ionicons name={showArchived ? 'chevron-down' : 'chevron-forward'} size={13} color={theme.colors.textSecondary} />
                         <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{zh ? `已归档，可唤醒 (${workers.archived.length})` : `Archived, can be woken (${workers.archived.length})`}</Text>
                     </Pressable>
-                    {showArchived ? <View testID="hub-pod-archived-list">{workers.archived.map(row)}</View> : null}
+                    {showArchived ? <View testID="hub-pod-archived-list" style={{ gap: 2 }}>{workers.archived.map(row)}</View> : null}
                 </>
             ) : null}
         </>
     );
 }
 
-function WorkerRow({ worker, style, onLeave, roomy }: { worker: StageWorker; style: ViewStyle | null; onLeave: () => void; roomy: boolean }) {
+function WorkerRow({ worker, onLeave, roomy }: { worker: StageWorker; onLeave: () => void; roomy: boolean }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const zh = isZh();
@@ -480,28 +557,37 @@ function WorkerRow({ worker, style, onLeave, roomy }: { worker: StageWorker; sty
         }
     };
     return (
-        <View testID={`hub-pod-worker-${worker.sessionId}`} style={[{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 }, style]}>
-            <View style={{ width: 16, alignItems: 'center' }}><SessionStatusRing tone={worker.tone} size={13} /></View>
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    {worker.duty ? (
-                        <View style={{ flexShrink: 0, maxWidth: 96, paddingHorizontal: 6, borderRadius: uiRadius.tag, backgroundColor: colors.brandSoft }}>
-                            <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 17, color: colors.brandInk, ...Typography.default('semiBold') }}>{worker.duty}</Text>
-                        </View>
-                    ) : null}
-                    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: archived ? theme.colors.textSecondary : theme.colors.text, ...Typography.default('semiBold') }}>{worker.title}</Text>
+        <View testID={`hub-pod-worker-${worker.sessionId}`} {...data({ lmcHubRow: 'open' })} style={{ flexDirection: 'row', alignItems: 'center', borderRadius: 10, paddingRight: ROW_PAD }}>
+            {/* The row opens the worker; its other actions sit beside this button, never inside it. */}
+            <Pressable
+                testID={`hub-pod-open-${worker.sessionId}`}
+                interaction="none"
+                accessibilityRole="button"
+                accessibilityLabel={[copy.open, worker.duty, worker.title, copy[worker.state]].filter(Boolean).join(zh ? '，' : ', ')}
+                onPress={() => open(worker.sessionId)}
+                style={({ pressed }) => ({ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 7, paddingLeft: ROW_PAD, paddingRight: 6, borderRadius: 10, opacity: pressed ? 0.7 : 1 })}
+            >
+                <View style={{ width: 14, alignItems: 'center' }}><WorkerMark worker={worker} /></View>
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        {worker.duty ? (
+                            <View style={{ flexShrink: 0, maxWidth: 96, paddingHorizontal: 5, borderRadius: uiRadius.tag, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>
+                                <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 15, color: theme.colors.textSecondary, ...Typography.default() }}>{worker.duty}</Text>
+                            </View>
+                        ) : null}
+                        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: archived ? theme.colors.textSecondary : theme.colors.text, ...Typography.default('semiBold') }}>{worker.title}</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                        {worker.engine ? <ProviderIcon kind={worker.engine} size={12} /> : <Ionicons name="hardware-chip-outline" size={12} color={theme.colors.textSecondary} />}
+                        {/* The running time comes first, so a long model name can never cut it off. */}
+                        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
+                            {[copy[worker.state], running && worker.durationMs !== null ? formatElapsed(worker.durationMs) : null, worker.modelLabel || null].filter(Boolean).join(' · ')}
+                        </Text>
+                    </View>
                 </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                    {worker.engine ? <ProviderIcon kind={worker.engine} size={12} /> : <Ionicons name="hardware-chip-outline" size={12} color={theme.colors.textSecondary} />}
-                    {/* The running time comes first, so a long model name can never cut it off. */}
-                    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>
-                        {[copy[worker.state], running && worker.durationMs !== null ? formatElapsed(worker.durationMs) : null, worker.modelLabel || null].filter(Boolean).join(' · ')}
-                    </Text>
-                </View>
-            </View>
+            </Pressable>
             <View style={{ flexDirection: 'row', gap: 4 }}>
-                {canSplit ? <IconAction testID={`hub-pod-split-${worker.sessionId}`} icon="albums-outline" label={copy.split} onPress={() => split(worker.sessionId)} roomy={roomy} /> : null}
-                <IconAction testID={`hub-pod-open-${worker.sessionId}`} icon="arrow-forward-outline" label={copy.open} onPress={() => open(worker.sessionId)} roomy={roomy} />
+                {canSplit ? <RowReveal roomy={roomy}><IconAction testID={`hub-pod-split-${worker.sessionId}`} icon="albums-outline" label={copy.split} onPress={() => split(worker.sessionId)} roomy={roomy} /></RowReveal> : null}
                 {running && canStop ? <IconAction testID={`hub-pod-stop-${worker.sessionId}`} label={zh ? '停止' : 'Stop'} danger disabled={stopping} onPress={() => void stop()} roomy={roomy} /> : null}
             </View>
         </View>
@@ -582,11 +668,10 @@ async function saveRoutine(id: string, patch: RoutinePatch): Promise<boolean> {
 }
 
 function RoutinesSection({ routines, onLeave, roomy }: { routines: ScheduledRoutine[]; onLeave: () => void; roomy: boolean }) {
-    const divider = useDivider();
-    return <>{routines.map((routine, index) => <RoutineRow key={routine.id} routine={routine} style={divider(index)} onLeave={onLeave} roomy={roomy} />)}</>;
+    return <>{routines.map((routine) => <RoutineRow key={routine.id} routine={routine} onLeave={onLeave} roomy={roomy} />)}</>;
 }
 
-function RoutineRow({ routine, style, onLeave, roomy }: { routine: ScheduledRoutine; style: ViewStyle | null; onLeave: () => void; roomy: boolean }) {
+function RoutineRow({ routine, onLeave, roomy }: { routine: ScheduledRoutine; onLeave: () => void; roomy: boolean }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const tones = uiTones(theme);
@@ -642,13 +727,28 @@ function RoutineRow({ routine, style, onLeave, roomy }: { routine: ScheduledRout
         : failing ? routine.lastError || (zh ? '上次执行失败' : 'The last run failed')
             : routine.lastSummary || null;
     const modeLabel = routineModeLabel(routine, zh);
+    const openable = hasWorker && workerId ? workerId : null;
+    const heading = (
+        <>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+                <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: routine.enabled ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{routine.title}</Text>
+                {openable ? <Ionicons name="chevron-forward" size={12} color={colors.tertiary} /> : null}
+            </View>
+            <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{routineScheduleLabel(routine, now, zh)}</Text>
+        </>
+    );
     return (
-        <View testID={`hub-pod-routine-${routine.id}`} style={[{ gap: 6, paddingVertical: 8 }, style]}>
+        <View testID={`hub-pod-routine-${routine.id}`} {...data({ lmcHubRow: 'actions' })} style={{ gap: 6, paddingVertical: 7, paddingHorizontal: ROW_PAD }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                    <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: routine.enabled ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{routine.title}</Text>
-                    <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{routineScheduleLabel(routine, now, zh)}</Text>
-                </View>
+                {openable ? (
+                    <Pressable
+                        testID={`hub-pod-routine-open-${routine.id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={[copy.open, routine.title].join(zh ? '，' : ', ')}
+                        onPress={() => open(openable)}
+                        style={{ flex: 1, minWidth: 0, gap: 1, marginLeft: -6, paddingHorizontal: 6, paddingVertical: 2, marginVertical: -2, borderRadius: uiRadius.control }}
+                    >{heading}</Pressable>
+                ) : <View style={{ flex: 1, minWidth: 0, gap: 1 }}>{heading}</View>}
                 <Switch
                     testID={`hub-pod-routine-toggle-${routine.id}`}
                     accessibilityLabel={zh ? `启用 ${routine.title}` : `Enable ${routine.title}`}
@@ -670,17 +770,17 @@ function RoutineRow({ routine, style, onLeave, roomy }: { routine: ScheduledRout
                     {...touchTarget(roomy ? 30 : 24, 4)}
                     style={({ pressed }) => ({
                         flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4, height: roomy ? 30 : 24, paddingHorizontal: 8, borderRadius: uiRadius.pill,
-                        backgroundColor: isolated ? colors.brandSoft : tones.neutral.bg, opacity: busy || !canSwitchMode ? 0.55 : pressed ? 0.7 : 1,
+                        borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle, opacity: busy || !canSwitchMode ? 0.55 : pressed ? 0.7 : 1,
                     })}
                 >
-                    <Ionicons name={isolated ? 'git-branch-outline' : 'chatbubble-outline'} size={12} color={isolated ? colors.brandInk : theme.colors.textSecondary} />
-                    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 11, lineHeight: 16, color: isolated ? colors.brandInk : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{modeLabel}</Text>
-                    {canSwitchMode ? <Ionicons name="swap-horizontal-outline" size={12} color={isolated ? colors.brandInk : theme.colors.textSecondary} /> : null}
+                    <Ionicons name={isolated ? 'git-branch-outline' : 'chatbubble-outline'} size={12} color={theme.colors.textSecondary} />
+                    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{modeLabel}</Text>
+                    {canSwitchMode ? <Ionicons name="swap-horizontal-outline" size={12} color={colors.tertiary} /> : null}
                 </Pressable>
                 <View style={{ flex: 1 }} />
-                {hasWorker && workerId && canSplit ? <IconAction testID={`hub-pod-routine-split-${routine.id}`} icon="albums-outline" label={copy.split} onPress={() => split(workerId)} roomy={roomy} /> : null}
-                {hasWorker && workerId ? <IconAction testID={`hub-pod-routine-open-${routine.id}`} icon="arrow-forward-outline" label={copy.open} onPress={() => open(workerId)} roomy={roomy} /> : null}
-                <IconAction testID={`hub-pod-routine-run-${routine.id}`} icon="play-outline" label={zh ? '立即执行' : 'Run now'} disabled={busy || pending} onPress={() => void runNow()} roomy={roomy} />
+                {openable && canSplit ? <RowReveal roomy={roomy}><IconAction testID={`hub-pod-routine-split-${routine.id}`} icon="albums-outline" label={copy.split} onPress={() => split(openable)} roomy={roomy} /></RowReveal> : null}
+                {/* Lines the bare icon up with the switch above it. */}
+                <View style={{ marginRight: roomy ? -8 : -5 }}><IconAction testID={`hub-pod-routine-run-${routine.id}`} icon="play-outline" label={zh ? '立即执行' : 'Run now'} disabled={busy || pending} onPress={() => void runNow()} roomy={roomy} /></View>
             </View>
         </View>
     );

@@ -1,6 +1,6 @@
 /** The executive lounge: ask a question, read this week's issue, and see who is on duty. */
 import * as React from 'react';
-import { ActivityIndicator, ScrollView, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent, type TextInput } from 'react-native';
+import { ActivityIndicator, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent, type TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -21,6 +21,7 @@ import { AskCapsule, LoungeButton } from './loungeControls';
 import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, ProductionBand, StaffWall } from './LoungeSections';
 import { ProgressLine, installLoungeStyle, motionAllowed, play, useScrollProgress } from './loungeMotion';
 import { isWeb, isZh, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
+import { useDesktopPane } from '../desktopShell';
 import { useLoungeExit } from './ExecutiveLoungeExit';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
@@ -37,7 +38,8 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const zh = isZh();
     const router = useRouter();
     const insets = useSafeAreaInsets();
-    const { width: windowWidth } = useWindowDimensions();
+    // The page beside the rail or the open sidebar, which on a phone is the whole window.
+    const { width: windowWidth, desktop } = useDesktopPane();
     const account = useCurrentLmcAccount();
     const { overview, error } = useBriefings(account.canViewBriefings);
     const { ask, pending } = useExecutiveAsk();
@@ -117,7 +119,8 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                 <ProgressLine ref={progress.bar} testID="lounge-progress" color={c.ink} />
                 <View style={{ width: windowWidth - (windowWidth >= 700 ? 64 : 28), height: MASTHEAD, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                     <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                        <YulorLogo size={30} borderRadius={8} />
+                        {/* The rail or the sidebar already shows it right beside this one. */}
+                        {desktop ? null : <YulorLogo size={30} borderRadius={8} />}
                         <View style={{ flexShrink: 1, minWidth: 0 }}>
                             <Text accessibilityRole="header" numberOfLines={1} style={{ fontSize: 19, lineHeight: 26, color: c.ink, ...serif }}>{zh ? 'Yulor 阅览室' : 'Yulor Reading Room'}</Text>
                             {latest ? <Text numberOfLines={1} testID="lounge-folio" style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{number} · {latest.periodLabel}</Text> : null}
@@ -141,7 +144,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     ) : null}
                     <View style={{ flex: wide ? 1 : undefined, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 6 }}>
                         {overview.canManage && wide ? <LoungeButton testID="lounge-manage" size={38} label={zh ? '发布与管理' : 'Publish'} onPress={openPublisher} /> : null}
-                        <LoungeButton testID="lounge-history" size={38} label={zh ? '历史对话' : 'History'} onPress={openSessionDrawer} />
+                        {desktop ? null : <LoungeButton testID="lounge-history" size={38} label={zh ? '历史对话' : 'History'} onPress={openSessionDrawer} />}
                         <LoungeButton testID="lounge-exit" kind="outline" size={38} label={zh ? (windowWidth >= 700 ? '退出阅览' : '退出') : (windowWidth >= 700 ? 'Exit reading' : 'Exit')} onPress={exit} style={{ paddingHorizontal: wide ? 18 : 13 }} />
                     </View>
                 </View>

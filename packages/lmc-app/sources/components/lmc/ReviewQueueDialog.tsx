@@ -16,6 +16,7 @@ import { getSessionName } from '@/utils/sessionUtils';
 import { UtilityDialog } from './UtilityDialog';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { lmcColors } from './lmcColors';
+import { countOpenReviews } from './automationHub';
 
 type FilterTab = 'open' | 'resolved' | 'all';
 
@@ -49,7 +50,8 @@ function formatAge(ms: number): string {
     return `${Math.floor(hrs / 24)}d`;
 }
 
-export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
+/** The queue itself; the automation hub shows it as a tab and the dialog below on its own. */
+export const ReviewQueueContent = React.memo(function ReviewQueueContent({
     onClose,
 }: {
     onClose?: () => void;
@@ -88,10 +90,7 @@ export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
         });
     }, [items, lockedSet, tab]);
 
-    const openCount = React.useMemo(
-        () => items.filter((i) => i.status === 'open' && (!i.sessionId || !lockedSet.has(i.sessionId))).length,
-        [items, lockedSet],
-    );
+    const openCount = React.useMemo(() => countOpenReviews(items, lockedSessionIds), [items, lockedSessionIds]);
 
     const handleResolve = React.useCallback(async (id: string, status: 'approved' | 'dismissed') => {
         setBusyId(id);
@@ -130,13 +129,7 @@ export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
     ];
 
     return (
-        <UtilityDialog
-            title={t('lmc.workspace.reviewQueueTitle')}
-            onClose={onClose}
-            maxWidth={uiDialog.compactWidth}
-            testID="review-queue-dialog"
-        >
-            <View style={{ flex: 1, minHeight: 0, padding: 14, gap: 12 }}>
+            <View testID="review-queue-content" style={{ flex: 1, minHeight: 0, padding: 14, gap: 12 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         {tabs.map((entry) => {
@@ -390,6 +383,18 @@ export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({
                     </ScrollView>
                 )}
             </View>
+    );
+});
+
+export const ReviewQueueDialog = React.memo(function ReviewQueueDialog({ onClose }: { onClose?: () => void }) {
+    return (
+        <UtilityDialog
+            title={t('lmc.workspace.reviewQueueTitle')}
+            onClose={onClose}
+            maxWidth={uiDialog.compactWidth}
+            testID="review-queue-dialog"
+        >
+            <ReviewQueueContent onClose={onClose} />
         </UtilityDialog>
     );
 });

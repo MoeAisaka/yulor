@@ -18,6 +18,7 @@ import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { isSessionLocked, useLockedChatsStore } from '@/utils/lmc/lockedChats';
 import { getSessionName } from '@/utils/sessionUtils';
 import { engineKeyForSession } from '@/utils/lmc/deviceEngineGroups';
+import { compareStageWorkers } from '@/utils/lmc/hubOrchestrationNodes';
 import { isHubWorkerWorking } from '@/utils/lmc/hubWorkerActivity';
 import { describeLmcSessionStatus, formatElapsed, type LmcSessionTone } from '@/utils/lmc/sessionStatusLine';
 import { openSessionInSplitView } from '@/utils/lmc/splitPane';
@@ -39,9 +40,9 @@ export interface StageWorker {
     tone: LmcSessionTone;
     /** Running time while working, otherwise the last completed turn; null when not measured. */
     durationMs: number | null;
+    /** When the session last changed; workers in the same state are listed latest first. */
+    updatedAt: number;
 }
-
-const STATE_RANK: Record<StageWorkerState, number> = { attention: 0, working: 1, idle: 2, offline: 3, archived: 4 };
 
 /**
  * A session belongs to this hub when either side of the orchestration binding
@@ -111,8 +112,9 @@ export function collectStageWorkers(
             state,
             tone,
             durationMs,
+            updatedAt: session.updatedAt ?? 0,
         };
-    }).sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state]);
+    }).sort(compareStageWorkers);
 }
 
 export const HubWorkersStageTab = React.memo(function HubWorkersStageTab({ primarySessionId }: { primarySessionId: string }) {

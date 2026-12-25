@@ -253,9 +253,9 @@ describe('SidebarStageManager', () => {
         expect(stageStatusText({ ...line, tone: 'working', text: 'Goal' }, 'working')).toBe('Goal');
     });
 
-    it('is mounted for the collapsed desktop sidebar only, and moves nothing but opacity and transform', () => {
+    it('is not mounted beside the icon rail, and moves nothing but opacity and transform', () => {
         const navigator = readFileSync(resolve(__dirname, '../SidebarNavigator.tsx'), 'utf8');
-        expect(navigator).toMatch(/\{isDesktopLayout && !showSidebar && <SidebarStageManager /);
+        expect(navigator).not.toContain('<SidebarStageManager');
         const source = readFileSync(resolve(__dirname, 'SidebarStageManager.web.tsx'), 'utf8');
         expect(source).toContain('prefers-reduced-motion:reduce');
         expect(source).not.toMatch(/transition:[^;}]*(width|left|margin|all)/);
