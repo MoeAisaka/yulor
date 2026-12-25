@@ -3,7 +3,10 @@ FROM node:22 AS deps
 
 # Install build dependencies and gosu (used by docker-entrypoint.sh to drop root privileges)
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl gosu python3 ffmpeg make g++ build-essential && rm -rf /var/lib/apt/lists/*
-RUN corepack enable && corepack prepare pnpm@10.11.0 --activate
+# Keep the prepared pnpm in a shared, world-readable location so the unprivileged `node` user
+# can run `pnpm` without re-downloading from the network at container start.
+ENV COREPACK_HOME=/usr/local/share/corepack
+RUN corepack enable && corepack prepare pnpm@10.11.0 --activate && chmod -R a+rX "$COREPACK_HOME"
 
 WORKDIR /repo
 
@@ -62,11 +65,16 @@ COPY deploy/lmc/web /srv/web
 COPY deploy/lmc/docker-entrypoint.sh /usr/local/bin/yulor-entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/yulor-entrypoint.sh && chmod 0755 /usr/local/bin/yulor-entrypoint.sh \
     && mkdir -p /srv/data && chown -R node:node /srv/data \
-    && gosu node sh -c 'test -r /repo/packages/lmc-server/package.json && test -w /srv/data'
+    && gosu node sh -c 'test -r /repo/packages/lmc-server/package.json && test -w /srv/data' \
+    && gosu node pnpm --version >/dev/null
 
 ENV NODE_ENV=production
+ENV LMC_BIND_HOST=0.0.0.0
+ENV LMC_WEB_DIR=/srv/web
+ENV DATA_DIR=/srv/data
+ENV PORT=4193
 
-# The LMC center's default; compose publishes whatever PORT says.
+VOLUME ["/srv/data"]
 EXPOSE 4193
 
 WORKDIR /repo/packages/lmc-server
