@@ -424,16 +424,31 @@ export function computePointsTransferTax(amount: number, rate = DEFAULT_POINTS_T
     return Math.max(1, Math.ceil(Math.floor(amount) * rate));
 }
 
+export type HonorPointsLedgerKind =
+    | 'transfer'
+    | 'admin_grant'
+    | 'shop_redeem'
+    | 'personal_custom'
+    | 'workshop_royalty'
+    | 'shop_refund'
+    | 'royalty_clawback';
+
 export interface HonorPointsLedgerEntry {
     id: string;
     at: number;
-    kind: 'transfer' | 'admin_grant';
+    kind: HonorPointsLedgerKind;
+    direction?: 'in' | 'out';
+    amount?: number;
     actorId: string;
     fromAccountId?: string | null;
     toAccountId?: string | null;
     grossAmount: number;
     taxAmount: number;
     netAmount: number;
+    itemId?: string | null;
+    itemNameZh?: string | null;
+    itemNameEn?: string | null;
+    customSlot?: 'title' | 'banner' | 'bubble' | null;
     note?: string | null;
     actorName?: string | null;
     fromName?: string | null;
@@ -1274,8 +1289,11 @@ export async function transferHonorPoints(
     });
 }
 
-export async function fetchHonorPointsLedger(): Promise<HonorPointsLedgerResponse> {
-    return accountRequest<HonorPointsLedgerResponse>('/v1/lmc/honors/points/ledger', {
+export async function fetchHonorPointsLedger(limit?: number): Promise<HonorPointsLedgerResponse> {
+    const query = typeof limit === 'number' && Number.isFinite(limit) && limit >= 1
+        ? `?limit=${Math.min(100, Math.floor(limit))}`
+        : '';
+    return accountRequest<HonorPointsLedgerResponse>(`/v1/lmc/honors/points/ledger${query}`, {
         method: 'GET',
         signal: AbortSignal.timeout(15_000),
     });

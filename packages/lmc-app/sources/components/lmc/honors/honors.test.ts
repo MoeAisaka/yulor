@@ -51,8 +51,8 @@ vi.mock('@/sync/apiHonors', async (load) => ({
     fetchHonorPointsLedger: points.ledger,
 }));
 vi.mock('../settings/settingsPrimitives', () => ({
-    SettingsBadge: 'SettingsBadge', SettingsButton: 'SettingsButton', SettingsCard: 'SettingsCard',
-    useSettingsTokens: () => ({ theme: { colors: { text: 'black', textSecondary: 'gray' } }, tones: { danger: { fg: 'crimson' }, accent: { fg: 'navy', bg: 'aliceblue' }, success: { fg: 'green' } }, radius: { control: 8, pill: 999 }, border: 'silver', inputBg: 'white' }),
+    SettingsBadge: 'SettingsBadge', SettingsButton: 'SettingsButton', SettingsCard: 'SettingsCard', SettingsSegmentedControl: 'SettingsSegmentedControl',
+    useSettingsTokens: () => ({ theme: { colors: { text: 'black', textSecondary: 'gray' } }, tones: { danger: { fg: 'crimson' }, accent: { fg: 'navy', bg: 'aliceblue' }, success: { fg: 'green' } }, radius: { card: 12, control: 8, pill: 999 }, cardBg: 'whitesmoke', border: 'silver', inputBg: 'white' }),
 }));
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn() }));
 vi.mock('../christmasSkinArt', () => ({ resolveSvgFactory: () => (tag: string, props: any, ...children: any[]) => React.createElement(tag, props, ...children) }));
@@ -101,7 +101,7 @@ import { MyWorkshopPanel, WorkshopReviewQueue, workshopRoyaltyTerms, workshopTot
 import { honorCopy } from './honorCopy';
 import { MemberMiniProfileCard } from './MemberMiniProfileCard';
 import { HonorNameBadge, ProfileBannerHeader, ProfileHonorBlock } from './LeaderboardHonors';
-import { GIFT_CONFIRM_TIMEOUT_MS, giftProblem, parsePoints, pointsText, PointsTransferDialog, wasRefused } from './PointsTransfer';
+import { GIFT_CONFIRM_TIMEOUT_MS, giftProblem, parsePoints, PointsLedgerDialog, pointsText, PointsTransferDialog, resolveLedgerRow, wasRefused } from './PointsTransfer';
 import { awaitsWorkshopReview, revisionInReview, VersionChip, withWorkshopSnapshot, WorkshopVersionsDialog } from './WorkshopVersions';
 import { computePointsTransferTax, DEFAULT_POINTS_TRANSFER_RULES } from '@/sync/apiHonors';
 
@@ -1271,5 +1271,78 @@ describe('points transfer', () => {
         expect(line('in')).toMatch(/^From Al \| .* \| \+95$/);
         expect(line('in')).not.toContain('fee');
         expect(line('grant')).toMatch(/^Granted by admins \| .* \| \+500$/);
+        await ui.press('points-transfer-open-ledger');
+        expect(spies.show.mock.lastCall![0].component).toBe(PointsLedgerDialog);
+    });
+
+    it('resolves all seven statement kinds in both English and Chinese', () => {
+        const en = honorCopy(false);
+        const zh = honorCopy(true);
+        const base = { id: 'e', at: 1_766_000_000_000, actorId: 'x', grossAmount: 300, taxAmount: 0, netAmount: 300 };
+        expect(resolveLedgerRow({ ...base, kind: 'admin_grant', amount: 1000, direction: 'in' }, 'me', en, false)).toMatchObject({ direction: 'in', amount: 1000, title: 'Granted by admins' });
+        expect(resolveLedgerRow({ ...base, kind: 'shop_redeem', direction: 'out', amount: 300, itemNameZh: '小狐狸', itemNameEn: 'Little Fox' }, 'me', zh, true)).toMatchObject({ direction: 'out', amount: 300, title: '兑换「小狐狸」' });
+        expect(resolveLedgerRow({ ...base, kind: 'shop_redeem', direction: 'out', amount: 300, itemNameZh: '小狐狸', itemNameEn: 'Little Fox' }, 'me', en, false)).toMatchObject({ direction: 'out', amount: 300, title: 'Redeemed "Little Fox"' });
+        expect(resolveLedgerRow({ ...base, kind: 'personal_custom', direction: 'out', amount: 1000, customSlot: 'title' }, 'me', zh, true)).toMatchObject({ direction: 'out', amount: 1000, title: '个人定制 · 专属称号' });
+        expect(resolveLedgerRow({ ...base, kind: 'personal_custom', direction: 'out', amount: 1000, customSlot: 'banner' }, 'me', en, false)).toMatchObject({ direction: 'out', amount: 1000, title: 'Personal custom · Banner' });
+        expect(resolveLedgerRow({ ...base, kind: 'personal_custom', direction: 'out', amount: 1000, customSlot: 'bubble' }, 'me', zh, true)).toMatchObject({ direction: 'out', amount: 1000, title: '个人定制 · 消息气泡' });
+        expect(resolveLedgerRow({ ...base, kind: 'workshop_royalty', direction: 'in', amount: 60, itemNameZh: '猫耳框', itemNameEn: 'Cat Frame', fromName: 'Bo' }, 'me', en, false)).toMatchObject({ direction: 'in', amount: 60, title: 'Workshop royalty · "Cat Frame"', detail: 'Redeemed by Bo' });
+        expect(resolveLedgerRow({ ...base, kind: 'shop_refund', direction: 'in', amount: 300, itemNameZh: '旧框', itemNameEn: 'Old Frame' }, 'me', zh, true)).toMatchObject({ direction: 'in', amount: 300, title: '下架退款 · 「旧框」' });
+        expect(resolveLedgerRow({ ...base, kind: 'royalty_clawback', direction: 'out', amount: 60, itemNameZh: '旧框', itemNameEn: 'Old Frame' }, 'me', en, false)).toMatchObject({ direction: 'out', amount: 60, title: 'Royalty clawback · "Old Frame"' });
+        expect(resolveLedgerRow({ ...base, kind: 'transfer', fromAccountId: 'me', toAccountId: 'bo', toName: 'Bo', grossAmount: 200, taxAmount: 10, netAmount: 190 }, 'me', en, false)).toMatchObject({ direction: 'out', amount: 200, detail: '10 fee included' });
+    });
+
+    it('renders the full PointsLedgerDialog with wallet chips, All/Income/Spent filters, and error retry', async () => {
+        const entry = (id: string, extra: object) => ({ id, at: 1_766_000_000_000, actorId: 'x', grossAmount: 100, taxAmount: 0, netAmount: 100, ...extra });
+        const wallet = { earnedPoints: 2000, bonusPoints: 1000, royaltyPoints: 60, transferInPoints: 95, spentPoints: 300, transferOutPoints: 100, availablePoints: 2755 };
+        points.ledger.mockResolvedValue({
+            wallet,
+            entries: [
+                entry('grant', { kind: 'admin_grant', direction: 'in', amount: 1000 }),
+                entry('royalty', { kind: 'workshop_royalty', direction: 'in', amount: 60, itemNameEn: 'Fox Frame', fromName: 'Bo' }),
+                entry('buy', { kind: 'shop_redeem', direction: 'out', amount: 300, itemNameEn: 'Star Frame' }),
+                entry('custom', { kind: 'personal_custom', direction: 'out', amount: 1000, customSlot: 'title', note: 'Skywalker' }),
+            ],
+        });
+        const tree = render(React.createElement(PointsLedgerDialog, { onClose: vi.fn() }));
+        await settle();
+        expect(points.ledger).toHaveBeenCalledWith(100);
+        expect(text(byId(tree, 'points-ledger-available')[0])).toBe('2755');
+        for (const chip of ['earned', 'bonus', 'royalty', 'received', 'spent', 'sent']) {
+            expect(byId(tree, `points-ledger-chip-${chip}`)).toHaveLength(1);
+        }
+        const rowIds = () => tree.root.findAll((n: any) => typeof n.type === 'string' && /^points-ledger-(grant|royalty|buy|custom)$/.test(n.props.testID ?? '')).map((n: any) => n.props.testID);
+        expect(rowIds()).toEqual(['points-ledger-grant', 'points-ledger-royalty', 'points-ledger-buy', 'points-ledger-custom']);
+        const filter = byId(tree, 'points-ledger-filter')[0];
+        act(() => filter.props.onChange('in'));
+        expect(rowIds()).toEqual(['points-ledger-grant', 'points-ledger-royalty']);
+        act(() => filter.props.onChange('out'));
+        expect(rowIds()).toEqual(['points-ledger-buy', 'points-ledger-custom']);
+
+        // Failure shows retry and recovers cleanly.
+        points.ledger.mockRejectedValueOnce(new Error('offline'));
+        const failed = render(React.createElement(PointsLedgerDialog, { onClose: vi.fn() }));
+        await settle();
+        expect(byId(failed, 'points-ledger-retry')).toHaveLength(1);
+        await act(async () => { await byId(failed, 'points-ledger-retry')[0].props.onPress(); });
+        expect(byId(failed, 'points-ledger-retry')).toHaveLength(0);
+        expect(byId(failed, 'points-ledger-buy')).toHaveLength(1);
+    });
+
+    it('aligns inline HonorTitleBadge sm and HonorBadgePill on the exact 22px height scale', () => {
+        const smTitle = render(React.createElement(HonorTitleBadge, { titleId: 'title:member_custom', label: 'Oracle', size: 'sm' }));
+        const smStyle = smTitle.root.findByType('View').props.style;
+        expect(smStyle).toMatchObject({ minHeight: 22, borderRadius: 6 });
+        expect(smStyle.boxShadow).toBeUndefined();
+        const smText = smTitle.root.findByType('Text').props.style;
+        expect(smText).toMatchObject({ fontSize: 11, lineHeight: 16 });
+
+        const mdTitle = render(React.createElement(HonorTitleBadge, { titleId: 'title:member_custom', label: 'Oracle', size: 'md' }));
+        const mdStyle = mdTitle.root.findByType('View').props.style;
+        expect(mdStyle).toMatchObject({ minHeight: 34, borderRadius: 11 });
+        expect(mdStyle.boxShadow).toContain('inset');
+
+        const pill = render(React.createElement(HonorBadgePill, { look: { id: 'p', icon: 'ribbon', metal: 'gold' } as any, label: 'MVP' }));
+        const pillStyle = pill.root.findByType('View').props.style;
+        expect(pillStyle).toMatchObject({ height: 22, paddingLeft: 3, paddingRight: 8 });
     });
 });

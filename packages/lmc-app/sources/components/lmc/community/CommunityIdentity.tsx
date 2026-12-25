@@ -145,7 +145,7 @@ export function CommunityAuthorHero({ accountId, name, department, meta }: { acc
                         <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{meta}</Text>
                     </View>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                        <Cosmetics accountId={accountId} titleSize="md" badges={3} />
+                        <Cosmetics accountId={accountId} titleSize="sm" badges={3} />
                     </View>
                 </View>
             </View>

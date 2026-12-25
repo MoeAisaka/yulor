@@ -2041,4 +2041,104 @@ describe('honors catalog, store, and routes', () => {
 
         await app.close();
     });
+
+    it('aggregates full points statement (grants, transfers, shop redemptions, personal custom, workshop royalties, refunds and clawbacks) with strict member privacy', async () => {
+        const app = createApp();
+        await app.ready();
+        // Grant 2,000 bonus pts to Alice and Bob
+        const grant = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/points/grant',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { accountIds: ['acct_alice', 'acct_bob'], amount: 2000, note: '初始体验积分' },
+        });
+        expect(grant.statusCode).toBe(200);
+
+        // Alice submits and gets a workshop title approved (cost 300, royalty 20% = 60)
+        const submit = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/workshop/items',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { kind: 'title', nameZh: '流水测试称号', nameEn: 'Ledger Test Title', badgeTextZh: '账本达人', badgeTextEn: 'Ledger Pro' },
+        });
+        expect(submit.statusCode).toBe(200);
+        const wsItem = submit.json().item;
+        const approve = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(wsItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve', expectedUpdatedAt: wsItem.updatedAt },
+        });
+        expect(approve.statusCode).toBe(200);
+
+        // Bob redeems Alice's workshop title (-300 for Bob, +60 royalty for Alice) and buys a personal custom title (-1000)
+        const redeem = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/redeem',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { itemId: wsItem.id },
+        });
+        expect(redeem.statusCode).toBe(200);
+
+        const customTitle = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { text: '财务官' },
+        });
+        expect(customTitle.statusCode).toBe(200);
+
+        // Helper: verify earnedPoints + signed statement rows reconcile to wallet.availablePoints
+        const signedSum = (entries: Array<{ direction: 'in' | 'out'; amount: number }>) =>
+            entries.reduce((sum, e) => sum + (e.direction === 'in' ? e.amount : -e.amount), 0);
+
+        // Check Alice's statement BEFORE delete: admin_grant (+2000) + workshop_royalty (+60 from Bob); NEVER free creator grant or Bob's personal custom
+        const aliceRes = await app.inject({ method: 'GET', url: '/v1/lmc/honors/points/ledger?limit=20', headers: { authorization: 'Bearer acct_alice' } });
+        expect(aliceRes.statusCode).toBe(200);
+        const aliceKinds = aliceRes.json().entries.map((e: any) => `${e.kind}:${e.direction}:${e.amount}`);
+        expect(aliceKinds).toContain('admin_grant:in:2000');
+        expect(aliceKinds).toContain('workshop_royalty:in:60');
+        expect(aliceRes.json().entries.some((e: any) => e.kind === 'shop_redeem' || e.kind === 'personal_custom')).toBe(false);
+        const royaltyRow = aliceRes.json().entries.find((e: any) => e.kind === 'workshop_royalty');
+        expect(royaltyRow).toMatchObject({ itemNameZh: '流水测试称号', fromName: 'Bob Chen' });
+        expect(aliceRes.json().wallet.earnedPoints + signedSum(aliceRes.json().entries)).toBe(aliceRes.json().wallet.availablePoints);
+
+        // Check Bob's statement BEFORE delete: admin_grant (+2000), shop_redeem (-300), personal_custom (-1000)
+        // Personal custom rows must NOT leak internal English audit codes ('created' / 'replaced')
+        const bobRes = await app.inject({ method: 'GET', url: '/v1/lmc/honors/points/ledger', headers: { authorization: 'Bearer acct_bob' } });
+        expect(bobRes.statusCode).toBe(200);
+        const bobKinds = bobRes.json().entries.map((e: any) => `${e.kind}:${e.direction}:${e.amount}`);
+        expect(bobKinds).toContain('admin_grant:in:2000');
+        expect(bobKinds).toContain('shop_redeem:out:300');
+        expect(bobKinds).toContain('personal_custom:out:1000');
+        const bobCustomRow = bobRes.json().entries.find((e: any) => e.kind === 'personal_custom');
+        expect(bobCustomRow).toMatchObject({ customSlot: 'title' });
+        expect(bobCustomRow.note).toBeUndefined();
+        expect(bobRes.json().wallet.earnedPoints + signedSum(bobRes.json().entries)).toBe(bobRes.json().wallet.availablePoints);
+
+        // Admin deletes workshop item -> original shop_redeem / workshop_royalty rows are preserved alongside shop_refund (+300) and royalty_clawback (-60)
+        const del = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(wsItem.id)}`,
+            headers: { authorization: 'Bearer acct_admin' },
+        });
+        expect(del.statusCode).toBe(200);
+
+        const bobAfter = await app.inject({ method: 'GET', url: '/v1/lmc/honors/points/ledger', headers: { authorization: 'Bearer acct_bob' } });
+        expect(bobAfter.json().entries.some((e: any) => e.kind === 'shop_redeem' && e.direction === 'out' && e.amount === 300 && e.itemNameZh === '流水测试称号')).toBe(true);
+        expect(bobAfter.json().entries.some((e: any) => e.kind === 'shop_refund' && e.direction === 'in' && e.amount === 300 && e.itemNameZh === '流水测试称号')).toBe(true);
+        expect(bobAfter.json().wallet.earnedPoints + signedSum(bobAfter.json().entries)).toBe(bobAfter.json().wallet.availablePoints);
+
+        const aliceAfter = await app.inject({ method: 'GET', url: '/v1/lmc/honors/points/ledger', headers: { authorization: 'Bearer acct_alice' } });
+        expect(aliceAfter.json().entries.some((e: any) => e.kind === 'workshop_royalty' && e.direction === 'in' && e.amount === 60 && e.itemNameZh === '流水测试称号')).toBe(true);
+        expect(aliceAfter.json().entries.some((e: any) => e.kind === 'royalty_clawback' && e.direction === 'out' && e.amount === 60 && e.itemNameZh === '流水测试称号')).toBe(true);
+        expect(aliceAfter.json().wallet.earnedPoints + signedSum(aliceAfter.json().entries)).toBe(aliceAfter.json().wallet.availablePoints);
+
+        // Cara (not granted) sees empty statement
+        const caraRes = await app.inject({ method: 'GET', url: '/v1/lmc/honors/points/ledger', headers: { authorization: 'Bearer acct_cara' } });
+        expect(caraRes.statusCode).toBe(200);
+        expect(caraRes.json().entries).toHaveLength(0);
+
+        await app.close();
+    });
 });

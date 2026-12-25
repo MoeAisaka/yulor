@@ -267,10 +267,21 @@ export interface StoredCustomShopItem {
     pendingRevision?: StoredWorkshopPendingRevision | null;
 }
 
+export type PersonalCustomSlot = 'title' | 'banner' | 'bubble';
+export type StoredPointsLedgerKind =
+    | 'transfer'
+    | 'admin_grant'
+    | 'shop_refund'
+    | 'royalty_clawback'
+    | 'shop_redeem'
+    | 'workshop_royalty'
+    | 'personal_custom';
+export type MemberPointsStatementKind = StoredPointsLedgerKind;
+
 export interface StoredPointsLedgerEntry {
     id: string;
     at: number;
-    kind: 'transfer' | 'admin_grant';
+    kind: StoredPointsLedgerKind;
     actorId: string;
     fromAccountId?: string | null;
     toAccountId?: string | null;
@@ -278,6 +289,29 @@ export interface StoredPointsLedgerEntry {
     grossAmount: number;
     taxAmount: number;
     netAmount: number;
+    itemId?: string | null;
+    itemNameZh?: string | null;
+    itemNameEn?: string | null;
+    customSlot?: PersonalCustomSlot | null;
+    note?: string | null;
+}
+
+export interface MemberPointsStatementEntry {
+    id: string;
+    at: number;
+    kind: MemberPointsStatementKind;
+    direction: 'in' | 'out';
+    amount: number;
+    actorId: string;
+    fromAccountId?: string | null;
+    toAccountId?: string | null;
+    grossAmount: number;
+    taxAmount: number;
+    netAmount: number;
+    itemId?: string | null;
+    itemNameZh?: string | null;
+    itemNameEn?: string | null;
+    customSlot?: PersonalCustomSlot | null;
     note?: string | null;
 }
 
@@ -381,7 +415,7 @@ export interface WorkshopRoyaltyEvent {
 }
 
 const MAX_AUDIT_LOG = 500;
-const MAX_POINTS_LEDGER = 500;
+const MAX_POINTS_LEDGER = 5000;
 const DISABLED_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig> = {
     leaderboardEnabled: false,
     excludeAdminsFromLeaderboard: true,
@@ -1149,12 +1183,26 @@ function readStrict(): StoredHonorsFile {
         for (const rawEntry of parsed.pointsLedger) {
             if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
             const e = rawEntry as Record<string, unknown>;
-            const kind = e.kind === 'transfer' || e.kind === 'admin_grant' ? e.kind : null;
+            const kind: StoredPointsLedgerKind | null = (
+                e.kind === 'transfer'
+                || e.kind === 'admin_grant'
+                || e.kind === 'shop_refund'
+                || e.kind === 'royalty_clawback'
+                || e.kind === 'shop_redeem'
+                || e.kind === 'workshop_royalty'
+                || e.kind === 'personal_custom'
+            ) ? e.kind : null;
             if (!kind || typeof e.id !== 'string' || !e.id.trim() || typeof e.actorId !== 'string' || !e.actorId.trim()) continue;
             const grossAmount = typeof e.grossAmount === 'number' && Number.isFinite(e.grossAmount) && e.grossAmount > 0 ? Math.floor(e.grossAmount) : 0;
             const taxAmount = typeof e.taxAmount === 'number' && Number.isFinite(e.taxAmount) && e.taxAmount >= 0 ? Math.floor(e.taxAmount) : 0;
             const netAmount = typeof e.netAmount === 'number' && Number.isFinite(e.netAmount) && e.netAmount >= 0 ? Math.floor(e.netAmount) : Math.max(0, grossAmount - taxAmount);
             if (grossAmount <= 0) continue;
+            const itemId = typeof e.itemId === 'string' && e.itemId.trim() ? e.itemId.trim().slice(0, 120) : undefined;
+            const itemNameZh = typeof e.itemNameZh === 'string' && cleanHonorText(e.itemNameZh, 80) ? cleanHonorText(e.itemNameZh, 80) : undefined;
+            const itemNameEn = typeof e.itemNameEn === 'string' && cleanHonorText(e.itemNameEn, 80) ? cleanHonorText(e.itemNameEn, 80) : undefined;
+            const customSlot: PersonalCustomSlot | undefined = (e.customSlot === 'title' || e.customSlot === 'banner' || e.customSlot === 'bubble')
+                ? e.customSlot
+                : undefined;
             cleanLedger.push({
                 id: e.id.trim(),
                 at: typeof e.at === 'number' && Number.isFinite(e.at) && e.at >= 0 ? Math.floor(e.at) : 0,
@@ -1166,6 +1214,10 @@ function readStrict(): StoredHonorsFile {
                 grossAmount,
                 taxAmount,
                 netAmount,
+                ...(itemId ? { itemId } : {}),
+                ...(itemNameZh ? { itemNameZh } : {}),
+                ...(itemNameEn ? { itemNameEn } : {}),
+                ...(customSlot ? { customSlot } : {}),
                 ...(typeof e.note === 'string' && cleanHonorText(e.note, 120) ? { note: cleanHonorText(e.note, 120) } : {}),
             });
         }
@@ -1931,6 +1983,18 @@ export const honorStore = {
             record.cosmetics.titleId = CUSTOM_MEMBER_TITLE_ID;
         }
         next.members[input.accountId] = record;
+        next.pointsLedger.push({
+            id: `ptl_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            kind: 'personal_custom',
+            actorId: input.accountId,
+            fromAccountId: input.accountId,
+            grossAmount: CUSTOM_MEMBER_TITLE_COST,
+            taxAmount: 0,
+            netAmount: CUSTOM_MEMBER_TITLE_COST,
+            customSlot: 'title',
+        });
+        if (next.pointsLedger.length > MAX_POINTS_LEDGER) next.pointsLedger = next.pointsLedger.slice(-MAX_POINTS_LEDGER);
         next.auditLog.push({
             id: `aud_${randomUUID().slice(0, 12)}`,
             at: input.nowMs,
@@ -1993,6 +2057,18 @@ export const honorStore = {
             record.cosmetics.bannerId = CUSTOM_MEMBER_BANNER_ID;
         }
         next.members[input.accountId] = record;
+        next.pointsLedger.push({
+            id: `ptl_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            kind: 'personal_custom',
+            actorId: input.accountId,
+            fromAccountId: input.accountId,
+            grossAmount: CUSTOM_MEMBER_BANNER_COST,
+            taxAmount: 0,
+            netAmount: CUSTOM_MEMBER_BANNER_COST,
+            customSlot: 'banner',
+        });
+        if (next.pointsLedger.length > MAX_POINTS_LEDGER) next.pointsLedger = next.pointsLedger.slice(-MAX_POINTS_LEDGER);
         next.auditLog.push({
             id: `aud_${randomUUID().slice(0, 12)}`,
             at: input.nowMs,
@@ -2106,6 +2182,18 @@ export const honorStore = {
             record.cosmetics.bubbleId = CUSTOM_MEMBER_BUBBLE_ID;
         }
         next.members[input.accountId] = record;
+        next.pointsLedger.push({
+            id: `ptl_${randomUUID().slice(0, 12)}`,
+            at: input.nowMs,
+            kind: 'personal_custom',
+            actorId: input.accountId,
+            fromAccountId: input.accountId,
+            grossAmount: CUSTOM_MEMBER_BUBBLE_COST,
+            taxAmount: 0,
+            netAmount: CUSTOM_MEMBER_BUBBLE_COST,
+            customSlot: 'bubble',
+        });
+        if (next.pointsLedger.length > MAX_POINTS_LEDGER) next.pointsLedger = next.pointsLedger.slice(-MAX_POINTS_LEDGER);
         next.auditLog.push({
             id: `aud_${randomUUID().slice(0, 12)}`,
             at: input.nowMs,
@@ -2561,13 +2649,57 @@ export const honorStore = {
         let refundedOwners = 0;
         let clawedBackRoyalty = 0;
         const royaltyClawbackByCreator = new Map<string, number>();
-        for (const record of Object.values(next.members)) {
+        for (const [memberId, record] of Object.entries(next.members)) {
             const owned = record.redeemedItems[input.itemId];
             if (owned) {
                 const paidCost = Math.max(0, Math.floor(owned.cost || 0));
-                if (paidCost > 0) refundedOwners += 1;
+                if (paidCost > 0 && !owned.isCreatorGrant) {
+                    refundedOwners += 1;
+                    // Preserve the original purchase row before removing redeemedItems so statements stay balanced.
+                    next.pointsLedger.push({
+                        id: `ptl_${randomUUID().slice(0, 12)}`,
+                        at: owned.redeemedAt,
+                        kind: 'shop_redeem',
+                        actorId: memberId,
+                        fromAccountId: memberId,
+                        grossAmount: paidCost,
+                        taxAmount: 0,
+                        netAmount: paidCost,
+                        itemId: current.id,
+                        itemNameZh: current.nameZh,
+                        itemNameEn: current.nameEn,
+                    });
+                    next.pointsLedger.push({
+                        id: `ptl_${randomUUID().slice(0, 12)}`,
+                        at: input.nowMs,
+                        kind: 'shop_refund',
+                        actorId: input.actorId,
+                        toAccountId: memberId,
+                        grossAmount: paidCost,
+                        taxAmount: 0,
+                        netAmount: paidCost,
+                        itemId: current.id,
+                        itemNameZh: current.nameZh,
+                        itemNameEn: current.nameEn,
+                    });
+                }
                 if (owned.royaltyPaid && owned.royaltyPaid > 0 && owned.royaltyRecipientId) {
                     const amt = Math.floor(owned.royaltyPaid);
+                    // Preserve the original creator royalty row before removing redeemedItems.
+                    next.pointsLedger.push({
+                        id: `ptl_${randomUUID().slice(0, 12)}`,
+                        at: owned.redeemedAt,
+                        kind: 'workshop_royalty',
+                        actorId: memberId,
+                        fromAccountId: memberId,
+                        toAccountId: owned.royaltyRecipientId,
+                        grossAmount: amt,
+                        taxAmount: 0,
+                        netAmount: amt,
+                        itemId: current.id,
+                        itemNameZh: current.nameZh,
+                        itemNameEn: current.nameEn,
+                    });
                     royaltyClawbackByCreator.set(
                         owned.royaltyRecipientId,
                         (royaltyClawbackByCreator.get(owned.royaltyRecipientId) ?? 0) + amt,
@@ -2593,7 +2725,23 @@ export const honorStore = {
             const actualClawback = Math.min(prevRoyalty, clawback);
             creatorRec.royaltyPoints = prevRoyalty - actualClawback;
             clawedBackRoyalty += actualClawback;
+            if (actualClawback > 0) {
+                next.pointsLedger.push({
+                    id: `ptl_${randomUUID().slice(0, 12)}`,
+                    at: input.nowMs,
+                    kind: 'royalty_clawback',
+                    actorId: input.actorId,
+                    fromAccountId: creatorId,
+                    grossAmount: actualClawback,
+                    taxAmount: 0,
+                    netAmount: actualClawback,
+                    itemId: current.id,
+                    itemNameZh: current.nameZh,
+                    itemNameEn: current.nameEn,
+                });
+            }
         }
+        if (next.pointsLedger.length > MAX_POINTS_LEDGER) next.pointsLedger = next.pointsLedger.slice(-MAX_POINTS_LEDGER);
         next.auditLog.push({
             id: `aud_${randomUUID().slice(0, 12)}`,
             at: input.nowMs,
@@ -3576,21 +3724,297 @@ export const honorStore = {
         };
     },
 
-    listMemberPointsLedger(accountId: string, limit = 30): StoredPointsLedgerEntry[] {
+    listMemberPointsLedger(accountId: string, limit = 50): MemberPointsStatementEntry[] {
         const state = readForDisplay();
         const cap = Math.max(1, Math.min(100, Math.floor(limit)));
-        const out: StoredPointsLedgerEntry[] = [];
-        for (let i = state.pointsLedger.length - 1; i >= 0 && out.length < cap; i--) {
-            const ev = state.pointsLedger[i];
-            if (
-                ev.fromAccountId === accountId
-                || ev.toAccountId === accountId
-                || (ev.kind === 'admin_grant' && Array.isArray(ev.targetAccountIds) && ev.targetAccountIds.includes(accountId))
-            ) {
-                out.push(ev);
+        const out: MemberPointsStatementEntry[] = [];
+        const allShopItems = buildShopItemMap(listAllShopItems(state));
+        const resolveItemNames = (itemId: string): { itemNameZh: string | null; itemNameEn: string | null } => {
+            const custom = state.customShopItems[itemId];
+            if (custom) return { itemNameZh: custom.nameZh || null, itemNameEn: custom.nameEn || null };
+            const def = allShopItems.get(itemId);
+            if (def) return { itemNameZh: def.nameZh || null, itemNameEn: def.nameEn || null };
+            return { itemNameZh: null, itemNameEn: null };
+        };
+
+        // 1. Explicit ledger events (transfers, admin grants, refunds, royalty clawbacks,
+        //    archived pre-delete shop redemptions/royalties, and persisted personal custom purchases).
+        const seenShopRedeem = new Set<string>();
+        const seenWorkshopRoyalty = new Set<string>();
+        const seenCustomLedger = new Set<string>();
+        const customSlotsSeen = new Set<PersonalCustomSlot>();
+        for (const ev of state.pointsLedger) {
+            if (ev.kind === 'transfer') {
+                if (ev.fromAccountId === accountId) {
+                    out.push({
+                        id: ev.id,
+                        at: ev.at,
+                        kind: 'transfer',
+                        direction: 'out',
+                        amount: ev.grossAmount,
+                        actorId: ev.actorId,
+                        fromAccountId: ev.fromAccountId,
+                        toAccountId: ev.toAccountId ?? null,
+                        grossAmount: ev.grossAmount,
+                        taxAmount: ev.taxAmount,
+                        netAmount: ev.netAmount,
+                        ...(ev.note ? { note: ev.note } : {}),
+                    });
+                } else if (ev.toAccountId === accountId) {
+                    out.push({
+                        id: ev.id,
+                        at: ev.at,
+                        kind: 'transfer',
+                        direction: 'in',
+                        amount: ev.netAmount,
+                        actorId: ev.actorId,
+                        fromAccountId: ev.fromAccountId ?? null,
+                        toAccountId: ev.toAccountId,
+                        grossAmount: ev.grossAmount,
+                        taxAmount: ev.taxAmount,
+                        netAmount: ev.netAmount,
+                        ...(ev.note ? { note: ev.note } : {}),
+                    });
+                }
+            } else if (ev.kind === 'admin_grant' && Array.isArray(ev.targetAccountIds) && ev.targetAccountIds.includes(accountId)) {
+                out.push({
+                    id: ev.id,
+                    at: ev.at,
+                    kind: 'admin_grant',
+                    direction: 'in',
+                    amount: ev.netAmount,
+                    actorId: ev.actorId,
+                    toAccountId: accountId,
+                    grossAmount: ev.grossAmount,
+                    taxAmount: 0,
+                    netAmount: ev.netAmount,
+                    ...(ev.note ? { note: ev.note } : {}),
+                });
+            } else if (ev.kind === 'shop_refund' && ev.toAccountId === accountId) {
+                const fallbackNames = ev.itemId ? resolveItemNames(ev.itemId) : { itemNameZh: null, itemNameEn: null };
+                out.push({
+                    id: ev.id,
+                    at: ev.at,
+                    kind: 'shop_refund',
+                    direction: 'in',
+                    amount: ev.netAmount,
+                    actorId: ev.actorId,
+                    toAccountId: accountId,
+                    grossAmount: ev.grossAmount,
+                    taxAmount: 0,
+                    netAmount: ev.netAmount,
+                    itemId: ev.itemId ?? null,
+                    itemNameZh: ev.itemNameZh ?? fallbackNames.itemNameZh,
+                    itemNameEn: ev.itemNameEn ?? fallbackNames.itemNameEn,
+                    ...(ev.note ? { note: ev.note } : {}),
+                });
+            } else if (ev.kind === 'royalty_clawback' && ev.fromAccountId === accountId) {
+                const fallbackNames = ev.itemId ? resolveItemNames(ev.itemId) : { itemNameZh: null, itemNameEn: null };
+                out.push({
+                    id: ev.id,
+                    at: ev.at,
+                    kind: 'royalty_clawback',
+                    direction: 'out',
+                    amount: ev.grossAmount,
+                    actorId: ev.actorId,
+                    fromAccountId: accountId,
+                    grossAmount: ev.grossAmount,
+                    taxAmount: 0,
+                    netAmount: ev.netAmount,
+                    itemId: ev.itemId ?? null,
+                    itemNameZh: ev.itemNameZh ?? fallbackNames.itemNameZh,
+                    itemNameEn: ev.itemNameEn ?? fallbackNames.itemNameEn,
+                    ...(ev.note ? { note: ev.note } : {}),
+                });
+            } else if (ev.kind === 'shop_redeem' && ev.fromAccountId === accountId) {
+                const fallbackNames = ev.itemId ? resolveItemNames(ev.itemId) : { itemNameZh: null, itemNameEn: null };
+                if (ev.itemId) seenShopRedeem.add(`${ev.itemId}:${ev.at}`);
+                out.push({
+                    id: ev.id,
+                    at: ev.at,
+                    kind: 'shop_redeem',
+                    direction: 'out',
+                    amount: ev.grossAmount,
+                    actorId: accountId,
+                    fromAccountId: accountId,
+                    grossAmount: ev.grossAmount,
+                    taxAmount: 0,
+                    netAmount: ev.netAmount,
+                    itemId: ev.itemId ?? null,
+                    itemNameZh: ev.itemNameZh ?? fallbackNames.itemNameZh,
+                    itemNameEn: ev.itemNameEn ?? fallbackNames.itemNameEn,
+                    ...(ev.note ? { note: ev.note } : {}),
+                });
+            } else if (ev.kind === 'workshop_royalty' && ev.toAccountId === accountId) {
+                const fallbackNames = ev.itemId ? resolveItemNames(ev.itemId) : { itemNameZh: null, itemNameEn: null };
+                const buyerId = ev.fromAccountId ?? ev.actorId;
+                if (ev.itemId) seenWorkshopRoyalty.add(`${ev.itemId}:${buyerId}:${ev.at}`);
+                out.push({
+                    id: ev.id,
+                    at: ev.at,
+                    kind: 'workshop_royalty',
+                    direction: 'in',
+                    amount: ev.netAmount,
+                    actorId: buyerId,
+                    fromAccountId: buyerId,
+                    toAccountId: accountId,
+                    grossAmount: ev.grossAmount,
+                    taxAmount: 0,
+                    netAmount: ev.netAmount,
+                    itemId: ev.itemId ?? null,
+                    itemNameZh: ev.itemNameZh ?? fallbackNames.itemNameZh,
+                    itemNameEn: ev.itemNameEn ?? fallbackNames.itemNameEn,
+                    ...(ev.note ? { note: ev.note } : {}),
+                });
+            } else if (ev.kind === 'personal_custom' && ev.fromAccountId === accountId && ev.customSlot) {
+                seenCustomLedger.add(`${ev.customSlot}:${ev.at}`);
+                customSlotsSeen.add(ev.customSlot);
+                out.push({
+                    id: ev.id,
+                    at: ev.at,
+                    kind: 'personal_custom',
+                    direction: 'out',
+                    amount: ev.grossAmount,
+                    actorId: accountId,
+                    fromAccountId: accountId,
+                    grossAmount: ev.grossAmount,
+                    taxAmount: 0,
+                    netAmount: ev.netAmount,
+                    customSlot: ev.customSlot,
+                    ...(ev.note ? { note: ev.note } : {}),
+                });
             }
         }
-        return out;
+
+        // 2. Member's own active paid shop redemptions (exclude free creator grants and already-archived ledger rows).
+        const selfRecord = state.members[accountId];
+        if (selfRecord) {
+            for (const [itemId, owned] of Object.entries(selfRecord.redeemedItems)) {
+                const paidCost = Math.max(0, Math.floor(owned.cost || 0));
+                if (paidCost <= 0 || owned.isCreatorGrant) continue;
+                if (seenShopRedeem.has(`${itemId}:${owned.redeemedAt}`)) continue;
+                const names = resolveItemNames(itemId);
+                out.push({
+                    id: `redeem:${itemId}:${owned.redeemedAt}`,
+                    at: owned.redeemedAt,
+                    kind: 'shop_redeem',
+                    direction: 'out',
+                    amount: paidCost,
+                    actorId: accountId,
+                    fromAccountId: accountId,
+                    grossAmount: paidCost,
+                    taxAmount: 0,
+                    netAmount: paidCost,
+                    itemId,
+                    itemNameZh: names.itemNameZh,
+                    itemNameEn: names.itemNameEn,
+                });
+            }
+        }
+
+        // 3. Creator royalties received from other members' active paid redemptions.
+        for (const [buyerId, buyerRecord] of Object.entries(state.members)) {
+            if (buyerId === accountId) continue;
+            for (const [itemId, owned] of Object.entries(buyerRecord.redeemedItems)) {
+                const royaltyPaid = Math.max(0, Math.floor(owned.royaltyPaid ?? 0));
+                if (royaltyPaid <= 0 || owned.royaltyRecipientId !== accountId) continue;
+                if (seenWorkshopRoyalty.has(`${itemId}:${buyerId}:${owned.redeemedAt}`)) continue;
+                const names = resolveItemNames(itemId);
+                out.push({
+                    id: `royalty:${itemId}:${buyerId}:${owned.redeemedAt}`,
+                    at: owned.redeemedAt,
+                    kind: 'workshop_royalty',
+                    direction: 'in',
+                    amount: royaltyPaid,
+                    actorId: buyerId,
+                    fromAccountId: buyerId,
+                    toAccountId: accountId,
+                    grossAmount: royaltyPaid,
+                    taxAmount: 0,
+                    netAmount: royaltyPaid,
+                    itemId,
+                    itemNameZh: names.itemNameZh,
+                    itemNameEn: names.itemNameEn,
+                });
+            }
+        }
+
+        // 4. Legacy personal custom cosmetic purchases (title / banner / bubble) from auditLog
+        //    (only for historical records created before personal_custom was written to pointsLedger).
+        for (const ev of state.auditLog) {
+            if (ev.actorId !== accountId) continue;
+            let customSlot: PersonalCustomSlot | null = null;
+            let cost = 0;
+            if (ev.action === 'redeem_custom_title') { customSlot = 'title'; cost = CUSTOM_MEMBER_TITLE_COST; }
+            else if (ev.action === 'redeem_custom_banner') { customSlot = 'banner'; cost = CUSTOM_MEMBER_BANNER_COST; }
+            else if (ev.action === 'redeem_custom_bubble') { customSlot = 'bubble'; cost = CUSTOM_MEMBER_BUBBLE_COST; }
+            if (!customSlot || cost <= 0) continue;
+            if (seenCustomLedger.has(`${customSlot}:${ev.at}`)) continue;
+            customSlotsSeen.add(customSlot);
+            out.push({
+                id: `custom:${ev.id}`,
+                at: ev.at,
+                kind: 'personal_custom',
+                direction: 'out',
+                amount: cost,
+                actorId: accountId,
+                fromAccountId: accountId,
+                grossAmount: cost,
+                taxAmount: 0,
+                netAmount: cost,
+                customSlot,
+            });
+        }
+        if (selfRecord) {
+            if (selfRecord.customTitle?.text && !customSlotsSeen.has('title')) {
+                out.push({
+                    id: `custom:title:${selfRecord.customTitle.updatedAt}`,
+                    at: selfRecord.customTitle.updatedAt,
+                    kind: 'personal_custom',
+                    direction: 'out',
+                    amount: CUSTOM_MEMBER_TITLE_COST,
+                    actorId: accountId,
+                    fromAccountId: accountId,
+                    grossAmount: CUSTOM_MEMBER_TITLE_COST,
+                    taxAmount: 0,
+                    netAmount: CUSTOM_MEMBER_TITLE_COST,
+                    customSlot: 'title',
+                });
+            }
+            if (selfRecord.customBanner?.assetFileName && !customSlotsSeen.has('banner')) {
+                out.push({
+                    id: `custom:banner:${selfRecord.customBanner.updatedAt}`,
+                    at: selfRecord.customBanner.updatedAt,
+                    kind: 'personal_custom',
+                    direction: 'out',
+                    amount: CUSTOM_MEMBER_BANNER_COST,
+                    actorId: accountId,
+                    fromAccountId: accountId,
+                    grossAmount: CUSTOM_MEMBER_BANNER_COST,
+                    taxAmount: 0,
+                    netAmount: CUSTOM_MEMBER_BANNER_COST,
+                    customSlot: 'banner',
+                });
+            }
+            if ((selfRecord.customBubble?.assetFileName || selfRecord.customBubble?.stickerAssetFileName) && !customSlotsSeen.has('bubble')) {
+                out.push({
+                    id: `custom:bubble:${selfRecord.customBubble.updatedAt}`,
+                    at: selfRecord.customBubble.updatedAt,
+                    kind: 'personal_custom',
+                    direction: 'out',
+                    amount: CUSTOM_MEMBER_BUBBLE_COST,
+                    actorId: accountId,
+                    fromAccountId: accountId,
+                    grossAmount: CUSTOM_MEMBER_BUBBLE_COST,
+                    taxAmount: 0,
+                    netAmount: CUSTOM_MEMBER_BUBBLE_COST,
+                    customSlot: 'bubble',
+                });
+            }
+        }
+
+        out.sort((a, b) => (b.at - a.at) || b.id.localeCompare(a.id));
+        return out.slice(0, cap);
     },
 
     setBuiltinShopItemHidden(input: { actorId: string; itemId: string; hidden: boolean; nowMs: number }): { itemId: string; hidden: boolean } {

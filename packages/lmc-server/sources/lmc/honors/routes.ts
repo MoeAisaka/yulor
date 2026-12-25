@@ -1464,18 +1464,26 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
         /** Points Ledger: signed-in member's recent point transfers and admin grants (Web/Device only; never exposes other grant recipients). */
         scope.get('/v1/lmc/honors/points/ledger', async (req) => {
             const actor = await requireAuth(req, ['web', 'device']);
+            const rawLimit = Number((req.query as { limit?: unknown } | undefined)?.limit);
+            const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(100, Math.floor(rawLimit)) : 50;
             const members = await deps.listMembers();
             const nameById = new Map(members.map((m) => [m.id, m.displayName]));
-            const entries = honorStore.listMemberPointsLedger(actor.id, 30).map((ev) => ({
+            const entries = honorStore.listMemberPointsLedger(actor.id, limit).map((ev) => ({
                 id: ev.id,
                 at: ev.at,
                 kind: ev.kind,
+                direction: ev.direction,
+                amount: ev.amount,
                 actorId: ev.actorId,
                 ...(ev.fromAccountId ? { fromAccountId: ev.fromAccountId } : {}),
                 ...(ev.toAccountId ? { toAccountId: ev.toAccountId } : {}),
                 grossAmount: ev.grossAmount,
                 taxAmount: ev.taxAmount,
                 netAmount: ev.netAmount,
+                ...(ev.itemId ? { itemId: ev.itemId } : {}),
+                ...(ev.itemNameZh ? { itemNameZh: ev.itemNameZh } : {}),
+                ...(ev.itemNameEn ? { itemNameEn: ev.itemNameEn } : {}),
+                ...(ev.customSlot ? { customSlot: ev.customSlot } : {}),
                 ...(ev.note ? { note: ev.note } : {}),
                 actorName: nameById.get(ev.actorId) ?? null,
                 fromName: ev.fromAccountId ? (nameById.get(ev.fromAccountId) ?? null) : null,

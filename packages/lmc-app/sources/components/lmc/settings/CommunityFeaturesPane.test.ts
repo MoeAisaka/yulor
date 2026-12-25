@@ -5,7 +5,7 @@ import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ store: null as any }));
-const spies = vi.hoisted(() => ({ save: vi.fn(), buy: vi.fn(), select: vi.fn(), profile: vi.fn(), pickAvatar: vi.fn(), gift: vi.fn() }));
+const spies = vi.hoisted(() => ({ save: vi.fn(), buy: vi.fn(), select: vi.fn(), profile: vi.fn(), pickAvatar: vi.fn(), gift: vi.fn(), ledger: vi.fn() }));
 const upload = vi.hoisted(() => ({ busy: false }));
 vi.mock('./useAccountAvatarUpload', () => ({ useAccountAvatarUpload: () => ({ busy: upload.busy, pickAvatar: spies.pickAvatar, removeAvatar: vi.fn(), save: vi.fn() }) }));
 
@@ -55,7 +55,7 @@ vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge'
 vi.mock('../honors/UserMessageBubbleShell', () => ({ UserMessageBubbleShell: 'BubbleShell' }));
 vi.mock('../honors/PersonalCustomShop', () => ({ PersonalCustomShop: 'PersonalCustomShop' }));
 vi.mock('../honors/MemberIdentityChip', () => ({ openMemberMiniProfile: spies.profile }));
-vi.mock('../honors/PointsTransfer', () => ({ openPointsTransfer: spies.gift }));
+vi.mock('../honors/PointsTransfer', () => ({ openPointsTransfer: spies.gift, openPointsLedger: spies.ledger }));
 vi.mock('../honors/WorkshopVersions', () => ({ VersionChip: 'VersionChip' }));
 vi.mock('../honors/WorkshopPanels', () => ({ MyWorkshopPanel: 'MyWorkshopPanel' }));
 vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview', illustratedPreviewFit: (_id: string, height: number, preferred: number) => ({ size: Math.min(preferred, Math.floor(height / 2.3)), shift: 4 }) }));
@@ -277,12 +277,16 @@ describe('CommunityFeaturesPane', () => {
             expect(pills({})).toEqual([]);
             expect(pills({ bonusPoints: 0, transferInPoints: 0, transferOutPoints: 0 })).toEqual([]);
             expect(pills({ bonusPoints: 500, transferInPoints: 95, transferOutPoints: 100 })).toEqual(['Granted by admins +500', 'Gifts received +95', 'Gifts sent −100']);
-            // A server without transfers offers no button that could only fail.
-            expect(byId(withWorkshop(), 'community-wallet-gift')).toHaveLength(0);
+            // Points history is always available beside the wallet, even without transfers.
+            const plain = withWorkshop();
+            expect(byId(plain, 'community-wallet-gift')).toHaveLength(0);
+            act(() => byId(plain, 'community-wallet-ledger')[0].props.onPress());
+            expect(spies.ledger).toHaveBeenCalledTimes(1);
             state.store = { ...state.store, myHonors: { ...honors(), transferRules: { minAmount: 20, maxAmount: 50000, taxRate: 0.05 } } };
             const gifting = render('shop');
             act(() => byId(gifting, 'community-wallet-gift')[0].props.onPress());
             expect(spies.gift).toHaveBeenCalledTimes(1);
+            expect(byId(gifting, 'community-wallet-ledger')).toHaveLength(1);
         });
 
         it('puts the version chip on workshop cards only', () => {

@@ -36,7 +36,7 @@ import { PersonalCustomShop, type PersonalCustomKind } from '../honors/PersonalC
 import { takeRequestedCommunityTab } from '../honors/communityTabRequest';
 import { openMemberMiniProfile } from '../honors/MemberIdentityChip';
 import { MyWorkshopPanel } from '../honors/WorkshopPanels';
-import { openPointsTransfer } from '../honors/PointsTransfer';
+import { openPointsLedger, openPointsTransfer } from '../honors/PointsTransfer';
 import { VersionChip } from '../honors/WorkshopVersions';
 import { ShopItemPreview } from '../honors/ShopItemPreview';
 import { UserMessageBubbleShell } from '../honors/UserMessageBubbleShell';
@@ -604,11 +604,12 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                         {sources.map(([key, tone, icon, points, label]) => <SettingsBadge key={key} testID={`community-wallet-${key}`} tone={tone} icon={icon} label={label(points)} />)}
                     </View>
                 ) : null}
-                {myHonors.transferRules ? (
-                    <View style={{ flexDirection: 'row' }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <SettingsButton testID="community-wallet-ledger" size="sm" icon="receipt-outline" label={copy.ledgerButton} onPress={() => openPointsLedger()} />
+                    {myHonors.transferRules ? (
                         <SettingsButton testID="community-wallet-gift" size="sm" icon="gift-outline" label={copy.giftPoints} onPress={() => openPointsTransfer()} />
-                    </View>
-                ) : null}
+                    ) : null}
+                </View>
                 <Text style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>{copy.walletNote}</Text>
             </SettingsCard>
             <SettingsSegmentedControl

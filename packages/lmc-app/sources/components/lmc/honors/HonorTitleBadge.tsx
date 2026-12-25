@@ -170,7 +170,7 @@ function motif(h: SvgFactory, key: TitlePlaqueKey, colors: TitlePlaqueInk, size:
 }
 
 const SIZES = {
-    sm: { height: 24, art: 16, pad: 8, radius: 8, font: { fontSize: 12, lineHeight: 16 } },
+    sm: { height: 22, art: 14, pad: 7, radius: 6, font: { fontSize: 11, lineHeight: 16 } },
     md: { height: 34, art: 22, pad: 12, radius: 11, font: { fontSize: 14, lineHeight: 20 } },
 } as const;
 
@@ -218,12 +218,12 @@ export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, la
                 overflow: 'hidden',
                 ...(web ? ({
                     backgroundImage: `linear-gradient(120deg, ${colors.from}, ${colors.to})`,
-                    boxShadow: key === 'custom' || key === 'achievement' || key === 'banned' ? `inset 0 0 0 1px ${colors.accent}` : undefined,
+                    boxShadow: size === 'md' && (key === 'custom' || key === 'achievement' || key === 'banned') ? `inset 0 0 0 1px ${colors.accent}` : undefined,
                 } as object) : null),
             }}
         >
             {h ? (
-                <View pointerEvents="none" style={{ position: 'absolute', right: -box.art * 0.35, top: (box.height - box.art * 2.1) / 2, opacity: 0.16 }}>
+                <View pointerEvents="none" style={{ position: 'absolute', right: -box.art * 0.35, top: (box.height - box.art * 2.1) / 2, opacity: size === 'sm' ? 0.1 : 0.16 }}>
                     {motif(h, key, colors, box.art * 2.1)}
                 </View>
             ) : null}

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated, Easing, Platform, ScrollView, TextInput, View } from 'react-native';
+import { ActivityIndicator, Animated, Easing, Platform, ScrollView, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { BusySlot } from '@/components/ui/BusySlot';
@@ -16,7 +16,7 @@ import {
     type PointsTransferRules,
 } from '@/sync/apiHonors';
 import { refreshMyHonors, useHonorDirectory } from '@/sync/useMemberHonors';
-import { SettingsButton, useSettingsTokens } from '../settings/settingsPrimitives';
+import { SettingsBadge, SettingsButton, SettingsSegmentedControl, useSettingsTokens } from '../settings/settingsPrimitives';
 import { showToast } from '../Toast';
 import { UtilityDialog } from '../UtilityDialog';
 import { honorCopy, honorZh, type HonorCopy } from './honorCopy';
@@ -49,6 +49,192 @@ export function openPointsTransfer() {
     Modal.show({ component: PointsTransferDialog, props: {}, animateExit: true });
 }
 
+export function openPointsLedger() {
+    Modal.show({ component: PointsLedgerDialog, props: {}, animateExit: true });
+}
+
+export type PointsLedgerFilter = 'all' | 'in' | 'out';
+
+export function resolveLedgerRow(entry: HonorPointsLedgerEntry, selfId: string | null, copy: HonorCopy, zh: boolean): {
+    direction: 'in' | 'out';
+    amount: number;
+    icon: React.ComponentProps<typeof Ionicons>['name'];
+    title: string;
+    detail: string | null;
+} {
+    const itemName = (zh ? entry.itemNameZh || entry.itemNameEn : entry.itemNameEn || entry.itemNameZh) || null;
+    if (entry.kind === 'admin_grant') {
+        return {
+            direction: 'in',
+            amount: entry.amount ?? entry.netAmount,
+            icon: 'ribbon-outline',
+            title: copy.ledgerGrant,
+            detail: null,
+        };
+    }
+    if (entry.kind === 'shop_redeem') {
+        return {
+            direction: 'out',
+            amount: entry.amount ?? entry.grossAmount,
+            icon: 'bag-handle-outline',
+            title: itemName ? copy.ledgerShopRedeem(itemName) : copy.ledgerShopRedeemGeneric,
+            detail: null,
+        };
+    }
+    if (entry.kind === 'personal_custom') {
+        const title = entry.customSlot === 'banner'
+            ? copy.ledgerCustomBanner
+            : entry.customSlot === 'bubble'
+                ? copy.ledgerCustomBubble
+                : copy.ledgerCustomTitle;
+        return {
+            direction: 'out',
+            amount: entry.amount ?? entry.grossAmount,
+            icon: 'color-palette-outline',
+            title,
+            detail: null,
+        };
+    }
+    if (entry.kind === 'workshop_royalty') {
+        return {
+            direction: 'in',
+            amount: entry.amount ?? entry.netAmount,
+            icon: 'sparkles-outline',
+            title: itemName ? copy.ledgerWorkshopRoyalty(itemName) : copy.ledgerWorkshopRoyaltyGeneric,
+            detail: entry.fromName ? copy.ledgerRoyaltyBuyer(entry.fromName) : null,
+        };
+    }
+    if (entry.kind === 'shop_refund') {
+        return {
+            direction: 'in',
+            amount: entry.amount ?? entry.netAmount,
+            icon: 'return-up-back-outline',
+            title: itemName ? copy.ledgerShopRefund(itemName) : copy.ledgerShopRefundGeneric,
+            detail: null,
+        };
+    }
+    if (entry.kind === 'royalty_clawback') {
+        return {
+            direction: 'out',
+            amount: entry.amount ?? entry.grossAmount,
+            icon: 'remove-circle-outline',
+            title: itemName ? copy.ledgerRoyaltyClawback(itemName) : copy.ledgerRoyaltyClawbackGeneric,
+            detail: null,
+        };
+    }
+    const sent = entry.direction ? entry.direction === 'out' : entry.fromAccountId === selfId;
+    return {
+        direction: sent ? 'out' : 'in',
+        amount: entry.amount ?? (sent ? entry.grossAmount : entry.netAmount),
+        icon: sent ? 'arrow-up-outline' : 'arrow-down-outline',
+        title: sent
+            ? copy.ledgerSent(entry.toName || copy.versionUnknownActor)
+            : copy.ledgerReceived(entry.fromName || copy.versionUnknownActor),
+        detail: sent && entry.taxAmount > 0 ? copy.ledgerFee(entry.taxAmount) : null,
+    };
+}
+
+/**
+ * Full standalone Points Statement dialog: shows how available points are composed across ladder
+ * earnings, admin grants, creator royalties, gifts, shop redemptions, and refunds, with All /
+ * Income / Spent filters.
+ */
+export function PointsLedgerDialog({ onClose }: { onClose?: () => void }) {
+    const tokens = useSettingsTokens();
+    const { colors } = tokens.theme;
+    const zh = honorZh();
+    const copy = honorCopy(zh);
+    const { myHonors, directory } = useHonorDirectory();
+    const selfId = myHonors?.accountId ?? directory?.viewer.accountId ?? null;
+    const [wallet, setWallet] = React.useState(myHonors?.wallet ?? null);
+    const [entries, setEntries] = React.useState<HonorPointsLedgerEntry[] | null>(null);
+    const [failed, setFailed] = React.useState(false);
+    const [filter, setFilter] = React.useState<PointsLedgerFilter>('all');
+    const mounted = React.useRef(true);
+    React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    React.useEffect(() => { if (myHonors?.wallet) setWallet(myHonors.wallet); }, [myHonors?.wallet]);
+
+    const load = React.useCallback(async () => {
+        try {
+            const next = await fetchHonorPointsLedger(100);
+            if (mounted.current) {
+                setEntries(next.entries);
+                setWallet(next.wallet);
+                setFailed(false);
+            }
+        } catch {
+            if (mounted.current) setFailed(true);
+        }
+    }, []);
+    React.useEffect(() => { void load(); void refreshMyHonors(); }, [load]);
+
+    const activeWallet = wallet ?? myHonors?.wallet ?? { earnedPoints: 0, spentPoints: 0, availablePoints: 0 };
+    const chips = ([
+        ['earned', 'neutral', 'trophy-outline', activeWallet.earnedPoints ?? 0, copy.ledgerEarnedChip],
+        ['bonus', 'accent', 'ribbon-outline', activeWallet.bonusPoints ?? 0, copy.bonusPill],
+        ['royalty', 'success', 'sparkles-outline', activeWallet.royaltyPoints ?? 0, copy.royaltyPill],
+        ['received', 'neutral', 'gift-outline', activeWallet.transferInPoints ?? 0, copy.receivedPill],
+        ['spent', 'neutral', 'bag-handle-outline', activeWallet.spentPoints ?? 0, copy.ledgerSpentChip],
+        ['sent', 'neutral', 'arrow-up-outline', activeWallet.transferOutPoints ?? 0, copy.sentPill],
+    ] as const).filter(([, , , pts]) => pts > 0);
+
+    const visibleEntries = React.useMemo(() => {
+        if (!entries) return null;
+        if (filter === 'all') return entries;
+        return entries.filter((entry) => resolveLedgerRow(entry, selfId, copy, zh).direction === filter);
+    }, [entries, filter, selfId, copy, zh]);
+
+    const meta = { fontSize: 12, lineHeight: 16, color: colors.textSecondary, ...Typography.default() };
+    return (
+        <UtilityDialog title={copy.ledgerTitle} onClose={onClose} maxWidth={520} fitContent testID="points-ledger-dialog">
+            <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
+                <View style={{ padding: 12, borderRadius: tokens.radius.card, borderWidth: 1, borderColor: tokens.border, backgroundColor: tokens.cardBg, gap: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
+                        <Text style={meta}>{copy.availablePoints}</Text>
+                        <Text testID="points-ledger-available" style={{ fontSize: 22, lineHeight: 28, color: colors.text, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>
+                            {activeWallet.availablePoints}
+                        </Text>
+                    </View>
+                    {chips.length > 0 ? (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {chips.map(([key, tone, icon, pts, fmt]) => (
+                                <SettingsBadge key={key} testID={`points-ledger-chip-${key}`} tone={tone} icon={icon} label={fmt(pts)} />
+                            ))}
+                        </View>
+                    ) : null}
+                    <Text style={meta}>{copy.ledgerFormulaNote}</Text>
+                </View>
+
+                <SettingsSegmentedControl
+                    testID="points-ledger-filter"
+                    testIDPrefix="points-ledger-filter"
+                    size="sm"
+                    value={filter}
+                    onChange={setFilter}
+                    options={[
+                        { value: 'all', label: copy.ledgerFilterAll },
+                        { value: 'in', label: copy.ledgerFilterIn },
+                        { value: 'out', label: copy.ledgerFilterOut },
+                    ]}
+                />
+
+                <View testID="points-ledger-list" style={{ gap: 10 }}>
+                    {entries === null && !failed ? (
+                        <View testID="points-ledger-loading" style={{ paddingVertical: 14, alignItems: 'center' }}>
+                            <ActivityIndicator size="small" color={colors.textSecondary} />
+                        </View>
+                    ) : null}
+                    {failed ? <View style={{ flexDirection: 'row' }}><SettingsButton testID="points-ledger-retry" size="sm" label={copy.retry} onPress={() => { void load(); }} /></View> : null}
+                    {visibleEntries && visibleEntries.length === 0 ? (
+                        <Text testID="points-ledger-empty" style={meta}>{filter === 'all' ? copy.ledgerEmpty : copy.ledgerFilterEmpty}</Text>
+                    ) : null}
+                    {visibleEntries?.map((entry) => <LedgerRow key={entry.id} entry={entry} selfId={selfId} copy={copy} zh={zh} />)}
+                </View>
+            </ScrollView>
+        </UtilityDialog>
+    );
+}
+
 /**
  * Give points to a teammate: who, how much, what the fee leaves them, and the recent gifts and
  * grants. A gift cannot be undone, so sending asks twice.
@@ -77,7 +263,7 @@ export function PointsTransferDialog({ onClose }: { onClose?: () => void }) {
 
     const loadLedger = React.useCallback(async () => {
         try {
-            const next = await fetchHonorPointsLedger();
+            const next = await fetchHonorPointsLedger(8);
             if (mounted.current) { setLedger(next.entries); setLedgerFailed(false); }
         } catch {
             if (mounted.current) setLedgerFailed(true);
@@ -212,10 +398,13 @@ export function PointsTransferDialog({ onClose }: { onClose?: () => void }) {
                     </View>
                 </View>
                 <View testID="points-transfer-ledger" style={{ gap: 8, paddingTop: 12, borderTopWidth: 1, borderTopColor: tokens.border }}>
-                    <Text style={label}>{copy.ledger}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <Text style={label}>{copy.ledger}</Text>
+                        <SettingsButton testID="points-transfer-open-ledger" size="sm" variant="ghost" label={copy.ledgerViewAll} onPress={() => openPointsLedger()} />
+                    </View>
                     {ledgerFailed ? <View style={{ flexDirection: 'row' }}><SettingsButton testID="points-transfer-ledger-retry" size="sm" label={copy.retry} onPress={() => { void loadLedger(); }} /></View> : null}
                     {ledger && ledger.length === 0 ? <Text testID="points-transfer-ledger-empty" style={meta}>{copy.ledgerEmpty}</Text> : null}
-                    {ledger?.map((entry) => <LedgerRow key={entry.id} entry={entry} selfId={selfId} copy={copy} zh={zh} />)}
+                    {ledger?.slice(0, 8).map((entry) => <LedgerRow key={entry.id} entry={entry} selfId={selfId} copy={copy} zh={zh} />)}
                 </View>
             </ScrollView>
         </UtilityDialog>
@@ -364,21 +553,19 @@ function ConfirmGiftButton({
 function LedgerRow({ entry, selfId, copy, zh }: { entry: HonorPointsLedgerEntry; selfId: string | null; copy: HonorCopy; zh: boolean }) {
     const tokens = useSettingsTokens();
     const { colors } = tokens.theme;
-    const sent = entry.kind === 'transfer' && entry.fromAccountId === selfId;
-    const title = entry.kind === 'admin_grant' ? copy.ledgerGrant
-        : sent ? copy.ledgerSent(entry.toName || copy.versionUnknownActor)
-            : copy.ledgerReceived(entry.fromName || copy.versionUnknownActor);
+    const row = resolveLedgerRow(entry, selfId, copy, zh);
+    const isOut = row.direction === 'out';
     const time = new Date(entry.at).toLocaleString(zh ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const meta = { fontSize: 12, lineHeight: 16, color: colors.textSecondary, ...Typography.default() };
     return (
         <View testID={`points-ledger-${entry.id}`} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
-            <Ionicons name={entry.kind === 'admin_grant' ? 'ribbon-outline' : sent ? 'arrow-up-outline' : 'arrow-down-outline'} size={14} color={colors.textSecondary} style={{ marginTop: 2 }} />
+            <Ionicons name={row.icon} size={14} color={colors.textSecondary} style={{ marginTop: 2 }} />
             <View style={{ flex: 1, minWidth: 0 }}>
-                <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: colors.text, ...Typography.default() }}>{title}</Text>
-                <Text numberOfLines={2} style={meta}>{[time, sent && entry.taxAmount > 0 ? copy.ledgerFee(entry.taxAmount) : null, entry.note].filter(Boolean).join(' · ')}</Text>
+                <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: colors.text, ...Typography.default() }}>{row.title}</Text>
+                <Text numberOfLines={2} style={meta}>{[time, row.detail, entry.note].filter(Boolean).join(' · ')}</Text>
             </View>
-            <Text style={{ fontSize: 13, lineHeight: 18, color: sent ? colors.text : tokens.tones.success.fg, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>
-                {sent ? `−${entry.grossAmount}` : `+${entry.netAmount}`}
+            <Text style={{ fontSize: 13, lineHeight: 18, color: isOut ? colors.text : tokens.tones.success.fg, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>
+                {isOut ? `−${row.amount}` : `+${row.amount}`}
             </Text>
         </View>
     );

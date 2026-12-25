@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.146 — 积分赠送原地红底二次确认与 5 秒倒数进度条",
+  "latestTitle": "Yulor 2.10.147 — 积分全量收支明细账单与行内称号/勋章 22px 标尺统一",
   "entries": [
+    {
+      "title": "Yulor 2.10.147 — 积分全量收支明细账单与行内称号/勋章 22px 标尺统一",
+      "summary": "2026-12-25 · 补齐成员呼声最高的完整积分收支账单并精修社区头栏行内称号与勋章比例（`lmc-server` + `lmc-app` 同步更新，零 Agent CLI 改动与零数据库迁移）：（1）独立「积分收支明细」全量账单（服务端 + 前端）：扩展 `GET /v1/lmc/honors/points/ledger` 聚合天梯发分/管理员发放、成员互赠/收到、积分商店兑换、个人定制（专属称号/名片背景/消息气泡）、创意工坊创作者分成、商品下架退款及分成冲回全部 7 类积分变动事件，并严格屏蔽他人账户与敏感元数据；积分商店钱包旁新增常驻「积分明细」入口，支持按「全部 / 收入 / 支出」筛选并完整展示可用积分构成；（2）统一行内称号与勋章 22px 视觉标尺（`lmc-app`）：将社区帖子详情头栏的专属称号由 34px 商店预览规格切换为 `sm` 行内规格，并将 `HonorTitleBadge sm` 与 `HonorBadgePill` 精准校准为同高 22px、11px 字号与克制单层细描边，消除并排时的尺寸割裂感，同时保留积分商城独立预览卡的 34px 展示规格。",
+      "markdown": "- **全量 7 类积分收支账单（`lmc-server/sources/lmc/honors/{store,routes,honors.spec}.ts` + `lmc-app/sources/{sync/apiHonors.ts,components/lmc/{honors/{PointsTransfer,honorCopy,honors.test}.*,settings/{CommunityFeaturesPane,CommunityFeaturesPane.test}.*}}`）**：\n  - 服务端 `listMemberPointsLedger` 合并显式积分流水（管理员发放、成员互赠、下架退款与分成冲回）、已付费商城兑换、创作者工坊分成收益及个人定制消耗记录，支持 `?limit`（最高 100 条）并严守成员隐私边界。\n  - 前端积分商店钱包操作栏新增独立「积分明细」按钮（同步在赠送弹窗底部补齐「查看全部」跳转），打开独立「积分收支明细」弹窗展示钱包构成明细、`全部 / 收入 / 支出` 分段筛选与失败重试。\n- **行内称号与勋章 22px 标尺统一（`lmc-app/sources/components/lmc/{community/{CommunityIdentity,community.test}.*,honors/{HonorTitleBadge,HonorBadgePill}.*}`）**：\n  - 将 `CommunityAuthorHero` 的行内称号切换为 `titleSize=\"sm\"`，并把 `HonorTitleBadge sm` 与 `HonorBadgePill` 统一至 22px 等高、11px 字体与单层细边，移除小尺寸称号内层双线重描边并调柔底纹透明度，保持 `md`（34px）专用于商城与定制预览。\n- **验证**：`lmc-server`（`tsc --noEmit` + 14 项全量荣誉与 7 类账单单测）、`lmc-app`（`tsc --noEmit` + 荣誉/社区/设置/排版/性能守卫单测）、独立跨模型 Code Review 与隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.146 — 积分赠送原地红底二次确认与 5 秒倒数进度条",
       "summary": "2026-12-25 · 精修积分赠送弹窗的二次确认交互体验（纯前端 `lmc-app` 更新，零服务端、Agent CLI 与数据库变更）：将首次点击「赠送」后的按钮切换为原地等宽的红色「确认赠送」，不再横向拉长抖动布局；对象与积分确认提示收口至按钮上方提示行，并在「确认赠送」按钮下沿新增 5 秒线性倒数进度条，超时未点击自动恢复为「赠送」初始态。",
