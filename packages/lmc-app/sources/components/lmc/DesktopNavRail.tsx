@@ -84,7 +84,24 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
     const unread = useUnreadInboxCount(true);
     const zh = isChineseLanguage(getCurrentLanguage());
     // What is left between the two groups of buttons; the session thumbnails fill it and never push them.
+    const middleRef = React.useRef<View>(null);
     const [middle, setMiddle] = React.useState(0);
+    const measureMiddle = React.useCallback(() => {
+        if (Platform.OS !== 'web') return;
+        const el = middleRef.current as unknown as HTMLElement | null;
+        if (!el || typeof el.getBoundingClientRect !== 'function') return;
+        const next = Math.floor(el.getBoundingClientRect().height);
+        setMiddle((prev) => (prev === next ? prev : next));
+    }, []);
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web') return;
+        measureMiddle();
+        const el = middleRef.current as unknown as HTMLElement | null;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver(measureMiddle);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, [visible, account.canViewBriefings, measureMiddle]);
     const expand = React.useCallback(() => setCollapsed(false), [setCollapsed]);
 
     const search = React.useCallback(() => {
@@ -164,8 +181,12 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
                 </View>
             </View>
             <View
+                ref={middleRef}
                 {...data({ lmcRailFade: 'true' })}
-                onLayout={(event) => setMiddle(Math.floor(event.nativeEvent.layout.height))}
+                onLayout={(event) => {
+                    const next = Math.floor(event.nativeEvent.layout.height);
+                    setMiddle((prev) => (prev === next ? prev : next));
+                }}
                 style={{ flex: 1, minHeight: 0, alignSelf: 'stretch' }}
             >
                 <SidebarStageManager visible={visible} maxHeight={middle} onExpand={expand} />
