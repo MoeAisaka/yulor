@@ -192,3 +192,18 @@ describe('applySuggestion', () => {
         });
     });
 });
+describe('applying a Skill', () => {
+    const apply = (text: string, suggestion: string, caret = text.length) => applySuggestion(text, { start: caret, end: caret }, suggestion, ['@', '/']);
+    it.each([
+        ['帮我用skill:data', '`data-query`', '帮我用`data-query` '],
+        ['用 技能', '`data-query`', '用 `data-query` '],
+        ['/skill data', '/data-query', '/data-query '],
+        ['see @data', '`data-query`', 'see `data-query` '],
+    ])('replaces the whole trigger in %j', (text, suggestion, result) => {
+        expect(apply(text, suggestion)).toEqual({ text: result, cursorPosition: result.length });
+    });
+    it('keeps the words after the trigger', () => {
+        expect(apply('skill 帮我看看', '`a`', 6).text).toBe('`a` 帮我看看');
+        expect(apply('use skill now', '`a`', 9).text).toBe('use `a` now');
+    });
+});

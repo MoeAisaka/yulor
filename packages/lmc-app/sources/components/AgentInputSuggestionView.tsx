@@ -1,10 +1,12 @@
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { touchTarget, uiTones, type UiTone } from '@/components/ui/tokens';
 
 interface CommandSuggestionProps {
     command: string;
@@ -68,7 +70,117 @@ export const FileMentionSuggestion = React.memo(({ fileName, filePath, fileType 
     );
 });
 
+interface SkillMentionSuggestionProps {
+    title: string;
+    slug: string;
+    description?: string;
+    /** What the skill is right now, or what choosing the row will do. */
+    status?: { label: string; tone: UiTone };
+}
+
+export const SkillMentionSuggestion = React.memo(({ title, slug, description, status }: SkillMentionSuggestionProps) => {
+    const { theme } = useUnistyles();
+    const tone = status ? uiTones(theme)[status.tone] : null;
+    return (
+        <View testID={`skill-suggestion-${slug}`} style={styles.skillRow}>
+            <View style={styles.skillWords}>
+                <View style={styles.skillTitleLine}>
+                    <Text numberOfLines={1} style={styles.skillTitle}>{title}</Text>
+                    {slug !== title ? <Text numberOfLines={1} style={styles.skillSlug}>{slug}</Text> : null}
+                </View>
+                {description ? <Text numberOfLines={1} style={styles.skillDescription}>{description}</Text> : null}
+            </View>
+            {status && tone ? (
+                <View testID="skill-suggestion-status" style={[styles.skillPill, { backgroundColor: tone.bg, borderColor: tone.border }]}>
+                    <Text numberOfLines={1} style={[styles.skillPillText, { color: tone.fg }]}>{status.label}</Text>
+                </View>
+            ) : null}
+        </View>
+    );
+});
+
+/** Opens the skill's details from the end of its row. The row places it next to its own press area. */
+export const SkillSetupAction = React.memo(({ slug, label, accessibilityLabel, onPress }: {
+    slug: string;
+    label: string;
+    accessibilityLabel: string;
+    onPress: () => void;
+}) => {
+    const { theme } = useUnistyles();
+    const tone = uiTones(theme).warning;
+    return (
+        <Pressable
+            testID={`skill-suggestion-setup-${slug}`}
+            accessibilityRole="button"
+            accessibilityLabel={accessibilityLabel}
+            onPress={onPress}
+            {...touchTarget(24)}
+            style={[styles.skillPill, styles.skillAction, { borderRadius: 999, backgroundColor: tone.bg, borderColor: tone.border }]}
+        >
+            <Text numberOfLines={1} style={[styles.skillPillText, { color: tone.fg }]}>{label}</Text>
+            <Ionicons name="chevron-forward" size={11} color={tone.fg} />
+        </Pressable>
+    );
+});
+
 const styles = StyleSheet.create((theme) => ({
+    skillRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        paddingHorizontal: 10,
+        height: 48,
+    },
+    skillWords: {
+        flex: 1,
+        minWidth: 0,
+    },
+    skillTitleLine: {
+        flexDirection: 'row',
+        alignItems: 'baseline',
+        gap: 8,
+    },
+    skillTitle: {
+        flexShrink: 1,
+        fontSize: 14,
+        lineHeight: 20,
+        color: theme.colors.text,
+        ...Typography.default('semiBold'),
+    },
+    skillSlug: {
+        flexShrink: 2,
+        minWidth: 0,
+        fontSize: 12,
+        lineHeight: 18,
+        color: theme.colors.textSecondary,
+        ...Typography.mono(),
+    },
+    skillDescription: {
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
+    },
+    skillPill: {
+        flexShrink: 0,
+        maxWidth: 150,
+        height: 20,
+        paddingHorizontal: 7,
+        borderRadius: 999,
+        borderWidth: 1,
+        justifyContent: 'center',
+    },
+    skillAction: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 2,
+        height: 24,
+    },
+    skillPillText: {
+        fontSize: 11,
+        lineHeight: 16,
+        ...Typography.default('semiBold'),
+    },
     suggestionContainer: {
         flexDirection: 'row',
         alignItems: 'center',

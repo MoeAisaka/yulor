@@ -14,6 +14,7 @@ import { parseFollowupDirective } from './parseFollowupDirective';
 import { matchInlineMathAt, parseMathBlockAt } from './mathUtils';
 import { isDirectImageDestination } from '@/utils/markdownImageSource';
 import { parseInteractiveFence } from 'lmc-wire';
+import { parseMarketplaceRecommendBlock } from './parseMarketplaceRecommend';
 
 /** Match a Markdown destination starting at `(` with balanced parentheses or `<...>` wrapper. */
 function matchBalancedDestination(src: string, openParenIdx: number): { destination: string; endIndex: number } | null {
@@ -513,6 +514,8 @@ const CALLOUT_HEADER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*))
 export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptions = {}) {
     const allowHtmlImg = options.allowHtmlImg !== false;
     const allowTones = options.allowTones !== false;
+    const allowInteractive = options.allowInteractive !== false;
+    const allowRecommendations = options.allowRecommendations === true;
     const blocks: MarkdownBlock[] = [];
     const lines = markdown.replace(/\r\n/g, '\n').split('\n');
     let index = 0;
@@ -554,10 +557,15 @@ export function parseMarkdownBlock(markdown: string, options: MarkdownParseOptio
             }
             const contentString = content.join('\n');
 
-            const interactive = parseInteractiveFence(language);
+            const interactive = allowInteractive ? parseInteractiveFence(language) : null;
             const langLower = language?.toLowerCase() ?? null;
             if (interactive) {
                 blocks.push({ type: 'interactive', ...interactive, html: contentString, closed });
+            } else if (allowRecommendations && langLower === 'yulor-recommend') {
+                const items = parseMarketplaceRecommendBlock(contentString, closed);
+                if (items) {
+                    blocks.push({ type: 'marketplace-recommend', items, closed });
+                }
             } else if (langLower === 'mermaid') {
                 blocks.push({ type: 'mermaid', content: contentString });
             } else if (langLower === 'math' || langLower === 'katex') {

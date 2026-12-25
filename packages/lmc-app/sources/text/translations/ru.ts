@@ -2786,6 +2786,7 @@ export const ru: TranslationStructure = {
             dialogTitle: "Yulor Community & Feedback",
             filterAll: "Все",
             filterOpen: "Открытые",
+            filterConfirmed: "Подтверждено",
             filterPlanned: "Запланированы",
             filterResolved: "Исправлены",
             filterMine: "Мои",

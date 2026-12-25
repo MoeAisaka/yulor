@@ -124,6 +124,45 @@ function findActiveWordEnd(
     return endIndex;
 }
 
+/** `skill` or `技能`, then an optional `:` or space, then an optional one-word query. */
+const SKILL_TRIGGER = /(skill|技能)(?:(\s?[:：] ?|[ \u3000])([^\s,;!?.()[\]{}<>`"'，。、！？；：（）【】《》“”‘’]{0,40}))?$/i;
+const SKILL_WORD = new RegExp(`^${SKILL_TRIGGER.source}`, 'i');
+/** What may stand right before the trigger: a space, punctuation, or the verb in 用skill / 使用技能. */
+const BEFORE_SKILL_TRIGGER = /[\s\u3000,(，。、！？；：（）【】《》“”‘’…用]/;
+const WORD_CHARACTER = /[\p{L}\p{N}_-]/u;
+
+/**
+ * Reads a natural Skill trigger. `bare` means only the word itself was typed: it may just as well
+ * be the end of an ordinary sentence.
+ */
+export function parseSkillTrigger(word: string): { query: string; bare: boolean } | null {
+    const match = SKILL_WORD.exec(word);
+    if (!match) return null;
+    const query = match[3] ?? '';
+    return { query, bare: !query && !/[:：]/.test(match[2] ?? '') };
+}
+
+function findSkillTrigger(content: string, cursor: number): ActiveWord | undefined {
+    const lineStart = content.lastIndexOf('\n', cursor - 1) + 1;
+    const match = SKILL_TRIGGER.exec(content.slice(lineStart, cursor));
+    if (!match) return undefined;
+    const offset = lineStart + match.index;
+    if (offset > lineStart && !BEFORE_SKILL_TRIGGER.test(content.charAt(offset - 1))) return undefined;
+    const separated = match[2] !== undefined;
+    // `skills`, or a caret in the middle of a longer word.
+    if (!separated && WORD_CHARACTER.test(content.charAt(cursor))) return undefined;
+    // After a space with no query yet, the next word belongs to the sentence, not to the trigger.
+    const endOffset = separated && match[3] ? findActiveWordEnd(content, cursor) : cursor;
+    return {
+        word: content.slice(offset, endOffset),
+        activeWord: content.slice(offset, cursor),
+        offset,
+        length: endOffset - offset,
+        activeLength: cursor - offset,
+        endOffset,
+    };
+}
+
 export function findActiveWord(
     content: string,
     selection: Selection,
@@ -137,6 +176,12 @@ export function findActiveWord(
     // Don't detect if cursor is at the very beginning
     if (selection.start === 0) {
         return undefined;
+    }
+
+    // Skills belong to the composers that offer `/` commands or `@` mentions.
+    if (prefixes.includes('/') || prefixes.includes('@')) {
+        const skill = findSkillTrigger(content, selection.start);
+        if (skill) return skill;
     }
 
     const startIndex = findActiveWordStart(content, selection, prefixes);

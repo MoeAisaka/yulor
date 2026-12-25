@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findActiveWord, findActiveWordString, getActiveWordQuery } from './findActiveWord';
+import { findActiveWord, parseSkillTrigger, findActiveWordString, getActiveWordQuery } from './findActiveWord';
 
 describe('findActiveWord', () => {
     describe('basic prefix detection', () => {
@@ -361,5 +361,35 @@ describe('getActiveWordQuery', () => {
 
     it('should handle long queries', () => {
         expect(getActiveWordQuery('@very_long_username')).toBe('very_long_username');
+    });
+});
+describe('natural Skill triggers', () => {
+    const at = (text: string, caret = text.length, prefixes?: string[]) => findActiveWord(text, { start: caret, end: caret }, prefixes);
+    it.each([
+        ['skill', 'skill', 0], ['Skill', 'Skill', 0], ['技能', '技能', 0], ['skill:', 'skill:', 0], ['技能：', '技能：', 0], ['skill ', 'skill ', 0],
+        ['用 skill', 'skill', 2], ['帮我用skill:data', 'skill:data', 3], ['使用技能:', '技能:', 2], ['你好，skill datawork', 'skill datawork', 3],
+        ['line one\nskill da', 'skill da', 9], ['please use skill', 'skill', 11],
+    ])('opens on %j', (text, word, offset) => {
+        expect(at(text)).toMatchObject({ activeWord: word, offset, endOffset: text.length });
+    });
+    it.each(['skills', 'skillful people', 'upskill', 'skill is not everything', 'my skills are many things', '我有很多技能', '技能树', 'skill, then', '`skill-creator` '])('stays out of the way of %j', (text) => {
+        expect(at(text)).toBeUndefined();
+    });
+    it('waits for the end of a word, and takes the whole query with it', () => {
+        expect(at('skills', 5)).toBeUndefined();
+        expect(at('skill datawork now', 10)).toMatchObject({ activeWord: 'skill data', word: 'skill datawork', endOffset: 14 });
+        expect(at('skill now', 6)).toMatchObject({ activeWord: 'skill ', word: 'skill ', endOffset: 6 });
+    });
+    it('leaves / and @ words alone, and composers without them', () => {
+        expect(at('/skill data')).toMatchObject({ activeWord: '/skill data', offset: 0 });
+        expect(at('@skill')).toMatchObject({ activeWord: '@skill', offset: 0 });
+        expect(at('skill', 5, [])).toBeUndefined();
+    });
+    it('reads the query, and knows the bare word', () => {
+        expect(parseSkillTrigger('skill')).toEqual({ query: '', bare: true });
+        expect(parseSkillTrigger('技能 ')).toEqual({ query: '', bare: true });
+        expect(parseSkillTrigger('技能：')).toEqual({ query: '', bare: false });
+        expect(parseSkillTrigger('skill:数据')).toEqual({ query: '数据', bare: false });
+        expect([parseSkillTrigger('skill-creator'), parseSkillTrigger('skills'), parseSkillTrigger('/skill')]).toEqual([null, null, null]);
     });
 });

@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { MemberIdentityChip } from './honors/MemberIdentityChip';
 import { CommunityAuthorHero, CommunityCommentThread } from './community/CommunityIdentity';
+import { CommunityMarkdown } from './community/CommunityMarkdown';
+import { stripMarkdownExcerpt } from './community/communityMarkdownExcerpt';
+import { communityCopy } from './community/communityCopy';
 import { COMMUNITY_LAYOUT, CommunityCard, CommunityHeader, CommunitySortControl, CommunityVotePill, useFeedbackAttachmentUrl } from './community/CommunityChrome';
 
 export { useFeedbackAttachmentUrl };
@@ -64,7 +67,7 @@ import { useImagePaste } from './useImagePaste';
 /** Desktop dual pane from this width; below it list / detail / composer stack. */
 export const FEEDBACK_WIDE_BREAKPOINT = 820;
 
-export const FEEDBACK_FILTERS = ['all', 'open', 'planned', 'resolved', 'mine'] as const;
+export const FEEDBACK_FILTERS = ['all', 'open', 'confirmed', 'planned', 'resolved', 'mine'] as const;
 export type FeedbackFilter = (typeof FEEDBACK_FILTERS)[number];
 
 export const FEEDBACK_SORTS = ['newest', 'votes'] as const;
@@ -82,6 +85,7 @@ export function feedbackFilterQuery(filter: FeedbackFilter): { status?: Feedback
 const FILTER_LABEL: Record<FeedbackFilter, string> = {
     all: 'lmc.feedback.filterAll',
     open: 'lmc.feedback.filterOpen',
+    confirmed: 'lmc.feedback.filterConfirmed',
     planned: 'lmc.feedback.filterPlanned',
     resolved: 'lmc.feedback.filterResolved',
     mine: 'lmc.feedback.filterMine',
@@ -522,7 +526,7 @@ export const FeedbackCard = React.memo(function FeedbackCard({ item, selected, o
             selected={selected}
             onPress={() => onSelect(item.id)}
             title={item.title}
-            excerpt={item.description}
+            excerpt={stripMarkdownExcerpt(item.description)}
             author={{ testID: `feedback-author-${item.id}`, accountId: item.authorAccountId, name: item.authorName, department: item.authorDepartment, time: feedbackRelativeTime(item.createdAt) }}
             tags={(
                 <>
@@ -625,7 +629,7 @@ export function FeedbackDetail({ item, viewerAccountId, canManage, onVote, onEdi
                 <StatusPill status={item.status} />
             </View>
             <Text selectable style={styles.detailTitle}>{item.title}</Text>
-            {item.description ? <Text selectable style={styles.detailBody}>{item.description}</Text> : null}
+            {item.description ? <CommunityMarkdown markdown={item.description} testID="feedback-detail-body" /> : null}
             {item.attachments.length > 0 ? (
                 <View style={styles.thumbRow}>
                     {item.attachments.map((attachment) => <AttachmentThumb key={attachment.id} attachment={attachment} />)}
@@ -798,6 +802,8 @@ export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, 
     const [category, setCategory] = React.useState<FeedbackCategory>(editing ? feedbackCategoryOf(editing.category) : draft?.category ?? 'ux');
     const [title, setTitle] = React.useState(editing?.title ?? draft?.title ?? '');
     const [description, setDescription] = React.useState(editing?.description ?? draft?.description ?? '');
+    const [previewing, setPreviewing] = React.useState(false);
+    const copy = communityCopy();
     const [kept, setKept] = React.useState<FeedbackAttachmentView[]>(editing?.attachments ?? []);
     const keptRef = React.useRef(kept);
     keptRef.current = kept;
@@ -820,6 +826,7 @@ export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, 
         setCategory('ux');
         setTitle('');
         setDescription('');
+        setPreviewing(false);
         setIncludeEnv(true);
         setImages([]);
         setNotice(null);
@@ -941,16 +948,45 @@ export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, 
                     accessibilityLabel={t('lmc.feedback.titlePlaceholder')}
                     style={[styles.input, { color: theme.colors.text, borderColor: colors.border }]}
                 />
-                <TextInput
-                    testID="feedback-description-input"
-                    value={description}
-                    onChangeText={(value) => setDescription(value.slice(0, FEEDBACK_DESCRIPTION_MAX))}
-                    placeholder={Platform.OS === 'web' ? t('lmc.feedback.descriptionPlaceholderWeb') : t('lmc.feedback.descriptionPlaceholder')}
-                    placeholderTextColor={theme.colors.textSecondary}
-                    accessibilityLabel={t('lmc.feedback.descriptionPlaceholder')}
-                    multiline
-                    style={[styles.input, styles.descriptionInput, { color: theme.colors.text, borderColor: colors.border }]}
-                />
+                <View style={styles.markdownToolbar}>
+                    <Text style={styles.metaText}>{copy.markdownHint}</Text>
+                    <View style={styles.markdownTabs}>
+                        <Pressable
+                            testID="feedback-composer-tab-edit"
+                            accessibilityRole="tab"
+                            accessibilityState={{ selected: !previewing }}
+                            onPress={() => setPreviewing(false)}
+                            style={[styles.markdownTab, { backgroundColor: !previewing ? colors.rowSelected : 'transparent', borderColor: !previewing ? colors.border : 'transparent' }]}
+                        >
+                            <Text style={[styles.markdownTabText, { color: !previewing ? theme.colors.text : theme.colors.textSecondary }]}>{copy.editTab}</Text>
+                        </Pressable>
+                        <Pressable
+                            testID="feedback-composer-tab-preview"
+                            accessibilityRole="tab"
+                            accessibilityState={{ selected: previewing }}
+                            onPress={() => setPreviewing(true)}
+                            style={[styles.markdownTab, { backgroundColor: previewing ? colors.rowSelected : 'transparent', borderColor: previewing ? colors.border : 'transparent' }]}
+                        >
+                            <Text style={[styles.markdownTabText, { color: previewing ? theme.colors.text : theme.colors.textSecondary }]}>{copy.previewTab}</Text>
+                        </Pressable>
+                    </View>
+                </View>
+                {previewing ? (
+                    <View testID="feedback-composer-preview" style={[styles.markdownPreview, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
+                        {description.trim() ? <CommunityMarkdown markdown={description} /> : <Text style={styles.metaText}>{copy.previewEmpty}</Text>}
+                    </View>
+                ) : (
+                    <TextInput
+                        testID="feedback-description-input"
+                        value={description}
+                        onChangeText={(value) => setDescription(value.slice(0, FEEDBACK_DESCRIPTION_MAX))}
+                        placeholder={Platform.OS === 'web' ? t('lmc.feedback.descriptionPlaceholderWeb') : t('lmc.feedback.descriptionPlaceholder')}
+                        placeholderTextColor={theme.colors.textSecondary}
+                        accessibilityLabel={t('lmc.feedback.descriptionPlaceholder')}
+                        multiline
+                        style={[styles.input, styles.descriptionInput, { color: theme.colors.text, borderColor: colors.border }]}
+                    />
+                )}
                 <View style={styles.thumbRow}>
                     {kept.map((attachment) => (
                         <KeptAttachment key={attachment.id} attachment={attachment} onRemove={() => setKept((prev) => prev.filter((row) => row.id !== attachment.id))} />
@@ -1085,6 +1121,11 @@ const styles = StyleSheet.create((theme) => ({
     input: { minHeight: 36, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 14 },
     commentInput: { minHeight: 64, textAlignVertical: 'top' },
     descriptionInput: { minHeight: 120, textAlignVertical: 'top' },
+    markdownToolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+    markdownTabs: { flexDirection: 'row', gap: 4 },
+    markdownTab: { paddingHorizontal: 10, minHeight: 26, borderRadius: 8, borderWidth: 1, justifyContent: 'center' },
+    markdownTabText: { fontSize: 12, fontWeight: '600' },
+    markdownPreview: { minHeight: 120, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1 },
     deleteButton: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', minHeight: 32, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8 },
     itemActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16 },
     editButton: { flexDirection: 'row', gap: 6 },

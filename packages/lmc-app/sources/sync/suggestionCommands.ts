@@ -65,6 +65,11 @@ const DEFAULT_COMMANDS: CommandItem[] = [
     { command: 'skills', description: 'Show available skills' },
 ];
 
+/** Names a Skill must not take in the `/` menu: a built-in command, or one that is hidden on purpose. */
+export function isReservedCommand(command: string): boolean {
+    return IGNORED_COMMANDS.includes(command) || DEFAULT_COMMANDS.some((item) => item.command === command);
+}
+
 // Command descriptions for known tools/commands
 const COMMAND_DESCRIPTIONS: Record<string, string> = {
     // Default commands

@@ -83,6 +83,13 @@ vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn() }));
 const community = vi.hoisted(() => ({ flags: { feedbackBoardEnabled: true, communityPlazaEnabled: false } as Record<string, boolean> }));
 vi.mock('@/sync/useMemberHonors', async (importOriginal) => ({ ...(await importOriginal<any>()), useCommunityFeatures: () => community.flags }));
 vi.mock('./community/CommunityPanel', () => ({ CommunityPanel: 'CommunityPanel' }));
+vi.mock('./community/CommunityMarkdown', () => {
+    const ReactLib = require('react');
+    return {
+        CommunityMarkdown: ({ markdown, compact, testID }: any) =>
+            ReactLib.createElement('CommunityMarkdown', { markdown, compact, testID }, ReactLib.createElement('Text', null, markdown)),
+    };
+});
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 't' }) } }));
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.example' }));
 vi.mock('@/sync/apiFeedback', async (importOriginal) => {
@@ -205,6 +212,7 @@ describe('FeedbackDialog', () => {
     it('maps the header filter tabs to server query parameters', () => {
         expect(feedbackFilterQuery('all')).toEqual({});
         expect(feedbackFilterQuery('open')).toEqual({ status: 'open' });
+        expect(feedbackFilterQuery('confirmed')).toEqual({ status: 'confirmed' });
         expect(feedbackFilterQuery('planned')).toEqual({ status: 'planned' });
         expect(feedbackFilterQuery('resolved')).toEqual({ status: 'resolved' });
         expect(feedbackFilterQuery('mine')).toEqual({ mine: true });
@@ -221,6 +229,10 @@ describe('FeedbackDialog', () => {
         expect(texts(tree)).toContain('Title a');
         for (const part of ['Alice', 'Product', 'rel:1797588000000']) expect(texts(tree)).toContain(part);
         expect(texts(tree)).toContain('lmc.feedback.selectHint');
+
+        await act(async () => byTestId(tree, 'feedback-filter-confirmed')[0].props.onPress());
+        await flush();
+        expect(mocks.fetchFeedbackList).toHaveBeenLastCalledWith({ status: 'confirmed', category: null, sort: 'newest', q: '' });
 
         await act(async () => byTestId(tree, 'feedback-filter-planned')[0].props.onPress());
         await flush();
@@ -373,6 +385,11 @@ describe('FeedbackDialog', () => {
         await act(async () => byTestId(tree, 'feedback-composer-category-feature')[0].props.onPress());
         await act(async () => byTestId(tree, 'feedback-title-input')[0].props.onChangeText('Pin sessions'));
         await act(async () => byTestId(tree, 'feedback-description-input')[0].props.onChangeText('Would help'));
+        await act(async () => byTestId(tree, 'feedback-composer-tab-preview')[0].props.onPress());
+        expect(byTestId(tree, 'feedback-composer-preview')).toHaveLength(1);
+        expect(byTestId(tree, 'feedback-description-input')).toHaveLength(0);
+        await act(async () => byTestId(tree, 'feedback-composer-tab-edit')[0].props.onPress());
+        expect(byTestId(tree, 'feedback-description-input')).toHaveLength(1);
         await act(async () => byTestId(tree, 'feedback-submit')[0].props.onPress());
         await flush();
         expect(mocks.createFeedback).toHaveBeenCalledWith({

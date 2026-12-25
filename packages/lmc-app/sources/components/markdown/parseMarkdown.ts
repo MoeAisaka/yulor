@@ -1,5 +1,6 @@
 import { parseMarkdownBlock } from "./parseMarkdownBlock"
 import type { FollowupOption } from './parseFollowupDirective';
+import type { MarketplaceRecommendRef } from './parseMarketplaceRecommend';
 
 export type MarkdownParseOptions = {
     followups?: boolean;
@@ -7,6 +8,10 @@ export type MarkdownParseOptions = {
     allowHtmlImg?: boolean;
     /** Keep the semantic tone of `<span>` / `<font>` text (disabled in user plain-text bubbles). */
     allowTones?: boolean;
+    /** Parse sandboxed `lmc-ui` interactive HTML fences (disabled in untrusted user-authored community posts). */
+    allowInteractive?: boolean;
+    /** Parse `yulor-recommend` Capability Marketplace recommendation blocks (enabled in assistant chat only). */
+    allowRecommendations?: boolean;
 };
 
 export type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution';
@@ -73,6 +78,11 @@ export type MarkdownBlock = {
     title: string | null,
     ref: string | null,
     html: string,
+    closed: boolean
+} | {
+    /** In-session Capability Marketplace recommendation card emitted by an assistant. */
+    type: 'marketplace-recommend',
+    items: MarketplaceRecommendRef[],
     closed: boolean
 } | {
     type: 'horizontal-rule'

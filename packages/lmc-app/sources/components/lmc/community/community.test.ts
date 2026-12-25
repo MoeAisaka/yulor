@@ -52,6 +52,13 @@ vi.mock('../honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFram
 vi.mock('../honors/ProfileBannerArt', () => ({ ProfileBannerArt: 'ProfileBannerArt' }));
 vi.mock('../honors/MemberIdentityChip', () => ({ openMemberMiniProfile: state.profile }));
 vi.mock('../honors/honorCopy', () => ({ honorZh: () => false }));
+vi.mock('./CommunityMarkdown', () => {
+    const ReactLib = require('react');
+    return {
+        CommunityMarkdown: ({ markdown, compact, testID }: any) =>
+            ReactLib.createElement('CommunityMarkdown', { markdown, compact, testID }, ReactLib.createElement('Text', null, markdown)),
+    };
+});
 
 import { CommunityPanel, communityFeedQuery, communitySegments, enabledCommunityBoards } from './CommunityPanel';
 import { CommunityAuthorHero, CommunityCommentThread } from './CommunityIdentity';
@@ -114,6 +121,8 @@ describe('CommunityPanel', () => {
         expect(ui.all('community-feedback-strip')).toHaveLength(0);
         await ui.press('community-segment-feedback');
         expect(ui.all('community-feedback-strip')).toHaveLength(1);
+        await ui.press('community-status-confirmed');
+        expect(api.list).toHaveBeenLastCalledWith({ board: 'feedback', status: 'confirmed', category: null, sort: 'newest', q: '' });
         await ui.press('community-status-planned');
         await ui.press('community-category-bug');
         await ui.press('community-sort');
@@ -332,5 +341,17 @@ describe('pasting screenshots into a daily chat post', () => {
         expect(ui.listeners.paste).toBeDefined();
         act(() => ui.tree.unmount());
         expect(ui.listeners.paste).toBeUndefined();
+    });
+
+    it('toggles between Markdown edit and preview mode in the plaza composer', async () => {
+        const ui = await compose();
+        act(() => ui.all('plaza-composer-body')[0].props.onChangeText('### 玩法总结\n- **一键复用**'));
+        await act(async () => { ui.all('plaza-composer-tab-preview')[0].props.onPress(); });
+        expect(ui.all('plaza-composer-preview')).toHaveLength(1);
+        expect(ui.all('plaza-composer-body')).toHaveLength(0);
+        expect(ui.tree.root.findAllByType('CommunityMarkdown' as any)[0].props.markdown).toBe('### 玩法总结\n- **一键复用**');
+        await act(async () => { ui.all('plaza-composer-tab-edit')[0].props.onPress(); });
+        expect(ui.all('plaza-composer-body')).toHaveLength(1);
+        act(() => ui.tree.unmount());
     });
 });

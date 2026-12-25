@@ -37,6 +37,7 @@ vi.mock('@/sync/persistence', () => ({ storeTempText: vi.fn() }));
 vi.mock('./MermaidRenderer', () => ({ MermaidRenderer: 'Mermaid' }));
 vi.mock('./MathRenderer', () => ({ MathBlock: 'MathBlock', MathInline: 'MathInline' }));
 vi.mock('./InteractiveBlock', () => ({ InteractiveBlock: 'InteractiveBlock' }));
+vi.mock('./MarketplaceRecommendCard', () => ({ MarketplaceRecommendCard: 'MarketplaceRecommendCard' }));
 vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true }));
 vi.mock('@/utils/lmc/sessionFileActions', () => ({ chooseSessionFile: env.chooseFile }));
 vi.mock('@/utils/lmc/openFileReference', () => ({ openFileReference: env.openRef }));

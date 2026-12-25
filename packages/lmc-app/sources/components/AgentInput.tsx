@@ -28,7 +28,8 @@ import { hapticsLight, hapticsError } from './haptics';
 import { Shaker, ShakeInstance } from './Shaker';
 import { StatusDot } from './StatusDot';
 import { useComposerInputState } from './autocomplete/useComposerInputState';
-import { useActiveSuggestions } from './autocomplete/useActiveSuggestions';
+import { useActiveSuggestions, type ActiveSuggestion } from './autocomplete/useActiveSuggestions';
+import { parseSkillTrigger } from './autocomplete/findActiveWord';
 import { AgentInputAutocomplete } from './AgentInputAutocomplete';
 import { FloatingOverlay } from './FloatingOverlay';
 import { MultiTextInputHandle } from './MultiTextInput';
@@ -97,6 +98,10 @@ const webSendFocusProps = Platform.OS === 'web' ? {
     },
 } : {};
 
+/** The bare word `skill` or `技能`, which may simply end a sentence. */
+const isBareSkillWord = (query: string) => parseSkillTrigger(query)?.bare === true;
+const SUGGESTION_OPTIONS = { clampSelection: true, wrapAround: true, isPassive: isBareSkillWord };
+
 interface AgentInputProps {
     // `initialValue` seeds the uncontrolled textarea once; keystrokes never
     // round-trip back into it via React, which is what keeps fast typing/
@@ -145,7 +150,7 @@ interface AgentInputProps {
         };
     };
     autocompletePrefixes: string[];
-    autocompleteSuggestions: (query: string) => Promise<{ key: string, text: string, component: React.ElementType }[]>;
+    autocompleteSuggestions: (query: string) => Promise<ActiveSuggestion[]>;
     usageData?: {
         inputTokens: number;
         outputTokens: number;
@@ -1353,7 +1358,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     // Using default options: clampSelection=true, autoSelectFirst=true, wrapAround=true
     // To customize: useActiveSuggestions(activeWord, props.autocompleteSuggestions, { clampSelection: false, wrapAround: false })
-    const [suggestions, selected, moveUp, moveDown] = useActiveSuggestions(activeWord, props.autocompleteSuggestions, { clampSelection: true, wrapAround: true });
+    // Escape closes the menu for the word being typed; deleting back past that point, or a new word, opens it again.
+    const [dismissedWord, setDismissedWord] = React.useState<string | null>(null);
+    const dismissed = dismissedWord !== null && Boolean(activeWord?.startsWith(dismissedWord));
+    React.useEffect(() => { if (!dismissed) setDismissedWord(null); }, [dismissed]);
+    const [suggestions, selected, moveUp, moveDown] = useActiveSuggestions(dismissed ? null : activeWord, props.autocompleteSuggestions, SUGGESTION_OPTIONS);
 
     // Debug logging
     // React.useEffect(() => {
@@ -1388,7 +1397,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             end: result.cursorPosition
         });
 
-        // console.log('Selected suggestion:', suggestion.text);
+        // A click on a row takes the focus; typing goes on right after the inserted text.
+        inputRef.current.focus();
+        suggestion.onSelect?.();
 
         // Small haptic feedback
         hapticsLight();
@@ -1739,21 +1750,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             } else if (event.key === 'ArrowDown') {
                 moveDown();
                 return true;
-            } else if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
+            } else if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && !(event.key === 'Enter' && selected < 0 && isBareSkillWord(activeWord ?? ''))) {
                 // Both Enter and Tab select the current suggestion
-                // If none selected (selected === -1), select the first one
+                // If none selected (selected === -1), select the first one. Only after a sentence that
+                // ends in "skill" does Enter still send, until an arrow key picks a row.
                 const indexToSelect = selected >= 0 ? selected : 0;
                 handleSuggestionSelect(indexToSelect);
                 return true;
             } else if (event.key === 'Escape') {
-                // Clear suggestions by collapsing selection (triggers activeWord to clear)
-                if (inputRef.current) {
-                    const cursorPos = inputState.current.selection.start;
-                    inputRef.current.setTextAndSelection(inputState.current.text, {
-                        start: cursorPos,
-                        end: cursorPos
-                    });
-                }
+                setDismissedWord(activeWord);
                 return true;
             }
         }
@@ -1808,7 +1813,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
         }
         return false; // Key was not handled
-    }, [suggestions, moveUp, moveDown, selected, handleSuggestionSelect, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasStructuredExtras]);
+    }, [suggestions, activeWord, moveUp, moveDown, selected, handleSuggestionSelect, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasStructuredExtras]);
 
     const desktopActionControls = (
         <View style={styles.actionButtonsContainer}>
@@ -2127,6 +2132,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             suggestions={visibleSuggestions.map(s => {
                                 const Component = s.component;
                                 return <Component key={s.key} />;
+                            })}
+                            sections={visibleSuggestions.map(s => s.section)}
+                            actions={visibleSuggestions.map(s => {
+                                const Action = s.action;
+                                return Action ? <Action key={s.key} /> : null;
                             })}
                             selectedIndex={selected}
                             onSelect={handleSuggestionSelect}

@@ -2786,6 +2786,7 @@ export const de: TranslationStructure = {
             dialogTitle: "Yulor Community & Feedback",
             filterAll: "Alle",
             filterOpen: "Offen",
+            filterConfirmed: "Bestätigt",
             filterPlanned: "Geplant",
             filterResolved: "Behoben",
             filterMine: "Meine",

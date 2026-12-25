@@ -2562,6 +2562,7 @@ export const en = {
             dialogTitle: "Product feedback",
             filterAll: "All",
             filterOpen: "Open",
+            filterConfirmed: "Confirmed",
             filterPlanned: "Planned",
             filterResolved: "Fixed",
             filterMine: "Mine",

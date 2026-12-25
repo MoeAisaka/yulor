@@ -82,7 +82,7 @@ export function MessageImageCopyButton(props: { text: string; sessionId: string 
         </div>
         {job && createPortal(<div aria-hidden="true" style={{ position: 'fixed', top: 0, left: -100000, pointerEvents: 'none' }}>
             <div ref={node} data-message-image="true" style={{ width: 760, boxSizing: 'border-box', padding: 24, backgroundColor: theme.colors.surface, color: theme.colors.text }}>
-                <MarkdownView markdown={job.text} sessionId={props.sessionId} inferOptions imageExport />
+                <MarkdownView markdown={job.text} sessionId={props.sessionId} inferOptions allowRecommendations imageExport />
             </div>
         </div>, document.body)}
     </>;

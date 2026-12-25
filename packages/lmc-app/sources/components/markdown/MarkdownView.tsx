@@ -38,6 +38,7 @@ import * as Clipboard from 'expo-clipboard';
 import { MermaidRenderer } from './MermaidRenderer';
 import { MathBlock, MathInline } from './MathRenderer';
 import { InteractiveBlock } from './InteractiveBlock';
+import { MarketplaceRecommendCard } from './MarketplaceRecommendCard';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { MarkdownViewTableOverlay, tableOverlayCopy } from './MarkdownViewTableOverlay';
 import { isHttpMarkdownLink, parseFileReference } from './linkUtils';
@@ -98,15 +99,25 @@ export const MarkdownView = React.memo((props: {
     insideQuoteCard?: boolean;
     /** Published files this message refers to: each is drawn once, as a card, where it is first named. */
     savedFiles?: ReadonlyMap<string, SavedFileMeta> | null;
+    /** Allow sandboxed `lmc-ui` interactive HTML fences (defaults true; disable in community posts). */
+    allowInteractive?: boolean;
+    /** Allow inline `yulor-recommend` Capability Marketplace cards (defaults false; opted in on assistant chat replies only). */
+    allowRecommendations?: boolean;
+    /** Override raw `<img>` parsing (defaults to presentation !== 'plain'). */
+    allowHtmlImg?: boolean;
+    /** Override semantic tone spans (defaults to presentation !== 'plain'). */
+    allowTones?: boolean;
 }) => {
     const blocks = React.useMemo(() => {
         const parsed = parseMarkdown(props.markdown, {
             followups: props.inferOptions,
-            allowHtmlImg: props.presentation !== 'plain',
-            allowTones: props.presentation !== 'plain',
+            allowHtmlImg: props.allowHtmlImg ?? props.presentation !== 'plain',
+            allowTones: props.allowTones ?? props.presentation !== 'plain',
+            allowInteractive: props.allowInteractive ?? true,
+            allowRecommendations: props.allowRecommendations ?? false,
         });
         return props.inferOptions ? inferQuestionOptions(parsed) : parsed;
-    }, [props.markdown, props.inferOptions, props.presentation]);
+    }, [props.markdown, props.inferOptions, props.presentation, props.allowHtmlImg, props.allowTones, props.allowInteractive, props.allowRecommendations]);
 
     // A message owns one ledger of which file cards are drawn; nested bodies inherit their message's.
     const inheritedSavedFiles = React.useContext(TurnSavedFilesContext);
@@ -282,11 +293,13 @@ export const MarkdownView = React.memo((props: {
                         return <View {...{ dataSet: { lmcBlock: 'rule' } }} style={[style.horizontalRule, first && style.first, last && style.last]} key={index} />;
                     } else if (block.type === 'quote') {
                         return <RenderQuoteCard key={index} first={first} last={last} source={{ kind: 'quote', content: block.content }}
-                            sessionId={props.sessionId} presentation={props.presentation} imageExport={props.imageExport} nested={props.insideQuoteCard} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} />;
+                            sessionId={props.sessionId} presentation={props.presentation} imageExport={props.imageExport} nested={props.insideQuoteCard} externalCopyHandler={props.externalCopyHandler || markdownCopyV2}
+                            allowInteractive={props.allowInteractive} allowRecommendations={props.allowRecommendations} allowHtmlImg={props.allowHtmlImg} allowTones={props.allowTones} />;
                     } else if (block.type === 'callout') {
                         return <RenderQuoteCard key={index} first={first} last={last}
                             source={{ kind: 'callout', callout: block.kind, title: block.title, label: block.title || CALLOUT_PALETTE[block.kind].defaultLabel, content: block.content }}
-                            sessionId={props.sessionId} presentation={props.presentation} imageExport={props.imageExport} nested={props.insideQuoteCard} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} />;
+                            sessionId={props.sessionId} presentation={props.presentation} imageExport={props.imageExport} nested={props.insideQuoteCard} externalCopyHandler={props.externalCopyHandler || markdownCopyV2}
+                            allowInteractive={props.allowInteractive} allowRecommendations={props.allowRecommendations} allowHtmlImg={props.allowHtmlImg} allowTones={props.allowTones} />;
                     } else if (block.type === 'list') {
                         return <RenderListBlock items={block.items} sessionId={props.sessionId} key={index} first={first} last={last} selectable={selectable} onLinkPress={handleLinkPress} />;
                     } else if (block.type === 'numbered-list') {
@@ -299,6 +312,8 @@ export const MarkdownView = React.memo((props: {
                         return <MathBlock content={block.content} first={first} last={last} selectable={selectable} imageExport={props.imageExport} key={index} />;
                     } else if (block.type === 'interactive') {
                         return props.imageExport ? <Text key={index} style={style.text}>{t('lmc.savedFiles.interactiveInOriginal')}</Text> : <InteractiveBlock block={block} sessionId={props.sessionId} key={index} />;
+                    } else if (block.type === 'marketplace-recommend') {
+                        return <MarketplaceRecommendCard key={index} items={block.items} imageExport={props.imageExport} />;
                     } else if (block.type === 'options' || block.type === 'followups') {
                         return <RenderOptionsBlock items={block.items} key={index} first={first} last={last} selectable={selectable} onOptionPress={props.onOptionPress} />;
                     } else if (block.type === 'table') {
@@ -307,7 +322,7 @@ export const MarkdownView = React.memo((props: {
                         return <RenderImageBlock url={block.url} alt={block.alt} fromLink={block.fromLink} selectable={selectable} onLinkPress={handleLinkPress} sessionId={props.sessionId} key={index} first={first} last={last} />;
                     } else if (block.type === 'details') {
                         return <RenderDetailsBlock block={block} forceExpanded={props.imageExport} key={index} first={first} last={last} selectable={selectable} onLinkPress={handleLinkPress}>
-                            <MarkdownView imageExport={props.imageExport} markdown={block.content} sessionId={props.sessionId} presentation={props.presentation} inferOptions={props.inferOptions} onOptionPress={props.onOptionPress} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} insideQuoteCard={props.insideQuoteCard} />
+                            <MarkdownView imageExport={props.imageExport} markdown={block.content} sessionId={props.sessionId} presentation={props.presentation} inferOptions={props.inferOptions} onOptionPress={props.onOptionPress} externalCopyHandler={props.externalCopyHandler || markdownCopyV2} insideQuoteCard={props.insideQuoteCard} allowInteractive={props.allowInteractive} allowRecommendations={props.allowRecommendations} allowHtmlImg={props.allowHtmlImg} allowTones={props.allowTones} />
                         </RenderDetailsBlock>;
                     } else {
                         return null;
@@ -421,6 +436,10 @@ function RenderQuoteCard(props: {
     /** Inside another card, whose bar already covers this one. */
     nested?: boolean;
     externalCopyHandler?: boolean;
+    allowInteractive?: boolean;
+    allowRecommendations?: boolean;
+    allowHtmlImg?: boolean;
+    allowTones?: boolean;
 }) {
     const { source, sessionId, presentation } = props;
     const split = React.useMemo(
@@ -429,7 +448,18 @@ function RenderQuoteCard(props: {
     );
     const card = (imageExport: boolean) => {
         const body = split.body ? (
-            <MarkdownView insideQuoteCard imageExport={imageExport} markdown={split.body} sessionId={sessionId} presentation={presentation} externalCopyHandler={props.externalCopyHandler} />
+            <MarkdownView
+                insideQuoteCard
+                imageExport={imageExport}
+                markdown={split.body}
+                sessionId={sessionId}
+                presentation={presentation}
+                externalCopyHandler={props.externalCopyHandler}
+                allowInteractive={props.allowInteractive}
+                allowRecommendations={props.allowRecommendations}
+                allowHtmlImg={props.allowHtmlImg}
+                allowTones={props.allowTones}
+            />
         ) : null;
         return source.kind === 'quote'
             ? (

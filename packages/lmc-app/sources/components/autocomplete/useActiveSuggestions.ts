@@ -1,35 +1,42 @@
 import { ValueSync } from '@/utils/sync';
 import * as React from 'react';
 
+export interface ActiveSuggestion {
+    key: string;
+    text: string;
+    component: React.ElementType;
+    /** Rows with the same section stand together under one header, which is never selectable. */
+    section?: string;
+    /** A button at the end of the row, next to the row's own press area. */
+    action?: React.ElementType;
+    /** Runs after the text was inserted. */
+    onSelect?: () => void;
+}
+
+const NO_SUGGESTIONS: { suggestions: ActiveSuggestion[]; selected: number } = { suggestions: [], selected: -1 };
+
 interface SuggestionOptions {
     clampSelection?: boolean;  // If true, clamp instead of preserving exact position
     autoSelectFirst?: boolean; // If true, automatically select first item when suggestions appear
     wrapAround?: boolean;      // If true, wrap around when reaching top/bottom
+    /** Queries that show suggestions without selecting one, so Enter keeps its usual meaning. */
+    isPassive?: (query: string) => boolean;
 }
 
 export function useActiveSuggestions(
     query: string | null, 
-    handler: (query: string) => Promise<{
-        key: string,
-        text: string,
-        component: React.ElementType
-    }[]>,
+    handler: (query: string) => Promise<ActiveSuggestion[]>,
     options: SuggestionOptions = {}
 ) {
     const { 
         clampSelection = true, 
         autoSelectFirst = true,
-        wrapAround = true 
+        wrapAround = true,
+        isPassive,
     } = options;
 
     // State for suggestions
-    const [state, setState] = React.useState<{
-        suggestions: { key: string, text: string, component: React.ElementType }[];
-        selected: number,
-    }>({
-        suggestions: [],
-        selected: -1
-    });
+    const [state, setState] = React.useState(NO_SUGGESTIONS);
 
     const moveUp = React.useCallback(() => {
         setState((prev) => {
@@ -73,9 +80,15 @@ export function useActiveSuggestions(
     const sync = React.useMemo(() => {
         return new ValueSync<string | null>(async (query) => {
             if (!query) {
+                // The next menu starts clean instead of flashing this one's rows and selection.
+                setState(NO_SUGGESTIONS);
                 return;
             }
             const suggestions = await handler(query);
+            if (isPassive?.(query)) {
+                setState({ suggestions, selected: -1 });
+                return;
+            }
             setState((prev) => {
                 if (clampSelection) {
                     // Simply clamp the selection to valid range
@@ -115,7 +128,7 @@ export function useActiveSuggestions(
                 }
             });
         });
-    }, [clampSelection, autoSelectFirst, handler]);
+    }, [clampSelection, autoSelectFirst, handler, isPassive]);
     React.useEffect(() => {
         sync.setValue(query);
     }, [query]);

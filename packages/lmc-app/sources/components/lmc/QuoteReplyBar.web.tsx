@@ -643,7 +643,7 @@ export const QuoteReplyBar = React.memo(function QuoteReplyBar(props: {
                             color: theme.colors.text,
                         }}
                     >
-                        <MarkdownView markdown={imageJob.markdown} sessionId={props.sessionId} imageExport />
+                        <MarkdownView markdown={imageJob.markdown} sessionId={props.sessionId} allowRecommendations imageExport />
                     </div>
                 </div>,
                 document.body,

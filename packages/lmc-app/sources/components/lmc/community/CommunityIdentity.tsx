@@ -18,6 +18,8 @@ import { openMemberMiniProfile } from '../honors/MemberIdentityChip';
 import { ProfileBannerArt } from '../honors/ProfileBannerArt';
 import { lmcColors } from '../lmcColors';
 import { communityCopy } from './communityCopy';
+import { CommunityMarkdown } from './CommunityMarkdown';
+import { stripMarkdownExcerpt } from './communityMarkdownExcerpt';
 
 const ITEM_ENTER = (Platform.OS === 'web' ? { dataSet: { yulorItemEnter: 'true' } } : {}) as object;
 
@@ -235,10 +237,10 @@ export function CommunityCommentThread({ item, board, onUpdated, timeOf, opened 
                     {entry.replyToCommentId && entry.replyToAuthorName ? (
                         <View testID={`community-quote-${entry.id}`} style={{ gap: 2, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8, borderLeftWidth: 3, borderLeftColor: colors.brand, backgroundColor: colors.subtle }}>
                             <Text numberOfLines={1} style={{ ...meta, ...Typography.default('semiBold') }}>{[entry.replyToAuthorName, entry.replyToAuthorDepartment].filter(Boolean).join(' · ')}</Text>
-                            {entry.replyToExcerpt ? <Text numberOfLines={2} style={meta}>{entry.replyToExcerpt}</Text> : null}
+                            {entry.replyToExcerpt ? <Text numberOfLines={2} style={meta}>{stripMarkdownExcerpt(entry.replyToExcerpt)}</Text> : null}
                         </View>
                     ) : null}
-                    <Text selectable style={{ fontSize: 13, lineHeight: 20, color: theme.colors.text, ...Typography.default() }}>{entry.body}</Text>
+                    <CommunityMarkdown markdown={entry.body} compact testID={`feedback-comment-body-${entry.id}`} />
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4, marginLeft: -6 }}>
                         <SmallAction testID={`community-reply-${entry.id}`} icon="arrow-undo-outline" label={copy.reply} onPress={() => setReplyTo(entry)} />
                         {entry.canDelete ? (confirming === entry.id ? (

@@ -2786,6 +2786,7 @@ export const ja: TranslationStructure = {
             dialogTitle: "Yulor Community & Feedback",
             filterAll: "すべて",
             filterOpen: "未対応",
+            filterConfirmed: "確認済み",
             filterPlanned: "予定",
             filterResolved: "修正済み",
             filterMine: "自分の投稿",

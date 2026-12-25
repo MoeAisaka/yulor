@@ -79,7 +79,7 @@ import { useImagePicker } from '@/hooks/useImagePicker';
 import { Modal } from '@/modal';
 import { applyPendingEngineModel, switchSessionEngine } from '@/sync/sessionConfiguration';
 import { sendAfterMcpSync } from '@/sync/autoMcpReload';
-import { fetchMarketplaceRevisions } from '@/sync/apiMarketplace';
+import { fetchMarketplaceRevisions, refreshMarketplaceStore } from '@/sync/apiMarketplace';
 import { describeMcpSyncFailure } from '@/utils/lmc/mcpSyncNotice';
 import { McpSyncStatusRow } from '@/components/lmc/McpSyncStatusRow';
 import { isSwitchableEngine, type SwitchableEngine } from '@/sync/engineSwitch';
@@ -2151,6 +2151,8 @@ export function SessionViewLoaded({
     }, [sessionId, clearAllSendTimers]);
 
     const chatColumnWidth = useChatMaxWidth();
+    // The composer suggests Skills from the first keystroke, so the store loads with the session.
+    React.useEffect(() => { void refreshMarketplaceStore(false); }, [sessionId]);
     // Tools may have been changed on another device. Asked in the background,
     // when the session opens or comes back into view and after each turn, so a
     // send never waits for the answer.

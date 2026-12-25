@@ -54,7 +54,7 @@ export function communityFeedQuery(segment: CommunitySegment, boards: readonly C
 }
 
 const boardOf = (item: FeedbackItemView): CommunityBoard => (item.board === 'plaza' ? 'plaza' : 'feedback');
-const STATUS_CHIPS: ReadonlyArray<FeedbackStatus | null> = [null, 'open', 'planned', 'resolved'];
+const STATUS_CHIPS: ReadonlyArray<FeedbackStatus | null> = [null, 'open', 'confirmed', 'planned', 'resolved'];
 
 type Pane = { view: 'list' } | { view: 'detail' } | { view: 'compose'; type: CommunityBoard } | { view: 'edit'; item: FeedbackItemView };
 
@@ -185,7 +185,17 @@ export function CommunityPanel() {
     };
 
     const segmentLabel: Record<CommunitySegment, string> = { all: copy.segAll, plaza: copy.typePlaza, feedback: copy.typeFeedback, featured: copy.filterFeatured, mine: copy.filterMine };
-    const statusLabel = (value: FeedbackStatus | null) => (value === null ? copy.statusAll : value === 'open' ? copy.statusOpen : value === 'planned' ? copy.statusPlanned : copy.statusResolved);
+    const statusLabel = (value: FeedbackStatus | null) => (
+        value === null
+            ? copy.statusAll
+            : value === 'open'
+                ? copy.statusOpen
+                : value === 'confirmed'
+                    ? copy.statusConfirmed
+                    : value === 'planned'
+                        ? copy.statusPlanned
+                        : copy.statusResolved
+    );
     const sorts: Array<CommunitySortOption<FeedbackSort>> = [
         { key: 'newest', label: copy.sortNewest, icon: 'time-outline' },
         { key: 'votes', label: copy.sortVotes, icon: 'flame-outline' },

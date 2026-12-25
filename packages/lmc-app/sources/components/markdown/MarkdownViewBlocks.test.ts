@@ -25,6 +25,7 @@ vi.mock('@/sync/persistence', () => ({ storeTempText: vi.fn() }));
 vi.mock('./MermaidRenderer', () => ({ MermaidRenderer: 'Mermaid' }));
 vi.mock('./MathRenderer', () => ({ MathBlock: 'MathBlock', MathInline: 'MathInline' }));
 vi.mock('./InteractiveBlock', () => ({ InteractiveBlock: 'InteractiveBlock' }));
+vi.mock('./MarketplaceRecommendCard', () => ({ MarketplaceRecommendCard: 'MarketplaceRecommendCard' }));
 const language = vi.hoisted(() => ({ zh: false }));
 vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en', isChineseLanguage: () => language.zh }));
 vi.mock('@/utils/lmc/sessionFileActions', () => ({ chooseSessionFile: vi.fn() }));
@@ -121,5 +122,55 @@ describe('quote copy bar', () => {
         expect(textOf(exportedTree.root)).toContain('看来信息没对齐上。');
         expect(textOf(exportedTree.root)).not.toContain('可直接发给同事的钉钉文案');
         act(() => exportedTree.unmount());
+    });
+});
+
+describe('marketplace recommendations and community safety boundaries', () => {
+    const renderProps = (props: Record<string, unknown>) => act(() => { tree = create(React.createElement(MarkdownView as any, props)); });
+
+    it('defaults allowRecommendations to false, renders when explicitly enabled, and blocks nested blocks when disabled', () => {
+        const md = [
+            '```yulor-recommend',
+            '{"items":[{"id":"datawork-agent","reason":"离线数仓查数"}]}',
+            '```',
+        ].join('\n');
+        // Default off: non-chat previews (Skill details, shared files, community posts) never render cards.
+        renderProps({ markdown: md });
+        expect(tree.root.findAll((n: any) => n.type === 'MarketplaceRecommendCard')).toHaveLength(0);
+        act(() => tree.unmount());
+
+        // Assistant chat opts in explicitly.
+        renderProps({ markdown: md, allowRecommendations: true });
+        const cards = tree.root.findAll((n: any) => n.type === 'MarketplaceRecommendCard');
+        expect(cards).toHaveLength(1);
+        expect(cards[0].props.items).toEqual([{ id: 'datawork-agent', reason: '离线数仓查数' }]);
+        act(() => tree.unmount());
+
+        const nestedMd = [
+            '> ```yulor-recommend',
+            '> {"items":[{"id":"datawork-agent"}]}',
+            '> ```',
+            '',
+            '<details><summary>More</summary>',
+            '',
+            '```lmc-ui',
+            '<div>panel</div>',
+            '```',
+            '',
+            '```yulor-recommend',
+            '{"items":[{"id":"datawork-agent"}]}',
+            '```',
+            '</details>',
+        ].join('\n');
+        // Positive control: nested blocks render when explicitly allowed.
+        renderProps({ markdown: nestedMd, allowRecommendations: true, allowInteractive: true });
+        expect(tree.root.findAll((n: any) => n.type === 'MarketplaceRecommendCard')).toHaveLength(2);
+        expect(tree.root.findAll((n: any) => n.type === 'InteractiveBlock')).toHaveLength(1);
+        act(() => tree.unmount());
+
+        // Negative control: disabling blocks them recursively inside quotes and details.
+        renderProps({ markdown: nestedMd, allowRecommendations: false, allowInteractive: false });
+        expect(tree.root.findAll((n: any) => n.type === 'MarketplaceRecommendCard')).toHaveLength(0);
+        expect(tree.root.findAll((n: any) => n.type === 'InteractiveBlock')).toHaveLength(0);
     });
 });

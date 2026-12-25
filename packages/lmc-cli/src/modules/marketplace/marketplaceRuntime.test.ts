@@ -325,6 +325,9 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         expect(promptBlock).toContain('agent-reach (`host-skill-agent-reach`)');
         expect(promptBlock).toContain('manage_extensions');
         expect(promptBlock).toContain('manage_lan_ssh');
+        expect(promptBlock).toContain('inline recommendation card');
+        expect(promptBlock).toContain('fenced `yulor-recommend` JSON block');
+        expect(promptBlock).toContain('DingTalk direct-message replies');
 
         const adminPromptBlock = renderMarketplaceCatalogPromptBlock(bundleWithDesktop, { actorRole: 'admin' });
         expect(adminPromptBlock).toContain('Current Actor Role: Administrator / Host Owner');

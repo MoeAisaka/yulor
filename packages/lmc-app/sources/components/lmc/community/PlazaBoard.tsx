@@ -36,6 +36,8 @@ import { lmcColors } from '../lmcColors';
 import { useImagePaste } from '../useImagePaste';
 import { communityCopy, type CommunityCopy } from './communityCopy';
 import { CommunityAuthorHero, CommunityCommentThread } from './CommunityIdentity';
+import { CommunityMarkdown } from './CommunityMarkdown';
+import { stripMarkdownExcerpt } from './communityMarkdownExcerpt';
 
 
 /** Pinned posts first; the server's order is kept within each group. */
@@ -110,7 +112,7 @@ export const PlazaCard = React.memo(function PlazaCard({ item, selected, onSelec
             selected={selected}
             onPress={() => onSelect(item.id)}
             title={item.title}
-            excerpt={item.description}
+            excerpt={stripMarkdownExcerpt(item.description)}
             author={{ testID: `plaza-author-${item.id}`, accountId: item.authorAccountId, name: item.authorName, department: item.authorDepartment, time: feedbackRelativeTime(item.createdAt) }}
             tags={<PostTags item={item} copy={copy} />}
             attachments={item.attachments}
@@ -166,7 +168,7 @@ export function PlazaDetail({ item, canManage, onVote, onEdit, onUpdated, onDele
             <CommunityAuthorHero accountId={item.authorAccountId} name={item.authorName} department={item.authorDepartment} meta={feedbackRelativeTime(item.createdAt)} />
             <PostTags item={item} copy={copy} />
             <Text selectable accessibilityRole="header" style={{ ...font(16, 'semiBold'), color: theme.colors.text }}>{item.title}</Text>
-            {item.description ? <Text selectable style={{ fontSize: 14, lineHeight: 22, color: theme.colors.text, ...Typography.default() }}>{item.description}</Text> : null}
+            {item.description ? <CommunityMarkdown markdown={item.description} testID="plaza-detail-body" /> : null}
             {item.attachments.length > 0 ? (
                 <View testID="plaza-gallery" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                     {item.attachments.map((attachment) => <AttachmentThumb key={attachment.id} attachment={attachment} />)}
@@ -215,6 +217,7 @@ export function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: Fe
     const topic: PlazaTopic = editing && isTopic(editing.category) ? editing.category : 'lounge';
     const [title, setTitle] = React.useState(editing?.title ?? '');
     const [body, setBody] = React.useState(editing?.description ?? '');
+    const [previewing, setPreviewing] = React.useState(false);
     const [kept, setKept] = React.useState<FeedbackAttachmentView[]>(editing?.attachments ?? []);
     const [images, setImages] = React.useState<DraftImage[]>([]);
     const [notice, setNotice] = React.useState<string | null>(null);
@@ -292,7 +295,24 @@ export function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: Fe
         <ScrollView testID="plaza-composer" style={{ flex: 1 }} contentContainerStyle={{ gap: 12, padding: 16 }} keyboardShouldPersistTaps="handled">
             <Text accessibilityRole="header" style={{ ...font(16, 'semiBold'), color: theme.colors.text }}>{editing ? copy.editTitle : copy.composeTitle}</Text>
             <TextInput testID="plaza-composer-title" value={title} onChangeText={(value) => setTitle(value.slice(0, FEEDBACK_TITLE_MAX))} placeholder={copy.titlePlaceholder} accessibilityLabel={copy.titlePlaceholder} placeholderTextColor={theme.colors.textSecondary} style={input} />
-            <TextInput testID="plaza-composer-body" value={body} onChangeText={(value) => setBody(value.slice(0, FEEDBACK_DESCRIPTION_MAX))} placeholder={copy.bodyPlaceholder} accessibilityLabel={copy.bodyPlaceholder} placeholderTextColor={theme.colors.textSecondary} multiline style={[input, { minHeight: 140, textAlignVertical: 'top' }]} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <Text style={{ ...font(12), color: theme.colors.textSecondary }}>{copy.markdownHint}</Text>
+                <View style={{ flexDirection: 'row', gap: 4 }}>
+                    <Pressable testID="plaza-composer-tab-edit" accessibilityRole="tab" accessibilityState={{ selected: !previewing }} onPress={() => setPreviewing(false)} style={{ paddingHorizontal: 10, minHeight: 26, borderRadius: 8, justifyContent: 'center', backgroundColor: !previewing ? colors.rowSelected : 'transparent', borderWidth: 1, borderColor: !previewing ? colors.border : 'transparent' }}>
+                        <Text style={{ ...font(12, 'semiBold'), color: !previewing ? theme.colors.text : theme.colors.textSecondary }}>{copy.editTab}</Text>
+                    </Pressable>
+                    <Pressable testID="plaza-composer-tab-preview" accessibilityRole="tab" accessibilityState={{ selected: previewing }} onPress={() => setPreviewing(true)} style={{ paddingHorizontal: 10, minHeight: 26, borderRadius: 8, justifyContent: 'center', backgroundColor: previewing ? colors.rowSelected : 'transparent', borderWidth: 1, borderColor: previewing ? colors.border : 'transparent' }}>
+                        <Text style={{ ...font(12, 'semiBold'), color: previewing ? theme.colors.text : theme.colors.textSecondary }}>{copy.previewTab}</Text>
+                    </Pressable>
+                </View>
+            </View>
+            {previewing ? (
+                <View testID="plaza-composer-preview" style={{ minHeight: 140, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>
+                    {body.trim() ? <CommunityMarkdown markdown={body} /> : <Text style={{ ...font(13), color: theme.colors.textSecondary }}>{copy.previewEmpty}</Text>}
+                </View>
+            ) : (
+                <TextInput testID="plaza-composer-body" value={body} onChangeText={(value) => setBody(value.slice(0, FEEDBACK_DESCRIPTION_MAX))} placeholder={copy.bodyPlaceholder} accessibilityLabel={copy.bodyPlaceholder} placeholderTextColor={theme.colors.textSecondary} multiline style={[input, { minHeight: 140, textAlignVertical: 'top' }]} />
+            )}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Ionicons name={scored ? 'checkmark-circle' : 'information-circle-outline'} size={13} color={scored ? uiTones(theme).success.fg : theme.colors.textSecondary} />
                 <Text testID="plaza-composer-hint" style={{ ...font(12), color: theme.colors.textSecondary, flex: 1 }}>{`${copy.scoreHint} ${body.trim().length}/30`}</Text>
