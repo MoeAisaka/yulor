@@ -777,17 +777,19 @@ const AccountSessionsSection = React.memo(({
     const [collapsedState, setCollapsedState] = React.useState(() => accountCollapsedById.get(collapseStorageKey) ?? !isSelf);
     const collapsed = forceExpanded ? false : collapsedState;
     const [archivedOpen, setArchivedOpen] = React.useState(false);
+    const [mounted, setMounted] = React.useState(!collapsed);
     const [bodyHeight, setBodyHeight] = React.useState(0);
     const [expandedSettled, setExpandedSettled] = React.useState(!collapsed);
     const motion = usePersonalizationMotion();
     const progress = useSharedValue(collapsed ? 0 : 1);
 
     React.useEffect(() => {
-        if (collapsed) setExpandedSettled(false);
+        if (!collapsed) setMounted(true);
+        else setExpandedSettled(false);
         progress.value = withTiming(
             collapsed ? 0 : 1,
             { duration: motionDuration(motion, collapsed ? 200 : 260), easing: Easing.out(Easing.cubic) },
-            (done) => { if (done && !collapsed) runOnJS(setExpandedSettled)(true); },
+            (done) => { if (done) runOnJS(collapsed ? setMounted : setExpandedSettled)(!collapsed); },
         );
     }, [collapsed, progress, motion]);
 
@@ -838,11 +840,12 @@ const AccountSessionsSection = React.memo(({
                     <Ionicons name="chevron-down" size={16} color={theme.colors.textSecondary} />
                 </Animated.View>
             </Pressable>
-            <Animated.View pointerEvents={collapsed ? 'none' : 'auto'} aria-hidden={collapsed} importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'} style={[{ overflow: expandedSettled ? 'visible' : 'hidden' }, bodyStyle]}>
-                <View onLayout={(event) => {
-                    const next = Math.round(event.nativeEvent.layout.height);
-                    setBodyHeight((current) => (Math.abs(current - next) < 1 ? current : next));
-                }}>
+            {(mounted || !collapsed) && (
+                <Animated.View pointerEvents={collapsed ? 'none' : 'auto'} aria-hidden={collapsed} importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'} style={[{ overflow: expandedSettled ? 'visible' : 'hidden' }, bodyStyle]}>
+                    <View onLayout={(event) => {
+                        const next = Math.round(event.nativeEvent.layout.height);
+                        setBodyHeight((current) => (Math.abs(current - next) < 1 ? current : next));
+                    }}>
                     {groupByEngine ? engineGroups.map((engine) => (
                         <View key={engine.key}>
                             <MemberEngineHeader engine={engine} />
@@ -937,8 +940,9 @@ const AccountSessionsSection = React.memo(({
                             buildRowMeta={(session) => buildRowMeta(session, true)}
                         />
                     )}
-                </View>
-            </Animated.View>
+                    </View>
+                </Animated.View>
+            )}
         </View>
     );
 });

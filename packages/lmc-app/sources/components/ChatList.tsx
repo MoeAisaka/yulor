@@ -161,6 +161,8 @@ export const ChatList = React.memo((props: {
         <ChatListInternal
             metadata={props.session.metadata}
             sessionId={props.session.id}
+            sessionShared={Boolean(props.session.shared)}
+            sessionOwnerAccountId={props.session.ownerAccountId ?? null}
             messages={transcriptMessages}
             hasMoreOlder={hasMoreOlder}
             isLoadingOlder={isLoadingOlder}
@@ -217,6 +219,8 @@ const ListFooter = React.memo((props: { sessionId: string; stoppedByUser?: boole
 const ChatListInternal = React.memo((props: {
     metadata: Metadata | null,
     sessionId: string,
+    sessionShared: boolean,
+    sessionOwnerAccountId: string | null,
     messages: Message[],
     hasMoreOlder: boolean,
     isLoadingOlder: boolean,
@@ -268,8 +272,13 @@ const ChatListInternal = React.memo((props: {
             });
         });
     }, []);
-    const session = useSession(props.sessionId);
-    const controlMode = resolveControlMode(usesControlledSessionUi(session?.metadata) ? session?.agentState?.controlledByUser : false);
+    // Subscribe only to narrow runtime fields so activeAt/thinkingAt heartbeats on live
+    // sessions never re-render the transcript list while scrolling.
+    const controlledByUser = storage((state) => {
+        const s = state.sessions[props.sessionId];
+        return Boolean(usesControlledSessionUi(s?.metadata) && s?.agentState?.controlledByUser);
+    });
+    const controlMode = resolveControlMode(controlledByUser);
     const previousControlModeRef = React.useRef(controlMode);
 
     React.useEffect(() => {
@@ -290,17 +299,17 @@ const ChatListInternal = React.memo((props: {
     // Collapse agent work between a user prompt and the final answer.
     // The same timeline stays mounted while a turn runs and after it ends.
     const groupToolCalls = useSetting('groupToolCalls');
-    const hasPendingPermission = Boolean(
-        session?.agentState?.requests && Object.keys(session.agentState.requests).length > 0,
-    );
+    const hasPendingPermission = storage((state) => {
+        const reqs = state.sessions[props.sessionId]?.agentState?.requests;
+        return Boolean(reqs && Object.keys(reqs).length > 0);
+    });
+    const turnRunning = storage((state) => {
+        const s = state.sessions[props.sessionId];
+        return Boolean(s && isSessionTurnRunning(s));
+    });
+    const turnLifecycle = storage((state) => state.sessions[props.sessionId]?.turnLifecycle);
     const hasWorkingHubWorkers = useHasWorkingHubWorkers(props.sessionId);
-    const isCurrentTurnRunning = Boolean(
-        session && (
-            isSessionTurnRunning(session)
-            || hasPendingPermission
-            || hasWorkingHubWorkers
-        ),
-    );
+    const isCurrentTurnRunning = turnRunning || hasPendingPermission || hasWorkingHubWorkers;
     const collapseCurrentTurn = !isCurrentTurnRunning;
     const workerCardIndex = React.useMemo(
         () => buildHubWorkerCardIndex(props.messages),
@@ -310,7 +319,6 @@ const ChatListInternal = React.memo((props: {
         () => buildBrowserRunIndex(props.messages, { isInvisible: isInvisibleMessage, ignoredIds: workerCardIndex.absorbedMessageIds }),
         [props.messages, workerCardIndex.absorbedMessageIds],
     );
-    const turnRunning = Boolean(session && isSessionTurnRunning(session));
     const browserRuns = React.useMemo(() => ({ index: browserRunIndex, turnRunning }), [browserRunIndex, turnRunning]);
     // A published file the reply links to is drawn inside that reply, so its separate card steps aside.
     const turnSavedFiles = React.useMemo(
@@ -628,12 +636,14 @@ const ChatListInternal = React.memo((props: {
                 message={item.message}
                 metadata={props.metadata}
                 sessionId={props.sessionId}
+                sessionShared={props.sessionShared}
+                sessionOwnerAccountId={props.sessionOwnerAccountId}
                 copyText={agentCopyTextByMessageId.get(item.message.id)}
                 attachedFiles={item.attachedFiles}
                 savedFiles={turnSavedFiles.byMessageId.get(item.message.id)}
             />
         );
-    }, [agentCopyTextByMessageId, turnSavedFiles, props.metadata, props.sessionId, collapsedGroups, timelineChoices, handleToggleGroup, preserveToolGroupAnchor]);
+    }, [agentCopyTextByMessageId, turnSavedFiles, props.metadata, props.sessionId, props.sessionShared, props.sessionOwnerAccountId, collapsedGroups, timelineChoices, handleToggleGroup, preserveToolGroupAnchor]);
 
     // Each row carries a marker so the session reveal can bring rows in one
     // by one on its copy of the list (useSessionReveal). No style, no layout.
@@ -735,7 +745,7 @@ const ChatListInternal = React.memo((props: {
     //    bubble phase, swallowing browser Ctrl+wheel and trackpad pinch-zoom. Stopping
     //    propagation in capture (without calling preventDefault) lets native browser
     //    per-tab zoom work anywhere over the transcript.
-    // 2. On macOS/web, Shift+wheel swaps deltaX/deltaY — restore vertical scrolling.
+    // 2. Keep our own wheel listener passive so it never blocks compositor scrolling.
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
         const node = (flatListRef.current as any)?.getScrollableNode?.() as HTMLElement | undefined;
@@ -748,13 +758,9 @@ const ChatListInternal = React.memo((props: {
         const handler = (e: WheelEvent) => {
             if (e.ctrlKey) return;
             cancelPromptJump();
-            if (e.shiftKey && Math.abs(e.deltaX) > 0 && Math.abs(e.deltaY) < 1) {
-                node.scrollTop += e.deltaX;
-                e.preventDefault();
-            }
         };
         node.addEventListener('wheel', passZoomWheel, { capture: true, passive: true });
-        node.addEventListener('wheel', handler, { passive: false });
+        node.addEventListener('wheel', handler, { passive: true });
         // 3. On Windows/Linux, Chromium native middle-button autoscroll mutates scrollTop
         //    directly without wheel events, so it runs backwards on a scaleY(-1) inverted list.
         const detachAutoscroll = attachInvertedMiddleClickAutoscroll(node, { onScrollActivity: cancelPromptJump });
@@ -764,6 +770,46 @@ const ChatListInternal = React.memo((props: {
             detachAutoscroll();
         };
     }, [cancelPromptJump, handoffListRevision]);
+
+    const listStyle = React.useMemo(
+        () => [listMargin ? { marginHorizontal: listMargin } : null, Platform.OS === 'web' && uiStableGutter],
+        [listMargin],
+    );
+    const listContentContainerStyle = React.useMemo(
+        () => ({ paddingTop: 8 + (props.bottomContentInset ?? 0) }),
+        [props.bottomContentInset],
+    );
+    const handleListLayout = React.useCallback((event: { nativeEvent: { layout: { height: number } } }) => {
+        scrollMetricsRef.current.viewportHeight = event.nativeEvent.layout.height;
+        updateHeaderBackdropVisibility();
+    }, [updateHeaderBackdropVisibility]);
+    const handleListContentSizeChange = React.useCallback((_width: number, height: number) => {
+        scrollMetricsRef.current.contentHeight = height;
+        updateHeaderBackdropVisibility();
+    }, [updateHeaderBackdropVisibility]);
+    const handleScrollToIndexFailed = React.useCallback((info: { index: number; averageItemLength: number; highestMeasuredFrameIndex: number }) => {
+        promptJump.onScrollToIndexFailed(info);
+        if (searchOpen && info.averageItemLength > 0) {
+            flatListRef.current?.scrollToOffset({
+                offset: Math.max(0, info.averageItemLength * info.index),
+                // On web useSearchHitCentering repeats this until the row is there.
+                animated: Platform.OS !== 'web',
+            });
+        }
+    }, [promptJump, searchOpen]);
+    const stoppedByUser = shouldShowStoppedByUserFooter({
+        isCurrentTurnRunning,
+        turnLifecycle,
+        latestItem: displayItems[0],
+    });
+    const listHeaderElement = React.useMemo(
+        () => <ListFooter sessionId={props.sessionId} stoppedByUser={stoppedByUser} />,
+        [props.sessionId, stoppedByUser],
+    );
+    const listFooterElement = React.useMemo(
+        () => <ListHeader isLoadingOlder={props.isLoadingOlder} topContentInset={props.topContentInset} />,
+        [props.isLoadingOlder, props.topContentInset],
+    );
 
     return (
         <TurnSavedFilesIndexContext.Provider value={turnSavedFiles.byMessageId}>
@@ -781,7 +827,7 @@ const ChatListInternal = React.memo((props: {
             <ChatOuterGutterContext.Provider value={outerRightGutter}>
             <ChatSearchQueryContext.Provider value={highlightQuery}>
             <FlatList
-                style={[listMargin ? { marginHorizontal: listMargin } : null, Platform.OS === 'web' && uiStableGutter]}
+                style={listStyle}
                 key={`${props.sessionId}:${handoffListRevision}`}
                 ref={flatListRef}
                 data={displayItems}
@@ -810,44 +856,15 @@ const ChatListInternal = React.memo((props: {
                 // Inverted list: paddingTop renders at the visual bottom.
                 // The measured dock inset lets the newest message scroll above
                 // the floating composer instead of stopping underneath it.
-                contentContainerStyle={{ paddingTop: 8 + (props.bottomContentInset ?? 0) }}
+                contentContainerStyle={listContentContainerStyle}
                 renderItem={renderItem}
                 onScroll={handleScroll}
                 scrollEventThrottle={16}
-                onLayout={(event) => {
-                    scrollMetricsRef.current.viewportHeight = event.nativeEvent.layout.height;
-                    updateHeaderBackdropVisibility();
-                }}
-                onScrollToIndexFailed={(info) => {
-                    promptJump.onScrollToIndexFailed(info);
-                    if (searchOpen && info.averageItemLength > 0) {
-                        flatListRef.current?.scrollToOffset({
-                            offset: Math.max(0, info.averageItemLength * info.index),
-                            // On web useSearchHitCentering repeats this until the row is there.
-                            animated: Platform.OS !== 'web',
-                        });
-                    }
-                }}
-                onContentSizeChange={(_width, height) => {
-                    scrollMetricsRef.current.contentHeight = height;
-                    updateHeaderBackdropVisibility();
-                }}
-                ListHeaderComponent={(
-                    <ListFooter
-                        sessionId={props.sessionId}
-                        stoppedByUser={shouldShowStoppedByUserFooter({
-                            isCurrentTurnRunning,
-                            turnLifecycle: session?.turnLifecycle,
-                            latestItem: displayItems[0],
-                        })}
-                    />
-                )}
-                ListFooterComponent={(
-                    <ListHeader
-                        isLoadingOlder={props.isLoadingOlder}
-                        topContentInset={props.topContentInset}
-                    />
-                )}
+                onLayout={handleListLayout}
+                onScrollToIndexFailed={handleScrollToIndexFailed}
+                onContentSizeChange={handleListContentSizeChange}
+                ListHeaderComponent={listHeaderElement}
+                ListFooterComponent={listFooterElement}
                 onEndReached={handleLoadOlder}
                 onEndReachedThreshold={0.5}
             />

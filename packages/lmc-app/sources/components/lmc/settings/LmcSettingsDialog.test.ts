@@ -848,6 +848,30 @@ describe('LmcSettingsDialog single-window navigation', () => {
         vi.unstubAllGlobals();
     });
 
+    it('finds where to change the avatar under both Community and Account without leaking CJK into English keywords', async () => {
+        const previousLang = mockLanguage.current;
+        let tree: any;
+        try {
+            mockLanguage.current = 'en';
+            const community = LMC_SETTINGS_SECTIONS.find((entry) => entry.key === 'community')!;
+            const account = LMC_SETTINGS_SECTIONS.find((entry) => entry.key === 'account')!;
+            expect(community.keywords).not.toMatch(/[\u4e00-\u9fff]/);
+            expect(community.keywords.toLowerCase()).toContain('custom avatar');
+            expect(account.keywords).not.toContain('自定义头像');
+            expect(account.keywords.toLowerCase()).toContain('custom avatar');
+            await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose: vi.fn() })); });
+            for (const term of ['头像', '自定义头像', '更换头像', 'avatar', 'custom avatar', 'change avatar']) {
+                await act(async () => tree.root.findByType('TextInput').props.onChangeText(term));
+                const results = tree.root.findByProps({ testID: 'settings-pane' }).findAll((n: any) => n.type === 'Text').map((n: any) => n.children.join(''));
+                expect(results, term).toEqual(expect.arrayContaining(['Community', '账户与设备授权']));
+            }
+        } finally {
+            if (tree) await act(async () => tree.unmount());
+            mockLanguage.current = previousLang;
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('keeps standalone UtilityDialog chrome intact when rendered outside LmcSettingsDialog', async () => {
         const onClose = vi.fn();
         let tree: any;

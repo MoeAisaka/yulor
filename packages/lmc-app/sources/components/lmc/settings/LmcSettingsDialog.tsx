@@ -47,6 +47,10 @@ const accessCopy = (zh: string, en: string) => (isChineseLanguage(getCurrentLang
 export type LmcSettingsSectionRequest = LmcSettingsSection | 'conversation';
 const resolveSection = (section: LmcSettingsSectionRequest): LmcSettingsSection => section === 'conversation' ? 'general' : section;
 
+/** Locale-pure avatar keywords for visible hints; cross-language search lives in AVATAR_SEARCH_TERMS. */
+const avatarKeywords = () => accessCopy('头像 自定义头像 更换头像 上传头像', 'custom avatar change avatar upload avatar profile photo');
+const AVATAR_SEARCH_TERMS = ['头像', '自定义头像', '更换头像', '上传头像', 'custom avatar', 'change avatar', 'upload avatar', 'profile photo'];
+
 export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; icon: YulorIconName; keywords: string }[] = [
     { key: 'general', get label() { return accessCopy('通用与对话', 'General & Chat'); }, icon: 'settings', get keywords() { return `${t('lmc.settings.generalKeywords')} ${t('lmc.settings.conversationKeywords')}`; } },
     { key: 'appearance', get label() { return t('lmc.settings.appearance'); }, icon: 'sparkles', get keywords() { return t('lmc.settings.appearanceKeywords'); } },
@@ -55,10 +59,10 @@ export const LMC_SETTINGS_SECTIONS: { key: LmcSettingsSection; label: string; ic
     { key: 'devices', get label() { return t('lmc.settings.devices'); }, icon: 'laptop', get keywords() { return t('lmc.settings.devicesKeywords'); } },
     { key: 'agents', get label() { return t('lmc.settings.agents'); }, icon: 'sliders', get keywords() { return t('lmc.settings.agentsKeywords'); } },
     { key: 'marketplace', get label() { return t('lmc.settings.marketplace'); }, icon: 'blocks-plus', get keywords() { return t('lmc.settings.marketplaceKeywords'); } },
-    { key: 'community', get label() { return accessCopy('社区功能', 'Community'); }, icon: 'shield', get keywords() { return accessCopy('社区 荣誉 勋章 成就 头像框 积分 商店 称号 名片 排行榜 节日', 'community honors badges medals achievements avatar frame points shop titles profile card leaderboard holiday'); } },
+    { key: 'community', get label() { return accessCopy('社区功能', 'Community'); }, icon: 'shield', get keywords() { return `${accessCopy('社区 荣誉 勋章 成就 头像框 积分 商店 称号 名片 排行榜 节日', 'community honors badges medals achievements avatar frame points shop titles profile card leaderboard holiday')} ${avatarKeywords()}`; } },
     // Admin-only: hidden from every navigation surface for everyone else.
     { key: 'members', get label() { return t('lmc.account.members'); }, icon: 'users', get keywords() { return `${t('lmc.account.membersSubtitle')} members permissions invite roles governance DingTalk`; } },
-    { key: 'account', get label() { return t('lmc.settings.account'); }, icon: 'user-circle', get keywords() { return t('lmc.settings.accountKeywords'); } },
+    { key: 'account', get label() { return t('lmc.settings.account'); }, icon: 'user-circle', get keywords() { return `${t('lmc.settings.accountKeywords')} ${avatarKeywords()}`; } },
     { key: 'about', get label() { return t('lmc.settings.about'); }, icon: 'info', get keywords() { return t('lmc.settings.aboutKeywords'); } },
 ];
 
@@ -266,13 +270,14 @@ export function LmcSettingsDialog({
             : [t('lmc.devices.section'), t('lmc.lanSsh.title'), 'SSH'],
         agents: [t('localFeatures.model'), t('localFeatures.effort'), t('localFeatures.permission'), 'Claude Code', 'Codex'],
         marketplace: [t('lmc.settings.marketplace'), 'MCP', 'Skills', 'Workflows', 'DingTalk', '钉钉', '云效', 'Figma', 'GitHub'],
-        community: [accessCopy('头像框衣柜', 'Frame wardrobe'), accessCopy('勋章与展示', 'Badges & showcase'), accessCopy('积分商店', 'Points shop'), accessCopy('社区功能开关', 'Community switches'), ...HOLIDAY_FRAME_TERMS],
+        community: [accessCopy('头像框衣柜', 'Frame wardrobe'), accessCopy('勋章与展示', 'Badges & showcase'), accessCopy('积分商店', 'Points shop'), accessCopy('社区功能开关', 'Community switches'), ...HOLIDAY_FRAME_TERMS, ...AVATAR_SEARCH_TERMS],
         members: [t('lmc.account.members'), t('lmc.account.membersSubtitle'), t('lmc.sharing.inviteMember'), t('lmc.sharing.inviteHistory'), t('lmc.sharing.onboardingTitle')],
         account: [
             t('lmc.profile.section'),
             t('lmc.profile.name'),
             t('lmc.profile.changeAvatar'),
             ...HOLIDAY_FRAME_TERMS,
+            ...AVATAR_SEARCH_TERMS,
             t('lmc.account.mySharing'),
             t('lmc.menu.signOut'),
         ],

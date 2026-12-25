@@ -89,6 +89,9 @@ export const MessageView = React.memo((props: {
   withinChatColumn?: boolean;
   /** Published files this reply links to; each is drawn once, in place. */
   savedFiles?: ReadonlyMap<string, SavedFileMeta>;
+  /** Narrow ownership props passed from ChatList so rows skip subscribing to volatile session heartbeats. */
+  sessionShared?: boolean;
+  sessionOwnerAccountId?: string | null;
 }) => {
   const chatMaxWidth = useChatMaxWidth();
   const animateEntry = React.useRef(Date.now() - props.message.createdAt < 10_000).current;
@@ -127,6 +130,8 @@ export const MessageView = React.memo((props: {
           attachedFiles={props.attachedFiles}
           withinChatColumn={props.withinChatColumn}
           savedFiles={props.savedFiles}
+          sessionShared={props.sessionShared}
+          sessionOwnerAccountId={props.sessionOwnerAccountId}
         />
       </View>
     </View>
@@ -143,6 +148,8 @@ function RenderBlock(props: {
   attachedFiles?: ToolCallMessage[];
   withinChatColumn?: boolean;
   savedFiles?: ReadonlyMap<string, SavedFileMeta>;
+  sessionShared?: boolean;
+  sessionOwnerAccountId?: string | null;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
@@ -153,6 +160,8 @@ function RenderBlock(props: {
           sessionId={props.sessionId}
           attachedFiles={props.attachedFiles}
           withinChatColumn={props.withinChatColumn}
+          sessionShared={props.sessionShared}
+          sessionOwnerAccountId={props.sessionOwnerAccountId}
         />
       );
 
@@ -184,6 +193,50 @@ function UserTextBlock(props: {
   sessionId: string;
   attachedFiles?: ToolCallMessage[];
   withinChatColumn?: boolean;
+  sessionShared?: boolean;
+  sessionOwnerAccountId?: string | null;
+}) {
+  if (props.sessionShared !== undefined) {
+    return (
+      <UserTextBlockBody
+        message={props.message}
+        metadata={props.metadata}
+        sessionId={props.sessionId}
+        attachedFiles={props.attachedFiles}
+        withinChatColumn={props.withinChatColumn}
+        sessionShared={props.sessionShared}
+        sessionOwnerAccountId={props.sessionOwnerAccountId ?? null}
+      />
+    );
+  }
+  return <UserTextBlockWithSession {...props} />;
+}
+
+function UserTextBlockWithSession(props: {
+  message: UserTextMessage;
+  metadata: Metadata | null;
+  sessionId: string;
+  attachedFiles?: ToolCallMessage[];
+  withinChatColumn?: boolean;
+}) {
+  const session = useSession(props.sessionId);
+  return (
+    <UserTextBlockBody
+      {...props}
+      sessionShared={Boolean(session?.shared)}
+      sessionOwnerAccountId={session?.ownerAccountId ?? null}
+    />
+  );
+}
+
+function UserTextBlockBody(props: {
+  message: UserTextMessage;
+  metadata: Metadata | null;
+  sessionId: string;
+  attachedFiles?: ToolCallMessage[];
+  withinChatColumn?: boolean;
+  sessionShared: boolean;
+  sessionOwnerAccountId: string | null;
 }) {
   const handleOptionPress = React.useCallback((option: Option) => {
     sync.sendMessage(props.sessionId, option.title, { source: 'option' });
@@ -193,10 +246,9 @@ function UserTextBlock(props: {
   const { theme } = useUnistyles();
   const personalization = useSetting('personalization');
   // In a shared session each bubble wears its sender's look, not the viewer's.
-  const session = useSession(props.sessionId);
   const actorId = props.message.meta?.actor?.id ?? null;
-  const senderAccountId = actorId ?? (session?.shared ? (session.ownerAccountId ?? null) : null);
-  const isSelfHint = !session?.shared && !actorId;
+  const senderAccountId = actorId ?? (props.sessionShared ? props.sessionOwnerAccountId : null);
+  const isSelfHint = !props.sessionShared && !actorId;
   const { bubble: communityBubble, isSelfSender, honorsEnabled } = useMemberHonorBubble(senderAccountId, isSelfHint);
   const bubbleLook = {
     // An equipped community bubble wins; your own messages otherwise take your free base theme,
@@ -208,7 +260,7 @@ function UserTextBlock(props: {
   const frame = {
     senderAccountId,
     isSelfSender,
-    shared: Boolean(session?.shared),
+    shared: props.sessionShared,
     actorName: props.message.meta?.actor?.name ?? null,
     illustratedBubble: honorsEnabled && Boolean(communityBubble && communityBubble.bubbleId in ILLUSTRATED_BUBBLE_SPECS),
     withinChatColumn: Boolean(props.withinChatColumn),
@@ -352,7 +404,30 @@ export function avatarFrameReach(frameId: string | null | undefined, size: numbe
  * sufficient unobstructed gutter room. Narrow viewports hide the outer avatar
  * automatically with zero layout shift to the bubble or shared sender label.
  */
-function UserMessageFrame(props: {
+/** Mounted only for self-authored outer avatars so viewing teammates' sessions never subscribes to `useOwnTierAvatar`. */
+const SelfOuterMessageAvatar = React.memo(function SelfOuterMessageAvatar(props: {
+  fallbackName: string;
+  memberAvatarUrl: string | null | undefined;
+  level: number;
+  size: number;
+  frameId: string | null;
+  holidayFramesEnabled: boolean;
+}) {
+  const own = useOwnTierAvatar();
+  return (
+    <MemberFramedAvatar
+      testID="user-message-avatar"
+      name={props.fallbackName || own.fallbackInitial || ''}
+      avatarUrl={own.avatarUrl ?? props.memberAvatarUrl}
+      level={props.level}
+      size={props.size}
+      frameId={props.frameId}
+      holidayFramesEnabled={props.holidayFramesEnabled}
+    />
+  );
+});
+
+const UserMessageFrame = React.memo(function UserMessageFrame(props: {
   senderAccountId: string | null;
   isSelfSender: boolean;
   shared: boolean;
@@ -375,15 +450,13 @@ function UserMessageFrame(props: {
   const showAvatar = useSetting('showUserMessageAvatar') !== false
     && effectiveOuterGutter >= USER_MESSAGE_OUTER_AVATAR.minGutter;
   const honor = useHonorDirectory();
-  const own = useOwnTierAvatar();
   const size = USER_MESSAGE_OUTER_AVATAR.size;
   const honorsEnabled = honor.communityConfig.honorsEnabled;
   const viewerId = honor.myHonors?.accountId ?? honor.directory?.viewer.accountId ?? null;
   const accountId = props.senderAccountId ?? (props.isSelfSender ? viewerId : null);
   const member = accountId && honorsEnabled ? honor.directory?.members[accountId] ?? null : null;
   const name = props.actorName ?? (props.shared ? member?.displayName ?? null : null);
-  const avatarName = name ?? member?.displayName ?? (props.isSelfSender ? own.fallbackInitial : '') ?? '';
-  const avatarUrl = props.isSelfSender ? own.avatarUrl ?? member?.avatarUrl : member?.avatarUrl;
+  const fallbackName = name ?? member?.displayName ?? '';
   const frameId = honorsEnabled ? (props.isSelfSender ? honor.ownCustomFrameId ?? member?.equippedFrameId : member?.equippedFrameId) ?? null : null;
   // The bubble's first line sits about 20px below its top edge; the avatar is centred on it.
   const avatarTop = Math.max(0, 20 - size / 2);
@@ -404,15 +477,26 @@ function UserMessageFrame(props: {
   };
   const canOpenProfile = props.shared && Boolean(member);
   const avatar = showAvatar ? (
-    <MemberFramedAvatar
-      testID="user-message-avatar"
-      name={avatarName}
-      avatarUrl={avatarUrl}
-      level={member?.highestTierLevel ?? 1}
-      size={size}
-      frameId={frameId}
-      holidayFramesEnabled={honor.communityConfig.holidayFramesEnabled}
-    />
+    props.isSelfSender ? (
+      <SelfOuterMessageAvatar
+        fallbackName={fallbackName}
+        memberAvatarUrl={member?.avatarUrl}
+        level={member?.highestTierLevel ?? 1}
+        size={size}
+        frameId={frameId}
+        holidayFramesEnabled={honor.communityConfig.holidayFramesEnabled}
+      />
+    ) : (
+      <MemberFramedAvatar
+        testID="user-message-avatar"
+        name={fallbackName}
+        avatarUrl={member?.avatarUrl}
+        level={member?.highestTierLevel ?? 1}
+        size={size}
+        frameId={frameId}
+        holidayFramesEnabled={honor.communityConfig.holidayFramesEnabled}
+      />
+    )
   ) : null;
   return (
     <View style={[styles.userMessageContainer, safe]}>
@@ -455,7 +539,7 @@ function UserMessageFrame(props: {
       </View>
     </View>
   );
-}
+});
 
 function MessageBranchButton(props: { sessionId: string; messageId: string }) {
   const { theme } = useUnistyles();

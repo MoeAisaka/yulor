@@ -59,6 +59,7 @@ import {
     type FeedbackListResponse,
     type FeedbackStatus,
 } from '@/sync/apiFeedback';
+import { useImagePaste } from './useImagePaste';
 
 /** Desktop dual pane from this width; below it list / detail / composer stack. */
 export const FEEDBACK_WIDE_BREAKPOINT = 820;
@@ -514,8 +515,7 @@ function FeedbackAuthorLine({ accountId, name, department, createdAt, meta, nest
 }
 
 export const FeedbackCard = React.memo(function FeedbackCard({ item, selected, onSelect, onVote, boardLabel }: { item: FeedbackItemView; selected: boolean; onSelect: (id: string) => void; onVote: (item: FeedbackItemView) => void; /** Names the post type where the feed mixes types. */ boardLabel?: string }) {
-    const { theme } = useUnistyles();
-    const tones = uiTones(theme);
+    const categoryLabel = tk(CATEGORY_LABEL[feedbackCategoryOf(item.category)]);
     return (
         <CommunityCard
             pressTestID={`feedback-card-${item.id}`}
@@ -526,13 +526,12 @@ export const FeedbackCard = React.memo(function FeedbackCard({ item, selected, o
             author={{ testID: `feedback-author-${item.id}`, accountId: item.authorAccountId, name: item.authorName, department: item.authorDepartment, time: feedbackRelativeTime(item.createdAt) }}
             tags={(
                 <>
-                    {boardLabel ? (
-                        <View testID={`feedback-board-tag-${item.id}`} style={[styles.pill, { backgroundColor: tones.accent.bg, borderColor: tones.accent.border }]}>
-                            <Text style={[styles.pillText, { color: tones.accent.fg }]}>{boardLabel}</Text>
-                        </View>
-                    ) : null}
-                    <CategoryTag category={feedbackCategoryOf(item.category)} />
                     <StatusPill status={item.status} />
+                    {boardLabel ? (
+                        <Text testID={`feedback-board-tag-${item.id}`} style={styles.metaText}>{`${boardLabel} · ${categoryLabel}`}</Text>
+                    ) : (
+                        <Text style={styles.metaText}>{categoryLabel}</Text>
+                    )}
                     {item.fixedInVersion ? <Text style={styles.metaText}>{t('lmc.feedback.fixedIn', { version: item.fixedInVersion })}</Text> : null}
                 </>
             )}
@@ -859,23 +858,7 @@ export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, 
         }
     }, []);
 
-    // Web: screenshots pasted anywhere inside the composer become attachments.
-    React.useEffect(() => {
-        if (Platform.OS !== 'web') return;
-        const node = rootRef.current as HTMLElement | null;
-        if (!node || typeof node.addEventListener !== 'function') return;
-        const onPaste = (event: ClipboardEvent) => {
-            const files = Array.from(event.clipboardData?.items ?? [])
-                .filter((entry) => entry.kind === 'file' && entry.type.startsWith('image/'))
-                .map((entry) => entry.getAsFile())
-                .filter((file): file is File => Boolean(file));
-            if (files.length === 0) return;
-            event.preventDefault();
-            void addFiles(files);
-        };
-        node.addEventListener('paste', onPaste as EventListener);
-        return () => node.removeEventListener('paste', onPaste as EventListener);
-    }, [addFiles]);
+    useImagePaste(rootRef, addFiles);
 
     const pickFiles = () => {
         if (Platform.OS !== 'web' || typeof document === 'undefined') return;

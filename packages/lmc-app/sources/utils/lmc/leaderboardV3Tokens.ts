@@ -141,17 +141,96 @@ export function crestForLevel(palette: LeaderboardV3Palette, level: number): Lea
     return palette.crests[index];
 }
 
-/** Flex card (exported PNG) is always the dark gallery look so it reads on any chat background. */
+/**
+ * The flex card is always the obsidian collector look, on screen and as a PNG, so it reads on
+ * any chat background. `text`, `muted` and every tier accent keep 4.5:1 on `bgTop` and `panel`.
+ */
 export const FLEX_CARD_PALETTE = {
-    bgTop: '#1A1D24',
-    bgBottom: '#0E1015',
-    frame: '#6B5527',
+    bgTop: '#1B1E27',
+    bgMid: '#12141B',
+    bgBottom: '#0B0C11',
+    panel: '#1D212B',
+    panelEdge: '#343A48',
     text: '#F8F5EC',
-    muted: '#B9B2A0',
-    gold: '#E9C77B',
-    goldHi: '#FFF1C9',
-    goldLo: '#A9823A',
-    grid: '#3A3F4B',
-    radarFill: '#E9C77B',
+    muted: '#BDB8AB',
+    grid: '#3D4453',
     flame: '#FB923C',
+    sheen: '#FFFFFF',
 } as const;
+
+export interface FlexCardAccent {
+    /** Lines, the radar shape and the purity ring. */
+    main: string;
+    /** Rank figure and highlights. */
+    hi: string;
+    /** Frame shadow stop. */
+    lo: string;
+    /** Wash behind the avatar. */
+    glow: string;
+}
+
+/** LV.1..LV.5: slate, copper, titanium, champagne gold, prismatic ice-gold. */
+const FLEX_CARD_ACCENTS: readonly FlexCardAccent[] = [
+    { main: '#A9B8CC', hi: '#E2E8F0', lo: '#475569', glow: '#64748B' },
+    { main: '#E8A06A', hi: '#FBD9BC', lo: '#7A4421', glow: '#B5703D' },
+    { main: '#C3CEDD', hi: '#F8FAFC', lo: '#5E6878', glow: '#7F93B2' },
+    { main: '#E9C77B', hi: '#FFF1C9', lo: '#8A6526', glow: '#C9A04F' },
+    { main: '#F2D79B', hi: '#FFF8E1', lo: '#4C86A8', glow: '#9CD3F5' },
+];
+
+export function flexCardAccent(level: number): FlexCardAccent {
+    return FLEX_CARD_ACCENTS[Math.max(0, Math.min(4, Math.round(Number.isFinite(level) ? level : 1) - 1))];
+}
+
+export interface AxisMedalArt {
+    /** Outline of the metal body. */
+    body: string;
+    /** Laurels or wings behind the body, drawn from 28px up. */
+    behind?: string;
+    /** `behind` is stroked branches, not filled plates. */
+    behindStroke?: boolean;
+    crown?: string;
+    facets?: string;
+    specular: string;
+    /** Centre and radius of the axis-tinted face. */
+    cy: number;
+    face: number;
+}
+
+const point = (angle: number, radius: number, cy: number) => {
+    const rad = (angle * Math.PI) / 180;
+    return `${Math.round((16 + radius * Math.cos(rad)) * 100) / 100} ${Math.round((cy + radius * Math.sin(rad)) * 100) / 100}`;
+};
+const ringPath = (steps: number, radius: (index: number) => number, cy: number, turn = 0) =>
+    `M${Array.from({ length: steps }, (_, i) => point(turn + (360 * i) / steps, radius(i), cy)).join('L')}Z`;
+
+/** One heraldic shape per podium place, so the place reads without color. Drawn on a 32×32 grid. */
+export const AXIS_MEDAL_ART: Record<number, AxisMedalArt> = {
+    // Gold: a crowned rosette between laurels.
+    1: {
+        body: ringPath(24, (i) => (i % 2 ? 10.4 : 12), 18.5),
+        behind: 'M5 10C1.5 15 2 23 7 28.5M3.6 14.5L1 13M2.8 19.5L0.4 19.5M4 24.5L1.6 26M27 10C30.5 15 30 23 25 28.5M28.4 14.5L31 13M29.2 19.5L31.6 19.5M28 24.5L30.4 26',
+        behindStroke: true,
+        crown: 'M9.5 8L8.5 1.5L12.5 4.5L16 0.5L19.5 4.5L23.5 1.5L22.5 8Z',
+        specular: 'M7.5 14.5A9.5 9.5 0 0 1 13 9.6',
+        cy: 18.5,
+        face: 8,
+    },
+    // Silver: a faceted octagon on wings.
+    2: {
+        body: ringPath(8, () => 12, 16, 22.5),
+        behind: 'M6 10L0 7.5L1.5 12L-0.5 13L2.5 16.5L1 18.5L6 20ZM26 10L32 7.5L30.5 12L32.5 13L29.5 16.5L31 18.5L26 20Z',
+        facets: `${ringPath(8, () => 10, 16, 22.5)}M${point(22.5, 10, 16)}L${point(22.5, 12, 16)}M${point(112.5, 10, 16)}L${point(112.5, 12, 16)}M${point(202.5, 10, 16)}L${point(202.5, 12, 16)}M${point(292.5, 10, 16)}L${point(292.5, 12, 16)}`,
+        specular: 'M6.8 12A10 10 0 0 1 12.4 6.6',
+        cy: 16,
+        face: 8,
+    },
+    // Bronze: a heraldic shield.
+    3: {
+        body: 'M16 1.5L28.5 5.5V15.5C28.5 23.5 22.5 28.5 16 30.8C9.5 28.5 3.5 23.5 3.5 15.5V5.5Z',
+        facets: 'M16 4L26 7.2V15.5C26 21.8 21.4 26 16 28C10.6 26 6 21.8 6 15.5V7.2Z',
+        specular: 'M6 12V7.6L12 5.6',
+        cy: 15.5,
+        face: 7.6,
+    },
+};

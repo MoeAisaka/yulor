@@ -82,7 +82,7 @@ vi.mock('@/utils/lmc/flexCardExport', async (importOriginal) => ({ ...(await imp
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: (...args: any[]) => mocks.accountRequest(...args) }));
 
 import { TierCrest } from './leaderboard/TierCrest';
-import { AXIS_MEDAL_ART, AxisMedal } from './leaderboard/AxisMedal';
+import { AxisMedal } from './leaderboard/AxisMedal';
 import { MemberAvatar, safeAvatarUrl } from './leaderboard/MemberAvatar';
 import { Podium } from './leaderboard/Podium';
 import { FlexCardModal, flexCardInputFor } from './leaderboard/FlexCardModal';
@@ -90,7 +90,7 @@ import { ProfileCard } from './leaderboard/ProfileCard';
 import { PurityGauge } from './leaderboard/AchievementBadge';
 import { BoardTabRail, formatCountdown, leaderboardZoneOf, TierGallery } from './leaderboard/ArenaParts';
 import { buildFlexCardSvg, escapeXml, FLEX_CARD_HEIGHT, FLEX_CARD_WIDTH } from '@/utils/lmc/flexCardExport';
-import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
+import { AXIS_MEDAL_ART, leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 
 const textOf = (node: any): string => node.children.map((child: any) => (typeof child === 'string' ? child : textOf(child))).join('');
 
@@ -237,23 +237,36 @@ describe('leaderboard v3 craft components', () => {
         expect(input.streakLabel).toBe('lmc.leaderboard.streakDays:6');
         expect(buildFlexCardSvg({ ...input, streakLabel: '🔥 6d' })).toContain('🔥 6d');
         expect(svg).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
-        expect((svg.match(/<circle[^>]*url\(#m[123]\)/g) ?? []).length).toBe(3);
+        expect((svg.match(/<g data-medal="[123]"/g) ?? []).length).toBe(3);
         expect(escapeXml(`'`)).toBe('&apos;');
         expect(buildFlexCardSvg({ ...input, streakLabel: null })).not.toContain('lmc.leaderboard.s');
+    });
+
+    it('puts the member’s department and equipped title on the card', () => {
+        const input = flexCardInputFor(member({ department: { topDeptId: 'd', topDeptName: 'Design' } }), null, 'This week', { equippedTitle: { id: 't', zh: '称号', en: 'Archivist' }, department: null } as any);
+        expect(input).toMatchObject({ department: 'Design', title: 'Archivist', monogram: 'A' });
+        const svg = buildFlexCardSvg(input);
+        expect(svg).toContain('Archivist');
+        expect(svg).toContain('Design · ');
+        expect(flexCardInputFor(member(), null, 'This week')).toMatchObject({ department: null, title: null });
     });
 
     it('copies the flex card image on web and reports the outcome', async () => {
         mocks.copy.mockResolvedValueOnce('copied').mockResolvedValueOnce('downloaded');
         const onClose = vi.fn();
         const tree = await mount(React.createElement(FlexCardModal, { entry: member(), axes: null, periodLabel: 'This week', onClose }));
-        const card = textOf(tree.root.findAllByProps({ testID: 'leaderboard-flex-card' })[0]);
-        expect(card).toContain('#2');
-        expect(card).toContain('Ada');
-        expect(tree.root.findAll((n: any) => n.type === 'Pressable' && /^leaderboard-medal-/.test(n.props.testID ?? ''))).toHaveLength(3);
+        // The dialog shows the exported SVG itself, with its words as one label.
+        const label = tree.root.findAllByProps({ testID: 'leaderboard-flex-card' })[0].props.accessibilityLabel;
+        for (const part of ['Ada', '#2', 'lmc.leaderboard.purityGaugeTitle', 'lmc.leaderboard.axisInfluence', 'lmc.leaderboard.axisPurity #1']) expect(label).toContain(part);
+        const shown = decodeURIComponent(tree.root.findAll((n: any) => n.type === 'Image' && n.props.testID === 'leaderboard-flex-art')[0].props.source.uri.split(',').slice(1).join(','));
+        expect(shown.startsWith('<svg')).toBe(true);
+        expect(shown).toContain('data-monogram');
+        expect(shown).not.toContain('>CP<');
         const copy = () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-flex-copy')[0];
         await act(async () => { copy().props.onPress(); await Promise.resolve(); });
         expect(mocks.copy).toHaveBeenCalledTimes(1);
-        expect(mocks.copy.mock.calls[0][0]).toContain('<svg');
+        // What you see is what you copy.
+        expect(mocks.copy.mock.calls[0][0]).toBe(shown);
         expect(textOf(tree.root.findAll((n: any) => n.props.testID === 'leaderboard-flex-status' && n.type === 'Text')[0])).toBe('lmc.leaderboard.flexCopied');
         await act(async () => { copy().props.onPress(); await Promise.resolve(); });
         expect(textOf(tree.root.findAll((n: any) => n.props.testID === 'leaderboard-flex-status' && n.type === 'Text')[0])).toBe('lmc.leaderboard.flexDownloaded');

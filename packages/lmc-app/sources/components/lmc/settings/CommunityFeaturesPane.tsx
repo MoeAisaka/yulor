@@ -42,6 +42,7 @@ import { AdminCustomShopSection } from './AdminCustomShopSection';
 import { AdminSpecialMedalsSection } from './AdminSpecialMedalsSection';
 import { usePaneInset } from './flatSettings';
 import { useHolidayFrames, useOwnTierAvatar } from './holidayFrameState';
+import { useAccountAvatarUpload } from './useAccountAvatarUpload';
 import { SettingsBadge, SettingsBanner, SettingsButton, SettingsCard, SettingsSegmentedControl, useSettingsTokens } from './settingsPrimitives';
 
 export type CommunityTab = 'wardrobe' | 'badges' | 'shop' | 'admin';
@@ -140,6 +141,7 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
     const { colors } = tokens.theme;
     const own = useOwnTierAvatar();
     const { directory, communityConfig } = useHonorDirectory();
+    const upload = useAccountAvatarUpload();
     const cosmetics = myHonors?.cosmetics;
     const frameId = cosmetics && isCustomAvatarFrameId(cosmetics.frameId) ? cosmetics.frameId : seasonalPreferenceToPublicFrameId(preference);
     const badge = communityConfig.honorsEnabled && cosmetics?.featuredBadgeId ? resolveHonorBadgeMeta(cosmetics.featuredBadgeId, directory) : null;
@@ -147,7 +149,7 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
     // A tall illustrated pendant reaches well past the avatar; the extra room keeps it inside the card.
     const pendant = communityConfig.honorsEnabled && isIllustratedShopFrameId(frameId) ? illustratedPendantBox(frameId, 56) : null;
     const pendantRoom = pendant
-        ? { paddingTop: Math.max(8, Math.ceil(-pendant.top) - 12), paddingHorizontal: Math.max(8, Math.ceil(-pendant.left) - 12) }
+        ? { paddingTop: Math.max(8, Math.ceil(-pendant.top) - 12), paddingBottom: Math.max(8, Math.ceil(pendant.top + pendant.size - 56) - 12), paddingHorizontal: Math.max(8, Math.ceil(-pendant.left) - 12) }
         : null;
     return (
         <SettingsCard padded={false} testID="community-hero">
@@ -156,6 +158,16 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
                 : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16, padding: 16 }}>
                 <View style={[{ padding: 8 }, pendantRoom]}>
+                    <Pressable
+                        testID="community-hero-avatar-change"
+                        interaction="none"
+                        accessibilityRole="button"
+                        accessibilityLabel={copy.changeAvatar}
+                        accessibilityState={{ busy: upload.busy }}
+                        disabled={upload.busy}
+                        onPress={() => { void upload.pickAvatar(); }}
+                        style={{ width: 56, height: 56, borderRadius: 999, overflow: 'visible', opacity: upload.busy ? 0.6 : 1 }}
+                    >
                     <MemberFramedAvatar
                         name={name}
                         avatarUrl={own.avatarUrl}
@@ -166,6 +178,11 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
                         holidayFramesEnabled={communityConfig.holidayFramesEnabled}
                         testID="community-hero-avatar"
                     />
+                        {/* Above the frame art, which leaves this corner clear. */}
+                        <View pointerEvents="none" style={{ position: 'absolute', right: -4, bottom: -4, width: 24, height: 24, borderRadius: 12, zIndex: 3, alignItems: 'center', justifyContent: 'center', backgroundColor: tokens.accent, borderWidth: 2, borderColor: colors.surface }}>
+                            <Ionicons name="camera" size={12} color={tokens.onAccent} />
+                        </View>
+                    </Pressable>
                 </View>
                 <View style={{ flex: 1, minWidth: 160, gap: 4 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -177,11 +194,12 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
                     ) : (
                         <Text style={{ ...uiSettingsFont.body, color: colors.textSecondary, ...Typography.default() }}>{copy.heroPreview}</Text>
                     )}
-                    {myHonors && communityConfig.pointsShopEnabled && communityConfig.honorsEnabled ? (
-                        <View style={{ flexDirection: 'row' }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                        <SettingsButton testID="community-hero-change-avatar" size="sm" icon="camera-outline" label={copy.changeAvatar} loading={upload.busy} disabled={upload.busy} onPress={() => { void upload.pickAvatar(); }} />
+                        {myHonors && communityConfig.pointsShopEnabled && communityConfig.honorsEnabled ? (
                             <SettingsBadge tone="accent" icon="wallet-outline" label={copy.wallet(myHonors.wallet.availablePoints)} testID="community-hero-wallet" />
-                        </View>
-                    ) : null}
+                        ) : null}
+                    </View>
                 </View>
             </View>
         </SettingsCard>

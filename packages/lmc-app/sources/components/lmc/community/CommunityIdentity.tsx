@@ -54,19 +54,43 @@ function Cosmetics({ accountId, titleSize = 'sm', badges = 1 }: { accountId: str
 /**
  * Avatar, name, department, title plaque and badge for a feed card or a comment. It is one button
  * that opens the member's profile card, so it must never sit inside another pressable.
+ * `compact` keeps feed cards calm: inline muted department + time, reserving full title plaques
+ * and badges for the detail hero and mini profile card so list cards never look plastered with pills.
  */
-export function CommunityAuthor({ accountId, name, department, avatar = 36, meta, testID }: {
+export function CommunityAuthor({ accountId, name, department, avatar = 36, meta, compact = false, testID }: {
     accountId: string;
     name: string;
     department?: string | null;
     avatar?: number;
     /** Trailing text, such as the time. */
     meta?: string;
+    /** Quiet single-line layout for dense feed lists (no bordered department pill or extra badge row). */
+    compact?: boolean;
     testID?: string;
 }) {
     const { theme } = useUnistyles();
     const { member, communityConfig } = useMemberHonor(accountId);
     const copy = communityCopy();
+    const resolvedDept = department ?? member?.department?.topDeptName;
+    if (compact) {
+        return (
+            <Pressable
+                testID={testID}
+                accessibilityRole="button"
+                accessibilityLabel={copy.profileOf(name)}
+                onPress={(event) => { event?.stopPropagation?.(); openMemberMiniProfile(accountId); }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 9, minWidth: 0, flexShrink: 1, borderRadius: 10 }}
+            >
+                <MemberFramedAvatar name={name} avatarUrl={member?.avatarUrl} level={member?.highestTierLevel ?? 1} size={avatar} frameId={member?.equippedFrameId} holidayFramesEnabled={communityConfig.holidayFramesEnabled} />
+                <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 5, rowGap: 2 }}>
+                    <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, flexShrink: 1, ...Typography.default('semiBold') }}>{name}</Text>
+                    {resolvedDept ? <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, flexShrink: 1, ...Typography.default() }}>{resolvedDept}</Text> : null}
+                    {resolvedDept && meta ? <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>·</Text> : null}
+                    {meta ? <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{meta}</Text> : null}
+                </View>
+            </Pressable>
+        );
+    }
     return (
         <Pressable
             testID={testID}
@@ -79,7 +103,7 @@ export function CommunityAuthor({ accountId, name, department, avatar = 36, meta
             <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 6, rowGap: 3 }}>
                     <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, flexShrink: 1, ...Typography.default('semiBold') }}>{name}</Text>
-                    <DepartmentPill department={department ?? member?.department?.topDeptName} />
+                    <DepartmentPill department={resolvedDept} />
                     {meta ? <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{meta}</Text> : null}
                 </View>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>

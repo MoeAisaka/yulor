@@ -21,6 +21,9 @@ const { mockProfile, modalPrompt, modalConfirm, modalAlert, updateAccountProfile
     language: { current: 'zh-Hans' },
 }));
 
+const honors = vi.hoisted(() => ({ directory: vi.fn(), mine: vi.fn() }));
+const picker = vi.hoisted(() => ({ launch: vi.fn(), show: vi.fn() }));
+vi.mock('@/sync/useMemberHonors', () => ({ refreshHonorDirectory: honors.directory, refreshMyHonors: honors.mine }));
 vi.mock('react-native', () => ({
     View: 'View',
     Image: 'Image',
@@ -31,7 +34,7 @@ vi.mock('@/components/InteractionPressable', () => ({
 }));
 vi.mock('expo-image-picker', () => ({
     requestMediaLibraryPermissionsAsync: vi.fn(),
-    launchImageLibraryAsync: vi.fn(),
+    launchImageLibraryAsync: picker.launch,
 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('react-native-unistyles', () => ({
@@ -58,7 +61,7 @@ vi.mock('@/modal', () => ({
         prompt: modalPrompt,
         confirm: modalConfirm,
         alert: modalAlert,
-        show: vi.fn(),
+        show: picker.show,
     },
 }));
 vi.mock('@/auth/AuthContext', () => ({
@@ -79,7 +82,7 @@ vi.mock('@/sync/apiProfile', () => ({
     updateAccountProfile,
 }));
 vi.mock('@/utils/projectAvatarImage', () => ({
-    prepareProjectAvatarImage: vi.fn(),
+    prepareProjectAvatarImage: vi.fn(async () => ({ mimeType: 'image/png', bytes: new Uint8Array(), thumbhash: 'th' })),
     revokeAvatarBlobUrl: vi.fn(),
 }));
 vi.mock('@/components/ProjectAvatarCropModal', () => ({
@@ -136,6 +139,10 @@ describe('ProfileSection', () => {
         modalAlert.mockReset();
         updateAccountProfile.mockReset().mockResolvedValue(undefined);
         refreshProfile.mockReset().mockResolvedValue(undefined);
+        honors.directory.mockReset().mockResolvedValue(null);
+        honors.mine.mockReset().mockResolvedValue(null);
+        picker.launch.mockReset();
+        picker.show.mockReset();
     });
 
     it('shows read-only @username when distinct from display name and updates display name via prompt', async () => {
@@ -169,7 +176,41 @@ describe('ProfileSection', () => {
             { firstName: 'New', lastName: 'Nickname' },
         );
         expect(refreshProfile).toHaveBeenCalledTimes(1);
+        // A new name alone does not reload the member directory.
+        expect(honors.directory).not.toHaveBeenCalled();
 
+        await act(async () => tree.unmount());
+    });
+
+    it('reloads the profile, the member directory and your honors after saving or removing an avatar', async () => {
+        mockProfile.current = { id: 'acc-1', firstName: 'Demo', lastName: 'User', avatar: { url: 'https://yulor.example/a.png' } };
+        picker.launch.mockResolvedValue({ canceled: false, assets: [{ uri: 'blob:a', width: 400, height: 300 }] });
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(ProfileSectionComponent, {})); });
+        const press = (label: string) => act(async () => { await tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.accessibilityLabel === label)[0].props.onPress(); });
+
+        await press('更换头像');
+        expect(picker.show.mock.calls[0][0].component).toBe('ProjectAvatarCropModal');
+        await act(async () => { await picker.show.mock.calls[0][0].props.onSave({}); });
+        expect(updateAccountProfile).toHaveBeenLastCalledWith({ token: 'tok', secret: 'sec' }, { avatar: { dataUri: 'data:image/png;base64,', width: 256, height: 256, thumbhash: 'th' } });
+        expect(refreshProfile).toHaveBeenCalledTimes(1);
+        expect(honors.directory).toHaveBeenCalledWith(true);
+        expect(honors.mine).toHaveBeenCalledTimes(1);
+
+        // The avatar is saved even when the directory cannot reload, so nothing reports a failure.
+        honors.directory.mockRejectedValue(new Error('offline'));
+        modalConfirm.mockResolvedValue(true);
+        await press('移除头像');
+        expect(updateAccountProfile).toHaveBeenLastCalledWith({ token: 'tok', secret: 'sec' }, { avatar: null });
+        expect(refreshProfile).toHaveBeenCalledTimes(2);
+        expect(honors.mine).toHaveBeenCalledTimes(2);
+        expect(modalAlert).not.toHaveBeenCalled();
+
+        // A failed save says so and reloads nothing.
+        updateAccountProfile.mockRejectedValueOnce(new Error('too large'));
+        await press('移除头像');
+        expect(modalAlert).toHaveBeenCalledWith('保存失败', 'too large');
+        expect(honors.mine).toHaveBeenCalledTimes(2);
         await act(async () => tree.unmount());
     });
 

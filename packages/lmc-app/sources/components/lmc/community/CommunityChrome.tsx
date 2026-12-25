@@ -526,7 +526,7 @@ export function CommunityCard({ testID, pressTestID, selected, onPress, title, e
             <Pressable testID={pressTestID} accessibilityRole="button" accessibilityLabel={title} onPress={onPress} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: 14 }} />
             <View pointerEvents="box-none" style={{ gap: 8, padding: 12 }}>
                 <View pointerEvents="box-none" style={{ flexDirection: 'row' }}>
-                    <CommunityAuthor accountId={author.accountId} name={author.name} department={author.department} meta={author.time} testID={author.testID} />
+                    <CommunityAuthor accountId={author.accountId} name={author.name} department={author.department} avatar={32} meta={author.time} compact testID={author.testID} />
                 </View>
                 <View pointerEvents="none" style={{ gap: 6 }}>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>{tags}</View>

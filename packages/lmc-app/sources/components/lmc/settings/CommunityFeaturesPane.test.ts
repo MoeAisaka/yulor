@@ -5,7 +5,9 @@ import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ store: null as any }));
-const spies = vi.hoisted(() => ({ save: vi.fn(), buy: vi.fn(), select: vi.fn(), profile: vi.fn() }));
+const spies = vi.hoisted(() => ({ save: vi.fn(), buy: vi.fn(), select: vi.fn(), profile: vi.fn(), pickAvatar: vi.fn() }));
+const upload = vi.hoisted(() => ({ busy: false }));
+vi.mock('./useAccountAvatarUpload', () => ({ useAccountAvatarUpload: () => ({ busy: upload.busy, pickAvatar: spies.pickAvatar, removeAvatar: vi.fn(), save: vi.fn() }) }));
 
 vi.mock('react-native', () => ({ View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' } }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
@@ -110,6 +112,29 @@ describe('CommunityFeaturesPane', () => {
         await act(async () => byId(tree, 'community-frame-seasonal:christmas')[0].props.onPress());
         expect(spies.select).toHaveBeenCalledWith('christmas');
         expect(spies.save).toHaveBeenCalledWith({ frameId: 'seasonal:christmas' });
+    });
+
+    it('changes the avatar straight from the hero card, by the photo or by the labelled button', () => {
+        const tree = render();
+        const button = byId(tree, 'community-hero-change-avatar')[0];
+        expect(button.props.label).toBe('Change avatar');
+        act(() => button.props.onPress());
+        const photo = byId(tree, 'community-hero-avatar-change')[0];
+        expect(photo.props.accessibilityLabel).toBe('Change avatar');
+        expect(photo.findAllByType('Ionicons').map((n: any) => n.props.name)).toContain('camera');
+        // The camera badge sits above frame art, and nothing around the avatar clips a tall pendant.
+        for (let node = photo; node; node = node.parent) {
+            if (node.props.testID === 'community-hero') break;
+            const style = Object.assign({}, ...[node.props.style].flat(3).filter(Boolean));
+            expect(style.overflow ?? 'visible').toBe('visible');
+        }
+        act(() => photo.props.onPress());
+        expect(spies.pickAvatar).toHaveBeenCalledTimes(2);
+        upload.busy = true;
+        const saving = render();
+        upload.busy = false;
+        expect(byId(saving, 'community-hero-change-avatar')[0].props).toMatchObject({ loading: true, disabled: true });
+        expect(byId(saving, 'community-hero-avatar-change')[0].props.disabled).toBe(true);
     });
 
     it('keeps the showcase at three badges', async () => {

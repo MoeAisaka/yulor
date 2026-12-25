@@ -1,11 +1,14 @@
 import * as React from 'react';
-import { Platform, ScrollView, View } from 'react-native';
+import { Image, Platform, ScrollView, View } from 'react-native';
+import { SvgXml } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { UtilityDialog } from '@/components/lmc/UtilityDialog';
+import { AvatarFrameOverlay, hasAvatarFrame } from '@/components/lmc/honors/AvatarFrameOverlay';
+import { honorZh } from '@/components/lmc/honors/honorCopy';
 import { t } from '@/text';
 import {
     deriveArchetype,
@@ -17,19 +20,35 @@ import {
     type LeaderboardAxesMap,
     type LeaderboardEntryView,
 } from '@/sync/apiLeaderboard';
-import { buildFlexCardSvg, copyFlexCardPng, type FlexCardCopyOutcome, type FlexCardInput } from '@/utils/lmc/flexCardExport';
+import { isCustomAvatarFrameId, type PublicMemberHonorView } from '@/sync/apiHonors';
+import { useMemberHonor } from '@/sync/useMemberHonors';
+import {
+    buildFlexCardSvg,
+    copyFlexCardPng,
+    FLEX_CARD_HEIGHT,
+    FLEX_CARD_WIDTH,
+    flexCardDataUri,
+    inlineFlexFrame,
+    inlineFlexPhoto,
+    type FlexCardCopyOutcome,
+    type FlexCardInput,
+} from '@/utils/lmc/flexCardExport';
 import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
-import { AxisMedal } from './AxisMedal';
 import { leaderboardTierName } from './ChaseBar';
-import { RadarChart } from './RadarChart';
-import { TierCrest } from './TierCrest';
-import { formatPercent, leaderboardArchetypeLabel, leaderboardAxisLabel } from './leaderboardTheme';
+import { MemberAvatar, monogramOf, safeAvatarUrl } from './MemberAvatar';
+import { leaderboardArchetypeLabel, leaderboardAxisLabel } from './leaderboardTheme';
 
-/** Everything the exported SVG needs, localized. */
-export function flexCardInputFor(entry: LeaderboardEntryView, axes: LeaderboardAxesMap | null, periodLabel: string): FlexCardInput {
+type Pictures = Pick<FlexCardInput, 'avatarImage' | 'frameImage'>;
+
+/** Everything the card says, localized. Pictures are added once they are inlined. */
+export function flexCardInputFor(entry: LeaderboardEntryView, axes: LeaderboardAxesMap | null, periodLabel: string, member?: PublicMemberHonorView | null): FlexCardInput {
     const streak = streakFlameDays(entry);
+    const title = member?.equippedTitle;
     return {
         name: entry.displayName,
+        monogram: monogramOf(entry.displayName),
+        department: (entry.department ?? member?.department)?.topDeptName ?? null,
+        title: title ? (honorZh() ? title.zh : title.en) : null,
         rankLabel: `#${entry.rank}`,
         totalPoints: formatLeaderboardNumber(entry.totalPoints),
         pointsUnit: t('lmc.leaderboard.pointsUnit'),
@@ -45,10 +64,21 @@ export function flexCardInputFor(entry: LeaderboardEntryView, axes: LeaderboardA
     };
 }
 
+/** The card is one picture, so a screen reader gets its words as one label. */
+export function flexCardSummary(input: FlexCardInput): string {
+    return [
+        input.name, input.tierLabel, input.department, input.archetype, input.title, input.rankLabel, input.streakLabel,
+        `${input.totalPoints} ${input.pointsUnit}`, `${input.purityLabel} ${Math.round(input.purity * 100)}%`,
+        ...input.axes.map((axis) => `${axis.label} ${Math.round(axis.score)}`),
+        ...input.medals.map((medal) => `${medal.label} #${medal.place}`),
+        input.footer,
+    ].filter(Boolean).join(', ');
+}
+
 /**
- * The collectible vertical flex card for one member: crest, rank, points, streak, mini radar,
- * a crystal purity seal, the top three medals, the archetype and a period footer. On web
- * "Copy card image" rasterizes the same card to PNG and copies it, or downloads it as a file.
+ * The collectible flex card for one member. The dialog shows the very SVG that "Copy card image"
+ * rasterizes, so the picture on screen is the picture that lands in the chat. On web the photo
+ * and the worn frame are inlined into it first; native draws them over the card instead.
  */
 export function FlexCardModal({ entry, axes, periodLabel, onClose }: {
     entry: LeaderboardEntryView;
@@ -58,14 +88,45 @@ export function FlexCardModal({ entry, axes, periodLabel, onClose }: {
 }) {
     const { theme } = useUnistyles();
     const palette = leaderboardV3Palette(theme);
+    const web = Platform.OS === 'web';
+    const { member, communityConfig } = useMemberHonor(entry.accountId);
     const [status, setStatus] = React.useState<FlexCardCopyOutcome | 'busy' | null>(null);
     const mountedRef = React.useRef(true);
     React.useEffect(() => {
         mountedRef.current = true;
         return () => { mountedRef.current = false; };
     }, []);
-    const input = React.useMemo(() => flexCardInputFor(entry, axes, periodLabel), [entry, axes, periodLabel]);
-    const medals = entryMedals(entry).slice(0, 3);
+
+    const photoUrl = safeAvatarUrl(entry.avatarUrl ?? member?.avatarUrl);
+    const frameId = member?.equippedFrameId ?? null;
+    const gates = { honorsEnabled: communityConfig.honorsEnabled, holidayFramesEnabled: communityConfig.holidayFramesEnabled };
+    const framed = hasAvatarFrame(frameId, gates);
+    const tierRing = !isCustomAvatarFrameId(frameId);
+    const frameHostRef = React.useRef<View>(null);
+    const [pictures, setPictures] = React.useState<Pictures>({});
+    const pendingRef = React.useRef<Promise<Pictures>>(Promise.resolve({}));
+    const copyGenRef = React.useRef(0);
+    React.useEffect(() => {
+        copyGenRef.current += 1;
+        setStatus(null);
+    }, [entry.accountId]);
+    React.useEffect(() => {
+        if (!web) return;
+        let active = true;
+        copyGenRef.current += 1;
+        setStatus(null);
+        setPictures({});
+        const show = (next: Pictures) => { if (active) setPictures((prev) => ({ ...prev, ...next })); };
+        const photo = inlineFlexPhoto(photoUrl).then((avatarImage) => { show({ avatarImage }); return avatarImage; });
+        const frame = (framed ? inlineFlexFrame(frameHostRef.current as unknown as HTMLElement | null) : Promise.resolve(null))
+            .then((frameImage) => { show({ frameImage }); return frameImage; });
+        pendingRef.current = Promise.all([photo, frame]).then(([avatarImage, frameImage]) => ({ avatarImage, frameImage }));
+        return () => { active = false; };
+    }, [web, photoUrl, framed, frameId]);
+
+    const input = React.useMemo(() => flexCardInputFor(entry, axes, periodLabel, member), [entry, axes, periodLabel, member]);
+    const svg = React.useMemo(() => buildFlexCardSvg({ ...input, ...pictures, tierRing }), [input, pictures, tierRing]);
+    const [cardWidth, setCardWidth] = React.useState(0);
 
     React.useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined' || !onClose) return;
@@ -76,55 +137,62 @@ export function FlexCardModal({ entry, axes, periodLabel, onClose }: {
 
     const copy = React.useCallback(async () => {
         if (Platform.OS !== 'web') return;
+        const gen = ++copyGenRef.current;
         setStatus('busy');
-        const outcome = await copyFlexCardPng(buildFlexCardSvg(input), `leaderboard-${entry.rank}`);
-        if (mountedRef.current) setStatus(outcome);
-    }, [input, entry.rank]);
+        // A quick click still gets the photo and frame, not the card from a moment before they arrived.
+        const ready = await pendingRef.current;
+        if (!mountedRef.current || copyGenRef.current !== gen) return;
+        const outcome = await copyFlexCardPng(buildFlexCardSvg({ ...input, ...ready, tierRing }), `leaderboard-${entry.rank}`);
+        if (mountedRef.current && copyGenRef.current === gen) setStatus(outcome);
+    }, [input, entry.rank, tierRing]);
 
     const statusText = status === 'copied' ? t('lmc.leaderboard.flexCopied')
         : status === 'downloaded' ? t('lmc.leaderboard.flexDownloaded')
             : status === 'failed' ? t('lmc.leaderboard.flexFailed') : null;
+    const scale = cardWidth / FLEX_CARD_WIDTH;
 
     return (
-        <UtilityDialog title={t('lmc.leaderboard.flexTitle')} onClose={onClose} maxWidth={420} fitContent testID="leaderboard-flex-dialog">
+        <UtilityDialog title={t('lmc.leaderboard.flexTitle')} onClose={onClose} maxWidth={460} fitContent testID="leaderboard-flex-dialog">
             <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={styles.body}>
-                <View testID="leaderboard-flex-card" style={[styles.card, { backgroundColor: palette.champagneSoft, borderColor: palette.champagneBorder }]}>
-                    <TierCrest level={entry.tier.level} size={64} />
-                    <Text style={[styles.tier, { color: palette.champagneInk }]}>{input.tierLabel}</Text>
-                    <Text numberOfLines={1} style={[styles.name, { color: theme.colors.text }]}>{entry.displayName}</Text>
-                    <Text numberOfLines={1} style={[styles.archetype, { color: theme.colors.textSecondary }]}>{input.archetype}</Text>
-                    <View style={styles.statsRow}>
-                        <Text style={[styles.rank, { color: palette.champagneInk }]}>{input.rankLabel}</Text>
-                        <View style={{ alignItems: 'flex-end' }}>
-                            <Text style={[styles.points, { color: theme.colors.text }]}>{input.totalPoints}</Text>
-                            <Text style={[styles.unit, { color: theme.colors.textSecondary }]}>{input.pointsUnit}</Text>
-                        </View>
-                    </View>
-                    {input.streakLabel ? <Text style={[styles.streak, { color: palette.flame }]}>{input.streakLabel}</Text> : null}
-                    <View style={styles.radarRow}>
-                        <RadarChart axes={axes} size={168} showLabels={false} name={entry.displayName} />
-                        <View testID="leaderboard-flex-seal" style={[styles.seal, { borderColor: palette.champagne }]}>
-                            <Text style={[styles.sealValue, { color: theme.colors.text }]}>{formatPercent(input.purity)}</Text>
-                            <Text style={[styles.sealLabel, { color: theme.colors.textSecondary }]}>CP</Text>
-                        </View>
-                    </View>
-                    {medals.length > 0 ? (
-                        <View style={styles.medals}>
-                            {medals.map((medal) => <AxisMedal key={`${medal.axis}-${medal.place}`} medal={medal} size={36} />)}
-                        </View>
-                    ) : null}
-                    <View style={[styles.footerLine, { backgroundColor: palette.champagneBorder }]} />
-                    <Text style={[styles.footer, { color: theme.colors.textSecondary }]}>{input.footer}</Text>
+                <View
+                    testID="leaderboard-flex-card"
+                    accessible
+                    accessibilityRole="image"
+                    accessibilityLabel={flexCardSummary(input)}
+                    onLayout={web ? undefined : (event) => setCardWidth(event.nativeEvent.layout.width)}
+                    style={styles.card}
+                >
+                    {web ? (
+                        <Image testID="leaderboard-flex-art" source={{ uri: flexCardDataUri(svg) }} resizeMode="contain" accessibilityIgnoresInvertColors style={styles.art} />
+                    ) : (
+                        <>
+                            <SvgXml xml={svg} width="100%" height="100%" />
+                            {cardWidth > 0 ? (
+                                <View pointerEvents="none" style={{ position: 'absolute', left: (FLEX_CARD_WIDTH / 2 - 64) * scale, top: (176 - 64) * scale }}>
+                                    <MemberAvatar name={entry.displayName} avatarUrl={photoUrl} level={entry.tier.level} size={128 * scale} frameId={frameId} {...gates} />
+                                </View>
+                            ) : null}
+                        </>
+                    )}
                 </View>
+                {web && framed ? (
+                    // Drawn out of sight at the card's own size, only to be flattened into the picture.
+                    // Keyed by frameId so switching custom frames remounts cleanly without capturing a stale <img>.
+                    <View key={frameId ?? 'none'} ref={frameHostRef} testID="leaderboard-flex-frame-source" pointerEvents="none" accessibilityElementsHidden {...({ 'aria-hidden': true } as object)} style={styles.frameSource}>
+                        <AvatarFrameOverlay frameId={frameId} outerSize={128} {...gates} />
+                    </View>
+                ) : null}
+            </ScrollView>
+            <View style={[styles.foot, { borderTopColor: theme.colors.divider }]}>
                 <View style={styles.actions}>
                     <Pressable
                         testID="leaderboard-flex-copy"
                         accessibilityRole="button"
-                        accessibilityLabel={Platform.OS === 'web' ? t('lmc.leaderboard.flexCopy') : t('lmc.leaderboard.flexWebOnly')}
-                        accessibilityState={{ busy: status === 'busy', disabled: Platform.OS !== 'web' || status === 'busy' }}
-                        disabled={Platform.OS !== 'web' || status === 'busy'}
+                        accessibilityLabel={web ? t('lmc.leaderboard.flexCopy') : t('lmc.leaderboard.flexWebOnly')}
+                        accessibilityState={{ busy: status === 'busy', disabled: !web || status === 'busy' }}
+                        disabled={!web || status === 'busy'}
                         onPress={() => void copy()}
-                        style={({ pressed }) => [styles.primary, { backgroundColor: palette.champagne, opacity: Platform.OS !== 'web' ? 0.5 : pressed ? 0.85 : 1 }]}
+                        style={({ pressed }) => [styles.primary, { backgroundColor: palette.champagne, opacity: !web ? 0.5 : pressed ? 0.85 : 1 }]}
                     >
                         <Ionicons name="copy-outline" size={15} color={palette.onChampagne} />
                         <Text style={[styles.primaryText, { color: palette.onChampagne }]}>{t('lmc.leaderboard.flexCopy')}</Text>
@@ -139,34 +207,22 @@ export function FlexCardModal({ entry, axes, periodLabel, onClose }: {
                         <Text style={[styles.secondaryText, { color: theme.colors.text }]}>{t('lmc.leaderboard.flexClose')}</Text>
                     </Pressable>
                 </View>
-                {statusText || Platform.OS !== 'web' ? (
+                {statusText || !web ? (
                     <Text testID="leaderboard-flex-status" accessibilityLiveRegion="polite" style={[styles.status, { color: status === 'failed' ? palette.rankDown : theme.colors.textSecondary }]}>
                         {statusText ?? t('lmc.leaderboard.flexWebOnly')}
                     </Text>
                 ) : null}
-            </ScrollView>
+            </View>
         </UtilityDialog>
     );
 }
 
 const styles = StyleSheet.create(() => ({
-    body: { padding: 20, gap: 16 },
-    card: { borderWidth: 1, borderRadius: 20, paddingVertical: 24, paddingHorizontal: 20, alignItems: 'center', gap: 6 },
-    tier: { fontSize: 12, lineHeight: 16, letterSpacing: 1, ...Typography.default('semiBold') },
-    name: { fontSize: 20, lineHeight: 26, ...Typography.default('semiBold') },
-    archetype: { fontSize: 12, lineHeight: 16, ...Typography.default() },
-    statsRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', alignSelf: 'stretch', marginTop: 8 },
-    rank: { fontSize: 32, lineHeight: 38, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
-    points: { fontSize: 24, lineHeight: 30, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
-    unit: { fontSize: 11, lineHeight: 15, ...Typography.default() },
-    streak: { alignSelf: 'flex-start', fontSize: 13, lineHeight: 18, ...Typography.default('semiBold') },
-    radarRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    seal: { width: 64, height: 64, borderRadius: 32, borderWidth: 3, alignItems: 'center', justifyContent: 'center' },
-    sealValue: { fontSize: 15, lineHeight: 20, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
-    sealLabel: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
-    medals: { flexDirection: 'row', gap: 16, marginTop: 4 },
-    footerLine: { alignSelf: 'stretch', height: StyleSheet.hairlineWidth, marginTop: 12 },
-    footer: { fontSize: 11, lineHeight: 15, ...Typography.default() },
+    body: { padding: 16 },
+    card: { width: '100%', aspectRatio: FLEX_CARD_WIDTH / FLEX_CARD_HEIGHT },
+    art: { width: '100%', height: '100%' },
+    frameSource: { position: 'absolute', left: -4000, top: 0, width: 128, height: 128, opacity: 0 },
+    foot: { paddingHorizontal: 16, paddingVertical: 12, gap: 8, borderTopWidth: StyleSheet.hairlineWidth },
     actions: { flexDirection: 'row', gap: 8 },
     primary: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 40, borderRadius: 12 },
     primaryText: { fontSize: 13, lineHeight: 18, ...Typography.default('semiBold') },

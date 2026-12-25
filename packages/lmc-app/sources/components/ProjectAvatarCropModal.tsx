@@ -22,11 +22,12 @@ import { createAvatarBlobUrlReleaser } from '@/utils/projectAvatarImage';
 
 interface ProjectAvatarCropModalProps {
     asset: Pick<ImagePickerAsset, 'uri' | 'width' | 'height'>;
+    title?: string;
     onSave: (crop: CropRect) => Promise<void>;
     onClose: () => void;
 }
 
-export function ProjectAvatarCropModal({ asset, onSave, onClose }: ProjectAvatarCropModalProps) {
+export function ProjectAvatarCropModal({ asset, title, onSave, onClose }: ProjectAvatarCropModalProps) {
     const { theme } = useUnistyles();
     const window = useWindowDimensions();
     const styles = stylesheet;
@@ -167,7 +168,7 @@ export function ProjectAvatarCropModal({ asset, onSave, onClose }: ProjectAvatar
 
     return (
         <View style={[styles.modal, { width: modalWidth }]}>
-            <Text style={styles.title}>{t('projectAvatar.cropTitle')}</Text>
+            <Text style={styles.title}>{title ?? t('projectAvatar.cropTitle')}</Text>
             <Text style={styles.instructions}>{t('projectAvatar.cropInstructions')}</Text>
 
             <View

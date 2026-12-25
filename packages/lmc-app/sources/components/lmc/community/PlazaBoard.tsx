@@ -33,6 +33,7 @@ import {
 import { AttachmentThumb, FEEDBACK_WIDE_BREAKPOINT, feedbackRelativeTime } from '../FeedbackPanel';
 import { COMMUNITY_LAYOUT, CommunityCard, CommunityHeader, CommunityPreviewImage as PreviewImage, CommunitySortControl, CommunityVotePill, type CommunitySortOption } from './CommunityChrome';
 import { lmcColors } from '../lmcColors';
+import { useImagePaste } from '../useImagePaste';
 import { communityCopy, type CommunityCopy } from './communityCopy';
 import { CommunityAuthorHero, CommunityCommentThread } from './CommunityIdentity';
 
@@ -75,11 +76,14 @@ function Tag({ label, tone, icon, testID }: { label: string; tone: 'accent' | 'w
 }
 
 function PostTags({ item, copy }: { item: FeedbackItemView; copy: CommunityCopy }) {
+    const { theme } = useUnistyles();
     return (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
             {item.pinned ? <Tag testID={`plaza-pinned-${item.id}`} tone="accent" icon="pin" label={copy.pinned} /> : null}
             {item.featured ? <Tag testID={`plaza-featured-${item.id}`} tone="warning" icon="sparkles" label={copy.featured} /> : null}
-            <Tag testID={`plaza-type-${item.id}`} tone="neutral" label={copy.typePlaza} />
+            <View testID={`plaza-type-${item.id}`} style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 0 }}>
+                <Text numberOfLines={1} style={{ ...font(11), color: theme.colors.textSecondary }}>{copy.typePlaza}</Text>
+            </View>
         </View>
     );
 }
@@ -217,20 +221,39 @@ export function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: Fe
     const [sending, setSending] = React.useState(false);
     const total = kept.length + images.length;
 
+    // Pastes can overlap while files are still being read, so the room left is counted from refs.
+    const keptRef = React.useRef(kept);
+    keptRef.current = kept;
+    const imagesRef = React.useRef(images);
+    imagesRef.current = images;
+    const readingRef = React.useRef(0);
+    const sendingRef = React.useRef(false);
+    const rootRef = React.useRef<View>(null);
+
     const addFiles = async (files: File[]) => {
-        let count = total;
-        const next: DraftImage[] = [];
+        // Attachments are fixed once a post is on its way.
+        if (sendingRef.current) return;
         for (const file of files) {
-            const rejection = validateFeedbackImage(file, count);
-            if (rejection) { setNotice(rejection === 'type' ? copy.imageType : rejection === 'size' ? copy.imageSize : copy.imageCount); continue; }
+            if (sendingRef.current) break;
+            const rejection = validateFeedbackImage(file, keptRef.current.length + imagesRef.current.length + readingRef.current);
+            if (rejection) {
+                setNotice(rejection === 'type' ? copy.imageType : rejection === 'size' ? copy.imageSize : copy.imageCount);
+                if (rejection === 'count') break;
+                continue;
+            }
+            readingRef.current += 1;
             try {
                 const src = await readDataUrl(file);
-                next.push({ mimeType: file.type as FeedbackImageType, base64: stripDataUrlPrefix(src), src });
-                count += 1;
-            } catch { /* An unreadable file is skipped. */ }
+                if (sendingRef.current) break;
+                const next = [...imagesRef.current, { mimeType: file.type as FeedbackImageType, base64: stripDataUrlPrefix(src), src }].slice(0, FEEDBACK_MAX_IMAGES - keptRef.current.length);
+                imagesRef.current = next;
+                setImages(next);
+            } catch { /* An unreadable file is skipped. */ } finally {
+                readingRef.current -= 1;
+            }
         }
-        if (next.length) setImages((prev) => [...prev, ...next].slice(0, FEEDBACK_MAX_IMAGES - kept.length));
     };
+    useImagePaste(rootRef, (files) => { void addFiles(files); });
     const pick = () => {
         if (Platform.OS !== 'web' || typeof document === 'undefined') return;
         const input = document.createElement('input');
@@ -243,6 +266,7 @@ export function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: Fe
     const submit = async () => {
         if (sending) return;
         if (!isFeedbackTitleValid(title)) { setNotice(copy.titleTooShort); return; }
+        sendingRef.current = true;
         setSending(true);
         setNotice(null);
         const attachments = images.map(({ mimeType, base64 }) => ({ mimeType, base64 }));
@@ -257,12 +281,14 @@ export function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: Fe
         } catch (error) {
             setNotice(error instanceof Error && error.message ? error.message : copy.actionFailed);
         } finally {
+            sendingRef.current = false;
             setSending(false);
         }
     };
     const input = { paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: colors.border, color: theme.colors.text, ...font(14), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {}) };
     const scored = body.trim().length >= 30 || total > 0;
     return (
+        <View ref={rootRef} style={{ flex: 1, minHeight: 0 }}>
         <ScrollView testID="plaza-composer" style={{ flex: 1 }} contentContainerStyle={{ gap: 12, padding: 16 }} keyboardShouldPersistTaps="handled">
             <Text accessibilityRole="header" style={{ ...font(16, 'semiBold'), color: theme.colors.text }}>{editing ? copy.editTitle : copy.composeTitle}</Text>
             <TextInput testID="plaza-composer-title" value={title} onChangeText={(value) => setTitle(value.slice(0, FEEDBACK_TITLE_MAX))} placeholder={copy.titlePlaceholder} accessibilityLabel={copy.titlePlaceholder} placeholderTextColor={theme.colors.textSecondary} style={input} />
@@ -289,6 +315,7 @@ export function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: Fe
                     </View>
                 ))}
                 <TextAction testID="plaza-composer-images" icon="image-outline" label={copy.addImages(total, FEEDBACK_MAX_IMAGES)} disabled={total >= FEEDBACK_MAX_IMAGES || sending} onPress={pick} />
+                {Platform.OS === 'web' && total < FEEDBACK_MAX_IMAGES ? <Text testID="plaza-composer-paste-hint" style={{ ...font(12), color: theme.colors.textSecondary }}>{copy.pasteHint}</Text> : null}
             </View>
             {notice ? <Text testID="plaza-composer-notice" accessibilityRole="alert" style={{ ...font(12), color: theme.colors.textDestructive }}>{notice}</Text> : null}
             <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -298,5 +325,6 @@ export function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: Fe
                 <TextAction testID="plaza-composer-cancel" icon="close-outline" label={copy.cancel} disabled={sending} onPress={onCancel} />
             </View>
         </ScrollView>
+        </View>
     );
 }

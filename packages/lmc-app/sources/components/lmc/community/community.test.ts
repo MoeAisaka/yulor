@@ -55,7 +55,10 @@ vi.mock('../honors/honorCopy', () => ({ honorZh: () => false }));
 
 import { CommunityPanel, communityFeedQuery, communitySegments, enabledCommunityBoards } from './CommunityPanel';
 import { CommunityAuthorHero, CommunityCommentThread } from './CommunityIdentity';
-import { pinnedFirst } from './PlazaBoard';
+import { pinnedFirst, PlazaComposer } from './PlazaBoard';
+import { communityCopy } from './communityCopy';
+import { clipboardImageFiles } from '../useImagePaste';
+import { FEEDBACK_MAX_IMAGES } from '@/sync/apiFeedback';
 
 const comment = (id: string, extra: object = {}) => ({ id, authorAccountId: `acc-${id}`, authorName: `Name ${id}`, authorDepartment: 'Design', body: `body ${id}`, isOfficial: false, createdAt: 1, ...extra });
 const post = (id: string, extra: object = {}) => ({
@@ -240,5 +243,94 @@ describe('community identity', () => {
         expect(api.remove).toHaveBeenCalledWith('a', 'c2');
         const feedback = await mount(React.createElement(CommunityCommentThread, { item, board: 'feedback', onUpdated: vi.fn(), timeOf: () => 'now' } as any));
         expect(feedback.all('feedback-official-badge')).toHaveLength(1);
+    });
+});
+
+describe('pasting screenshots into a daily chat post', () => {
+    const image = (name = 'shot.png', type = 'image/png', size = 1000) => ({ name, type, size }) as unknown as File;
+    const asItem = (file: File) => ({ kind: 'file', type: file.type, getAsFile: () => file });
+    const textItem = { kind: 'string', type: 'text/plain', getAsFile: () => null };
+    let pending: Array<() => void>;
+
+    beforeEach(() => {
+        pending = [];
+        // Files are read asynchronously; a test decides when each one finishes.
+        vi.stubGlobal('FileReader', class {
+            result = ''; onload: null | (() => void) = null; error = null;
+            readAsDataURL(file: { name: string }) { this.result = `data:image/png;base64,${file.name}`; pending.push(() => this.onload?.()); }
+        });
+    });
+
+    const compose = async (editing: unknown = null) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const listeners: Record<string, (event: unknown) => void> = {};
+        const node = { addEventListener: (type: string, fn: any) => { listeners[type] = fn; }, removeEventListener: (type: string) => { delete listeners[type]; } };
+        const onDone = vi.fn();
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(PlazaComposer, { editing, onDone, onCancel: vi.fn(), copy: communityCopy() } as any), { createNodeMock: () => node }); });
+        const all = (id: string) => tree.root.findAll((n: any) => typeof n.type === 'string' && n.props.testID === id);
+        const paste = async (clipboardData: unknown) => {
+            const event = { clipboardData, preventDefault: vi.fn() };
+            await act(async () => { listeners.paste(event); });
+            return event;
+        };
+        const settle = async () => { for (let i = 0; i < 20 && pending.length; i += 1) await act(async () => { pending.shift()!(); await Promise.resolve(); await Promise.resolve(); }); };
+        const count = () => tree.root.findAll((n: any) => typeof n.type === 'string' && /^plaza-composer-remove-/.test(n.props.testID ?? '')).length;
+        return { tree, all, paste, settle, count, listeners, onDone };
+    };
+
+    it('reads pictures from clipboard items, and from files when items carry none', () => {
+        const a = image('a.png'); const b = image('b.png');
+        expect(clipboardImageFiles({ items: [textItem, asItem(a)], files: [b] })).toEqual([a]);
+        expect(clipboardImageFiles({ items: [textItem], files: [b, image('notes.txt', 'text/plain')] })).toEqual([b]);
+        expect(clipboardImageFiles({ items: null, files: [b] })).toEqual([b]);
+        expect(clipboardImageFiles({ items: [{ kind: 'file', type: 'image/png', getAsFile: () => null }], files: [] })).toEqual([]);
+        expect(clipboardImageFiles(null)).toEqual([]);
+    });
+
+    it('attaches a pasted screenshot either way and sends it with the post', async () => {
+        const ui = await compose();
+        const first = await ui.paste({ items: [asItem(image('one'))], files: [] });
+        expect(first.preventDefault).toHaveBeenCalledTimes(1);
+        await ui.settle();
+        await ui.paste({ items: [], files: [image('two')] });
+        await ui.settle();
+        expect(ui.count()).toBe(2);
+        act(() => ui.all('plaza-composer-title')[0].props.onChangeText('A good enough title'));
+        api.create.mockResolvedValue({ item: post('new') });
+        await act(async () => { await ui.all('plaza-composer-submit')[0].props.onPress(); });
+        expect(api.create.mock.calls[0][0].attachments).toEqual([{ mimeType: 'image/png', base64: 'one' }, { mimeType: 'image/png', base64: 'two' }]);
+    });
+
+    it('leaves a plain text paste to the text field', async () => {
+        const ui = await compose();
+        const event = await ui.paste({ items: [textItem], files: [] });
+        expect(event.preventDefault).not.toHaveBeenCalled();
+        await ui.settle();
+        expect(ui.count()).toBe(0);
+        expect(ui.all('plaza-composer-notice')).toHaveLength(0);
+    });
+
+    it('never goes past the limit when pastes overlap, and says why', async () => {
+        const ui = await compose({ ...post('old'), attachments: [attachment('k1'), attachment('k2')] });
+        const batch = (prefix: string) => ({ items: [0, 1, 2].map((i) => asItem(image(`${prefix}${i}`))), files: [] });
+        // The second paste lands while the first is still being read.
+        await ui.paste(batch('a'));
+        await ui.paste(batch('b'));
+        expect(ui.count()).toBe(0);
+        await ui.settle();
+        expect(ui.count()).toBe(FEEDBACK_MAX_IMAGES - 2);
+        expect(ui.all('plaza-composer-notice')[0].props.children).toBe(communityCopy().imageCount);
+        expect(ui.all('plaza-composer-paste-hint')).toHaveLength(0);
+        await ui.paste({ items: [], files: [image('late')] });
+        await ui.settle();
+        expect(ui.count()).toBe(FEEDBACK_MAX_IMAGES - 2);
+    });
+
+    it('stops listening when the composer closes', async () => {
+        const ui = await compose();
+        expect(ui.listeners.paste).toBeDefined();
+        act(() => ui.tree.unmount());
+        expect(ui.listeners.paste).toBeUndefined();
     });
 });
