@@ -74,7 +74,7 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     // Non-admin members get a quiet amber dot only when merged weekly quota is tight (< 20%).
     const memberWeeklyQuotaEligible = !showQuota
         && (currentAccount.role === 'member' || currentAccount.role === 'co_admin')
-        && community.memberWeeklyQuotaEnabled !== false;
+        && community.memberWeeklyQuotaEnabled === true;
     const weeklyQuotaTight = useMemberWeeklyQuotaTight(currentAccount.accountId, memberWeeklyQuotaEligible);
     const tones = uiTones(theme);
     const zh = isChineseLanguage();

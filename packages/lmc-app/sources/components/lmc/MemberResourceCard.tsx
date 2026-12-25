@@ -264,7 +264,7 @@ export const MemberResourceCard = React.memo(function MemberResourceCard({
                     : (zh ? '网络开销' : 'Network');
 
     const runningCount = data?.concurrency.running ?? 0;
-    const weeklyQuota = community.memberWeeklyQuotaEnabled !== false && data?.weeklyQuota && data.weeklyQuota.engines.length > 0
+    const weeklyQuota = community.memberWeeklyQuotaEnabled === true && data?.weeklyQuota && data.weeklyQuota.engines.length > 0
         ? data.weeklyQuota
         : null;
     const overallTone = weeklyQuota ? statusToneFor(weeklyQuota.overallStatus) : null;

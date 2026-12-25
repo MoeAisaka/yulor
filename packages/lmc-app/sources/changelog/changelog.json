@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.141 — 成员账户菜单内嵌合并周额度看板并将社区入口更名为「Yulor社区与反馈」",
+  "latestTitle": "Yulor 2.10.142 — 成员合并周额度看板开关默认关闭并按显式开启生效",
   "entries": [
+    {
+      "title": "Yulor 2.10.142 — 成员合并周额度看板开关默认关闭并按显式开启生效",
+      "summary": "2026-12-25 · 将成员端「合并周额度看板」功能开关 `memberWeeklyQuotaEnabled` 的前后端默认值统一调整为关闭，仅在管理员于「设置 → 社区功能 → 社区管理」显式开启后才对成员展示并拉取（`lmc-server` + `lmc-app` 同步更新，零 Agent CLI 改动与零数据库迁移）。",
+      "markdown": "- **默认关闭与显式开启收口（`lmc-server/sources/lmc/honors/catalog.ts` + `lmc-app/sources/{sync/apiHonors.ts,components/lmc/{MemberResourceCard,MemberResourceCard.test,AccountSettingsRow}.*}`）**：\n  - 将 `DEFAULT_COMMUNITY_FEATURES_CONFIG.memberWeeklyQuotaEnabled` 由 `true` 改为 `false`。\n  - 客户端 `MemberResourceCard` 与 `AccountSettingsRow` 收紧为严格 `community.memberWeeklyQuotaEnabled === true` 判定，未配置或默认状态下不渲染周额度模块、不触发后台偏紧轮询。\n- **验证**：`lmc-server` 与 `lmc-app` 类型检查、相关全量单测、真浏览器开关状态核验与隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.141 — 成员账户菜单内嵌合并周额度看板并将社区入口更名为「Yulor社区与反馈」",
       "summary": "2026-12-25 · 为团队成员新增轻量化、服务端严格脱敏的「Yulor 合并周额度」看板，并统一社区入口文案（`lmc-server` + `lmc-app` 同步更新，零 Agent CLI 改动与零数据库迁移）：（1）服务端脱敏聚合周额度与管理员开关（`lmc-server`）：新增纯聚合模块 `memberWeeklyQuota.ts`，基于 `mergeMachineQuotaSnapshots` 按逻辑池去重后仅聚合该成员被授权交互使用的引擎 7 天周余量（自动排除 `workerOnlyEngines` 与长期陈旧离线池），只下发引擎名、整数剩余百分比、充裕/平稳/偏紧三档状态与最早补充时间，零透出池数量、池名、线路卡号、主机名与套餐信息；同步在社区开关中新增 `memberWeeklyQuotaEnabled`（默认开启，可随时一键关闭，关闭立即剥离缓存字段）；（2）账户菜单内嵌看板与左下角偏紧微点提示（`lmc-app`）：遵循方案 A 将「Yulor 本周额度」条直接嵌在账户菜单顶部原 72h 资源概览卡上方（单引擎自动收紧为 1 行、复用同一刷新按钮与请求缓存），侧边栏左下角常态保持简洁，仅当合并周余量低于 20% 时在头像卡右侧显示一枚温和的琥珀色微点提示错峰；（3）社区入口更名（`lmc-app`）：将全部 11 套语言包及双语 Wiki 中的社区入口与弹窗标题统一更名为「Yulor社区与反馈」 / `Yulor Community & Feedback`。",

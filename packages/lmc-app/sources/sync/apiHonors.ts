@@ -186,7 +186,7 @@ export const DEFAULT_COMMUNITY_FEATURES_CONFIG: Readonly<CommunityFeaturesConfig
     feedbackBoardEnabled: true,
     communityPlazaEnabled: true,
     marketplaceCommentsEnabled: true,
-    memberWeeklyQuotaEnabled: true,
+    memberWeeklyQuotaEnabled: false,
 };
 
 export interface PermanentAchievementDef {

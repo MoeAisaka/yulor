@@ -190,8 +190,15 @@ describe('MemberResourceCard', () => {
         expect(tree.root.findAllByProps({ testID: 'member-weekly-quota-section' })).toHaveLength(1);
         await act(async () => tree.unmount());
 
-        // When admin turns off memberWeeklyQuotaEnabled, section stays hidden even with cached payload
+        // When admin turns off memberWeeklyQuotaEnabled (or omitted/default-off), section stays hidden even with cached payload
         mockCommunityConfig.current = { memberWeeklyQuotaEnabled: false };
+        await act(async () => {
+            tree = create(React.createElement(MemberResourceCard, { accountId: 'member-quota' }));
+        });
+        expect(tree.root.findAllByProps({ testID: 'member-weekly-quota-section' })).toHaveLength(0);
+        await act(async () => tree.unmount());
+
+        mockCommunityConfig.current = {};
         await act(async () => {
             tree = create(React.createElement(MemberResourceCard, { accountId: 'member-quota' }));
         });
