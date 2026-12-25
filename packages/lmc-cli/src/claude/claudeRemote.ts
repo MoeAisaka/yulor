@@ -95,7 +95,7 @@ export async function claudeRemote(opts: {
     // Dynamic parameters
     nextMessage: () => Promise<{ message: MessageParam['content'], mode: EnhancedMode, goalText?: string, isRoutineTurn?: boolean } | null>,
     prepareGoalMessage?: (input: ClaudeGoalMessage, commands: string[]) => Promise<ClaudeGoalMessage>,
-    onReady: () => void | Promise<void>,
+    onReady: (outcome?: 'completed' | 'failed' | 'reset') => void | Promise<void>,
     isAborted: (toolCallId: string) => boolean,
 
     // Callbacks
@@ -174,7 +174,7 @@ export async function claudeRemote(opts: {
         if (opts.onSessionReset) {
             opts.onSessionReset();
         }
-        await opts.onReady();
+        await opts.onReady('reset');
         return;
     }
 
@@ -486,6 +486,7 @@ export async function claudeRemote(opts: {
                 scheduleUsageFlush();
 
                 // Send completion messages
+                const wasCompact = isCompactCommand;
                 if (isCompactCommand) {
                     logger.debug('[claudeRemote] Compaction completed');
                     if (opts.onCompletionEvent) {
@@ -494,8 +495,12 @@ export async function claudeRemote(opts: {
                     isCompactCommand = false;
                 }
 
-                // Send ready event
-                await opts.onReady();
+                // Send ready event with accurate turn outcome so /clear, /compact, and error results do not fire done push.
+                const resultFailed = Boolean(
+                    message.is_error ||
+                    (typeof message.subtype === 'string' && message.subtype.startsWith('error_')),
+                );
+                await opts.onReady(resultFailed ? 'failed' : (wasCompact ? 'reset' : 'completed'));
 
                 // Wait for next user message without blocking the message loop.
                 // Background task messages (task_started, task_progress, task_notification)

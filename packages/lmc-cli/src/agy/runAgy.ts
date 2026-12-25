@@ -107,6 +107,7 @@ import { AgyContextUsageTracker } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
 import { isEngineAuthError, registerEngineAuth } from '@/utils/engineAuth';
 import { shouldArchiveEmptySessionOnExit } from '@/utils/emptySessionCleanup';
+import { createAgyTurnNotificationCoordinator } from './turnNotifications';
 
 export interface RunAgyOptions {
   credentials: Credentials;
@@ -845,6 +846,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
 
   const nativeSchedules = createNativeScheduleTracker();
   const agyTaskMeter = createTaskMeter();
+  const turnNotifications = createAgyTurnNotificationCoordinator({
+    getSession: () => session,
+    isGroupBot: () => marketplaceBundle?.groupSafeOnly === true,
+    hasQueuedMessages: () => messageQueue.size() > 0,
+  });
   let lastTurnAssistantText = '';
   let workerFailures: ReturnType<typeof createWorkerFailureReporter> | null = null;
   let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
@@ -855,6 +861,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
     if (msg.type === 'tool-call') {
       nativeSchedules.observeToolCall(msg.toolName, msg.args, msg.callId);
+      turnNotifications.observeToolCall(msg.toolName, msg.callId);
     }
 
     if (msg.type === 'token-count' && msg.scope === 'step' && typeof msg.usageKey === 'string') {
@@ -1000,6 +1007,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (msg.status === 'running' && !turnActive && !autonomousTurnActive) {
         hadUserInteraction = true;
         clearIdleAcpHibernateTimer();
+        turnNotifications.onTurnStarted();
         lastTurnAssistantText = '';
         autonomousTurnActive = true;
         autonomousCancelRequested = false;
@@ -1034,6 +1042,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (endStatus === 'completed') {
           void unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
         }
+        turnNotifications.onTurnSettled(endStatus);
         session.sendSessionEvent({ type: 'ready' });
         notifyAutonomousTurnSettled();
         void refresh.drain();
@@ -1196,6 +1205,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
 
   async function handleAbort() {
     log('Abort requested');
+    turnNotifications.onAbort();
     if (autonomousTurnActive && !turnActive) {
       autonomousCancelRequested = true;
     }
@@ -1231,8 +1241,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       currentPeerExcludedSessionIds = normalizeExcludedSessionIds(message.meta.peerExcludedSessionIds);
     }
     const mode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
+    if ((message.content.text ?? '').trim().length > 0) {
+      turnNotifications.onUserMessage();
+    }
     const parts = await prepareAgyAttachmentParts(session, message.content.text ?? '', process.cwd());
     if (!parts.text.trim() && !parts.attachmentNote) return;
+    turnNotifications.onUserMessage();
     hadUserInteraction = true;
     displayedModel = mode.model;
     currentEffort = mode.effort;
@@ -1422,6 +1436,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         notifyAutonomousTurnSettled();
       }
       clearIdleAcpHibernateTimer();
+      turnNotifications.onTurnStarted();
       lastTurnAssistantText = '';
       turnActive = true;
       lastUpstreamRetrySummary = null;
@@ -1556,6 +1571,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));
         await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
+        turnNotifications.onTurnSettled('completed');
         if (liveMissionRuntime) {
           await liveMissionRuntime.onTurnCompleted({
             lastAssistantText: lastTurnAssistantText,
@@ -1571,6 +1587,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (isAgyTurnCancelledError(error)) {
           log('Turn cancelled');
           sendEnvelopes(sessionManager.endTurn('cancelled'));
+          turnNotifications.onTurnSettled('cancelled');
         } else {
           const msg = error instanceof Error ? error.message : String(error);
           if (isEngineAuthError(msg)) {
@@ -1581,6 +1598,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           await liveMissionRuntime?.onTurnError(msg);
           await dynamicMission?.onTurnError(msg);
           sendEnvelopes(sessionManager.endTurn('failed'));
+          turnNotifications.onTurnSettled('failed');
         }
       }
       progressMonitor.setBusy(false);
@@ -1605,6 +1623,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       process.off('unhandledRejection', onUnhandledRejection);
     }
     refresh.dispose();
+    turnNotifications.stop();
     progressMonitor.stop();
     clearIdleAcpHibernateTimer();
     agentMail.stop();

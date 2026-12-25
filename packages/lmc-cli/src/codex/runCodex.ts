@@ -29,7 +29,7 @@ import { ApiClient } from '@/api/api';
 import { CodexAppServerClient } from './codexAppServerClient';
 import type { ReasoningEffort } from './codexAppServerTypes';
 import { CodexPermissionHandler } from './utils/permissionHandler';
-import { createSessionAttentionNotifier } from '@/modules/attention/attentionEvents';
+import { createSessionAttentionNotifier, notifySessionTurnDone } from '@/modules/attention/attentionEvents';
 import { ReasoningProcessor } from './utils/reasoningProcessor';
 import { DiffProcessor } from './utils/diffProcessor';
 import { randomUUID } from 'node:crypto';
@@ -693,8 +693,19 @@ export async function runCodex(opts: {
         session.keepAlive(thinking, 'remote');
     }, 2000);
 
-    const sendReady = () => {
+    let lastTurnFailed = false;
+    const sendReady = (opts?: { notifyDone?: boolean }) => {
         session.sendSessionEvent({ type: 'ready' });
+        if (opts?.notifyDone === true) {
+            void notifySessionTurnDone(session, {
+                isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+                data: {
+                    sessionId: session.sessionId,
+                    type: 'ready',
+                    provider: 'codex',
+                },
+            });
+        }
         try {
             api.push().sendSessionNotification({
                 kind: 'done',
@@ -1503,6 +1514,7 @@ export async function runCodex(opts: {
             // after the queue is actually drained.
             const failure = describeCodexFailure(msg);
             if (failure) {
+                if (!isSubagentScopedEvent) lastTurnFailed = true;
                 if (isEngineAuthError(failure)) void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
                 if (!isSubagentScopedEvent) {
                     void failures?.onFailure(failure);
@@ -1537,6 +1549,7 @@ export async function runCodex(opts: {
         } else if (msg.type === 'turn_aborted') {
             const failure = describeCodexFailure(msg);
             if (failure) {
+                if (!isSubagentScopedEvent) lastTurnFailed = true;
                 if (isEngineAuthError(failure)) void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
                 if (!isSubagentScopedEvent) {
                     void failures?.onFailure(failure);
@@ -2175,7 +2188,7 @@ export async function runCodex(opts: {
                     pending,
                     queueSize: () => messageQueue.size(),
                     shouldExit,
-                    sendReady,
+                    sendReady: () => sendReady({ notifyDone: false }),
                 });
                 continue;
             }
@@ -2188,6 +2201,8 @@ export async function runCodex(opts: {
             unreportedTurnGuard?.observeTurnPrompt(message.message);
             await dynamicMission?.onTurnStart(message.message);
 
+            lastTurnFailed = false;
+            let turnCompletedCleanly = false;
             try {
                 // Map permission mode to approval policy and sandbox.
                 // With app-server, these are per-turn — no restart needed on mode change.
@@ -2354,6 +2369,8 @@ export async function runCodex(opts: {
                     // Turn was aborted (user abort or permission cancel).
                     // UI handling already done by the event handler (turn_aborted).
                     logger.debug('[Codex] Turn aborted');
+                } else if (!lastTurnFailed) {
+                    turnCompletedCleanly = true;
                 }
             } catch (error) {
                 // Only actual errors reach here (process crash, connection failure, etc.)
@@ -2385,7 +2402,7 @@ export async function runCodex(opts: {
                     pending,
                     queueSize: () => messageQueue.size(),
                     shouldExit,
-                    sendReady,
+                    sendReady: () => sendReady({ notifyDone: turnCompletedCleanly && !thinking }),
                 });
                 logActiveHandles('after-turn');
             }

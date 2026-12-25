@@ -140,11 +140,7 @@ describe('leaderboard v3 craft components', () => {
         expect(clamped.root.findAllByProps({ testID: 'leaderboard-crest-5' }).length).toBeGreaterThan(0);
     });
 
-    it('gives each podium place its own heraldic shape, and keeps 18px medals to the body', async () => {
-        const drawn = async (place: number, size: 18 | 28 | 36) => {
-            const tree = await mount(React.createElement(AxisMedal, { medal: { axis: 'purity', place } as any, size }));
-            return tree.root.findAll((n: any) => n.type === 'Path').map((n: any) => n.props.d);
-        };
+    it('gives each podium place its own heraldic shape for cards without the badge picture', () => {
         expect(new Set([1, 2, 3].map((place) => AXIS_MEDAL_ART[place].body)).size).toBe(3);
         // Rosette: 24 alternating points. Octagon: 8. Shield: curves down to a point.
         expect(AXIS_MEDAL_ART[1].body.split('L')).toHaveLength(24);
@@ -152,29 +148,24 @@ describe('leaderboard v3 craft components', () => {
         expect(AXIS_MEDAL_ART[3].body).toMatch(/C.*16 30\.8/);
         expect(AXIS_MEDAL_ART[2].crown).toBeUndefined();
         expect(AXIS_MEDAL_ART[3].behind).toBeUndefined();
-        for (const place of [1, 2, 3]) {
-            const art = AXIS_MEDAL_ART[place];
-            const large = await drawn(place, 36);
-            const small = await drawn(place, 18);
-            expect(large, `place ${place}`).toContain(art.body);
-            expect(small, `place ${place}`).toContain(art.body);
-            if (art.behind) expect(large).toContain(art.behind);
-            if (art.behind) expect(small).not.toContain(art.behind);
-            if (art.facets) expect(small).not.toContain(art.facets);
-            if (art.crown) expect(small).toContain(art.crown);
-            expect([...large, ...small].join(' ')).not.toMatch(/NaN|undefined/);
-        }
     });
 
     it('stamps axis medals in metal with the existing testID and tooltip contract', async () => {
         const tree = await mount(React.createElement(AxisMedal, { medal: { axis: 'purity', place: 1 }, size: 28 }));
         const button = tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-medal-purity-1')[0];
         expect(button.props.accessibilityLabel).toBe('lmc.leaderboard.medalTooltip:lmc.leaderboard.axisPurity,1');
-        const gold = leaderboardV3Palette({ dark: false }).metals.gold;
-        expect(tree.root.findAll((n: any) => n.type === 'Stop').map((n: any) => n.props.stopColor)).toEqual([gold.hi, gold.mid, gold.lo]);
-        // First place wears a crown over its rosette, with laurels behind at 28px.
-        const paths = tree.root.findAll((n: any) => n.type === 'Path').map((n: any) => n.props.d);
-        expect(paths).toEqual(expect.arrayContaining([AXIS_MEDAL_ART[1].body, AXIS_MEDAL_ART[1].crown, AXIS_MEDAL_ART[1].behind]));
+        // The axis' own enamel badge, with the place on a pip in that place's metal.
+        const pip = (root: any, id: string) => root.findAll((n: any) => n.type === 'View' && n.props.testID === `leaderboard-medal-pip-${id}`)[0];
+        const flat = (style: any) => Object.assign({}, ...[style].flat(3).filter(Boolean));
+        expect(String(button.findByType('Image').props.source)).toContain('badge-axis-purity.webp');
+        const { gold, silver, bronze } = leaderboardV3Palette({ dark: false }).metals;
+        expect(textOf(pip(tree.root, 'purity-1'))).toBe('#1');
+        for (const [place, metal] of [[1, gold], [2, silver], [3, bronze]] as const) {
+            const small = await mount(React.createElement(AxisMedal, { medal: { axis: 'reach', place }, size: 18 }));
+            expect(flat(pip(small.root, `reach-${place}`).props.style)).toMatchObject({ backgroundColor: metal.mid, borderColor: metal.rim });
+            // Too small for a number; the label still says it.
+            expect(textOf(pip(small.root, `reach-${place}`))).toBe('');
+        }
         await act(async () => button.props.onPress({ stopPropagation: () => {} }));
         expect(textOf(tree.root)).toContain('lmc.leaderboard.medalTooltip');
     });
@@ -234,12 +225,14 @@ describe('leaderboard v3 craft components', () => {
         expect(svg).not.toContain('A<b>');
         expect(svg).toContain('#2');
         // The mocked translator returns a long key, which the card shortens; the wiring and a real label are checked apart.
-        expect(input.streakLabel).toBe('lmc.leaderboard.streakDays:6');
-        expect(buildFlexCardSvg({ ...input, streakLabel: '🔥 6d' })).toContain('🔥 6d');
+        expect(input).toMatchObject({ streakValue: 'lmc.leaderboard.streakDays:6', streakCaption: 'lmc.leaderboard.streakTitle', streakActive: true });
+        expect(buildFlexCardSvg({ ...input, streakValue: '🔥 6d' })).toContain('🔥 6d');
+        expect(input.split.map((part) => part.key)).toEqual(['usage', 'knowledge', 'ecosystem']);
         expect(svg).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
         expect((svg.match(/<g data-medal="[123]"/g) ?? []).length).toBe(3);
         expect(escapeXml(`'`)).toBe('&apos;');
-        expect(buildFlexCardSvg({ ...input, streakLabel: null })).not.toContain('lmc.leaderboard.s');
+        // No streak: the period's active days take the column.
+        expect(flexCardInputFor(member({ streakDays: 0 }), null, 'This week')).toMatchObject({ streakCaption: 'lmc.leaderboard.inActiveDays', streakActive: false });
     });
 
     it('puts the member’s department and equipped title on the card', () => {
@@ -289,7 +282,14 @@ describe('leaderboard v3 craft components', () => {
         expect(tri.props.accessibilityState).toEqual({ disabled: false });
         expect(flame.props.accessibilityState).toEqual({ disabled: true });
         expect(flame.props.accessibilityLabel).toBe('lmc.leaderboard.achStreakFlame · lmc.leaderboard.achMissingStreakFlame:8');
-        expect(Object.assign({}, ...[].concat(flame.props.style)).borderStyle).toBe('dashed');
+        // Earned or not, each slot shows its enamel badge; a missing one is engraved, not padlocked.
+        expect(tiles.every((tile: any) => tile.findAll((n: any) => n.type === 'Image').length === 1)).toBe(true);
+        expect(flame.findAll((n: any) => n.type === 'Ionicons')).toHaveLength(0);
+        const metric = (key: string) => textOf(tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === `leaderboard-metric-${key}`)[0]);
+        expect(metric('rank')).toContain('#2');
+        expect(metric('purity')).toMatch(/\d+%/);
+        expect(metric('streak')).toContain('lmc.leaderboard.streakTitle');
+        expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'leaderboard-points-split')).toHaveLength(1);
         expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'leaderboard-trophy-progress-streakFlame')).toHaveLength(1);
         await act(async () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-profile-flex')[0].props.onPress());
         await act(async () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'leaderboard-profile-locate')[0].props.onPress());

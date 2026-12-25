@@ -2596,6 +2596,7 @@ export const zhHans: TranslationStructure = {
             deltaUpA11y: ({ n }: { n: string | number }) => `上升 ${n} 名`,
             deltaDownA11y: ({ n }: { n: string | number }) => `下降 ${n} 名`,
             streakDays: ({ n }: { n: string | number }) => `🔥 ${n}天`,
+            streakTitle: '连续活跃',
             streakA11y: ({ n }: { n: string | number }) => `连续活跃 ${n} 天`,
             heatmapA11y: '近 14 天活跃度',
             cheerA11y: ({ name }: { name: string | number }) => `为 ${name} 鼓掌`,

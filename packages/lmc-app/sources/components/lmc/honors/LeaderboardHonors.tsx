@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -8,10 +8,12 @@ import { Typography } from '@/constants/Typography';
 import { MemberAvatar } from '@/components/usage/leaderboard/MemberAvatar';
 import { resolveHonorBadgeMeta, type IllustratedShopFrameId, type PublicMemberHonorView, type PublicShowcaseBadgeView } from '@/sync/apiHonors';
 import { useMemberHonor } from '@/sync/useMemberHonors';
-import { HonorBadgePill, HonorBadgeTile } from './HonorBadgePill';
+import { crestForLevel, leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
+import { BadgeCaseRow, HonorBadgePill, HonorBadgeTile } from './HonorBadgePill';
 import { honorCopy, honorZh } from './honorCopy';
 import { ILLUSTRATED_PENDANT_SPECS, illustratedPendantBox } from './honorIllustratedAssets';
 import { HonorTitleBadge } from './HonorTitleBadge';
+import { resolveSvgFactory } from '../christmasSkinArt';
 import { ProfileBannerArt } from './ProfileBannerArt';
 
 /** The leaderboard avatar wearing the member's equipped public frame. */
@@ -46,51 +48,89 @@ function profileShowcase(member: PublicMemberHonorView | null): PublicShowcaseBa
     return badges.filter((badge, index) => badges.findIndex((entry) => entry.id === badge.id) === index).slice(0, 3);
 }
 
-/** Whether this member's profile opens with a banner. */
-export function useProfileBanner(accountId: string): boolean {
-    const { member, communityConfig } = useMemberHonor(accountId);
-    return Boolean(communityConfig.honorsEnabled && member?.equippedBannerId);
+/** Room a worn frame needs above and below an avatar of `size`; illustrated pendants reach far past it. */
+export function profileFrameRoom(frameId: string | null | undefined, size: number): { above: number; below: number } {
+    if (!frameId || !(frameId in ILLUSTRATED_PENDANT_SPECS)) return { above: Math.round(size * 0.22), below: Math.round(size * 0.12) };
+    const box = illustratedPendantBox(frameId as IllustratedShopFrameId, size);
+    return { above: Math.max(0, Math.ceil(-box.top)), below: Math.max(0, Math.ceil(box.top + box.size - size)) };
 }
 
 /**
- * The top of a profile that has a banner: the banner itself, with the member's framed avatar standing
- * on its lower edge and `trailing` at the other end. The avatar sits outside the banner's clip, so a
- * tall frame is never cut.
+ * The top of a profile: the member's banner (or a wash of their tier's color) bleeding to the card's
+ * edges and melting into its surface, with the framed avatar, name, pills and laurel title centred
+ * over it. The picture is clipped on its own, so a tall frame never is. What should stay above the
+ * picture in the same card needs a `zIndex`.
  */
-export function ProfileBannerHeader({ accountId, name, avatarUrl, level, compact, trailing }: {
+export function ProfileHero({ accountId, name, avatarUrl, level, compact, bleed, offset, children }: {
     accountId: string;
     name: string;
     avatarUrl?: string | null;
     level: number;
     compact: boolean;
-    trailing?: React.ReactNode;
+    /** The card's side padding, which the picture crosses. */
+    bleed: number;
+    /** How far below the card's top edge this block starts. */
+    offset: number;
+    /** Pills under the name. */
+    children?: React.ReactNode;
 }) {
     const { theme } = useUnistyles();
-    const { member } = useMemberHonor(accountId);
-    if (!member?.equippedBannerId) return null;
-    const size = compact ? 44 : 60;
-    // An illustrated pendant reaches past the avatar; it gets that room, clear of the card edge and the name below.
-    const frameId = member.equippedFrameId;
-    const pendant = frameId in ILLUSTRATED_PENDANT_SPECS ? illustratedPendantBox(frameId as IllustratedShopFrameId, size) : null;
-    const room = pendant ? { left: Math.max(0, Math.ceil(-pendant.left)), below: Math.max(0, Math.ceil(pendant.top + pendant.size - size)) } : { left: 0, below: 0 };
+    const web = Platform.OS === 'web';
+    const h = resolveSvgFactory();
+    const { member, communityConfig } = useMemberHonor(accountId);
+    const honors = communityConfig.honorsEnabled ? member : null;
+    const size = compact ? 56 : 72;
+    const room = profileFrameRoom(honors?.equippedFrameId, size);
+    const bannerId = honors?.equippedBannerId ?? null;
+    const title = honors?.equippedTitle ?? null;
+    const height = Math.round(offset + room.above + size * 1.25);
+    const tint = crestForLevel(leaderboardV3Palette(theme), level).accent;
+    const melt = 'linear-gradient(to bottom, black 40%, transparent)';
+    const fadeId = `melt-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
     return (
-        <View testID={`leaderboard-banner-${accountId}`}>
-            <View style={{ borderRadius: 12, overflow: 'hidden' }}>
-                <ProfileBannerArt bannerId={member.equippedBannerId} assetUrl={member.equippedBannerAssetUrl} height={compact ? 56 : 88} />
+        <View testID="leaderboard-hero" style={{ alignItems: 'center', gap: 6, paddingTop: room.above }}>
+            <View
+                testID={bannerId ? `leaderboard-banner-${accountId}` : 'leaderboard-hero-wash'}
+                pointerEvents="none"
+                style={{
+                    position: 'absolute', top: -offset, left: -bleed, right: -bleed, height, overflow: 'hidden',
+                    borderTopLeftRadius: compact ? 0 : 15, borderTopRightRadius: compact ? 0 : 15,
+                    ...(web ? ({ maskImage: melt, WebkitMaskImage: melt } as object) : null),
+                    ...(bannerId ? null : web
+                        ? ({ backgroundImage: `radial-gradient(90% 100% at 50% 0%, color-mix(in srgb, ${tint} 34%, transparent), transparent)` } as object)
+                        : { backgroundColor: tint, opacity: 0.16 }),
+                }}
+            >
+                {bannerId ? <ProfileBannerArt bannerId={bannerId} assetUrl={honors?.equippedBannerAssetUrl} height={height} /> : null}
+                {!web && h ? h(
+                    'svg',
+                    { width: '100%', height: '100%', style: { position: 'absolute', left: 0, top: 0 } },
+                    h('defs', { key: 'defs' },
+                        h('linearGradient', { id: fadeId, x1: '0', y1: '0', x2: '0', y2: '1' },
+                            h('stop', { offset: '40%', stopColor: theme.colors.surface, stopOpacity: 0 }),
+                            h('stop', { offset: '100%', stopColor: theme.colors.surface, stopOpacity: 1 }),
+                        ),
+                    ),
+                    h('rect', { key: 'fade', width: '100%', height: '100%', fill: `url(#${fadeId})` }),
+                ) : null}
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginTop: -Math.round(size * 0.55), paddingLeft: Math.max(12, room.left), paddingRight: 12, marginBottom: Math.max(0, room.below - 12) }}>
-                <View style={{ borderRadius: 999, padding: 3, backgroundColor: theme.colors.surface }}>
-                    <HonorMemberAvatar accountId={accountId} name={name} avatarUrl={avatarUrl} level={level} size={size} testID="leaderboard-banner-avatar" />
+            <View style={{ marginBottom: room.below }}>
+                <HonorMemberAvatar accountId={accountId} name={name} avatarUrl={avatarUrl} level={level} size={size} testID="leaderboard-hero-avatar" />
+            </View>
+            <Text testID="leaderboard-hero-name" numberOfLines={2} style={{ maxWidth: '100%', textAlign: 'center', color: theme.colors.text, ...(compact ? { fontSize: 16, lineHeight: 22 } : { fontSize: 20, lineHeight: 26 }), ...Typography.default('semiBold') }}>{name}</Text>
+            {children ? <View style={{ maxWidth: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 6 }}>{children}</View> : null}
+            {title ? (
+                <View style={{ maxWidth: '100%', marginTop: 4 }}>
+                    <HonorTitleBadge testID="leaderboard-honor-title" titleId={title.id} label={honorZh() ? title.zh : title.en} size={compact ? 'sm' : 'md'} variant="laurel" />
                 </View>
-                {trailing ? <View style={{ alignSelf: 'center', borderRadius: 999, padding: 2, backgroundColor: theme.colors.surface }}>{trailing}</View> : null}
-            </View>
+            ) : null}
         </View>
     );
 }
 
 export type CommunityEntry = 'shop' | 'wardrobe';
 
-/** Title and showcase inside a ladder profile; your own also links to the shop and wardrobe. The banner is the profile's header. */
+/** The showcased badges inside a ladder profile; your own also links to the shop and wardrobe. Banner and title are in `ProfileHero`. */
 export function ProfileHonorBlock({ accountId, isMe, onOpenCommunity }: {
     accountId: string;
     isMe: boolean;
@@ -103,26 +143,27 @@ export function ProfileHonorBlock({ accountId, isMe, onOpenCommunity }: {
     const zh = honorZh();
     const copy = honorCopy(zh);
     const badges = profileShowcase(member);
-    if (!isMe && !member.equippedTitle && badges.length === 0) return null;
+    if (!isMe && badges.length === 0) return null;
     return (
         <View testID={`leaderboard-honors-${accountId}`} style={{ gap: 8 }}>
-            {member.equippedTitle ? (
-                <HonorTitleBadge testID="leaderboard-honor-title" titleId={member.equippedTitle.id} label={zh ? member.equippedTitle.zh : member.equippedTitle.en} />
+            {badges.length > 0 ? (
+                <BadgeCaseRow testID="leaderboard-showcase">
+                    {badges.map((badge) => {
+                        const meta = resolveHonorBadgeMeta(badge.id, directory);
+                        return meta ? (
+                            <HonorBadgeTile
+                                key={badge.id}
+                                testID={`leaderboard-showcase-${badge.id}`}
+                                look={meta}
+                                name={zh ? meta.nameZh : meta.nameEn}
+                                rarityPercent={badge.rarityPercent}
+                                isRare={badge.isRare}
+                                note={badge.note}
+                            />
+                        ) : null;
+                    })}
+                </BadgeCaseRow>
             ) : null}
-            {badges.map((badge) => {
-                const meta = resolveHonorBadgeMeta(badge.id, directory);
-                return meta ? (
-                    <HonorBadgeTile
-                        key={badge.id}
-                        testID={`leaderboard-showcase-${badge.id}`}
-                        look={meta}
-                        name={zh ? meta.nameZh : meta.nameEn}
-                        rarityPercent={badge.rarityPercent}
-                        isRare={badge.isRare}
-                        note={badge.note}
-                    />
-                ) : null;
-            })}
             {isMe ? (
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                     {onOpenCommunity && communityConfig.pointsShopEnabled ? (

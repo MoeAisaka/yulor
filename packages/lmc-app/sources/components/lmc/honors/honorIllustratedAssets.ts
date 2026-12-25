@@ -1,4 +1,5 @@
 import type { IllustratedShopBubbleId, IllustratedShopFrameId } from '@/sync/apiHonors';
+import type { LeaderboardAxisKey } from '@/sync/apiLeaderboard';
 
 export type BundledImageAsset = number | string | { uri?: string; default?: string };
 
@@ -261,4 +262,41 @@ export function nineSliceWidths(spec: NineSliceBubbleSpec, compact: boolean): Ni
         bottom: Math.round(spec.slices.bottom * scale),
         left: Math.round(spec.slices.left * scale),
     };
+}
+
+/** Enamel badges (256x256 WebP) for the permanent achievements and the two built-in special medals. */
+export const HONOR_BADGE_ASSETS: Readonly<Record<string, BundledImageAsset>> = {
+    'ach:fullAttendance': require('@/assets/images/honors/badges/badge-ach-full-attendance.webp'),
+    'ach:streakFlame': require('@/assets/images/honors/badges/badge-ach-streak-flame.webp'),
+    'ach:triChannel': require('@/assets/images/honors/badges/badge-ach-tri-channel.webp'),
+    'ach:highPurity': require('@/assets/images/honors/badges/badge-ach-high-purity.webp'),
+    'ach:hundredCrystals': require('@/assets/images/honors/badges/badge-ach-hundred-crystals.webp'),
+    'ach:sharedCrystal': require('@/assets/images/honors/badges/badge-ach-shared-crystal.webp'),
+    'ach:sharePioneer': require('@/assets/images/honors/badges/badge-ach-share-pioneer.webp'),
+    'ach:firstPromoted': require('@/assets/images/honors/badges/badge-ach-first-promoted.webp'),
+    'ach:breakout': require('@/assets/images/honors/badges/badge-ach-breakout.webp'),
+    'ach:feedbackAdopted': require('@/assets/images/honors/badges/badge-ach-feedback-adopted.webp'),
+    'ach:feedbackShipped3': require('@/assets/images/honors/badges/badge-ach-feedback-shipped3.webp'),
+    'ach:weeklyChampion': require('@/assets/images/honors/badges/badge-ach-weekly-champion.webp'),
+    'special:alpha_pioneer': require('@/assets/images/honors/badges/badge-special-alpha.webp'),
+    'special:beta_pioneer': require('@/assets/images/honors/badges/badge-special-beta.webp'),
+};
+
+/** One enamel badge per leaderboard axis. */
+export const AXIS_BADGE_ASSETS: Readonly<Record<LeaderboardAxisKey, BundledImageAsset>> = {
+    focus: require('@/assets/images/honors/badges/badge-axis-focus.webp'),
+    throughput: require('@/assets/images/honors/badges/badge-axis-throughput.webp'),
+    reach: require('@/assets/images/honors/badges/badge-axis-reach.webp'),
+    crystals: require('@/assets/images/honors/badges/badge-axis-crystals.webp'),
+    purity: require('@/assets/images/honors/badges/badge-axis-purity.webp'),
+    influence: require('@/assets/images/honors/badges/badge-axis-influence.webp'),
+};
+
+/** The bundled artwork of a badge, or null for a medal an admin made. */
+export function resolveHonorBadgeAsset(id: string | null | undefined): BundledImageAsset | null {
+    return id && Object.prototype.hasOwnProperty.call(HONOR_BADGE_ASSETS, id) ? HONOR_BADGE_ASSETS[id] : null;
+}
+
+export function resolveAxisBadgeAsset(axis: string | null | undefined): BundledImageAsset | null {
+    return axis && Object.prototype.hasOwnProperty.call(AXIS_BADGE_ASSETS, axis) ? AXIS_BADGE_ASSETS[axis as LeaderboardAxisKey] : null;
 }

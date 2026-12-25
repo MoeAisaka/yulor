@@ -234,3 +234,30 @@ export const AXIS_MEDAL_ART: Record<number, AxisMedalArt> = {
         face: 7.6,
     },
 };
+
+/** Place number on a gold, silver or bronze pip; the metals are light in both themes. */
+export const AXIS_PIP_INK = '#1C1508';
+
+/** Shares of a member's points: usage, knowledge, ecosystem. The card is always dark. */
+export const FLEX_CARD_SPLIT = { usage: '#8FA0FF', knowledge: '#5ED6A4', ecosystem: '#F59AC0' } as const;
+
+/** One olive spray on a 24×48 grid: a bowed stem and pointed leaves on both sides. Mirror it for the right hand. */
+export const LAUREL_SPRAY = (() => {
+    const at = (t: number): [number, number] => [21 - 26 * t * (1 - t) - 5 * t, 45 - 41 * t];
+    const f = (value: number) => Math.round(value * 100) / 100;
+    const leaf = (t: number, side: 1 | -1, length: number) => {
+        const [x, y] = at(t);
+        const [nx, ny] = at(Math.min(1, t + 0.04));
+        const angle = Math.atan2(ny - y, nx - x) + side * 0.72;
+        const tip = [x + Math.cos(angle) * length, y + Math.sin(angle) * length];
+        const bend = (offset: number) => `${f(x + Math.cos(angle + offset) * length * 0.55)} ${f(y + Math.sin(angle + offset) * length * 0.55)}`;
+        return `M${f(x)} ${f(y)}Q${bend(0.55)} ${f(tip[0])} ${f(tip[1])}Q${bend(-0.55)} ${f(x)} ${f(y)}Z`;
+    };
+    const steps = [0.08, 0.24, 0.4, 0.56, 0.72, 0.88];
+    return {
+        width: 24,
+        height: 48,
+        stem: `M${Array.from({ length: 13 }, (_, i) => at(i / 12).map(f).join(' ')).join('L')}`,
+        leaves: steps.flatMap((t, i) => [leaf(t, 1, 9.5 - i * 0.6), leaf(t, -1, 9.5 - i * 0.6)]).concat(leaf(0.97, 1, 5)).join(''),
+    };
+})();

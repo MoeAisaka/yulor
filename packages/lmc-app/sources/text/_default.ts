@@ -2641,6 +2641,7 @@ export const en = {
             deltaUpA11y: ({ n }: { n: string | number }) => `Up ${n} places`,
             deltaDownA11y: ({ n }: { n: string | number }) => `Down ${n} places`,
             streakDays: ({ n }: { n: string | number }) => `🔥 ${n}d`,
+            streakTitle: 'Active streak',
             streakA11y: ({ n }: { n: string | number }) => `${n}-day active streak`,
             heatmapA11y: 'Activity over the last 14 days',
             cheerA11y: ({ name }: { name: string | number }) => `Cheer for ${name}`,

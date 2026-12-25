@@ -1,7 +1,7 @@
 import { nativeRefresh, type BackgroundWorkChoice } from './refresh';
 import { nativeAccessPromptVisible, nativePermissionHook, nativePreToolUseAttention } from './permissions';
 import { PermissionHandler } from '../utils/permissionHandler';
-import { createSessionAttentionNotifier } from '@/modules/attention/attentionEvents';
+import { createSessionAttentionNotifier, notifySessionTurnDone } from '@/modules/attention/attentionEvents';
 import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig';
 import { normalizeRemotePermissionMode } from '../utils/permissionMode';
 import { claudeTurnFailure } from '@/modules/orchestration/quota';
@@ -133,6 +133,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     const settings = nativeRuntimeMode(session.queue.queue[0]?.mode ?? session.getNativeMode());
     let phase: 'starting' | 'idle' | 'busy' | 'stopping' | 'sending' | 'unconfirmed' | 'unresponsive' | 'exited' = 'starting';
     let turnStatus: 'completed' | 'failed' = 'completed';
+    let cleanStopCompleted = false;
     let exitRefusedAt = 0;
     let exitRefusedWork: string[] = [];
     let exitPurpose: 'switch' | 'restart' | 'refresh' = 'switch';
@@ -392,7 +393,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             acknowledge();
             if (phase === 'sending' || phase === 'unconfirmed' || phase === 'unresponsive') {
                 turnSerial++; turnIsHub = isHub(session.client.getMetadata());
-                interruptRevision = null; turnStatus = 'completed';
+                interruptRevision = null; turnStatus = 'completed'; cleanStopCompleted = false;
                 phase = 'busy'; session.onThinkingChange(true); progress.setBusy(true);
             }
             // A delayed scanner receipt must not undo an already observed Stop.
@@ -401,6 +402,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         if (raw.type === 'user' && typeof content === 'string' && /^<(?:local-command|command-name)/.test(content.trim())) {
             if (pending.length && normalizeClaudeGoalEcho(content).trim() === pendingText.trim()) {
                 acknowledge();
+                cleanStopCompleted = false;
                 phase = 'stopping'; schedule();
             }
             return;
@@ -469,6 +471,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             await process.settled();
             const screen = process.relay.snapshot();
             if (screen.revision > interruptRevision && screen.composer) {
+                cleanStopCompleted = false;
                 phase = 'stopping'; interruptRevision = null; draftClears = 0;
             } else if (!guidance && screen.revision > interruptRevision && draftClears < 3 && nativeComposerHasDraft(screen.lines, screen.cursor)) {
                 // Claude restored the interrupted prompt into the composer. It is
@@ -495,12 +498,23 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 await scanner.flush(); await chain;
                 session.client.closeClaudeSessionTurn(turnStatus);
                 const finishedStatus = turnStatus;
+                const shouldNotifyDone = cleanStopCompleted;
+                cleanStopCompleted = false;
                 const finalReply = lastAssistantText;
                 lastAssistantText = '';
                 phase = 'idle'; session.onThinkingChange(false); progress.setBusy(false); tasks.endTurn();
                 settleHookAttention(); attention.settleAll();
                 if (finishedStatus === 'completed') {
                     session.onTurnCompleted?.(finalReply);
+                    if (shouldNotifyDone && !isWorkerSession() && session.queue.size() === 0) {
+                        void notifySessionTurnDone(session.client, {
+                            data: {
+                                sessionId: session.client.sessionId,
+                                type: 'ready',
+                                provider: 'claude',
+                            },
+                        });
+                    }
                 }
             } finally { finishingTurn = false; }
         }
@@ -870,6 +884,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                     turnSerial++; turnIsHub = isHub(session.client.getMetadata());
                     interruptRevision = null;
                     turnStatus = 'completed';
+                    cleanStopCompleted = false;
                     // Fresh interactive sessions may sit at the composer for
                     // hours before a transcript exists. Start watching on the
                     // first real submission, not SessionStart's 60s timeout.
@@ -883,6 +898,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                     // the command returns. Revive its watcher at the real Stop.
                     if (pending.length && /^\s*!/.test(pendingText)) void scanner.onNewSession(id);
                     turnStatus = hook.event === 'StopFailure' ? 'failed' : 'completed';
+                    cleanStopCompleted = hook.event === 'Stop';
                     phase = 'stopping';
                     attention.settleAll();
                 }
@@ -912,6 +928,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                     }
                     if (!result.repeated && phase === 'busy' && request.input?.type === 'key' && request.input.key === 'escape') {
                         settleHookAttention();
+                        cleanStopCompleted = false;
                         interruptRevision = result.revision; interruptAt = Date.now(); interruptNoticed = false; schedule();
                     }
                     return result;
@@ -931,6 +948,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             if (phase === 'sending' || guidance?.writing) throw new Error('原生消息正在交付');
             settleHookAttention();
             if (phase === 'busy' && !interruptPending()) {
+                cleanStopCompleted = false;
                 process!.write(encodeNativeInput({ type: 'key', key: 'escape' }));
                 interruptRevision = process!.relay.snapshot().revision;
                 interruptAt = Date.now(); interruptNoticed = false;

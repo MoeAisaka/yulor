@@ -26,9 +26,10 @@ import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { PurityGauge, TrophyCabinet } from './AchievementBadge';
 import { AxisMedal } from './AxisMedal';
 import { ArchetypePill, TierBadge } from './ChaseBar';
-import { HonorMemberAvatar, HonorNameBadge, ProfileBannerHeader, ProfileHonorBlock, useProfileBanner } from '@/components/lmc/honors/LeaderboardHonors';
+import { HonorNameBadge, ProfileHero, ProfileHonorBlock } from '@/components/lmc/honors/LeaderboardHonors';
+import { pointsSplit, streakMetric } from './combatStats';
 import { RadarChart } from './RadarChart';
-import { StreakFlame } from './ArenaParts';
+import { RankDeltaBadge } from './ArenaParts';
 import { TierCrest } from './TierCrest';
 import { arcDash, PROGRESS_ARC, PROGRESS_FILL } from './progressMotion';
 import { formatPercent, leaderboardAxisColors, leaderboardAxisLabel, leaderboardBoardLabel } from './leaderboardTheme';
@@ -149,6 +150,57 @@ function AxisBars({ axes }: { axes: LeaderboardAxesMap | null | undefined }) {
 
 export type ProfileMode = 'mine' | 'leader' | 'member';
 
+/** Rank, points, purity and streak on one frosted strip, over the usage / knowledge / ecosystem shares of the points. */
+function CombatStrip({ entry, axes }: { entry: LeaderboardEntryView; axes: LeaderboardAxesMap | null }) {
+    const { theme } = useUnistyles();
+    const palette = leaderboardV3Palette(theme);
+    const axisColors = leaderboardAxisColors(theme);
+    const streak = streakMetric(entry);
+    const top = axes?.purity?.topPercent;
+    const metrics: Array<{ key: string; value: string; label: string; color?: string; tag?: React.ReactNode }> = [
+        { key: 'rank', value: `#${entry.rank}`, label: leaderboardBoardLabel('total'), color: palette.champagneInk, tag: <RankDeltaBadge delta={entry.rankDelta} /> },
+        { key: 'points', value: formatLeaderboardNumber(entry.totalPoints), label: t('lmc.leaderboard.totalPoints') },
+        {
+            key: 'purity', value: `${Math.round(entryCrystalPurity(entry) * 100)}%`, label: t('lmc.leaderboard.purityGaugeTitle'),
+            tag: top ? <Text numberOfLines={1} style={[styles.metricTag, { color: palette.rankUp }]}>{t('lmc.leaderboard.axisTopPercent', { top })}</Text> : null,
+        },
+        { key: 'streak', value: streak.value, label: streak.label, color: streak.active ? palette.flame : undefined },
+    ];
+    const split = pointsSplit(entry);
+    const inks = { usage: axisColors.focus, knowledge: axisColors.crystals, ecosystem: axisColors.influence };
+    return (
+        <View testID="leaderboard-combat-strip" style={[styles.strip, { borderColor: palette.frostBorder, backgroundColor: palette.frost }, Platform.OS === 'web' ? ({ backgroundColor: `color-mix(in srgb, ${palette.frost} 72%, transparent)`, backdropFilter: 'blur(12px)' } as object) : null]}>
+            <View style={styles.metrics}>
+                {metrics.map((metric, index) => (
+                    <View key={metric.key} testID={`leaderboard-metric-${metric.key}`} style={[styles.metric, index > 0 && { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: palette.frostBorder }]}>
+                        <Text numberOfLines={1} style={[styles.metricValue, metric.value.length > 8 ? { fontSize: 13 } : metric.value.length > 5 ? { fontSize: 16 } : null, { color: metric.color ?? theme.colors.text }]}>{metric.value}</Text>
+                        <Text numberOfLines={2} style={[styles.metricLabel, { color: theme.colors.textSecondary }]}>{metric.label}</Text>
+                        {metric.tag}
+                    </View>
+                ))}
+            </View>
+            <View testID="leaderboard-points-split" style={{ gap: 8 }}>
+                <View style={[styles.splitTrack, { backgroundColor: palette.frostBorder }]}>
+                    {split.filter((part) => part.points > 0).map((part) => (
+                        <View key={part.key} testID={`leaderboard-split-${part.key}`} style={{ flexGrow: part.points, flexShrink: 1, flexBasis: 0, minWidth: 6, borderRadius: 3, backgroundColor: inks[part.key].fill }} />
+                    ))}
+                </View>
+                <View style={styles.splitLegend}>
+                    {split.map((part) => (
+                        <View key={part.key} style={styles.splitItem}>
+                            <View style={[styles.dot, { backgroundColor: inks[part.key].fill }]} />
+                            <Text numberOfLines={2} style={[styles.splitText, { color: theme.colors.textSecondary }]}>
+                                {`${part.label} `}
+                                <Text style={[styles.splitText, { color: theme.colors.text, ...Typography.default('semiBold') }]}>{formatLeaderboardNumber(part.points)}</Text>
+                            </Text>
+                        </View>
+                    ))}
+                </View>
+            </View>
+        </View>
+    );
+}
+
 /** The tier crest centered in a 72px ring that fills toward the next tier. */
 export function CrestProgressRing({ entry, size = 72 }: { entry: LeaderboardEntryView; size?: number }) {
     const { theme } = useUnistyles();
@@ -210,7 +262,6 @@ export const ProfileCard = React.memo(function ProfileCard({
     const shelf = deriveAchievementShelf(entry, period);
     const progress = tierProgress(entry);
     const inline = variant === 'inline';
-    const bannered = useProfileBanner(entry.accountId);
     const showCompare = !entry.isMe && Boolean(myAxes);
     const thumb = useSlidingThumb(mode === 'member' ? null : mode, 'mine|leader');
     // Another member settles in on the same nodes, so the ring, gauge and bars glide between values.
@@ -228,7 +279,7 @@ export const ProfileCard = React.memo(function ProfileCard({
     return (
         <View testID={inline ? `leaderboard-drawer-${entry.accountId}` : 'leaderboard-profile'} style={[styles.card, inline ? styles.cardInline : { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
             {!inline ? (
-                <View style={[styles.segmented, { backgroundColor: colors.subtle }]} accessibilityRole="tablist">
+                <View style={[styles.segmented, { backgroundColor: palette.frost }]} accessibilityRole="tablist">
                     <SlidingThumb testID="leaderboard-profile-thumb" state={thumb} style={[styles.segmentThumb, { backgroundColor: theme.colors.surface }]} />
                     {(['mine', 'leader'] as const).map((option) => {
                         const active = mode === option;
@@ -257,45 +308,39 @@ export const ProfileCard = React.memo(function ProfileCard({
             ) : null}
             <View ref={bodyRef} testID="leaderboard-profile-body" style={styles.cardBody}>
             {!inline && mode === 'member' ? (
-                <Text numberOfLines={1} style={[styles.title, { color: theme.colors.textSecondary }]}>{title}</Text>
+                <Text numberOfLines={1} style={[styles.title, { color: theme.colors.textSecondary, backgroundColor: theme.colors.surface }]}>{title}</Text>
             ) : null}
-            {bannered ? (
-                <ProfileBannerHeader
-                    accountId={entry.accountId}
-                    name={entry.displayName}
-                    avatarUrl={entry.avatarUrl}
-                    level={entry.tier.level}
-                    compact={inline}
-                    trailing={inline ? null : <CrestProgressRing entry={entry} size={52} />}
-                />
-            ) : null}
-            <View style={styles.head}>
-                {bannered ? null : inline
-                    ? <HonorMemberAvatar accountId={entry.accountId} name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={38} />
-                    : <CrestProgressRing entry={entry} />}
-                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                    <Text numberOfLines={1} style={[styles.name, { color: theme.colors.text }]}>{entry.displayName}</Text>
-                    <View style={styles.wrapRow}>
-                        <ArchetypePill axes={axes} />
-                        <TierBadge entry={entry} />
-                        <StreakFlame entry={entry} />
-                        <HonorNameBadge accountId={entry.accountId} unlessShowcased />
+            <ProfileHero
+                accountId={entry.accountId}
+                name={entry.displayName}
+                avatarUrl={entry.avatarUrl}
+                level={entry.tier.level}
+                compact={inline}
+                bleed={inline ? 12 : 20}
+                offset={inline ? 4 : mode === 'member' ? 108 : 72}
+            >
+                {entry.department ? (
+                    <View testID="leaderboard-hero-department" style={[styles.pill, { backgroundColor: palette.frost, borderColor: palette.frostBorder }]}>
+                        <Text numberOfLines={1} style={[styles.pillText, { color: theme.colors.textSecondary }]}>{entry.department.topDeptName}</Text>
                     </View>
+                ) : null}
+                <ArchetypePill axes={axes} />
+                <TierBadge entry={entry} />
+                <HonorNameBadge accountId={entry.accountId} unlessShowcased />
+            </ProfileHero>
+            <CombatStrip entry={entry} axes={axes} />
+            {!inline ? (
+                <View style={styles.next}>
+                    <CrestProgressRing entry={entry} size={36} />
+                    <Text numberOfLines={2} style={[styles.small, { color: palette.champagneInk, flexShrink: 1 }]}>
+                        {progress.pointsToNext === null
+                            ? t('lmc.leaderboard.topTier')
+                            : t('lmc.leaderboard.nextTier', { points: formatLeaderboardNumber(progress.pointsToNext), name: `LV.${entry.tier.level + 1}` })}
+                    </Text>
                 </View>
-                <View style={{ alignItems: 'flex-end', gap: 2 }}>
-                    <Text style={[styles.total, { color: theme.colors.text }]}>{formatLeaderboardNumber(entry.totalPoints)}</Text>
-                    <Text style={[styles.small, { color: theme.colors.textSecondary }]}>{`#${entry.rank} · ${leaderboardBoardLabel('total')}`}</Text>
-                    {!inline ? (
-                        <Text numberOfLines={1} style={[styles.small, { color: palette.champagneInk }]}>
-                            {progress.pointsToNext === null
-                                ? t('lmc.leaderboard.topTier')
-                                : t('lmc.leaderboard.nextTier', { points: formatLeaderboardNumber(progress.pointsToNext), name: `LV.${entry.tier.level + 1}` })}
-                        </Text>
-                    ) : null}
-                </View>
-            </View>
+            ) : null}
             {!inline && onBackToMe && !entry.isMe && hasMe ? (
-                <View style={styles.wrapRow}>
+                <View style={[styles.wrapRow, { justifyContent: 'center' }]}>
                     <Pressable testID="leaderboard-profile-back" accessibilityRole="button" accessibilityLabel={t('lmc.leaderboard.profileBackToMe')} onPress={onBackToMe} style={[styles.action, { borderColor: theme.colors.divider }]}>
                         <Ionicons name="person-outline" size={13} color={theme.colors.textSecondary} />
                         <Text style={[styles.actionText, { color: theme.colors.text }]}>{t('lmc.leaderboard.profileBackToMe')}</Text>
@@ -311,7 +356,7 @@ export const ProfileCard = React.memo(function ProfileCard({
                     showLabels={!inline}
                     name={entry.displayName}
                 />
-                {inline ? <View style={{ flex: 1, minWidth: 0 }}><AxisBars axes={axes} /></View> : null}
+                {inline ? <View style={{ flex: 1, minWidth: 220 }}><AxisBars axes={axes} /></View> : null}
             </View>
             {showCompare && !inline ? (
                 <Pressable
@@ -339,7 +384,7 @@ export const ProfileCard = React.memo(function ProfileCard({
             {medals.length > 0 ? (
                 <View style={[styles.sectionBlock, { borderTopColor: theme.colors.divider }]}>
                     <Text style={[styles.section, { color: theme.colors.text }]}>{t('lmc.leaderboard.medalsTitle')}</Text>
-                    <View style={styles.wrapRow}>{medals.map((medal) => <AxisMedal key={`${medal.axis}-${medal.place}`} medal={medal} size={inline ? 18 : 28} />)}</View>
+                    <View style={[styles.wrapRow, { gap: 14 }]}>{medals.map((medal) => <AxisMedal key={`${medal.axis}-${medal.place}`} medal={medal} size={inline ? 28 : 36} />)}</View>
                 </View>
             ) : null}
             <View style={[styles.sectionBlock, { borderTopColor: theme.colors.divider }]}>
@@ -389,15 +434,25 @@ const styles = StyleSheet.create(() => ({
     ctaPrimaryText: { fontSize: 13, lineHeight: 18, ...Typography.default('semiBold') },
     ctaSecondary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 40, borderRadius: 12, borderWidth: 1, paddingHorizontal: 12 },
     cardInline: { borderWidth: 0, borderRadius: 0, paddingHorizontal: 12, paddingTop: 4, paddingBottom: 14 },
-    inlineTop: { flexDirection: 'row', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
-    segmented: { flexDirection: 'row', borderRadius: 10, padding: 3, gap: 2 },
+    inlineTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, flexWrap: 'wrap' },
+    segmented: { zIndex: 1, flexDirection: 'row', borderRadius: 10, padding: 3, gap: 2 },
     segmentThumb: { top: 3, bottom: 3, borderRadius: 8 },
     segment: { flex: 1, minHeight: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
     segmentText: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
-    title: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
-    head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-    name: { fontSize: 15, lineHeight: 20, ...Typography.default('semiBold') },
-    total: { fontSize: 22, lineHeight: 26, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    title: { zIndex: 1, alignSelf: 'center', maxWidth: '100%', paddingHorizontal: 10, paddingVertical: 2, borderRadius: 10, overflow: 'hidden', fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
+    pill: { maxWidth: '100%', minHeight: 22, justifyContent: 'center', paddingHorizontal: 8, borderRadius: 11, borderWidth: 1 },
+    pillText: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
+    strip: { borderWidth: 1, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 8, gap: 12 },
+    metrics: { flexDirection: 'row', alignItems: 'stretch' },
+    metric: { flex: 1, minWidth: 0, alignItems: 'center', paddingHorizontal: 3 },
+    metricValue: { fontSize: 20, lineHeight: 26, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    metricLabel: { fontSize: 11, lineHeight: 15, textAlign: 'center', ...Typography.default() },
+    metricTag: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
+    splitTrack: { flexDirection: 'row', gap: 2, height: 10, borderRadius: 5, overflow: 'hidden', marginHorizontal: 4 },
+    splitLegend: { flexDirection: 'row', gap: 6, marginHorizontal: 4 },
+    splitItem: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 4 },
+    splitText: { flexShrink: 1, fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default() },
+    next: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
     small: { fontSize: 12, lineHeight: 16, ...Typography.default() },
     section: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
     wrapRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
@@ -409,7 +464,7 @@ const styles = StyleSheet.create(() => ({
     barScore: { width: 24, textAlign: 'right', fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
     topBadge: { minWidth: 58, paddingHorizontal: 5, borderRadius: 5, alignItems: 'center' },
     topBadgeText: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
-    dot: { width: 8, height: 8, borderRadius: 2 },
+    dot: { width: 8, height: 8, marginTop: 3, borderRadius: 2 },
     inputsGrid: { flexDirection: 'row', gap: 10 },
     inputsGridNarrow: { flexDirection: 'column' },
     inputsGroup: { flex: 1, minWidth: 0, borderWidth: 1, borderRadius: 10, padding: 10, gap: 5 },

@@ -10,7 +10,7 @@ import { resolveHonorBadgeMeta } from '@/sync/apiHonors';
 import { toggleLeaderboardCheer } from '@/sync/apiLeaderboard';
 import { patchHonorDirectoryCheer, useMemberHonor } from '@/sync/useMemberHonors';
 import { lmcColors } from '../lmcColors';
-import { HonorBadgeTile } from './HonorBadgePill';
+import { BadgeCaseRow, HonorBadgeTile } from './HonorBadgePill';
 import { honorCopy, honorZh } from './honorCopy';
 import { HonorTitleBadge } from './HonorTitleBadge';
 import { MemberFramedAvatar } from './MemberFramedAvatar';
@@ -113,21 +113,24 @@ export function MemberMiniProfileCard({ accountId, onClose }: { accountId: strin
                                 <HonorTitleBadge testID="member-mini-title" titleId={member.equippedTitle.id} label={zh ? member.equippedTitle.zh : member.equippedTitle.en} />
                             ) : null}
                             <View testID="member-mini-showcase" style={{ gap: 8 }}>
-                                {member.showcaseBadges.slice(0, 3).map((badge) => {
-                                    const meta = resolveHonorBadgeMeta(badge.id, directory);
-                                    return meta ? (
-                                        <HonorBadgeTile
-                                            key={badge.id}
-                                            testID={`member-mini-badge-${badge.id}`}
-                                            look={meta}
-                                            name={zh ? meta.nameZh : meta.nameEn}
-                                            rarityPercent={badge.rarityPercent}
-                                            isRare={badge.isRare}
-                                            note={badge.note}
-                                        />
-                                    ) : null;
-                                })}
-                                {member.showcaseBadges.length === 0 ? <Text style={textStyle}>{copy.noShowcase}</Text> : null}
+                                {member.showcaseBadges.length > 0 ? (
+                                    <BadgeCaseRow>
+                                        {member.showcaseBadges.slice(0, 3).map((badge) => {
+                                            const meta = resolveHonorBadgeMeta(badge.id, directory);
+                                            return meta ? (
+                                                <HonorBadgeTile
+                                                    key={badge.id}
+                                                    testID={`member-mini-badge-${badge.id}`}
+                                                    look={meta}
+                                                    name={zh ? meta.nameZh : meta.nameEn}
+                                                    rarityPercent={badge.rarityPercent}
+                                                    isRare={badge.isRare}
+                                                    note={badge.note}
+                                                />
+                                            ) : null;
+                                        })}
+                                    </BadgeCaseRow>
+                                ) : <Text style={textStyle}>{copy.noShowcase}</Text>}
                             </View>
                             <Text style={textStyle}>
                                 {copy.unlockedTotal(member.totalUnlockedCount)}

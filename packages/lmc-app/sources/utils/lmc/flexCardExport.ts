@@ -1,4 +1,4 @@
-import { AXIS_MEDAL_ART, FLEX_CARD_PALETTE as P, crestForLevel, flexCardAccent, leaderboardV3Palette, metalForPlace } from './leaderboardV3Tokens';
+import { AXIS_MEDAL_ART, AXIS_PIP_INK, FLEX_CARD_PALETTE as P, FLEX_CARD_SPLIT, LAUREL_SPRAY, crestForLevel, flexCardAccent, leaderboardV3Palette, metalForPlace } from './leaderboardV3Tokens';
 
 /**
  * The shareable leaderboard flex card as a self-contained 720×1120 SVG, and (web only) its
@@ -15,17 +15,24 @@ export interface FlexCardInput {
     rankLabel: string;
     totalPoints: string;
     pointsUnit: string;
+    pointsCaption: string;
     tierLevel: number;
     tierLabel: string;
-    /** Already localized, e.g. "🔥 12天"; null hides the flame. */
-    streakLabel: string | null;
+    rankCaption: string;
+    /** The running streak, already localized ("🔥 12d"), or plain active days. */
+    streakValue: string;
+    streakCaption: string;
+    /** Whether the streak is alive and takes the flame's color. */
+    streakActive: boolean;
+    /** Usage, knowledge and ecosystem shares of the points. */
+    split: Array<{ key: keyof typeof FLEX_CARD_SPLIT; label: string; points: number; value: string }>;
     /** 0..1 crystal purity. */
     purity: number;
     purityLabel: string;
     /** Six axis scores 0..100 with their labels, in radar order. */
     axes: Array<{ label: string; score: number }>;
     /** Up to three medals: localized axis label + place. */
-    medals: Array<{ label: string; place: 1 | 2 | 3 }>;
+    medals: Array<{ label: string; place: 1 | 2 | 3; /** The axis badge as a raster data URI; without it the medal is drawn. */ image?: string | null }>;
     archetype: string;
     footer: string;
     department?: string | null;
@@ -37,6 +44,8 @@ export interface FlexCardInput {
     avatarImage?: string | null;
     /** The worn frame on a transparent square `FLEX_FRAME_SPAN` avatars wide, centred on the avatar. */
     frameImage?: string | null;
+    /** The member's banner as a raster data URI, washed out behind the avatar. */
+    bannerImage?: string | null;
     /** Keeps the tier ring under a frame that only decorates it, as holiday frames do. */
     tierRing?: boolean;
 }
@@ -136,11 +145,19 @@ function crestMarkup(level: number, x: number, y: number, size: number): string 
 }
 
 /** One podium medal, centred on `x`, with its axis named underneath. */
-function medalMarkup(medal: { label: string; place: 1 | 2 | 3 }, x: number, top: number, size: number, labelY: number, max: number): string {
+function medalMarkup(medal: FlexCardInput['medals'][number], x: number, top: number, size: number, labelY: number, max: number): string {
     const metal = leaderboardV3Palette({ dark: true }).metals[metalForPlace(medal.place)];
     const art = AXIS_MEDAL_ART[medal.place] ?? AXIS_MEDAL_ART[3];
     const body = `url(#m${medal.place})`;
     const scale = size / 32;
+    const image = safeFlexImage(medal.image);
+    if (image) {
+        const pip = { x: x + size / 2 - 32, y: top + size - 24 };
+        return `<g data-medal="${medal.place}" transform="translate(${(x - size / 2).toFixed(1)} ${top}) scale(${scale})"><image href="${image}" x="0" y="0" width="32" height="32"/></g>`
+            + `<rect x="${pip.x.toFixed(1)}" y="${pip.y}" width="38" height="24" rx="12" fill="${body}" stroke="${metal.rim}" stroke-width="1.5"/>`
+            + `<text x="${(pip.x + 19).toFixed(1)}" y="${pip.y + 18}" font-size="17" font-weight="700" fill="${AXIS_PIP_INK}" text-anchor="middle">#${medal.place}</text>`
+            + line(medal.label, { x, y: labelY, size: 23, min: 16, max, fill: P.text });
+    }
     return `<g data-medal="${medal.place}" transform="translate(${(x - size / 2).toFixed(1)} ${top}) scale(${scale})">`
         + (art.behind ? `<path d="${art.behind}" fill="${art.behindStroke ? 'none' : body}" stroke="${art.behindStroke ? metal.mid : metal.rim}" stroke-width="${art.behindStroke ? 1.6 : 0.7}" stroke-linecap="round" stroke-linejoin="round"/>` : '')
         + `<path d="${art.body}" fill="${body}" stroke="${metal.rim}" stroke-width="1" stroke-linejoin="round"/>`
@@ -154,12 +171,13 @@ function medalMarkup(medal: { label: string; place: 1 | 2 | 3 }, x: number, top:
 
 /** Text keeps this far from the card's edge. */
 const SAFE = 44;
-/** Rank and streak, purity ring, total points: three equal columns on one rail. */
-const STAT_COLUMNS = [152, 360, 568] as const;
-const STAT_WIDTH = 188;
-const RAIL_HEIGHT = 136;
+/** Rank, points, purity and streak: four equal columns on one strip, their shares on a bar below. */
+const STRIP = { height: 92, columns: 4 } as const;
 const AVATAR = { cy: 176, size: 128 } as const;
-const MEDAL = { size: 84, top: 902, labelY: 1013 } as const;
+const MEDAL = { size: 88, top: 898, labelY: 1013 } as const;
+/** The banner's band at the top of the card; it fades out before the name. */
+const BANNER = { inset: 12, height: 292 } as const;
+export const FLEX_BANNER_SIZE = { width: FLEX_CARD_WIDTH - 2 * BANNER.inset, height: BANNER.height } as const;
 
 export function buildFlexCardSvg(input: FlexCardInput): string {
     const W = FLEX_CARD_WIDTH;
@@ -195,8 +213,10 @@ export function buildFlexCardSvg(input: FlexCardInput): string {
     // Everything below flows, so a missing title or medal row gives its room to the radar.
     const title = input.title?.trim() || null;
     const about = [input.department, input.archetype].map((part) => part?.trim()).filter(Boolean).join(' · ');
-    const railTop = title ? 470 : 434;
-    const radarTop = railTop + RAIL_HEIGHT + 6;
+    const railTop = title ? 454 : 416;
+    const barTop = railTop + STRIP.height + 14;
+    const legendY = barTop + 38;
+    const radarTop = legendY + 10;
     const hasMedals = input.medals.length > 0;
     const radarBottom = hasMedals ? MEDAL.top - 8 : 1016;
     const radarR = Math.min(150, (radarBottom - radarTop - 72) / 2);
@@ -225,11 +245,48 @@ export function buildFlexCardSvg(input: FlexCardInput): string {
     }).join('');
 
     const purityPct = Math.round(Math.max(0, Math.min(1, Number.isFinite(input.purity) ? input.purity : 0)) * 100);
-    const ring = { cy: railTop + 52, r: 38, stroke: 8 };
-    const ringLength = 2 * Math.PI * ring.r;
-    const [rankX, ringX, pointsX] = STAT_COLUMNS;
-    const figureY = railTop + 72;
-    const captionY = railTop + 119;
+    const stripWidth = W - 2 * SAFE;
+    const column = stripWidth / STRIP.columns;
+    const metrics = [
+        { value: input.rankLabel, caption: input.rankCaption, fill: accent.hi },
+        { value: input.totalPoints, caption: input.pointsCaption, fill: P.text },
+        { value: `${purityPct}%`, caption: input.purityLabel, fill: P.text },
+        { value: input.streakValue, caption: input.streakCaption, fill: input.streakActive ? P.flame : P.text },
+    ].map((metric, i) => {
+        const x = SAFE + column * (i + 0.5);
+        return (i > 0 ? `<line x1="${SAFE + column * i}" y1="${railTop + 20}" x2="${SAFE + column * i}" y2="${railTop + STRIP.height - 20}" stroke="${P.panelEdge}" stroke-width="1"/>` : '')
+            + line(metric.value, { x, y: railTop + 47, size: 38, min: 20, max: column - 14, fill: metric.fill, bold: true })
+            + line(metric.caption, { x, y: railTop + 77, size: 20, min: 12, max: column - 8, fill: P.muted });
+    }).join('');
+
+    // Shares of the total. A small but real share keeps a visible sliver, taken from the larger ones.
+    const split = input.split.map((part) => ({ ...part, points: Number.isFinite(part.points) && part.points > 0 ? part.points : 0 }));
+    const parts = split.filter((part) => part.points > 0);
+    const total = parts.reduce((sum, part) => sum + part.points, 0);
+    const usable = stripWidth - 4 * Math.max(0, parts.length - 1);
+    let barX: number = SAFE;
+    const bar = parts.length === 0
+        ? `<rect x="${SAFE}" y="${barTop}" width="${stripWidth}" height="12" rx="6" fill="${P.grid}"/>`
+        : parts.map((part) => {
+            const width = 12 + ((usable - 12 * parts.length) * part.points) / total;
+            const rect = `<rect data-split="${part.key}" x="${barX.toFixed(1)}" y="${barTop}" width="${width.toFixed(1)}" height="12" rx="6" fill="${FLEX_CARD_SPLIT[part.key]}"/>`;
+            barX += width + 4;
+            return rect;
+        }).join('');
+    const legend = split.map((part, i) => {
+        const x = SAFE + (stripWidth / split.length) * i;
+        return `<circle cx="${(x + 6).toFixed(1)}" cy="${legendY - 6}" r="5" fill="${FLEX_CARD_SPLIT[part.key]}"/>`
+            + line(`${part.label} ${part.value}`, { x: x + 18, y: legendY, size: 19, min: 14, max: stripWidth / split.length - 28, fill: P.muted, anchor: 'start' });
+    }).join('');
+
+    // The title glows between two olive sprays, which close in on a short one.
+    const honor = title ? fitText(title, 27, stripWidth - 130, 17) : null;
+    const honorHalf = honor ? estimateTextWidth(honor.text, honor.size) / 2 : 0;
+    const spray = (side: 1 | -1) => `<g data-laurel="${side}" transform="translate(${(cx + side * (honorHalf + 38)).toFixed(1)} 398) scale(${side === 1 ? -1 : 1} 1)"><path d="${LAUREL_SPRAY.stem}" fill="none" stroke="${accent.hi}" stroke-width="1.2" stroke-linecap="round"/><path d="${LAUREL_SPRAY.leaves}" fill="${accent.hi}"/></g>`;
+    const laurels = honor
+        ? `<ellipse cx="${cx}" cy="422" rx="${(honorHalf + 70).toFixed(1)}" ry="34" fill="url(#halo)"/>${spray(-1)}${spray(1)}${line(honor.text, { x: cx, y: 431, size: honor.size, min: honor.size, max: stripWidth, fill: accent.hi, bold: true, attrs: ' data-title="1"' })}`
+        : '';
+    const banner = safeFlexImage(input.bannerImage);
 
     const shown = input.medals.slice(0, 3);
     const medals = shown.map((medal, i) => medalMarkup(medal, cx + (i - (shown.length - 1) / 2) * 208, MEDAL.top, MEDAL.size, MEDAL.labelY, 192)).join('');
@@ -248,30 +305,29 @@ export function buildFlexCardSvg(input: FlexCardInput): string {
         `<linearGradient id="crest" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${crest.hi}"/><stop offset="1" stop-color="${crest.lo}"/></linearGradient>`,
         `<linearGradient id="prism" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${dark.prism[0]}"/><stop offset="0.5" stop-color="${dark.prism[1]}"/><stop offset="1" stop-color="${dark.prism[2]}"/></linearGradient>`,
         `<clipPath id="face"><circle cx="${cx}" cy="${AVATAR.cy}" r="${inner}"/></clipPath>`,
+        `<radialGradient id="halo"><stop offset="0" stop-color="${accent.main}" stop-opacity="0.34"/><stop offset="1" stop-color="${accent.main}" stop-opacity="0"/></radialGradient>`,
+        `<linearGradient id="melt" x1="0" y1="0" x2="0" y2="1"><stop offset="0.35" stop-color="white" stop-opacity="0.72"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient>`,
+        `<mask id="band" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><path d="M${BANNER.inset},${BANNER.inset + BANNER.height} V42 A30,30 0 0 1 42,${BANNER.inset} H${W - 42} A30,30 0 0 1 ${W - BANNER.inset},42 V${BANNER.inset + BANNER.height} Z" fill="url(#melt)"/></mask>`,
         metalDefs,
         '</defs>',
         `<rect width="${W}" height="${H}" rx="40" fill="url(#bg)"/>`,
         `<rect width="${W}" height="${H}" rx="40" fill="url(#wash)"/>`,
+        banner ? `<image href="${banner}" x="${BANNER.inset}" y="${BANNER.inset}" width="${FLEX_BANNER_SIZE.width}" height="${FLEX_BANNER_SIZE.height}" preserveAspectRatio="xMidYMid slice" mask="url(#band)"/>` : '',
         `<rect width="${W}" height="${H}" rx="40" fill="url(#sheen)"/>`,
         `<rect x="10" y="10" width="${W - 20}" height="${H - 20}" rx="32" fill="none" stroke="url(#edge)" stroke-width="3"/>`,
         `<rect x="20" y="20" width="${W - 40}" height="${H - 40}" rx="24" fill="none" stroke="${accent.main}" stroke-opacity="0.22" stroke-width="1"/>`,
         avatar,
-        `<rect x="${pillLeft.toFixed(1)}" y="274" width="${pillWidth.toFixed(1)}" height="46" rx="23" fill="${P.panel}" stroke="${accent.main}" stroke-opacity="0.6" stroke-width="1.5"/>`,
-        crestMarkup(input.tierLevel, Number((pillLeft + 14).toFixed(1)), 278, 38),
-        `<text x="${(pillLeft + 62).toFixed(1)}" y="306" font-size="${tier.size}" font-weight="700" fill="${accent.main}" text-anchor="start">${escapeXml(tier.text)}</text>`,
-        line(input.name, { x: cx, y: 370, size: 44, min: 28, max: W - 2 * SAFE - 20, fill: P.text, bold: true }),
-        line(about, { x: cx, y: 409, size: 24, min: 17, max: W - 2 * SAFE - 20, fill: P.muted }),
-        title ? line(title, { x: cx, y: 446, size: 24, min: 17, max: W - 2 * SAFE - 120, fill: accent.hi, bold: true }) : '',
-        `<rect x="${SAFE}" y="${railTop}" width="${W - 2 * SAFE}" height="${RAIL_HEIGHT}" rx="22" fill="${P.panel}" fill-opacity="0.82" stroke="${P.panelEdge}" stroke-width="1"/>`,
-        ...[(rankX + ringX) / 2, (ringX + pointsX) / 2].map((x) => `<line x1="${x}" y1="${railTop + 24}" x2="${x}" y2="${railTop + RAIL_HEIGHT - 24}" stroke="${P.panelEdge}" stroke-width="1"/>`),
-        line(input.rankLabel, { x: rankX, y: input.streakLabel ? figureY : railTop + 90, size: 56, min: 28, max: STAT_WIDTH, fill: accent.hi, bold: true }),
-        input.streakLabel ? line(input.streakLabel, { x: rankX, y: captionY, size: 23, min: 16, max: STAT_WIDTH, fill: P.flame }) : '',
-        `<circle cx="${ringX}" cy="${ring.cy}" r="${ring.r}" fill="none" stroke="${P.grid}" stroke-width="${ring.stroke}"/>`,
-        `<circle cx="${ringX}" cy="${ring.cy}" r="${ring.r}" fill="none" stroke="${accent.main}" stroke-width="${ring.stroke}" stroke-linecap="round" stroke-dasharray="${((ringLength * purityPct) / 100).toFixed(1)} ${ringLength.toFixed(1)}" transform="rotate(-90 ${ringX} ${ring.cy})"/>`,
-        line(`${purityPct}%`, { x: ringX, y: ring.cy + 8, size: 23, min: 18, max: 2 * ring.r - ring.stroke - 4, fill: P.text, bold: true }),
-        line(input.purityLabel, { x: ringX, y: captionY, size: 23, min: 16, max: STAT_WIDTH, fill: P.muted }),
-        line(input.totalPoints, { x: pointsX, y: figureY, size: 48, min: 24, max: STAT_WIDTH, fill: P.text, bold: true }),
-        line(input.pointsUnit, { x: pointsX, y: captionY, size: 23, min: 16, max: STAT_WIDTH, fill: P.muted }),
+        `<rect x="${pillLeft.toFixed(1)}" y="262" width="${pillWidth.toFixed(1)}" height="44" rx="22" fill="${P.panel}" stroke="${accent.main}" stroke-opacity="0.6" stroke-width="1.5"/>`,
+        crestMarkup(input.tierLevel, Number((pillLeft + 14).toFixed(1)), 265, 38),
+        `<text x="${(pillLeft + 62).toFixed(1)}" y="293" font-size="${tier.size}" font-weight="700" fill="${accent.main}" text-anchor="start">${escapeXml(tier.text)}</text>`,
+        line(input.name, { x: cx, y: 354, size: 44, min: 28, max: W - 2 * SAFE - 20, fill: P.text, bold: true }),
+        line(about, { x: cx, y: 389, size: 22, min: 17, max: W - 2 * SAFE - 20, fill: P.muted }),
+        laurels,
+        `<rect x="${SAFE}" y="${railTop}" width="${stripWidth}" height="${STRIP.height}" rx="22" fill="${P.panel}" fill-opacity="0.72" stroke="${P.panelEdge}" stroke-width="1"/>`,
+        `<path d="M${SAFE + 22},${railTop + 1} H${W - SAFE - 22}" stroke="${P.sheen}" stroke-opacity="0.16" stroke-width="1"/>`,
+        metrics,
+        bar,
+        legend,
         ringShapes,
         spokes,
         `<polygon points="${shapePoints.join(' ')}" fill="${accent.main}" fill-opacity="0.32" stroke="${accent.main}" stroke-width="3.5" stroke-linejoin="round"/>`,
@@ -375,7 +431,16 @@ async function readSquarePhoto(url: string, size: number): Promise<string | null
  * flattened onto a transparent square `FLEX_FRAME_SPAN` avatars wide. `host` is the avatar's own
  * box. Waits for pictures still loading, and gives up quietly after `timeoutMs`.
  */
-export async function inlineFlexFrame(host: HTMLElement | null, timeoutMs = 5_000): Promise<string | null> {
+export function inlineFlexFrame(host: HTMLElement | null, timeoutMs = 5_000): Promise<string | null> {
+    return flattenHost(host, { width: 640, height: 640, span: FLEX_FRAME_SPAN, cover: false }, timeoutMs);
+}
+
+/** The banner drawn inside `host`, cropped to fill it, as a JPEG at 1.5 times the card's size. */
+export function inlineFlexBanner(host: HTMLElement | null, timeoutMs = 5_000): Promise<string | null> {
+    return flattenHost(host, { width: Math.round(FLEX_BANNER_SIZE.width * 1.5), height: Math.round(FLEX_BANNER_SIZE.height * 1.5), span: 1, cover: true }, timeoutMs);
+}
+
+async function flattenHost(host: HTMLElement | null, target: { width: number; height: number; span: number; cover: boolean }, timeoutMs: number): Promise<string | null> {
     if (!host || typeof document === 'undefined' || typeof host.querySelectorAll !== 'function') return null;
     const until = Date.now() + timeoutMs;
     let parts: Element[] = [];
@@ -396,15 +461,14 @@ export async function inlineFlexFrame(host: HTMLElement | null, timeoutMs = 5_00
     }
     try {
         const box = host.getBoundingClientRect();
-        const side = 640;
         const canvas = document.createElement('canvas');
-        canvas.width = side;
-        canvas.height = side;
+        canvas.width = target.width;
+        canvas.height = target.height;
         const ctx = canvas.getContext('2d');
         if (!ctx || !box.width) return null;
         ctx.imageSmoothingQuality = 'high';
         // Measured against the host, so a dialog still scaling in does not shift the frame.
-        const k = side / (box.width * FLEX_FRAME_SPAN);
+        const k = target.width / (box.width * target.span);
         for (const part of parts) {
             const rect = part.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return null;
@@ -420,14 +484,14 @@ export async function inlineFlexFrame(host: HTMLElement | null, timeoutMs = 5_00
                 image = await loadPicture(flexCardDataUri(new XMLSerializer().serializeToString(copy)));
             }
             if (!image.naturalWidth || !image.naturalHeight) return null;
-            const fit = Math.min(rect.width / image.naturalWidth, rect.height / image.naturalHeight);
+            const fit = (target.cover ? Math.max : Math.min)(rect.width / image.naturalWidth, rect.height / image.naturalHeight);
             const width = image.naturalWidth * fit;
             const height = image.naturalHeight * fit;
             const x = rect.left + (rect.width - width) / 2 - (box.left + box.width / 2);
             const y = rect.top + (rect.height - height) / 2 - (box.top + box.height / 2);
-            ctx.drawImage(image, side / 2 + x * k, side / 2 + y * k, width * k, height * k);
+            ctx.drawImage(image, target.width / 2 + x * k, target.height / 2 + y * k, width * k, height * k);
         }
-        return safeFlexImage(canvas.toDataURL('image/png'));
+        return safeFlexImage(target.cover ? canvas.toDataURL('image/jpeg', 0.88) : canvas.toDataURL('image/png'));
     } catch {
         return null;
     }

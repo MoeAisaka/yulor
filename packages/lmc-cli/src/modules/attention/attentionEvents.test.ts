@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
 import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
-import { AttentionNotifier, createSessionAttentionNotifier } from './attentionEvents';
+import { AttentionNotifier, createSessionAttentionNotifier, notifySessionTurnDone } from './attentionEvents';
 
 vi.mock('@/modules/yulor/pushEvent', () => ({
   postSessionPushEvent: vi.fn(async () => ({ success: true })),
@@ -149,5 +149,88 @@ describe('attention notifier: confirmation and coalescing', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(send).toHaveBeenCalledTimes(3);
     n.stop();
+  });
+});
+
+describe('notifySessionTurnDone', () => {
+  afterEach(() => {
+    vi.mocked(postSessionPushEvent).mockReset();
+    vi.mocked(postSessionPushEvent).mockResolvedValue({ success: true });
+    vi.restoreAllMocks();
+  });
+
+  it('posts a done push event with session title and optional data', async () => {
+    const sent = await notifySessionTurnDone(
+      {
+        sessionId: 'sess-done-1',
+        getAuthToken: () => 'tok-1',
+        getMetadata: () => ({ summary: { text: 'Daily Ops' } }),
+      },
+      { data: { provider: 'agy', type: 'ready' } },
+    );
+    expect(sent).toBe(true);
+    expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+    expect(postSessionPushEvent).toHaveBeenCalledWith(expect.objectContaining({
+      token: 'tok-1',
+      sessionId: 'sess-done-1',
+      payload: {
+        kind: 'done',
+        title: 'Daily Ops',
+        body: '此会话已完成本轮回复',
+        data: { provider: 'agy', type: 'ready' },
+      },
+    }));
+  });
+
+  it('skips workers, group bots, and sessions without auth token', async () => {
+    expect(await notifySessionTurnDone({
+      sessionId: 'sess-worker',
+      getAuthToken: () => 'tok-w',
+      getMetadata: () => ({ name: 'Worker', orchestration: { role: 'worker' } }),
+    })).toBe(false);
+    expect(await notifySessionTurnDone({
+      sessionId: 'sess-group',
+      getAuthToken: () => 'tok-g',
+      getMetadata: () => ({ name: 'Group' }),
+    }, { isGroupBot: true })).toBe(false);
+    expect(await notifySessionTurnDone({
+      sessionId: 'sess-no-tok',
+      getMetadata: () => ({ name: 'NoTok' }),
+    })).toBe(false);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+  });
+
+  it('swallows network errors without leaking secrets', async () => {
+    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    vi.mocked(postSessionPushEvent).mockRejectedValueOnce(new Error('timeout'));
+    const sent = await notifySessionTurnDone({
+      sessionId: 'sess-err',
+      getAuthToken: () => 'secret-tok',
+      getMetadata: () => ({ name: 'Secret Title' }),
+    });
+    expect(sent).toBe(false);
+    expect(debugSpy).toHaveBeenCalledTimes(1);
+    expect(String(debugSpy.mock.calls[0][0])).not.toContain('secret-tok');
+    expect(String(debugSpy.mock.calls[0][0])).not.toContain('Secret Title');
+  });
+
+  it('truncates titles over 200 chars and skips group-bot metadata', async () => {
+    const longTitle = 'A'.repeat(240);
+    expect(await notifySessionTurnDone({
+      sessionId: 'sess-long',
+      getAuthToken: () => 'tok-l',
+      getMetadata: () => ({ summary: { text: longTitle } }),
+    })).toBe(true);
+    expect(postSessionPushEvent).toHaveBeenLastCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ title: 'A'.repeat(200) }),
+    }));
+
+    vi.mocked(postSessionPushEvent).mockClear();
+    expect(await notifySessionTurnDone({
+      sessionId: 'sess-dt-group',
+      getAuthToken: () => 'tok-g',
+      getMetadata: () => ({ name: 'Group', dingtalkBot: { mode: 'group' } }),
+    })).toBe(false);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
   });
 });

@@ -2865,6 +2865,7 @@ export const fr: TranslationStructure = {
             deltaUpA11y: ({ n }: { n: string | number }) => `+${n} places`,
             deltaDownA11y: ({ n }: { n: string | number }) => `-${n} places`,
             streakDays: ({ n }: { n: string | number }) => `🔥 ${n} j`,
+            streakTitle: 'Série active',
             streakA11y: ({ n }: { n: string | number }) => `${n} jours actifs d’affilée`,
             heatmapA11y: 'Activité des 14 derniers jours',
             cheerA11y: ({ name }: { name: string | number }) => `Applaudir ${name}`,

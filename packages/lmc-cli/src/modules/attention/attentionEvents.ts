@@ -22,12 +22,19 @@
  *     `CodexPermissionHandler`.
  *   - `question` (`owner_question`): pending MCP elicitation requests that require
  *     owner input (`requiresInput`).
- * - Runners with no pending owner-approval flow (not wired):
+ * - agy (`src/agy/runAgy.ts`):
+ *   - `question` (`owner_question`): native `ask_question` tool calls left awaiting
+ *     owner reply after a completed turn (cancelled immediately when the owner replies,
+ *     aborts, or exits).
+ *   - `done`: clean turn completion via `notifySessionTurnDone` (skips workers and group bots).
+ * - Claude native (`src/claude/native/launcher.ts`), Claude remote (`src/claude/claudeRemoteLauncher.ts`),
+ *   and Codex (`src/codex/runCodex.ts`) also emit `done` on clean idle turn completion via
+ *   `notifySessionTurnDone` so server-side Web Push / opt-in DingTalk completion alerts work.
+ * - Runners with no pending owner-approval flow (not wired for interactive permission cards):
  *   - Claude local (`src/claude/claudeLocalLauncher.ts`): interactive local terminal;
  *     never creates Yulor permission requests.
- *   - agy (`src/agy/runAgy.ts`, `AgyBackend.ts`, `AgyAcpSession.ts`): answers ACP
- *     `session/request_permission` synchronously by policy and runs stream-json
- *     non-interactively; never enters a pending owner-approval state.
+ *   - agy ACP `session/request_permission` (`AgyAcpSession.ts`): answered synchronously
+ *     by policy (mission red-gate approvals notify separately via mission runtime).
  */
 
 import axios from 'axios';
@@ -119,7 +126,18 @@ export class AttentionNotifier {
 export interface AttentionSessionSource {
   sessionId: string;
   getAuthToken?: () => string;
-  getMetadata?: () => { name?: string | null; summary?: { text?: string | null } | null } | null | undefined;
+  getMetadata?: () => {
+    name?: string | null;
+    summary?: { text?: string | null } | null;
+    orchestration?: { role?: string } | null;
+    dingtalkBot?: { mode?: string } | null;
+  } | null | undefined;
+}
+
+export function resolveAttentionSessionTitle(client: AttentionSessionSource | null | undefined): string {
+  const meta = client?.getMetadata?.();
+  const raw = meta?.summary?.text?.trim() || meta?.name?.trim() || 'Session';
+  return raw.length > 200 ? raw.slice(0, 200) : raw;
 }
 
 export function createSessionAttentionNotifier(
@@ -133,10 +151,13 @@ export function createSessionAttentionNotifier(
     ...options,
     title: () => {
       const meta = getClient()?.getMetadata?.();
-      return meta?.summary?.text?.trim() || meta?.name?.trim() || undefined;
+      const raw = meta?.summary?.text?.trim() || meta?.name?.trim() || undefined;
+      return raw && raw.length > 200 ? raw.slice(0, 200) : raw;
     },
     send: async (event) => {
       const client = getClient();
+      const meta = client?.getMetadata?.();
+      if (meta?.dingtalkBot?.mode === 'group') return;
       const token = client?.getAuthToken?.();
       if (!client?.sessionId || !token) return;
       try {
@@ -157,4 +178,54 @@ export function createSessionAttentionNotifier(
       }
     },
   });
+}
+
+/**
+ * Notify the server that an interactive session cleanly completed a turn (`kind: 'done'`).
+ * Server-side presence suppression hides Web Push while the user is actively viewing a client,
+ * and DingTalk completion DM remains opt-in per member (`dingtalkSessionDone`).
+ * Always skips worker sessions and group-bot sandboxes.
+ */
+export async function notifySessionTurnDone(
+  client: AttentionSessionSource | null | undefined,
+  options?: {
+    isGroupBot?: boolean;
+    language?: 'en' | 'zh';
+    data?: Record<string, unknown>;
+    serverUrl?: string;
+    timeoutMs?: number;
+  },
+): Promise<boolean> {
+  if (!client?.sessionId || options?.isGroupBot === true) return false;
+  const meta = client.getMetadata?.();
+  if (meta?.orchestration?.role === 'worker') return false;
+  if (meta?.dingtalkBot?.mode === 'group') return false;
+  const token = client.getAuthToken?.();
+  if (!token) return false;
+  const language = options?.language ?? 'zh';
+  const title = resolveAttentionSessionTitle(client);
+  const body = language === 'en' ? 'This session finished its reply' : '此会话已完成本轮回复';
+  try {
+    await postSessionPushEvent({
+      token,
+      sessionId: client.sessionId,
+      payload: {
+        kind: 'done',
+        title,
+        body,
+        ...(options?.data ? { data: options.data } : {}),
+      },
+      serverUrl: options?.serverUrl,
+      timeoutMs: options?.timeoutMs ?? 10_000,
+    });
+    return true;
+  } catch (error) {
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+    const code = axios.isAxiosError(error) ? error.code : undefined;
+    logger.debug(
+      `[attention] Failed to send done push event` +
+        `${status ? ` (HTTP ${status})` : code ? ` (${code})` : ''}`,
+    );
+    return false;
+  }
 }

@@ -2865,6 +2865,7 @@ export const ja: TranslationStructure = {
             deltaUpA11y: ({ n }: { n: string | number }) => `${n} 位上昇`,
             deltaDownA11y: ({ n }: { n: string | number }) => `${n} 位下降`,
             streakDays: ({ n }: { n: string | number }) => `🔥 ${n}日`,
+            streakTitle: '連続アクティブ',
             streakA11y: ({ n }: { n: string | number }) => `${n} 日連続アクティブ`,
             heatmapA11y: '直近 14 日の活動',
             cheerA11y: ({ name }: { name: string | number }) => `${name} に拍手`,

@@ -118,7 +118,7 @@ export function CommunityFeaturesPane({ initialTab = 'wardrobe', showAdminTab = 
                 {tab !== 'wardrobe' && tab !== 'admin' && !myHonors ? (
                     <SettingsBanner icon="time-outline" message={copy.loadingPane} action={<SettingsButton size="sm" label={copy.retry} onPress={() => { void refreshMyHonors(); }} />} />
                 ) : null}
-                {tab === 'badges' && myHonors ? <BadgeShowcase myHonors={myHonors} save={save} copy={copy} zh={zh} /> : null}
+                {tab === 'badges' && myHonors ? <BadgeShowcase myHonors={myHonors} save={save} copy={copy} zh={zh} width={width} /> : null}
                 {tab === 'shop' && myHonors ? <PointsShop myHonors={myHonors} run={run} save={save} copy={copy} zh={zh} width={width} /> : null}
                 {tab === 'admin' ? <AdminSpecialMedalsSection><AdminCustomShopSection /></AdminSpecialMedalsSection> : null}
                 <View style={{ height: tokens.radius.card }} />
@@ -454,7 +454,10 @@ function Picker({ title, hint, empty, children, testID }: { title: string; hint:
     );
 }
 
-function BadgeShowcase({ myHonors, save, copy, zh }: { myHonors: MyHonorsResponse; save: Save; copy: HonorCopy; zh: boolean }) {
+/** Four display cases across on a desktop pane, two on a phone. */
+const BADGE_CELL = 170;
+
+function BadgeShowcase({ myHonors, save, copy, zh, width }: { myHonors: MyHonorsResponse; save: Save; copy: HonorCopy; zh: boolean; width: number }) {
     const { cosmetics } = myHonors;
     const all = [...myHonors.specialMedals, ...myHonors.achievements];
     const unlocked = all.filter((badge) => badge.unlocked);
@@ -505,6 +508,7 @@ function BadgeShowcase({ myHonors, save, copy, zh }: { myHonors: MyHonorsRespons
             <View testID="community-medal-hall" style={{ gap: uiSpace.sm }}>
                 <Heading title={copy.hall} />
                 <Heading title={copy.special} />
+                <Grid testID="community-special-wall" width={width} min={BADGE_CELL} max={4}>
                 {myHonors.specialMedals.map((medal) => (
                     <HonorBadgeTile
                         key={medal.id}
@@ -518,7 +522,9 @@ function BadgeShowcase({ myHonors, save, copy, zh }: { myHonors: MyHonorsRespons
                         locked={!medal.unlocked}
                     />
                 ))}
+                </Grid>
                 <Heading title={copy.permanent} />
+                <Grid testID="community-achievement-wall" width={width} min={BADGE_CELL} max={4}>
                 {myHonors.achievements.map((achievement) => (
                     <HonorBadgeTile
                         key={achievement.id}
@@ -531,6 +537,7 @@ function BadgeShowcase({ myHonors, save, copy, zh }: { myHonors: MyHonorsRespons
                         locked={!achievement.unlocked}
                     />
                 ))}
+                </Grid>
             </View>
         </View>
     );

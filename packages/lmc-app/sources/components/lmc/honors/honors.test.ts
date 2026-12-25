@@ -78,10 +78,10 @@ vi.mock('../HolidayAvatarFrame', () => ({ HolidayAvatarFrame: 'HolidayAvatarFram
 vi.mock('../holidaySkinArt', () => ({ isExtendedHolidaySkin: () => false }));
 vi.mock('@/components/usage/leaderboard/MemberAvatar', () => ({ MemberAvatar: 'MemberAvatar' }));
 
-import { AVATAR_FRAME_PALETTES } from '@/utils/lmc/honorFramePalettes';
+import { AVATAR_FRAME_PALETTES, BADGE_CASE_TOKENS, RARE_BADGE_TOKENS } from '@/utils/lmc/honorFramePalettes';
 import { HONOR_FRAME_IDS, ILLUSTRATED_SHOP_BUBBLE_IDS, ILLUSTRATED_SHOP_FRAME_IDS, SHOP_BANNER_IDS, SHOP_FRAME_IDS, VECTOR_SHOP_BUBBLE_IDS, VECTOR_SHOP_FRAME_IDS, type VectorShopFrameId } from '@/sync/apiHonors';
 import { ILLUSTRATED_BUBBLE_PALETTES } from '@/utils/lmc/honorFramePalettes';
-import { ILLUSTRATED_BUBBLE_SPECS, ILLUSTRATED_PENDANT_SPECS, illustratedPendantBox, nineSliceWidths } from './honorIllustratedAssets';
+import { AXIS_BADGE_ASSETS, HONOR_BADGE_ASSETS, ILLUSTRATED_BUBBLE_SPECS, ILLUSTRATED_PENDANT_SPECS, illustratedPendantBox, nineSliceWidths, resolveAxisBadgeAsset, resolveHonorBadgeAsset } from './honorIllustratedAssets';
 import { illustratedPreviewFit } from './ShopItemPreview';
 import { AvatarFrameOverlay } from './AvatarFrameOverlay';
 import { HonorAvatarFrame } from './HonorAvatarFrame';
@@ -100,7 +100,7 @@ import { MemberIdentityChip } from './MemberIdentityChip';
 import { MyWorkshopPanel, WorkshopReviewQueue, workshopRoyaltyTerms, workshopTotals } from './WorkshopPanels';
 import { honorCopy } from './honorCopy';
 import { MemberMiniProfileCard } from './MemberMiniProfileCard';
-import { HonorNameBadge, ProfileBannerHeader, ProfileHonorBlock } from './LeaderboardHonors';
+import { HonorNameBadge, profileFrameRoom, ProfileHero, ProfileHonorBlock } from './LeaderboardHonors';
 import { GIFT_CONFIRM_TIMEOUT_MS, giftProblem, parsePoints, PointsLedgerDialog, pointsText, PointsTransferDialog, resolveLedgerRow, wasRefused } from './PointsTransfer';
 import { awaitsWorkshopReview, revisionInReview, VersionChip, withWorkshopSnapshot, WorkshopVersionsDialog } from './WorkshopVersions';
 import { computePointsTransferTax, DEFAULT_POINTS_TRANSFER_RULES } from '@/sync/apiHonors';
@@ -255,7 +255,7 @@ describe('per-member custom banner', () => {
         state.member = { ...member(), equippedBannerId: 'banner:member_custom', equippedBannerAssetUrl: '/mine.png' };
         const card = render(React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }));
         expect(card.root.findByType('Image').props.source).toEqual({ uri: 'blob:/mine.png' });
-        const ladder = render(React.createElement(ProfileBannerHeader, { accountId: 'a', name: 'Ann', level: 2, compact: true }));
+        const ladder = render(React.createElement(ProfileHero, { accountId: 'a', name: 'Ann', level: 2, compact: true, bleed: 12, offset: 4 }));
         expect(ladder.root.findByType('Image').props.source).toEqual({ uri: 'blob:/mine.png' });
     });
 });
@@ -399,16 +399,22 @@ describe('HonorTitleBadge', () => {
         expect(JSON.stringify(tree.toJSON())).not.toMatch(/NaN|undefined/);
     });
 
-    it('shows the equipped title as a plaque on the mini card and the ladder profile', () => {
+    it('shows the equipped title as a plaque on the mini card and between laurels on the ladder profile', () => {
         state.member = { ...member(), equippedTitle: { id: 'title:member_custom', zh: 'z', en: 'Keyboard bard' } };
-        for (const [element, id] of [
-            [React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }), 'member-mini-title'],
-            [React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false }), 'leaderboard-honor-title'],
-        ] as const) {
-            const tree = render(element);
-            expect(byId(tree, id)[0].props.children).toBe('Keyboard bard');
-            expect(byId(tree, `${id}-plaque`)).toHaveLength(1);
-        }
+        const mini = render(React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }));
+        expect(byId(mini, 'member-mini-title')[0].props.children).toBe('Keyboard bard');
+        expect(byId(mini, 'member-mini-title-plaque')).toHaveLength(1);
+        const hero = render(React.createElement(ProfileHero, { accountId: 'a', name: 'Ann', level: 3, compact: false, bleed: 20, offset: 72 }));
+        expect(byId(hero, 'leaderboard-honor-title')[0].props.children).toBe('Keyboard bard');
+        expect(byId(hero, 'leaderboard-honor-title-plaque')).toHaveLength(0);
+        // One spray on each side, and no box around the words.
+        const wreath = byId(hero, 'leaderboard-honor-title-laurel')[0];
+        expect(wreath.findAllByType('svg').map((node: any) => node.props['data-yulor-laurel'])).toEqual(['left', 'right']);
+        expect(wreath.props.style).not.toHaveProperty('borderWidth');
+        expect(wreath.props.style).not.toHaveProperty('backgroundColor');
+        expect(JSON.stringify(hero.toJSON())).not.toMatch(/NaN/);
+        state.member = { ...member(), equippedTitle: null };
+        expect(byId(render(React.createElement(ProfileHero, { accountId: 'a', name: 'Ann', level: 3, compact: true, bleed: 12, offset: 4 })), 'leaderboard-honor-title')).toHaveLength(0);
     });
 });
 
@@ -435,7 +441,7 @@ describe('HonorMedalArt', () => {
         expect(keys({ look: { icon: 'trophy', metal: 'gold' }, size: 44, isRare: true, locked: true })).not.toContain('glint');
     });
 
-    it('shows a lock on a locked medal, and puts the medal inside the name pill and the tile', () => {
+    it('shows a lock on a locked custom medal, and puts the medal inside the name pill and the tile', () => {
         const locked = render(React.createElement(HonorMedalArt, { look: { icon: 'trophy', metal: 'gold' }, locked: true }));
         expect(locked.root.findByType('Ionicons' as any).props.name).toBe('lock-closed');
         const pill = render(React.createElement(HonorBadgePill, { look: { icon: 'flame', metal: 'silver', category: 'knowledge' }, label: 'Streak' }));
@@ -443,6 +449,59 @@ describe('HonorMedalArt', () => {
         const tile = render(React.createElement(HonorBadgeTile, { look: { icon: 'flame', style: 'crimson_gold' }, name: 'Year one', rarityPercent: 5, isRare: true, testID: 'tile' }));
         expect(tile.root.findByType('svg').props['data-yulor-medal']).toBe('rosette');
         expect(tile.root.findAllByType('path').map((n: any) => n.props['data-part'])).toContain('glint');
+    });
+});
+
+describe('enamel badges', () => {
+    const picture = (tree: any) => tree.root.findAllByType('Image').map((node: any) => String(node.props.source));
+
+    it('has artwork for every permanent achievement, both pioneer medals and all six axes', () => {
+        expect(Object.keys(HONOR_BADGE_ASSETS)).toHaveLength(14);
+        expect(new Set([...Object.values(HONOR_BADGE_ASSETS), ...Object.values(AXIS_BADGE_ASSETS)].map(String)).size).toBe(20);
+        expect(String(resolveHonorBadgeAsset('ach:streakFlame'))).toContain('badge-ach-streak-flame.webp');
+        expect(String(resolveAxisBadgeAsset('purity'))).toContain('badge-axis-purity.webp');
+        for (const id of [null, undefined, '', 'special:custom', 'toString', '__proto__']) {
+            expect(resolveHonorBadgeAsset(id)).toBeNull();
+            expect(resolveAxisBadgeAsset(id)).toBeNull();
+        }
+    });
+
+    it('draws a bundled badge from its artwork, and a custom medal or a broken picture as sculpted metal', () => {
+        const look = { id: 'ach:breakout', icon: 'rocket', metal: 'gold' } as const;
+        const tree = render(React.createElement(HonorMedalArt, { look, size: 44 }));
+        expect(picture(tree)).toEqual([expect.stringContaining('badge-ach-breakout.webp')]);
+        expect(tree.root.findAllByType('path')).toHaveLength(0);
+        act(() => tree.root.findByType('Image').props.onError());
+        expect(tree.root.findAllByType('Image')).toHaveLength(0);
+        expect(tree.root.findAllByType('path').length).toBeGreaterThan(0);
+        expect(render(React.createElement(HonorMedalArt, { look: { ...look, id: 'special:custom' } })).root.findAllByType('Image')).toHaveLength(0);
+        expect(picture(render(React.createElement(HonorBadgePill, { look, label: 'Breakout' })))).toHaveLength(1);
+    });
+
+    it('engraves a locked badge in grey, without a padlock, in every place that shows one', () => {
+        const look = { id: 'ach:breakout', icon: 'rocket', metal: 'gold' } as const;
+        for (const element of [
+            React.createElement(HonorMedalArt, { look, size: 72, locked: true }),
+            React.createElement(HonorBadgeTile, { look, name: 'Breakout', rarityPercent: 3, isRare: true, locked: true }),
+            React.createElement(HonorBadgeTile, { look, name: 'Breakout', rarityPercent: 3, locked: true, variant: 'row' }),
+        ]) {
+            const tree = render(element);
+            expect(picture(tree)).toHaveLength(1);
+            expect(tree.root.findAllByType('Ionicons' as any)).toHaveLength(0);
+            const style = Object.assign({}, ...[tree.root.findByType('Image').parent.props.style].flat(3).filter(Boolean));
+            expect(style).toMatchObject({ opacity: 0.45, filter: expect.stringContaining('grayscale(1)') });
+        }
+    });
+
+    it('stands the badge in a square case with its tag on the rim, lit gold only when rare and earned', () => {
+        const look = { id: 'ach:breakout', icon: 'rocket', metal: 'gold' } as const;
+        const well = (props: object) => byId(render(React.createElement(HonorBadgeTile, { look, name: 'Breakout', rarityPercent: 3, testID: 'tile', ...props } as any)), 'case-tile')[0];
+        const rare = well({ isRare: true });
+        expect(rare.props.style).toMatchObject({ aspectRatio: 1, borderColor: RARE_BADGE_TOKENS.light.rim });
+        expect(rare.findAllByType('Text').map((node: any) => node.props.children)).toEqual(['3%']);
+        expect(rare.findByType('Image').props.style).toEqual({ width: 72, height: 72 });
+        expect(well({ isRare: true, locked: true }).props.style.borderColor).toBe(BADGE_CASE_TOKENS.light.rim);
+        expect(byId(render(React.createElement(HonorBadgeTile, { look, name: 'Breakout', rarityPercent: 3, testID: 'tile', variant: 'row' })), 'case-tile')).toHaveLength(0);
     });
 });
 
@@ -940,24 +999,34 @@ describe('ladder profile header and badges', () => {
         expect(pill({ unlessShowcased: true }).length).toBeGreaterThan(0);
     });
 
-    it('stands the framed avatar on the banner, outside its clip', () => {
+    it('centres the framed avatar over a banner that melts into the card, outside its clip', () => {
+        const hero = (props: object = {}) => render(React.createElement(ProfileHero, { accountId: 'a', name: 'Ann', avatarUrl: '/a.png', level: 3, compact: false, bleed: 20, offset: 72, children: React.createElement('Pill'), ...props } as any));
         state.member = { ...member(), equippedBannerId: 'banner:shop_aurora', equippedFrameId: 'shop:frame_neko_ears' };
-        const tree = render(React.createElement(ProfileBannerHeader, { accountId: 'a', name: 'Ann', avatarUrl: '/a.png', level: 3, compact: false, trailing: React.createElement('Crest') }));
+        const tree = hero();
         const avatar = tree.root.findByType('MemberAvatar');
-        expect(avatar.props).toMatchObject({ name: 'Ann', avatarUrl: '/a.png', frameId: 'shop:frame_neko_ears', size: 60 });
+        expect(avatar.props).toMatchObject({ name: 'Ann', avatarUrl: '/a.png', frameId: 'shop:frame_neko_ears', size: 72 });
         for (let node = avatar.parent; node; node = node.parent) expect(Object.assign({}, ...[node.props.style].flat(3).filter(Boolean)).overflow).not.toBe('hidden');
-        expect(tree.root.findAllByType('Crest')).toHaveLength(1);
-        // A tall pendant gets its reach as room: clear of the left edge and of the name underneath.
-        const row = (frameId: string) => { state.member = { ...state.member, equippedFrameId: frameId }; const header = render(React.createElement(ProfileBannerHeader, { accountId: 'a', name: 'Ann', level: 3, compact: false })); return header.root.findByType('MemberAvatar').parent.parent.parent.props.style; };
-        const pendant = illustratedPendantBox('shop:frame_qq_frog_slacking', 60);
-        const tall = row('shop:frame_qq_frog_slacking');
-        expect(tall.paddingLeft).toBeGreaterThanOrEqual(-pendant.left);
-        expect(tall.marginBottom + 16).toBeGreaterThanOrEqual(pendant.top + pendant.size - 60);
-        expect(row('off')).toMatchObject({ paddingLeft: 12, marginBottom: 0 });
-        // The honors below no longer repeat the banner.
+        expect(tree.root.findAllByType('Pill')).toHaveLength(1);
+        const band = byId(tree, 'leaderboard-banner-a')[0].props.style;
+        expect(band).toMatchObject({ top: -72, left: -20, right: -20, overflow: 'hidden', maskImage: expect.stringContaining('transparent') });
+        expect(hero({ compact: true }).root.findByType('MemberAvatar').props.size).toBe(56);
+        // A tall pendant gets its reach as room: inside the card above, clear of the name below.
+        for (const size of [56, 72]) {
+            const pendant = illustratedPendantBox('shop:frame_qq_frog_slacking', size);
+            const room = profileFrameRoom('shop:frame_qq_frog_slacking', size);
+            expect(room.above).toBeGreaterThanOrEqual(-pendant.top);
+            expect(room.below).toBeGreaterThanOrEqual(pendant.top + pendant.size - size);
+            expect(room.above).toBeGreaterThan(profileFrameRoom('off', size).above);
+        }
+        state.member = { ...state.member, equippedFrameId: 'shop:frame_qq_frog_slacking' };
+        expect(byId(hero(), 'leaderboard-hero')[0].props.style.paddingTop).toBe(profileFrameRoom('shop:frame_qq_frog_slacking', 72).above);
+        // The honors below repeat neither the banner nor the title.
         expect(render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: true })).root.findAllByType(ProfileBannerArt)).toHaveLength(0);
+        // Without a banner the header is a wash of the tier's color.
         state.member = { ...member(), equippedBannerId: null };
-        expect(render(React.createElement(ProfileBannerHeader, { accountId: 'a', name: 'Ann', level: 3, compact: false })).toJSON()).toBeNull();
+        const plain = hero();
+        expect(byId(plain, 'leaderboard-banner-a')).toHaveLength(0);
+        expect(byId(plain, 'leaderboard-hero-wash')).toHaveLength(1);
     });
 });
 

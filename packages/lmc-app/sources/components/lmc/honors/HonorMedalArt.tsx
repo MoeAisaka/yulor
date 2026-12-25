@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Image, Platform, View, type ViewStyle } from 'react-native';
+import { resolveHonorBadgeAsset, type BundledImageAsset } from './honorIllustratedAssets';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import type { AchievementMetal, SpecialMedalIcon, SpecialMedalStyle } from '@/sync/apiHonors';
@@ -7,6 +8,8 @@ import { resolveSvgFactory } from '../christmasSkinArt';
 import { ACHIEVEMENT_METAL_PALETTES, MEDAL_METALS, RARE_BADGE_TOKENS, SPECIAL_MEDAL_PALETTES } from './honorFramePalettes';
 
 export interface HonorMedalLook {
+    /** The badge itself; one with bundled enamel artwork is drawn from it. */
+    id?: string;
     icon: SpecialMedalIcon;
     metal?: AchievementMetal;
     style?: SpecialMedalStyle;
@@ -74,17 +77,42 @@ const LAURELS = 'M9 10C3 16 3 28 10 35M6.5 15L2.5 13.5M5.2 21L1 21M6 27L2.2 29M3
 const RIBBONS = ['M15 31L10 46.5L16.5 43L20 47.5L25 34Z', 'M33 31L38 46.5L31.5 43L28 47.5L23 34Z'];
 const GLINT = 'M38 3l1.3 2.9 2.9 1.3-2.9 1.3L38 11.4l-1.3-2.9-2.9-1.3 2.9-1.3Z';
 
-/**
- * A sculpted medal: ribbon tails, a metal body in the badge's own silhouette, an inset face, a
- * specular arc and, for rare badges, a gold glint. Small sizes drop the ribbons and keep the shape.
- */
-export const HonorMedalArt = React.memo(function HonorMedalArt({ look, size = 36, locked = false, isRare = false, testID }: {
+/** Unearned enamel: the same relief without its color, as if only engraved. No padlock. */
+const ENGRAVED = Platform.OS === 'web' ? { opacity: 0.45, filter: 'grayscale(1) contrast(0.92) brightness(0.8)' } : { opacity: 0.38 };
+
+/** A badge as the site knows it: its enamel artwork when it is bundled, otherwise the sculpted medal. */
+export const HonorMedalArt = React.memo(function HonorMedalArt(props: HonorMedalArtProps) {
+    const asset = resolveHonorBadgeAsset(props.look.id);
+    const [failed, setFailed] = React.useState<BundledImageAsset | null>(null);
+    if (!asset || failed === asset) return <SculptedMedal {...props} />;
+    const { look, size = 36, locked = false, testID } = props;
+    return (
+        <View
+            testID={testID}
+            {...(Platform.OS === 'web' ? { dataSet: { yulorMedal: 'enamel', yulorMedalId: look.id, ...(locked ? { yulorMedalLocked: 'true' } : null) } } : null)}
+            style={[
+                { width: size, height: size, flexShrink: 0 },
+                locked ? (ENGRAVED as ViewStyle) : size >= 32 && Platform.OS === 'web' ? ({ filter: 'drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28))' } as ViewStyle) : null,
+            ]}
+        >
+            <Image source={asset as never} resizeMode="contain" accessibilityIgnoresInvertColors onError={() => setFailed(asset)} style={{ width: size, height: size }} />
+        </View>
+    );
+});
+
+interface HonorMedalArtProps {
     look: HonorMedalLook;
     size?: number;
     locked?: boolean;
     isRare?: boolean;
     testID?: string;
-}) {
+}
+
+/**
+ * A sculpted medal: ribbon tails, a metal body in the badge's own silhouette, an inset face, a
+ * specular arc and, for rare badges, a gold glint. Small sizes drop the ribbons and keep the shape.
+ */
+const SculptedMedal = React.memo(function SculptedMedal({ look, size = 36, locked = false, isRare = false, testID }: HonorMedalArtProps) {
     const { theme } = useUnistyles();
     const gradient = `medal-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const scheme = theme.dark ? 'dark' : 'light';

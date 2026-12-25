@@ -2865,6 +2865,7 @@ export const ru: TranslationStructure = {
             deltaUpA11y: ({ n }: { n: string | number }) => `Вверх на ${n}`,
             deltaDownA11y: ({ n }: { n: string | number }) => `Вниз на ${n}`,
             streakDays: ({ n }: { n: string | number }) => `🔥 ${n} д`,
+            streakTitle: 'Серия дней',
             streakA11y: ({ n }: { n: string | number }) => `${n} дн. подряд активен`,
             heatmapA11y: 'Активность за 14 дней',
             cheerA11y: ({ name }: { name: string | number }) => `Поддержать ${name}`,

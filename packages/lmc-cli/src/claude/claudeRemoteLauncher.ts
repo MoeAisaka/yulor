@@ -20,7 +20,7 @@ import { RemoteModeDisplay } from "@/ui/ink/RemoteModeDisplay";
 import React from "react";
 import { claudeRemote } from "./claudeRemote";
 import { PermissionHandler } from "./utils/permissionHandler";
-import { createSessionAttentionNotifier } from "@/modules/attention/attentionEvents";
+import { createSessionAttentionNotifier, notifySessionTurnDone } from "@/modules/attention/attentionEvents";
 import { mergeUsageLimits } from "./utils/usageLimits";
 import { Future } from "@/utils/future";
 import { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "./sdk";
@@ -390,10 +390,14 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
     let notifiedQuestionToolCalls = new Set<string>();
     let lastAssistantText = '';
+    let lastTurnHadFailure = false;
 
     function onMessage(message: SDKMessage) {
         const failure = claudeTurnFailure(message);
-        if (failure) session.onTurnFailure?.(failure);
+        if (failure) {
+            lastTurnHadFailure = true;
+            session.onTurnFailure?.(failure);
+        }
         const usage = claudeTurnUsage(message);
         if (usage) session.onTurnUsage?.(usage);
         const total = claudeTurnTotal(message);
@@ -755,7 +759,9 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         logger.debug('[remote]: Session reset');
                         session.clearSessionId();
                     },
-                    onReady: async () => {
+                    onReady: async (outcome = 'completed') => {
+                        const turnClean = outcome === 'completed' && !lastTurnHadFailure;
+                        lastTurnHadFailure = false;
                         session.client.closeClaudeSessionTurn('completed');
                         const finalReply = lastAssistantText;
                         lastAssistantText = '';
@@ -768,6 +774,15 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         releaseForegroundTasks(backgroundTasks);
                         await refresh.drain();
                         if (!pending && session.queue.size() === 0) {
+                            if (turnClean) {
+                                void notifySessionTurnDone(session.client, {
+                                    data: {
+                                        sessionId: session.client.sessionId,
+                                        type: 'ready',
+                                        provider: 'claude',
+                                    },
+                                });
+                            }
                             session.api.push().sendSessionNotification({
                                 kind: 'done',
                                 metadata: session.client.getMetadata(),

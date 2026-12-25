@@ -3,6 +3,7 @@ import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
+import { LAUREL_SPRAY } from '@/utils/lmc/leaderboardV3Tokens';
 import { resolveSvgFactory, type SvgFactory } from '../christmasSkinArt';
 import { TITLE_PLAQUE_PALETTES, type TitlePlaqueInk, type TitlePlaqueKey } from './honorFramePalettes';
 
@@ -178,7 +179,7 @@ const SIZES = {
  * A title as a collectible plaque: its own colors, a hand-drawn motif, and the same motif as a
  * faint watermark. `testID` names the text, so existing lookups keep reading the title itself.
  */
-export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, label, size = 'sm', faded = false, centered = false, wrap = false, testID }: {
+export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, label, size = 'sm', faded = false, centered = false, wrap = false, variant = 'plaque', testID }: {
     titleId: string | null | undefined;
     label: string;
     size?: keyof typeof SIZES;
@@ -188,6 +189,8 @@ export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, la
     centered?: boolean;
     /** Lets a long title take a second line where the plaque is the whole preview. */
     wrap?: boolean;
+    /** `laurel` is the hero of a profile: glowing words between two olive sprays, without a box. */
+    variant?: 'plaque' | 'laurel';
     testID?: string;
 }) {
     const { theme } = useUnistyles();
@@ -196,6 +199,51 @@ export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, la
     const box = SIZES[size];
     const h = resolveSvgFactory();
     const web = Platform.OS === 'web';
+    if (variant === 'laurel') {
+        const large = size === 'md';
+        const spray = (side: 'left' | 'right') => (h ? h(
+            'svg',
+            {
+                key: side,
+                viewBox: `0 0 ${LAUREL_SPRAY.width} ${LAUREL_SPRAY.height}`,
+                width: large ? 18 : 14,
+                height: large ? 36 : 28,
+                'data-yulor-laurel': side,
+                ...(web
+                    ? { 'aria-hidden': true, focusable: 'false', style: { display: 'block', flexShrink: 0, transform: side === 'right' ? 'scaleX(-1)' : undefined, filter: `drop-shadow(0 0 4px color-mix(in srgb, ${colors.accent} 55%, transparent))` } }
+                    : { style: { transform: [{ scaleX: side === 'right' ? -1 : 1 }] } }),
+            },
+            h('path', { key: 'stem', d: LAUREL_SPRAY.stem, fill: 'none', stroke: colors.accent, strokeWidth: 1.2, strokeLinecap: 'round' }),
+            h('path', { key: 'leaves', d: LAUREL_SPRAY.leaves, fill: colors.accent }),
+        ) : null);
+        return (
+            <View
+                testID={testID ? `${testID}-laurel` : undefined}
+                {...(web ? ({ dataSet: { yulorTitleLaurel: key } } as object) : null)}
+                style={{ alignSelf: 'center', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: large ? 10 : 8 }}
+            >
+                {spray('left')}
+                <Text
+                    testID={testID}
+                    numberOfLines={2}
+                    style={{
+                        ...(large ? { fontSize: 18, lineHeight: 26 } : { fontSize: 15, lineHeight: 22 }),
+                        flexShrink: 1,
+                        textAlign: 'center',
+                        letterSpacing: 0.5,
+                        color: colors.ink,
+                        ...(web
+                            ? ({ textShadow: `0 0 6px color-mix(in srgb, ${colors.accent} 60%, transparent), 0 0 18px color-mix(in srgb, ${colors.accent} 45%, transparent)` } as object)
+                            : { textShadowColor: colors.accent, textShadowRadius: 8, textShadowOffset: { width: 0, height: 0 } }),
+                        ...Typography.default('semiBold'),
+                    }}
+                >
+                    {label}
+                </Text>
+                {spray('right')}
+            </View>
+        );
+    }
     return (
         <View
             testID={testID ? `${testID}-plaque` : undefined}

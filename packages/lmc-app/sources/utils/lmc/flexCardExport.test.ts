@@ -20,9 +20,14 @@ function cardFor(catalog: (typeof CATALOGS)[keyof typeof CATALOGS], patch: Parti
     const axes = [c.axisFocus, c.axisThroughput, c.axisReach, c.axisCrystals, c.axisPurity, c.axisInfluence];
     const longest = [...axes].sort((a, b) => b.length - a.length);
     return {
-        name: 'Ada Lovelace', rankLabel: '#128', totalPoints: '1,234,567', pointsUnit: c.pointsUnit, tierLevel: 5, tierLabel: `LV.5 ${c.tierPractitioner}`,
-        streakLabel: c.streakDays({ n: 365 }), purity: 1, purityLabel: c.purityGaugeTitle, axes: axes.map((label) => ({ label, score: 100 })),
+        name: 'Ada Lovelace', rankLabel: '#128', totalPoints: '1,234,567', pointsUnit: c.pointsUnit, pointsCaption: c.totalPoints, rankCaption: c.boardTotal, tierLevel: 5, tierLabel: `LV.5 ${c.tierPractitioner}`,
+        streakValue: c.streakDays({ n: 365 }), streakCaption: c.streakTitle, streakActive: true, purity: 1, purityLabel: c.purityGaugeTitle, axes: axes.map((label) => ({ label, score: 100 })),
         medals: ([1, 2, 3] as const).map((place) => ({ label: longest[place - 1], place })),
+        split: [
+            { key: 'usage', label: c.boardUsage, points: 700_000, value: '700,000' },
+            { key: 'knowledge', label: c.boardKnowledge, points: 534_000, value: '534,000' },
+            { key: 'ecosystem', label: c.boardEcosystem, points: 567, value: '567' },
+        ],
         archetype: c.archetypeEcosystemEvangelist, footer: c.flexFooter({ period: '2026-12-15 – 2026-12-21' }),
         department: 'Platform Engineering', title: 'Keeper of the Archive', monogram: 'A', ...patch,
     };
@@ -43,17 +48,19 @@ function textBoxes(svg: string): Box[] {
     });
 }
 
-/** The purity ring, the whole radar and each medal, as the boxes no other element may enter. */
-function shapeBoxes(svg: string): { ring: Box; radar: Box; medals: Box[] } {
-    const circles = [...svg.matchAll(/<circle[^>]*>/g)].map(([tag]) => {
-        const r = Number(attr(tag, 'r')) + Number(attr(tag, 'stroke-width')) / 2;
-        return { tag, id: 'circle', left: Number(attr(tag, 'cx')) - r, right: Number(attr(tag, 'cx')) + r, top: Number(attr(tag, 'cy')) - r, bottom: Number(attr(tag, 'cy')) + r };
+/** The points bar, the whole radar and each medal, as the boxes no other element may enter. */
+function shapeBoxes(svg: string): { bar: Box; parts: Box[]; radar: Box; medals: Box[] } {
+    const parts = [...svg.matchAll(/<rect data-split="(\w+)"[^>]*>/g)].map(([tag, key]) => {
+        const left = Number(attr(tag, 'x'));
+        const top = Number(attr(tag, 'y'));
+        return { id: key, left, right: left + Number(attr(tag, 'width')), top, bottom: top + Number(attr(tag, 'height')) };
     });
     const points = [...svg.matchAll(/<polygon points="([^"]*)"/g)].flatMap(([, list]) => list.split(' ').map((pair) => pair.split(',').map(Number)));
     const xs = points.map(([x]) => x);
     const ys = points.map(([, y]) => y);
     return {
-        ring: { ...circles.find((c) => c.tag.includes('rotate(-90'))!, id: 'ring' },
+        bar: { ...parts[0], id: 'bar', right: parts.at(-1)!.right },
+        parts,
         radar: { id: 'radar', left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) },
         medals: [...svg.matchAll(/<g data-medal="\d" transform="translate\(([\d.]+) ([\d.]+)\) scale\(([\d.]+)\)">/g)].map(([, x, y, k], i) =>
             ({ id: `medal ${i + 1}`, left: Number(x), right: Number(x) + 32 * Number(k), top: Number(y), bottom: Number(y) + 32 * Number(k) })),
@@ -62,18 +69,20 @@ function shapeBoxes(svg: string): { ring: Box; radar: Box; medals: Box[] } {
 
 const overlaps = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
-/** Every pair that collides; a figure inside its own ring or medal is meant to. */
+/** Every pair that collides; a place number on its own medal is meant to. */
 function collisions(svg: string): string[] {
     const texts = textBoxes(svg);
-    const { ring, radar, medals } = shapeBoxes(svg);
-    const all = [...texts, ring, radar, ...medals];
+    const { bar, radar, medals } = shapeBoxes(svg);
+    const all = [...texts, bar, radar, ...medals];
     return all.flatMap((a, i) => all.slice(i + 1).filter((b) => overlaps(a, b)
-        && !(b === ring && /^\d+%$/.test(a.id)) && !(medals.includes(b as never) && /^#[123]$/.test(a.id))).map((b) => `${a.id} × ${b.id}`));
+        && !(medals.includes(b as never) && /^#[123]$/.test(a.id))).map((b) => `${a.id} × ${b.id}`));
 }
+
+const BADGE = 'data:image/png;base64,iVBORw0KGgo=';
 
 describe('flex card geometry', () => {
     it.each(Object.entries(CATALOGS))('keeps every element apart and inside the frame in %s', (_code, catalog) => {
-        for (const patch of [{}, { streakLabel: null }, { name: 'Maximiliane Oberschwarzwälder-Wolkenstein von und zu Hohenlohe' }, { name: '欧阳'.repeat(20), rankLabel: '#1234567' }, { title: null, department: null }, { medals: [], title: null },
+        for (const patch of [{}, { streakValue: '7', streakActive: false }, { medals: cardFor(catalog).medals.map((medal) => ({ ...medal, image: BADGE })), bannerImage: BADGE }, { name: 'Maximiliane Oberschwarzwälder-Wolkenstein von und zu Hohenlohe' }, { name: '欧阳'.repeat(20), rankLabel: '#1234567' }, { title: null, department: null }, { medals: [], title: null },
             { title: 'W'.repeat(60), department: '部门'.repeat(30) }]) {
             const svg = buildFlexCardSvg(cardFor(catalog, patch));
             expect(collisions(svg)).toEqual([]);
@@ -88,26 +97,46 @@ describe('flex card geometry', () => {
 
     it('notices the collision this layout replaced', () => {
         const svg = buildFlexCardSvg(cardFor(zhHans));
-        const { ring } = shapeBoxes(svg);
+        const { bar } = shapeBoxes(svg);
         const label = textBoxes(svg).find((box) => box.id === '交互效能')!;
-        const moved = svg.split(`cx="${(ring.left + ring.right) / 2}" cy="${(ring.top + ring.bottom) / 2}"`).join(`cx="${label.left}" cy="${label.top}"`);
+        const moved = svg.split(`y="${bar.top}"`).join(`y="${label.top}"`);
         expect(collisions(moved).some((pair) => pair.includes('交互效能'))).toBe(true);
     });
 
-    it('centres three equal columns above the radar and turns side labels outwards', () => {
+    it('centres four equal columns above the radar and turns side labels outwards', () => {
         const svg = buildFlexCardSvg(cardFor(de));
-        const { ring, radar } = shapeBoxes(svg);
+        const { bar, radar } = shapeBoxes(svg);
         const tagOf = (text: string) => [...svg.matchAll(/(<text[^>]*>)([^<]*)<\/text>/g)].find((match) => match[2] === text)![1];
         const centre = FLEX_CARD_WIDTH / 2;
-        expect((ring.left + ring.right) / 2).toBe(centre);
+        expect((bar.left + bar.right) / 2).toBeCloseTo(centre, 0);
         expect((radar.left + radar.right) / 2).toBeCloseTo(centre, 0);
-        expect(Number(attr(tagOf('#128'), 'x')) + Number(attr(tagOf('1,234,567'), 'x'))).toBe(2 * centre);
-        expect(ring.bottom).toBeLessThan(radar.top);
         const c = de.lmc.leaderboard;
+        const xs = ['#128', '1,234,567', '100%', c.streakDays({ n: 365 })].map((text) => Number(attr(tagOf(text), 'x')));
+        expect(xs[0] + xs[3]).toBe(2 * centre);
+        expect(xs.slice(1).map((x, i) => x - xs[i])).toEqual([158, 158, 158]);
+        expect(bar.bottom).toBeLessThan(radar.top);
         // Radar labels come before the medals, which may repeat an axis name.
         expect([c.axisFocus, c.axisThroughput, c.axisReach, c.axisCrystals, c.axisPurity, c.axisInfluence].map((label) =>
             attr([...svg.matchAll(/(<text[^>]*>)([^<]*)<\/text>/g)].filter((match) => match[2] === label && attr(match[1], 'fill') === FLEX_CARD_PALETTE.muted).at(-1)![1], 'text-anchor')))
             .toEqual(['middle', 'start', 'start', 'middle', 'end', 'end']);
+    });
+
+    it('draws each share of the points in proportion and keeps a tiny one visible', () => {
+        const [usage, knowledge, ecosystem] = shapeBoxes(buildFlexCardSvg(cardFor(en))).parts;
+        const width = (box: Box) => box.right - box.left;
+        expect(width(usage)).toBeGreaterThan(width(knowledge));
+        expect(width(ecosystem)).toBeGreaterThanOrEqual(12);
+        expect(usage.left).toBe(44);
+        expect(ecosystem.right).toBeCloseTo(FLEX_CARD_WIDTH - 44, 0);
+        // Nothing earned yet is an empty track, never NaN.
+        const none = buildFlexCardSvg(cardFor(en, { split: cardFor(en).split.map((part) => ({ ...part, points: Number.NaN })) }));
+        expect(none).not.toMatch(/data-split|NaN/);
+    });
+
+    it('sets the title between two laurel sprays and leaves both out without one', () => {
+        const svg = buildFlexCardSvg(cardFor(en));
+        expect([...svg.matchAll(/data-laurel="(-?1)"/g)].map((match) => match[1])).toEqual(['-1', '1']);
+        expect(buildFlexCardSvg(cardFor(en, { title: null }))).not.toContain('data-laurel');
     });
 
     it('shrinks first and only then shortens', () => {
@@ -141,6 +170,12 @@ describe('flex card markup', () => {
         ]) expect(safeFlexImage(bad), String(bad).slice(0, 60)).toBeNull();
         const card = (patch: Partial<FlexCardInput>) => buildFlexCardSvg(cardFor(en, patch));
         const images = (svg: string) => [...svg.matchAll(/<image href="([^"]*)"/g)].map((match) => match[1]);
+        // Banner first, so it lies under the rest; a medal with its picture keeps its place number on a pip.
+        const decorated = card({ bannerImage: PNG, medals: [{ label: 'x', place: 2, image: PNG }] });
+        expect(images(decorated)).toEqual([PNG, PNG]);
+        expect(decorated.indexOf('mask="url(#band)"')).toBeLessThan(decorated.indexOf('data-monogram'));
+        expect(decorated).toContain('>#2</text>');
+        expect(images(card({ bannerImage: '/v1/a.png', medals: [{ label: 'x', place: 2, image: 'https://example.com/a.png' }] }))).toEqual([]);
         // A photo replaces the monogram; a bad one leaves no trace and brings the monogram back.
         expect(images(card({ avatarImage: PNG, frameImage: PNG }))).toEqual([PNG, PNG]);
         expect(card({ avatarImage: PNG })).not.toContain('data-monogram');
@@ -170,7 +205,7 @@ describe('flex card markup', () => {
         expect(buildFlexCardSvg(cardFor(en, { frameImage: PNG, tierRing: true }))).toMatch(ring);
     });
 
-    it('names the purity ring in full and accents each tier in its own readable color', () => {
+    it('names the purity figure in full and accents each tier in its own readable color', () => {
         for (const catalog of Object.values(CATALOGS)) {
             const svg = buildFlexCardSvg(cardFor(catalog));
             expect(textBoxes(svg).map((box) => box.id)).toContain(catalog.lmc.leaderboard.purityGaugeTitle);
@@ -193,9 +228,10 @@ describe('flex card markup', () => {
     it('lets no field add markup or break the document', () => {
         const evil = `</text><script>alert('x')</script><image href="//e" onload="x"/>&\u0000\u0008\uD83D`;
         const svg = buildFlexCardSvg({
-            name: evil, rankLabel: evil, totalPoints: evil, pointsUnit: evil, tierLevel: 3, tierLabel: evil, streakLabel: evil, purity: Number.NaN, purityLabel: evil,
-            axes: Array.from({ length: 6 }, () => ({ label: evil, score: Number.POSITIVE_INFINITY })), medals: [{ label: evil, place: 1 }], archetype: evil, footer: evil,
-            department: evil, title: evil, monogram: evil, avatarImage: evil, frameImage: evil,
+            name: evil, rankLabel: evil, totalPoints: evil, pointsUnit: evil, pointsCaption: evil, rankCaption: evil, tierLevel: 3, tierLabel: evil, streakValue: evil, streakCaption: evil, streakActive: true,
+            split: cardFor(en).split.map((part) => ({ ...part, label: evil, value: evil })), purity: Number.NaN, purityLabel: evil,
+            axes: Array.from({ length: 6 }, () => ({ label: evil, score: Number.POSITIVE_INFINITY })), medals: [{ label: evil, place: 1, image: evil }], archetype: evil, footer: evil,
+            department: evil, title: evil, monogram: evil, avatarImage: evil, frameImage: evil, bannerImage: evil,
         });
         const clean = buildFlexCardSvg({ ...cardFor(en), medals: [{ label: 'x', place: 1 }] });
         const tags = (markup: string) => [...markup.matchAll(/<\/?([a-zA-Z]+)/g)].map((match) => match[1]);

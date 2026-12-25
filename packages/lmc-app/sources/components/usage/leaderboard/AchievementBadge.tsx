@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import Svg, { Defs, LinearGradient, Path, Polygon, Stop } from 'react-native-svg';
+import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
+import { BadgeCase } from '@/components/lmc/honors/HonorBadgePill';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { t } from '@/text';
 import type { LeaderboardAchievementKey, LeaderboardShelfItem, LeaderboardShelfKey } from '@/sync/apiLeaderboard';
@@ -72,13 +73,12 @@ export function AchievementList({ achievements }: { achievements: readonly Leade
     );
 }
 
-const HEX = '20,2 37,11.5 37,30.5 20,40 3,30.5 3,11.5';
+const METAL_STARS = { gold: '★★★', silver: '★★', bronze: '★' } as const;
 
-function TrophyTile({ item }: { item: LeaderboardShelfItem }) {
+function TrophyTile({ item, art }: { item: LeaderboardShelfItem; art: number }) {
     const { theme } = useUnistyles();
     const palette = leaderboardV3Palette(theme);
     const metal = palette.metals[item.tierMetal];
-    const id = `trophy${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
     const label = leaderboardShelfLabel(item.key);
     const hint = item.unlocked ? t('lmc.leaderboard.shelfUnlocked') : leaderboardShelfMissingHint(item);
     return (
@@ -87,38 +87,15 @@ function TrophyTile({ item }: { item: LeaderboardShelfItem }) {
             accessibilityRole="image"
             accessibilityLabel={`${label} · ${hint}`}
             accessibilityState={{ disabled: !item.unlocked }}
-            style={[
-                styles.tile,
-                item.unlocked
-                    ? { backgroundColor: theme.colors.surface, borderColor: metal.rim, borderStyle: 'solid' }
-                    : { backgroundColor: palette.frost, borderColor: palette.frostBorder, borderStyle: 'dashed' },
-            ]}
+            style={styles.tile}
         >
-            <View style={styles.tileMedal}>
-                <Svg width={40} height={42} viewBox="0 0 40 42" style={StyleSheet.absoluteFill as object}>
-                    <Defs>
-                        <LinearGradient id={id} x1="0" y1="0" x2="1" y2="1">
-                            <Stop offset="0" stopColor={metal.hi} />
-                            <Stop offset="0.55" stopColor={metal.mid} />
-                            <Stop offset="1" stopColor={metal.lo} />
-                        </LinearGradient>
-                    </Defs>
-                    {item.unlocked ? (
-                        <>
-                            <Polygon points={HEX} fill={`url(#${id})`} stroke={metal.rim} strokeWidth={1.2} strokeLinejoin="round" />
-                            <Path d="M8,12 L19,5.5" stroke={metal.hi} strokeWidth={1.4} strokeLinecap="round" />
-                        </>
-                    ) : (
-                        <Polygon points={HEX} fill="none" stroke={palette.frostBorder} strokeWidth={1.2} strokeDasharray="3 3" strokeLinejoin="round" />
-                    )}
-                </Svg>
-                <Ionicons
-                    name={ICONS[item.key]}
-                    size={16}
-                    color={item.unlocked ? (palette.dark ? palette.onChampagne : metal.rim) : theme.colors.textSecondary}
-                />
-            </View>
-            <Text numberOfLines={1} style={[styles.tileLabel, { color: item.unlocked ? theme.colors.text : theme.colors.textSecondary }]}>{label}</Text>
+            <BadgeCase
+                look={{ id: `ach:${item.key}`, icon: 'trophy', metal: item.tierMetal }}
+                art={art}
+                locked={!item.unlocked}
+                tag={item.unlocked ? METAL_STARS[item.tierMetal] : null}
+            />
+            <Text numberOfLines={2} style={[styles.tileLabel, { color: item.unlocked ? theme.colors.text : theme.colors.textSecondary }]}>{label}</Text>
             {item.unlocked ? (
                 <Text numberOfLines={1} style={[styles.tileHint, { color: metal.ink }]}>{hint}</Text>
             ) : (
@@ -133,14 +110,13 @@ function TrophyTile({ item }: { item: LeaderboardShelfItem }) {
     );
 }
 
-/** Eight framed museum tiles (4×2, 2×4 on narrow): glowing metal medallions when earned, frosted dashed silhouettes with progress when not. */
+/** Eight display cases (4×2, 2×4 on narrow): enamel badges when earned, engraved silhouettes with progress when not. */
 export function TrophyCabinet({ items, columns = 4 }: { items: readonly LeaderboardShelfItem[]; columns?: 2 | 4 }) {
-    const { theme } = useUnistyles();
     return (
-        <View testID="leaderboard-trophy-cabinet" style={[styles.cabinet, { borderColor: theme.colors.divider }]}>
+        <View testID="leaderboard-trophy-cabinet" style={styles.cabinet}>
             {items.map((item) => (
                 <View key={item.key} style={[styles.tileCell, { width: columns === 4 ? '25%' : '50%' }]}>
-                    <TrophyTile item={item} />
+                    <TrophyTile item={item} art={columns === 4 ? 54 : 72} />
                 </View>
             ))}
         </View>
@@ -196,10 +172,9 @@ const styles = StyleSheet.create(() => ({
     list: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
     pill: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 22, paddingHorizontal: 8, borderRadius: 11, borderWidth: 1, flexShrink: 0 },
     text: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
-    cabinet: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', borderWidth: 1, borderRadius: 14, padding: 4 },
+    cabinet: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', margin: -4 },
     tileCell: { padding: 4 },
-    tile: { flexGrow: 1, borderWidth: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 6, alignItems: 'center', gap: 4, minHeight: 124 },
-    tileMedal: { width: 40, height: 42, alignItems: 'center', justifyContent: 'center' },
+    tile: { flexGrow: 1, alignItems: 'center', gap: 4, paddingBottom: 6 },
     tileLabel: { fontSize: 11, lineHeight: 15, textAlign: 'center', ...Typography.default('semiBold') },
     tileHint: { fontSize: 11, lineHeight: 14, textAlign: 'center', ...Typography.default() },
     tileTrack: { alignSelf: 'stretch', height: 3, borderRadius: 2, flexDirection: 'row', overflow: 'hidden', marginHorizontal: 4 },

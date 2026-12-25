@@ -180,6 +180,12 @@ export const RARE_BADGE_TOKENS = {
     dark: { rim: '#F5C451', glow: 'rgba(245, 196, 81, 0.42)', shimmer: 'linear-gradient(115deg, rgba(245,196,81,0) 30%, rgba(245,196,81,0.18) 50%, rgba(245,196,81,0) 70%)', ink: '#FCD77F' },
 } as const;
 
+/** The recessed well a badge stands in. */
+export const BADGE_CASE_TOKENS = {
+    light: { bg: '#F1F0EC', rim: '#DEDBD3', inset: 'inset 0 2px 6px rgba(60, 50, 30, 0.10)' },
+    dark: { bg: '#1B1C1F', rim: '#34363C', inset: 'inset 0 2px 8px rgba(0, 0, 0, 0.45)' },
+} as const;
+
 export const HONOR_AVATAR_INK = '#FFFFFF';
 
 /** One title plaque: background gradient, rim, text ink and the motif's accent. */

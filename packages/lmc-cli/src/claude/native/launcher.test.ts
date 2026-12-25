@@ -1013,6 +1013,37 @@ describe('native LMC lifecycle', () => {
         await vi.advanceTimersByTimeAsync(6000);
         expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
     });
+    it('sends a done push only after a clean Stop with idle queue, and never after StopFailure or Escape interrupt', async () => {
+        const f = await setup();
+        f.hook('SessionStart');
+        f.hook('UserPromptSubmit');
+        f.screen(false);
+        f.hook('Stop');
+        f.screen(true);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+        expect(postSessionPushEvent).toHaveBeenLastCalledWith(expect.objectContaining({
+            sessionId: 'lmc-same',
+            payload: expect.objectContaining({ kind: 'done', title: 'Native Session' }),
+        }));
+
+        // StopFailure must never send done.
+        vi.mocked(postSessionPushEvent).mockClear();
+        f.hook('UserPromptSubmit');
+        f.screen(false);
+        f.hook('StopFailure');
+        f.screen(true);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+        // User Escape interrupt returning to idle composer must never send done.
+        f.hook('UserPromptSubmit');
+        f.screen(false);
+        await f.handlers.get('abort')!({});
+        f.screen(true);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(postSessionPushEvent).not.toHaveBeenCalled();
+    });
     it('keeps yulor-desktop and lmc-computer MCP tools available and only injects desktop guidance when granted', async () => {
         await setup(false, {
             happy: {},
