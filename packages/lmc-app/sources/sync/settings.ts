@@ -44,6 +44,11 @@ export const ScheduledRoutineSchema = z.object({
     lastBucket: z.string().nullable().optional(),
     lastStatus: z.enum(['ok', 'error']).nullable().optional(),
     lastError: z.string().max(300).nullable().optional(),
+    executionMode: z.enum(['direct', 'isolated_worker']).optional(),
+    reportToHub: z.enum(['always', 'on_change_or_error', 'never']).optional(),
+    workerSessionId: z.string().max(128).nullable().optional(),
+    lastSummary: z.string().max(300).nullable().optional(),
+    pendingRunAt: z.number().nullable().optional(),
 });
 export type ScheduledRoutine = z.infer<typeof ScheduledRoutineSchema>;
 

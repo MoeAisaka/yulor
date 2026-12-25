@@ -367,6 +367,12 @@ export const manageRoutinesSchema = {
         .describe('Optional maximum number of triggers before auto-disabling (pass 1 for a one-shot scheduled alert; null/omit for unlimited).'),
     enabled: z.boolean().optional()
         .describe('Enable or disable the routine (for upsert/toggle).'),
+    execution_mode: z.enum(['direct', 'isolated_worker']).optional()
+        .describe('Execution isolation mode: isolated_worker runs inside a reusable Hub-bound child worker without cluttering the Hub transcript; direct sends into session_id.'),
+    report_to_hub: z.enum(['always', 'on_change_or_error', 'never']).optional()
+        .describe('Callback policy when execution_mode is isolated_worker (default: always, reporting a concise 1-line summary to the Hub session on every run).'),
+    last_summary: z.string().max(300).optional()
+        .describe('Optional 1-line summary of the latest execution result shown on the Hub floating orchestration card.'),
 };
 
 export const YULOR_PLATFORM_TOOL_DEFS: Record<

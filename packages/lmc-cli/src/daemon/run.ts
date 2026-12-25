@@ -113,7 +113,7 @@ import {
   updateMachineDefaultDownloadDir,
 } from './localFileOpen';
 import { createPoeBalanceReader } from './poeBalance';
-import { startDaemonRoutineRunner, startQuotaSnapshotPublisher } from './routineRunner';
+import { fetchSessionMetadataFromServer, resolveIsolatedRoutineWorker, startDaemonRoutineRunner, startQuotaSnapshotPublisher, type IsolatedWorkerMetaLike } from './routineRunner';
 import { startDaemonMissionLoop } from './missionLoop';
 import { deriveMissionDaemonInstanceId } from '@/modules/missions/liveMissionRuntime';
 import {
@@ -2271,6 +2271,43 @@ export async function startDaemon(): Promise<void> {
     const stopRoutineRunner = startDaemonRoutineRunner({
       token: credentials.token,
       getLiveSessionIds: () => getCurrentChildren().map(s => s.happySessionId).filter((id): id is string => Boolean(id)),
+      resolveIsolatedWorker: async (routine) => {
+        const persistedSessions = readPersistedSessions();
+        return await resolveIsolatedRoutineWorker(routine, {
+          isLive: (sid) => Boolean(findLiveSession(sid)?.pid),
+          isSharedTracked: (sid) => Boolean(findLiveSession(sid)?.isSharedRuntime),
+          getLocalMetadata: (sid) => (
+            findLiveSession(sid)?.happySessionMetadataFromLocalWebhook
+            ?? persistedSessions[sid]?.metadata
+          ) as IsolatedWorkerMetaLike | undefined,
+          fetchServerMetadata: async (sid) => (
+            await fetchSessionMetadataFromServer(credentials.token, sid)
+          ) as IsolatedWorkerMetaLike | null,
+          defaultDirectory: currentDefaultWorkspaceDir,
+          cliAvailability: startupMachineMetadata.cliAvailability,
+          resumeWorker: async (sid) => {
+            const woke = await resumeSession(sid, { allowFreshWhenUnstarted: true });
+            return woke.type === 'success' && woke.sessionId
+              ? { ok: true, sessionId: woke.sessionId }
+              : { ok: false, error: woke.type === 'error' ? woke.errorMessage : undefined };
+          },
+          spawnWorker: async (req) => {
+            const spawned = await spawnSession({
+              directory: req.directory,
+              agent: req.agent,
+              ...(req.modelMode ? { modelMode: req.modelMode } : {}),
+              ...(req.effortLevel ? { effortLevel: req.effortLevel } : {}),
+              permissionMode: req.permissionMode,
+              hubSessionId: req.hubSessionId,
+              title: req.title,
+              approvedNewDirectoryCreation: false,
+            });
+            return spawned.type === 'success' && spawned.sessionId
+              ? { ok: true, sessionId: spawned.sessionId }
+              : { ok: false, error: spawned.type === 'error' ? spawned.errorMessage : 'Failed to spawn isolated routine worker' };
+          },
+        });
+      },
     });
     const stopMissionLoop = startDaemonMissionLoop({
       token: credentials.token,

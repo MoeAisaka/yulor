@@ -180,6 +180,22 @@ describe('Yulor Agent MCP tools', () => {
         })).text);
         expect(created.mode).toBe('created');
         expect(created.routine.sessionId).toBe('sess-owner-1');
+        expect(created.routine.executionMode).toBe('isolated_worker');
+        expect(created.routine.reportToHub).toBe('always');
+
+        const updatedSummary = JSON.parse((await runManageRoutines(port, {
+            action: 'upsert',
+            id: 'rt-daily-check',
+            execution_mode: 'direct',
+            report_to_hub: 'on_change_or_error',
+            last_summary: '全部服务正常，0 报错',
+        })).text);
+        expect(updatedSummary.mode).toBe('updated');
+        expect(updatedSummary.routine).toMatchObject({
+            executionMode: 'direct',
+            reportToHub: 'on_change_or_error',
+            lastSummary: '全部服务正常，0 报错',
+        });
 
         const toggled = JSON.parse((await runManageRoutines(port, { action: 'toggle', id: 'rt-daily-check', enabled: false })).text);
         expect(toggled.routine.enabled).toBe(false);
@@ -219,6 +235,45 @@ describe('Yulor Agent MCP tools', () => {
             maxRuns: 1,
             runCount: 0,
         });
+
+        // Changing session_id on an existing routine clears stale workerSessionId.
+        const rawKv = JSON.parse((await port.kv.get(ROUTINES_KV_KEY))!.value);
+        rawKv.routines[0].workerSessionId = 'worker-old-hub';
+        const curEntry = (await port.kv.get(ROUTINES_KV_KEY))!;
+        await port.kv.set(ROUTINES_KV_KEY, JSON.stringify(rawKv), curEntry.version);
+        const moved = JSON.parse((await runManageRoutines(port, {
+            action: 'upsert',
+            id: 'rt-cron-alert',
+            session_id: 'sess-new-hub',
+        })).text);
+        expect(moved.routine.sessionId).toBe('sess-new-hub');
+        expect(moved.routine.workerSessionId).toBeNull();
+
+        // Isolated run_now queued via daemon does not overwrite lastRunAt prematurely.
+        (port.dispatchRoutinePrompt as any).mockResolvedValueOnce({ delivered: true, channel: 'isolated-worker-queued' });
+        const isoRun = JSON.parse((await runManageRoutines(port, { action: 'run_now', id: 'rt-cron-alert' })).text);
+        expect(isoRun.delivered).toBe(true);
+        expect(isoRun.channel).toBe('isolated-worker-queued');
+        const afterIsoRun = JSON.parse((await port.kv.get(ROUTINES_KV_KEY))!.value).routines[0];
+        expect(afterIsoRun.lastRunAt).toBeNull();
+
+        // Shared-member runtime defaults to direct and rejects explicit isolated_worker.
+        const sharedPort = { ...makePort(), isSharedRuntime: true };
+        const sharedCreated = JSON.parse((await runManageRoutines(sharedPort, {
+            action: 'upsert',
+            id: 'rt-shared-default',
+            title: '成员巡检',
+            prompt: 'check',
+        })).text);
+        expect(sharedCreated.routine.executionMode).toBe('direct');
+        const sharedRejected = await runManageRoutines(sharedPort, {
+            action: 'upsert',
+            id: 'rt-shared-iso',
+            title: '不允许隔离',
+            prompt: 'check',
+            execution_mode: 'isolated_worker',
+        });
+        expect(sharedRejected.isError).toBe(true);
     });
 
     it('Tier 2 daemon runner claims due bucket exactly once via CAS even under concurrent ticks', async () => {

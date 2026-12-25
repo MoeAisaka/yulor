@@ -168,4 +168,34 @@ describe('GET /v1/lmc/admin/routines', () => {
         expect(parseStoredRoutinesBuffer(Buffer.from(Buffer.from(rawJson, 'utf8').toString('base64'), 'utf8'))).toHaveLength(1);
         expect(parseStoredRoutinesBuffer(Buffer.from('not-json', 'utf8'))).toEqual([]);
     });
+
+    it('preserves isolated_worker, reportToHub, workerSessionId, lastSummary, and pendingRunAt across admin round-trip parsing', () => {
+        const rawJson = JSON.stringify({
+            version: 1,
+            routines: [{
+                id: 'rt-iso',
+                title: 'Isolated Routine',
+                sessionId: 'hub-1',
+                prompt: 'check',
+                scheduleKind: 'daily',
+                timeOfDay: '09:00',
+                enabled: true,
+                executionMode: 'isolated_worker',
+                reportToHub: 'always',
+                workerSessionId: 'worker-42',
+                lastSummary: 'All healthy',
+                pendingRunAt: 1798200000000,
+            }],
+        });
+        const parsed = parseStoredRoutinesBuffer(Buffer.from(rawJson, 'utf8'));
+        expect(parsed).toHaveLength(1);
+        expect(parsed[0]).toMatchObject({
+            id: 'rt-iso',
+            executionMode: 'isolated_worker',
+            reportToHub: 'always',
+            workerSessionId: 'worker-42',
+            lastSummary: 'All healthy',
+            pendingRunAt: 1798200000000,
+        });
+    });
 });

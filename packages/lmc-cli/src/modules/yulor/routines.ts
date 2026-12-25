@@ -27,6 +27,11 @@ export const ScheduledRoutineSchema = z.object({
     lastBucket: z.string().nullable().optional(),
     lastStatus: z.enum(['ok', 'error']).nullable().optional(),
     lastError: z.string().max(300).nullable().optional(),
+    executionMode: z.enum(['direct', 'isolated_worker']).optional(),
+    reportToHub: z.enum(['always', 'on_change_or_error', 'never']).optional(),
+    workerSessionId: z.string().max(128).nullable().optional(),
+    lastSummary: z.string().max(300).nullable().optional(),
+    pendingRunAt: z.number().nullable().optional(),
 });
 
 export type ScheduledRoutine = z.infer<typeof ScheduledRoutineSchema>;
@@ -355,6 +360,42 @@ export function evaluateRoutineDueBucket(routine: ScheduledRoutine, nowMs: numbe
     return evaluateRoutineDue(routine, nowMs)?.bucket ?? null;
 }
 
+const MANUAL_RUN_FRESHNESS_MS = 10 * 60_000;
+
+/** Returns true when a user/tool requested an immediate isolated run via KV within the last 10 minutes. */
+export function hasPendingManualRoutineRun(routine: ScheduledRoutine, nowMs: number): boolean {
+    if (!routine.sessionId.trim() || !routine.prompt.trim()) return false;
+    return typeof routine.pendingRunAt === 'number'
+        && Number.isFinite(routine.pendingRunAt)
+        && routine.pendingRunAt > 0
+        && nowMs - routine.pendingRunAt < MANUAL_RUN_FRESHNESS_MS;
+}
+
+/**
+ * Wraps a scheduled routine prompt for execution inside an isolated Hub-bound child worker,
+ * instructing the child node to update `last_summary` and deliver a concise 1-line conclusion
+ * back to its Hub session according to `reportToHub` (default: `'always'`).
+ */
+export function buildIsolatedRoutineWorkerPrompt(
+    routine: Pick<ScheduledRoutine, 'id' | 'title' | 'sessionId' | 'prompt' | 'reportToHub'>,
+): string {
+    const policy = routine.reportToHub ?? 'always';
+    const reportDirective = policy === 'never'
+        ? `- 本巡检为静默模式：不要向中枢会话发送消息；若可调用 \`manage_routines\`，仅执行 \`manage_routines(action="upsert", id="${routine.id}", last_summary="<不超过100字的一行结论>")\` 记录本次结果。`
+        : policy === 'on_change_or_error'
+            ? `- 完成后：若可调用 \`manage_routines\`，更新 \`manage_routines(action="upsert", id="${routine.id}", last_summary="<不超过100字的一行结论>")\`；仅当发现异常、失败或关键指标变化时，再通过 \`send_to_session(session_id="${routine.sessionId}", message="[巡检汇报 · ${routine.title}] <异常/变化>：<不超过120字的一行结论>")\` 回传中枢统筹。`
+            : `- 完成后（无论正常或异常，每次必报）：\n  1. 调用 \`send_to_session(session_id="${routine.sessionId}", message="[巡检汇报 · ${routine.title}] <正常/异常>：<不超过120字的一行极简结论>")\` 将一行结论回传给中枢会话统筹，不要粘贴冗长过程日志；\n  2. 若可调用 \`manage_routines\`，同步执行 \`manage_routines(action="upsert", id="${routine.id}", last_summary="<不超过100字的一行结论>")\` 刷新悬浮卡片摘要。`;
+
+    return [
+        `[中枢定时巡检独立执行节点 · ${routine.title}]`,
+        `你当前作为中枢会话（${routine.sessionId}）的独立巡检子节点运行，所有工具调用与排障过程均在当前节点内完成，不打断中枢主对话。`,
+        reportDirective,
+        '',
+        '--- 巡检任务正文 ---',
+        routine.prompt.trim(),
+    ].join('\n');
+}
+
 export interface KvClient {
     get(key: string): Promise<{ value: string; version: number } | null>;
     set(key: string, value: string | null, expectedVersion: number): Promise<{ ok: true; version: number } | { ok: false; conflict: true; currentVersion: number; currentValue: string | null }>;
@@ -537,6 +578,37 @@ export function isRoutinePendingInQueue(
         }
         return false;
     });
+}
+
+/**
+ * Fetches and decrypts a locally persisted session's authoritative metadata from
+ * the center server using its stored encryption key. Returns null on any error
+ * or when the key is not held locally.
+ */
+export async function fetchSessionMetadataFromServer(
+    token: string,
+    sessionId: string,
+    serverUrl = configuration.serverUrl,
+): Promise<Record<string, unknown> | null> {
+    const persisted = readPersistedSessions()[sessionId];
+    if (!persisted?.encryptionKey) return null;
+    const base = serverUrl.replace(/\/$/, '');
+    try {
+        const res = await axios.get<{ session?: { metadata?: string | null } }>(
+            `${base}/v1/sessions/${encodeURIComponent(sessionId)}`,
+            {
+                headers: { Authorization: `Bearer ${token}` },
+                timeout: 8_000,
+            },
+        );
+        const encryptedMetadata = res.data?.session?.metadata;
+        if (typeof encryptedMetadata !== 'string' || !encryptedMetadata) return null;
+        const key = decodeBase64(persisted.encryptionKey);
+        const decrypted = decrypt(key, persisted.encryptionVariant, decodeBase64(encryptedMetadata));
+        return decrypted && typeof decrypted === 'object' ? (decrypted as Record<string, unknown>) : null;
+    } catch {
+        return null;
+    }
 }
 
 /**

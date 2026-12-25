@@ -462,6 +462,18 @@ export function createHttpYulorPort(opts: {
             return res.data;
         },
         async dispatchRoutinePrompt(routine: ScheduledRoutine) {
+            if (routine.executionMode === 'isolated_worker') {
+                if (isSharedRuntime) {
+                    return { delivered: false, error: 'Shared-member sessions do not support isolated_worker routines; switch routine to direct mode' };
+                }
+                // Always queue pendingRunAt in KV so the owning daemon validates/wakes/spawns the isolated child worker cleanly.
+                const nowMs = Date.now();
+                await mutateRoutinesWithCas(kv, (current) => ({
+                    next: current.map(r => (r.id === routine.id ? { ...r, pendingRunAt: nowMs } : r)),
+                    result: null,
+                }));
+                return { delivered: true, channel: 'isolated-worker-queued' };
+            }
             if (routine.sessionId === opts.sessionId && opts.deliverSelf) {
                 const ok = await opts.deliverSelf(`[定时巡检 · ${routine.title}]\n${routine.prompt}`, routine.title, routine.id);
                 if (ok) return { delivered: true, channel: 'current-session' };
@@ -1386,6 +1398,9 @@ export async function runManageRoutines(
         timezone?: string;
         max_runs?: number | null;
         enabled?: boolean;
+        execution_mode?: 'direct' | 'isolated_worker';
+        report_to_hub?: 'always' | 'on_change_or_error' | 'never';
+        last_summary?: string;
     },
 ): Promise<YulorToolResponse> {
     try {
@@ -1407,6 +1422,12 @@ export async function runManageRoutines(
                 return {
                     isError: true,
                     text: `Invalid IANA timezone "${trimmedTz}". Use e.g. "UTC" or "Asia/Shanghai".`,
+                };
+            }
+            if (port.isSharedRuntime && args.execution_mode === 'isolated_worker') {
+                return {
+                    isError: true,
+                    text: 'Shared-member sessions do not support execution_mode="isolated_worker"; use execution_mode="direct".',
                 };
             }
             const now = Date.now();
@@ -1431,10 +1452,19 @@ export async function runManageRoutines(
                         && typeof nextMaxRuns === 'number'
                         && nextMaxRuns > 0
                         && currentRuns >= nextMaxRuns;
+                    const nextSessionId = args.session_id?.trim() || existing.sessionId;
+                    const sessionChanged = nextSessionId !== existing.sessionId;
+                    const nextExecutionMode = args.execution_mode ?? existing.executionMode;
+                    const nextReportToHub = args.report_to_hub
+                        ?? existing.reportToHub
+                        ?? (nextExecutionMode === 'isolated_worker' ? 'always' : undefined);
+                    const nextSummary = args.last_summary !== undefined
+                        ? (args.last_summary.trim().slice(0, 300) || null)
+                        : existing.lastSummary;
                     const updated: ScheduledRoutine = {
                         ...existing,
                         title: args.title?.trim() || existing.title,
-                        sessionId: args.session_id?.trim() || existing.sessionId,
+                        sessionId: nextSessionId,
                         prompt: args.prompt?.trim() || existing.prompt,
                         scheduleKind: nextKind,
                         intervalMinutes: args.interval_minutes ?? existing.intervalMinutes,
@@ -1444,6 +1474,10 @@ export async function runManageRoutines(
                         maxRuns: nextMaxRuns,
                         runCount: resetRuns ? 0 : existing.runCount,
                         enabled: nextEnabled,
+                        ...(sessionChanged ? { workerSessionId: null } : {}),
+                        ...(nextExecutionMode ? { executionMode: nextExecutionMode } : {}),
+                        ...(nextReportToHub ? { reportToHub: nextReportToHub } : {}),
+                        ...(nextSummary !== undefined ? { lastSummary: nextSummary } : {}),
                     };
                     return {
                         next: current.map(r => (r.id === existing.id ? updated : r)),
@@ -1460,6 +1494,8 @@ export async function runManageRoutines(
                 if (nextKind === 'cron' && !parseCronExpression(trimmedCron)) {
                     throw new Error('Creating a cron routine requires a valid 5-field cron_expression.');
                 }
+                const nextExecutionMode = args.execution_mode ?? (port.isSharedRuntime ? 'direct' : 'isolated_worker');
+                const nextReportToHub = args.report_to_hub ?? (nextExecutionMode === 'isolated_worker' ? 'always' : undefined);
                 const created: ScheduledRoutine = {
                     id: args.id?.trim() || `rt_${now}_${Math.random().toString(36).slice(2, 7)}`,
                     title: args.title.trim(),
@@ -1474,10 +1510,13 @@ export async function runManageRoutines(
                     runCount: 0,
                     createdAt: now,
                     enabled: args.enabled ?? true,
+                    executionMode: nextExecutionMode,
+                    ...(nextReportToHub ? { reportToHub: nextReportToHub } : {}),
                     lastRunAt: null,
                     lastBucket: null,
                     lastStatus: null,
                     lastError: null,
+                    lastSummary: args.last_summary?.trim().slice(0, 300) || null,
                 };
                 return { next: [created, ...current], result: { mode: 'created', routine: created } };
             });
@@ -1526,16 +1565,18 @@ export async function runManageRoutines(
             const target = routines.find(r => r.id === args.id);
             if (!target) return { isError: true, text: `Routine "${args.id}" not found.` };
             const dispatch = await port.dispatchRoutinePrompt(target);
-            const now = Date.now();
-            await mutateRoutinesWithCas(port.kv, (current) => ({
-                next: current.map(r => (r.id === target.id ? {
-                    ...r,
-                    lastRunAt: now,
-                    lastStatus: dispatch.delivered ? 'ok' : 'error',
-                    lastError: dispatch.delivered ? null : (dispatch.error ?? 'Dispatch failed').slice(0, 300),
-                } : r)),
-                result: null,
-            })).catch(() => {});
+            if (dispatch.channel !== 'isolated-worker-queued') {
+                const now = Date.now();
+                await mutateRoutinesWithCas(port.kv, (current) => ({
+                    next: current.map(r => (r.id === target.id ? {
+                        ...r,
+                        lastRunAt: now,
+                        lastStatus: dispatch.delivered ? 'ok' : 'error',
+                        lastError: dispatch.delivered ? null : (dispatch.error ?? 'Dispatch failed').slice(0, 300),
+                    } : r)),
+                    result: null,
+                })).catch(() => {});
+            }
             return {
                 isError: !dispatch.delivered,
                 text: compactJson({ routineId: target.id, sessionId: target.sessionId, ...dispatch }),

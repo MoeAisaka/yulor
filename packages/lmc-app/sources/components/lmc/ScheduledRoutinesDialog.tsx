@@ -7,13 +7,14 @@ import { Text } from '@/components/StyledText';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { storage, useAllSessions, useSetting } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import {
     adminDeleteRoutine,
     adminToggleRoutine,
     fetchAdminRoutinesSummary,
+    mutateRoutinesInServerKv,
     readRoutinesFromServerKv,
     writeRoutinesToServerKv,
     type AdminRoutinesSummary,
@@ -53,10 +54,12 @@ type DraftRoutine = {
     cronExpression: string;
     timezone: string;
     maxRuns: string;
+    executionMode: 'isolated_worker' | 'direct';
+    reportToHub: 'always' | 'on_change_or_error' | 'never';
     prompt: string;
 };
 
-function makeEmptyDraft(defaultSessionId: string): DraftRoutine {
+function makeEmptyDraft(defaultSessionId: string, supportsIsolatedWorker = true): DraftRoutine {
     return {
         id: null,
         title: '',
@@ -68,6 +71,8 @@ function makeEmptyDraft(defaultSessionId: string): DraftRoutine {
         cronExpression: '0 9 * * 1-5',
         timezone: '',
         maxRuns: '',
+        executionMode: supportsIsolatedWorker ? 'isolated_worker' : 'direct',
+        reportToHub: 'always',
         prompt: '',
     };
 }
@@ -159,11 +164,15 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
         const defaultId = (currentViewing && !lockedSet.has(currentViewing))
             ? currentViewing
             : (eligibleSessions[0]?.id ?? '');
-        setDraft(makeEmptyDraft(defaultId));
+        const defaultSession = sessionMap.get(defaultId);
+        const supportsIsolated = !defaultSession?.metadata?.sharedDevice;
+        setDraft(makeEmptyDraft(defaultId, supportsIsolated));
     };
 
     const openEdit = (routine: ScheduledRoutine) => {
         const { hour, minute } = parseTimeOfDay(routine.timeOfDay);
+        const targetSession = sessionMap.get(routine.sessionId);
+        const supportsIsolated = !targetSession?.metadata?.sharedDevice;
         setDraft({
             id: routine.id,
             title: routine.title,
@@ -175,6 +184,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
             cronExpression: routine.cronExpression ?? '0 9 * * 1-5',
             timezone: routine.timezone ?? '',
             maxRuns: typeof routine.maxRuns === 'number' && routine.maxRuns > 0 ? String(routine.maxRuns) : '',
+            executionMode: supportsIsolated && routine.executionMode === 'isolated_worker' ? 'isolated_worker' : 'direct',
+            reportToHub: routine.reportToHub ?? 'always',
             prompt: routine.prompt,
         });
     };
@@ -191,6 +202,27 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
         return true;
     }, [draft]);
 
+    const applyPerItemRoutineMutation = React.useCallback(async (
+        mutator: (current: ScheduledRoutine[]) => { next: ScheduledRoutine[]; changed?: boolean },
+        fallbackLocal: (current: ScheduledRoutine[]) => ScheduledRoutine[],
+    ): Promise<boolean> => {
+        const cas = await mutateRoutinesInServerKv((current) => {
+            const out = mutator(current);
+            return { next: out.next, result: null, changed: out.changed };
+        }).catch(() => null);
+        if (cas) {
+            const sanitized = cas.routines.map(({ pendingRunAt: _drop, ...rest }) => rest);
+            sync.applySettings({ scheduledRoutines: sanitized });
+            return true;
+        }
+        const localNext = fallbackLocal(storage.getState().settings.scheduledRoutines ?? []);
+        sync.applySettings({ scheduledRoutines: localNext });
+        showNotice(isChineseLanguage(getCurrentLanguage())
+            ? '云端同步失败，改动可能被下次拉取覆盖，请稍后重试'
+            : 'Sync failed; changes may revert on refresh. Please retry.');
+        return false;
+    }, [showNotice]);
+
     const saveDraft = () => {
         if (!draft || !isDraftValid) return;
         const title = draft.title.trim();
@@ -204,60 +236,75 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
         const timezone = draft.timezone.trim() || undefined;
         const parsedMaxRuns = parseInt(draft.maxRuns.trim(), 10);
         const maxRuns = Number.isInteger(parsedMaxRuns) && parsedMaxRuns >= 1 ? Math.min(10000, parsedMaxRuns) : null;
+        const targetSession = sessionMap.get(draft.sessionId);
+        const effectiveExecutionMode: 'isolated_worker' | 'direct' =
+            targetSession?.metadata?.sharedDevice ? 'direct' : draft.executionMode;
         const nowTs = Date.now();
-
-        const next: ScheduledRoutine[] = draft.id
-            ? routines.map((item) => item.id === draft.id ? {
-                ...item,
-                title,
-                sessionId: draft.sessionId,
-                scheduleKind: draft.kind,
-                intervalMinutes,
-                timeOfDay,
-                cronExpression,
-                timezone,
-                maxRuns,
-                prompt,
-            } : item)
-            : [
-                {
-                    id: `rt_${nowTs}_${Math.random().toString(36).slice(2, 7)}`,
+        const draftId = draft.id;
+        const createdItem: ScheduledRoutine | null = draftId ? null : {
+            id: `rt_${nowTs}_${Math.random().toString(36).slice(2, 7)}`,
+            title,
+            sessionId: draft.sessionId,
+            scheduleKind: draft.kind,
+            intervalMinutes,
+            timeOfDay,
+            cronExpression,
+            timezone,
+            maxRuns,
+            runCount: 0,
+            createdAt: nowTs,
+            prompt,
+            enabled: true,
+            executionMode: effectiveExecutionMode,
+            reportToHub: draft.reportToHub,
+            lastRunAt: draft.kind === 'interval' ? nowTs : null,
+            lastBucket: draft.kind === 'interval'
+                ? computeRoutineBucket({
+                    id: 'init',
                     title,
                     sessionId: draft.sessionId,
-                    scheduleKind: draft.kind,
-                    intervalMinutes,
-                    timeOfDay,
-                    cronExpression,
-                    timezone,
-                    maxRuns,
-                    runCount: 0,
-                    createdAt: nowTs,
                     prompt,
+                    scheduleKind: 'interval',
+                    intervalMinutes,
                     enabled: true,
-                    lastRunAt: draft.kind === 'interval' ? nowTs : null,
-                    lastBucket: draft.kind === 'interval'
-                        ? computeRoutineBucket({
-                            id: 'init',
-                            title,
-                            sessionId: draft.sessionId,
-                            prompt,
-                            scheduleKind: 'interval',
-                            intervalMinutes,
-                            enabled: true,
-                        }, nowTs)
-                        : null,
-                    lastStatus: null,
-                    lastError: null,
-                },
-                ...routines,
-            ];
-        sync.applySettings({ scheduledRoutines: next });
-        void writeRoutinesToServerKv(next);
+                }, nowTs)
+                : null,
+            lastStatus: null,
+            lastError: null,
+        };
+
+        const applyEdit = (list: ScheduledRoutine[]): ScheduledRoutine[] => (
+            draftId
+                ? list.map((item) => {
+                    if (item.id !== draftId) return item;
+                    const sessionChanged = item.sessionId !== draft.sessionId;
+                    return {
+                        ...item,
+                        title,
+                        sessionId: draft.sessionId,
+                        scheduleKind: draft.kind,
+                        intervalMinutes,
+                        timeOfDay,
+                        cronExpression,
+                        timezone,
+                        maxRuns,
+                        executionMode: effectiveExecutionMode,
+                        reportToHub: draft.reportToHub,
+                        ...(sessionChanged ? { workerSessionId: null } : {}),
+                        prompt,
+                    };
+                })
+                : [createdItem!, ...list]
+        );
+        void applyPerItemRoutineMutation(
+            (current) => ({ next: applyEdit(current), changed: true }),
+            applyEdit,
+        );
         setDraft(null);
     };
 
     const toggleEnabled = (id: string) => {
-        const next = routines.map((item) => {
+        const applyToggle = (list: ScheduledRoutine[]): ScheduledRoutine[] => list.map((item) => {
             if (item.id !== id) return item;
             const nextEnabled = !item.enabled;
             const resetRuns = nextEnabled
@@ -266,22 +313,54 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                 && (item.runCount ?? 0) >= item.maxRuns;
             return { ...item, enabled: nextEnabled, runCount: resetRuns ? 0 : item.runCount };
         });
-        sync.applySettings({ scheduledRoutines: next });
-        void writeRoutinesToServerKv(next);
+        void applyPerItemRoutineMutation(
+            (current) => ({ next: applyToggle(current), changed: true }),
+            applyToggle,
+        );
     };
 
     const deleteRoutine = (id: string) => {
-        const next = routines.filter((item) => item.id !== id);
-        sync.applySettings({ scheduledRoutines: next });
-        void writeRoutinesToServerKv(next);
+        const applyDelete = (list: ScheduledRoutine[]): ScheduledRoutine[] => list.filter((item) => item.id !== id);
+        void applyPerItemRoutineMutation(
+            (current) => ({ next: applyDelete(current), changed: true }),
+            applyDelete,
+        );
     };
 
     const runNow = (routine: ScheduledRoutine) => {
         const ts = Date.now();
-        const next = routines.map((item) => item.id === routine.id ? { ...item, lastRunAt: ts } : item);
-        sync.applySettings({ scheduledRoutines: next });
-        void writeRoutinesToServerKv(next);
-        void sync.sendMessage(routine.sessionId, routine.prompt, { source: 'chat' });
+        if (routine.executionMode === 'isolated_worker') {
+            void mutateRoutinesInServerKv((current) => ({
+                next: current.map((item) => item.id === routine.id ? { ...item, pendingRunAt: ts } : item),
+                result: null,
+            })).then((cas) => {
+                if (cas) {
+                    showNotice(isChineseLanguage(getCurrentLanguage())
+                        ? '已派发至独立巡检子节点，稍后执行并回传中枢'
+                        : 'Queued for isolated routine worker node');
+                } else {
+                    showNotice(isChineseLanguage(getCurrentLanguage())
+                        ? '派发失败，请稍后重试'
+                        : 'Could not queue isolated run. Please retry.');
+                }
+            }).catch(() => {
+                showNotice(isChineseLanguage(getCurrentLanguage())
+                    ? '派发失败，请稍后重试'
+                    : 'Could not queue isolated run. Please retry.');
+            });
+            return;
+        }
+        const applyLastRun = (list: ScheduledRoutine[]): ScheduledRoutine[] =>
+            list.map((item) => item.id === routine.id ? { ...item, lastRunAt: ts } : item);
+        void applyPerItemRoutineMutation(
+            (current) => ({ next: applyLastRun(current), changed: true }),
+            applyLastRun,
+        );
+        void sync.sendMessage(routine.sessionId, routine.prompt, {
+            source: 'chat',
+            displayText: `[定时巡检 · ${routine.title}] ${routine.prompt}`,
+            routineId: routine.id,
+        });
         showNotice(t('lmc.workspace.routinesTriggered'));
     };
 
@@ -533,7 +612,11 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                 return (
                                     <Pressable
                                         key={s.id}
-                                        onPress={() => setDraft({ ...draft, sessionId: s.id })}
+                                        onPress={() => setDraft({
+                                            ...draft,
+                                            sessionId: s.id,
+                                            ...(s.metadata?.sharedDevice ? { executionMode: 'direct' } : {}),
+                                        })}
                                         style={{
                                             paddingHorizontal: 10,
                                             paddingVertical: 6,
@@ -644,6 +727,70 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                         </View>
 
                         <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                            {isChineseLanguage(getCurrentLanguage()) ? '执行隔离与回传' : 'Execution & Hub Callback'}
+                        </Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                            {([
+                                { value: 'isolated_worker', label: isChineseLanguage(getCurrentLanguage()) ? '独立子节点 · 不打断主对话' : 'Isolated worker node' },
+                                { value: 'direct', label: isChineseLanguage(getCurrentLanguage()) ? '本会话直接执行' : 'Direct in session' },
+                            ] as const).map((opt) => {
+                                const disabledOpt = opt.value === 'isolated_worker' && Boolean(sessionMap.get(draft.sessionId)?.metadata?.sharedDevice);
+                                const active = draft.executionMode === opt.value && !disabledOpt;
+                                return (
+                                    <Pressable
+                                        key={opt.value}
+                                        testID={`routine-mode-${opt.value}`}
+                                        disabled={disabledOpt}
+                                        onPress={() => setDraft({ ...draft, executionMode: opt.value })}
+                                        style={{
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 6,
+                                            borderRadius: 8,
+                                            borderWidth: 1,
+                                            borderColor: active ? colors.brand : colors.border,
+                                            backgroundColor: active ? `${colors.brand}18` : theme.colors.surface,
+                                            opacity: disabledOpt ? 0.45 : 1,
+                                        }}
+                                    >
+                                        <Text style={{ fontSize: 12, color: active ? colors.brand : theme.colors.text, ...Typography.default('semiBold') }}>
+                                            {opt.label}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+                        {draft.executionMode === 'isolated_worker' && (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                {([
+                                    { value: 'always', label: isChineseLanguage(getCurrentLanguage()) ? '每次回传一行结论' : 'Report every run' },
+                                    { value: 'on_change_or_error', label: isChineseLanguage(getCurrentLanguage()) ? '仅异常/变化时回传' : 'On anomaly only' },
+                                    { value: 'never', label: isChineseLanguage(getCurrentLanguage()) ? '静默不回传' : 'Silent' },
+                                ] as const).map((opt) => {
+                                    const active = draft.reportToHub === opt.value;
+                                    return (
+                                        <Pressable
+                                            key={opt.value}
+                                            testID={`routine-report-${opt.value}`}
+                                            onPress={() => setDraft({ ...draft, reportToHub: opt.value })}
+                                            style={{
+                                                paddingHorizontal: 9,
+                                                paddingVertical: 5,
+                                                borderRadius: 999,
+                                                borderWidth: 1,
+                                                borderColor: active ? colors.brand : colors.border,
+                                                backgroundColor: active ? `${colors.brand}14` : theme.colors.surface,
+                                            }}
+                                        >
+                                            <Text style={{ fontSize: 12, color: active ? colors.brand : theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                                {opt.label}
+                                            </Text>
+                                        </Pressable>
+                                    );
+                                })}
+                            </View>
+                        )}
+
+                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                             {t('lmc.workspace.routinesPromptLabel')}
                         </Text>
                         <TextInput
@@ -747,11 +894,18 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                 </Pressable>
                             </View>
                             <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                {sessionName} · {formatRoutineScheduleSummary(routine)} · {t('lmc.workspace.routinesNextRun', { time: formatNextRunLabel(routine, now) })}
+                                {sessionName} · {routine.executionMode === 'isolated_worker'
+                                    ? (isChineseLanguage(getCurrentLanguage()) ? '独立子节点' : 'Isolated worker')
+                                    : (isChineseLanguage(getCurrentLanguage()) ? '本会话' : 'Direct')} · {formatRoutineScheduleSummary(routine)} · {t('lmc.workspace.routinesNextRun', { time: formatNextRunLabel(routine, now) })}
                             </Text>
                             <Text numberOfLines={2} style={{ fontSize: 13, color: theme.colors.text, ...Typography.default() }}>
                                 {routine.prompt}
                             </Text>
+                            {!!routine.lastSummary && (
+                                <Text numberOfLines={2} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                    {isChineseLanguage(getCurrentLanguage()) ? `上次结论：${routine.lastSummary}` : `Last summary: ${routine.lastSummary}`}
+                                </Text>
+                            )}
                             {routine.lastStatus === 'error' && !!routine.lastError && (
                                 <Text numberOfLines={1} style={{ fontSize: 11.5, color: theme.colors.status.error, ...Typography.default() }}>
                                     上次触发异常：{routine.lastError}

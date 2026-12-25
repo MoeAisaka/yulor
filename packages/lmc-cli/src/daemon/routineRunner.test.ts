@@ -1,8 +1,10 @@
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
-import { runRoutineTick, startSessionRoutineRunner } from './routineRunner';
+import { resolveIsolatedRoutineWorker, runRoutineTick, startSessionRoutineRunner, type IsolatedWorkerMetaLike } from './routineRunner';
 import {
+    buildIsolatedRoutineWorkerPrompt,
     deriveRoutineCoalesceKey,
+    hasPendingManualRoutineRun,
     isRoutinePendingInQueue,
     ROUTINES_KV_KEY,
     type KvClient,
@@ -483,5 +485,265 @@ describe('daemon routineRunner', () => {
         expect(isRoutinePendingInQueue([{ key: 'k2', preview: 'unrelated', coalesceKey: 'routine-title:Mirror Check' }], routine)).toBe(true);
         expect(isRoutinePendingInQueue([{ key: 'k3', preview: 'Inspect the encrypted payloads mirror state and verify checksums.' }], routine)).toBe(true);
         expect(isRoutinePendingInQueue([{ key: 'k4', preview: 'normal user prompt' }], routine)).toBe(false);
+    });
+
+    it('dispatches isolated_worker routines to a Hub-bound child worker, persists workerSessionId, and refuses remote hijack', async () => {
+        const kv = createMemoryKv();
+        const t0 = Date.UTC(2026, 11, 25, 10, 0, 0);
+        const routine: ScheduledRoutine = {
+            id: 'rt-iso-1',
+            title: '夜间蒸馏',
+            sessionId: 'hub-1',
+            prompt: '执行夜间脱敏蒸馏并校验结果',
+            scheduleKind: 'daily',
+            timeOfDay: '10:00',
+            timezone: 'UTC',
+            enabled: true,
+            executionMode: 'isolated_worker',
+            reportToHub: 'always',
+            lastRunAt: null,
+            lastBucket: null,
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [routine] }), -1);
+
+        // Non-owning host must never remotely steal an isolated_worker routine even past remoteFallbackDelayMs.
+        const dispatchRemote = vi.fn(async () => ({ delivered: true }));
+        const nonOwner = await runRoutineTick({
+            kv,
+            now: () => t0 + 60_000,
+            hasLocalSession: () => false,
+            dispatchLocal: async () => ({ delivered: true }),
+            dispatchRemote,
+        });
+        expect(nonOwner).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+        expect(dispatchRemote).not.toHaveBeenCalled();
+
+        // Owning host dispatches via dispatchIsolatedWorker and persists returned workerSessionId.
+        const dispatchLocal = vi.fn(async () => ({ delivered: true }));
+        const dispatchIsolatedWorker = vi.fn(async () => ({ delivered: true, workerSessionId: 'worker-iso-1' }));
+        const ownerRun = await runRoutineTick({
+            kv,
+            now: () => t0 + 65_000,
+            hasLocalSession: (sid) => sid === 'hub-1',
+            dispatchLocal,
+            dispatchIsolatedWorker,
+        });
+        expect(ownerRun).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
+        expect(dispatchLocal).not.toHaveBeenCalled();
+        expect(dispatchIsolatedWorker).toHaveBeenCalledTimes(1);
+
+        const saved = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value).routines[0];
+        expect(saved.workerSessionId).toBe('worker-iso-1');
+        expect(saved.lastStatus).toBe('ok');
+        expect(saved.runCount).toBe(1);
+    });
+
+    it('claims manual pendingRunAt once via CAS without burning scheduled runCount or lastBucket, even when disabled', async () => {
+        const kv = createMemoryKv();
+        const t0 = Date.UTC(2026, 11, 25, 11, 0, 0);
+        const routine: ScheduledRoutine = {
+            id: 'rt-manual-1',
+            title: '手动测试巡检',
+            sessionId: 'hub-1',
+            prompt: '检查集群状态',
+            scheduleKind: 'daily',
+            timeOfDay: '03:00',
+            timezone: 'UTC',
+            maxRuns: 3,
+            runCount: 1,
+            enabled: false,
+            executionMode: 'isolated_worker',
+            reportToHub: 'always',
+            lastBucket: 'daily:2026-12-25@03:00@UTC',
+            pendingRunAt: t0 - 2_000,
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [routine] }), -1);
+
+        expect(hasPendingManualRoutineRun(routine, t0)).toBe(true);
+        expect(hasPendingManualRoutineRun(routine, t0 + 11 * 60_000)).toBe(false);
+
+        const dispatchIsolatedWorker = vi.fn(async () => ({ delivered: true, workerSessionId: 'worker-manual-1' }));
+        const first = await runRoutineTick({
+            kv,
+            now: () => t0,
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+            dispatchIsolatedWorker,
+        });
+        expect(first).toEqual({ claimed: 1, dispatched: 1, errors: 0 });
+        expect(dispatchIsolatedWorker).toHaveBeenCalledTimes(1);
+
+        const saved = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value).routines[0];
+        expect(saved.pendingRunAt).toBeNull();
+        expect(saved.runCount).toBe(1);
+        expect(saved.lastBucket).toBe('daily:2026-12-25@03:00@UTC');
+        expect(saved.workerSessionId).toBe('worker-manual-1');
+
+        // Second tick must not re-fire
+        const second = await runRoutineTick({
+            kv,
+            now: () => t0 + 15_000,
+            hasLocalSession: () => true,
+            dispatchLocal: async () => ({ delivered: true }),
+            dispatchIsolatedWorker,
+        });
+        expect(second).toEqual({ claimed: 0, dispatched: 0, errors: 0 });
+    });
+
+    it('builds isolated routine worker prompts reflecting always, on_change_or_error, and never Hub callback policies', () => {
+        const base = { id: 'rt-p1', title: '巡检A', sessionId: 'hub-99', prompt: '检查日志' };
+        const alwaysPrompt = buildIsolatedRoutineWorkerPrompt(base);
+        expect(alwaysPrompt).toContain('hub-99');
+        expect(alwaysPrompt).toContain('每次必报');
+        expect(alwaysPrompt).toContain('send_to_session');
+        expect(alwaysPrompt).toContain('last_summary');
+        expect(alwaysPrompt).toContain('检查日志');
+
+        const anomalyPrompt = buildIsolatedRoutineWorkerPrompt({ ...base, reportToHub: 'on_change_or_error' });
+        expect(anomalyPrompt).toContain('仅当发现异常');
+        expect(anomalyPrompt).toContain('send_to_session');
+
+        const silentPrompt = buildIsolatedRoutineWorkerPrompt({ ...base, reportToHub: 'never' });
+        expect(silentPrompt).toContain('静默模式');
+        expect(silentPrompt).not.toContain('send_to_session');
+    });
+
+    it('records an explicit error instead of falling through to direct chat when dispatchIsolatedWorker is absent, and saves workerSessionId even on failed delivery', async () => {
+        const kv = createMemoryKv();
+        const t0 = Date.UTC(2026, 11, 25, 12, 0, 0);
+        const routine: ScheduledRoutine = {
+            id: 'rt-shared-iso',
+            title: '共享态隔离巡检',
+            sessionId: 'sess-shared-1',
+            prompt: '检查任务',
+            scheduleKind: 'daily',
+            timeOfDay: '12:00',
+            timezone: 'UTC',
+            enabled: true,
+            executionMode: 'isolated_worker',
+        };
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({ version: 1, routines: [routine] }), -1);
+
+        const dispatchLocal = vi.fn(async () => ({ delivered: true }));
+        const noIsoRunner = await runRoutineTick({
+            kv,
+            now: () => t0,
+            hasLocalSession: () => true,
+            dispatchLocal,
+        });
+        expect(noIsoRunner).toEqual({ claimed: 1, dispatched: 0, errors: 1 });
+        expect(dispatchLocal).not.toHaveBeenCalled();
+        const afterErr = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value).routines[0];
+        expect(afterErr.lastStatus).toBe('error');
+        expect(afterErr.lastError).toContain('Isolated child-worker execution is unavailable');
+
+        // Delivery fails after spawn -> returned workerSessionId is still persisted so next tick reuses it.
+        await kv.set(ROUTINES_KV_KEY, JSON.stringify({
+            version: 1,
+            routines: [{ ...routine, id: 'rt-save-worker', pendingRunAt: t0, lastBucket: 'daily:2026-12-25@12:00@UTC' }],
+        }), JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value) ? 2 : -1);
+        const failAfterSpawn = await runRoutineTick({
+            kv,
+            now: () => t0 + 1_000,
+            hasLocalSession: () => true,
+            dispatchLocal,
+            dispatchIsolatedWorker: async () => ({ delivered: false, workerSessionId: 'w-spawned-99', error: 'mail failed' }),
+        });
+        expect(failAfterSpawn).toEqual({ claimed: 1, dispatched: 0, errors: 1 });
+        const savedWorker = JSON.parse((await kv.get(ROUTINES_KV_KEY))!.value).routines[0];
+        expect(savedWorker.workerSessionId).toBe('w-spawned-99');
+        expect(savedWorker.lastStatus).toBe('error');
+    });
+
+    it('resolveIsolatedRoutineWorker reuses the same worker across spawn -> archive -> wake (missing local orchestration) -> third run via server metadata fallback', async () => {
+        const localMeta = new Map<string, IsolatedWorkerMetaLike>();
+        const serverMeta = new Map<string, IsolatedWorkerMetaLike>();
+        const live = new Set<string>(['hub-1']);
+        localMeta.set('hub-1', { path: '/repo/app', flavor: 'claude', modelMode: 'claude-opus-5-6', effortLevel: 'high', permissionMode: 'bypassPermissions' });
+        serverMeta.set('hub-1', { path: '/repo/app', flavor: 'claude', modelMode: 'claude-opus-5-6' });
+
+        let spawnCount = 0;
+        const spawnWorker = vi.fn(async (req: any) => {
+            spawnCount += 1;
+            const id = `w-${spawnCount}`;
+            live.add(id);
+            const born: IsolatedWorkerMetaLike = {
+                path: req.directory,
+                flavor: req.agent,
+                orchestration: { role: 'worker', hub: { sessionId: req.hubSessionId } },
+            };
+            localMeta.set(id, born);
+            serverMeta.set(id, born);
+            return { ok: true as const, sessionId: id };
+        });
+        const resumeWorker = vi.fn(async (sid: string) => {
+            live.add(sid);
+            // Simulate runner webhook overwriting local metadata without orchestration while server keeps it.
+            localMeta.set(sid, { path: '/repo/app', flavor: 'claude' });
+            return { ok: true as const, sessionId: sid };
+        });
+
+        const baseRoutine: ScheduledRoutine = {
+            id: 'rt-lifecycle',
+            title: '每日巡检',
+            sessionId: 'hub-1',
+            prompt: 'check',
+            scheduleKind: 'daily',
+            timeOfDay: '09:00',
+            enabled: true,
+            executionMode: 'isolated_worker',
+        };
+        const makeDeps = () => ({
+            isLive: (sid: string) => live.has(sid),
+            isSharedTracked: () => false,
+            getLocalMetadata: (sid: string) => localMeta.get(sid),
+            fetchServerMetadata: async (sid: string) => serverMeta.get(sid) ?? null,
+            defaultDirectory: '/fallback',
+            cliAvailability: { claude: true, agy: true, codex: true },
+            resumeWorker,
+            spawnWorker,
+        });
+
+        // Run 1: spawns w-1 bound to hub-1
+        const r1 = await resolveIsolatedRoutineWorker(baseRoutine, makeDeps());
+        expect(r1).toEqual({ ok: true, sessionId: 'w-1' });
+        expect(spawnWorker).toHaveBeenCalledTimes(1);
+
+        // Worker auto-archives (no longer live)
+        live.delete('w-1');
+        const routineWithWorker = { ...baseRoutine, workerSessionId: 'w-1' };
+
+        // Run 2: wakes w-1 (and webhook strips local orchestration)
+        const r2 = await resolveIsolatedRoutineWorker(routineWithWorker, makeDeps());
+        expect(r2).toEqual({ ok: true, sessionId: 'w-1' });
+        expect(resumeWorker).toHaveBeenCalledWith('w-1');
+        expect(spawnWorker).toHaveBeenCalledTimes(1);
+        expect(localMeta.get('w-1')?.orchestration).toBeUndefined();
+
+        // Run 3: w-1 still live (or archived again), local orchestration missing -> server metadata confirms hub-1 -> reuses w-1!
+        const r3 = await resolveIsolatedRoutineWorker(routineWithWorker, makeDeps());
+        expect(r3).toEqual({ ok: true, sessionId: 'w-1' });
+        expect(spawnWorker).toHaveBeenCalledTimes(1);
+
+        // Moving routine to a different Hub spawns a fresh w-2 bound to hub-2 (never reuses hub-1's w-1).
+        localMeta.set('hub-2', { path: '/repo/other', flavor: 'claude', modelMode: 'claude-opus-5-6', effortLevel: 'high', permissionMode: 'bypassPermissions' });
+        const r4 = await resolveIsolatedRoutineWorker({ ...routineWithWorker, sessionId: 'hub-2' }, {
+            ...makeDeps(),
+            // Claude unavailable -> fallback to agy must drop Claude model/effort/permissionMode.
+            cliAvailability: { claude: false, agy: true, codex: false },
+        });
+        expect(r4).toEqual({ ok: true, sessionId: 'w-2' });
+        expect(spawnWorker).toHaveBeenLastCalledWith({
+            directory: '/repo/other',
+            agent: 'agy',
+            permissionMode: 'yolo',
+            hubSessionId: 'hub-2',
+            title: '【巡检】每日巡检',
+        });
+
+        // DingTalk group Hub detected from server metadata is rejected BEFORE reusing any worker.
+        serverMeta.set('hub-group', { dingtalkBot: { mode: 'group' } });
+        const rGroup = await resolveIsolatedRoutineWorker({ ...routineWithWorker, sessionId: 'hub-group' }, makeDeps());
+        expect(rGroup.ok).toBe(false);
     });
 });

@@ -6,9 +6,12 @@ import { mergeMachineQuotaSnapshots, type AccountQuotaProvider } from 'lmc-wire'
 import { hasAccountQuotaSource, readDashboardQuota } from './accountQuota';
 import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
 import {
+    buildIsolatedRoutineWorkerPrompt,
     createHttpKvClient,
     dispatchPromptToLocalSession,
     evaluateRoutineDue,
+    fetchSessionMetadataFromServer,
+    hasPendingManualRoutineRun,
     isRoutineAlreadyQueuedOnLocalSession,
     mutateRoutinesWithCas,
     QUOTA_KV_KEY,
@@ -31,6 +34,8 @@ export interface RoutineTickDeps {
     now: () => number;
     hasLocalSession: (sessionId: string) => boolean;
     dispatchLocal: (routine: ScheduledRoutine) => Promise<{ delivered: boolean; error?: string }>;
+    /** Optional isolated Hub-bound child-worker dispatcher used when `routine.executionMode === 'isolated_worker'`. */
+    dispatchIsolatedWorker?: (routine: ScheduledRoutine) => Promise<{ delivered: boolean; workerSessionId?: string; error?: string }>;
     dispatchRemote?: (routine: ScheduledRoutine) => Promise<{ delivered: boolean; error?: string }>;
     /** Optional check whether the same routine already has a waiting copy in the target session's queue; when true, advances the bucket without stacking a duplicate or burning maxRuns. */
     isAlreadyQueued?: (routine: ScheduledRoutine) => Promise<boolean> | boolean;
@@ -50,22 +55,27 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
     const { routines } = await readRoutinesFromKv(deps.kv);
     if (!routines.length) return { claimed: 0, dispatched: 0, errors: 0 };
 
-    const candidates: Array<{ routine: ScheduledRoutine; bucket: string; local: boolean }> = [];
+    const candidates: Array<{ routine: ScheduledRoutine; bucket: string | null; manual: boolean; local: boolean }> = [];
     for (const routine of routines) {
         const due = evaluateRoutineDue(routine, nowMs);
-        if (!due) continue;
+        const manual = hasPendingManualRoutineRun(routine, nowMs);
+        if (!due && !manual) continue;
         const local = deps.hasLocalSession(routine.sessionId);
         if (!local) {
+            // Isolated child-worker routines must be spawned on the host owning the Hub session.
+            if (routine.executionMode === 'isolated_worker') continue;
             if (!deps.dispatchRemote) continue;
-            if (nowMs - due.dueAtMs < remoteDelayMs) continue;
+            const ageMs = due ? (nowMs - due.dueAtMs) : (routine.pendingRunAt ? nowMs - routine.pendingRunAt : 0);
+            if (ageMs < remoteDelayMs) continue;
         }
-        candidates.push({ routine, bucket: due.bucket, local });
+        candidates.push({ routine, bucket: due?.bucket ?? null, manual, local });
     }
     if (!candidates.length) return { claimed: 0, dispatched: 0, errors: 0 };
 
     const alreadyQueuedIds = new Set<string>();
     if (deps.isAlreadyQueued) {
         for (const c of candidates) {
+            if (c.manual) continue;
             try {
                 if (await deps.isAlreadyQueued(c.routine)) {
                     alreadyQueuedIds.add(c.routine.id);
@@ -78,35 +88,54 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
 
     const candidateMap = new Map(candidates.map(c => [c.routine.id, c]));
     const { result: claimedList } = await mutateRoutinesWithCas(deps.kv, (current) => {
-        const actuallyClaimed: Array<{ routine: ScheduledRoutine; bucket: string; local: boolean }> = [];
+        const actuallyClaimed: Array<{ routine: ScheduledRoutine; bucket: string | null; manual: boolean; local: boolean }> = [];
         let changed = false;
         const next = current.map((r) => {
             const candidate = candidateMap.get(r.id);
             if (!candidate) return r;
             // Re-check inside CAS mutator in case another daemon/browser claimed it first.
             const freshDue = evaluateRoutineDue(r, nowMs);
-            if (!freshDue || freshDue.bucket !== candidate.bucket) return r;
-            if (!candidate.local && nowMs - freshDue.dueAtMs < remoteDelayMs) return r;
+            const freshManual = hasPendingManualRoutineRun(r, nowMs);
+            const dueValid = Boolean(freshDue && candidate.bucket && freshDue.bucket === candidate.bucket);
+            const manualValid = Boolean(freshManual && candidate.manual);
+            if (!dueValid && !manualValid) return r;
+            if (!candidate.local) {
+                const ageMs = dueValid && freshDue
+                    ? (nowMs - freshDue.dueAtMs)
+                    : (r.pendingRunAt ? nowMs - r.pendingRunAt : 0);
+                if (ageMs < remoteDelayMs) return r;
+            }
             changed = true;
-            if (alreadyQueuedIds.has(r.id)) {
+            if (dueValid && !manualValid && alreadyQueuedIds.has(r.id)) {
                 // Advance bucket without dispatching a duplicate or consuming maxRuns while the previous trigger is still waiting in queue.
                 return {
                     ...r,
                     lastRunAt: nowMs,
-                    lastBucket: freshDue.bucket,
+                    lastBucket: freshDue!.bucket,
                 };
             }
-            actuallyClaimed.push({ routine: r, bucket: freshDue.bucket, local: candidate.local });
-            const nextRunCount = (r.runCount ?? 0) + 1;
-            const exhausted = typeof r.maxRuns === 'number' && r.maxRuns > 0 && nextRunCount >= r.maxRuns;
+            actuallyClaimed.push({ routine: r, bucket: dueValid ? freshDue!.bucket : null, manual: manualValid, local: candidate.local });
+            if (dueValid) {
+                const nextRunCount = (r.runCount ?? 0) + 1;
+                const exhausted = typeof r.maxRuns === 'number' && r.maxRuns > 0 && nextRunCount >= r.maxRuns;
+                return {
+                    ...r,
+                    runCount: nextRunCount,
+                    enabled: exhausted ? false : r.enabled,
+                    lastRunAt: nowMs,
+                    lastBucket: freshDue!.bucket,
+                    lastStatus: 'ok' as const,
+                    lastError: null,
+                    pendingRunAt: null,
+                };
+            }
+            // Explicit manual trigger: run once without bumping scheduled runCount or altering lastBucket.
             return {
                 ...r,
-                runCount: nextRunCount,
-                enabled: exhausted ? false : r.enabled,
                 lastRunAt: nowMs,
-                lastBucket: freshDue.bucket,
                 lastStatus: 'ok' as const,
                 lastError: null,
+                pendingRunAt: null,
             };
         });
         return { next, result: actuallyClaimed, changed };
@@ -118,9 +147,25 @@ export async function runRoutineTick(deps: RoutineTickDeps): Promise<{ claimed: 
     let errors = 0;
     for (const item of claimedList) {
         try {
-            const res = item.local
-                ? await deps.dispatchLocal(item.routine)
-                : await deps.dispatchRemote!(item.routine);
+            let res: { delivered: boolean; workerSessionId?: string; error?: string };
+            if (item.local && item.routine.executionMode === 'isolated_worker') {
+                if (deps.dispatchIsolatedWorker) {
+                    res = await deps.dispatchIsolatedWorker(item.routine);
+                    // Persist spawned workerSessionId even if initial message delivery failed so the next tick reuses it.
+                    if (res.workerSessionId && res.workerSessionId !== item.routine.workerSessionId) {
+                        await recordRoutineWorkerSession(deps.kv, item.routine.id, res.workerSessionId);
+                    }
+                } else {
+                    res = {
+                        delivered: false,
+                        error: 'Isolated child-worker execution is unavailable in this session runtime; switch routine to direct mode',
+                    };
+                }
+            } else if (item.local) {
+                res = await deps.dispatchLocal(item.routine);
+            } else {
+                res = await deps.dispatchRemote!(item.routine);
+            }
             if (res.delivered) {
                 dispatched++;
             } else {
@@ -147,9 +192,140 @@ async function markRoutineError(kv: KvClient, routineId: string, errorMessage: s
     })).catch(() => {});
 }
 
+async function recordRoutineWorkerSession(kv: KvClient, routineId: string, workerSessionId: string): Promise<void> {
+    await mutateRoutinesWithCas(kv, (current) => ({
+        next: current.map(r => (r.id === routineId ? { ...r, workerSessionId } : r)),
+        result: null,
+    })).catch(() => {});
+}
+
+export interface IsolatedWorkerMetaLike {
+    path?: string;
+    flavor?: string;
+    modelMode?: string;
+    effortLevel?: string;
+    permissionMode?: string;
+    sharedDevice?: unknown;
+    dingtalkBot?: { mode?: string };
+    orchestration?: { role?: string; hub?: { sessionId?: string } };
+}
+
+export interface ResolveIsolatedWorkerDeps {
+    isLive: (sessionId: string) => boolean;
+    isSharedTracked: (sessionId: string) => boolean;
+    getLocalMetadata: (sessionId: string) => IsolatedWorkerMetaLike | undefined;
+    fetchServerMetadata?: (sessionId: string) => Promise<IsolatedWorkerMetaLike | null>;
+    defaultDirectory: string;
+    cliAvailability?: Partial<Record<'claude' | 'codex' | 'agy', boolean>>;
+    resumeWorker: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error?: string }>;
+    spawnWorker: (req: {
+        directory: string;
+        agent: 'claude' | 'codex' | 'agy';
+        modelMode?: string;
+        effortLevel?: string;
+        permissionMode: string;
+        hubSessionId: string;
+        title: string;
+    }) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>;
+}
+
+function isHubBindingMatch(meta: IsolatedWorkerMetaLike | null | undefined, hubSessionId: string): boolean {
+    return meta?.orchestration?.role === 'worker' && meta.orchestration.hub?.sessionId === hubSessionId;
+}
+
+function isDisallowedIsolatedHubMeta(meta: IsolatedWorkerMetaLike | null | undefined): boolean {
+    return Boolean(meta?.sharedDevice || meta?.dingtalkBot?.mode === 'group');
+}
+
+/**
+ * Resolves (reuses live, wakes archived, or spawns fresh) a Hub-bound isolated
+ * child worker for a scheduled routine. Always validates the target Hub first
+ * (consulting server metadata when local metadata may lack server-set flags)
+ * and falls back to server metadata for worker->Hub verification so resumed
+ * workers whose local webhook omitted `orchestration` are still reused.
+ */
+export async function resolveIsolatedRoutineWorker(
+    routine: ScheduledRoutine,
+    deps: ResolveIsolatedWorkerDeps,
+): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
+    const localHubMeta = deps.getLocalMetadata(routine.sessionId);
+    if (deps.isSharedTracked(routine.sessionId) || isDisallowedIsolatedHubMeta(localHubMeta)) {
+        return { ok: false, error: 'Isolated worker routines are not allowed for shared or read-only group sessions' };
+    }
+    const serverHubMeta = deps.fetchServerMetadata
+        ? await deps.fetchServerMetadata(routine.sessionId).catch(() => null)
+        : null;
+    if (isDisallowedIsolatedHubMeta(serverHubMeta)) {
+        return { ok: false, error: 'Isolated worker routines are not allowed for shared or read-only group sessions' };
+    }
+    const hubMeta: IsolatedWorkerMetaLike | undefined = localHubMeta ?? serverHubMeta ?? undefined;
+
+    const existingWorkerId = routine.workerSessionId?.trim();
+    if (existingWorkerId) {
+        const localWorkerMeta = deps.getLocalMetadata(existingWorkerId);
+        let matchesCurrentHub = isHubBindingMatch(localWorkerMeta, routine.sessionId);
+        if (!matchesCurrentHub && !localWorkerMeta?.orchestration && deps.fetchServerMetadata) {
+            const serverWorkerMeta = await deps.fetchServerMetadata(existingWorkerId).catch(() => null);
+            matchesCurrentHub = isHubBindingMatch(serverWorkerMeta, routine.sessionId);
+        }
+        if (matchesCurrentHub) {
+            if (deps.isLive(existingWorkerId)) {
+                return { ok: true, sessionId: existingWorkerId };
+            }
+            const woke = await deps.resumeWorker(existingWorkerId).catch(() => null);
+            if (woke?.ok && woke.sessionId) {
+                return { ok: true, sessionId: woke.sessionId };
+            }
+        }
+    }
+
+    const directory = (hubMeta?.path && typeof hubMeta.path === 'string' && hubMeta.path.trim())
+        ? hubMeta.path.trim()
+        : deps.defaultDirectory;
+    const flavorRaw = (hubMeta?.flavor || '').toLowerCase();
+    const preferredAgent: 'claude' | 'codex' | 'agy' =
+        flavorRaw === 'agy' || flavorRaw === 'gemini' || flavorRaw === 'antigravity'
+            ? 'agy'
+            : flavorRaw === 'codex'
+                ? 'codex'
+                : flavorRaw === 'claude'
+                    ? 'claude'
+                    : deps.cliAvailability?.agy
+                        ? 'agy'
+                        : deps.cliAvailability?.claude
+                            ? 'claude'
+                            : 'codex';
+    const agent: 'claude' | 'codex' | 'agy' = deps.cliAvailability?.[preferredAgent]
+        ? preferredAgent
+        : (['agy', 'claude', 'codex'] as const).find((eng) => deps.cliAvailability?.[eng]) ?? preferredAgent;
+    const sameEngine = agent === preferredAgent;
+    const modelMode = sameEngine && typeof hubMeta?.modelMode === 'string' && hubMeta.modelMode && hubMeta.modelMode !== 'default'
+        ? hubMeta.modelMode
+        : undefined;
+    const effortLevel = sameEngine && typeof hubMeta?.effortLevel === 'string' && hubMeta.effortLevel && hubMeta.effortLevel !== 'default'
+        ? hubMeta.effortLevel
+        : undefined;
+    const permissionMode = sameEngine && typeof hubMeta?.permissionMode === 'string' && hubMeta.permissionMode
+        ? hubMeta.permissionMode
+        : (agent === 'claude' ? 'bypassPermissions' : 'yolo');
+
+    return await deps.spawnWorker({
+        directory,
+        agent,
+        ...(modelMode ? { modelMode } : {}),
+        ...(effortLevel ? { effortLevel } : {}),
+        permissionMode,
+        hubSessionId: routine.sessionId,
+        title: `【巡检】${routine.title}`.slice(0, 80),
+    });
+}
+
+export { fetchSessionMetadataFromServer };
+
 export function startDaemonRoutineRunner(opts: {
     token: string;
     getLiveSessionIds: () => string[];
+    resolveIsolatedWorker?: (routine: ScheduledRoutine) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>;
     serverUrl?: string;
 }): () => void {
     const base = (opts.serverUrl ?? configuration.serverUrl).replace(/\/$/, '');
@@ -170,11 +346,60 @@ export function startDaemonRoutineRunner(opts: {
                 now: () => Date.now(),
                 hasLocalSession: (sessionId) => Boolean(persisted[sessionId]?.encryptionKey),
                 isAlreadyQueued: async (routine) => {
-                    if (!persisted[routine.sessionId]?.encryptionKey) return false;
-                    return await isRoutineAlreadyQueuedOnLocalSession(opts.token, routine.sessionId, routine, base);
+                    const targetSessionId = routine.executionMode === 'isolated_worker'
+                        ? routine.workerSessionId
+                        : routine.sessionId;
+                    if (!targetSessionId || !persisted[targetSessionId]?.encryptionKey) return false;
+                    return await isRoutineAlreadyQueuedOnLocalSession(opts.token, targetSessionId, routine, base);
                 },
                 dispatchLocal: (routine) =>
                     dispatchPromptToLocalSession(opts.token, routine.sessionId, routine.prompt, routine.title, base, { routineId: routine.id }),
+                dispatchIsolatedWorker: opts.resolveIsolatedWorker
+                    ? async (routine) => {
+                        const resolved = await opts.resolveIsolatedWorker!(routine);
+                        if (!resolved.ok) {
+                            return { delivered: false, error: resolved.error };
+                        }
+                        const workerId = resolved.sessionId;
+                        const wrappedPrompt = buildIsolatedRoutineWorkerPrompt(routine);
+                        const tryLocalDispatch = async (): Promise<{ delivered: boolean; error?: string }> => {
+                            try {
+                                const r = await dispatchPromptToLocalSession(opts.token, workerId, wrappedPrompt, routine.title, base, { routineId: routine.id });
+                                return r.delivered ? { delivered: true } : { delivered: false, error: r.reason };
+                            } catch (err) {
+                                return { delivered: false, error: err instanceof Error ? err.message : String(err) };
+                            }
+                        };
+                        // Wait briefly for a freshly spawned worker to persist its encryption key.
+                        let localRes = await tryLocalDispatch();
+                        for (let attempt = 0; !localRes.delivered && attempt < 4; attempt++) {
+                            await new Promise((r) => setTimeout(r, 350));
+                            localRes = await tryLocalDispatch();
+                        }
+                        if (localRes.delivered) {
+                            return { delivered: true, workerSessionId: workerId };
+                        }
+                        // Fallback via Agent Mail from the Hub session if the worker key is not on disk yet.
+                        try {
+                            const mail = new AgentMailClient(opts.token, routine.sessionId);
+                            const sent = await mail.send(
+                                workerId,
+                                wrappedPrompt,
+                                1,
+                                { kind: 'routine', routineTitle: routine.title, routineId: routine.id },
+                            );
+                            return sent.ok
+                                ? { delivered: true, workerSessionId: workerId }
+                                : { delivered: false, workerSessionId: workerId, error: sent.error || localRes.error };
+                        } catch (err) {
+                            return {
+                                delivered: false,
+                                workerSessionId: workerId,
+                                error: err instanceof Error ? err.message : (localRes.error || String(err)),
+                            };
+                        }
+                    }
+                    : undefined,
                 dispatchRemote: senderSessionId
                     ? async (routine) => {
                         if (routine.sessionId === senderSessionId) {

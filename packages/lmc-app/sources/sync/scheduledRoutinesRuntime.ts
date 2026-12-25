@@ -54,6 +54,9 @@ export function useScheduledRoutinesRuntime(): void {
                 }> = [];
 
                 for (const routine of routines) {
+                    // Isolated Hub child-worker routines are owned by the device daemon so browser tabs
+                    // never bypass isolation and inject raw routine prompts into the Hub chat transcript.
+                    if (routine.executionMode === 'isolated_worker') continue;
                     const bucket = evaluateRoutineDueBucket(routine, now);
                     if (!bucket) continue;
                     const targetSession = state.sessions[routine.sessionId];
