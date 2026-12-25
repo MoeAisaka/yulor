@@ -1,0 +1,174 @@
+import * as React from 'react';
+import { ActivityIndicator, Image, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import type { BriefingIssue } from '@/sync/apiBriefings';
+import { composeBriefingAsk, formatIssueNumber, neighbourIssue, readerImageWidth, type ReaderZoom } from '@/utils/lmc/briefingsViewModel';
+import { markRead } from './briefingsStore';
+import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
+import { IssueCover } from './IssueCover';
+import { AskCapsule, LoungeButton } from './loungeControls';
+import { KpiGrid } from './LoungeSections';
+import { isWeb, isZh, serif, useBriefingImage, useLoungePalette, webStyle } from './loungeTheme';
+import { useExecutiveAsk } from './useExecutiveAsk';
+
+const BAR = 60;
+
+/** One issue, full screen. Left and right turn to the neighbouring issues, Escape closes. */
+export const BriefingReaderModal = React.memo(function BriefingReaderModal({ issue, issues, active, onTurn, onClose }: {
+    issue: BriefingIssue;
+    /** Shelf order, newest first. */
+    issues: BriefingIssue[];
+    /** False while another screen covers this one, so it stops listening to the keyboard. */
+    active: boolean;
+    onTurn: (issue: BriefingIssue) => void;
+    onClose: () => void;
+}) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const { width, height } = useWindowDimensions();
+    const insets = useSafeAreaInsets();
+    const roomy = width >= 900;
+    const [zoom, setZoom] = React.useState<ReaderZoom>('fit');
+    const [asking, setAsking] = React.useState(false);
+    const { ask, pending } = useExecutiveAsk();
+    const image = useBriefingImage(issue.fullImageUrl ?? issue.coverImageUrl);
+    const newer = neighbourIssue(issues, issue.id, -1);
+    const older = neighbourIssue(issues, issue.id, 1);
+    const number = formatIssueNumber(issue.issueNumber);
+    const stageRef = React.useRef<View>(null);
+
+    React.useEffect(() => { if (active) void markRead(issue); }, [issue.id, active]);
+    React.useEffect(() => {
+        setAsking(false);
+        const stage = stageRef.current as unknown as HTMLElement | null;
+        if (isWeb && stage) stage.scrollTop = 0;
+    }, [issue.id]);
+
+    React.useEffect(() => {
+        if (!isWeb || !active) return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+            const typing = event.target instanceof HTMLElement && (event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName));
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                if (asking) setAsking(false); else onClose();
+            } else if (!typing && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+                const next = event.key === 'ArrowLeft' ? newer : older;
+                if (!next) return;
+                event.preventDefault();
+                onTurn(next);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown, true);
+        return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [active, asking, newer, older, onClose, onTurn]);
+
+    const gutter = roomy ? 88 : 12;
+    const imageWidth = readerImageWidth(zoom, width - gutter * 2, image.width);
+    const zooms: Array<{ value: ReaderZoom; label: string }> = [{ value: 'fit', label: zh ? '适配宽度' : 'Fit width' }, { value: '100', label: '100%' }, { value: '130', label: '130%' }];
+    const page = image.state === 'ready' && image.src ? (
+        <Image source={{ uri: image.src }} accessibilityLabel={`${number} ${issue.title}`} testID="reader-image"
+            style={[{ width: imageWidth, height: Math.round((imageWidth * image.height) / image.width) }, webStyle({ boxShadow: c.dark ? '0 24px 60px rgba(0,0,0,.5)' : '0 1px 3px rgba(24,24,27,.12), 0 24px 60px rgba(24,24,27,.14)' })]} />
+    ) : image.state === 'loading' ? (
+        <View style={{ height: height * 0.6, width: width - gutter * 2, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={c.sub} /></View>
+    ) : <TypeEdition issue={issue} width={Math.min(760, width - gutter * 2)} failed={image.state === 'failed'} />;
+    const zoomControl = image.state === 'ready' ? (
+        <View testID="reader-zoom" style={{ flexDirection: 'row', gap: 2, padding: 3, borderRadius: 19, backgroundColor: c.soft }}>
+            {zooms.map((item) => {
+                const selected = zoom === item.value;
+                return (
+                    <Pressable key={item.value} testID={`reader-zoom-${item.value}`} accessibilityRole="button" accessibilityState={{ selected }} onPress={() => setZoom(item.value)}
+                        style={{ height: 32, borderRadius: 16, paddingHorizontal: 13, justifyContent: 'center', backgroundColor: selected ? c.paper : 'transparent' }}>
+                        <Text style={{ fontSize: 13, lineHeight: 18, color: selected ? c.ink : c.sub, ...Typography.default(selected ? 'semiBold' : 'regular') }}>{item.label}</Text>
+                    </Pressable>
+                );
+            })}
+        </View>
+    ) : null;
+
+    return (
+        <View testID="briefing-reader" role="dialog" aria-label={`${number} ${issue.title}`} style={{ flex: 1, backgroundColor: c.dark ? c.band : c.canvas, paddingTop: insets.top }}>
+            <View style={{ height: BAR, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: roomy ? 24 : 10, borderBottomWidth: 1, borderBottomColor: c.line, backgroundColor: c.canvas }}>
+                <RoundButton testID="reader-close" icon="close" label={zh ? '关闭' : 'Close'} onPress={onClose} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text numberOfLines={roomy ? 1 : 2} style={{ fontSize: roomy ? 16 : 14, lineHeight: roomy ? 22 : 18, color: c.ink, ...serif }}>{issue.title}</Text>
+                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{number} · {issue.periodLabel}</Text>
+                </View>
+                {roomy ? zoomControl : null}
+                {roomy && canDownloadBriefing(issue) ? <LoungeButton testID="reader-download" icon="download-outline" label={zh ? '下载原图' : 'Download'} onPress={() => void downloadBriefing(issue)} /> : null}
+                <LoungeButton testID="reader-ask" kind="primary" size={38} label={zh ? (roomy ? '就本期追问' : '追问') : 'Ask'} onPress={() => setAsking((value) => !value)} />
+            </View>
+            {roomy ? null : (
+                <View style={{ height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 2, borderBottomWidth: 1, borderBottomColor: c.line }}>
+                    {newer ? <TurnButton issue={newer} newer onTurn={onTurn} /> : null}
+                    {zoomControl}
+                    {canDownloadBriefing(issue) ? <RoundButton testID="reader-download" icon="download-outline" label={zh ? '下载原图' : 'Download'} onPress={() => void downloadBriefing(issue)} /> : null}
+                    {older ? <TurnButton issue={older} onTurn={onTurn} /> : null}
+                </View>
+            )}
+            <View style={{ flex: 1, minHeight: 0 }}>
+                {isWeb ? (
+                    <View ref={stageRef} testID="reader-stage" style={[{ flex: 1 }, webStyle({ overflow: 'auto' })]}>
+                        <View style={[{ alignSelf: 'flex-start', minWidth: '100%', flexShrink: 0, alignItems: 'center', paddingHorizontal: gutter, paddingTop: 28, paddingBottom: 120 }, webStyle({ width: 'max-content' })]}>{page}</View>
+                    </View>
+                ) : <ScrollView contentContainerStyle={{ paddingVertical: 24 }}><ScrollView horizontal contentContainerStyle={{ minWidth: width, justifyContent: 'center' }}>{page}</ScrollView></ScrollView>}
+                {roomy && newer ? <View style={{ position: 'absolute', left: 22, top: '46%' }}><TurnButton raised issue={newer} newer onTurn={onTurn} /></View> : null}
+                {roomy && older ? <View style={{ position: 'absolute', right: 22, top: '46%' }}><TurnButton raised issue={older} onTurn={onTurn} /></View> : null}
+                {asking ? (
+                    <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: Math.max(24, insets.bottom + 12), alignItems: 'center', paddingHorizontal: 16 }}>
+                        <View style={{ width: '100%', maxWidth: 680 }}>
+                            <AskCapsule testID="reader-ask-input" autoFocus busy={pending !== null} placeholder={zh ? `关于 ${number}，想了解什么？` : `What about ${number}?`} onAsk={(question) => ask(composeBriefingAsk(question, issue, zh), 'reader')} />
+                        </View>
+                    </View>
+                ) : null}
+            </View>
+        </View>
+    );
+});
+
+function TurnButton({ issue, newer = false, raised, onTurn }: { issue: BriefingIssue; newer?: boolean; raised?: boolean; onTurn: (issue: BriefingIssue) => void }) {
+    const number = formatIssueNumber(issue.issueNumber);
+    const label = isZh() ? `${newer ? '上一本' : '下一本'} ${number}` : `${newer ? 'Newer' : 'Older'}, ${number}`;
+    return <RoundButton raised={raised} testID={newer ? 'reader-newer' : 'reader-older'} icon={newer ? 'chevron-back' : 'chevron-forward'} label={label} onPress={() => onTurn(issue)} />;
+}
+
+function RoundButton({ icon, label, onPress, testID, raised }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void; testID: string; raised?: boolean }) {
+    const c = useLoungePalette();
+    return (
+        <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} tooltip={label} onPress={onPress}
+            style={({ pressed }) => [{ width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.7 : 1 },
+                raised ? { backgroundColor: c.paper, borderWidth: 1, borderColor: c.line, ...webStyle({ boxShadow: '0 6px 18px rgba(0,0,0,.14)' }) } : null]}>
+            <Ionicons name={icon} size={21} color={c.ink} />
+        </Pressable>
+    );
+}
+
+/** The issue in type, when it has no picture or the picture cannot be loaded. */
+function TypeEdition({ issue, width, failed }: { issue: BriefingIssue; width: number; failed: boolean }) {
+    const c = useLoungePalette();
+    const side = width >= 640;
+    return (
+        <View testID="reader-type-edition" style={{ width, gap: 28 }}>
+            {failed ? <Text style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{isZh() ? '原图暂时打不开，先看文字版。' : 'The page image is unavailable. Here is the text edition.'}</Text> : null}
+            <View style={{ flexDirection: side ? 'row' : 'column', alignItems: 'center', gap: 36 }}>
+                <IssueCover issue={issue} width={side ? 240 : 200} raised />
+                <View style={{ flex: side ? 1 : undefined, minWidth: 0, gap: 10 }}>
+                    <Text style={{ fontSize: 34, lineHeight: 46, color: c.ink, ...serif }}>{issue.title}</Text>
+                    {issue.subtitle ? <Text style={{ fontSize: 16, lineHeight: 26, color: c.sub }}>{issue.subtitle}</Text> : null}
+                </View>
+            </View>
+            {issue.kpis.length > 0 ? <KpiGrid kpis={issue.kpis} columns={2} /> : null}
+            {issue.highlights.map((item) => (
+                <View key={item.id} style={{ gap: 4 }}>
+                    <Text style={{ fontSize: 17, lineHeight: 26, color: c.ink, ...Typography.default('semiBold') }}>{item.title}</Text>
+                    <Text style={{ fontSize: 14, lineHeight: 23, color: c.sub }}>{item.summary}</Text>
+                </View>
+            ))}
+        </View>
+    );
+}

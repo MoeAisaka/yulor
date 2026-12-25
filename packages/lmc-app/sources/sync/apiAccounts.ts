@@ -69,6 +69,8 @@ export type EffectiveMemberPolicy = {
     clusterAccess?: MemberClusterAccess;
     /** Older servers omit it; treat a missing value as both robots off. */
     dingtalkBotAccess?: MemberDingtalkBotAccess;
+    /** Admin-granted Executive Briefing Room landing & shelf (default false). */
+    executiveBriefing?: boolean;
     departmentOverrideId?: string | null;
     /** Role Profile the member is bound to. Absent on older servers. */
     roleProfileId?: string | null;
@@ -80,6 +82,7 @@ export type MemberGovernancePolicyPatch = {
     modelPolicy?: MemberModelPolicy;
     clusterAccess?: MemberClusterAccess;
     dingtalkBotAccess?: Partial<MemberDingtalkBotAccess>;
+    executiveBriefing?: boolean;
     /** Omit to keep the binding; null removes it. */
     roleProfileId?: string | null;
 };

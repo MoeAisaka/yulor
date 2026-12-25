@@ -1,0 +1,243 @@
+/**
+ * Pure rules behind the executive lounge: greeting, issue ordering and filtering, reader zoom,
+ * the words sent to a chat, and the publisher form. No React, storage or network here.
+ */
+import type {
+    BriefingAdoption, BriefingDigitalStaff, BriefingHighlight, BriefingIssue, BriefingIssueStatus, BriefingIssueUpsertInput, BriefingKpi, BriefingProductionLine,
+} from '@/sync/apiBriefings';
+
+export const BRIEFING_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export const BRIEFING_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
+
+/** The lounge and its reader, but not a route that merely starts with the same letters. */
+export function isBriefingsPath(pathname: string | null | undefined): boolean {
+    return /^\/briefings(?:\/|$)/.test(pathname ?? '');
+}
+
+/** Null until the account is known, so nobody lands on the wrong page and is moved again. */
+export function resolveLandingRoute(input: { ready: boolean; accountLoaded: boolean; executiveBriefing: boolean; waitedOut?: boolean }): '/briefings' | '/new' | null {
+    if (!input.ready) return null;
+    if (!input.accountLoaded) return input.waitedOut ? '/new' : null;
+    return input.executiveBriefing ? '/briefings' : '/new';
+}
+
+export function loungeGreeting(hour: number, zh: boolean): string {
+    if (hour < 5 || hour >= 23) return zh ? '夜深了' : 'Good evening';
+    if (hour < 11) return zh ? '早上好' : 'Good morning';
+    if (hour < 13) return zh ? '中午好' : 'Good afternoon';
+    if (hour < 18) return zh ? '下午好' : 'Good afternoon';
+    return zh ? '晚上好' : 'Good evening';
+}
+
+/** A bare number gets the masthead's "NO."; anything the editor already wrote out stays as written. */
+export function formatIssueNumber(issueNumber: string): string {
+    const text = issueNumber.trim();
+    return /^\d+$/.test(text) ? `NO. ${text}` : text;
+}
+
+const issueTime = (issue: BriefingIssue) => issue.publishedAt ?? issue.createdAt;
+
+/** What readers see: published only, newest first. */
+export function shelfIssues(issues: readonly BriefingIssue[]): BriefingIssue[] {
+    return issues.filter((issue) => issue.status === 'published').sort((a, b) => issueTime(b) - issueTime(a));
+}
+
+export interface IssueMonth { key: string; label: string }
+
+function monthKey(issue: BriefingIssue): string {
+    const date = new Date(issueTime(issue));
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function issueMonths(issues: readonly BriefingIssue[], zh: boolean): IssueMonth[] {
+    return [...new Set(issues.map(monthKey))].sort().reverse().map((key) => {
+        const [year, month] = key.split('-');
+        return { key, label: zh ? `${year} 年 ${Number(month)} 月` : `${year}-${month}` };
+    });
+}
+
+export function filterIssues(issues: readonly BriefingIssue[], query: string, month: string | null): BriefingIssue[] {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return issues.filter((issue) => {
+        if (month && monthKey(issue) !== month) return false;
+        const text = [formatIssueNumber(issue.issueNumber), issue.periodLabel, issue.title, issue.subtitle, issue.kicker].filter(Boolean).join(' ').toLowerCase();
+        return words.every((word) => text.includes(word));
+    });
+}
+
+/** Shelf order runs newest to oldest, so 1 turns to the older neighbour and -1 to the newer one. */
+export function neighbourIssue(issues: readonly BriefingIssue[], id: string, step: 1 | -1): BriefingIssue | null {
+    const index = issues.findIndex((issue) => issue.id === id);
+    return index < 0 ? null : issues[index + step] ?? null;
+}
+
+export function staffOnDuty(staff: readonly BriefingDigitalStaff[]): number {
+    return staff.filter((member) => member.status === 'active').length;
+}
+
+export function staffStatusLabel(status: BriefingDigitalStaff['status'], zh: boolean): string {
+    if (status === 'active') return zh ? '值守中' : 'On duty';
+    if (status === 'scheduled') return zh ? '已排班' : 'Scheduled';
+    return zh ? '待命' : 'Standby';
+}
+
+/** Columns for the duty wall and the shelf at a given content width. */
+export function wallColumns(width: number): 1 | 2 | 4 {
+    return width >= 960 ? 4 : width >= 560 ? 2 : 1;
+}
+
+export function clampPercent(value: number): number {
+    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+}
+
+export function adoptionRate(adoption: BriefingAdoption): number {
+    return adoption.totalUsers > 0 ? Math.round(clampPercent((adoption.activeUsers / adoption.totalUsers) * 100)) : 0;
+}
+
+// ---- Reader -----------------------------------------------------------------------------------
+
+export type ReaderZoom = 'fit' | '100' | '130';
+
+/** `fit` follows the window up to a comfortable page width; the others are the picture's own size. */
+export function readerImageWidth(zoom: ReaderZoom, stageWidth: number, naturalWidth: number): number {
+    if (zoom === 'fit') return Math.max(1, Math.round(Math.min(stageWidth, 1080)));
+    return Math.max(1, Math.round(naturalWidth * (zoom === '130' ? 1.3 : 1)));
+}
+
+export function briefingDownloadName(issue: Pick<BriefingIssue, 'issueNumber' | 'title'>, mimeType: string | null): string {
+    const extension = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
+    const name = `${formatIssueNumber(issue.issueNumber)} ${issue.title}`.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return `${name || 'briefing'}.${extension}`;
+}
+
+// ---- Asking -----------------------------------------------------------------------------------
+
+/**
+ * The question first, then the facts the issue states, because the assistant cannot see the page
+ * the reader is looking at.
+ */
+export function composeBriefingAsk(question: string, issue: BriefingIssue | null, zh: boolean, about?: string): string {
+    const text = question.trim();
+    if (!issue) return text;
+    const metric = (item: BriefingKpi) => `- ${item.label}${zh ? '：' : ': '}${item.value}${item.unit ? ` ${item.unit}` : ''}${item.sub ? ` (${item.sub})` : ''}`;
+    return [
+        text,
+        '',
+        zh ? `参考：${formatIssueNumber(issue.issueNumber)}《${issue.title}》，${issue.periodLabel}` : `Context: ${formatIssueNumber(issue.issueNumber)} "${issue.title}", ${issue.periodLabel}`,
+        ...(about ? [`- ${about}`] : issue.kpis.map(metric)),
+    ].join('\n').trim();
+}
+
+export function staffAsk(member: BriefingDigitalStaff, zh: boolean): { question: string; about: string } {
+    const metric = `${member.metricValue}${member.metricUnit ? ` ${member.metricUnit}` : ''}`;
+    return {
+        question: member.askPrompt?.trim() || (zh ? `${member.name}最近在做什么？有哪些进展和需要我关注的事？` : `What has ${member.name} been working on, and what needs my attention?`),
+        about: zh ? `${member.name}（${member.role}）：${member.duty}，${metric}` : `${member.name} (${member.role}): ${member.duty}, ${metric}`,
+    };
+}
+
+export function highlightAsk(highlight: BriefingHighlight, zh: boolean): { question: string; about: string } {
+    return {
+        question: highlight.askPrompt?.trim() || (zh ? `「${highlight.title}」具体是怎么做到的？还能推广到哪些场景？` : `How did "${highlight.title}" work, and where else could it apply?`),
+        about: zh ? `${highlight.title}（${highlight.impactTag}）：${highlight.summary}` : `${highlight.title} (${highlight.impactTag}): ${highlight.summary}`,
+    };
+}
+
+/** Keeps words the person had already typed on the new-session page when a question has to go there. */
+export function mergeDraftInput(question: string, existing: string): string {
+    const kept = existing.trim();
+    return !kept || question.includes(kept) ? question : `${question}\n\n${kept}`;
+}
+
+// ---- Publisher --------------------------------------------------------------------------------
+
+export function briefingImageProblem(file: { type: string; size: number }): 'type' | 'size' | null {
+    if (!BRIEFING_IMAGE_MIMES.includes(file.type as (typeof BRIEFING_IMAGE_MIMES)[number])) return 'type';
+    return file.size > BRIEFING_IMAGE_MAX_BYTES ? 'size' : null;
+}
+
+export interface BriefingForm {
+    id: string | null;
+    issueNumber: string;
+    periodLabel: string;
+    title: string;
+    subtitle: string;
+    kicker: string;
+    editionTag: string;
+    coverImageFile: string | null;
+    fullImageFile: string | null;
+    kpis: BriefingKpi[];
+    /** One prompt per line. */
+    askPrompts: string;
+    /** Production line, staff, highlights and adoption, edited as JSON. */
+    sections: string;
+}
+
+interface BriefingSections {
+    productionLine: BriefingProductionLine | null;
+    digitalStaff: Array<Omit<BriefingDigitalStaff, 'avatarUrl'>>;
+    highlights: BriefingHighlight[];
+    adoption: BriefingAdoption | null;
+}
+
+const SECTION_KEYS = ['productionLine', 'digitalStaff', 'highlights', 'adoption'] as const;
+
+export function briefingForm(issue: BriefingIssue | null): BriefingForm {
+    const sections: BriefingSections = {
+        productionLine: issue?.productionLine ?? null,
+        // The picture's address is worked out by the server and is refused when sent back.
+        digitalStaff: (issue?.digitalStaff ?? []).map(({ avatarUrl: _avatarUrl, ...member }) => member),
+        highlights: issue?.highlights ?? [],
+        adoption: issue?.adoption ?? null,
+    };
+    return {
+        id: issue?.id ?? null,
+        issueNumber: issue?.issueNumber ?? '',
+        periodLabel: issue?.periodLabel ?? '',
+        title: issue?.title ?? '',
+        subtitle: issue?.subtitle ?? '',
+        kicker: issue?.kicker ?? '',
+        editionTag: issue?.editionTag ?? '',
+        coverImageFile: issue?.coverImageFile ?? null,
+        fullImageFile: issue?.fullImageFile ?? null,
+        kpis: issue?.kpis ?? [],
+        askPrompts: (issue?.askPrompts ?? []).join('\n'),
+        sections: JSON.stringify(sections, null, 2),
+    };
+}
+
+export type BriefingFormProblem = 'issueNumber' | 'periodLabel' | 'title' | 'kpis' | 'sections';
+
+export function briefingFormInput(form: BriefingForm, status: BriefingIssueStatus): { input: BriefingIssueUpsertInput } | { problem: BriefingFormProblem } {
+    for (const field of ['issueNumber', 'periodLabel', 'title'] as const) if (!form[field].trim()) return { problem: field };
+    const kpis = form.kpis.filter((kpi) => kpi.label.trim() || kpi.value.trim());
+    if (kpis.some((kpi) => !kpi.label.trim() || !kpi.value.trim())) return { problem: 'kpis' };
+    let sections: BriefingSections;
+    try {
+        const parsed: unknown = JSON.parse(form.sections.trim() || '{}');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { problem: 'sections' };
+        const value = parsed as Partial<BriefingSections>;
+        if (Object.keys(value).some((key) => !SECTION_KEYS.includes(key as (typeof SECTION_KEYS)[number]))) return { problem: 'sections' };
+        sections = { productionLine: value.productionLine ?? null, digitalStaff: value.digitalStaff ?? [], highlights: value.highlights ?? [], adoption: value.adoption ?? null };
+        if (!Array.isArray(sections.digitalStaff) || !Array.isArray(sections.highlights)) return { problem: 'sections' };
+    } catch {
+        return { problem: 'sections' };
+    }
+    return {
+        input: {
+            ...(form.id ? { id: form.id } : {}),
+            issueNumber: form.issueNumber.trim(),
+            periodLabel: form.periodLabel.trim(),
+            title: form.title.trim(),
+            subtitle: form.subtitle.trim(),
+            kicker: form.kicker.trim(),
+            editionTag: form.editionTag.trim(),
+            status,
+            coverImageFile: form.coverImageFile,
+            fullImageFile: form.fullImageFile,
+            kpis,
+            askPrompts: form.askPrompts.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 6),
+            ...sections,
+        },
+    };
+}

@@ -1,0 +1,310 @@
+import * as React from 'react';
+import { Image, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import type { BriefingAdoption, BriefingDigitalStaff, BriefingHighlight, BriefingIssue, BriefingKpi, BriefingProductionLine } from '@/sync/apiBriefings';
+import {
+    adoptionRate, clampPercent, filterIssues, formatIssueNumber, issueMonths, staffOnDuty, staffStatusLabel, wallColumns,
+} from '@/utils/lmc/briefingsViewModel';
+import { IssueCover } from './IssueCover';
+import { LoungeButton, SectionHeading } from './loungeControls';
+import { figures, isZh, print, serif, useBriefingImage, useLoungePalette, webData, webStyle, type LoungePalette } from './loungeTheme';
+
+function kpiInk(c: LoungePalette, accent: BriefingKpi['accent']): string {
+    return accent === 'brand' ? c.accent : accent === 'success' ? c.live : c.ink;
+}
+
+export function Figure({ value, unit, size, color, unitColor }: { value: string; unit?: string; size: number; color: string; unitColor: string }) {
+    return (
+        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5 }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: size, lineHeight: Math.round(size * 1.2), color, ...figures }}>{value}</Text>
+            {unit ? <Text style={{ flexShrink: 0, fontSize: 13, lineHeight: 18, color: unitColor }}>{unit}</Text> : null}
+        </View>
+    );
+}
+
+export function KpiGrid({ kpis, columns }: { kpis: BriefingKpi[]; columns: number }) {
+    const c = useLoungePalette();
+    return (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', borderTopWidth: 1, borderTopColor: c.line }}>
+            {kpis.map((kpi, index) => {
+                const first = index % columns === 0;
+                return (
+                    <View key={`${kpi.label}-${index}`} style={{ width: `${100 / columns}%`, paddingVertical: 14, paddingLeft: first ? 0 : 20, paddingRight: 12, borderBottomWidth: 1, borderBottomColor: c.line, borderLeftWidth: first ? 0 : 1, borderLeftColor: c.line, gap: 2 }}>
+                        <Figure value={kpi.value} unit={kpi.unit} size={36} color={kpiInk(c, kpi.accent)} unitColor={c.sub} />
+                        <Text style={{ fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{kpi.label}</Text>
+                        {kpi.sub || kpi.trend ? <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{[kpi.sub, kpi.trend].filter(Boolean).join(' · ')}</Text> : null}
+                    </View>
+                );
+            })}
+        </View>
+    );
+}
+
+export function IssueShowcase({ issue, width, onRead, onDownload, onAsk }: { issue: BriefingIssue; width: number; onRead: () => void; onDownload: (() => void) | null; onAsk: () => void }) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const side = width >= 760;
+    const coverWidth = side ? Math.min(372, Math.round(width * 0.34)) : Math.min(260, width - 48);
+    const number = formatIssueNumber(issue.issueNumber);
+    return (
+        <View testID="lounge-showcase" style={{ flexDirection: side ? 'row' : 'column', alignItems: side ? 'center' : 'stretch', gap: side ? 64 : 28 }}>
+            <View style={{ width: coverWidth + 6, alignSelf: side ? undefined : 'center' }}>
+                <Pressable interaction="none" testID="lounge-showcase-cover" accessibilityRole="button" accessibilityLabel={zh ? `翻阅 ${number}` : `Read ${number}`} onPress={onRead} {...webData({ lmcLoungeLift: 'true' })} style={{ borderRadius: 3 }}>
+                    <IssueCover issue={issue} width={coverWidth} raised />
+                </Pressable>
+                {issue.isRead ? null : <UnreadTag />}
+            </View>
+            <View style={{ flex: side ? 1 : undefined, minWidth: 0, gap: 20 }}>
+                <View style={{ gap: 8 }}>
+                    <Text style={{ fontSize: 14, lineHeight: 20, color: c.mute }}>{[number, issue.periodLabel, issue.editionTag].filter(Boolean).join('  ·  ')}</Text>
+                    <Text accessibilityRole="header" style={{ fontSize: side ? 40 : 30, lineHeight: side ? 52 : 40, color: c.ink, ...serif }}>{issue.title}</Text>
+                    {issue.subtitle ? <Text style={{ fontSize: 16, lineHeight: 26, color: c.sub }}>{issue.subtitle}</Text> : null}
+                </View>
+                {issue.kpis.length > 0 ? <KpiGrid kpis={issue.kpis.slice(0, 4)} columns={2} /> : null}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                    <LoungeButton testID="lounge-read" kind="primary" size={44} icon="book-outline" label={zh ? '沉浸翻阅全刊' : 'Read the issue'} onPress={onRead} />
+                    <LoungeButton testID="lounge-ask-issue" kind="outline" size={44} label={zh ? '就本期提问' : 'Ask about it'} onPress={onAsk} />
+                    {onDownload ? <LoungeButton testID="lounge-download" size={44} icon="download-outline" label={zh ? '下载原图' : 'Download'} onPress={onDownload} /> : null}
+                </View>
+            </View>
+        </View>
+    );
+}
+
+function UnreadTag() {
+    const c = useLoungePalette();
+    return (
+        <View pointerEvents="none" testID="issue-unread" style={{ position: 'absolute', top: -12, right: -6, height: 24, borderRadius: 12, paddingHorizontal: 10, justifyContent: 'center', backgroundColor: c.brand }}>
+            <Text style={{ fontSize: 12, lineHeight: 16, color: c.onBrand, ...Typography.default('semiBold') }}>{isZh() ? '未读' : 'New'}</Text>
+        </View>
+    );
+}
+
+export function IssueShelf({ issues, width, onOpen }: { issues: BriefingIssue[]; width: number; onOpen: (issue: BriefingIssue) => void }) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const [query, setQuery] = React.useState('');
+    const [month, setMonth] = React.useState<string | null>(null);
+    const months = React.useMemo(() => issueMonths(issues, zh), [issues, zh]);
+    const shown = React.useMemo(() => filterIssues(issues, query, month), [issues, query, month]);
+    const columns = width >= 960 ? 4 : width >= 660 ? 3 : 2;
+    const gap = width >= 660 ? 40 : 20;
+    const coverWidth = Math.min(220, Math.floor((width - gap * (columns - 1) - 24) / columns) - 6);
+    const rows = Array.from({ length: Math.ceil(shown.length / columns) }, (_, row) => shown.slice(row * columns, (row + 1) * columns));
+    return (
+        <View testID="lounge-shelf" style={{ gap: 28 }}>
+            <SectionHeading title={zh ? '往期杂志书架' : 'The bookshelf'} aside={issues.length > 1 ? (
+                <View style={{ maxWidth: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                    {months.length > 1 ? [{ key: null, label: zh ? '全部' : 'All' }, ...months].slice(0, 5).map((item) => {
+                        const active = item.key === month;
+                        return (
+                            <Pressable key={item.key ?? 'all'} testID={`shelf-month-${item.key ?? 'all'}`} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => setMonth(item.key)}
+                                style={{ height: 34, borderRadius: 17, paddingHorizontal: 13, justifyContent: 'center', backgroundColor: active ? c.ink : 'transparent' }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: active ? c.canvas : c.sub }}>{item.label}</Text>
+                            </Pressable>
+                        );
+                    }) : null}
+                    <View style={{ height: 36, width: 200, borderRadius: 18, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: c.line }}>
+                        <Ionicons name="search-outline" size={14} color={c.mute} />
+                        <TextInput testID="shelf-search" value={query} onChangeText={setQuery} placeholder={zh ? '搜索期号或标题' : 'Number or title'} accessibilityLabel={zh ? '搜索期刊' : 'Search issues'} placeholderTextColor={c.mute}
+                            style={[{ flex: 1, minWidth: 0, height: 32, fontSize: 13, color: c.ink, ...Typography.default() }, webStyle({ outlineStyle: 'none' })]} />
+                    </View>
+                </View>
+            ) : undefined} />
+            {shown.length === 0 ? <Text testID="shelf-empty" style={{ fontSize: 14, lineHeight: 22, color: c.sub, paddingVertical: 24 }}>{zh ? '没有找到符合条件的期刊' : 'No issues match'}</Text> : null}
+            {rows.map((row, rowIndex) => (
+                <View key={row[0].id} style={{ gap: 16 }}>
+                    <View>
+                        <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap, paddingHorizontal: 12 }}>
+                            {row.map((issue) => (
+                                <View key={issue.id} style={{ width: coverWidth + 6 }}>
+                                    <Pressable interaction="none" testID={`shelf-issue-${issue.id}`} accessibilityRole="button" accessibilityLabel={`${formatIssueNumber(issue.issueNumber)} ${issue.title}`} onPress={() => onOpen(issue)} {...webData({ lmcLoungeLift: 'true' })} style={{ borderRadius: 3 }}>
+                                        <IssueCover issue={issue} width={coverWidth} />
+                                    </Pressable>
+                                    {issue.isRead ? null : <UnreadTag />}
+                                </View>
+                            ))}
+                            {issues.length === 1 && width >= 660 ? (
+                                <Text style={{ flex: 1, minWidth: 0, alignSelf: 'center', fontSize: 14, lineHeight: 24, color: c.mute }}>{zh ? '这是第一期。之后的每一期都会陈列在这里。' : 'This is the first issue. Later ones will stand beside it.'}</Text>
+                            ) : null}
+                        </View>
+                        {/* The ledge the covers stand on. */}
+                        <View style={[{ height: 7, borderTopWidth: 1, borderTopColor: c.dark ? '#575757' : print.line, backgroundColor: c.paper }, webStyle({ boxShadow: c.dark ? '0 10px 18px rgba(0,0,0,.45)' : '0 1px 0 rgba(24,24,27,.08), 0 10px 18px rgba(24,24,27,.09)' })]} />
+                    </View>
+                    <View style={{ flexDirection: 'row', gap, paddingHorizontal: 12 }}>
+                        {row.map((issue, index) => (
+                            <View key={issue.id} style={{ width: coverWidth + 6, gap: 2 }}>
+                                <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{formatIssueNumber(issue.issueNumber)}{rowIndex === 0 && index === 0 && issue.id === issues[0]?.id ? (zh ? '  ·  本期' : '  ·  Latest') : ''}</Text>
+                                <Text numberOfLines={2} style={{ fontSize: 15, lineHeight: 22, color: c.ink, ...Typography.default('semiBold') }}>{issue.title}</Text>
+                                <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{issue.periodLabel}</Text>
+                            </View>
+                        ))}
+                    </View>
+                </View>
+            ))}
+        </View>
+    );
+}
+
+export function ProductionBand({ line, width }: { line: BriefingProductionLine; width: number }) {
+    const c = useLoungePalette();
+    const columns = width >= 720 ? Math.min(line.metrics.length, 3) : 1;
+    return (
+        <View testID="lounge-production" style={{ borderRadius: 4, padding: width >= 720 ? 40 : 24, gap: 24, backgroundColor: c.band, borderWidth: c.dark ? 1 : 0, borderColor: c.line }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, paddingBottom: 16, borderBottomWidth: 1, borderBottomColor: c.bandLine }}>
+                <Text accessibilityRole="header" style={{ fontSize: 22, lineHeight: 30, color: c.onBand, ...serif }}>{line.heading}</Text>
+                {line.badge ? <Text style={{ fontSize: 13, lineHeight: 20, color: c.onBandSub }}>{line.badge}</Text> : null}
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: 24 }}>
+                {line.metrics.map((metric, index) => {
+                    const first = index % columns === 0;
+                    return (
+                        <View key={`${metric.label}-${index}`} style={{ width: `${100 / columns}%`, paddingLeft: first ? 0 : 32, paddingRight: 16, borderLeftWidth: first ? 0 : 1, borderLeftColor: c.bandLine, gap: 4 }}>
+                            <Figure value={metric.value} unit={metric.unit} size={48} color={c.onBand} unitColor={c.onBandSub} />
+                            <Text style={{ fontSize: 15, lineHeight: 22, color: c.onBand, ...Typography.default('semiBold') }}>{metric.label}</Text>
+                            {metric.sub ? <Text style={{ fontSize: 13, lineHeight: 20, color: c.onBandSub }}>{metric.sub}</Text> : null}
+                        </View>
+                    );
+                })}
+            </View>
+        </View>
+    );
+}
+
+function Portrait({ member, size }: { member: BriefingDigitalStaff; size: number }) {
+    const c = useLoungePalette();
+    const image = useBriefingImage(member.avatarUrl);
+    // The drawings are ink on white, so they keep a light ground in the dark theme too.
+    return (
+        <View style={{ width: size, height: size, borderRadius: size / 2, overflow: 'hidden', borderWidth: 1, borderColor: c.line, backgroundColor: print.paper, alignItems: 'center', justifyContent: 'center' }}>
+            {image.src ? <Image source={{ uri: image.src }} accessibilityLabel={member.name} style={{ width: size, height: size }} />
+                : <Text style={{ fontSize: Math.round(size * 0.4), lineHeight: Math.round(size * 0.55), color: print.ink, ...serif }}>{[...member.name.trim()].at(-1) ?? ''}</Text>}
+        </View>
+    );
+}
+
+function StatusDot({ status }: { status: BriefingDigitalStaff['status'] }) {
+    const c = useLoungePalette();
+    const color = status === 'active' ? c.live : status === 'scheduled' ? c.accent : c.mute;
+    return (
+        <View style={{ width: 8, height: 8 }}>
+            {status === 'active' ? <View {...webData({ lmcLoungeBreathe: 'true' })} style={{ position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: color, opacity: 0 }} /> : null}
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
+        </View>
+    );
+}
+
+export function StaffWall({ staff, width, pending, onAsk }: { staff: BriefingDigitalStaff[]; width: number; pending: string | null; onAsk: (member: BriefingDigitalStaff) => void }) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const columns = wallColumns(width);
+    const gap = 20;
+    const cardWidth = Math.floor((width - gap * (columns - 1)) / columns);
+    const onDuty = staffOnDuty(staff);
+    return (
+        <View testID="lounge-staff" style={{ gap: 28 }}>
+            <SectionHeading title={zh ? '数字员工值班墙' : 'Digital staff on duty'} aside={zh ? `${staff.length} 位员工，${onDuty} 位值守中` : `${onDuty} of ${staff.length} on duty`} />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap }}>
+                {staff.map((member) => (
+                    <View key={member.id} testID={`lounge-staff-${member.id}`} style={{ width: cardWidth, borderRadius: 14, padding: 22, gap: 16, backgroundColor: c.paper, borderWidth: 1, borderColor: c.line }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' }}>
+                            <Portrait member={member} size={76} />
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, height: 24 }}>
+                                <StatusDot status={member.status} />
+                                <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{staffStatusLabel(member.status, zh)}</Text>
+                            </View>
+                        </View>
+                        <View style={{ gap: 8, flexGrow: 1 }}>
+                            <Text style={{ fontSize: 22, lineHeight: 30, color: c.ink, ...serif }}>{member.name}</Text>
+                            <View style={{ alignSelf: 'flex-start', maxWidth: '100%', borderRadius: 11, paddingHorizontal: 10, paddingVertical: 2, backgroundColor: c.soft }}>
+                                <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{member.role}</Text>
+                            </View>
+                            <Text style={{ fontSize: 14, lineHeight: 22, color: c.sub }}>{member.duty}</Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 14, borderTopWidth: 1, borderTopColor: c.line }}>
+                            <Figure value={member.metricValue} unit={member.metricUnit} size={34} color={c.ink} unitColor={c.sub} />
+                            <LoungeButton testID={`lounge-staff-ask-${member.id}`} kind="outline" size={36} label={zh ? '问问 TA' : 'Ask'} busy={pending === `staff-${member.id}`} disabled={pending !== null && pending !== `staff-${member.id}`} onPress={() => onAsk(member)} style={{ paddingHorizontal: 14 }} />
+                        </View>
+                    </View>
+                ))}
+            </View>
+        </View>
+    );
+}
+
+export function HighlightGrid({ highlights, width, pending, onAsk }: { highlights: BriefingHighlight[]; width: number; pending: string | null; onAsk: (highlight: BriefingHighlight) => void }) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const columns = width >= 600 ? 2 : 1;
+    const gap = 20;
+    return (
+        <View testID="lounge-highlights" style={{ width, gap: 28 }}>
+            <SectionHeading title={zh ? '团队提效精选' : 'Team highlights'} aside={zh ? `${highlights.length} 个案例` : `${highlights.length} stories`} />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap }}>
+                {highlights.map((item) => (
+                    <View key={item.id} style={{ width: Math.floor((width - gap * (columns - 1)) / columns), borderRadius: 14, padding: 24, gap: 12, backgroundColor: c.paper, borderWidth: 1, borderColor: c.line }}>
+                        <Text style={{ fontSize: 22, lineHeight: 30, color: c.accent, ...serif }}>{item.impactTag}</Text>
+                        <View style={{ gap: 6, flexGrow: 1 }}>
+                            <Text style={{ fontSize: 17, lineHeight: 26, color: c.ink, ...Typography.default('semiBold') }}>{item.title}</Text>
+                            <Text style={{ fontSize: 14, lineHeight: 23, color: c.sub }}>{item.summary}</Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 10, borderTopWidth: 1, borderTopColor: c.line }}>
+                            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 20, color: c.mute }}>{[item.contributor, item.category].filter(Boolean).join(' · ')}</Text>
+                            <LoungeButton testID={`lounge-highlight-ask-${item.id}`} size={36} label={zh ? '了解详情' : 'Learn more'} busy={pending === `highlight-${item.id}`} disabled={pending !== null && pending !== `highlight-${item.id}`} onPress={() => onAsk(item)} style={{ marginRight: -12 }} />
+                        </View>
+                    </View>
+                ))}
+            </View>
+        </View>
+    );
+}
+
+export function AdoptionPulse({ adoption, width }: { adoption: BriefingAdoption; width: number }) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const stats = [
+        adoption.avgDailyHours ? { value: adoption.avgDailyHours, label: zh ? '活跃人均日用时长' : 'Daily use per person' } : null,
+        adoption.sharedSkillsCount !== undefined ? { value: String(adoption.sharedSkillsCount), label: zh ? '共享技能' : 'Shared skills' } : null,
+        adoption.resolvedFeedbackCount !== undefined ? { value: String(adoption.resolvedFeedbackCount), label: zh ? '反馈已解决' : 'Feedback resolved' } : null,
+    ].filter((item) => item !== null);
+    return (
+        <View testID="lounge-adoption" style={{ width, gap: 28 }}>
+            <SectionHeading title={zh ? '团队使用脉搏' : 'Adoption pulse'} />
+            <View style={{ gap: 26 }}>
+                <View style={{ gap: 4 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+                        <Text style={{ fontSize: 56, lineHeight: 66, color: c.ink, ...figures }}>{adoption.activeUsers}</Text>
+                        <Text style={{ fontSize: 16, lineHeight: 24, color: c.sub }}>{zh ? `/ ${adoption.totalUsers} 人活跃` : `of ${adoption.totalUsers} active`}</Text>
+                    </View>
+                    <Text style={{ fontSize: 14, lineHeight: 22, color: c.mute }}>{adoption.activeRateLabel || (zh ? `活跃率 ${adoptionRate(adoption)}%` : `${adoptionRate(adoption)}% active`)}</Text>
+                </View>
+                {adoption.departments.length > 0 ? (
+                    <View style={{ gap: 16 }}>
+                        {adoption.departments.map((department) => (
+                            <View key={department.name} style={{ gap: 7 }}>
+                                <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}>
+                                    <Text style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: c.ink }}>{department.name}</Text>
+                                    <Text style={{ fontSize: 13, lineHeight: 20, color: c.mute, fontVariant: ['tabular-nums'] }}>{[`${department.sharePercent}%`, department.headcountLabel].filter(Boolean).join(' · ')}</Text>
+                                </View>
+                                <View style={{ height: 2, backgroundColor: c.line }}><View style={{ height: 2, width: `${clampPercent(department.sharePercent)}%`, backgroundColor: c.ink }} /></View>
+                            </View>
+                        ))}
+                    </View>
+                ) : null}
+                {stats.length > 0 ? (
+                    <View style={{ flexDirection: 'row', gap: 16, paddingTop: 18, borderTopWidth: 1, borderTopColor: c.line }}>
+                        {stats.map((item) => (
+                            <View key={item.label} style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                <Text style={{ fontSize: 26, lineHeight: 34, color: c.ink, ...figures }}>{item.value}</Text>
+                                <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{item.label}</Text>
+                            </View>
+                        ))}
+                    </View>
+                ) : null}
+            </View>
+        </View>
+    );
+}

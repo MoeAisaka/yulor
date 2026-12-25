@@ -117,6 +117,8 @@ export function MemberGovernanceEditor({
     );
     const savedBotAccess = React.useRef(botAccess);
     const showBotAccess = dingtalkEnabled && member.role !== 'admin';
+    const [executiveBriefing, setExecutiveBriefing] = React.useState(member.effectivePolicy?.executiveBriefing === true);
+    const savedExecutiveBriefing = React.useRef(executiveBriefing);
     // Compute pools for the member-level override; stays empty on servers without pools.
     const [clusterPools, setClusterPools] = React.useState<ClusterPoolView[]>([]);
     React.useEffect(() => {
@@ -188,6 +190,8 @@ export function MemberGovernanceEditor({
                 const loadedBotAccess = normalizeBotAccess(policyRes.policy.dingtalkBotAccess);
                 savedBotAccess.current = loadedBotAccess;
                 setBotAccess(loadedBotAccess);
+                savedExecutiveBriefing.current = policyRes.policy.executiveBriefing === true;
+                setExecutiveBriefing(savedExecutiveBriefing.current);
                 setPromptReviewLevel(policyRes.policy.promptReviewLevel);
                 setAllowFastMode(policyRes.policy.modelPolicy.allowFastMode !== false);
                 setAutoUpgradeModels(policyRes.policy.modelPolicy.autoUpgradeModels !== false);
@@ -351,6 +355,7 @@ export function MemberGovernanceEditor({
                         workerOnlyModelsByEngine,
                         ...(clusterChanged ? { clusterAccess, previousClusterAccess: savedClusterAccess.current } : {}),
                         ...(botAccessChanged ? { dingtalkBotAccess: botAccess } : {}),
+                        ...(executiveBriefing !== savedExecutiveBriefing.current ? { executiveBriefing } : {}),
                     }),
                 );
             const saveGrants = () => {
@@ -376,6 +381,7 @@ export function MemberGovernanceEditor({
             }
             savedClusterAccess.current = clusterAccess;
             savedBotAccess.current = botAccess;
+            savedExecutiveBriefing.current = executiveBriefing;
             await onSaved();
             const mergedDrain = mergeClientDrainSummaries(policyRes?.drainSummary, grantsRes?.drainSummary);
             const drainToast = formatMachineRevocationDrainNotice(mergedDrain);
@@ -838,6 +844,8 @@ export function MemberGovernanceEditor({
                 onChangeWorkerOnlyModelsByEngine={setWorkerOnlyModelsByEngine}
                 machines={machines}
                 authorizedEngines={authorizedEngines}
+                executiveBriefing={executiveBriefing}
+                onChangeExecutiveBriefing={member.role === 'admin' ? undefined : setExecutiveBriefing}
                 disabled={saving}
                 testIDPrefix="member-policy"
             />

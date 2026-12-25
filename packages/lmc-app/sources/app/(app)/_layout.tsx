@@ -105,6 +105,14 @@ export default function RootLayout() {
                 }}
             />
             <Stack.Screen
+                name="briefings/index"
+                options={{ headerShown: false, headerTitle: '' }}
+            />
+            <Stack.Screen
+                name="briefings/[id]"
+                options={{ headerShown: false, headerTitle: '' }}
+            />
+            <Stack.Screen
                 name="inbox/index"
                 options={{
                     headerShown: false,

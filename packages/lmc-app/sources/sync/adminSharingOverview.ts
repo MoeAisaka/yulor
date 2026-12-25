@@ -22,6 +22,10 @@ export interface AdminSharingOverviewState {
     accountRole: AccountRole | null;
     isAdmin: boolean;
     isCoAdmin: boolean;
+    /** True when an admin granted this account Yulor Reading Room default landing. */
+    executiveBriefing: boolean;
+    /** True when this account may open `/briefings` (admins or explicitly granted executives). */
+    canViewBriefings: boolean;
     effectivePolicy: EffectiveMemberPolicy | null;
     /** True only while an admin has DingTalk sign-in switched on. */
     dingtalkLogin: boolean;
@@ -43,6 +47,8 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     accountRole: null,
     isAdmin: false,
     isCoAdmin: false,
+    executiveBriefing: false,
+    canViewBriefings: false,
     effectivePolicy: null,
     dingtalkLogin: false,
     oidcLogin: false,
@@ -138,6 +144,9 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
         resourcesLoaded = fetchedResources;
         loadedToken = fetchedResources ? token : null;
         if (fetchedResources) lastFetchedAt = Date.now();
+        const normalizedPolicy = normalizeEffectiveMemberPolicy(me.effectivePolicy ?? null);
+        const executiveBriefing = normalizedPolicy?.executiveBriefing === true;
+        const canViewBriefings = me.role === 'admin' || executiveBriefing;
         state = {
             loaded: true,
             accountId: me.id,
@@ -146,7 +155,9 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             accountRole: me.role,
             isAdmin: me.role === 'admin',
             isCoAdmin: me.role === 'co_admin',
-            effectivePolicy: normalizeEffectiveMemberPolicy(me.effectivePolicy ?? null),
+            executiveBriefing,
+            canViewBriefings,
+            effectivePolicy: normalizedPolicy,
             dingtalkLogin: meRes.capabilities?.dingtalkLogin === true,
             oidcLogin: meRes.capabilities?.oidcLogin === true,
             approvalPending: me.role !== 'admin' && me.approvalPending === true,
@@ -281,6 +292,8 @@ export function useCurrentLmcAccount() {
         canManageMarketplace,
         canViewTeamUsage,
         effectivePolicy: overview.effectivePolicy,
+        executiveBriefing: overview.executiveBriefing,
+        canViewBriefings: overview.canViewBriefings,
         dingtalkLogin: overview.dingtalkLogin,
         oidcLogin: overview.oidcLogin,
         approvalPending: overview.approvalPending,

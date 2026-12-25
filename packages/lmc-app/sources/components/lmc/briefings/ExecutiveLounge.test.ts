@@ -1,0 +1,204 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const state = vi.hoisted(() => ({
+    width: 1440,
+    account: { loaded: true, canViewBriefings: true, displayName: 'Sam', username: 'sam' } as Record<string, unknown>,
+    overview: null as any,
+    ask: vi.fn(async (_question: string, _key: string) => true),
+    push: vi.fn(),
+    replace: vi.fn(),
+    drawer: vi.fn(),
+    show: vi.fn(),
+    fetch: vi.fn(),
+    read: vi.fn(async (_id: string) => ({ ok: true, readAt: 5, openCount: 1, unreadCount: 0 })),
+}));
+
+function flat(style: any): any {
+    const value = typeof style === 'function' ? style({ pressed: false }) : style;
+    return Array.isArray(value) ? Object.assign({}, ...value.map(flat)) : value ?? {};
+}
+function dom(tag: string) {
+    return ({ children, testID, onPress, accessibilityLabel, disabled, style }: any) => React.createElement(tag, {
+        'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, disabled, 'data-radius': tag === 'button' ? String(flat(style).borderRadius) : undefined,
+    }, children);
+}
+vi.mock('react-native', () => ({
+    Platform: { OS: 'web', select: (options: any) => options.web ?? options.default },
+    View: dom('div'), ScrollView: dom('div'), ActivityIndicator: dom('i'),
+    Image: Object.assign(dom('span'), { getSize: (_src: string, done: (width: number, height: number) => void) => done(1000, 2000) }),
+    TextInput: ({ testID, value, onChangeText, onSubmitEditing }: any) => React.createElement('input', {
+        'data-testid': testID, value, onChange: (event: any) => onChangeText(event.target.value), onKeyDown: (event: any) => { if (event.key === 'Enter') onSubmitEditing?.(); },
+    }),
+    useWindowDimensions: () => ({ width: state.width, height: 900 }),
+}));
+vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: {} } }) }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push, replace: state.replace }) }));
+vi.mock('@expo/vector-icons', () => ({ Ionicons: dom('i') }));
+vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: dom('button') }));
+vi.mock('@/components/StyledText', () => ({ Text: dom('span') }));
+vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
+vi.mock('@/components/ui/tokens', () => ({ lmcColors: () => ({ brandInk: 'blue', brand: 'blue', onBrand: 'white' }) }));
+vi.mock('@/text', () => ({ getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true }));
+vi.mock('@/modal', () => ({ Modal: { show: state.show } }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => state.account }));
+vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'test' }) } }));
+vi.mock('@/sync/apiBriefings', () => ({
+    fetchBriefingsOverview: () => { state.fetch(); return state.overview ? Promise.resolve(state.overview) : Promise.reject(Object.assign(new Error('off'), { status: 500 })); },
+    markBriefingIssueRead: state.read,
+    useBriefingAssetUrl: (url: string | null) => url ?? null, isBriefingAssetUrl: () => false, resolveBriefingAssetBlobUrl: async (url: string) => url,
+}));
+vi.mock('../sessionDrawerStore', () => ({ openSessionDrawer: state.drawer }));
+vi.mock('../YulorLogo', () => ({ YulorLogo: dom('i') }));
+vi.mock('../Toast', () => ({ showToast: vi.fn() }));
+vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: dom('div') }));
+vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
+
+import { BriefingReaderModal } from './BriefingReaderModal';
+import { useBriefingsStore } from './briefingsStore';
+import { ExecutiveLounge } from './ExecutiveLounge';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const issue = (id: string, number: string, publishedAt: number, over = {}) => ({
+    id, issueNumber: number, periodLabel: `Week ${number}`, title: `Issue ${number}`, status: 'published', kpis: [{ label: 'Runs', value: '12' }],
+    digitalStaff: [{ id: 'ada', name: 'Ada', role: 'Tester', duty: 'Checks pages', metricValue: '10', status: 'active', askPrompt: 'What failed?' }],
+    highlights: [{ id: 'fast', title: 'Faster', summary: 'Less waiting', impactTag: '2x' }], askPrompts: ['What changed?'],
+    adoption: { totalUsers: 40, activeUsers: 30, departments: [{ name: 'Design', sharePercent: 50 }] }, productionLine: { heading: 'Line', metrics: [{ label: 'Done', value: '99' }] },
+    fullImageUrl: 'data:image/png;base64,x', publishedAt, createdAt: publishedAt, updatedAt: publishedAt, isRead: false, readAt: null, ...over,
+});
+const newest = issue('three', '3', 300);
+const middle = issue('two', '2', 200, { isRead: true });
+const oldest = issue('one', '1', 100, { isRead: true });
+const overview = (over = {}) => ({ canView: true, canManage: false, isExecutiveDefault: false, unreadCount: 1, latestIssue: newest, issues: [newest, middle, oldest], ...over });
+
+let host: HTMLDivElement;
+let root: Root;
+const $ = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+const press = (id: string) => act(async () => { $(id)!.click(); });
+const type = (id: string, text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call($(id), text);
+    $(id)!.dispatchEvent(new Event('input', { bubbles: true }));
+});
+const key = (name: string, target: EventTarget = window) => act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })); });
+const lounge = () => act(async () => { root.render(React.createElement(ExecutiveLounge)); });
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    state.width = 1440;
+    state.account = { loaded: true, canViewBriefings: true, displayName: 'Sam', username: 'sam' };
+    state.overview = overview();
+    useBriefingsStore.setState({ token: null, overview: null, error: null, fetchedAt: 0 });
+    host = document.body.appendChild(document.createElement('div'));
+    root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); });
+
+describe('ExecutiveLounge', () => {
+    it('shows the latest issue, the shelf, staff, highlights and adoption', async () => {
+        await lounge();
+        for (const id of ['lounge-showcase', 'lounge-production', 'lounge-staff-ada', 'shelf-issue-one', 'lounge-highlights', 'lounge-adoption']) expect($(id), id).toBeTruthy();
+        expect($('lounge-greeting')!.textContent).toContain('Sam');
+        expect($('lounge-folio')!.textContent).toBe('NO. 3 · Week 3');
+        expect(host.querySelectorAll('[data-testid="lounge-showcase"] [data-testid="issue-unread"]')).toHaveLength(1);
+        expect(host.querySelectorAll('button button')).toHaveLength(0);
+        for (const button of host.querySelectorAll('button')) expect(button.dataset.radius, button.dataset.testid).not.toBe('undefined');
+    });
+    it('sends the question, prompt or colleague to a chat with its facts', async () => {
+        await lounge();
+        await type('lounge-ask', 'How is it going?');
+        await press('lounge-ask-send');
+        expect(state.ask).toHaveBeenLastCalledWith('How is it going?', 'hero');
+        expect(($('lounge-ask') as HTMLInputElement).value).toBe('');
+        await press('lounge-prompt-0');
+        expect(state.ask.mock.lastCall![0]).toMatch(/^What changed\?\n\n参考：NO\. 3/);
+        await press('lounge-staff-ask-ada');
+        expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('What failed?'), 'staff-ada']);
+    });
+    it('keeps the question when no chat was started', async () => {
+        state.ask.mockResolvedValueOnce(false);
+        await lounge();
+        await type('lounge-ask', 'Still here');
+        await press('lounge-ask-send');
+        expect(($('lounge-ask') as HTMLInputElement).value).toBe('Still here');
+    });
+    it('opens issues, chats and history', async () => {
+        await lounge();
+        await press('shelf-issue-two');
+        expect(state.push).toHaveBeenLastCalledWith({ pathname: '/briefings/[id]', params: { id: 'two' } });
+        await press('lounge-new-chat');
+        expect(state.push).toHaveBeenLastCalledWith('/new');
+        await press('lounge-history');
+        expect(state.drawer).toHaveBeenCalledOnce();
+    });
+    it('offers publishing to managers only', async () => {
+        await lounge();
+        expect($('lounge-manage')).toBeNull();
+        act(() => useBriefingsStore.setState({ overview: overview({ canManage: true }) as any }));
+        await press('lounge-manage');
+        expect(state.show).toHaveBeenCalledOnce();
+    });
+    it('asks the server nothing for an account without access', async () => {
+        state.account = { loaded: true, canViewBriefings: false };
+        await lounge();
+        expect($('lounge-notice')).toBeTruthy();
+        expect(state.fetch).not.toHaveBeenCalled();
+    });
+    it('handles one issue, none, and an unreachable server', async () => {
+        state.overview = overview({ issues: [newest] });
+        await lounge();
+        expect($('shelf-issue-three')).toBeTruthy();
+        expect($('shelf-search')).toBeNull();
+        act(() => useBriefingsStore.setState({ overview: overview({ issues: [], latestIssue: null }) as any }));
+        expect($('lounge-empty')).toBeTruthy();
+        act(() => useBriefingsStore.setState({ overview: null, error: 'network' }));
+        expect($('lounge-notice')).toBeTruthy();
+    });
+});
+
+describe('BriefingReaderModal', () => {
+    const onTurn = vi.fn();
+    const onClose = vi.fn();
+    const reader = (current: any, active = true) => act(async () => { root.render(React.createElement(BriefingReaderModal, { issue: current, issues: [newest, middle, oldest] as any, active, onTurn, onClose })); });
+
+    it('marks the issue read and clears its badge', async () => {
+        useBriefingsStore.setState({ token: 'test', overview: overview() as any });
+        await reader(newest);
+        expect(state.read).toHaveBeenCalledWith('three');
+        const after = useBriefingsStore.getState().overview!;
+        expect([after.unreadCount, after.issues[0].isRead, after.latestIssue!.isRead]).toEqual([0, true, true]);
+    });
+    it('turns with the arrows, closes with Escape, and lets go of the keyboard', async () => {
+        await reader(middle);
+        await key('ArrowLeft');
+        expect(onTurn).toHaveBeenLastCalledWith(newest);
+        await key('ArrowRight');
+        expect(onTurn).toHaveBeenLastCalledWith(oldest);
+        await reader(oldest);
+        await key('ArrowRight');
+        expect(onTurn).toHaveBeenCalledTimes(2);
+        await key('Escape');
+        expect(onClose).toHaveBeenCalledOnce();
+        await reader(oldest, false);
+        await key('Escape');
+        expect(onClose).toHaveBeenCalledOnce();
+    });
+    it('leaves the arrows to the question being typed, and closes that first', async () => {
+        await reader(middle);
+        await press('reader-ask');
+        await key('ArrowLeft', $('reader-ask-input')!);
+        expect(onTurn).not.toHaveBeenCalled();
+        await key('Escape', $('reader-ask-input')!);
+        expect(onClose).not.toHaveBeenCalled();
+        expect($('reader-ask-input')).toBeNull();
+    });
+    it('shows a text edition when there is no picture', async () => {
+        await reader({ ...middle, fullImageUrl: undefined });
+        expect($('reader-type-edition')).toBeTruthy();
+        expect($('reader-zoom')).toBeNull();
+    });
+});

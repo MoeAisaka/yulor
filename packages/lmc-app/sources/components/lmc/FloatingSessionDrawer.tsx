@@ -17,6 +17,8 @@ import { Typography } from '@/constants/Typography';
 import { DeviceEngineSessionList } from './DeviceEngineSessionList';
 import { openMissionsHub, openScheduledRoutines } from './ScheduledRoutinesDialog';
 import { MissionsHubButton } from './MissionsHubButton';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { BriefingsNavButton } from './briefings/BriefingsNavButton';
 import { NotificationInboxButton, openNotificationInbox } from './NotificationInboxDialog';
 import { openReviewQueueDialog } from './ReviewQueueDialog';
 import { useReviewQueueStore } from '@/sync/reviewQueueKv';
@@ -116,6 +118,7 @@ export const FloatingSessionDrawer = React.memo(() => {
     const keyboard = useKeyboardState();
     const { theme } = useUnistyles();
     const panelRef = React.useRef<View>(null);
+    const { canViewBriefings } = useCurrentLmcAccount();
     const panelWidth = Math.min(DRAWER_MAX_WIDTH, width - DRAWER_MARGIN * 2 - 40);
     const top = Math.max(insets.top, 12) + 40;
     // Match AgentContentView's dock inset plus the measured space under the
@@ -184,7 +187,7 @@ export const FloatingSessionDrawer = React.memo(() => {
                         <YulorLogoEasterEgg size={24} borderRadius={7} />
                         <View style={styles.brandIdentity}>
                             <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
-                            {panelWidth >= BADGE_MIN_PANEL_WIDTH ? (
+                            {panelWidth >= BADGE_MIN_PANEL_WIDTH + (canViewBriefings ? HEADER_ACTION_SIZE : 0) ? (
                                 <YulorTierBrandBadge
                                     testID="drawer-yulor-tier-badge"
                                     onPress={() => { close(); openYulorTierDialog(); }}
@@ -227,6 +230,7 @@ export const FloatingSessionDrawer = React.memo(() => {
                             >
                                 <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
                             </Pressable>
+                            <BriefingsNavButton testID="drawer-briefings-button" size={HEADER_ACTION_SIZE} rowGap={HEADER_ACTION_GAP} style={styles.headerAction} onOpen={close} />
                             <Pressable
                                 testID="drawer-wiki-button"
                                 accessibilityRole="button"

@@ -8,6 +8,8 @@ import { YulorLogoEasterEgg } from './lmc/YulorLogoEasterEgg';
 import { YulorTierBrandBadge } from './lmc/YulorTierCard';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { openMissionsHub, openScheduledRoutines } from './lmc/ScheduledRoutinesDialog';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { BriefingsNavButton } from './lmc/briefings/BriefingsNavButton';
 import { MissionsHubButton } from './lmc/MissionsHubButton';
 import { NotificationInboxButton } from './lmc/NotificationInboxDialog';
 import { openReviewQueueDialog } from './lmc/ReviewQueueDialog';
@@ -146,6 +148,7 @@ export const SidebarView = React.memo(() => {
     const [query, setQuery] = React.useState('');
     const windowWidth = useWindowDimensions().width;
     const sidebarWidth = resolveDesktopSidebarWidth(windowWidth, theme.personalization.sidebarWidth);
+    const { canViewBriefings } = useCurrentLmcAccount();
     const compactActions = sidebarWidth < ROOMY_MIN_SIDEBAR_WIDTH;
     const tightActions = sidebarWidth < TIGHT_MIN_SIDEBAR_WIDTH;
     const actionWidth = tightActions ? TIGHT_ACTION_WIDTH : compactActions ? COMPACT_ACTION_WIDTH : uiHeight.sm;
@@ -179,7 +182,7 @@ export const SidebarView = React.memo(() => {
                     <YulorLogoEasterEgg size={26} borderRadius={8} />
                     <View style={styles.brandIdentity}>
                         <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
-                        {sidebarWidth >= BADGE_MIN_SIDEBAR_WIDTH ? <YulorTierBrandBadge /> : null}
+                        {sidebarWidth >= BADGE_MIN_SIDEBAR_WIDTH + (canViewBriefings ? actionWidth + 2 : 0) ? <YulorTierBrandBadge /> : null}
                     </View>
                     <View style={[styles.brandActions, compactActions && { gap: 0 }]}>
                         <NotificationInboxButton
@@ -236,6 +239,7 @@ export const SidebarView = React.memo(() => {
                         >
                             <Ionicons name="sparkles-outline" size={16} color={theme.colors.textSecondary} />
                         </Pressable>
+                        <BriefingsNavButton testID="sidebar-briefings-button" size={actionWidth} rowGap={compactActions ? 0 : ACTION_GAP} style={actionStyle} />
                         <Pressable
                             testID="sidebar-wiki-button"
                             accessibilityRole="button"

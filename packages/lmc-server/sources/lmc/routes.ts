@@ -91,6 +91,7 @@ import { oidcConfigView, resolveOidcRuntime, updateOidcConfig, type OidcCredenti
 import { prismaOidcRepo } from './access/oidc/repo';
 import { createOidcService } from './access/oidc/service';
 import { registerOidcRoutes } from './access/oidc/routes';
+import { registerBriefingRoutes } from './briefings/routes';
 
 const digest = (s:string)=>createHash('sha256').update(s).digest('hex');
 function safeHexEqual(a: string, b: string): boolean {
@@ -801,6 +802,20 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             enabled: acct.enabled,
         };
     };
+    registerBriefingRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccountRole: loadHostAccount,
+        isExecutiveBriefingEnabled: (accountId: string) => memberPolicyStore.getExecutiveBriefing(accountId),
+        listMemberNames: async () => {
+            const rows = await db.account.findMany({ where: { enabled: true }, select: { id: true, username: true } });
+            const map: Record<string, string> = {};
+            for (const row of rows) {
+                map[row.id] = memberPolicyStore.getAdminNote(row.id)?.trim() || row.username?.trim() || row.id.slice(0, 8);
+            }
+            return map;
+        },
+    });
     const callMachineHostNetworkRpc = async (
         actorUserId: string,
         machineId: string,

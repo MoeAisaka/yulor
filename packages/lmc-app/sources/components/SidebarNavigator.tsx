@@ -27,12 +27,14 @@ import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
 import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
 import { isStandaloneFilePreviewParams } from '@/utils/lmc/sessionFileUrl';
 
 const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
 
 const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
-    const zenMode = useSetting('zenMode');
+    const zen = useSetting('zenMode');
+    const zenMode = isBriefingsPath(usePathname()) || zen;
     return (
         <View
             style={{ flex: 1, width }}
@@ -65,7 +67,9 @@ export const SidebarNavigator = React.memo(() => {
     const pendingApproval = auth.isAuthenticated && currentAccount.loaded && currentAccount.approvalPending;
     const workspaceReady = auth.isAuthenticated && !pendingApproval;
     const isDesktopLayout = workspaceReady && isTablet && !isStandalonePreview;
-    const showSidebar = isDesktopLayout && !zenMode;
+    // The executive lounge uses the whole window, whatever the sidebar was set to.
+    const inLounge = isBriefingsPath(pathname);
+    const showSidebar = isDesktopLayout && !zenMode && !inLounge;
     const { width: windowWidth } = useLayoutWindowDimensions();
     const safeArea = useSafeAreaInsets();
 
@@ -146,10 +150,14 @@ export const SidebarNavigator = React.memo(() => {
                 drawerContent={isDesktopLayout ? drawerContent : undefined}
             />
             {/* Persistent header overlay — always visible on desktop, same position regardless of zen mode */}
-            {isDesktopLayout && !showSidebar && <PersistentHeader />}
-            {isDesktopLayout && !showSidebar && <SidebarStageManager topInset={resolveWebTopSafeAreaInset(safeArea.top) + DESKTOP_HEADER_HEIGHT} />}
-            {/* Phone: the session list is a floating card over whatever screen is open. */}
-            {workspaceReady && !isDesktopLayout && !isStandalonePreview && <FloatingSessionDrawer />}
+            {!inLounge && (
+                <>
+                    {isDesktopLayout && !showSidebar && <PersistentHeader />}
+                    {isDesktopLayout && !showSidebar && <SidebarStageManager topInset={resolveWebTopSafeAreaInset(safeArea.top) + DESKTOP_HEADER_HEIGHT} />}
+                </>
+            )}
+            {/* Phone, and the lounge at any size: the session list is a floating card over whatever screen is open. */}
+            {workspaceReady && (!isDesktopLayout || inLounge) && !isStandalonePreview && <FloatingSessionDrawer />}
             {workspaceReady && !isStandalonePreview && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}
             <HoverTooltipLayer />
             <ToastLayer />

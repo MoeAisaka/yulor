@@ -1,0 +1,196 @@
+/** The executive lounge: ask a question, read this week's issue, and see who is on duty. */
+import * as React from 'react';
+import { ActivityIndicator, ScrollView, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent, type TextInput } from 'react-native';
+import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Text } from '@/components/StyledText';
+import { BusySlot } from '@/components/ui/BusySlot';
+import { Typography } from '@/constants/Typography';
+import { Modal } from '@/modal';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import type { BriefingIssue } from '@/sync/apiBriefings';
+import { composeBriefingAsk, formatIssueNumber, highlightAsk, loungeGreeting, shelfIssues, staffAsk, staffOnDuty } from '@/utils/lmc/briefingsViewModel';
+import { openSessionDrawer } from '../sessionDrawerStore';
+import { YulorLogo } from '../YulorLogo';
+import { BriefingPublisherDialog } from './BriefingPublisherDialog';
+import { loadBriefings, useBriefings } from './briefingsStore';
+import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
+import { AskCapsule, LoungeButton } from './loungeControls';
+import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, ProductionBand, StaffWall } from './LoungeSections';
+import { installLoungeStyle, isZh, serif, useLoungePalette } from './loungeTheme';
+import { useExecutiveAsk } from './useExecutiveAsk';
+
+type SectionKey = 'overview' | 'shelf' | 'staff' | 'impact';
+const MASTHEAD = 68;
+
+const openPublisher = () => Modal.show({ component: BriefingPublisherDialog, props: {}, blurBackdrop: true });
+
+export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const router = useRouter();
+    const insets = useSafeAreaInsets();
+    const { width: windowWidth } = useWindowDimensions();
+    const account = useCurrentLmcAccount();
+    const { overview, error } = useBriefings(account.canViewBriefings);
+    const { ask, pending } = useExecutiveAsk();
+    const [aboutIssue, setAboutIssue] = React.useState(false);
+    const [section, setSection] = React.useState<SectionKey>('overview');
+    const scrollRef = React.useRef<ScrollView>(null);
+    const askRef = React.useRef<TextInput>(null);
+    const offsets = React.useRef<Partial<Record<SectionKey, number>>>({});
+    React.useEffect(installLoungeStyle, []);
+
+    const issues = React.useMemo(() => shelfIssues(overview?.issues ?? []), [overview]);
+    const latest = issues[0] ?? null;
+    const wide = windowWidth >= 1000;
+    const width = Math.min(1200, windowWidth - (windowWidth >= 700 ? 96 : 40));
+    const gap = windowWidth >= 700 ? 88 : 60;
+
+    const sections = [
+        { key: 'overview' as const, label: zh ? '全景总览' : 'Overview', shown: true },
+        { key: 'shelf' as const, label: zh ? '报刊杂志架' : 'Magazine rack', shown: issues.length > 0 },
+        { key: 'staff' as const, label: zh ? '数字员工' : 'Digital staff', shown: Boolean(latest && latest.digitalStaff.length > 0) },
+        { key: 'impact' as const, label: zh ? '提效精选' : 'Highlights', shown: Boolean(latest && (latest.highlights.length > 0 || latest.adoption)) },
+    ].filter((item) => item.shown);
+    const goTo = (key: SectionKey) => {
+        setSection(key);
+        scrollRef.current?.scrollTo({ y: key === 'overview' ? 0 : Math.max(0, (offsets.current[key] ?? 0) - 32), animated: true });
+    };
+    const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
+        const atEnd = contentOffset.y + layoutMeasurement.height >= contentSize.height - 8;
+        const line = contentOffset.y + layoutMeasurement.height * 0.35;
+        const reached = sections.filter((item) => item.key === 'overview' || (offsets.current[item.key] ?? Infinity) <= line);
+        const next = (atEnd && contentOffset.y > 0 ? sections.at(-1) : reached.at(-1))?.key ?? 'overview';
+        setSection((current) => (current === next ? current : next));
+    };
+    const anchor = (key: SectionKey) => (event: { nativeEvent: { layout: { y: number } } }) => { offsets.current[key] = event.nativeEvent.layout.y; };
+
+    const read = React.useCallback((issue: BriefingIssue) => router.push({ pathname: '/briefings/[id]', params: { id: issue.id } }), [router]);
+    const askAboutIssue = () => {
+        setAboutIssue(true);
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
+        askRef.current?.focus();
+    };
+
+    if (account.loaded && !account.canViewBriefings || error === 'forbidden') {
+        return <Notice title={zh ? '还没有开通 Yulor 阅览室' : 'Yulor Reading Room is not open to you yet'} body={zh ? '需要的话，请联系管理员在成员权限里开启。' : 'An administrator can switch it on in your member permissions.'} action={zh ? '去新建对话' : 'Start a chat'} onPress={() => router.replace('/new')} />;
+    }
+    if (!overview) {
+        return error === 'network'
+            ? <Notice title={zh ? '暂时连不上阅览室' : 'The lounge is unreachable right now'} body={zh ? '正在自动重试。' : 'Trying again automatically.'} action={zh ? '立即重试' : 'Try now'} onPress={() => void loadBriefings(true)} />
+            : <View testID="lounge-loading" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.canvas }}><ActivityIndicator color={c.sub} /></View>;
+    }
+
+    const name = account.displayName?.trim() || account.username || '';
+    const onDuty = latest ? staffOnDuty(latest.digitalStaff) : 0;
+    const status = onDuty > 0 ? (zh ? `${onDuty} 位数字员工值守中` : `${onDuty} digital staff on duty`) : null;
+    const number = latest ? formatIssueNumber(latest.issueNumber) : null;
+    const impactWidth = wide && latest?.highlights.length && latest.adoption ? Math.floor((width - 64) * 0.66) : width;
+
+    return (
+        <View testID="executive-lounge" style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}>
+            <View style={{ height: MASTHEAD, borderBottomWidth: 1, borderBottomColor: c.line, alignItems: 'center' }}>
+                <View style={{ width: windowWidth - (windowWidth >= 700 ? 64 : 28), height: MASTHEAD, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                        <YulorLogo size={30} borderRadius={8} />
+                        <View style={{ flexShrink: 1, minWidth: 0 }}>
+                            <Text accessibilityRole="header" numberOfLines={1} style={{ fontSize: 19, lineHeight: 26, color: c.ink, ...serif }}>{zh ? 'Yulor 阅览室' : 'Yulor Reading Room'}</Text>
+                            {latest ? <Text numberOfLines={1} testID="lounge-folio" style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{number} · {latest.periodLabel}</Text> : null}
+                        </View>
+                    </View>
+                    {wide ? (
+                        <View accessibilityRole="tablist" style={{ flexDirection: 'row', gap: 4 }}>
+                            {sections.map((item) => {
+                                const active = section === item.key;
+                                return (
+                                    <Pressable key={item.key} testID={`lounge-tab-${item.key}`} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => goTo(item.key)}
+                                        style={{ height: MASTHEAD, borderRadius: 4, paddingHorizontal: 14, justifyContent: 'center' }}>
+                                        <Text style={{ fontSize: 14, lineHeight: 20, color: active ? c.ink : c.sub, ...Typography.default(active ? 'semiBold' : 'regular') }}>{item.label}</Text>
+                                        {active ? <View style={{ position: 'absolute', left: 14, right: 14, bottom: 0, height: 2, backgroundColor: c.ink }} /> : null}
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+                    ) : null}
+                    <View style={{ flex: wide ? 1 : undefined, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 6 }}>
+                        {overview.canManage && wide ? <LoungeButton testID="lounge-manage" size={38} label={zh ? '发布与管理' : 'Publish'} onPress={openPublisher} /> : null}
+                        <LoungeButton testID="lounge-history" size={38} label={zh ? '历史对话' : 'History'} onPress={openSessionDrawer} />
+                        <LoungeButton testID="lounge-new-chat" kind="outline" size={38} label={zh ? (wide ? '新建对话' : '新对话') : 'New chat'} onPress={() => router.push('/new')} style={{ paddingHorizontal: wide ? 18 : 13 }} />
+                    </View>
+                </View>
+            </View>
+            <ScrollView ref={scrollRef} testID="lounge-scroll" onScroll={onScroll} scrollEventThrottle={64} keyboardShouldPersistTaps="handled" style={{ flex: 1 }}
+                contentContainerStyle={{ width, alignSelf: 'center', paddingTop: wide ? 44 : 32, paddingBottom: insets.bottom + 96, gap }}>
+                <View style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'flex-start' : 'stretch', gap: wide ? 64 : 20 }}>
+                    <View style={{ width: wide ? Math.round(width * 0.34) : undefined, gap: 6 }}>
+                        <Text testID="lounge-greeting" style={{ fontSize: wide ? 36 : 30, lineHeight: wide ? 48 : 40, color: c.ink, ...serif }}>{loungeGreeting(new Date().getHours(), zh)}{name ? (zh ? `，${name}` : `, ${name}`) : ''}</Text>
+                        <Text style={{ fontSize: 15, lineHeight: 24, color: c.sub }}>{status ? (zh ? `${status}，想了解什么直接问。` : `${status}. Ask anything.`) : (zh ? '想了解什么，直接问就好。' : 'Ask anything.')}</Text>
+                    </View>
+                    <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 14 }}>
+                        <AskCapsule ref={askRef} testID="lounge-ask" busy={pending === 'hero'} scope={aboutIssue && number ? number : null} onClearScope={() => setAboutIssue(false)}
+                            placeholder={wide ? (zh ? '问一个问题，或交代一件事' : 'Ask a question or hand over a task') : (zh ? '问一个问题' : 'Ask a question')}
+                            onAsk={(question) => ask(composeBriefingAsk(question, aboutIssue ? latest : null, zh), 'hero')} />
+                        {latest && latest.askPrompts.length > 0 ? (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                                {latest.askPrompts.map((prompt, index) => (
+                                    <Pressable key={prompt} testID={`lounge-prompt-${index}`} accessibilityRole="button" disabled={pending !== null} onPress={() => void ask(composeBriefingAsk(prompt, latest, zh), `prompt-${index}`)}
+                                        style={({ pressed }) => ({ maxWidth: '100%', minHeight: 36, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: c.line, opacity: pressed || (pending !== null && pending !== `prompt-${index}`) ? 0.6 : 1 })}>
+                                        <BusySlot busy={pending === `prompt-${index}`} color={c.ink} style={{ flexShrink: 1, minWidth: 0 }}>
+                                            <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 20, color: c.ink }}>{prompt}</Text>
+                                        </BusySlot>
+                                    </Pressable>
+                                ))}
+                            </View>
+                        ) : null}
+                    </View>
+                </View>
+
+                {latest ? (
+                    <IssueShowcase issue={latest} width={width} onRead={() => read(latest)} onAsk={askAboutIssue} onDownload={canDownloadBriefing(latest) ? () => void downloadBriefing(latest) : null} />
+                ) : (
+                    <View testID="lounge-empty" style={{ paddingVertical: 56, gap: 10, alignItems: 'center', borderTopWidth: 1, borderBottomWidth: 1, borderColor: c.line }}>
+                        <Text style={{ fontSize: 26, lineHeight: 36, color: c.ink, ...serif }}>{zh ? '第一期正在筹备' : 'The first issue is on its way'}</Text>
+                        <Text style={{ fontSize: 14, lineHeight: 22, color: c.sub, textAlign: 'center' }}>{zh ? '发布后，封面和关键数据会出现在这里。' : 'Its cover and key figures will appear here.'}</Text>
+                        {overview.canManage ? <LoungeButton kind="outline" label={zh ? '发布第一期' : 'Publish the first issue'} onPress={openPublisher} style={{ marginTop: 8 }} /> : null}
+                    </View>
+                )}
+                {issues.length > 0 ? <View onLayout={anchor('shelf')}><IssueShelf issues={issues} width={width} onOpen={read} /></View> : null}
+                {latest?.productionLine ? <ProductionBand line={latest.productionLine} width={width} /> : null}
+                {latest && latest.digitalStaff.length > 0 ? (
+                    <View onLayout={anchor('staff')}>
+                        <StaffWall staff={latest.digitalStaff} width={width} pending={pending} onAsk={(member) => {
+                            const { question, about } = staffAsk(member, zh);
+                            void ask(composeBriefingAsk(question, latest, zh, about), `staff-${member.id}`);
+                        }} />
+                    </View>
+                ) : null}
+                {latest && (latest.highlights.length > 0 || latest.adoption) ? (
+                    <View onLayout={anchor('impact')} style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 64 : gap }}>
+                        {latest.highlights.length > 0 ? (
+                            <HighlightGrid highlights={latest.highlights} width={impactWidth} pending={pending} onAsk={(item) => {
+                                const { question, about } = highlightAsk(item, zh);
+                                void ask(composeBriefingAsk(question, latest, zh, about), `highlight-${item.id}`);
+                            }} />
+                        ) : null}
+                        {latest.adoption ? <AdoptionPulse adoption={latest.adoption} width={impactWidth < width ? width - 64 - impactWidth : width} /> : null}
+                    </View>
+                ) : null}
+                {overview.canManage && !wide && latest ? <LoungeButton testID="lounge-manage" kind="outline" label={zh ? '发布与管理' : 'Publish and manage'} onPress={openPublisher} style={{ alignSelf: 'center' }} /> : null}
+            </ScrollView>
+        </View>
+    );
+});
+
+export function Notice({ title, body, action, onPress }: { title: string; body: string; action: string; onPress: () => void }) {
+    const c = useLoungePalette();
+    return (
+        <View testID="lounge-notice" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 32, backgroundColor: c.canvas }}>
+            <Text style={{ fontSize: 26, lineHeight: 36, color: c.ink, textAlign: 'center', ...serif }}>{title}</Text>
+            <Text style={{ fontSize: 14, lineHeight: 22, color: c.sub, textAlign: 'center' }}>{body}</Text>
+            <LoungeButton kind="outline" label={action} onPress={onPress} style={{ marginTop: 10 }} />
+        </View>
+    );
+}

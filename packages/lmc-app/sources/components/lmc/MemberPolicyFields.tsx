@@ -160,6 +160,8 @@ export function buildMemberGovernancePolicyPatch(input: {
     previousClusterAccess?: MemberClusterAccess | null;
     /** Omit to leave the stored DingTalk robot permissions untouched. */
     dingtalkBotAccess?: MemberDingtalkBotAccess;
+    /** Omit to leave the stored executive lounge access untouched. */
+    executiveBriefing?: boolean;
 }): MemberGovernancePolicyPatch {
     const workerOnlyEnginesPayload = normalizeWorkerOnlyEngines(input.workerOnlyEngines);
     const workerOnlyModelsPayload: Partial<Record<PolicyEngine, string[]>> = {};
@@ -209,6 +211,7 @@ export function buildMemberGovernancePolicyPatch(input: {
             // stored as a real `false` instead of falling back to the default.
             ? { dingtalkBotAccess: { companyBot: input.dingtalkBotAccess.companyBot !== false, personalBot: input.dingtalkBotAccess.personalBot === true } }
             : {}),
+        ...(input.executiveBriefing !== undefined ? { executiveBriefing: input.executiveBriefing } : {}),
     };
 }
 
@@ -220,6 +223,9 @@ export function summarizeOnboardingPolicyBadges(
     const badges: string[] = [];
     if (policy.clusterAccess?.enabled) {
         badges.push(getV290Copy(getCurrentLanguage()).access.badge);
+    }
+    if (policy.executiveBriefing === true) {
+        badges.push(zh ? 'Yulor 阅览室' : 'Yulor Reading Room');
     }
     if (policy.promptReviewLevel === 'none') {
         badges.push(zh ? '免审查' : 'No review');
@@ -286,6 +292,8 @@ export function MemberPolicyFields({
     onChangeWorkerOnlyModelsByEngine,
     machines,
     authorizedEngines,
+    executiveBriefing,
+    onChangeExecutiveBriefing,
     disabled = false,
     testIDPrefix,
 }: {
@@ -314,6 +322,9 @@ export function MemberPolicyFields({
     machines: readonly Machine[];
     /** When provided, engines absent from this list are flagged as unauthorized/inactive in the model tab bar and panel. */
     authorizedEngines?: readonly PolicyEngine[];
+    /** Shown only where `onChangeExecutiveBriefing` is given. */
+    executiveBriefing?: boolean;
+    onChangeExecutiveBriefing?: (enabled: boolean) => void;
     disabled?: boolean;
     testIDPrefix?: string;
 }) {
@@ -659,6 +670,38 @@ export function MemberPolicyFields({
                         </Text>
                     </Pressable>
                 </View>
+
+                {/* Executive lounge */}
+                {onChangeExecutiveBriefing ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                            <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                                {zh ? 'Yulor 阅览室' : 'Yulor Reading Room'}
+                            </Text>
+                            <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                {zh ? '打开后，登录默认进入 Yulor 阅览室，可翻阅全部期刊' : 'Opens Yulor Reading Room at sign-in with every published issue'}
+                            </Text>
+                        </View>
+                        <Pressable
+                            testID={tid('executive-briefing')}
+                            accessibilityRole="switch"
+                            accessibilityLabel={zh ? 'Yulor 阅览室' : 'Yulor Reading Room'}
+                            accessibilityState={{ checked: executiveBriefing === true }}
+                            disabled={disabled}
+                            onPress={() => onChangeExecutiveBriefing(executiveBriefing !== true)}
+                            style={chipStyle(executiveBriefing === true)}
+                        >
+                            <Ionicons
+                                name="newspaper-outline"
+                                size={12}
+                                color={executiveBriefing ? tokens.accentInk : theme.colors.textSecondary}
+                            />
+                            <Text numberOfLines={1} style={chipTextStyle(executiveBriefing === true)}>
+                                {executiveBriefing ? (zh ? '已开通' : 'On') : (zh ? '未开通' : 'Off')}
+                            </Text>
+                        </Pressable>
+                    </View>
+                ) : null}
 
                 {/* Same-family upgrades */}
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>

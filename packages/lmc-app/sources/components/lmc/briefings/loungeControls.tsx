@@ -1,0 +1,122 @@
+import * as React from 'react';
+import { TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Text } from '@/components/StyledText';
+import { BusySlot } from '@/components/ui/BusySlot';
+import { Typography } from '@/constants/Typography';
+import { isZh, serif, useLoungePalette, webStyle } from './loungeTheme';
+
+export function LoungeButton({ label, onPress, kind = 'quiet', icon, busy, disabled, testID, size = 40, style }: {
+    label: string;
+    onPress: () => void;
+    kind?: 'primary' | 'outline' | 'quiet';
+    icon?: keyof typeof Ionicons.glyphMap;
+    busy?: boolean;
+    disabled?: boolean;
+    testID?: string;
+    size?: number;
+    style?: StyleProp<ViewStyle>;
+}) {
+    const c = useLoungePalette();
+    const ink = kind === 'primary' ? c.canvas : c.ink;
+    return (
+        <Pressable
+            testID={testID}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ disabled: disabled || busy, busy }}
+            disabled={disabled || busy}
+            onPress={onPress}
+            style={({ pressed }) => [{
+                height: size, borderRadius: size / 2, paddingHorizontal: kind === 'quiet' ? 12 : 18, flexShrink: 0,
+                flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7,
+                backgroundColor: kind === 'primary' ? c.ink : 'transparent',
+                borderWidth: kind === 'outline' ? 1 : 0, borderColor: c.line,
+                opacity: disabled ? 0.45 : pressed ? 0.75 : 1,
+            }, style]}
+        >
+            <BusySlot busy={busy === true} color={ink} gap={7}>
+                {icon ? <Ionicons name={icon} size={16} color={ink} /> : null}
+                <Text numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, color: ink, ...Typography.default(kind === 'quiet' ? 'regular' : 'semiBold') }}>{label}</Text>
+            </BusySlot>
+        </Pressable>
+    );
+}
+
+export function SectionHeading({ title, aside }: { title: string; aside?: React.ReactNode }) {
+    const c = useLoungePalette();
+    return (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: c.line }}>
+            <Text accessibilityRole="header" style={{ fontSize: 26, lineHeight: 34, color: c.ink, ...serif }}>{title}</Text>
+            {typeof aside === 'string' ? <Text style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{aside}</Text> : aside}
+        </View>
+    );
+}
+
+/** One line to ask in. `scope` names what the question is about, and can be taken off. */
+export const AskCapsule = React.forwardRef<TextInput, {
+    placeholder: string;
+    onAsk: (question: string) => Promise<boolean>;
+    busy: boolean;
+    scope?: string | null;
+    onClearScope?: () => void;
+    testID: string;
+    autoFocus?: boolean;
+}>(function AskCapsule({ placeholder, onAsk, busy, scope, onClearScope, testID, autoFocus }, ref) {
+    const c = useLoungePalette();
+    const [value, setValue] = React.useState('');
+    const [focused, setFocused] = React.useState(false);
+    const zh = isZh();
+    const ready = value.trim().length > 0 && !busy;
+    const submit = async () => {
+        if (ready && await onAsk(value)) setValue('');
+    };
+    return (
+        <View style={[
+            { minHeight: 60, borderRadius: 30, paddingLeft: 22, paddingRight: 8, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: c.paper, borderWidth: 1, borderColor: focused ? c.sub : c.line },
+            webStyle({ boxShadow: c.dark ? '0 12px 32px rgba(0,0,0,.35)' : '0 1px 2px rgba(24,24,27,.05), 0 14px 36px rgba(24,24,27,.08)', transition: 'border-color 160ms ease' }),
+        ]}>
+            {scope ? (
+                <Pressable
+                    testID={`${testID}-scope`}
+                    accessibilityRole="button"
+                    accessibilityLabel={zh ? `不再限定${scope}` : `Stop asking about ${scope}`}
+                    onPress={onClearScope}
+                    style={{ height: 32, borderRadius: 16, marginLeft: -10, paddingLeft: 12, paddingRight: 9, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: c.soft }}
+                >
+                    <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: c.ink }}>{scope}</Text>
+                    <Ionicons name="close" size={13} color={c.sub} />
+                </Pressable>
+            ) : null}
+            <TextInput
+                ref={ref}
+                testID={testID}
+                value={value}
+                onChangeText={setValue}
+                onFocus={() => setFocused(true)}
+                onBlur={() => setFocused(false)}
+                onSubmitEditing={() => void submit()}
+                autoFocus={autoFocus}
+                maxLength={2000}
+                editable={!busy}
+                returnKeyType="send"
+                accessibilityLabel={placeholder}
+                placeholder={placeholder}
+                placeholderTextColor={c.mute}
+                style={[{ flex: 1, minWidth: 0, height: 44, fontSize: 16, color: c.ink, ...Typography.default() }, webStyle({ outlineStyle: 'none' })]}
+            />
+            <Pressable
+                testID={`${testID}-send`}
+                accessibilityRole="button"
+                accessibilityLabel={zh ? '发送' : 'Send'}
+                accessibilityState={{ disabled: !ready, busy }}
+                disabled={!ready}
+                onPress={() => void submit()}
+                style={({ pressed }) => ({ width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: ready || busy ? c.ink : c.soft, opacity: pressed ? 0.75 : 1 })}
+            >
+                <BusySlot busy={busy} color={c.canvas} size={20}><Ionicons name="arrow-up" size={20} color={ready ? c.canvas : c.mute} /></BusySlot>
+            </Pressable>
+        </View>
+    );
+});

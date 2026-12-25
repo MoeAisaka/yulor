@@ -181,6 +181,8 @@ export const MemberGovernancePolicySchema = z
         modelPolicy: MemberModelPolicySchema.optional(),
         clusterAccess: MemberClusterAccessSchema.optional(),
         dingtalkBotAccess: MemberDingtalkBotAccessSchema.optional(),
+        /** Admin-granted access to the Executive Briefing Room & Weekly Journal Shelf (default false). */
+        executiveBriefing: z.boolean().optional(),
         /** Admin-set department that replaces the one synced from DingTalk (usage accounting and pool routing). */
         departmentOverrideId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable().optional(),
         /** Optional Role Profile template id currently linked to this member for one-click sync & labeling. */
@@ -225,6 +227,7 @@ export const MemberGovernancePolicyPatchSchema = z
         modelPolicy: MemberModelPolicySchema.optional(),
         clusterAccess: MemberClusterAccessSchema.optional(),
         dingtalkBotAccess: MemberDingtalkBotAccessSchema.optional(),
+        executiveBriefing: z.boolean().optional(),
         departmentOverrideId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable().optional(),
         roleProfileId: z.string().regex(MEMBER_ROLE_PROFILE_ID_RE).nullable().optional(),
     })
@@ -248,6 +251,7 @@ export interface EffectiveMemberPolicy {
     };
     clusterAccess: MemberClusterAccess;
     dingtalkBotAccess: EffectiveDingtalkBotAccess;
+    executiveBriefing: boolean;
     departmentOverrideId: string | null;
     roleProfileId: string | null;
     updatedAt: number | null;
@@ -463,6 +467,7 @@ export function resolveEffectiveMemberPolicy(
         },
         clusterAccess: normalizeClusterAccess(record?.clusterAccess),
         dingtalkBotAccess: resolveDingtalkBotAccess(role, record?.dingtalkBotAccess),
+        executiveBriefing: record?.executiveBriefing === true,
         departmentOverrideId: normalizeDepartmentOverrideId(record?.departmentOverrideId),
         roleProfileId: normalizeRoleProfileId(record?.roleProfileId),
         updatedAt: record?.updatedAt ?? null,
@@ -858,6 +863,9 @@ export const memberPolicyStore = {
             ...(parsed.dingtalkBotAccess !== undefined
                 ? { dingtalkBotAccess: { ...(prev.dingtalkBotAccess ?? {}), ...parsed.dingtalkBotAccess } }
                 : {}),
+            ...(parsed.executiveBriefing !== undefined
+                ? { executiveBriefing: parsed.executiveBriefing === true }
+                : {}),
             updatedAt: Date.now(),
             updatedBy: actorId,
         };
@@ -970,6 +978,11 @@ export const memberPolicyStore = {
     getDingtalkBotAccess(accountId: string): MemberDingtalkBotAccess | null {
         if (!SAFE_ID.test(accountId)) return null;
         return readState().accounts[accountId]?.dingtalkBotAccess ?? null;
+    },
+    /** Whether an administrator explicitly granted this account the Executive Briefing Room landing & shelf. */
+    getExecutiveBriefing(accountId: string): boolean {
+        if (!SAFE_ID.test(accountId)) return false;
+        return readState().accounts[accountId]?.executiveBriefing === true;
     },
     /**
      * Atomically migrates same-family model entries across all stored member policies
