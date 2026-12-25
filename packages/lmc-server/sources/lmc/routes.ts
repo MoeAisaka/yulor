@@ -25,7 +25,7 @@ import { resolveAccountClusterPoolAccess } from './access/clusterPools';
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
-import { notifyAccountAccessChanged } from './access/sessionNotifications';
+import { notifyAccountAccessChanged, notifyInboxChanged } from './access/sessionNotifications';
 import { memberPolicyStore } from './access/memberPolicies';
 import { isUserActive } from '@/app/push/focusTracker';
 import { setSessionDingtalkNotifier, type SessionDingtalkNotifier } from '@/app/push/pushDispatch';
@@ -40,6 +40,7 @@ import { registerFeedbackRoutes } from './feedback/routes';
 import { registerMissionRoutes } from './missions/routes';
 import { registerVoiceRoutes } from './voice/routes';
 import { registerNotificationRoutes } from './notifications/routes';
+import { notificationInboxStore } from './notifications/inboxStore';
 import {
     notifyCommunityPostFeatured,
     notifyCommunityPostReply,
@@ -225,6 +226,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             origin,
             deliverWebPush: (accountId, message) => deliverWebPush(prismaWebPushRepo, accountId, message),
             notifyRealtime: (accountIds) => notifyAccountAccessChanged(accountIds),
+            recordInbox: (inputs, nowMs) => { notificationInboxStore.appendMany(inputs, nowMs); },
+            notifyInboxRealtime: (accountIds) => notifyInboxChanged(accountIds),
             isUserActive,
             log: (message) => console.warn(`[lmc-notifications] ${message}`),
             loadRecipient: async (accountId) => {
@@ -1422,6 +1425,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             await notifyFeedbackProgress(createUnifiedNotifierDeps(), {
                 actorAccountId,
                 authorAccountId: item.authorAccountId,
+                itemId: item.id,
                 title: item.title,
                 kind: 'status',
                 status: item.status,
@@ -1433,6 +1437,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             await notifyFeedbackProgress(createUnifiedNotifierDeps(), {
                 actorAccountId,
                 authorAccountId: item.authorAccountId,
+                itemId: item.id,
                 title: item.title,
                 kind: 'official_comment',
                 status: item.status,
@@ -1447,6 +1452,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 actorDepartment,
                 authorAccountId: item.authorAccountId,
                 replyToAuthorAccountId,
+                itemId: item.id,
                 title: item.title,
                 commentBody,
             });
@@ -1455,6 +1461,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             await notifyCommunityPostFeatured(createUnifiedNotifierDeps(), {
                 actorAccountId,
                 authorAccountId: item.authorAccountId,
+                itemId: item.id,
                 title: item.title,
             });
         },

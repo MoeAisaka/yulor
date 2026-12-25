@@ -6,26 +6,38 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Modal } from '@/modal';
 import { openChangelog } from './ChangelogDialog';
-import { CommunityPanel } from './community/CommunityPanel';
+import { CommunityPanel, type CommunitySegment } from './community/CommunityPanel';
 import { UtilityDialog } from './UtilityDialog';
 import { lmcColors } from './lmcColors';
 import { uiDialog } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-let activeFeedbackModalId: string | null = null;
+export interface OpenFeedbackOptions {
+    initialSegment?: CommunitySegment;
+    initialItemId?: string;
+}
 
-export function FeedbackDialog({ onClose }: { onClose?: () => void }) {
+let activeFeedbackModalId: string | null = null;
+let activeFeedbackInstance = 0;
+
+export function FeedbackDialog({
+    onClose,
+    initialSegment,
+    initialItemId,
+}: OpenFeedbackOptions & { onClose?: () => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const handleClose = React.useCallback(() => {
-        activeFeedbackModalId = null;
-        onClose?.();
-    }, [onClose]);
-
-    React.useEffect(() => () => {
-        activeFeedbackModalId = null;
+    const instanceRef = React.useRef(activeFeedbackInstance);
+    const release = React.useCallback(() => {
+        if (activeFeedbackInstance === instanceRef.current) activeFeedbackModalId = null;
     }, []);
+    const handleClose = React.useCallback(() => {
+        release();
+        onClose?.();
+    }, [onClose, release]);
+
+    React.useEffect(() => release, [release]);
 
     const changelogButton = (
         <Pressable
@@ -72,19 +84,26 @@ export function FeedbackDialog({ onClose }: { onClose?: () => void }) {
             testID="feedback-dialog"
         >
             {/* Each board owns its scrolling: list, detail and composer stack when narrow, split when wide. */}
-            <CommunityPanel />
+            <CommunityPanel initialSegment={initialSegment} initialItemId={initialItemId} />
         </UtilityDialog>
     );
 }
 
-export function openFeedback() {
+export function openFeedback(options?: OpenFeedbackOptions) {
     if (activeFeedbackModalId) {
         Modal.hide(activeFeedbackModalId);
         activeFeedbackModalId = null;
     }
+    activeFeedbackInstance += 1;
+    const props: OpenFeedbackOptions = options
+        ? {
+            ...(options.initialSegment ? { initialSegment: options.initialSegment } : {}),
+            ...(options.initialItemId ? { initialItemId: options.initialItemId } : {}),
+        }
+        : {};
     activeFeedbackModalId = Modal.show({
         component: FeedbackDialog,
-        props: {},
+        props,
         staticWebPresentation: true,
         animateExit: true,
     });

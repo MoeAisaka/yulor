@@ -125,6 +125,7 @@ export interface MarketplaceRouteDeps {
     onCommunityReviewed?: (input: {
         actorAccountId: string;
         authorAccountId: string;
+        itemId?: string | null;
         itemName: string;
         kind?: string;
         action: 'approve' | 'reject' | 'takedown' | 'restore' | 'promote' | 'promote_to_team';
@@ -137,6 +138,7 @@ export interface MarketplaceRouteDeps {
         actorDepartment?: string | null;
         authorAccountId?: string | null;
         replyToAuthorAccountId?: string | null;
+        itemId?: string | null;
         itemName: string;
         kind?: string;
         tag?: MarketplaceCommentTag | null;
@@ -1245,6 +1247,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                         actorDepartment: authorDepartment,
                         authorAccountId: authorRecipient,
                         replyToAuthorAccountId: verifiedReplyRecipient,
+                        itemId: target.itemId,
                         itemName: target.name,
                         kind: target.kind,
                         tag: comment.tag ?? null,
@@ -1320,6 +1323,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     void Promise.resolve().then(() => deps.onCommunityReviewed!({
                         actorAccountId: actor.id,
                         authorAccountId: result.item.authorAccountId,
+                        itemId: id,
                         itemName: before?.name ?? id,
                         kind: before?.kind,
                         action: effectiveAction,
@@ -1352,6 +1356,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 void Promise.resolve().then(() => deps.onCommunityReviewed!({
                     actorAccountId: actor.id,
                     authorAccountId: result.authorAccountId,
+                    itemId: result.teamItem.id,
                     itemName: result.teamItem.name,
                     kind: result.teamItem.kind,
                     action: 'promote_to_team',

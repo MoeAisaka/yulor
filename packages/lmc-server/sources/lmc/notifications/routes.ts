@@ -2,7 +2,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { isPendingApprovalBlocked, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '../access/pendingApproval';
 import { AccessError, type AccountRole } from '../access/policy';
+import { notifyInboxChanged } from '../access/sessionNotifications';
 import { escapeDingtalkMarkdown } from './service';
+import { notificationInboxStore } from './inboxStore';
 import { notificationPrefsStore, type AccountNotificationPrefs, type NotificationGlobalPolicy } from './store';
 
 export interface NotificationRouteDeps {
@@ -15,6 +17,7 @@ export interface NotificationRouteDeps {
         userId: string | null;
     }>;
     sendDingtalkTestDm: (input: { accountId?: string; userId: string; title: string; text: string }) => Promise<boolean>;
+    notifyInboxRealtime?: (accountIds: string[]) => void;
     now?: () => number;
 }
 
@@ -25,10 +28,12 @@ const TEST_RATE_LIMIT = 5;
 
 const prefRateBuckets = new Map<string, number[]>();
 const testRateBuckets = new Map<string, number[]>();
+const inboxRateBuckets = new Map<string, number[]>();
 
 export function resetNotificationRateLimitsForTests(): void {
     prefRateBuckets.clear();
     testRateBuckets.clear();
+    inboxRateBuckets.clear();
 }
 
 function assertRateLimit(buckets: Map<string, number[]>, actorId: string, nowMs: number, windowMs: number, limit: number, message: string): void {
@@ -73,6 +78,7 @@ function bearerToken(req: FastifyRequest): string {
 
 export function registerNotificationRoutes(app: FastifyInstance, deps: NotificationRouteDeps): void {
     const now = deps.now ?? (() => Date.now());
+    const emitInboxChanged = deps.notifyInboxRealtime ?? notifyInboxChanged;
 
     app.register(async (scope) => {
         scope.addHook('onRequest', async (req, reply) => {
@@ -207,6 +213,49 @@ export function registerNotificationRoutes(app: FastifyInstance, deps: Notificat
                 throw new AccessError(502, 'dingtalk_send_failed', '钉钉接口发送失败，请检查机器人权限或稍后重试');
             }
             return { success: true };
+        });
+
+        /** Lists the signed-in account's persistent in-app notification inbox items & unread count. */
+        scope.get('/v1/lmc/notifications/inbox', async (req) => {
+            const actor = await requireAuth(req);
+            const q = (req.query ?? {}) as Record<string, unknown>;
+            const filter = q.filter === 'unread' ? 'unread' : 'all';
+            const rawLimit = typeof q.limit === 'string' ? Number(q.limit) : typeof q.limit === 'number' ? q.limit : 50;
+            const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 50;
+            return notificationInboxStore.list(actor.id, { filter, limit });
+        });
+
+        /** Marks a single owned inbox notification as read. */
+        scope.post<{ Params: { id: string } }>('/v1/lmc/notifications/inbox/:id/read', { bodyLimit: 4096 }, async (req) => {
+            const actor = await requireAuth(req);
+            assertRateLimit(inboxRateBuckets, `read:${actor.id}`, now(), PREF_RATE_WINDOW_MS, 60, '操作过于频繁，请稍后再试');
+            const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+            if (!id || id.length > 64) throw new AccessError(400, 'invalid_input', '消息标识无效');
+            const res = notificationInboxStore.markRead(actor.id, id, now());
+            if (!res.found) throw new AccessError(404, 'not_found', '该消息不存在');
+            if (res.updated) emitInboxChanged([actor.id]);
+            return { ok: true, unreadCount: res.unreadCount };
+        });
+
+        /** Marks all of the signed-in account's unread inbox notifications as read. */
+        scope.post('/v1/lmc/notifications/inbox/read-all', { bodyLimit: 4096 }, async (req) => {
+            const actor = await requireAuth(req);
+            assertRateLimit(inboxRateBuckets, `read-all:${actor.id}`, now(), PREF_RATE_WINDOW_MS, 30, '操作过于频繁，请稍后再试');
+            const res = notificationInboxStore.markAllRead(actor.id, now());
+            if (res.updatedCount > 0) emitInboxChanged([actor.id]);
+            return { ok: true, updatedCount: res.updatedCount, unreadCount: res.unreadCount };
+        });
+
+        /** Deletes a single owned inbox notification. */
+        scope.delete<{ Params: { id: string } }>('/v1/lmc/notifications/inbox/:id', async (req) => {
+            const actor = await requireAuth(req);
+            assertRateLimit(inboxRateBuckets, `delete:${actor.id}`, now(), PREF_RATE_WINDOW_MS, 60, '操作过于频繁，请稍后再试');
+            const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+            if (!id || id.length > 64) throw new AccessError(400, 'invalid_input', '消息标识无效');
+            const res = notificationInboxStore.remove(actor.id, id, now());
+            if (!res.found) throw new AccessError(404, 'not_found', '该消息不存在');
+            emitInboxChanged([actor.id]);
+            return { ok: true, unreadCount: res.unreadCount };
         });
     });
 }

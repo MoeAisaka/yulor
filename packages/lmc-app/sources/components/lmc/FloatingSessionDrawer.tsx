@@ -17,6 +17,7 @@ import { Typography } from '@/constants/Typography';
 import { DeviceEngineSessionList } from './DeviceEngineSessionList';
 import { openMissionsHub, openScheduledRoutines } from './ScheduledRoutinesDialog';
 import { MissionsHubButton } from './MissionsHubButton';
+import { NotificationInboxButton, openNotificationInbox } from './NotificationInboxDialog';
 import { openReviewQueueDialog } from './ReviewQueueDialog';
 import { useReviewQueueStore } from '@/sync/reviewQueueKv';
 import { useSetting } from '@/sync/storage';
@@ -33,10 +34,10 @@ const DRAWER_MAX_WIDTH = 326;
 const OPEN_MS = 260;
 const HEADER_ACTION_SIZE = 28;
 const HEADER_ACTION_GAP = 0;
-// Five buttons sit edge to edge here, so each one's touch area only grows up and down.
+// Six buttons sit edge to edge here, so each one's touch area only grows up and down.
 const HEADER_TOUCH_TARGET = touchTarget(HEADER_ACTION_SIZE, HEADER_ACTION_GAP);
 /** Narrower drawers keep the name and drop the tier badge, which the account menu also has. */
-const BADGE_MIN_PANEL_WIDTH = 288;
+const BADGE_MIN_PANEL_WIDTH = 316;
 
 const styles = StyleSheet.create((theme) => ({
     layer: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2000 },
@@ -77,7 +78,7 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     },
-    // Packed like the desktop sidebar's, so the fifth button does not squeeze the brand.
+    // Packed like the desktop sidebar's, so the sixth button does not squeeze the brand.
     headerActions: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -191,6 +192,13 @@ export const FloatingSessionDrawer = React.memo(() => {
                             ) : null}
                         </View>
                         <View style={styles.headerActions}>
+                            <NotificationInboxButton
+                                testID="drawer-inbox-button"
+                                onOpen={() => { close(); openNotificationInbox(); }}
+                                size={HEADER_ACTION_SIZE}
+                                rowGap={HEADER_ACTION_GAP}
+                                style={styles.headerAction}
+                            />
                             <DrawerReviewQueueButton onOpen={() => { close(); openReviewQueueDialog(); }} />
                             <Pressable
                                 testID="drawer-routines-button"

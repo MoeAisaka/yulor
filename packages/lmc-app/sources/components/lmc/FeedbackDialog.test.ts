@@ -202,6 +202,16 @@ describe('FeedbackDialog', () => {
         expect(mocks.modalShow).toHaveBeenCalledTimes(2);
     });
 
+    it('forwards initialSegment and initialItemId options when opened from inbox notifications', () => {
+        openFeedback({ initialSegment: 'feedback', initialItemId: 'fb_2284bc79aaf1' });
+        expect(mocks.modalShow).toHaveBeenLastCalledWith({
+            component: FeedbackDialog,
+            props: { initialSegment: 'feedback', initialItemId: 'fb_2284bc79aaf1' },
+            staticWebPresentation: true,
+            animateExit: true,
+        });
+    });
+
     it('formats epoch-millisecond server timestamps (never Date.parse on numbers)', () => {
         expect(feedbackRelativeTime(1797588000000)).toBe('rel:1797588000000');
         expect(feedbackRelativeTime('2026-12-18T10:00:00.000Z')).toBe(`rel:${Date.parse('2026-12-18T10:00:00.000Z')}`);

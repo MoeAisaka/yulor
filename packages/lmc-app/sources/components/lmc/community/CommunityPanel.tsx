@@ -6,6 +6,8 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
+import { getCurrentLanguage, isChineseLanguage } from '@/text';
+import { showToast } from '../Toast';
 import {
     FEEDBACK_CATEGORIES,
     applyOptimisticVote,
@@ -97,7 +99,13 @@ function CommunityComposer({ boards, type, onType, editing, copy, onCreated, onS
  * Yulor Community: one feed holding two kinds of post, everyday chat and product feedback.
  * Segments narrow the feed; a post opens beside it (or over it on a narrow screen).
  */
-export function CommunityPanel() {
+export function CommunityPanel({
+    initialSegment,
+    initialItemId,
+}: {
+    initialSegment?: CommunitySegment;
+    initialItemId?: string;
+}) {
     const { theme } = useUnistyles();
     const copy = communityCopy();
     const flags = useCommunityFeatures();
@@ -106,7 +114,7 @@ export function CommunityPanel() {
     const { width: windowWidth } = useWindowDimensions();
     const [measured, setMeasured] = React.useState<number | null>(null);
     const wide = (measured ?? windowWidth) >= FEEDBACK_WIDE_BREAKPOINT;
-    const [picked, setPicked] = React.useState<CommunitySegment | null>(null);
+    const [picked, setPicked] = React.useState<CommunitySegment | null>(initialSegment ?? null);
     const segment = picked && segments.includes(picked) ? picked : segments[0];
     const [status, setStatus] = React.useState<FeedbackStatus | null>(null);
     const [category, setCategory] = React.useState<FeedbackCategory | null>(null);
@@ -119,6 +127,7 @@ export function CommunityPanel() {
     const [nonce, setNonce] = React.useState(0);
     const [selectedId, setSelectedId] = React.useState<string | null>(null);
     const [pane, setPane] = React.useState<Pane>({ view: 'list' });
+    const pendingInitialItemIdRef = React.useRef<string | null>(initialItemId ?? null);
     const boardKey = boards.join('|');
 
     React.useEffect(() => {
@@ -131,11 +140,41 @@ export function CommunityPanel() {
         setLoading(true);
         setFailed(false);
         fetchFeedbackList(communityFeedQuery(segment, boardKey.split('|') as CommunityBoard[], { status, category, sort, q: query }))
-            .then((result) => {
+            .then(async (result) => {
                 if (cancelled) return;
                 setData(result);
                 // Keep the manager badge in step with what the feed just showed.
                 setOpenFeedbackCount(result.viewer.canManage ? result.counts.open : 0);
+                const targetId = pendingInitialItemIdRef.current;
+                if (!targetId) return;
+                if (result.items.some((row) => row.id === targetId)) {
+                    pendingInitialItemIdRef.current = null;
+                    setSelectedId(targetId);
+                    setPane({ view: 'detail' });
+                    return;
+                }
+                // Older posts outside the first page can still be found directly by id via server search.
+                try {
+                    const lookup = await fetchFeedbackList({ board: 'all', q: targetId, sort: 'newest' });
+                    if (cancelled || pendingInitialItemIdRef.current !== targetId) return;
+                    pendingInitialItemIdRef.current = null;
+                    const found = lookup.items.find((row) => row.id === targetId);
+                    if (found) {
+                        setData((prev) => (prev
+                            ? { ...prev, items: [found, ...prev.items.filter((row) => row.id !== found.id)] }
+                            : prev));
+                        setSelectedId(found.id);
+                        setPane({ view: 'detail' });
+                    } else {
+                        const zh = isChineseLanguage(getCurrentLanguage());
+                        showToast(zh ? '该内容已删除或暂不可见' : 'This post is no longer available', 'info');
+                    }
+                } catch {
+                    if (cancelled || pendingInitialItemIdRef.current !== targetId) return;
+                    pendingInitialItemIdRef.current = null;
+                    const zh = isChineseLanguage(getCurrentLanguage());
+                    showToast(zh ? '内容加载失败，请稍后重试' : 'Could not load this post. Please try again.', 'error');
+                }
             })
             .catch(() => { if (!cancelled) setFailed(true); })
             .finally(() => { if (!cancelled) setLoading(false); });
@@ -159,8 +198,36 @@ export function CommunityPanel() {
             Modal.alert(communityCopy().actionFailed, error instanceof Error && error.message ? error.message : undefined);
         }
     }, [replace]);
-    const select = React.useCallback((id: string) => { setSelectedId(id); setPane({ view: 'detail' }); }, []);
+    const clearPendingDeepLink = React.useCallback(() => {
+        pendingInitialItemIdRef.current = null;
+    }, []);
+    const select = React.useCallback((id: string) => {
+        clearPendingDeepLink();
+        setSelectedId(id);
+        setPane({ view: 'detail' });
+    }, [clearPendingDeepLink]);
+    const handleSegmentChange = React.useCallback((next: CommunitySegment) => {
+        clearPendingDeepLink();
+        setPicked(next);
+    }, [clearPendingDeepLink]);
+    const handleStatusChange = React.useCallback((next: FeedbackStatus | null) => {
+        clearPendingDeepLink();
+        setStatus(next);
+    }, [clearPendingDeepLink]);
+    const handleCategoryChange = React.useCallback((next: FeedbackCategory | null) => {
+        clearPendingDeepLink();
+        setCategory(next);
+    }, [clearPendingDeepLink]);
+    const handleSortChange = React.useCallback((next: FeedbackSort) => {
+        clearPendingDeepLink();
+        setSort(next);
+    }, [clearPendingDeepLink]);
+    const handleSearchChange = React.useCallback((next: string) => {
+        clearPendingDeepLink();
+        setSearch(next);
+    }, [clearPendingDeepLink]);
     const onCreated = (item: FeedbackItemView) => {
+        clearPendingDeepLink();
         setData((prev) => (prev ? { ...prev, items: [item, ...prev.items.filter((row) => row.id !== item.id)] } : prev));
         setSelectedId(item.id);
         setPane({ view: 'detail' });
@@ -177,8 +244,14 @@ export function CommunityPanel() {
         setPane({ view: 'list' });
         reload();
     };
-    const startEdit = (item: FeedbackItemView) => setPane({ view: 'edit', item });
-    const compose = () => setPane({ view: 'compose', type: segment === 'feedback' || !boards.includes('plaza') ? 'feedback' : 'plaza' });
+    const startEdit = (item: FeedbackItemView) => {
+        clearPendingDeepLink();
+        setPane({ view: 'edit', item });
+    };
+    const compose = () => {
+        clearPendingDeepLink();
+        setPane({ view: 'compose', type: segment === 'feedback' || !boards.includes('plaza') ? 'feedback' : 'plaza' });
+    };
     const onLayout = (event: LayoutChangeEvent) => {
         const next = Math.round(event.nativeEvent.layout.width);
         if (next > 0) setMeasured(next);
@@ -206,7 +279,7 @@ export function CommunityPanel() {
     const header = (
         <CommunityFeedHeader
             testID="community-header"
-            search={{ testID: 'community-search', value: search, onChange: setSearch, placeholder: copy.search }}
+            search={{ testID: 'community-search', value: search, onChange: handleSearchChange, placeholder: copy.search }}
             cta={{ testID: 'community-compose', icon: 'create-outline', label: copy.newPost, onPress: compose }}
             segments={(
                 <SettingsSegmentedControl
@@ -214,19 +287,19 @@ export function CommunityPanel() {
                     testIDPrefix="community-segment"
                     role="tab"
                     value={segment}
-                    onChange={setPicked}
+                    onChange={handleSegmentChange}
                     options={segments.map((value) => ({ value, label: segmentLabel[value] }))}
                 />
             )}
-            sort={<CommunitySortControl testID="community-sort" value={sort} options={sorts} onChange={setSort} />}
+            sort={<CommunitySortControl testID="community-sort" value={sort} options={sorts} onChange={handleSortChange} />}
             strip={segment === 'feedback' ? (
                 <>
                     {STATUS_CHIPS.map((value) => (
-                        <TopicChip key={value ?? 'any'} testID={`community-status-${value ?? 'any'}`} label={statusLabel(value)} active={status === value} onPress={() => setStatus(value)} />
+                        <TopicChip key={value ?? 'any'} testID={`community-status-${value ?? 'any'}`} label={statusLabel(value)} active={status === value} onPress={() => handleStatusChange(value)} />
                     ))}
                     <View style={{ width: 1, height: 16, backgroundColor: theme.colors.divider, marginHorizontal: 2 }} />
                     {FEEDBACK_CATEGORIES.map((value) => (
-                        <TopicChip key={value} testID={`community-category-${value}`} label={copy.categories[value]} active={category === value} onPress={() => setCategory(category === value ? null : value)} />
+                        <TopicChip key={value} testID={`community-category-${value}`} label={copy.categories[value]} active={category === value} onPress={() => handleCategoryChange(category === value ? null : value)} />
                     ))}
                 </>
             ) : undefined}

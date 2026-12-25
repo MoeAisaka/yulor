@@ -21,6 +21,7 @@ import { DEFAULT_APP_ZOOM } from '@/hooks/useTauriZoom';
 import { canRouteForward, canUseRouteBack, getNavigatorCanGoBack } from '@/navigation/browserNavigation';
 import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
 import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
+import { SidebarStageManager } from './lmc/SidebarStageManager';
 import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
@@ -66,6 +67,7 @@ export const SidebarNavigator = React.memo(() => {
     const isDesktopLayout = workspaceReady && isTablet && !isStandalonePreview;
     const showSidebar = isDesktopLayout && !zenMode;
     const { width: windowWidth } = useLayoutWindowDimensions();
+    const safeArea = useSafeAreaInsets();
 
     // Calculate target drawer width
     const fullDrawerWidth = Platform.OS === 'web'
@@ -145,6 +147,7 @@ export const SidebarNavigator = React.memo(() => {
             />
             {/* Persistent header overlay — always visible on desktop, same position regardless of zen mode */}
             {isDesktopLayout && !showSidebar && <PersistentHeader />}
+            {isDesktopLayout && !showSidebar && <SidebarStageManager topInset={resolveWebTopSafeAreaInset(safeArea.top) + DESKTOP_HEADER_HEIGHT} />}
             {/* Phone: the session list is a floating card over whatever screen is open. */}
             {workspaceReady && !isDesktopLayout && !isStandalonePreview && <FloatingSessionDrawer />}
             {workspaceReady && !isStandalonePreview && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}

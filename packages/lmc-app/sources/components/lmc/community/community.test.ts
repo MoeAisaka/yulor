@@ -4,7 +4,7 @@ import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ add: vi.fn(), remove: vi.fn(), list: vi.fn(), vote: vi.fn(), curate: vi.fn(), create: vi.fn() }));
-const state = vi.hoisted(() => ({ flags: { communityPlazaEnabled: true, feedbackBoardEnabled: true } as Record<string, boolean>, member: null as any, profile: vi.fn(), alert: vi.fn(), openCount: vi.fn() }));
+const state = vi.hoisted(() => ({ flags: { communityPlazaEnabled: true, feedbackBoardEnabled: true } as Record<string, boolean>, member: null as any, profile: vi.fn(), alert: vi.fn(), openCount: vi.fn(), toast: vi.fn() }));
 
 vi.mock('react-native', () => ({
     View: 'View', ScrollView: 'ScrollView', TextInput: 'TextInput', Image: 'Image', ActivityIndicator: 'ActivityIndicator',
@@ -22,7 +22,8 @@ vi.mock('../settings/settingsPrimitives', () => {
 vi.mock('@/components/ui/tokens', () => ({ lmcElevation: () => ({}), uiTones: () => new Proxy({}, { get: () => ({ fg: 'fg', bg: 'bg', border: 'border' }) }) }));
 vi.mock('@/components/ui/SlidingThumb', () => ({ SlidingThumb: 'SlidingThumb', useSlidingThumb: () => ({ box: null, segmentProps: () => ({}) }) }));
 vi.mock('@/modal', () => ({ Modal: { alert: state.alert } }));
-vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en', t: (key: string) => key }));
+vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en', isChineseLanguage: () => false, t: (key: string) => key }));
+vi.mock('../Toast', () => ({ showToast: state.toast }));
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => null } }));
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => '' }));
@@ -202,6 +203,45 @@ describe('CommunityPanel', () => {
         await ui.press('community-compose');
         expect(ui.all('community-compose-type')).toHaveLength(0);
         expect(ui.tree.root.findAllByType('FeedbackComposer' as any)).toHaveLength(1);
+    });
+
+    it('opens directly onto initialSegment and selects initialItemId when jumped from inbox', async () => {
+        api.list.mockResolvedValue(reply([feedbackPost('fb_target'), feedbackPost('fb_other')]));
+        const ui = await mount(React.createElement(CommunityPanel, { initialSegment: 'feedback', initialItemId: 'fb_target' }));
+        expect(api.list).toHaveBeenLastCalledWith({ board: 'feedback', status: null, category: null, sort: 'newest', q: '' });
+        const detail = ui.tree.root.findByType('FeedbackDetail' as any);
+        expect(detail.props.item.id).toBe('fb_target');
+    });
+
+    it('cancels pending deep-link auto-selection if the user opens Compose while initial load is in flight', async () => {
+        let resolveFirst!: (v: any) => void;
+        api.list.mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }));
+        const ui = await mount(React.createElement(CommunityPanel, { initialSegment: 'feedback', initialItemId: 'fb_target' }));
+        await ui.press('community-compose');
+        expect(ui.tree.root.findAllByType('FeedbackComposer' as any)).toHaveLength(1);
+        await act(async () => {
+            resolveFirst(reply([feedbackPost('fb_target')]));
+            await Promise.resolve();
+        });
+        expect(ui.tree.root.findAllByType('FeedbackComposer' as any)).toHaveLength(1);
+        expect(ui.tree.root.findAllByType('FeedbackDetail' as any)).toHaveLength(0);
+    });
+
+    it('looks up an older deep-linked post by id when missing from the first page, and shows a toast if deleted', async () => {
+        api.list
+            .mockResolvedValueOnce(reply([feedbackPost('fb_recent')]))
+            .mockResolvedValueOnce(reply([feedbackPost('fb_older')]));
+        const ui = await mount(React.createElement(CommunityPanel, { initialSegment: 'feedback', initialItemId: 'fb_older' }));
+        await act(async () => { await Promise.resolve(); });
+        expect(api.list).toHaveBeenNthCalledWith(2, { board: 'all', q: 'fb_older', sort: 'newest' });
+        expect(ui.tree.root.findByType('FeedbackDetail' as any).props.item.id).toBe('fb_older');
+
+        api.list
+            .mockResolvedValueOnce(reply([feedbackPost('fb_recent')]))
+            .mockResolvedValueOnce(reply([]));
+        await mount(React.createElement(CommunityPanel, { initialSegment: 'feedback', initialItemId: 'fb_gone' }));
+        await act(async () => { await Promise.resolve(); });
+        expect(state.toast).toHaveBeenCalledWith('This post is no longer available', 'info');
     });
 });
 

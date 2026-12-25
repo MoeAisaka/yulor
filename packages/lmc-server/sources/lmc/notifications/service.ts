@@ -1,6 +1,11 @@
 import type { AccountRole } from '../access/policy';
 import type { CommunityBoard, FeedbackCategory, FeedbackStatus } from '../feedback/types';
 import { notificationPrefsStore, type AccountNotificationPrefs, type NotificationGlobalPolicy } from './store';
+import type {
+    AppendInboxNotificationInput,
+    InboxNotificationKind,
+    InboxNotificationTarget,
+} from './inboxStore';
 
 /**
  * Unified best-effort notification dispatcher for Yulor (Web Push + proactive DingTalk DM).
@@ -31,6 +36,8 @@ export interface UnifiedNotifierDeps {
     listAdmins?: () => Promise<NotificationRecipient[]>;
     listManagers?: () => Promise<NotificationRecipient[]>;
     notifyRealtime?: (accountIds: string[]) => void;
+    recordInbox?: (inputs: readonly AppendInboxNotificationInput[], nowMs?: number) => void;
+    notifyInboxRealtime?: (accountIds: string[]) => void;
     isUserActive?: (userId: string) => Promise<boolean>;
     log?: (message: string) => void;
     now?: () => number;
@@ -125,6 +132,13 @@ async function fanOutToRecipients(
         shouldSendWebPush?: (recipient: NotificationRecipient, prefs: AccountNotificationPrefs, policy: NotificationGlobalPolicy) => boolean;
         shouldSendDingtalk: (recipient: NotificationRecipient, prefs: AccountNotificationPrefs, policy: NotificationGlobalPolicy) => boolean;
         realtimeRefresh?: boolean;
+        inbox?: {
+            kind: InboxNotificationKind;
+            title: string;
+            body: string;
+            statusBadge?: string | null;
+            target?: InboxNotificationTarget | null;
+        };
     },
 ): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
     const policy = notificationPrefsStore.getGlobalPolicy();
@@ -137,6 +151,27 @@ async function fanOutToRecipients(
         if (seenAccounts.has(r.accountId)) continue;
         seenAccounts.add(r.accountId);
         uniqueRecipients.push(r);
+    }
+
+    if (options.inbox && deps.recordInbox) {
+        const nowMs = deps.now?.() ?? Date.now();
+        try {
+            deps.recordInbox(
+                uniqueRecipients.map((r) => ({
+                    accountId: r.accountId,
+                    kind: options.inbox!.kind,
+                    title: options.inbox!.title,
+                    body: options.inbox!.body,
+                    statusBadge: options.inbox!.statusBadge ?? null,
+                    target: options.inbox!.target ?? null,
+                    createdAt: nowMs,
+                })),
+                nowMs,
+            );
+            deps.notifyInboxRealtime?.(uniqueRecipients.map((r) => r.accountId));
+        } catch (err) {
+            deps.log?.(`Failed to record inbox notification: ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
 
     if (options.realtimeRefresh && deps.notifyRealtime) {
@@ -285,6 +320,7 @@ export async function notifyMarketplaceReviewOutcome(
     input: {
         actorAccountId: string;
         authorAccountId: string;
+        itemId?: string | null;
         itemName: string;
         kind?: string;
         action: 'approve' | 'reject' | 'takedown' | 'restore' | 'promote' | 'promote_to_team';
@@ -320,6 +356,13 @@ export async function notifyMarketplaceReviewOutcome(
         pushKind: 'done',
         dingtalkTitle: pushTitle,
         dingtalkMarkdown: lines.join('\n'),
+        inbox: {
+            kind: 'marketplace_review',
+            title: itemName,
+            body: reason ? `${actionLabel} · ${reason}` : actionLabel,
+            statusBadge: input.action,
+            target: { type: 'marketplace', id: input.itemId ?? null },
+        },
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkMarketplaceReviewResult,
     });
@@ -334,6 +377,7 @@ export async function notifyMarketplaceComment(
         actorDepartment?: string | null;
         authorAccountId?: string | null;
         replyToAuthorAccountId?: string | null;
+        itemId?: string | null;
         itemName: string;
         kind?: string;
         tag?: string | null;
@@ -381,6 +425,13 @@ export async function notifyMarketplaceComment(
         pushKind: 'done',
         dingtalkTitle: pushTitle,
         dingtalkMarkdown: lines.join('\n'),
+        inbox: {
+            kind: 'marketplace_comment',
+            title: itemName,
+            body: excerpt ? `${actorLine}：${excerpt}` : `${actorLine} 发表了评论`,
+            statusBadge: isReply ? 'reply' : 'comment',
+            target: { type: 'marketplace', id: input.itemId ?? null },
+        },
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkMarketplaceReviewResult,
     });
@@ -441,6 +492,7 @@ export async function notifyFeedbackProgress(
     input: {
         actorAccountId: string;
         authorAccountId: string;
+        itemId?: string | null;
         title: string;
         kind: 'status' | 'official_comment';
         status?: FeedbackStatus;
@@ -478,6 +530,14 @@ export async function notifyFeedbackProgress(
     lines.push('');
     lines.push(`打开 ${markdownLink('Yulor 产品反馈看板', safeOriginUrl(deps.origin), 'Yulor 产品反馈看板')} 查看详情。`);
 
+    const inboxBodyParts: string[] = [];
+    if (input.kind === 'official_comment') {
+        inboxBodyParts.push(noteText ? `官方回复：${noteText}` : '收到一条官方回复');
+    } else {
+        if (statusLabel) inboxBodyParts.push(version ? `${statusLabel} · v${version}` : statusLabel);
+        if (noteText) inboxBodyParts.push(noteText);
+    }
+
     return fanOutToRecipients(deps, [recipient], {
         excludeAccountId: input.actorAccountId,
         pushTitle,
@@ -485,6 +545,13 @@ export async function notifyFeedbackProgress(
         pushKind: 'done',
         dingtalkTitle: pushTitle,
         dingtalkMarkdown: lines.join('\n'),
+        inbox: {
+            kind: input.kind === 'official_comment' ? 'feedback_reply' : 'feedback_status',
+            title: titleText,
+            body: inboxBodyParts.join(' · ') || '反馈状态已更新',
+            statusBadge: input.kind === 'official_comment' ? 'official_reply' : (input.status ?? null),
+            target: { type: 'feedback', id: input.itemId ?? null },
+        },
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
     });
@@ -500,6 +567,7 @@ export async function notifyCommunityPostReply(
         actorDepartment?: string | null;
         authorAccountId: string;
         replyToAuthorAccountId?: string | null;
+        itemId?: string | null;
         title: string;
         commentBody: string;
     },
@@ -546,6 +614,13 @@ export async function notifyCommunityPostReply(
         pushKind: 'done',
         dingtalkTitle: pushTitle,
         dingtalkMarkdown: lines.join('\n'),
+        inbox: {
+            kind: input.board === 'plaza' ? 'community_reply' : 'feedback_reply',
+            title: titleText,
+            body: excerpt ? `${actorLine}：${excerpt}` : `${actorLine} 发表了回复`,
+            statusBadge: isReply ? 'reply' : 'comment',
+            target: { type: input.board === 'plaza' ? 'plaza' : 'feedback', id: input.itemId ?? null },
+        },
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
     });
@@ -635,6 +710,15 @@ export async function notifyWorkshopReviewed(
         pushKind: 'done',
         dingtalkTitle: pushTitle,
         dingtalkMarkdown: lines.join('\n'),
+        inbox: {
+            kind: 'workshop_review',
+            title: itemName,
+            body: approved
+                ? '已过审上架积分商店，免费解锁并开启 20% 积分分成'
+                : (note ? `审核未通过 · ${note}` : '审核未通过，可修改后重新提交'),
+            statusBadge: input.decision,
+            target: { type: 'workshop', id: null },
+        },
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
     });
@@ -678,6 +762,13 @@ export async function notifyWorkshopRoyaltyEarned(
         pushKind: 'done',
         dingtalkTitle: pushTitle,
         dingtalkMarkdown: lines.join('\n'),
+        inbox: {
+            kind: 'workshop_royalty',
+            title: itemName,
+            body: `${buyerName} 兑换了你的作品，获得 +${pts} 商城可用积分分成`,
+            statusBadge: 'royalty',
+            target: { type: 'workshop', id: null },
+        },
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
     });
@@ -689,6 +780,7 @@ export async function notifyCommunityPostFeatured(
     input: {
         actorAccountId: string;
         authorAccountId: string;
+        itemId?: string | null;
         title: string;
     },
 ): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
@@ -718,6 +810,13 @@ export async function notifyCommunityPostFeatured(
         pushKind: 'done',
         dingtalkTitle: pushTitle,
         dingtalkMarkdown: lines.join('\n'),
+        inbox: {
+            kind: 'community_featured',
+            title: titleText,
+            body: '已入选社区精华，同步计入天梯生态影响与商城可用积分',
+            statusBadge: 'featured',
+            target: { type: 'plaza', id: input.itemId ?? null },
+        },
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkFeedbackProgress,
     });
@@ -763,6 +862,13 @@ export async function notifySpecialMedalGranted(
         pushKind: 'done',
         dingtalkTitle: pushTitle,
         dingtalkMarkdown: lines.join('\n'),
+        inbox: {
+            kind: 'special_medal',
+            title: medalName,
+            body: note || (input.hasFrame ? '获颁特别勋章并解锁专属头像框' : '获颁特别勋章，可在社区功能中装备展示'),
+            statusBadge: 'medal',
+            target: { type: 'honors', id: null },
+        },
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkSpecialMedal,
     });

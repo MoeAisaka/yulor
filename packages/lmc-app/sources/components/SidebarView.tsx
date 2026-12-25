@@ -9,6 +9,7 @@ import { YulorTierBrandBadge } from './lmc/YulorTierCard';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { openMissionsHub, openScheduledRoutines } from './lmc/ScheduledRoutinesDialog';
 import { MissionsHubButton } from './lmc/MissionsHubButton';
+import { NotificationInboxButton } from './lmc/NotificationInboxDialog';
 import { openReviewQueueDialog } from './lmc/ReviewQueueDialog';
 import { useReviewQueueStore } from '@/sync/reviewQueueKv';
 import { useSetting, useSettingMutable } from '@/sync/storage';
@@ -35,10 +36,13 @@ const ACTION_TOUCH_TARGET = touchTarget(uiHeight.sm, ACTION_GAP);
 
 /** Below this the tier badge would be cut off, so it goes; the account menu shows it too. */
 const BADGE_MIN_SIDEBAR_WIDTH = 354;
-/** Below this the buttons close up, so the name beside them stays whole. */
-const ROOMY_MIN_SIDEBAR_WIDTH = 324;
+/** Below this the seven buttons tighten so both the brand name and tier badge stay whole at 360px. */
+const ROOMY_MIN_SIDEBAR_WIDTH = 388;
+const TIGHT_MIN_SIDEBAR_WIDTH = 318;
 const COMPACT_ACTION_WIDTH = 26;
+const TIGHT_ACTION_WIDTH = 24;
 const COMPACT_ACTION_TOUCH_TARGET = touchTarget(COMPACT_ACTION_WIDTH, 0);
+const TIGHT_ACTION_TOUCH_TARGET = touchTarget(TIGHT_ACTION_WIDTH, 0);
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -143,8 +147,10 @@ export const SidebarView = React.memo(() => {
     const windowWidth = useWindowDimensions().width;
     const sidebarWidth = resolveDesktopSidebarWidth(windowWidth, theme.personalization.sidebarWidth);
     const compactActions = sidebarWidth < ROOMY_MIN_SIDEBAR_WIDTH;
-    const actionStyle = compactActions ? [styles.brandAction, { width: COMPACT_ACTION_WIDTH }] : styles.brandAction;
-    const actionTouchTarget = compactActions ? COMPACT_ACTION_TOUCH_TARGET : ACTION_TOUCH_TARGET;
+    const tightActions = sidebarWidth < TIGHT_MIN_SIDEBAR_WIDTH;
+    const actionWidth = tightActions ? TIGHT_ACTION_WIDTH : compactActions ? COMPACT_ACTION_WIDTH : uiHeight.sm;
+    const actionStyle = compactActions ? [styles.brandAction, { width: actionWidth }] : styles.brandAction;
+    const actionTouchTarget = tightActions ? TIGHT_ACTION_TOUCH_TARGET : compactActions ? COMPACT_ACTION_TOUCH_TARGET : ACTION_TOUCH_TARGET;
     const wikiLabel = isChineseLanguage(getCurrentLanguage()) ? '使用指南' : 'Yulor Wiki';
     const setHeaderCardHeight = useSidebarMetrics((state) => state.setHeaderCardHeight);
     const reviewItems = useReviewQueueStore((s) => s.items);
@@ -169,13 +175,19 @@ export const SidebarView = React.memo(() => {
                 onLayout={(event) => setHeaderCardHeight(event.nativeEvent.layout.height)}
                 style={[styles.card, styles.headerCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}
             >
-                <View style={styles.brandRow}>
+                <View style={[styles.brandRow, compactActions && { gap: 6 }]}>
                     <YulorLogoEasterEgg size={26} borderRadius={8} />
                     <View style={styles.brandIdentity}>
                         <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>
                         {sidebarWidth >= BADGE_MIN_SIDEBAR_WIDTH ? <YulorTierBrandBadge /> : null}
                     </View>
                     <View style={[styles.brandActions, compactActions && { gap: 0 }]}>
+                        <NotificationInboxButton
+                            testID="sidebar-inbox-button"
+                            size={actionWidth}
+                            rowGap={compactActions ? 0 : ACTION_GAP}
+                            style={actionStyle}
+                        />
                         <Pressable
                             testID="sidebar-review-queue-button"
                             accessibilityRole="button"
@@ -212,7 +224,7 @@ export const SidebarView = React.memo(() => {
                         >
                             <Ionicons name="time-outline" size={17} color={theme.colors.textSecondary} />
                         </Pressable>
-                        <MissionsHubButton testID="sidebar-missions-button" onOpen={openMissionsHub} size={compactActions ? COMPACT_ACTION_WIDTH : uiHeight.sm} rowGap={compactActions ? 0 : ACTION_GAP} style={actionStyle} />
+                        <MissionsHubButton testID="sidebar-missions-button" onOpen={openMissionsHub} size={actionWidth} rowGap={compactActions ? 0 : ACTION_GAP} style={actionStyle} />
                         <Pressable
                             testID="sidebar-reflect-button"
                             accessibilityRole="button"
