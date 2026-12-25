@@ -1,11 +1,13 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Image, Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
+import type { HonorTitleStyle } from '@/sync/apiHonors';
+import { useHonorAssetUrl } from '@/sync/useMemberHonors';
 import { LAUREL_SPRAY } from '@/utils/lmc/leaderboardV3Tokens';
 import { resolveSvgFactory, type SvgFactory } from '../christmasSkinArt';
-import { TITLE_PLAQUE_PALETTES, type TitlePlaqueInk, type TitlePlaqueKey } from './honorFramePalettes';
+import { customTitleInk, TITLE_PLAQUE_PALETTES, TITLE_SHEEN, type TitlePlaqueInk, type TitlePlaqueKey } from './honorFramePalettes';
 
 type Tone = 'ink' | 'accent' | 'border' | 'from';
 /** One stroke of a 24x24 motif: path, fill, stroke, stroke width. */
@@ -171,15 +173,51 @@ function motif(h: SvgFactory, key: TitlePlaqueKey, colors: TitlePlaqueInk, size:
 }
 
 const SIZES = {
-    sm: { height: 22, art: 14, pad: 7, radius: 6, font: { fontSize: 11, lineHeight: 16 } },
-    md: { height: 34, art: 22, pad: 12, radius: 11, font: { fontSize: 14, lineHeight: 20 } },
+    sm: { height: 22, art: 14, icon: 14, pad: 7, radius: 6, font: { fontSize: 11, lineHeight: 16 } },
+    md: { height: 34, art: 22, icon: 18, pad: 12, radius: 11, font: { fontSize: 14, lineHeight: 20 } },
 } as const;
+const LAUREL_ICON = 20;
+/** Room for the glow around hero words: a line-clamped text cuts its own shadow at its box. */
+const GLOW_ROOM = 16;
+
+/** The mini icon beside a title. `ready` turns true once the picture is really there to show. */
+function useTitleIcon(url: string | null) {
+    const unsaved = url && /^(blob:|data:image\/(png|webp|gif|jpeg);base64,)/i.test(url) ? url : null;
+    const saved = useHonorAssetUrl(unsaved ? null : url);
+    const src = unsaved ?? saved;
+    const [shown, setShown] = React.useState<{ src: string; ok: boolean } | null>(null);
+    const seen = shown && shown.src === src ? shown : null;
+    // The web Image loads again whenever a handler is a new function, so these change only with the picture.
+    const onLoad = React.useCallback(() => { if (src) setShown({ src, ok: true }); }, [src]);
+    const onError = React.useCallback(() => { if (src) setShown({ src, ok: false }); }, [src]);
+    return { src: src && seen?.ok !== false ? src : null, ready: seen?.ok === true, onLoad, onError };
+}
+
+const SHIMMER_STYLE_ID = 'yulor-title-shimmer';
+/** One slow pass, then a long rest. Under reduced motion the gleam is gone and the words are plain ink. */
+const SHIMMER_CSS = `@keyframes yulorTitleGleam{0%,55%{transform:translateX(-160%) skewX(-20deg)}90%,100%{transform:translateX(420%) skewX(-20deg)}}
+@keyframes yulorTitleInk{0%,55%{background-position:100% 0}90%,100%{background-position:0 0}}
+[data-yulor-title-gleam]{animation:yulorTitleGleam 6.5s ease-in-out infinite}
+[data-yulor-title-ink]{background-size:300% 100%;background-position:100% 0;background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent;animation:yulorTitleInk 6.5s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){[data-yulor-title-gleam]{animation:none;display:none}[data-yulor-title-ink]{animation:none}}`;
+
+/** Adds the shimmer's keyframes to the page the first time a shimmering title mounts. */
+function useShimmerStyles(on: boolean) {
+    React.useEffect(() => {
+        if (!on || typeof document === 'undefined' || document.getElementById(SHIMMER_STYLE_ID)) return;
+        const style = document.createElement('style');
+        style.id = SHIMMER_STYLE_ID;
+        style.textContent = SHIMMER_CSS;
+        document.head.appendChild(style);
+    }, [on]);
+}
 
 /**
  * A title as a collectible plaque: its own colors, a hand-drawn motif, and the same motif as a
- * faint watermark. `testID` names the text, so existing lookups keep reading the title itself.
+ * faint watermark. `titleStyle` recolors it (a picked palette stays clean, without the watermark),
+ * adds a finish, and puts an uploaded mini icon where the motif was. `testID` names the text, so existing lookups keep reading the title itself.
  */
-export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, label, size = 'sm', faded = false, centered = false, wrap = false, variant = 'plaque', testID }: {
+export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, label, size = 'sm', faded = false, centered = false, wrap = false, variant = 'plaque', titleStyle, forceScheme, testID }: {
     titleId: string | null | undefined;
     label: string;
     size?: keyof typeof SIZES;
@@ -191,14 +229,46 @@ export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, la
     wrap?: boolean;
     /** `laurel` is the hero of a profile: glowing words between two olive sprays, without a box. */
     variant?: 'plaque' | 'laurel';
+    titleStyle?: HonorTitleStyle | null;
+    /** Draws the title for this theme whatever the page's own is, for side-by-side previews. */
+    forceScheme?: 'light' | 'dark';
     testID?: string;
 }) {
     const { theme } = useUnistyles();
+    const scheme = forceScheme ?? (theme.dark ? 'dark' : 'light');
     const key = titlePlaqueKey(titleId);
-    const colors = TITLE_PLAQUE_PALETTES[key][theme.dark ? 'dark' : 'light'];
+    const dyed = customTitleInk(titleStyle?.palette, scheme);
+    const colors = dyed ?? TITLE_PLAQUE_PALETTES[key][scheme];
+    const effect = titleStyle?.effect ?? 'none';
+    const sheen = TITLE_SHEEN[scheme];
     const box = SIZES[size];
     const h = resolveSvgFactory();
     const web = Platform.OS === 'web';
+    const shimmer = web && effect === 'shimmer';
+    useShimmerStyles(shimmer);
+    const icon = useTitleIcon(titleStyle?.iconUrl ?? null);
+    const iconSide = titleStyle?.iconUrl && titleStyle.iconPosition === 'right' ? 'right' : 'left';
+    // The motif holds the icon's place until the picture is in, and keeps it if that never comes.
+    const iconSlot = (side: 'left' | 'right', edge: number) => (titleStyle?.iconUrl && side === iconSide ? (
+        <View
+            testID={testID ? `${testID}-icon` : undefined}
+            {...(web ? ({ dataSet: { yulorTitleIcon: side } } as object) : null)}
+            pointerEvents="none"
+            style={{ width: edge, height: edge, flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}
+        >
+            {h && !icon.ready ? motif(h, key, colors, edge) : null}
+            {icon.src ? (
+                <Image
+                    source={{ uri: icon.src }}
+                    onLoad={icon.onLoad}
+                    onError={icon.onError}
+                    resizeMode="contain"
+                    accessibilityIgnoresInvertColors
+                    style={{ position: 'absolute', left: 0, top: 0, width: edge, height: edge, opacity: icon.ready ? 1 : 0 }}
+                />
+            ) : null}
+        </View>
+    ) : null);
     if (variant === 'laurel') {
         const large = size === 'md';
         const spray = (side: 'left' | 'right') => (h ? h(
@@ -216,38 +286,60 @@ export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, la
             h('path', { key: 'stem', d: LAUREL_SPRAY.stem, fill: 'none', stroke: colors.accent, strokeWidth: 1.2, strokeLinecap: 'round' }),
             h('path', { key: 'leaves', d: LAUREL_SPRAY.leaves, fill: colors.accent }),
         ) : null);
+        const glow = (inner: number, outer: number) => `0 0 6px color-mix(in srgb, ${colors.accent} ${inner}%, transparent), 0 0 18px color-mix(in srgb, ${colors.accent} ${outer}%, transparent)`;
+        const words = !web
+            ? { textShadowColor: colors.accent, textShadowRadius: 8, textShadowOffset: { width: 0, height: 0 } }
+            : shimmer
+                // Clipped to the letters, a text shadow would cover them; the glow goes on the element instead.
+                ? {
+                    backgroundImage: `linear-gradient(110deg, ${colors.ink} 42%, color-mix(in srgb, ${colors.ink} 35%, ${colors.accent}) 50%, ${colors.ink} 58%)`,
+                    filter: `drop-shadow(0 0 5px color-mix(in srgb, ${colors.accent} 45%, transparent))`,
+                }
+                : effect === 'metallic'
+                    ? { textShadow: `0 -1px 0 ${sheen.shade}, 0 1px 0 ${sheen.rim}, 0 0 14px color-mix(in srgb, ${colors.accent} 35%, transparent)` }
+                    : effect === 'soft_glow'
+                        ? { textShadow: `${scheme === 'dark' ? glow(65, 50) : glow(42, 30)}, 0 0 26px color-mix(in srgb, ${colors.accent} ${scheme === 'dark' ? 42 : 24}%, transparent)` }
+                        : { textShadow: glow(60, 45) };
         return (
             <View
                 testID={testID ? `${testID}-laurel` : undefined}
-                {...(web ? ({ dataSet: { yulorTitleLaurel: key } } as object) : null)}
+                {...(web ? ({ dataSet: { yulorTitleLaurel: key, yulorTitleEffect: effect } } as object) : null)}
                 style={{ alignSelf: 'center', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: large ? 10 : 8 }}
             >
                 {spray('left')}
+                {iconSlot('left', LAUREL_ICON)}
                 <Text
                     testID={testID}
                     numberOfLines={2}
+                    {...(shimmer ? ({ dataSet: { yulorTitleInk: '' } } as object) : null)}
                     style={{
                         ...(large ? { fontSize: 18, lineHeight: 26 } : { fontSize: 15, lineHeight: 22 }),
                         flexShrink: 1,
                         textAlign: 'center',
                         letterSpacing: 0.5,
                         color: colors.ink,
-                        ...(web
-                            ? ({ textShadow: `0 0 6px color-mix(in srgb, ${colors.accent} 60%, transparent), 0 0 18px color-mix(in srgb, ${colors.accent} 45%, transparent)` } as object)
-                            : { textShadowColor: colors.accent, textShadowRadius: 8, textShadowOffset: { width: 0, height: 0 } }),
+                        ...(web ? { padding: GLOW_ROOM, margin: -GLOW_ROOM } : null),
+                        ...(words as object),
                         ...Typography.default('semiBold'),
                     }}
                 >
                     {label}
                 </Text>
+                {iconSlot('right', LAUREL_ICON)}
                 {spray('right')}
             </View>
         );
     }
+    const rimmed = size === 'md' && (key === 'custom' || key === 'achievement' || key === 'banned');
+    const shadows = [
+        effect === 'metallic' ? `inset 0 1px 0 ${sheen.rim}, inset 0 -1px 0 ${sheen.shade}, inset 0 0 0 1px color-mix(in srgb, ${colors.accent} 45%, transparent)` : null,
+        effect === 'soft_glow' ? `0 0 ${size === 'sm' ? 7 : 12}px color-mix(in srgb, ${colors.accent} 42%, transparent)` : null,
+        rimmed && effect !== 'metallic' ? `inset 0 0 0 1px ${colors.accent}` : null,
+    ].filter(Boolean).join(', ');
     return (
         <View
             testID={testID ? `${testID}-plaque` : undefined}
-            {...(web ? ({ dataSet: { yulorTitlePlaque: key } } as object) : null)}
+            {...(web ? ({ dataSet: { yulorTitlePlaque: key, yulorTitleEffect: effect } } as object) : null)}
             style={{
                 alignSelf: centered ? 'center' : 'flex-start',
                 maxWidth: '100%',
@@ -255,8 +347,9 @@ export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, la
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: size === 'sm' ? 5 : 7,
-                paddingLeft: box.pad - 2,
-                paddingRight: box.pad + 4,
+                // The side with the picture sits closer to the rim than the side that ends in words.
+                paddingLeft: iconSide === 'left' ? box.pad - 2 : box.pad + 1,
+                paddingRight: iconSide === 'left' ? box.pad + 4 : box.pad - 1,
                 paddingVertical: wrap ? 5 : 0,
                 borderRadius: box.radius,
                 borderWidth: 1,
@@ -266,17 +359,26 @@ export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, la
                 overflow: 'hidden',
                 ...(web ? ({
                     backgroundImage: `linear-gradient(120deg, ${colors.from}, ${colors.to})`,
-                    boxShadow: size === 'md' && (key === 'custom' || key === 'achievement' || key === 'banned') ? `inset 0 0 0 1px ${colors.accent}` : undefined,
+                    boxShadow: shadows || undefined,
                 } as object) : null),
             }}
         >
-            {h ? (
+            {h && !dyed && !icon.ready ? (
                 <View pointerEvents="none" style={{ position: 'absolute', right: -box.art * 0.35, top: (box.height - box.art * 2.1) / 2, opacity: size === 'sm' ? 0.1 : 0.16 }}>
                     {motif(h, key, colors, box.art * 2.1)}
                 </View>
             ) : null}
-            {h ? motif(h, key, colors, box.art) : null}
+            {shimmer ? (
+                <View
+                    pointerEvents="none"
+                    {...({ dataSet: { yulorTitleGleam: '' } } as object)}
+                    style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '30%', ...({ backgroundImage: `linear-gradient(90deg, transparent, ${sheen.gleam}, transparent)` } as object) }}
+                />
+            ) : null}
+            {h && !titleStyle?.iconUrl ? motif(h, key, colors, box.art) : null}
+            {iconSlot('left', box.icon)}
             <Text testID={testID} numberOfLines={wrap ? 2 : 1} style={{ ...box.font, color: colors.ink, flexShrink: 1, opacity: faded ? 0.6 : 1, ...Typography.default('semiBold') }}>{label}</Text>
+            {iconSlot('right', box.icon)}
         </View>
     );
 });

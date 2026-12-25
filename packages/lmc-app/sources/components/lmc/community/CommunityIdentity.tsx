@@ -42,7 +42,7 @@ function Cosmetics({ accountId, titleSize = 'sm', badges = 1 }: { accountId: str
     const shown = badges > 1 ? member.showcaseBadges.slice(0, badges) : member.featuredBadge ? [member.featuredBadge] : [];
     return (
         <>
-            {member.equippedTitle ? <HonorTitleBadge titleId={member.equippedTitle.id} label={zh ? member.equippedTitle.zh : member.equippedTitle.en} size={titleSize} /> : null}
+            {member.equippedTitle ? <HonorTitleBadge titleId={member.equippedTitle.id} label={zh ? member.equippedTitle.zh : member.equippedTitle.en} titleStyle={member.equippedTitle} size={titleSize} /> : null}
             {shown.map((badge) => {
                 const meta = resolveHonorBadgeMeta(badge.id, directory);
                 return meta ? <HonorBadgePill key={badge.id} look={meta} label={zh ? meta.nameZh : meta.nameEn} isRare={badge.isRare} testID={`community-badge-${badge.id}`} /> : null;

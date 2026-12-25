@@ -268,9 +268,10 @@ describe('leaderboard achievements', () => {
     });
 
     it('earns full attendance per period', () => {
-        expect(deriveAchievements(withInputs({ days: 7 }), 'week')).toContain('fullAttendance');
-        expect(deriveAchievements(withInputs({ days: 7 }), 'month')).not.toContain('fullAttendance');
-        expect(deriveAchievements(withInputs({ days: 30 }), 'month')).toContain('fullAttendance');
+        expect(deriveAchievements(withInputs({ days: 4 }), 'week')).not.toContain('fullAttendance');
+        expect(deriveAchievements(withInputs({ days: 5 }), 'week')).toContain('fullAttendance');
+        expect(deriveAchievements(withInputs({ days: 19 }), 'month')).not.toContain('fullAttendance');
+        expect(deriveAchievements(withInputs({ days: 20 }), 'month')).toContain('fullAttendance');
         expect(deriveAchievements(withInputs({ days: 300 }), 'all')).not.toContain('fullAttendance');
     });
 
@@ -341,14 +342,14 @@ describe('leaderboard v3 helpers', () => {
         expect(locked.map((item) => item.key)).toEqual([...LEADERBOARD_SHELF]);
         expect(LEADERBOARD_SHELF).toHaveLength(8);
         expect(locked.every((item) => !item.unlocked && item.progress === 0)).toBe(true);
-        expect(locked.find((item) => item.key === 'fullAttendance')).toMatchObject({ missingCount: 7, missingHintParams: { n: 7 } });
+        expect(locked.find((item) => item.key === 'fullAttendance')).toMatchObject({ missingCount: 5, missingHintParams: { n: 5 } });
         expect(locked.find((item) => item.key === 'streakFlame')).toMatchObject({ missingCount: 14, tierMetal: 'silver' });
 
         const rich: LeaderboardEntryView = {
             ...base,
             streakDays: 14,
             inputs: {
-                usage: { activeDays: 5, netActiveHours: 10, requests: 10, totalTokens: 10, activeChannels: 3 },
+                usage: { activeDays: 3, netActiveHours: 10, requests: 10, totalTokens: 10, activeChannels: 3 },
                 knowledge: { businessMemories: 120, purityRatio: 0.95, sharedAllContributions: 3, totalMemories: 121, highImportanceMemories: 100 },
                 ecosystem: { publishedSharedCount: 2, promotedCount: 1, uniqueSubscribers: 5, effectiveInvocations: 0, receivedLikes: 0 },
             },
@@ -357,7 +358,7 @@ describe('leaderboard v3 helpers', () => {
         const by = Object.fromEntries(shelf.map((item) => [item.key, item]));
         expect(by.triChannel.unlocked && by.highPurity.unlocked && by.firstPromoted.unlocked && by.breakout.unlocked && by.hundredCrystals.unlocked && by.streakFlame.unlocked).toBe(true);
         expect(by.fullAttendance).toMatchObject({ unlocked: false, missingCount: 2 });
-        expect(by.fullAttendance.progress).toBeCloseTo(5 / 7, 5);
+        expect(by.fullAttendance.progress).toBeCloseTo(3 / 5, 5);
         expect(by.sharePioneer).toMatchObject({ unlocked: false, missingCount: 1, missingHintParams: { n: 1 } });
         expect(by.streakFlame.progress).toBe(1);
         expect(deriveAchievements(rich, 'week')).toEqual(['triChannel', 'highPurity', 'firstPromoted', 'breakout', 'hundredCrystals']);

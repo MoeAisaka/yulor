@@ -82,7 +82,7 @@ import { AVATAR_FRAME_PALETTES, BADGE_CASE_TOKENS, RARE_BADGE_TOKENS } from '@/u
 import { HONOR_FRAME_IDS, ILLUSTRATED_SHOP_BUBBLE_IDS, ILLUSTRATED_SHOP_FRAME_IDS, SHOP_BANNER_IDS, SHOP_FRAME_IDS, VECTOR_SHOP_BUBBLE_IDS, VECTOR_SHOP_FRAME_IDS, type VectorShopFrameId } from '@/sync/apiHonors';
 import { ILLUSTRATED_BUBBLE_PALETTES } from '@/utils/lmc/honorFramePalettes';
 import { AXIS_BADGE_ASSETS, HONOR_BADGE_ASSETS, ILLUSTRATED_BUBBLE_SPECS, ILLUSTRATED_PENDANT_SPECS, illustratedPendantBox, nineSliceWidths, resolveAxisBadgeAsset, resolveHonorBadgeAsset } from './honorIllustratedAssets';
-import { illustratedPreviewFit } from './ShopItemPreview';
+import { illustratedPreviewFit, ShopItemPreview } from './ShopItemPreview';
 import { AvatarFrameOverlay } from './AvatarFrameOverlay';
 import { HonorAvatarFrame } from './HonorAvatarFrame';
 import { honorFrameShapes } from './honorFrameGeometry';
@@ -92,8 +92,8 @@ import { HonorTitleBadge, TITLE_PLAQUE_MOTIFS, titlePlaqueKey } from './HonorTit
 import { bubbleDraftArt, bubbleDraftFrom } from './BubbleStudio';
 import { PersonalCustomShop } from './PersonalCustomShop';
 import { UserMessageBubbleShell, bubbleMode, clampBubbleScrim, BUBBLE_INK_CSS } from './UserMessageBubbleShell';
-import { BUBBLE_THEME_PALETTES, BUBBLE_TINT_PALETTES } from '@/utils/lmc/honorFramePalettes';
-import { BUBBLE_ACCENT_TINTS, SHOP_BUBBLE_IDS } from '@/sync/apiHonors';
+import { BUBBLE_THEME_PALETTES, BUBBLE_TINT_PALETTES, CUSTOM_TITLE_PALETTES, customTitleInk } from '@/utils/lmc/honorFramePalettes';
+import { BUBBLE_ACCENT_TINTS, SHOP_BUBBLE_IDS, TITLE_EFFECTS, TITLE_PALETTES } from '@/sync/apiHonors';
 import { ProfileBannerArt } from './ProfileBannerArt';
 import { ShopRarityPill } from './ShopRarityPill';
 import { MemberIdentityChip } from './MemberIdentityChip';
@@ -299,7 +299,7 @@ describe('PersonalCustomShop', () => {
         expect(byId(ui.tree, 'community-custom-title-confirm')).toHaveLength(0);
         await ui.press('community-custom-title-buy');
         await ui.press('community-custom-title-confirm-buy');
-        expect(spies.buyTitle).toHaveBeenCalledWith('Hi yo');
+        expect(spies.buyTitle).toHaveBeenCalledWith({ text: 'Hi yo', palette: 'auto', effect: 'none', iconPosition: 'left', keepExistingSticker: false });
         expect(ui.node('community-custom-title-input').props.value).toBe('');
     });
 
@@ -322,6 +322,48 @@ describe('PersonalCustomShop', () => {
         await ui.press('community-custom-title-confirm-buy');
         expect(spies.buyTitle).toHaveBeenCalledTimes(1);
         expect(ui.node('community-custom-title-input').props.value).toBe('Fresh');
+    });
+
+    it('restyles the current title without retyping it, and carries its icon over', async () => {
+        const customTitle = { text: 'Pilot', palette: 'jade_mist', effect: 'metallic', iconPosition: 'left', iconUrl: '/icon.png', updatedAt: 1 };
+        const ui = shop(honors(5000, { customTitle }));
+        const ready = () => !ui.node('community-custom-title-buy').props.disabled;
+        const buy = async () => { await ui.press('community-custom-title-buy'); await ui.press('community-custom-title-confirm-buy'); };
+        expect(ready()).toBe(false);
+        expect(ui.node('community-custom-title-count').props.children).toBe('Same as your current custom title');
+        // Every part of the look counts as a change, and undoing it counts as none.
+        for (const [change, undo] of [['palette-gilded_gold', 'palette-jade_mist'], ['effect-shimmer', 'effect-metallic'], ['icon-right', 'icon-left'], ['icon-clear', 'icon-restore'], ['icon-pick', 'icon-clear']]) {
+            await ui.press(`community-custom-title-${change}`);
+            expect(ready(), change).toBe(true);
+            await ui.press(`community-custom-title-${undo}`);
+            expect(ready(), undo).toBe(false);
+        }
+        await ui.press('community-custom-title-palette-gilded_gold');
+        await ui.press('community-custom-title-icon-right');
+        await buy();
+        expect(spies.buyTitle).toHaveBeenLastCalledWith({ text: 'Pilot', palette: 'gilded_gold', effect: 'metallic', iconPosition: 'right', keepExistingSticker: true });
+        await ui.press('community-custom-title-icon-clear');
+        await buy();
+        expect(spies.buyTitle).toHaveBeenLastCalledWith(expect.objectContaining({ keepExistingSticker: false }));
+        expect(spies.buyTitle.mock.lastCall![0]).not.toHaveProperty('stickerImage');
+    });
+
+    it('uploads a mini icon with a new title, and previews it before buying', async () => {
+        const ui = shop(honors(5000));
+        expect(byId(ui.tree, 'community-custom-title-icon-left')).toHaveLength(0);
+        spies.picked = 'size';
+        await ui.press('community-custom-title-icon-pick');
+        expect(ui.node('community-custom-title-icon-error').props.children).toContain('4 MB');
+        spies.picked = { mimeType: 'image/webp', base64: 'BBBB', src: 'data:image/webp;base64,BBBB' };
+        await ui.press('community-custom-title-icon-pick');
+        expect(byId(ui.tree, 'community-custom-title-icon-error')).toHaveLength(0);
+        // An icon alone is not a title.
+        expect(ui.node('community-custom-title-buy').props.disabled).toBe(true);
+        await ui.type('Bard');
+        expect(ui.node('community-custom-title-preview-icon').findByType('Image' as any).props.source).toEqual({ uri: 'data:image/webp;base64,BBBB' });
+        await ui.press('community-custom-title-buy');
+        await ui.press('community-custom-title-confirm-buy');
+        expect(spies.buyTitle).toHaveBeenLastCalledWith({ text: 'Bard', palette: 'auto', effect: 'none', iconPosition: 'left', stickerImage: { mimeType: 'image/webp', base64: 'BBBB' }, keepExistingSticker: false });
     });
 
     it('blocks both purchases when points are short, but still lets an owned slot be equipped for free', async () => {
@@ -397,6 +439,121 @@ describe('HonorTitleBadge', () => {
         expect(tree.root.findAllByType('svg')).toHaveLength(2);
         expect(tree.root.findAllByType('path')).toHaveLength(TITLE_PLAQUE_MOTIFS.soon.length * 2);
         expect(JSON.stringify(tree.toJSON())).not.toMatch(/NaN|undefined/);
+    });
+
+    it('has eight curated palettes whose ink reads at 4.5:1 on both ends, in both themes', () => {
+        const lum = (hex: string) => {
+            const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const ratio = (a: string, b: string) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+        expect(['auto', ...Object.keys(CUSTOM_TITLE_PALETTES)]).toEqual([...TITLE_PALETTES]);
+        for (const [id, schemes] of Object.entries(CUSTOM_TITLE_PALETTES)) for (const scheme of ['light', 'dark'] as const) {
+            const ink = schemes[scheme];
+            for (const stop of [ink.from, ink.to]) {
+                expect(ratio(ink.ink, stop), `${id} ${scheme} ink on ${stop}`).toBeGreaterThanOrEqual(4.5);
+                // The rim and the motif stay visible against the plaque.
+                expect(ratio(ink.border, stop), `${id} ${scheme} rim on ${stop}`).toBeGreaterThanOrEqual(1.7);
+            }
+        }
+        for (const none of ['auto', null, undefined, 'neon', 'constructor']) expect(customTitleInk(none, 'light')).toBeNull();
+    });
+
+    it('wears a picked palette as a plaque and between laurels, and keeps its own colors on auto', () => {
+        const style = (props: object, id = 't-plaque') => byId(render(React.createElement(HonorTitleBadge, { titleId: 'title:member_custom', label: 'Bard', testID: 't', ...props } as any)), id)[0].props.style;
+        for (const scheme of ['light', 'dark'] as const) {
+            const ink = CUSTOM_TITLE_PALETTES.jade_mist[scheme];
+            const plaque = style({ titleStyle: { palette: 'jade_mist' }, forceScheme: scheme });
+            expect(plaque).toMatchObject({ backgroundColor: ink.from, borderColor: ink.border, minHeight: 22 });
+            expect(plaque.backgroundImage).toContain(ink.to);
+            const laurel = render(React.createElement(HonorTitleBadge, { titleId: 'title:member_custom', label: 'Bard', testID: 't', variant: 'laurel', titleStyle: { palette: 'jade_mist' }, forceScheme: scheme }));
+            expect(byId(laurel, 't')[0].props.style.color).toBe(ink.ink);
+            expect(byId(laurel, 't')[0].props.style.textShadow).toContain(ink.accent);
+            expect(laurel.root.findAllByType('path').filter((n: any) => n.props.fill === ink.accent)).toHaveLength(2);
+        }
+        expect(style({ titleStyle: { palette: 'auto' } })).toEqual(style({}));
+        expect(style({ titleStyle: { palette: 'from-the-future' } })).toEqual(style({}));
+    });
+
+    it('adds a restrained finish without growing the 22px plaque', () => {
+        const mount = (effect: string, extra: object = {}) => render(React.createElement(HonorTitleBadge, { titleId: 'title:shop_custom_a', label: 'Bard', testID: 't', titleStyle: { palette: 'gilded_gold', effect }, ...extra } as any));
+        const box = (tree: any) => byId(tree, 't-plaque')[0].props;
+        const gleams = (tree: any) => tree.root.findAll((n: any) => n.type === 'View' && n.props.dataSet?.yulorTitleGleam !== undefined);
+        for (const effect of TITLE_EFFECTS) {
+            const tree = mount(effect);
+            expect(box(tree).style).toMatchObject({ minHeight: 22, borderWidth: 1, paddingVertical: 0 });
+            expect(box(tree).dataSet.yulorTitleEffect).toBe(effect);
+            expect(gleams(tree)).toHaveLength(effect === 'shimmer' ? 1 : 0);
+        }
+        expect(box(mount('none')).style.boxShadow).toBeUndefined();
+        expect(box(mount('metallic')).style.boxShadow).toMatch(/^inset 0 1px 0 .*inset 0 -1px 0/);
+        expect(box(mount('soft_glow')).style.boxShadow).toMatch(/^0 0 7px color-mix/);
+        // Between laurels the gleam runs through the letters instead of over a box.
+        const laurel = mount('shimmer', { variant: 'laurel' });
+        expect(byId(laurel, 't')[0].props.dataSet).toHaveProperty('yulorTitleInk');
+        expect(gleams(laurel)).toHaveLength(0);
+    });
+
+    it('stops the shimmer for reduced motion and adds its keyframes once', () => {
+        const added: any[] = [];
+        vi.stubGlobal('document', { getElementById: (id: string) => added.find((node) => node.id === id) ?? null, createElement: () => ({}), head: { appendChild: (node: any) => added.push(node) } });
+        try {
+            for (const effect of ['none', 'shimmer', 'shimmer']) render(React.createElement(HonorTitleBadge, { titleId: null, label: 'x', titleStyle: { effect } } as any));
+        } finally {
+            vi.unstubAllGlobals();
+        }
+        expect(added).toHaveLength(1);
+        const [moving, still] = added[0].textContent.split('@media (prefers-reduced-motion: reduce)');
+        expect(moving).toContain('[data-yulor-title-gleam]{animation:yulorTitleGleam');
+        expect(still.match(/animation:none/g)).toHaveLength(2);
+        expect(still).not.toContain('infinite');
+    });
+
+    it('puts a mini icon on the picked side, with the motif in its place until it loads or when it fails', () => {
+        for (const [variant, size, edge] of [['plaque', 'sm', 14], ['plaque', 'md', 18], ['laurel', 'md', 20]] as const) for (const side of ['left', 'right'] as const) {
+            const tree = render(React.createElement(HonorTitleBadge, { titleId: 'title:member_custom', label: 'Bard', testID: 't', variant, size, titleStyle: { iconUrl: '/v1/lmc/honors/assets/i.png', iconPosition: side } }));
+            const box = byId(tree, `t-${variant}`)[0];
+            const slot = () => byId(tree, 't-icon')[0];
+            const order = box.children.filter((n: any) => ['t', 't-icon'].includes(n.props.testID)).map((n: any) => n.props.testID);
+            expect(order).toEqual(side === 'left' ? ['t-icon', 't'] : ['t', 't-icon']);
+            expect(slot().props.style).toMatchObject({ width: edge, height: edge });
+            const image = () => slot().findAllByType('Image');
+            expect(image()[0].props.source).toEqual({ uri: 'blob:/v1/lmc/honors/assets/i.png' });
+            expect([slot().findAllByType('svg').length, image()[0].props.style.opacity]).toEqual([1, 0]);
+            // The web Image reloads when a handler changes, so a new one per render would loop forever.
+            const { onLoad, onError } = image()[0].props;
+            act(() => onLoad());
+            expect([image()[0].props.onLoad === onLoad, image()[0].props.onError === onError]).toEqual([true, true]);
+            expect([slot().findAllByType('svg').length, image()[0].props.style.opacity]).toEqual([0, 1]);
+            act(() => image()[0].props.onError());
+            expect([slot().findAllByType('svg').length, image().length]).toEqual([1, 0]);
+            if (size === 'sm') expect(box.props.style.minHeight).toBe(22);
+        }
+        // An unsaved picture is shown as it is; anything else must be an asset of this server.
+        const src = (iconUrl: string) => byId(render(React.createElement(HonorTitleBadge, { titleId: null, label: 'x', testID: 't', titleStyle: { iconUrl } })), 't-icon')[0].findByType('Image').props.source.uri;
+        expect(src('data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA');
+        expect(src('blob:here/1')).toBe('blob:here/1');
+        expect(src('data:image/svg+xml;base64,AAAA')).toBe('blob:data:image/svg+xml;base64,AAAA');
+    });
+
+    it('carries a title’s look to the mini card, the ladder hero, the shop shelf and old versions', () => {
+        const look = { palette: 'crimson_ember', effect: 'soft_glow', iconUrl: '/i.png', iconPosition: 'right' } as const;
+        state.member = { ...member(), equippedTitle: { id: 'title:member_custom', zh: 'z', en: 'Bard', ...look } };
+        const item = { kind: 'title', cosmeticId: 'title:custom_x', nameZh: 'x', nameEn: 'Bard', titlePalette: look.palette, titleEffect: look.effect, stickerAssetUrl: look.iconUrl, titleIconPosition: look.iconPosition } as any;
+        const old = withWorkshopSnapshot({ ...item, titlePalette: 'auto', titleEffect: 'none', stickerAssetUrl: null, titleIconPosition: 'left' }, item);
+        for (const element of [
+            React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }),
+            React.createElement(ProfileHero, { accountId: 'a', name: 'Ann', level: 3, compact: false, bleed: 20, offset: 72 }),
+            React.createElement(ShopItemPreview, { item, zh: false, name: 'A' }),
+            React.createElement(ShopItemPreview, { item: old, zh: false, name: 'A', compact: true }),
+        ]) {
+            const tree = render(element);
+            const box = tree.root.findAll((n: any) => n.type === 'View' && n.props.dataSet?.yulorTitleEffect)[0];
+            expect(box.props.dataSet.yulorTitleEffect).toBe('soft_glow');
+            const slot = tree.root.findAll((n: any) => n.type === 'View' && n.props.dataSet?.yulorTitleIcon);
+            expect(slot.map((n: any) => n.props.dataSet.yulorTitleIcon)).toEqual(['right']);
+            expect(JSON.stringify(tree.toJSON())).toContain(CUSTOM_TITLE_PALETTES.crimson_ember.light.ink);
+        }
     });
 
     it('shows the equipped title as a plaque on the mini card and between laurels on the ladder profile', () => {
@@ -939,6 +1096,19 @@ describe('Creative Workshop panels', () => {
             // Tapping raw banner opens full-resolution lightbox with resolved blob URL.
             act(() => byId(tree, 'workshop-review-zoom-banner-shop_item:ws_sky')[0].props.onPress());
             expect(spies.zoomImage).toHaveBeenCalledWith('blob:/v1/lmc/honors/assets/bn.png', 'sky');
+        });
+
+        it('previews a styled title on both themes and opens its raw icon', () => {
+            const { tree } = mount([made('sage', { reviewStatus: 'pending', kind: 'title', cosmeticId: 'title:custom_ws_sage', titleZh: '智者', titleEn: 'Sage', titlePalette: 'cyber_violet', titleEffect: 'metallic', titleIconPosition: 'right', stickerAssetUrl: '/v1/lmc/honors/assets/ic.png' }), made('plain', { reviewStatus: 'pending', kind: 'title', cosmeticId: 'title:custom_ws_plain', titleEn: 'Plain' })]);
+            for (const scheme of ['light', 'dark'] as const) for (const size of ['md', 'sm']) {
+                const plaque = byId(tree, `workshop-review-title-shop_item:ws_sage-${scheme}-${size}-plaque`)[0];
+                expect(plaque.props.style).toMatchObject({ backgroundColor: CUSTOM_TITLE_PALETTES.cyber_violet[scheme].from, minHeight: size === 'sm' ? 22 : 34 });
+            }
+            expect(text(byId(tree, 'workshop-review-style-shop_item:ws_sage')[0])).toBe('Palette Night violet · Finish Fine metal · Icon right');
+            expect(text(byId(tree, 'workshop-review-style-shop_item:ws_plain')[0])).toBe('Palette Default · Finish Plain · No icon');
+            expect(byId(tree, 'workshop-review-raw-sticker-shop_item:ws_plain')).toHaveLength(0);
+            act(() => byId(tree, 'workshop-review-raw-sticker-shop_item:ws_sage')[0].props.onPress());
+            expect(spies.zoomImage).toHaveBeenCalledWith('blob:/v1/lmc/honors/assets/ic.png', 'Raw mini icon');
         });
 
         it('approves in one press', async () => {

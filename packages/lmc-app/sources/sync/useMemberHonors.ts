@@ -27,6 +27,7 @@ import {
     type PublicBubbleId,
     type PublicMemberHonorView,
     type RedeemCustomBubbleInput,
+    type RedeemCustomTitleInput,
     type ResolvedMemberCosmetics,
     type ShopAssetUploadInput,
     type UpdateMyCosmeticsInput,
@@ -275,9 +276,9 @@ export async function purchasePointsShopItem(itemId: string, autoEquip = true) {
     return res;
 }
 
-export async function purchaseCustomTitle(text: string, autoEquip = true) {
+export async function purchaseCustomTitle(input: RedeemCustomTitleInput) {
     const scope = ensureScopeCurrent();
-    const res = await redeemCustomTitle(text, autoEquip);
+    const res = await redeemCustomTitle(input);
     if (resolveScope() === scope) {
         snapshot = {
             ...snapshot,

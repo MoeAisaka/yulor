@@ -16,7 +16,7 @@ import {
     cleanHonorText,
 } from './catalog';
 import { registerHonorRoutes, resetHonorRateLimitsForTests } from './routes';
-import { honorStore, resetHonorsStoreCacheForTests } from './store';
+import { evaluateEntryPermanentAchievements, honorStore, resetHonorsStoreCacheForTests } from './store';
 
 const ORIGIN = 'https://yulor.example';
 const NOW = Date.UTC(2026, 11, 23, 8, 0, 0);
@@ -2140,5 +2140,351 @@ describe('honors catalog, store, and routes', () => {
         expect(caraRes.json().entries).toHaveLength(0);
 
         await app.close();
+    });
+
+    it('supports custom palettes, restrained effects, and left/right mini icon stickers on workshop & personal titles with full version/rollback & asset GC safety', async () => {
+        const app = await createApp();
+        const tinyPng = Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+            'base64',
+        ).toString('base64');
+        const tinyPng2 = Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            'base64',
+        ).toString('base64');
+
+        // 1. Grant Alice & Bob spendable points
+        const grant = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/points/grant',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { accountIds: ['acct_alice', 'acct_bob'], amount: 5000, note: 'title style test' },
+        });
+        expect(grant.statusCode).toBe(200);
+
+        // 2. Alice submits a Creative Workshop title with palette, effect, right-aligned mini icon sticker
+        const wsSubmit = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/workshop/items',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: {
+                kind: 'title',
+                nameZh: '鎏金星火',
+                titleZh: '鎏金星火',
+                titleEn: 'Gilded Spark',
+                titlePalette: 'gilded_gold',
+                titleEffect: 'shimmer',
+                titleIconPosition: 'right',
+                stickerImage: { mimeType: 'image/png', base64: tinyPng },
+                changeNote: '初版带星火小图标',
+            },
+        });
+        expect(wsSubmit.statusCode).toBe(200);
+        const wsItem = wsSubmit.json().item;
+        expect(wsItem).toMatchObject({
+            kind: 'title',
+            titlePalette: 'gilded_gold',
+            titleEffect: 'shimmer',
+            titleIconPosition: 'right',
+        });
+        expect(wsItem.stickerAssetUrl).toMatch(/^\/v1\/lmc\/honors\/assets\/[a-z0-9_-]+\.png$/i);
+        expect(wsSubmit.json().rules.limits.titlePalettes).toContain('gilded_gold');
+        expect(wsSubmit.json().rules.limits.titleEffects).toContain('shimmer');
+        expect(wsSubmit.json().rules.limits.titleIconPositions).toEqual(['left', 'right']);
+
+        // Pending workshop title icon is strictly private to creator & admin before approval
+        expect((await app.inject({ method: 'GET', url: wsItem.stickerAssetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: wsItem.stickerAssetUrl, headers: { authorization: 'Bearer acct_alice' } })).statusCode).toBe(200);
+        expect((await app.inject({ method: 'GET', url: wsItem.stickerAssetUrl, headers: { authorization: 'Bearer acct_admin' } })).statusCode).toBe(200);
+
+        // Approve v1
+        const approveV1 = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(wsItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve', expectedUpdatedAt: wsItem.updatedAt },
+        });
+        expect(approveV1.statusCode).toBe(200);
+        // Once published, teammates can load the workshop title mini icon
+        expect((await app.inject({ method: 'GET', url: wsItem.stickerAssetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(200);
+
+        // Alice (free creator grant) equips the workshop title -> visible in /me and /directory
+        const equipAlice = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/honors/me/cosmetics',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { titleId: wsItem.cosmeticId },
+        });
+        expect(equipAlice.statusCode).toBe(200);
+        expect(equipAlice.json().cosmetics.title).toMatchObject({
+            id: wsItem.cosmeticId,
+            zh: '鎏金星火',
+            palette: 'gilded_gold',
+            effect: 'shimmer',
+            iconPosition: 'right',
+            iconUrl: wsItem.stickerAssetUrl,
+        });
+
+        const dir1 = await app.inject({ method: 'GET', url: '/v1/lmc/honors/directory', headers: { authorization: 'Bearer acct_bob' } });
+        expect(dir1.statusCode).toBe(200);
+        expect(dir1.json().members.acct_alice.equippedTitle).toMatchObject({
+            id: wsItem.cosmeticId,
+            palette: 'gilded_gold',
+            effect: 'shimmer',
+            iconPosition: 'right',
+            iconUrl: wsItem.stickerAssetUrl,
+        });
+
+        // 3. Alice submits v2 clearing sticker & switching to obsidian_aurora + metallic -> approved -> rollback to v1 restores sticker!
+        const wsUpdate = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(wsItem.id)}`,
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: {
+                titlePalette: 'obsidian_aurora',
+                titleEffect: 'metallic',
+                clearSticker: true,
+                changeNote: '改为暗夜极简无图标',
+            },
+        });
+        expect(wsUpdate.statusCode).toBe(200);
+        const pendingRev = wsUpdate.json().item.pendingRevision;
+        expect(pendingRev).toMatchObject({
+            targetVersion: 2,
+            titlePalette: 'obsidian_aurora',
+            titleEffect: 'metallic',
+            stickerAssetUrl: null,
+        });
+
+        const approveV2 = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(wsItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve', expectedUpdatedAt: pendingRev.updatedAt },
+        });
+        expect(approveV2.statusCode).toBe(200);
+        expect(approveV2.json().item).toMatchObject({
+            version: 2,
+            titlePalette: 'obsidian_aurora',
+            titleEffect: 'metallic',
+            stickerAssetUrl: null,
+        });
+
+        // Rollback to v1 restores gilded_gold + shimmer + right sticker cleanly (v1 asset was preserved!)
+        const rollback = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(wsItem.id)}/rollback`,
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { targetVersion: 1 },
+        });
+        expect(rollback.statusCode).toBe(200);
+        expect(rollback.json().item).toMatchObject({
+            version: 3,
+            titlePalette: 'gilded_gold',
+            titleEffect: 'shimmer',
+            titleIconPosition: 'right',
+            stickerAssetUrl: wsItem.stickerAssetUrl,
+        });
+
+        // 4. Personal custom title: set with palette/effect/sticker, upgrade SAME text with new palette, reject exact duplicate, keepExistingSticker, then admin clear unlinks asset
+        const bobCustom1 = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: {
+                text: '代码诗仙',
+                palette: 'warm_apricot',
+                effect: 'soft_glow',
+                iconPosition: 'left',
+                stickerImage: { mimeType: 'image/png', base64: tinyPng },
+            },
+        });
+        expect(bobCustom1.statusCode).toBe(200);
+        const iconUrl1 = bobCustom1.json().customTitle.iconUrl;
+        expect(iconUrl1).toMatch(/^\/v1\/lmc\/honors\/assets\/[a-z0-9_-]+\.png$/i);
+        // Both owner and teammates can read the active personal custom title icon
+        expect((await app.inject({ method: 'GET', url: iconUrl1, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(200);
+        expect((await app.inject({ method: 'GET', url: iconUrl1, headers: { authorization: 'Bearer acct_alice' } })).statusCode).toBe(200);
+        expect(bobCustom1.json().cosmetics.title).toMatchObject({
+            id: 'title:member_custom',
+            zh: '代码诗仙',
+            palette: 'warm_apricot',
+            effect: 'soft_glow',
+            iconPosition: 'left',
+            iconUrl: iconUrl1,
+        });
+
+        // Exact same text + style + keepExistingSticker -> 409 same_custom_title
+        const bobDup = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: {
+                text: '代码诗仙',
+                palette: 'warm_apricot',
+                effect: 'soft_glow',
+                iconPosition: 'left',
+                keepExistingSticker: true,
+            },
+        });
+        expect(bobDup.statusCode).toBe(409);
+
+        // Same text, upgraded palette + iconPosition while keeping existing sticker -> 200 OK
+        const bobStyleUpgrade = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: {
+                text: '代码诗仙',
+                palette: 'sakura_peach',
+                effect: 'shimmer',
+                iconPosition: 'right',
+                keepExistingSticker: true,
+            },
+        });
+        expect(bobStyleUpgrade.statusCode).toBe(200);
+        expect(bobStyleUpgrade.json().customTitle).toMatchObject({
+            text: '代码诗仙',
+            palette: 'sakura_peach',
+            effect: 'shimmer',
+            iconPosition: 'right',
+            iconUrl: iconUrl1,
+        });
+
+        // Replace icon with new PNG -> old icon unlinked if unreferenced
+        const bobNewIcon = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: {
+                text: '代码诗仙',
+                palette: 'sakura_peach',
+                effect: 'shimmer',
+                iconPosition: 'right',
+                stickerImage: { mimeType: 'image/png', base64: tinyPng2 },
+            },
+        });
+        expect(bobNewIcon.statusCode).toBe(200);
+        const iconUrl2 = bobNewIcon.json().customTitle.iconUrl;
+        expect(iconUrl2).toMatch(/^\/v1\/lmc\/honors\/assets\/[a-z0-9_-]+\.png$/i);
+        expect(iconUrl2).not.toBe(iconUrl1);
+
+        // /me reflects full customTitle style & icon
+        const bobMe = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_bob' } });
+        expect(bobMe.statusCode).toBe(200);
+        expect(bobMe.json().customSlots.customTitle).toMatchObject({
+            text: '代码诗仙',
+            palette: 'sakura_peach',
+            effect: 'shimmer',
+            iconPosition: 'right',
+            iconUrl: iconUrl2,
+        });
+        const customTitleEntry = bobMe.json().titles.find((t: any) => t.id === 'title:member_custom');
+        expect(customTitleEntry).toMatchObject({ palette: 'sakura_peach', effect: 'shimmer', iconPosition: 'right', iconUrl: iconUrl2 });
+
+        // Admin clears Bob's custom title -> clears title and unlinks iconUrl2
+        const clearRes = await app.inject({
+            method: 'DELETE',
+            url: '/v1/lmc/honors/admin/members/acct_bob/custom-cosmetics',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { clearTitle: true },
+        });
+        expect(clearRes.statusCode).toBe(200);
+        expect(clearRes.json().clearedTitle).toBe(true);
+        const iconAfterClear = await app.inject({ method: 'GET', url: iconUrl2, headers: { authorization: 'Bearer acct_bob' } });
+        expect(iconAfterClear.statusCode).toBe(404);
+
+        // P2-1 regression: custom title without an icon ignores iconPosition in duplicate check (no wasted 1,000 points)
+        const bobPlainCreate = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { text: '素颜诗人', palette: 'jade_mist', effect: 'none', iconPosition: 'left', keepExistingSticker: false },
+        });
+        expect(bobPlainCreate.statusCode).toBe(200);
+        const bobWalletAfterPlain = bobPlainCreate.json().wallet.availablePoints;
+        const bobNoOpIconPos = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { text: '素颜诗人', palette: 'jade_mist', effect: 'none', iconPosition: 'right', keepExistingSticker: false },
+        });
+        expect(bobNoOpIconPos.statusCode).toBe(409);
+        expect(bobNoOpIconPos.json().code).toBe('same_custom_title');
+
+        // P3-1 regression: older client sending only { text } preserves existing palette/effect/icon
+        const bobLegacyTextOnly = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/me/shop/custom-title',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { text: '素颜词人' },
+        });
+        expect(bobLegacyTextOnly.statusCode).toBe(200);
+        expect(bobLegacyTextOnly.json().customTitle).toMatchObject({
+            text: '素颜词人',
+            palette: 'jade_mist',
+            effect: 'none',
+        });
+        expect(bobLegacyTextOnly.json().wallet.availablePoints).toBe(bobWalletAfterPlain - 1000);
+
+        // P3-2 regression: unapproved revision adding a new icon to an already-published workshop title is ACL-gated
+        const revWithNewIcon = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(wsItem.id)}`,
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: {
+                stickerImage: { mimeType: 'image/png', base64: tinyPng2 },
+                titleIconPosition: 'left',
+                changeNote: 'add new icon in v4',
+            },
+        });
+        expect(revWithNewIcon.statusCode).toBe(200);
+        const pendingRevIconUrl = revWithNewIcon.json().item.pendingRevision.stickerAssetUrl;
+        expect(pendingRevIconUrl).toMatch(/^\/v1\/lmc\/honors\/assets\/[a-z0-9_-]+\.png$/i);
+        expect((await app.inject({ method: 'GET', url: pendingRevIconUrl, headers: { authorization: 'Bearer acct_alice' } })).statusCode).toBe(200);
+        expect((await app.inject({ method: 'GET', url: pendingRevIconUrl, headers: { authorization: 'Bearer acct_admin' } })).statusCode).toBe(200);
+        expect((await app.inject({ method: 'GET', url: pendingRevIconUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+        const approveRev = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(wsItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve', expectedUpdatedAt: revWithNewIcon.json().item.pendingRevision.updatedAt },
+        });
+        expect(approveRev.statusCode).toBe(200);
+        expect((await app.inject({ method: 'GET', url: pendingRevIconUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(200);
+
+        await app.close();
+    });
+
+    it('awards fullAttendance permanent achievement at 5 days/week and 20 days/month', () => {
+        const mkEntry = (accountId: string, activeDays: number): any => ({
+            accountId,
+            displayName: accountId,
+            avatarUrl: null,
+            rank: 1,
+            totalPoints: 1000,
+            usagePoints: 1000,
+            knowledgePoints: 0,
+            ecosystemPoints: 0,
+            tier: { level: 3, key: 'advocate', minPoints: 600, nextMinPoints: 1500 },
+            parts: {
+                usage: { activeDays: 100, activeHours: 100, requests: 100, tokens: 100, channels: 100 },
+                knowledge: { businessMemories: 0, purityBonus: 0, sharedAll: 0 },
+                ecosystem: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 0, plaza: 0 },
+            },
+            inputs: {
+                usage: { activeDays, netActiveHours: 10, requests: 10, totalTokens: 10, activeChannels: 1 },
+                knowledge: { businessMemories: 0, purityRatio: 0, sharedAllContributions: 0, totalMemories: 0, highImportanceMemories: 0 },
+                ecosystem: { publishedSharedCount: 0, promotedCount: 0, uniqueSubscribers: 0, effectiveInvocations: 0, receivedLikes: 0 },
+            },
+            streakDays: activeDays,
+            medals: [],
+        });
+
+        expect(evaluateEntryPermanentAchievements(mkEntry('u_w4', 4), 'week', { closedPeriod: true })).not.toContain('ach:fullAttendance');
+        expect(evaluateEntryPermanentAchievements(mkEntry('u_w5', 5), 'week', { closedPeriod: true })).toContain('ach:fullAttendance');
+        expect(evaluateEntryPermanentAchievements(mkEntry('u_w5_open', 5), 'week', { closedPeriod: false })).not.toContain('ach:fullAttendance');
+        expect(evaluateEntryPermanentAchievements(mkEntry('u_m19', 19), 'month', { closedPeriod: true })).not.toContain('ach:fullAttendance');
+        expect(evaluateEntryPermanentAchievements(mkEntry('u_m20', 20), 'month', { closedPeriod: true })).toContain('ach:fullAttendance');
     });
 });

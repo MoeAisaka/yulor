@@ -2885,7 +2885,7 @@ export const ja: TranslationStructure = {
             achStreakFlame: '連続の炎',
             achSharePioneer: '共有パイオニア',
             achMissingFullAttendance: ({ n }: { n: string | number }) => `皆勤まであと ${n} 日`,
-            achMissingTriChannel: ({ n }: { n: string | number }) => `あと ${n} チャネル`,
+            achMissingTriChannel: ({ n }: { n: string | number }) => `あと ${n} チャネル（Web / DingTalk DM / グループ）`,
             achMissingHighPurity: ({ n }: { n: string | number }) => `高純度まであと ${n}`,
             achMissingFirstPromoted: ({ n }: { n: string | number }) => `あと ${n} 回の推薦`,
             achMissingBreakout: ({ n }: { n: string | number }) => `あと ${n} 人の購読者`,

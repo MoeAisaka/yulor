@@ -83,7 +83,7 @@ export function InputsGrid({ entry, narrow }: { entry: LeaderboardEntryView; nar
     return (
         <View testID={`leaderboard-inputs-${entry.accountId}`} style={[styles.inputsGrid, narrow && styles.inputsGridNarrow]}>
             {groups.map((group) => (
-                <View key={group.key} style={[styles.inputsGroup, { borderColor: theme.colors.divider }]}>
+                <View key={group.key} testID={`leaderboard-inputs-group-${group.key}`} style={[styles.inputsGroup, narrow && styles.inputsGroupNarrow, { borderColor: theme.colors.divider }]}>
                     <View style={styles.inputsGroupHead}>
                         <View style={[styles.dot, { backgroundColor: group.color }]} />
                         <Text numberOfLines={1} style={[styles.inputsGroupTitle, { color: theme.colors.text }]}>{group.title}</Text>
@@ -468,6 +468,7 @@ const styles = StyleSheet.create(() => ({
     inputsGrid: { flexDirection: 'row', gap: 10 },
     inputsGridNarrow: { flexDirection: 'column' },
     inputsGroup: { flex: 1, minWidth: 0, borderWidth: 1, borderRadius: 10, padding: 10, gap: 5 },
+    inputsGroupNarrow: { flex: 0, flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
     inputsGroupHead: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 },
     inputsGroupTitle: { flex: 1, fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
     inputsGroupPoints: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },

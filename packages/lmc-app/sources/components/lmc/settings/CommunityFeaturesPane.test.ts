@@ -339,6 +339,19 @@ describe('CommunityFeaturesPane', () => {
         expect(plaque.map((n: any) => [n.props.titleId, n.props.label])).toEqual([['title:member_custom', 'Keyboard bard']]);
     });
 
+    it('picks a title by the plaque it will be worn as', async () => {
+        const data: any = honors();
+        const styled = { id: 'title:custom_sage', zh: 's', en: 'Sage', unlocked: true, palette: 'jade_mist', iconUrl: '/i.png' };
+        data.cosmetics = { ...data.cosmetics, titleId: null, title: null };
+        data.titles = [styled, { id: 'title:custom_locked', zh: 'l', en: 'Locked', unlocked: false }];
+        state.store = { ...state.store, myHonors: data };
+        const tree = render('badges');
+        const plaques = tree.root.findAll((n: any) => n.type === 'HonorTitleBadge');
+        expect(plaques.map((n: any) => [n.props.label, n.props.titleStyle])).toEqual([['Sage', styled]]);
+        const choice = tree.root.findAll((n: any) => n.props.testID === 'community-title-title:custom_sage' && typeof n.type === 'string')[0];
+        expect(choice.props).toMatchObject({ accessibilityLabel: 'Sage', accessibilityState: { selected: false } });
+    });
+
     it('picks a chat bubble by its sample, or goes back to the base theme', async () => {
         const data: any = honors();
         data.cosmetics = { ...data.cosmetics, bubbleId: 'bubble:shop_aurora_glass' };

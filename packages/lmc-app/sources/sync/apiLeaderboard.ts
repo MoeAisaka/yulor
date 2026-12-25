@@ -504,7 +504,7 @@ export function deriveAchievements(entry: LeaderboardEntryView, period: Leaderbo
     if (!inputs) return [];
     const earned: LeaderboardAchievementKey[] = [];
     const days = finiteNonNegative(inputs.usage?.activeDays);
-    if ((period === 'week' && days >= 7) || (period === 'month' && days >= 30)) earned.push('fullAttendance');
+    if ((period === 'week' && days >= 5) || (period === 'month' && days >= 20)) earned.push('fullAttendance');
     if (finiteNonNegative(inputs.usage?.activeChannels) >= 3) earned.push('triChannel');
     const memories = finiteNonNegative(inputs.knowledge?.businessMemories);
     if (memories >= 10 && entryCrystalPurity(entry) >= 0.9) earned.push('highPurity');
@@ -640,7 +640,7 @@ export function deriveAchievementShelf(entry: LeaderboardEntryView, period: Lead
     const published = finiteNonNegative(inputs?.ecosystem?.publishedSharedCount);
     if (streak >= 14) earned.add('streakFlame');
     if (published >= 3) earned.add('sharePioneer');
-    const attendanceTarget = period === 'month' ? 30 : 7;
+    const attendanceTarget = period === 'month' ? 20 : 5;
     const goals: Record<LeaderboardShelfKey, { have: number; need: number }> = {
         fullAttendance: { have: period === 'all' ? 0 : days, need: attendanceTarget },
         triChannel: { have: finiteNonNegative(inputs?.usage?.activeChannels), need: 3 },

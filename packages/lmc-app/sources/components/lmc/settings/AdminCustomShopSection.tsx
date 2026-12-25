@@ -13,6 +13,7 @@ import {
     SHOP_ASSET_IMAGE_MIMES,
     SHOP_MAX_ASSET_BYTES,
     SHOP_RARITY_TAGS,
+    shopTitleStyle,
     type AdminShopItemView,
     type AdminShopResponse,
     type PointsShopItemKind,
@@ -26,6 +27,7 @@ import { honorCopy, honorZh, type HonorCopy } from '../honors/honorCopy';
 import { MemberFramedAvatar } from '../honors/MemberFramedAvatar';
 import { ProfileBannerArt } from '../honors/ProfileBannerArt';
 import { ShopItemPreview } from '../honors/ShopItemPreview';
+import { TitleDualPreview, TitleStyleFields, titleStyleDraftFrom, titleStyleOfDraft, type TitleStyleDraft } from '../honors/TitleStyleFields';
 import { ShopRarityPill } from '../honors/ShopRarityPill';
 import { WorkshopReviewQueue } from '../honors/WorkshopPanels';
 import { awaitsWorkshopReview, openWorkshopVersions, VersionBadge, workshopVersionOf } from '../honors/WorkshopVersions';
@@ -301,6 +303,10 @@ function ShopItemForm({ item, busy, run, copy, onClose }: { item?: AdminShopItem
     const bubbleExisting = item && item.kind === 'bubble' ? { assetUrl: item.assetUrl, stickerAssetUrl: item.stickerAssetUrl, tint: item.bubbleTint, scrim: item.bubbleScrim } : null;
     const [bubble, setBubble] = React.useState<BubbleDraft>(() => bubbleDraftFrom(bubbleExisting));
     const bubbleArt = bubbleDraftArt(bubble, bubbleExisting);
+    const titleExisting = item && item.kind === 'title' ? shopTitleStyle(item) : null;
+    const [look, setLook] = React.useState<TitleStyleDraft>(() => titleStyleDraftFrom(titleExisting));
+    const titleId = item?.cosmeticId ?? 'title:custom_new';
+    const titleLabel = (honorZh() ? text.titleZh.trim() || text.nameZh.trim() : text.titleEn.trim() || text.nameEn.trim() || text.nameZh.trim());
     const valid = (Boolean(item) || /^[a-z0-9][a-z0-9_-]{1,39}$/.test(text.slug))
         && text.nameZh.trim().length > 0 && cost !== null && sortOrder !== null
         && (!needsImage || Boolean(image) || Boolean(item?.assetUrl))
@@ -333,7 +339,15 @@ function ShopItemForm({ item, busy, run, copy, onClose }: { item?: AdminShopItem
             descriptionEn: text.descriptionEn.trim(),
             badgeTextZh: text.badgeTextZh.trim() || null,
             badgeTextEn: text.badgeTextEn.trim() || null,
-            ...(kind === 'title' ? { titleZh: text.titleZh.trim() || nameZh.slice(0, 20), titleEn: text.titleEn.trim() || (nameEn || nameZh).slice(0, 32) } : {}),
+            ...(kind === 'title' ? {
+                titleZh: text.titleZh.trim() || nameZh.slice(0, 20),
+                titleEn: text.titleEn.trim() || (nameEn || nameZh).slice(0, 32),
+                titlePalette: look.palette,
+                titleEffect: look.effect,
+                titleIconPosition: look.iconPosition,
+                ...(look.sticker ? { stickerImage: { mimeType: look.sticker.mimeType, base64: look.sticker.base64 } } : {}),
+                ...(item?.stickerAssetUrl && !look.sticker && !look.keepSticker ? { clearSticker: true } : {}),
+            } : {}),
             ...(kind === 'frame' ? { frameScale, frameOffsetY } : {}),
             ...(needsImage && image ? { image: { mimeType: image.mimeType, base64: image.base64 } } : {}),
             ...(kind === 'bubble' ? {
@@ -386,9 +400,13 @@ function ShopItemForm({ item, busy, run, copy, onClose }: { item?: AdminShopItem
                         : <BannerPreview src={src} copy={copy} />}
                 </View>
             ) : kind === 'title' ? (
-                <View style={row}>
-                    {input('titleZh', copy.titleTextZh, { maxLength: 20 })}
-                    {input('titleEn', copy.titleTextEn, { maxLength: 32 })}
+                <View style={{ gap: 10 }}>
+                    <View style={row}>
+                        {input('titleZh', copy.titleTextZh, { maxLength: 20 })}
+                        {input('titleEn', copy.titleTextEn, { maxLength: 32 })}
+                    </View>
+                    <TitleDualPreview testID="shop-form-title-preview" titleId={titleId} label={titleLabel || copy.customTitlePlaceholder} titleStyle={titleStyleOfDraft(look, titleExisting)} />
+                    <TitleStyleFields idPrefix="shop-form-title" titleId={titleId} draft={look} onChange={(patch) => setLook((prev) => ({ ...prev, ...patch }))} existing={titleExisting} copy={copy} disabled={busy} />
                 </View>
             ) : null}
             <View style={row}>

@@ -16,6 +16,7 @@ import {
     resolveHonorBadgeMeta,
     seasonalPreferenceToPublicFrameId,
     type MyHonorBubbleItem,
+    type MyHonorTitleItem,
     type MyHonorsResponse,
     type MyPointsShopItem,
     type PointsShopItemKind,
@@ -192,7 +193,7 @@ function Hero({ myHonors, preference, copy, zh }: { myHonors: MyHonorsResponse |
                         {badge ? <HonorBadgePill look={badge} label={zh ? badge.nameZh : badge.nameEn} /> : null}
                     </View>
                     {communityConfig.honorsEnabled && cosmetics?.title ? (
-                        <HonorTitleBadge testID="community-hero-title" titleId={cosmetics.title.id} label={zh ? cosmetics.title.zh : cosmetics.title.en} />
+                        <HonorTitleBadge testID="community-hero-title" titleId={cosmetics.title.id} label={zh ? cosmetics.title.zh : cosmetics.title.en} titleStyle={cosmetics.title} />
                     ) : (
                         <Text style={{ ...uiSettingsFont.body, color: colors.textSecondary, ...Typography.default() }}>{copy.heroPreview}</Text>
                     )}
@@ -443,6 +444,26 @@ function BubbleChoice({ bubble, label, sample, selected, onPress }: { bubble: My
     );
 }
 
+/** A title is picked by the plaque it will be worn as. */
+function TitleChoice({ title, label, selected, onPress }: { title: MyHonorTitleItem; label: string; selected: boolean; onPress: () => void }) {
+    const tokens = useSettingsTokens();
+    return (
+        <Pressable
+            testID={`community-title-${title.id}`}
+            accessibilityRole="button"
+            accessibilityState={{ selected }}
+            accessibilityLabel={label}
+            onPress={onPress}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 32, maxWidth: '100%', paddingHorizontal: 5, borderRadius: tokens.radius.control, borderWidth: 1, borderColor: selected ? tokens.accent : tokens.border, backgroundColor: selected ? tokens.tones.accent.bg : tokens.cardElevatedBg }}
+        >
+            {selected ? <Ionicons name="checkmark" size={13} color={tokens.tones.accent.fg} /> : null}
+            <View pointerEvents="none" style={{ flexShrink: 1, minWidth: 0 }}>
+                <HonorTitleBadge titleId={title.id} label={label} titleStyle={title} />
+            </View>
+        </Pressable>
+    );
+}
+
 function Picker({ title, hint, empty, children, testID }: { title: string; hint: string; empty?: string; children: React.ReactNode; testID: string }) {
     const { theme } = useSettingsTokens();
     return (
@@ -490,7 +511,7 @@ function BadgeShowcase({ myHonors, save, copy, zh, width }: { myHonors: MyHonors
             <Picker testID="community-title-picker" title={copy.title} hint={copy.titleHint}>
                 <Chip testID="community-title-none" label={copy.none} selected={!cosmetics.titleId} onPress={() => { void save({ titleId: null }); }} />
                 {titles.map((title) => (
-                    <Chip key={title.id} testID={`community-title-${title.id}`} label={zh ? title.zh : title.en} selected={cosmetics.titleId === title.id} onPress={() => { void save({ titleId: title.id }); }} />
+                    <TitleChoice key={title.id} title={title} label={zh ? title.zh : title.en} selected={cosmetics.titleId === title.id} onPress={() => { void save({ titleId: title.id }); }} />
                 ))}
             </Picker>
             <Picker testID="community-banner-picker" title={copy.banner} hint={copy.bannerHint}>

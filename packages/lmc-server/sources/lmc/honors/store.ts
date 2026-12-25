@@ -45,6 +45,9 @@ import {
     MAX_SHOP_ITEM_COST,
     MAX_SHOWCASE_BADGES,
     normalizeBubbleTint,
+    normalizeTitleEffect,
+    normalizeTitleIconPosition,
+    normalizeTitlePalette,
     PERMANENT_ACHIEVEMENT_BY_ID,
     PERMANENT_ACHIEVEMENTS,
     POINTS_SHOP_ITEM_BY_ID,
@@ -82,11 +85,15 @@ import {
     type PointsShopItemKind,
     type PublicBannerId,
     type PublicBubbleId,
+    type ResolvedTitleView,
     type ShopRarityTag,
     type SpecialMedalCategory,
     type SpecialMedalDef,
     type SpecialMedalIcon,
     type SpecialMedalStyle,
+    type TitleEffect,
+    type TitleIconPosition,
+    type TitlePalette,
     type WorkshopPendingRevisionView,
     type WorkshopReviewStatus,
     type WorkshopRevisionSnapshotView,
@@ -142,6 +149,10 @@ export interface MemberCosmetics {
 
 export interface StoredCustomMemberTitle {
     text: string;
+    palette?: TitlePalette;
+    effect?: TitleEffect;
+    iconPosition?: TitleIconPosition;
+    stickerAssetFileName?: string | null;
     updatedAt: number;
 }
 
@@ -200,6 +211,9 @@ export interface StoredWorkshopSnapshot {
     frameOffsetY: number;
     bubbleTint: BubbleAccentTint;
     bubbleScrim: number;
+    titlePalette?: TitlePalette;
+    titleEffect?: TitleEffect;
+    titleIconPosition?: TitleIconPosition;
 }
 
 export interface StoredWorkshopVersionEntry {
@@ -247,6 +261,9 @@ export interface StoredCustomShopItem {
     frameOffsetY: number;
     bubbleTint: BubbleAccentTint;
     bubbleScrim: number;
+    titlePalette?: TitlePalette;
+    titleEffect?: TitleEffect;
+    titleIconPosition?: TitleIconPosition;
     hidden: boolean;
     sortOrder: number;
     createdAt: number;
@@ -374,7 +391,7 @@ export interface ResolvedMemberCosmetics {
     featuredBadgeId: string | null;
     showcaseBadgeIds: string[];
     titleId: string | null;
-    title: { id: string; zh: string; en: string } | null;
+    title: ResolvedTitleView | null;
     bannerId: PublicBannerId | null;
     /** Authenticated asset URL when `bannerId` is an uploaded custom shop banner or personal custom banner. */
     bannerAssetUrl: string | null;
@@ -532,11 +549,16 @@ function snapshotFromCustomShopItem(item: StoredCustomShopItem): StoredWorkshopS
         descriptionEn: item.descriptionEn,
         ...(item.kind === 'title' && item.titleZh ? { titleZh: item.titleZh } : {}),
         ...(item.kind === 'title' && item.titleEn ? { titleEn: item.titleEn } : {}),
+        ...(item.kind === 'title' ? {
+            titlePalette: normalizeTitlePalette(item.titlePalette),
+            titleEffect: normalizeTitleEffect(item.titleEffect),
+            titleIconPosition: normalizeTitleIconPosition(item.titleIconPosition),
+        } : {}),
         badgeTextZh: item.badgeTextZh,
         badgeTextEn: item.badgeTextEn,
         rarityTag: item.rarityTag,
         assetFileName: item.assetFileName,
-        stickerAssetFileName: item.kind === 'bubble' ? item.stickerAssetFileName : null,
+        stickerAssetFileName: (item.kind === 'bubble' || item.kind === 'title') ? item.stickerAssetFileName : null,
         frameScale: item.frameScale,
         frameOffsetY: item.frameOffsetY,
         bubbleTint: item.bubbleTint,
@@ -552,6 +574,12 @@ function toPublicSnapshotView(kind: PointsShopItemKind, snap: StoredWorkshopSnap
         descriptionEn: snap.descriptionEn,
         ...(kind === 'title' && snap.titleZh ? { titleZh: snap.titleZh } : {}),
         ...(kind === 'title' && snap.titleEn ? { titleEn: snap.titleEn } : {}),
+        ...(kind === 'title' ? {
+            titlePalette: normalizeTitlePalette(snap.titlePalette),
+            titleEffect: normalizeTitleEffect(snap.titleEffect),
+            titleIconPosition: normalizeTitleIconPosition(snap.titleIconPosition),
+            stickerAssetUrl: snap.stickerAssetFileName ? shopAssetUrl(snap.stickerAssetFileName) : null,
+        } : {}),
         badgeTextZh: snap.badgeTextZh,
         badgeTextEn: snap.badgeTextEn,
         rarityTag: snap.rarityTag,
@@ -603,7 +631,7 @@ function sanitizeStoredWorkshopSnapshot(kind: PointsShopItemKind, raw: unknown):
     const assetFileName = typeof obj.assetFileName === 'string' && SAFE_SHOP_ASSET_NAME_RE.test(obj.assetFileName)
         ? obj.assetFileName
         : null;
-    const stickerAssetFileName = kind === 'bubble' && typeof obj.stickerAssetFileName === 'string' && SAFE_SHOP_ASSET_NAME_RE.test(obj.stickerAssetFileName)
+    const stickerAssetFileName = (kind === 'bubble' || kind === 'title') && typeof obj.stickerAssetFileName === 'string' && SAFE_SHOP_ASSET_NAME_RE.test(obj.stickerAssetFileName)
         ? obj.stickerAssetFileName
         : null;
     if ((kind === 'frame' || kind === 'banner') && !assetFileName) return null;
@@ -624,6 +652,11 @@ function sanitizeStoredWorkshopSnapshot(kind: PointsShopItemKind, raw: unknown):
         descriptionEn: typeof obj.descriptionEn === 'string' ? cleanHonorText(obj.descriptionEn, 200) : '',
         ...(titleZh ? { titleZh } : {}),
         ...(titleEn ? { titleEn } : {}),
+        ...(kind === 'title' ? {
+            titlePalette: normalizeTitlePalette(obj.titlePalette),
+            titleEffect: normalizeTitleEffect(obj.titleEffect),
+            titleIconPosition: normalizeTitleIconPosition(obj.titleIconPosition),
+        } : {}),
         badgeTextZh: typeof obj.badgeTextZh === 'string' ? cleanHonorText(obj.badgeTextZh, 16) || null : null,
         badgeTextEn: typeof obj.badgeTextEn === 'string' ? cleanHonorText(obj.badgeTextEn, 24) || null : null,
         rarityTag,
@@ -690,6 +723,7 @@ function collectAllReferencedShopAssets(state: StoredHonorsFile): Set<string> {
         for (const name of collectCustomItemAssetNames(item)) refs.add(name);
     }
     for (const member of Object.values(state.members)) {
+        if (member.customTitle?.stickerAssetFileName) refs.add(member.customTitle.stickerAssetFileName);
         if (member.customBanner?.assetFileName) refs.add(member.customBanner.assetFileName);
         if (member.customBubble?.assetFileName) refs.add(member.customBubble.assetFileName);
         if (member.customBubble?.stickerAssetFileName) refs.add(member.customBubble.stickerAssetFileName);
@@ -845,11 +879,16 @@ function sanitizeStoredCustomShopItem(id: string, raw: unknown): StoredCustomSho
         cosmeticId: customShopCosmeticId(kind, slug),
         ...(titleZh ? { titleZh } : {}),
         ...(titleEn ? { titleEn } : {}),
+        ...(kind === 'title' ? {
+            titlePalette: normalizeTitlePalette(obj.titlePalette),
+            titleEffect: normalizeTitleEffect(obj.titleEffect),
+            titleIconPosition: normalizeTitleIconPosition(obj.titleIconPosition),
+        } : {}),
         badgeTextZh,
         badgeTextEn,
         rarityTag,
         assetFileName,
-        stickerAssetFileName: kind === 'bubble' ? stickerAssetFileName : null,
+        stickerAssetFileName: (kind === 'bubble' || kind === 'title') ? stickerAssetFileName : null,
         frameScale: clampFrameScale(obj.frameScale),
         frameOffsetY: clampFrameOffsetY(obj.frameOffsetY),
         bubbleTint: normalizeBubbleTint(obj.bubbleTint),
@@ -916,6 +955,12 @@ function toPublicCustomShopItem(
         cosmeticId: stored.cosmeticId,
         ...(stored.titleZh ? { titleZh: stored.titleZh } : {}),
         ...(stored.titleEn ? { titleEn: stored.titleEn } : {}),
+        ...(stored.kind === 'title' ? {
+            titlePalette: normalizeTitlePalette(stored.titlePalette),
+            titleEffect: normalizeTitleEffect(stored.titleEffect),
+            titleIconPosition: normalizeTitleIconPosition(stored.titleIconPosition),
+            stickerAssetUrl: stored.stickerAssetFileName ? shopAssetUrl(stored.stickerAssetFileName) : null,
+        } : {}),
         custom: true,
         source,
         creatorAccountId: source === 'workshop' ? (stored.creatorAccountId ?? stored.createdBy ?? null) : null,
@@ -1070,8 +1115,15 @@ function sanitizeStoredMember(raw: unknown): StoredMemberHonorRecord {
         const ct = obj.customTitle as Record<string, unknown>;
         const text = typeof ct.text === 'string' ? cleanHonorText(ct.text, LEGACY_CUSTOM_MEMBER_TITLE_MAX_LEN) : '';
         if (text.length >= CUSTOM_MEMBER_TITLE_MIN_LEN) {
+            const stickerAssetFileName = typeof ct.stickerAssetFileName === 'string' && SAFE_SHOP_ASSET_NAME_RE.test(ct.stickerAssetFileName)
+                ? ct.stickerAssetFileName
+                : null;
             base.customTitle = {
                 text,
+                palette: normalizeTitlePalette(ct.palette),
+                effect: normalizeTitleEffect(ct.effect),
+                iconPosition: normalizeTitleIconPosition(ct.iconPosition),
+                stickerAssetFileName,
                 updatedAt: typeof ct.updatedAt === 'number' && Number.isFinite(ct.updatedAt) && ct.updatedAt >= 0
                     ? Math.floor(ct.updatedAt)
                     : 0,
@@ -1375,6 +1427,10 @@ export function listAllTitles(
     }
     for (const item of shopItems) {
         if (item.kind === 'title') {
+            const palette = item.titlePalette && item.titlePalette !== 'auto' ? item.titlePalette : undefined;
+            const effect = item.titleEffect && item.titleEffect !== 'none' ? item.titleEffect : undefined;
+            const iconUrl = item.stickerAssetUrl ?? null;
+            const iconPosition = iconUrl ? normalizeTitleIconPosition(item.titleIconPosition) : undefined;
             list.push({
                 id: item.cosmeticId,
                 zh: item.titleZh || item.nameZh,
@@ -1382,6 +1438,9 @@ export function listAllTitles(
                 source: 'shop',
                 unlockHintZh: `在积分商店使用 ${item.cost} 积分兑换`,
                 unlockHintEn: `Redeem in Points Shop for ${item.cost} pts`,
+                ...(palette ? { palette } : {}),
+                ...(effect ? { effect } : {}),
+                ...(iconUrl ? { iconUrl, iconPosition } : {}),
             });
         }
     }
@@ -1572,12 +1631,32 @@ export function resolveMemberCosmetics(
             if (showcaseBadgeIds.length >= MAX_SHOWCASE_BADGES) break;
         }
     }
-    let resolvedTitle: { id: string; zh: string; en: string } | null = null;
+    let resolvedTitle: ResolvedTitleView | null = null;
     if (raw.titleId === CUSTOM_MEMBER_TITLE_ID && record?.customTitle?.text) {
-        resolvedTitle = { id: CUSTOM_MEMBER_TITLE_ID, zh: record.customTitle.text, en: record.customTitle.text };
+        const ct = record.customTitle;
+        const palette = normalizeTitlePalette(ct.palette);
+        const effect = normalizeTitleEffect(ct.effect);
+        const iconUrl = ct.stickerAssetFileName ? shopAssetUrl(ct.stickerAssetFileName) : null;
+        resolvedTitle = {
+            id: CUSTOM_MEMBER_TITLE_ID,
+            zh: ct.text,
+            en: ct.text,
+            ...(palette !== 'auto' ? { palette } : {}),
+            ...(effect !== 'none' ? { effect } : {}),
+            ...(iconUrl ? { iconUrl, iconPosition: normalizeTitleIconPosition(ct.iconPosition) } : {}),
+        };
     } else if (raw.titleId && unlockedTitles.has(raw.titleId)) {
         const titleDef = titleMap.get(raw.titleId) ?? null;
-        if (titleDef) resolvedTitle = { id: titleDef.id, zh: titleDef.zh, en: titleDef.en };
+        if (titleDef) {
+            resolvedTitle = {
+                id: titleDef.id,
+                zh: titleDef.zh,
+                en: titleDef.en,
+                ...(titleDef.palette && titleDef.palette !== 'auto' ? { palette: titleDef.palette } : {}),
+                ...(titleDef.effect && titleDef.effect !== 'none' ? { effect: titleDef.effect } : {}),
+                ...(titleDef.iconUrl ? { iconUrl: titleDef.iconUrl, iconPosition: normalizeTitleIconPosition(titleDef.iconPosition) } : {}),
+            };
+        }
     }
     const bannerId = raw.bannerId && unlockedBanners.has(raw.bannerId as PublicBannerId)
         ? raw.bannerId as PublicBannerId
@@ -1645,7 +1724,7 @@ export function evaluateEntryPermanentAchievements(
     const fbResolved = Number.isFinite(entry.inputs.ecosystem.feedbackResolvedCount ?? 0) ? (entry.inputs.ecosystem.feedbackResolvedCount ?? 0) : 0;
     const streak = Number.isFinite(entry.streakDays) ? entry.streakDays : 0;
 
-    if (closed && ((period === 'week' && days >= 7) || (period === 'month' && days >= 30))) earned.push('ach:fullAttendance');
+    if (closed && ((period === 'week' && days >= 5) || (period === 'month' && days >= 20))) earned.push('ach:fullAttendance');
     if (streak >= 14) earned.push('ach:streakFlame');
     if (channels >= 3) earned.push('ach:triChannel');
     if (memories >= 10 && purity >= 0.9) earned.push('ach:highPurity');
@@ -1771,7 +1850,8 @@ export const honorStore = {
         if (restrictedAllowed) return true;
         for (const member of Object.values(state.members)) {
             if (
-                member.customBanner?.assetFileName === fileName
+                member.customTitle?.stickerAssetFileName === fileName
+                || member.customBanner?.assetFileName === fileName
                 || member.customBubble?.assetFileName === fileName
                 || member.customBubble?.stickerAssetFileName === fileName
             ) {
@@ -1942,10 +2022,22 @@ export const honorStore = {
     redeemCustomTitle(input: {
         accountId: string;
         text: string;
+        palette?: TitlePalette;
+        effect?: TitleEffect;
+        iconPosition?: TitleIconPosition;
+        stickerImage?: { mimeType: ShopAssetMime; base64: string } | null;
+        keepExistingSticker?: boolean;
         autoEquip?: boolean;
         nowMs: number;
     }): {
-        customTitle: StoredCustomMemberTitle;
+        customTitle: {
+            text: string;
+            palette: TitlePalette;
+            effect: TitleEffect;
+            iconPosition: TitleIconPosition;
+            iconUrl: string | null;
+            updatedAt: number;
+        };
         replaced: boolean;
         cost: number;
         wallet: MemberPointsWallet;
@@ -1965,8 +2057,39 @@ export const honorStore = {
         }
         const next = structuredClone(existing);
         const record = next.members[input.accountId] ?? emptyMemberRecord();
-        if (record.customTitle?.text === cleaned) {
-            throw new AccessError(409, 'same_custom_title', '新头衔与当前自定义头衔相同，无需重复兑换');
+        const prevTitle = record.customTitle ?? null;
+        const legacyTextOnly = input.palette === undefined
+            && input.effect === undefined
+            && input.iconPosition === undefined
+            && input.stickerImage === undefined
+            && input.keepExistingSticker === undefined;
+        const nextPalette = legacyTextOnly
+            ? normalizeTitlePalette(prevTitle?.palette)
+            : normalizeTitlePalette(input.palette);
+        const nextEffect = legacyTextOnly
+            ? normalizeTitleEffect(prevTitle?.effect)
+            : normalizeTitleEffect(input.effect);
+        const nextIconPosition = legacyTextOnly
+            ? normalizeTitleIconPosition(prevTitle?.iconPosition)
+            : normalizeTitleIconPosition(input.iconPosition);
+        const prevSticker = prevTitle?.stickerAssetFileName ?? null;
+        const keepPrevSticker = Boolean(
+            !input.stickerImage
+            && prevSticker
+            && (input.keepExistingSticker === true || legacyTextOnly),
+        );
+        const hasNextSticker = Boolean(input.stickerImage || keepPrevSticker);
+        const sameSticker = !input.stickerImage && (hasNextSticker === Boolean(prevSticker));
+        const sameIconPosition = (!prevSticker && !hasNextSticker)
+            || normalizeTitleIconPosition(prevTitle?.iconPosition) === nextIconPosition;
+        if (
+            prevTitle?.text === cleaned
+            && normalizeTitlePalette(prevTitle.palette) === nextPalette
+            && normalizeTitleEffect(prevTitle.effect) === nextEffect
+            && sameIconPosition
+            && sameSticker
+        ) {
+            throw new AccessError(409, 'same_custom_title', '新头衔与当前自定义头衔完全相同，无需重复兑换');
         }
         const wallet = computeMemberWallet(record);
         if (wallet.availablePoints < CUSTOM_MEMBER_TITLE_COST) {
@@ -1976,9 +2099,21 @@ export const honorStore = {
                 `可用积分不足，定制专属头衔需要 ${CUSTOM_MEMBER_TITLE_COST} 积分，当前可用 ${wallet.availablePoints} 积分`,
             );
         }
-        const replaced = Boolean(record.customTitle?.text);
+        const writtenSticker = input.stickerImage ? writeShopAssetFile(input.stickerImage) : null;
+        const nextStickerFileName = writtenSticker
+            ? writtenSticker.fileName
+            : (keepPrevSticker ? prevSticker : null);
+        const storedIconPosition: TitleIconPosition = nextStickerFileName ? nextIconPosition : 'left';
+        const replaced = Boolean(prevTitle?.text);
         record.spentPoints = wallet.spentPoints + CUSTOM_MEMBER_TITLE_COST;
-        record.customTitle = { text: cleaned, updatedAt: input.nowMs };
+        record.customTitle = {
+            text: cleaned,
+            palette: nextPalette,
+            effect: nextEffect,
+            iconPosition: storedIconPosition,
+            stickerAssetFileName: nextStickerFileName,
+            updatedAt: input.nowMs,
+        };
         if (input.autoEquip !== false) {
             record.cosmetics.titleId = CUSTOM_MEMBER_TITLE_ID;
         }
@@ -2005,11 +2140,26 @@ export const honorStore = {
         });
         if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
         next.updatedAt = input.nowMs;
-        writeAtomic(next);
+        try {
+            writeAtomic(next);
+        } catch (err) {
+            if (writtenSticker) unlinkShopAssetFile(writtenSticker.fileName);
+            throw err;
+        }
+        if (prevSticker && prevSticker !== nextStickerFileName) {
+            unlinkUnreferencedShopAssets(next, [prevSticker]);
+        }
         const medals = listAllSpecialMedals(next);
         const nextShopItems = listAllShopItems(next);
         return {
-            customTitle: record.customTitle,
+            customTitle: {
+                text: cleaned,
+                palette: nextPalette,
+                effect: nextEffect,
+                iconPosition: nextIconPosition,
+                iconUrl: nextStickerFileName ? shopAssetUrl(nextStickerFileName) : null,
+                updatedAt: input.nowMs,
+            },
             replaced,
             cost: CUSTOM_MEMBER_TITLE_COST,
             wallet: computeMemberWallet(record),
@@ -2251,6 +2401,7 @@ export const honorStore = {
         if (!doTitle && !doBanner && !doBubble) {
             return { clearedTitle: false, clearedBanner: false, clearedBubble: false };
         }
+        const oldTitleStickerFile = doTitle ? (current.customTitle?.stickerAssetFileName ?? null) : null;
         const oldBannerFile = doBanner ? (current.customBanner?.assetFileName ?? null) : null;
         const oldBubbleBgFile = doBubble ? (current.customBubble?.assetFileName ?? null) : null;
         const oldBubbleStickerFile = doBubble ? (current.customBubble?.stickerAssetFileName ?? null) : null;
@@ -2282,9 +2433,7 @@ export const honorStore = {
         if (next.auditLog.length > MAX_AUDIT_LOG) next.auditLog = next.auditLog.slice(-MAX_AUDIT_LOG);
         next.updatedAt = input.nowMs;
         writeAtomic(next);
-        if (oldBannerFile) unlinkShopAssetFile(oldBannerFile);
-        if (oldBubbleBgFile) unlinkShopAssetFile(oldBubbleBgFile);
-        if (oldBubbleStickerFile) unlinkShopAssetFile(oldBubbleStickerFile);
+        unlinkUnreferencedShopAssets(next, [oldTitleStickerFile, oldBannerFile, oldBubbleBgFile, oldBubbleStickerFile]);
         return { clearedTitle: doTitle, clearedBanner: doBanner, clearedBubble: doBubble };
     },
 
@@ -2405,6 +2554,9 @@ export const honorStore = {
         frameOffsetY?: number;
         bubbleTint?: BubbleAccentTint;
         bubbleScrim?: number;
+        titlePalette?: TitlePalette;
+        titleEffect?: TitleEffect;
+        titleIconPosition?: TitleIconPosition;
         hidden?: boolean;
         sortOrder?: number;
         image?: { mimeType: ShopAssetMime; base64: string } | null;
@@ -2439,7 +2591,7 @@ export const honorStore = {
             : null;
         let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
         try {
-            writtenSticker = input.kind === 'bubble' && input.stickerImage
+            writtenSticker = (input.kind === 'bubble' || input.kind === 'title') && input.stickerImage
                 ? writeShopAssetFile(input.stickerImage)
                 : null;
         } catch (err) {
@@ -2459,6 +2611,9 @@ export const honorStore = {
             ...(input.kind === 'title' ? {
                 titleZh: cleanHonorText(input.titleZh || nameZh, 20) || nameZh,
                 titleEn: cleanHonorText(input.titleEn || nameEn || nameZh, 32) || nameEn || nameZh,
+                titlePalette: normalizeTitlePalette(input.titlePalette),
+                titleEffect: normalizeTitleEffect(input.titleEffect),
+                titleIconPosition: normalizeTitleIconPosition(input.titleIconPosition),
             } : {}),
             badgeTextZh: input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : null,
             badgeTextEn: input.badgeTextEn ? cleanHonorText(input.badgeTextEn, 24) || null : null,
@@ -2515,6 +2670,9 @@ export const honorStore = {
         frameOffsetY?: number;
         bubbleTint?: BubbleAccentTint;
         bubbleScrim?: number;
+        titlePalette?: TitlePalette;
+        titleEffect?: TitleEffect;
+        titleIconPosition?: TitleIconPosition;
         hidden?: boolean;
         sortOrder?: number;
         image?: { mimeType: ShopAssetMime; base64: string } | null;
@@ -2540,7 +2698,7 @@ export const honorStore = {
             : null;
         let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
         try {
-            writtenSticker = current.kind === 'bubble' && input.stickerImage
+            writtenSticker = (current.kind === 'bubble' || current.kind === 'title') && input.stickerImage
                 ? writeShopAssetFile(input.stickerImage)
                 : null;
         } catch (err) {
@@ -2553,7 +2711,7 @@ export const honorStore = {
             : (current.kind === 'bubble' && input.clearImage ? null : current.assetFileName);
         const nextStickerFileName = writtenSticker
             ? writtenSticker.fileName
-            : (current.kind === 'bubble' && input.clearSticker ? null : current.stickerAssetFileName);
+            : ((current.kind === 'bubble' || current.kind === 'title') && input.clearSticker ? null : current.stickerAssetFileName);
 
         const nextNameZh = input.nameZh !== undefined ? (cleanHonorText(input.nameZh, 32) || current.nameZh) : current.nameZh;
         const nextNameEn = input.nameEn !== undefined ? (cleanHonorText(input.nameEn, 48) || current.nameEn) : current.nameEn;
@@ -2571,6 +2729,15 @@ export const honorStore = {
             ...(current.kind === 'title' && input.titleEn !== undefined
                 ? { titleEn: cleanHonorText(input.titleEn || nextNameEn, 32) || nextNameEn }
                 : {}),
+            ...(current.kind === 'title' && input.titlePalette !== undefined
+                ? { titlePalette: normalizeTitlePalette(input.titlePalette) }
+                : {}),
+            ...(current.kind === 'title' && input.titleEffect !== undefined
+                ? { titleEffect: normalizeTitleEffect(input.titleEffect) }
+                : {}),
+            ...(current.kind === 'title' && input.titleIconPosition !== undefined
+                ? { titleIconPosition: normalizeTitleIconPosition(input.titleIconPosition) }
+                : {}),
             ...(input.badgeTextZh !== undefined ? { badgeTextZh: input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : null } : {}),
             ...(input.badgeTextEn !== undefined ? { badgeTextEn: input.badgeTextEn ? cleanHonorText(input.badgeTextEn, 24) || null : null } : {}),
             ...(input.rarityTag !== undefined && SHOP_RARITY_TAG_SET.has(input.rarityTag) ? { rarityTag: input.rarityTag } : {}),
@@ -2581,7 +2748,7 @@ export const honorStore = {
             ...(input.hidden !== undefined ? { hidden: Boolean(input.hidden) } : {}),
             ...(input.sortOrder !== undefined ? { sortOrder: Math.max(-1000, Math.min(10000, Math.floor(input.sortOrder))) } : {}),
             assetFileName: nextAssetFileName,
-            stickerAssetFileName: current.kind === 'bubble' ? nextStickerFileName : null,
+            stickerAssetFileName: (current.kind === 'bubble' || current.kind === 'title') ? nextStickerFileName : null,
             updatedAt: Math.max(input.nowMs, (current.updatedAt ?? current.createdAt ?? 0) + 1),
         };
         if (current.source === 'workshop') {
@@ -2774,6 +2941,9 @@ export const honorStore = {
         frameOffsetY?: number;
         bubbleTint?: BubbleAccentTint;
         bubbleScrim?: number;
+        titlePalette?: TitlePalette;
+        titleEffect?: TitleEffect;
+        titleIconPosition?: TitleIconPosition;
         changeNote?: string | null;
         image?: { mimeType: ShopAssetMime; base64: string } | null;
         stickerImage?: { mimeType: ShopAssetMime; base64: string } | null;
@@ -2844,7 +3014,7 @@ export const honorStore = {
             : null;
         let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
         try {
-            writtenSticker = input.kind === 'bubble' && input.stickerImage
+            writtenSticker = (input.kind === 'bubble' || input.kind === 'title') && input.stickerImage
                 ? writeShopAssetFile(input.stickerImage)
                 : null;
         } catch (err) {
@@ -2865,6 +3035,11 @@ export const honorStore = {
             cosmeticId: customShopCosmeticId(input.kind, slug),
             ...(titleZh ? { titleZh } : {}),
             ...(titleEn ? { titleEn } : {}),
+            ...(input.kind === 'title' ? {
+                titlePalette: normalizeTitlePalette(input.titlePalette),
+                titleEffect: normalizeTitleEffect(input.titleEffect),
+                titleIconPosition: normalizeTitleIconPosition(input.titleIconPosition),
+            } : {}),
             badgeTextZh: input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : '创意工坊',
             badgeTextEn: input.badgeTextEn ? cleanHonorText(input.badgeTextEn, 24) || null : 'Workshop',
             rarityTag: input.rarityTag && SHOP_RARITY_TAG_SET.has(input.rarityTag) ? input.rarityTag : 'featured',
@@ -2942,6 +3117,9 @@ export const honorStore = {
         frameOffsetY?: number;
         bubbleTint?: BubbleAccentTint;
         bubbleScrim?: number;
+        titlePalette?: TitlePalette;
+        titleEffect?: TitleEffect;
+        titleIconPosition?: TitleIconPosition;
         changeNote?: string | null;
         image?: { mimeType: ShopAssetMime; base64: string } | null;
         stickerImage?: { mimeType: ShopAssetMime; base64: string } | null;
@@ -3003,7 +3181,7 @@ export const honorStore = {
             : null;
         let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
         try {
-            writtenSticker = current.kind === 'bubble' && input.stickerImage
+            writtenSticker = (current.kind === 'bubble' || current.kind === 'title') && input.stickerImage
                 ? writeShopAssetFile(input.stickerImage)
                 : null;
         } catch (err) {
@@ -3016,7 +3194,7 @@ export const honorStore = {
             : (current.kind === 'bubble' && input.clearImage ? null : baseSnap.assetFileName);
         const nextStickerFileName = writtenSticker
             ? writtenSticker.fileName
-            : (current.kind === 'bubble' && input.clearSticker ? null : baseSnap.stickerAssetFileName);
+            : ((current.kind === 'bubble' || current.kind === 'title') && input.clearSticker ? null : baseSnap.stickerAssetFileName);
         const nextNameZh = input.nameZh !== undefined ? (cleanHonorText(input.nameZh, 32) || baseSnap.nameZh) : baseSnap.nameZh;
         const nextNameEn = input.nameEn !== undefined ? (cleanHonorText(input.nameEn, 48) || baseSnap.nameEn) : baseSnap.nameEn;
         const cleanChangeNote = input.changeNote !== undefined
@@ -3033,6 +3211,15 @@ export const honorStore = {
                 titleEn: input.titleEn !== undefined
                     ? (cleanHonorText(input.titleEn || nextNameEn, 32) || nextNameEn)
                     : (baseSnap.titleEn || nextNameEn),
+                titlePalette: input.titlePalette !== undefined
+                    ? normalizeTitlePalette(input.titlePalette)
+                    : normalizeTitlePalette(baseSnap.titlePalette),
+                titleEffect: input.titleEffect !== undefined
+                    ? normalizeTitleEffect(input.titleEffect)
+                    : normalizeTitleEffect(baseSnap.titleEffect),
+                titleIconPosition: input.titleIconPosition !== undefined
+                    ? normalizeTitleIconPosition(input.titleIconPosition)
+                    : normalizeTitleIconPosition(baseSnap.titleIconPosition),
             } : {}),
             badgeTextZh: input.badgeTextZh !== undefined
                 ? (input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : null)
@@ -3044,7 +3231,7 @@ export const honorStore = {
                 ? input.rarityTag
                 : baseSnap.rarityTag,
             assetFileName: nextAssetFileName,
-            stickerAssetFileName: current.kind === 'bubble' ? nextStickerFileName : null,
+            stickerAssetFileName: (current.kind === 'bubble' || current.kind === 'title') ? nextStickerFileName : null,
             frameScale: input.frameScale !== undefined ? clampFrameScale(input.frameScale) : baseSnap.frameScale,
             frameOffsetY: input.frameOffsetY !== undefined ? clampFrameOffsetY(input.frameOffsetY) : baseSnap.frameOffsetY,
             bubbleTint: input.bubbleTint !== undefined ? normalizeBubbleTint(input.bubbleTint) : baseSnap.bubbleTint,

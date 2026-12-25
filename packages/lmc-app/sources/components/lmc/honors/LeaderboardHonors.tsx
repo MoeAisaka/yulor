@@ -121,7 +121,7 @@ export function ProfileHero({ accountId, name, avatarUrl, level, compact, bleed,
             {children ? <View style={{ maxWidth: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 6 }}>{children}</View> : null}
             {title ? (
                 <View style={{ maxWidth: '100%', marginTop: 4 }}>
-                    <HonorTitleBadge testID="leaderboard-honor-title" titleId={title.id} label={honorZh() ? title.zh : title.en} size={compact ? 'sm' : 'md'} variant="laurel" />
+                    <HonorTitleBadge testID="leaderboard-honor-title" titleId={title.id} label={honorZh() ? title.zh : title.en} size={compact ? 'sm' : 'md'} variant="laurel" titleStyle={title} />
                 </View>
             ) : null}
         </View>

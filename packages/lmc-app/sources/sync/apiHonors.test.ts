@@ -13,7 +13,7 @@ vi.mock('@/utils/lmc/seasonalSkin', () => ({
     setSeasonalSkinPreference: (...args: unknown[]) => setSeasonalMock(...args),
 }));
 
-import { isCustomAvatarFrameId, isHonorFrameId, parseSeasonalFrameId, resolveHonorBadgeMeta, seasonalPreferenceToPublicFrameId } from './apiHonors';
+import { isCustomAvatarFrameId, isHonorFrameId, parseSeasonalFrameId, redeemCustomTitle, resolveHonorBadgeMeta, seasonalPreferenceToPublicFrameId } from './apiHonors';
 import {
     getHonorStoreSnapshot,
     patchHonorDirectoryCheer,
@@ -206,6 +206,16 @@ describe('apiHonors & useMemberHonors store', () => {
         // Scope change clears cached directory immediately
         scopeKey = 'serverB|acct_bob';
         expect(getHonorStoreSnapshot().directory).toBeNull();
+    });
+
+    it('sends a styled custom title as the server takes it, leaving out what was not set', async () => {
+        requestMock.mockResolvedValue({ success: true });
+        await redeemCustomTitle({ text: 'Bard' });
+        await redeemCustomTitle({ text: 'Bard', palette: 'jade_mist', effect: 'shimmer', iconPosition: 'right', stickerImage: { mimeType: 'image/png', base64: 'AAAA' }, keepExistingSticker: false, autoEquip: false });
+        expect(requestMock.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(init.body)])).toEqual([
+            ['/v1/lmc/honors/me/shop/custom-title', 'POST', { text: 'Bard', autoEquip: true }],
+            ['/v1/lmc/honors/me/shop/custom-title', 'POST', { text: 'Bard', palette: 'jade_mist', effect: 'shimmer', iconPosition: 'right', stickerImage: { mimeType: 'image/png', base64: 'AAAA' }, keepExistingSticker: false, autoEquip: false }],
+        ]);
     });
 
     it('gracefully marks unsupported on legacy 404 servers', async () => {

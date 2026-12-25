@@ -477,11 +477,11 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
             image_path: z.string().min(1).max(1024).optional()
                 .describe('Local path to PNG/WebP/GIF/JPEG image (<= 4 MiB). Frame: 512x512 transparent PNG/WebP with alpha=0 center hole r=256/frame_scale. Banner: 1080x288 or 1200x320 (15:4) with subjects inside y=20%..80% & x=28%..92%. Bubble bg: 900x360 subtle ambient texture.'),
             sticker_path: z.string().min(1).max(1024).optional()
-                .describe('Optional local path to 256x256 transparent PNG/WebP corner sticker (<= 4 MiB) for kind="bubble", rendered unclipped at 42x42px popping off the top-right corner.'),
+                .describe('Optional local path to transparent PNG/WebP sticker (<= 4 MiB): for kind="bubble", 256x256 corner sticker rendered at 42x42px top-right; for kind="title", 128x128–256x256 mini icon rendered beside the title text on left or right.'),
             clear_image: z.boolean().optional()
                 .describe('For update on kind="bubble": remove background image (must keep sticker).'),
             clear_sticker: z.boolean().optional()
-                .describe('For update on kind="bubble": remove corner sticker (must keep background).'),
+                .describe('For update on kind="bubble" (must keep background) or kind="title" (removes optional mini icon sticker).'),
             frame_scale: z.number().min(1.0).max(1.75).optional()
                 .describe('Avatar frame diameter multiplier (1.0–1.75, default 1.32).'),
             frame_offset_y: z.number().min(-0.25).max(0.25).optional()
@@ -490,6 +490,22 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
                 .describe('Accent border tint for kind="bubble" (default "auto").'),
             bubble_scrim: z.number().min(0.45).max(0.92).optional()
                 .describe('Readability scrim opacity over bubble background (0.45–0.92, default 0.72).'),
+            title_palette: z.enum([
+                'auto',
+                'obsidian_aurora',
+                'warm_apricot',
+                'sakura_peach',
+                'gilded_gold',
+                'jade_mist',
+                'cyber_violet',
+                'glacier_mint',
+                'crimson_ember',
+            ]).optional()
+                .describe('Optional curated dual-theme color palette for kind="title" (default "auto").'),
+            title_effect: z.enum(['none', 'metallic', 'soft_glow', 'shimmer']).optional()
+                .describe('Optional restrained border finish or motion effect for kind="title" (default "none"; "shimmer" honors prefers-reduced-motion).'),
+            title_icon_position: z.enum(['left', 'right']).optional()
+                .describe('Optional placement for the mini icon sticker on kind="title": "left" (default) or "right".'),
         },
     },
     admin_manage_marketplace: {

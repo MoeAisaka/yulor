@@ -38,6 +38,11 @@ export interface FlexCardInput {
     department?: string | null;
     /** The equipped honor title; null leaves its line out. */
     title?: string | null;
+    /** A styled title's own `#rrggbb` colors; anything else keeps the tier's. */
+    titleInk?: { ink: string; accent: string } | null;
+    /** The title's mini icon as a raster data URI, and the side of the words it sits on. */
+    titleIcon?: string | null;
+    titleIconPosition?: 'left' | 'right' | null;
     /** Letter shown when there is no photo. */
     monogram?: string;
     /** Square photo as a raster data URI; anything else is left out for the monogram. */
@@ -179,6 +184,15 @@ const MEDAL = { size: 88, top: 898, labelY: 1013 } as const;
 const BANNER = { inset: 12, height: 292 } as const;
 export const FLEX_BANNER_SIZE = { width: FLEX_CARD_WIDTH - 2 * BANNER.inset, height: BANNER.height } as const;
 
+/** The mini icon beside the title words. */
+const TITLE_ICON = { size: 30, gap: 9 } as const;
+
+/** A styled title's colors when both are plain hex; markup never gets in through them. */
+function titleDye(value: FlexCardInput['titleInk']): { ink: string; accent: string } | null {
+    const hex = (color: unknown): color is string => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color);
+    return value && hex(value.ink) && hex(value.accent) ? { ink: value.ink, accent: value.accent } : null;
+}
+
 export function buildFlexCardSvg(input: FlexCardInput): string {
     const W = FLEX_CARD_WIDTH;
     const H = FLEX_CARD_HEIGHT;
@@ -280,11 +294,20 @@ export function buildFlexCardSvg(input: FlexCardInput): string {
     }).join('');
 
     // The title glows between two olive sprays, which close in on a short one.
-    const honor = title ? fitText(title, 27, stripWidth - 130, 17) : null;
-    const honorHalf = honor ? estimateTextWidth(honor.text, honor.size) / 2 : 0;
-    const spray = (side: 1 | -1) => `<g data-laurel="${side}" transform="translate(${(cx + side * (honorHalf + 38)).toFixed(1)} 398) scale(${side === 1 ? -1 : 1} 1)"><path d="${LAUREL_SPRAY.stem}" fill="none" stroke="${accent.hi}" stroke-width="1.2" stroke-linecap="round"/><path d="${LAUREL_SPRAY.leaves}" fill="${accent.hi}"/></g>`;
+    const icon = title ? safeFlexImage(input.titleIcon) : null;
+    const iconRoom = icon ? TITLE_ICON.size + TITLE_ICON.gap : 0;
+    const honor = title ? fitText(title, 27, stripWidth - 130 - iconRoom, 17) : null;
+    // The words and their icon are centred as one unit.
+    const honorHalf = honor ? (estimateTextWidth(honor.text, honor.size) + iconRoom) / 2 : 0;
+    const iconSide = input.titleIconPosition === 'right' ? 1 : -1;
+    const iconX = iconSide === 1 ? cx + honorHalf - TITLE_ICON.size : cx - honorHalf;
+    const dye = titleDye(input.titleInk);
+    const honorInk = dye?.ink ?? accent.hi;
+    const honorLeaf = dye?.accent ?? accent.hi;
+    const honorGlow = dye?.accent ?? accent.main;
+    const spray = (side: 1 | -1) => `<g data-laurel="${side}" transform="translate(${(cx + side * (honorHalf + 38)).toFixed(1)} 398) scale(${side === 1 ? -1 : 1} 1)"><path d="${LAUREL_SPRAY.stem}" fill="none" stroke="${honorLeaf}" stroke-width="1.2" stroke-linecap="round"/><path d="${LAUREL_SPRAY.leaves}" fill="${honorLeaf}"/></g>`;
     const laurels = honor
-        ? `<ellipse cx="${cx}" cy="422" rx="${(honorHalf + 70).toFixed(1)}" ry="34" fill="url(#halo)"/>${spray(-1)}${spray(1)}${line(honor.text, { x: cx, y: 431, size: honor.size, min: honor.size, max: stripWidth, fill: accent.hi, bold: true, attrs: ' data-title="1"' })}`
+        ? `<ellipse cx="${cx}" cy="422" rx="${(honorHalf + 70).toFixed(1)}" ry="34" fill="url(#halo)"/>${spray(-1)}${spray(1)}${icon ? `<image data-title-icon="${iconSide === 1 ? 'right' : 'left'}" href="${icon}" x="${iconX.toFixed(1)}" y="${422 - TITLE_ICON.size / 2}" width="${TITLE_ICON.size}" height="${TITLE_ICON.size}"/>` : ''}${line(honor.text, { x: cx - (iconSide * iconRoom) / 2, y: 431, size: honor.size, min: honor.size, max: stripWidth, fill: honorInk, bold: true, attrs: ' data-title="1"' })}`
         : '';
     const banner = safeFlexImage(input.bannerImage);
 
@@ -305,7 +328,7 @@ export function buildFlexCardSvg(input: FlexCardInput): string {
         `<linearGradient id="crest" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${crest.hi}"/><stop offset="1" stop-color="${crest.lo}"/></linearGradient>`,
         `<linearGradient id="prism" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${dark.prism[0]}"/><stop offset="0.5" stop-color="${dark.prism[1]}"/><stop offset="1" stop-color="${dark.prism[2]}"/></linearGradient>`,
         `<clipPath id="face"><circle cx="${cx}" cy="${AVATAR.cy}" r="${inner}"/></clipPath>`,
-        `<radialGradient id="halo"><stop offset="0" stop-color="${accent.main}" stop-opacity="0.34"/><stop offset="1" stop-color="${accent.main}" stop-opacity="0"/></radialGradient>`,
+        `<radialGradient id="halo"><stop offset="0" stop-color="${honorGlow}" stop-opacity="0.34"/><stop offset="1" stop-color="${honorGlow}" stop-opacity="0"/></radialGradient>`,
         `<linearGradient id="melt" x1="0" y1="0" x2="0" y2="1"><stop offset="0.35" stop-color="white" stop-opacity="0.72"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient>`,
         `<mask id="band" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><path d="M${BANNER.inset},${BANNER.inset + BANNER.height} V42 A30,30 0 0 1 42,${BANNER.inset} H${W - 42} A30,30 0 0 1 ${W - BANNER.inset},42 V${BANNER.inset + BANNER.height} Z" fill="url(#melt)"/></mask>`,
         metalDefs,
@@ -420,6 +443,27 @@ async function readSquarePhoto(url: string, size: number): Promise<string | null
         if (!ctx || !side) return null;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+        return safeFlexImage(canvas.toDataURL('image/png'));
+    } catch {
+        return null;
+    }
+}
+
+/** A title's mini icon, whole and centred on a transparent square; null when it cannot be read. */
+export async function inlineFlexIcon(url: string | null, size = 96): Promise<string | null> {
+    if (!url || typeof document === 'undefined' || typeof Image === 'undefined') return null;
+    try {
+        const image = await loadPicture(url);
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const longest = Math.max(image.naturalWidth, image.naturalHeight);
+        if (!ctx || !longest) return null;
+        const width = (image.naturalWidth / longest) * size;
+        const height = (image.naturalHeight / longest) * size;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
         return safeFlexImage(canvas.toDataURL('image/png'));
     } catch {
         return null;

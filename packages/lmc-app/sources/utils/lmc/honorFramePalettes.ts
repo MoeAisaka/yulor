@@ -10,6 +10,7 @@ import type {
     ShopBannerId,
     ShopRarityTag,
     SpecialMedalStyle,
+    TitlePalette,
 } from '@/sync/apiHonors';
 
 export interface FramePalette {
@@ -226,6 +227,34 @@ export const TITLE_PLAQUE_PALETTES: Record<TitlePlaqueKey, { light: TitlePlaqueI
     tier: plaque(['#F1F5F9', '#E2E8F0', '#64748B', '#334155', '#0EA5E9'], ['#1B1F27', '#262C38', '#94A3B8', '#E2E8F0', '#38BDF8']),
     plain: plaque(['#F8FAFC', '#F1F5F9', '#94A3B8', '#475569', '#64748B'], ['#1B1F27', '#232833', '#64748B', '#CBD5E1', '#94A3B8']),
 };
+
+/**
+ * The colors a member can pick for a custom or workshop title. Muted, jewelry-like tones; the ink
+ * reads at 4.5:1 or better on both ends of its gradient in either theme.
+ */
+export const CUSTOM_TITLE_PALETTES: Record<Exclude<TitlePalette, 'auto'>, { light: TitlePlaqueInk; dark: TitlePlaqueInk }> = {
+    obsidian_aurora: plaque(['#ECEFF5', '#D9E8E8', '#5B6E84', '#1F2B3E', '#17857E'], ['#12161F', '#17322F', '#4E8480', '#D6F2EA', '#5FCFBE']),
+    warm_apricot: plaque(['#FFF5E9', '#FBE2C8', '#D09A63', '#764114', '#D27F33'], ['#2B1D12', '#432C1A', '#C18A58', '#FBE4CA', '#EDA868']),
+    sakura_peach: plaque(['#FFF2F3', '#FCE0DA', '#D6919B', '#842D42', '#D66F86'], ['#2E1820', '#452522', '#C98490', '#FBDDDF', '#F0A0AD']),
+    gilded_gold: plaque(['#FCF6E0', '#F1E0AC', '#B8913A', '#644508', '#B58A22'], ['#221B0B', '#3A2D11', '#BF9A48', '#F6E3AA', '#E0BC5C']),
+    jade_mist: plaque(['#EEF7F2', '#D3E8DD', '#5E9A81', '#1D5541', '#3B9072'], ['#10231C', '#1A392D', '#5C9F84', '#CFEEDF', '#74C7A2']),
+    cyber_violet: plaque(['#F3F1FC', '#E0DBF6', '#8377C4', '#41337F', '#6C5ACB'], ['#191631', '#2A244F', '#877ACB', '#E1DBFA', '#A596EE']),
+    glacier_mint: plaque(['#EFF8FA', '#D2EAED', '#5F9CAA', '#1A5161', '#3795A8'], ['#0F2228', '#163841', '#5FA3B1', '#CEEDF3', '#7CCAD9']),
+    crimson_ember: plaque(['#FDF0EC', '#F5D3CB', '#BE6354', '#832318', '#C44A36'], ['#2B1210', '#461C17', '#C06858', '#FBDAD1', '#EC8A70']),
+};
+
+/** The picked palette's colors, or null for `auto`, none, or one this build does not know. */
+export function customTitleInk(palette: string | null | undefined, scheme: 'light' | 'dark'): TitlePlaqueInk | null {
+    return palette && Object.prototype.hasOwnProperty.call(CUSTOM_TITLE_PALETTES, palette)
+        ? CUSTOM_TITLE_PALETTES[palette as Exclude<TitlePalette, 'auto'>][scheme]
+        : null;
+}
+
+/** Light catching a plaque: the lit upper edge, the shaded lower one, and the moving gleam. */
+export const TITLE_SHEEN = {
+    light: { rim: 'rgba(255, 255, 255, 0.95)', shade: 'rgba(40, 28, 12, 0.16)', gleam: 'rgba(255, 255, 255, 0.72)' },
+    dark: { rim: 'rgba(255, 255, 255, 0.34)', shade: 'rgba(0, 0, 0, 0.45)', gleam: 'rgba(255, 255, 255, 0.2)' },
+} as const;
 
 /** The sculpted body of a medal: gradient stops, rim, and its two ribbon tails. */
 export interface MedalMetal {

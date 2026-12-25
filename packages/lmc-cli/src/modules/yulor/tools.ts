@@ -2799,6 +2799,9 @@ export async function runManageShopWorkshop(
         frame_offset_y?: number;
         bubble_tint?: 'auto' | 'blue' | 'green' | 'purple' | 'rose' | 'amber' | 'slate';
         bubble_scrim?: number;
+        title_palette?: 'auto' | 'obsidian_aurora' | 'warm_apricot' | 'sakura_peach' | 'gilded_gold' | 'jade_mist' | 'cyber_violet' | 'glacier_mint' | 'crimson_ember';
+        title_effect?: 'none' | 'metallic' | 'soft_glow' | 'shimmer';
+        title_icon_position?: 'left' | 'right';
     },
 ): Promise<YulorToolResponse> {
     try {
@@ -2873,7 +2876,13 @@ export async function runManageShopWorkshop(
                                 params: { bubble_tint: 'auto | blue | green | purple | rose | amber | slate', bubble_scrim: '0.45..0.92 (default 0.72)' },
                             },
                             title: {
-                                rule: `Short ${limits.titleMinLen ?? 2}–${limits.titleMaxLen ?? 6} character Chinese title (\`title_zh\`, optional \`title_en\`). No image needed; rendered inside Yulor's compact single-line title pill.`,
+                                rule: `Short ${limits.titleMinLen ?? 2}–${limits.titleMaxLen ?? 6} character Chinese title (\`title_zh\`, optional \`title_en\`). Supports curated dual-theme palettes (\`title_palette\`), restrained border/motion finishes (\`title_effect\`), and an optional transparent mini icon sticker (\`sticker_path\`, 128x128–256x256 PNG/WebP rendered at 14px–20px on \`left\` or \`right\` via \`title_icon_position\`).`,
+                                params: {
+                                    title_palette: 'auto | obsidian_aurora | warm_apricot | sakura_peach | gilded_gold | jade_mist | cyber_violet | glacier_mint | crimson_ember',
+                                    title_effect: 'none | metallic | soft_glow | shimmer',
+                                    title_icon_position: 'left | right (default left)',
+                                    sticker_path: 'Optional 128x128–256x256 square transparent PNG/WebP mini emblem with clean bold silhouette (no tiny text).',
+                                },
                             },
                         },
                         commonMistakes: [
@@ -2945,6 +2954,9 @@ export async function runManageShopWorkshop(
                     ...(typeof args.frame_offset_y === 'number' ? { frameOffsetY: args.frame_offset_y } : {}),
                     ...(args.bubble_tint ? { bubbleTint: args.bubble_tint } : {}),
                     ...(typeof args.bubble_scrim === 'number' ? { bubbleScrim: args.bubble_scrim } : {}),
+                    ...(args.title_palette ? { titlePalette: args.title_palette } : {}),
+                    ...(args.title_effect ? { titleEffect: args.title_effect } : {}),
+                    ...(args.title_icon_position ? { titleIconPosition: args.title_icon_position } : {}),
                     ...(args.change_note?.trim() ? { changeNote: args.change_note.trim() } : {}),
                     ...(image ? { image: { mimeType: image.mimeType, base64: image.base64 } } : {}),
                     ...(stickerImage ? { stickerImage: { mimeType: stickerImage.mimeType, base64: stickerImage.base64 } } : {}),
@@ -2980,6 +2992,9 @@ export async function runManageShopWorkshop(
                     ...(typeof args.frame_offset_y === 'number' ? { frameOffsetY: args.frame_offset_y } : {}),
                     ...(args.bubble_tint !== undefined ? { bubbleTint: args.bubble_tint } : {}),
                     ...(typeof args.bubble_scrim === 'number' ? { bubbleScrim: args.bubble_scrim } : {}),
+                    ...(args.title_palette !== undefined ? { titlePalette: args.title_palette } : {}),
+                    ...(args.title_effect !== undefined ? { titleEffect: args.title_effect } : {}),
+                    ...(args.title_icon_position !== undefined ? { titleIconPosition: args.title_icon_position } : {}),
                     ...(args.change_note !== undefined ? { changeNote: args.change_note.trim() || null } : {}),
                     ...(image ? { image: { mimeType: image.mimeType, base64: image.base64 } } : {}),
                     ...(stickerImage ? { stickerImage: { mimeType: stickerImage.mimeType, base64: stickerImage.base64 } } : {}),

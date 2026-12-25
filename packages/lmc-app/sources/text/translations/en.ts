@@ -2635,7 +2635,7 @@ export const en: TranslationStructure = {
             achStreakFlame: 'Streak flame',
             achSharePioneer: 'Share pioneer',
             achMissingFullAttendance: ({ n }: { n: string | number }) => `${n} more days for full attendance`,
-            achMissingTriChannel: ({ n }: { n: string | number }) => `Use ${n} more channels`,
+            achMissingTriChannel: ({ n }: { n: string | number }) => `Use ${n} more channels (Web / DingTalk DM / Group)`,
             achMissingHighPurity: ({ n }: { n: string | number }) => `${n} more steps to high purity`,
             achMissingFirstPromoted: ({ n }: { n: string | number }) => `${n} more promotion`,
             achMissingBreakout: ({ n }: { n: string | number }) => `${n} more subscribers`,

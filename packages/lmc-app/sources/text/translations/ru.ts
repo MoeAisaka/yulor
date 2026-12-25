@@ -2885,7 +2885,7 @@ export const ru: TranslationStructure = {
             achStreakFlame: 'Пламя серии',
             achSharePioneer: 'Пионер обмена',
             achMissingFullAttendance: ({ n }: { n: string | number }) => `Ещё ${n} дн. до полной явки`,
-            achMissingTriChannel: ({ n }: { n: string | number }) => `Ещё ${n} канала`,
+            achMissingTriChannel: ({ n }: { n: string | number }) => `Ещё ${n} канала (Web / ЛС / Группа)`,
             achMissingHighPurity: ({ n }: { n: string | number }) => `Ещё ${n} до высокой чистоты`,
             achMissingFirstPromoted: ({ n }: { n: string | number }) => `Ещё ${n} продвижение`,
             achMissingBreakout: ({ n }: { n: string | number }) => `Ещё ${n} подписчиков`,

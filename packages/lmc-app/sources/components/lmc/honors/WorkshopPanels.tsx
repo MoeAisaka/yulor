@@ -8,6 +8,7 @@ import { Typography } from '@/constants/Typography';
 import {
     adminReviewWorkshopItem,
     isPublicBannerId,
+    shopTitleStyle,
     withdrawMyWorkshopItem,
     type MyHonorsResponse,
     type PointsShopItemDef,
@@ -19,10 +20,10 @@ import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens, type Se
 import { CUSTOM_FRAME_OFFSET, CUSTOM_FRAME_SCALE } from './CustomCosmeticImage';
 import type { HonorCopy } from './honorCopy';
 import { BUBBLE_PREVIEW_CANVAS, BUBBLE_TINT_PALETTES } from './honorFramePalettes';
-import { HonorTitleBadge } from './HonorTitleBadge';
 import { MemberFramedAvatar } from './MemberFramedAvatar';
 import { ProfileBannerArt } from './ProfileBannerArt';
 import { ShopItemPreview } from './ShopItemPreview';
+import { TitleDualPreview } from './TitleStyleFields';
 import { UserMessageBubbleShell, clampBubbleScrim } from './UserMessageBubbleShell';
 import { openWorkshopVersions, revisionInReview, VersionBadge, withWorkshopSnapshot, workshopVersionOf } from './WorkshopVersions';
 
@@ -121,7 +122,7 @@ function RawAssetTile({ assetUrl, label, zoomHint, aspectRatio = 1, testID }: {
  * - banner: full-width 15:4 live preview (zero side crop) + click-to-zoom full raw image
  * - frame: 3 real worn sizes (88 / 44 / 28 px) in an unclipped stage + raw transparent cutout tile
  * - bubble: Light + Dark side-by-side live bubble preview with unclipped 42px corner sticker + raw background & sticker tiles
- * - title: Light + Dark md & sm title plaque preview
+ * - title: Light + Dark md & sm title plaque preview + raw mini icon tile
  */
 function WorkshopReviewInspector({ item, copy, zh, avatar }: {
     item: PointsShopItemDef;
@@ -295,32 +296,27 @@ function WorkshopReviewInspector({ item, copy, zh, avatar }: {
     const titleLabel = zh ? titleZh : titleEn;
     return (
         <View testID={`workshop-review-preview-${item.id}`} style={{ gap: 8 }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                {(['light', 'dark'] as const).map((scheme) => (
-                    <View
-                        key={scheme}
-                        style={{
-                            flexGrow: 1,
-                            flexBasis: 160,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: 10,
-                            paddingVertical: 14,
-                            paddingHorizontal: 12,
-                            borderRadius: tokens.radius.control,
-                            borderWidth: 1,
-                            borderColor: tokens.border,
-                            backgroundColor: BUBBLE_PREVIEW_CANVAS[scheme],
-                        }}
-                    >
-                        <HonorTitleBadge titleId={item.cosmeticId} label={titleLabel} size="md" centered />
-                        <HonorTitleBadge titleId={item.cosmeticId} label={titleLabel} size="sm" centered />
-                    </View>
-                ))}
-            </View>
+            <TitleDualPreview testID={`workshop-review-title-${item.id}`} titleId={item.cosmeticId} label={titleLabel} titleStyle={shopTitleStyle(item)} />
+            {item.stickerAssetUrl ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <RawAssetTile
+                        testID={`workshop-review-raw-sticker-${item.id}`}
+                        assetUrl={item.stickerAssetUrl}
+                        label={copy.workshopRawIcon}
+                        zoomHint={copy.workshopZoomRaw}
+                        aspectRatio={1}
+                    />
+                </View>
+            ) : null}
             <Text testID={`workshop-review-params-${item.id}`} style={text.meta}>
                 {copy.workshopTitlePreview(titleZh, titleEn)}
+            </Text>
+            <Text testID={`workshop-review-style-${item.id}`} style={text.meta}>
+                {copy.workshopTitleStyle(
+                    copy.titlePalettes[item.titlePalette ?? 'auto'] ?? copy.titlePalettes.auto,
+                    copy.titleEffects[item.titleEffect ?? 'none'] ?? copy.titleEffects.none,
+                    item.stickerAssetUrl ? copy.titleIconSides[item.titleIconPosition ?? 'left'] : null,
+                )}
             </Text>
         </View>
     );

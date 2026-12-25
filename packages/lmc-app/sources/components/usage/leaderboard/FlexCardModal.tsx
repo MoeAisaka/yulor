@@ -21,7 +21,7 @@ import {
     type LeaderboardAxesMap,
     type LeaderboardEntryView,
 } from '@/sync/apiLeaderboard';
-import { isCustomAvatarFrameId, type PublicMemberHonorView } from '@/sync/apiHonors';
+import { isCustomAvatarFrameId, resolveHonorAssetBlobUrl, type PublicMemberHonorView } from '@/sync/apiHonors';
 import { useMemberHonor } from '@/sync/useMemberHonors';
 import {
     buildFlexCardSvg,
@@ -32,17 +32,19 @@ import {
     flexCardDataUri,
     inlineFlexBanner,
     inlineFlexFrame,
+    inlineFlexIcon,
     inlineFlexPhoto,
     type FlexCardCopyOutcome,
     type FlexCardInput,
 } from '@/utils/lmc/flexCardExport';
+import { customTitleInk } from '@/utils/lmc/honorFramePalettes';
 import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { leaderboardTierName } from './ChaseBar';
 import { MemberAvatar, monogramOf, safeAvatarUrl } from './MemberAvatar';
 import { pointsSplit, streakMetric } from './combatStats';
 import { leaderboardArchetypeLabel, leaderboardAxisLabel, leaderboardBoardLabel } from './leaderboardTheme';
 
-type Pictures = Pick<FlexCardInput, 'avatarImage' | 'frameImage' | 'bannerImage'> & { medalImages?: Array<string | null> };
+type Pictures = Pick<FlexCardInput, 'avatarImage' | 'frameImage' | 'bannerImage' | 'titleIcon'> & { medalImages?: Array<string | null> };
 
 /** The card's words with whatever pictures have arrived. */
 function withPictures(input: FlexCardInput, { medalImages, ...pictures }: Pictures, tierRing: boolean): FlexCardInput {
@@ -58,6 +60,9 @@ export function flexCardInputFor(entry: LeaderboardEntryView, axes: LeaderboardA
         monogram: monogramOf(entry.displayName),
         department: (entry.department ?? member?.department)?.topDeptName ?? null,
         title: title ? (honorZh() ? title.zh : title.en) : null,
+        // The card is dark in either theme.
+        titleInk: customTitleInk(title?.palette, 'dark'),
+        titleIconPosition: title?.iconPosition ?? 'left',
         rankLabel: `#${entry.rank}`,
         totalPoints: formatLeaderboardNumber(entry.totalPoints),
         pointsUnit: t('lmc.leaderboard.pointsUnit'),
@@ -119,6 +124,7 @@ export function FlexCardModal({ entry, axes, periodLabel, onClose }: {
     const tierRing = !isCustomAvatarFrameId(frameId);
     const bannerId = communityConfig.honorsEnabled ? member?.equippedBannerId ?? null : null;
     const bannerUrl = member?.equippedBannerAssetUrl ?? null;
+    const titleIconUrl = member?.equippedTitle?.iconUrl ?? null;
     // One string, so a refetched entry with the same medals does not load them again.
     const medalAxes = entryMedals(entry).slice(0, 3).map((medal) => medal.axis).join(' ');
     const frameHostRef = React.useRef<View>(null);
@@ -144,9 +150,11 @@ export function FlexCardModal({ entry, axes, periodLabel, onClose }: {
             .then((bannerImage) => { show({ bannerImage }); return bannerImage; });
         const medals = Promise.all(medalAxes.split(' ').filter(Boolean).map((axis) => inlineFlexPhoto(resolveBundledAssetUri(resolveAxisBadgeAsset(axis)))))
             .then((medalImages) => { show({ medalImages }); return medalImages; });
-        pendingRef.current = Promise.all([photo, frame, banner, medals]).then(([avatarImage, frameImage, bannerImage, medalImages]) => ({ avatarImage, frameImage, bannerImage, medalImages }));
+        const icon = (titleIconUrl ? resolveHonorAssetBlobUrl(titleIconUrl).then((url) => inlineFlexIcon(url)) : Promise.resolve(null))
+            .then((titleIcon) => { show({ titleIcon }); return titleIcon; });
+        pendingRef.current = Promise.all([photo, frame, banner, medals, icon]).then(([avatarImage, frameImage, bannerImage, medalImages, titleIcon]) => ({ avatarImage, frameImage, bannerImage, medalImages, titleIcon }));
         return () => { active = false; };
-    }, [web, photoUrl, framed, frameId, bannerId, bannerUrl, medalAxes]);
+    }, [web, photoUrl, framed, frameId, bannerId, bannerUrl, medalAxes, titleIconUrl]);
 
     const input = React.useMemo(() => flexCardInputFor(entry, axes, periodLabel, member), [entry, axes, periodLabel, member]);
     const svg = React.useMemo(() => buildFlexCardSvg(withPictures(input, pictures, tierRing)), [input, pictures, tierRing]);

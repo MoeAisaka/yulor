@@ -39,6 +39,9 @@ export function withWorkshopSnapshot<T extends PointsShopItemDef>(item: T, snaps
         frameOffsetY: snapshot.frameOffsetY,
         bubbleTint: snapshot.bubbleTint ?? null,
         bubbleScrim: snapshot.bubbleScrim ?? null,
+        titlePalette: snapshot.titlePalette ?? null,
+        titleEffect: snapshot.titleEffect ?? null,
+        titleIconPosition: snapshot.titleIconPosition ?? null,
     };
 }
 

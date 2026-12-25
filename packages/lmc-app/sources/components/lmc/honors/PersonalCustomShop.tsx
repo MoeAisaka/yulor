@@ -14,6 +14,7 @@ import { SHOP_RARITY_PALETTES } from './honorFramePalettes';
 import { HonorTitleBadge } from './HonorTitleBadge';
 import { MemberFramedAvatar } from './MemberFramedAvatar';
 import { ProfileBannerArt } from './ProfileBannerArt';
+import { TitleStyleFields, titleStyleChanged, titleStyleDraftFrom, titleStyleOfDraft, type TitleStyleDraft } from './TitleStyleFields';
 import { pickShopImage, type PickedShopImage, type ShopImageProblem } from './shopImagePicker';
 
 export type PersonalCustomKind = 'title' | 'banner' | 'bubble';
@@ -35,7 +36,7 @@ interface CardProps {
 
 /** From this width the studio lays out in two columns. */
 export const PERSONAL_WIDE = 720;
-/** Both cards of the pair keep their picture in a stage of this height, so their text starts level. */
+/** The title's preview stage; the banner's is at least this tall and fills its card, whose controls are fewer. */
 const PREVIEW_STAGE = 160;
 
 /**
@@ -89,7 +90,7 @@ function useCardTokens() {
     };
 }
 
-function Shell({ testID, equipped, preview, children, wide = false }: { testID: string; equipped: boolean; wide?: boolean; preview: React.ReactNode; children: React.ReactNode }) {
+function Shell({ testID, equipped, preview, children, wide = false, stretchPreview = false }: { testID: string; equipped: boolean; wide?: boolean; /** The preview, not the controls, takes the height a taller neighbour gives this card. */ stretchPreview?: boolean; preview: React.ReactNode; children: React.ReactNode }) {
     const { theme, colors } = useCardTokens();
     return (
         <View
@@ -97,7 +98,7 @@ function Shell({ testID, equipped, preview, children, wide = false }: { testID: 
             style={{ ...(wide ? { flexGrow: 1, flexShrink: 1, flexBasis: 0 } : null), minWidth: 0, borderRadius: 14, borderWidth: 1, borderColor: equipped ? colors.brand : theme.colors.divider, backgroundColor: theme.colors.surface, overflow: 'hidden' }}
         >
             {preview}
-            <View style={{ flex: 1, gap: 8, padding: 12 }}>{children}</View>
+            <View style={{ ...(stretchPreview ? null : { flex: 1 }), gap: 8, padding: 12 }}>{children}</View>
         </View>
     );
 }
@@ -213,12 +214,17 @@ function CustomTitleCard({ myHonors, copy, run, save, locked, onBusy, wide }: Ca
     const { theme, tint, meta, text } = useCardTokens();
     const slots = myHonors.customSlots!;
     const current = slots.customTitle?.text ?? '';
+    const saved = slots.customTitle;
     const [draft, setDraft] = React.useState('');
-    const cleaned = draft.trim().replace(/\s+/g, ' ');
+    const [look, setLook] = React.useState<TitleStyleDraft>(() => titleStyleDraftFrom(saved));
+    const typed = draft.trim().replace(/\s+/g, ' ');
+    // An empty field keeps the current words, so a title can be restyled without typing it again.
+    const cleaned = typed || current;
     const length = cleaned.length;
-    const valid = length >= slots.titleMinLen && length <= slots.titleMaxLen && cleaned !== current;
+    const same = cleaned === current && !titleStyleChanged(look, saved);
+    const valid = length >= slots.titleMinLen && length <= slots.titleMaxLen && !same;
     const equipped = Boolean(current) && myHonors.cosmetics.titleId === CUSTOM_MEMBER_TITLE_ID;
-    const shown = cleaned || current || copy.customTitlePlaceholder;
+    const shown = cleaned || copy.customTitlePlaceholder;
 
     const busyWhile = async (action: () => Promise<void>) => {
         onBusy(true);
@@ -227,8 +233,20 @@ function CustomTitleCard({ myHonors, copy, run, save, locked, onBusy, wide }: Ca
     };
     const buy = () => busyWhile(async () => {
         let done = false;
-        await run(async () => { await purchaseCustomTitle(cleaned); done = true; });
-        if (done) setDraft('');
+        await run(async () => {
+            await purchaseCustomTitle({
+                text: cleaned,
+                palette: look.palette,
+                effect: look.effect,
+                iconPosition: look.iconPosition,
+                ...(look.sticker ? { stickerImage: { mimeType: look.sticker.mimeType, base64: look.sticker.base64 } } : {}),
+                keepExistingSticker: !look.sticker && look.keepSticker && Boolean(saved?.iconUrl),
+            });
+            done = true;
+        });
+        if (!done) return;
+        setDraft('');
+        setLook((prev) => ({ ...prev, sticker: null, keepSticker: true }));
     });
 
     return (
@@ -238,7 +256,7 @@ function CustomTitleCard({ myHonors, copy, run, save, locked, onBusy, wide }: Ca
             equipped={equipped}
             preview={(
                 <View style={{ height: wide ? PREVIEW_STAGE : 96, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, backgroundColor: tint.bg }}>
-                    <HonorTitleBadge titleId={CUSTOM_MEMBER_TITLE_ID} label={shown} size="md" faded={!cleaned && !current} centered wrap testID="community-custom-title-preview" />
+                    <HonorTitleBadge titleId={CUSTOM_MEMBER_TITLE_ID} label={shown} size="md" faded={!cleaned} centered wrap titleStyle={titleStyleOfDraft(look, saved)} testID="community-custom-title-preview" />
                 </View>
             )}
         >
@@ -247,7 +265,7 @@ function CustomTitleCard({ myHonors, copy, run, save, locked, onBusy, wide }: Ca
                 <TextInput
                     testID="community-custom-title-input"
                     accessibilityLabel={copy.customTitleInput(slots.titleMinLen, slots.titleMaxLen)}
-                    placeholder={copy.customTitleInput(slots.titleMinLen, slots.titleMaxLen)}
+                    placeholder={current ? copy.customTitleKeep(current) : copy.customTitleInput(slots.titleMinLen, slots.titleMaxLen)}
                     placeholderTextColor={theme.colors.textSecondary}
                     value={draft}
                     onChangeText={setDraft}
@@ -267,9 +285,10 @@ function CustomTitleCard({ myHonors, copy, run, save, locked, onBusy, wide }: Ca
                     }}
                 />
                 <Text testID="community-custom-title-count" style={{ ...meta, color: length > slots.titleMaxLen ? theme.colors.textDestructive : theme.colors.textSecondary, fontVariant: ['tabular-nums'] }}>
-                    {cleaned && cleaned === current ? copy.customTitleSame : `${length}/${slots.titleMaxLen}`}
+                    {cleaned && same ? copy.customTitleSame : `${length}/${slots.titleMaxLen}`}
                 </Text>
             </View>
+            <TitleStyleFields idPrefix="community-custom-title" titleId={CUSTOM_MEMBER_TITLE_ID} draft={look} onChange={(patch) => setLook((prev) => ({ ...prev, ...patch }))} existing={saved} copy={copy} disabled={locked} />
             <View style={{ flex: 1 }} />
             <Purchase id="community-custom-title" cost={slots.titleCost} available={myHonors.wallet.availablePoints} ready={valid} replaces={Boolean(current)} locked={locked} copy={copy} onConfirm={buy} />
             {current ? (
@@ -321,9 +340,10 @@ function CustomBannerCard({ myHonors, copy, run, save, locked, onBusy, wide, ava
         <Shell
             testID="community-custom-banner"
             wide={wide}
+            stretchPreview={wide}
             equipped={equipped}
             preview={(
-                <View style={{ alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, ...(wide ? { height: PREVIEW_STAGE, backgroundColor: tint.bg } : { paddingTop: 12 }) }}>
+                <View style={{ alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, ...(wide ? { flex: 1, minHeight: PREVIEW_STAGE, backgroundColor: tint.bg } : { paddingTop: 12 }) }}>
                     <View testID="community-custom-banner-preview" style={{ width: 360, maxWidth: '100%', borderRadius: 14, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: theme.colors.surface, overflow: 'hidden' }}>
                         <ProfileBannerArt
                             bannerId={CUSTOM_MEMBER_BANNER_ID}

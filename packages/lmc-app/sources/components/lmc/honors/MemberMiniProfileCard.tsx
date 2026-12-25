@@ -110,7 +110,7 @@ export function MemberMiniProfileCard({ accountId, onClose }: { accountId: strin
                                 </View>
                             </View>
                             {member.equippedTitle ? (
-                                <HonorTitleBadge testID="member-mini-title" titleId={member.equippedTitle.id} label={zh ? member.equippedTitle.zh : member.equippedTitle.en} />
+                                <HonorTitleBadge testID="member-mini-title" titleId={member.equippedTitle.id} label={zh ? member.equippedTitle.zh : member.equippedTitle.en} titleStyle={member.equippedTitle} />
                             ) : null}
                             <View testID="member-mini-showcase" style={{ gap: 8 }}>
                                 {member.showcaseBadges.length > 0 ? (

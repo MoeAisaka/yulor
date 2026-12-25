@@ -45,6 +45,9 @@ import {
     SPECIAL_MEDAL_STYLES,
     STANDARD_SHOP_BUBBLE_COST,
     STANDARD_SHOP_ITEM_COST,
+    TITLE_EFFECTS,
+    TITLE_ICON_POSITIONS,
+    TITLE_PALETTES,
     WORKSHOP_MAX_ITEMS_PER_CREATOR,
     WORKSHOP_MAX_PENDING_PER_CREATOR,
     WORKSHOP_MAX_VERSION_HISTORY,
@@ -52,12 +55,16 @@ import {
     WORKSHOP_TITLE_MAX_LEN,
     WORKSHOP_TITLE_MIN_LEN,
     computeWorkshopRoyalty,
+    normalizeTitleEffect,
+    normalizeTitleIconPosition,
+    normalizeTitlePalette,
     type BubbleAccentTint,
     type CommunityFeaturesConfig,
     type HonorFrameId,
     type PointsShopItemDef,
     type PublicBannerId,
     type PublicBubbleId,
+    type ResolvedTitleView,
     type SpecialMedalDef,
 } from './catalog';
 import {
@@ -137,7 +144,7 @@ export interface PublicMemberHonorView {
     featuredBadgeId: string | null;
     featuredBadge: PublicShowcaseBadgeView | null;
     showcaseBadges: PublicShowcaseBadgeView[];
-    equippedTitle: { id: string; zh: string; en: string } | null;
+    equippedTitle: ResolvedTitleView | null;
     equippedBannerId: PublicBannerId | null;
     equippedBannerAssetUrl: string | null;
     equippedBubbleId: PublicBubbleId | null;
@@ -202,8 +209,18 @@ const redeemShopSchema = z.object({
     autoEquip: z.boolean().optional().default(true),
 }).strict();
 
+const shopAssetInputSchema = z.object({
+    mimeType: z.enum(SHOP_ASSET_MIMES),
+    base64: z.string().min(8).max(MAX_SHOP_ASSET_BASE64_LEN),
+}).strict();
+
 const redeemCustomTitleSchema = z.object({
     text: z.string().trim().min(CUSTOM_MEMBER_TITLE_MIN_LEN).max(CUSTOM_MEMBER_TITLE_MAX_LEN),
+    palette: z.enum(TITLE_PALETTES).optional(),
+    effect: z.enum(TITLE_EFFECTS).optional(),
+    iconPosition: z.enum(TITLE_ICON_POSITIONS).optional(),
+    stickerImage: shopAssetInputSchema.nullable().optional(),
+    keepExistingSticker: z.boolean().optional(),
     autoEquip: z.boolean().optional().default(true),
 }).strict();
 
@@ -261,11 +278,6 @@ const grantMedalSchema = z.object({
     note: z.union([z.string().trim().max(160), z.null()]).optional().default(null),
 }).strict();
 
-const shopAssetInputSchema = z.object({
-    mimeType: z.enum(SHOP_ASSET_MIMES),
-    base64: z.string().min(8).max(MAX_SHOP_ASSET_BASE64_LEN),
-}).strict();
-
 const redeemCustomBannerSchema = z.object({
     image: shopAssetInputSchema,
     autoEquip: z.boolean().optional().default(true),
@@ -300,6 +312,9 @@ const createShopItemSchema = z.object({
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
+    titlePalette: z.enum(TITLE_PALETTES).optional(),
+    titleEffect: z.enum(TITLE_EFFECTS).optional(),
+    titleIconPosition: z.enum(TITLE_ICON_POSITIONS).optional(),
     hidden: z.boolean().optional().default(false),
     sortOrder: z.coerce.number().int().min(-1000).max(10000).optional().default(100),
     image: shopAssetInputSchema.nullable().optional(),
@@ -321,6 +336,9 @@ const updateShopItemSchema = z.object({
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
+    titlePalette: z.enum(TITLE_PALETTES).optional(),
+    titleEffect: z.enum(TITLE_EFFECTS).optional(),
+    titleIconPosition: z.enum(TITLE_ICON_POSITIONS).optional(),
     hidden: z.boolean().optional(),
     sortOrder: z.coerce.number().int().min(-1000).max(10000).optional(),
     image: shopAssetInputSchema.nullable().optional(),
@@ -351,6 +369,9 @@ const submitWorkshopItemSchema = z.object({
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
+    titlePalette: z.enum(TITLE_PALETTES).optional(),
+    titleEffect: z.enum(TITLE_EFFECTS).optional(),
+    titleIconPosition: z.enum(TITLE_ICON_POSITIONS).optional(),
     changeNote: z.union([z.string().trim().max(160), z.null()]).optional(),
     image: shopAssetInputSchema.nullable().optional(),
     stickerImage: shopAssetInputSchema.nullable().optional(),
@@ -370,6 +391,9 @@ const updateWorkshopItemSchema = z.object({
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
+    titlePalette: z.enum(TITLE_PALETTES).optional(),
+    titleEffect: z.enum(TITLE_EFFECTS).optional(),
+    titleIconPosition: z.enum(TITLE_ICON_POSITIONS).optional(),
     changeNote: z.union([z.string().trim().max(160), z.null()]).optional(),
     image: shopAssetInputSchema.nullable().optional(),
     stickerImage: shopAssetInputSchema.nullable().optional(),
@@ -449,6 +473,9 @@ function workshopRulesSummary() {
             frameScaleRange: [MIN_CUSTOM_FRAME_SCALE, MAX_CUSTOM_FRAME_SCALE] as const,
             frameOffsetYRange: [MIN_CUSTOM_FRAME_OFFSET_Y, MAX_CUSTOM_FRAME_OFFSET_Y] as const,
             bubbleScrimRange: [MIN_BUBBLE_SCRIM, MAX_BUBBLE_SCRIM] as const,
+            titlePalettes: TITLE_PALETTES,
+            titleEffects: TITLE_EFFECTS,
+            titleIconPositions: TITLE_ICON_POSITIONS,
         },
         moderation: 'admin_review' as const,
         royaltyTarget: 'spendable_only_not_leaderboard' as const,
@@ -696,7 +723,14 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             }).map((item) => enrichShopItemWithCreator(item, memberById));
 
             const customTitleObj = record?.customTitle?.text
-                ? { text: record.customTitle.text, updatedAt: record.customTitle.updatedAt }
+                ? {
+                    text: record.customTitle.text,
+                    palette: normalizeTitlePalette(record.customTitle.palette),
+                    effect: normalizeTitleEffect(record.customTitle.effect),
+                    iconPosition: normalizeTitleIconPosition(record.customTitle.iconPosition),
+                    iconUrl: record.customTitle.stickerAssetFileName ? shopAssetUrl(record.customTitle.stickerAssetFileName) : null,
+                    updatedAt: record.customTitle.updatedAt,
+                }
                 : null;
             const customBannerObj = record?.customBanner?.assetFileName
                 ? { assetUrl: shopAssetUrl(record.customBanner.assetFileName), updatedAt: record.customBanner.updatedAt }
@@ -821,6 +855,9 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                         source: 'custom' as const,
                         unlockHintZh: `在积分商店花费 ${CUSTOM_MEMBER_TITLE_COST} 积分定制，单槽位修改会替换`,
                         unlockHintEn: `Customize in Points Shop for ${CUSTOM_MEMBER_TITLE_COST} pts (single slot, editing replaces)`,
+                        ...(customTitleObj.palette !== 'auto' ? { palette: customTitleObj.palette } : {}),
+                        ...(customTitleObj.effect !== 'none' ? { effect: customTitleObj.effect } : {}),
+                        ...(customTitleObj.iconUrl ? { iconUrl: customTitleObj.iconUrl, iconPosition: customTitleObj.iconPosition } : {}),
                         unlocked: true,
                     }] : []),
                     ...listAllTitles(medals, visibleOrOwnedShopItems).map((def) => ({
@@ -902,7 +939,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
         });
 
         /** Redeems or replaces the member's single personal custom title slot for 1,000 spendable points. */
-        scope.post('/v1/lmc/honors/me/shop/custom-title', { bodyLimit: 16 * 1024 }, async (req) => {
+        scope.post('/v1/lmc/honors/me/shop/custom-title', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device']);
             const nowMs = now();
             assertCosmeticsRateLimit(actor.id, nowMs);
@@ -917,6 +954,11 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const result = honorStore.redeemCustomTitle({
                 accountId: actor.id,
                 text: body.text,
+                palette: body.palette,
+                effect: body.effect,
+                iconPosition: body.iconPosition,
+                stickerImage: body.stickerImage,
+                keepExistingSticker: body.keepExistingSticker,
                 autoEquip: body.autoEquip,
                 nowMs: now(),
             });
@@ -1279,6 +1321,9 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 frameOffsetY: body.frameOffsetY,
                 bubbleTint: body.bubbleTint,
                 bubbleScrim: body.bubbleScrim,
+                titlePalette: body.titlePalette,
+                titleEffect: body.titleEffect,
+                titleIconPosition: body.titleIconPosition,
                 changeNote: body.changeNote ?? null,
                 image: body.image ?? null,
                 stickerImage: body.stickerImage ?? null,
@@ -1330,6 +1375,9 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 ...(body.frameOffsetY !== undefined ? { frameOffsetY: body.frameOffsetY } : {}),
                 ...(body.bubbleTint !== undefined ? { bubbleTint: body.bubbleTint } : {}),
                 ...(body.bubbleScrim !== undefined ? { bubbleScrim: body.bubbleScrim } : {}),
+                ...(body.titlePalette !== undefined ? { titlePalette: body.titlePalette } : {}),
+                ...(body.titleEffect !== undefined ? { titleEffect: body.titleEffect } : {}),
+                ...(body.titleIconPosition !== undefined ? { titleIconPosition: body.titleIconPosition } : {}),
                 ...(body.changeNote !== undefined ? { changeNote: body.changeNote } : {}),
                 ...(body.image !== undefined ? { image: body.image } : {}),
                 ...(body.stickerImage !== undefined ? { stickerImage: body.stickerImage } : {}),
@@ -1626,6 +1674,9 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 frameOffsetY: body.frameOffsetY,
                 bubbleTint: body.bubbleTint,
                 bubbleScrim: body.bubbleScrim,
+                titlePalette: body.titlePalette,
+                titleEffect: body.titleEffect,
+                titleIconPosition: body.titleIconPosition,
                 hidden: body.hidden,
                 sortOrder: body.sortOrder,
                 image: body.image ?? null,
@@ -1658,6 +1709,9 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 ...(body.frameOffsetY !== undefined ? { frameOffsetY: body.frameOffsetY } : {}),
                 ...(body.bubbleTint !== undefined ? { bubbleTint: body.bubbleTint } : {}),
                 ...(body.bubbleScrim !== undefined ? { bubbleScrim: body.bubbleScrim } : {}),
+                ...(body.titlePalette !== undefined ? { titlePalette: body.titlePalette } : {}),
+                ...(body.titleEffect !== undefined ? { titleEffect: body.titleEffect } : {}),
+                ...(body.titleIconPosition !== undefined ? { titleIconPosition: body.titleIconPosition } : {}),
                 ...(body.hidden !== undefined ? { hidden: body.hidden } : {}),
                 ...(body.sortOrder !== undefined ? { sortOrder: body.sortOrder } : {}),
                 ...(body.image !== undefined ? { image: body.image } : {}),

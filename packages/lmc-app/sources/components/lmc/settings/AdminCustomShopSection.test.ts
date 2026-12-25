@@ -14,7 +14,12 @@ vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en' }));
 vi.mock('@/components/ui/tokens', () => ({ uiSettingsFont: {}, uiSpace: {} }));
-vi.mock('@/sync/apiHonors', () => ({
+vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: {} } }) }));
+vi.mock('../lmcColors', () => ({ lmcColors: () => ({}) }));
+vi.mock('../honors/shopImagePicker', () => ({ pickShopImage: async (done: (result: unknown) => void) => done({ mimeType: 'image/png', base64: 'AAAA', src: 'data:image/png;base64,AAAA' }) }));
+vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn(), getAccountRequestScopeKey: () => null }));
+vi.mock('@/sync/apiHonors', async (load) => ({
+    ...(await load<typeof import('@/sync/apiHonors')>()),
     adminListShopItems: api.list,
     adminCreateCustomShopItem: api.create,
     adminUpdateCustomShopItem: api.update,
@@ -42,7 +47,7 @@ vi.mock('../honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFram
 vi.mock('../honors/ProfileBannerArt', () => ({ ProfileBannerArt: 'ProfileBannerArt' }));
 vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview' }));
 vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
-vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge' }));
+vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge', titlePlaqueKey: () => 'plain' }));
 vi.mock('../honors/UserMessageBubbleShell', () => ({ UserMessageBubbleShell: 'UserMessageBubbleShell', clampBubbleScrim: (v: number | null | undefined) => v ?? 0.72 }));
 vi.mock('../honors/HonorBadgePill', () => ({ honorBadgeInk: () => ({}) }));
 vi.mock('./holidayFrameState', () => ({ useOwnTierAvatar: () => ({ avatarUrl: null, fallbackInitial: 'A' }) }));
@@ -111,8 +116,39 @@ describe('AdminCustomShopSection', () => {
         await ui.type('shop-form-cost', '120');
         await ui.type('shop-form-slug', 'night-pilot');
         await ui.press('shop-form-save');
-        expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ slug: 'night-pilot', kind: 'title', cost: 120, titleZh: '夜航者', titleEn: '夜航者' }));
-        expect(api.create.mock.calls[0][0]).not.toHaveProperty('frameScale');
+        expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ slug: 'night-pilot', kind: 'title', cost: 120, titleZh: '夜航者', titleEn: '夜航者', titlePalette: 'auto', titleEffect: 'none', titleIconPosition: 'left' }));
+        for (const key of ['frameScale', 'stickerImage', 'clearSticker']) expect(api.create.mock.calls[0][0]).not.toHaveProperty(key);
+    });
+
+    it('dresses a new title and shows it large and small on both themes', async () => {
+        const ui = await render();
+        await ui.press('shop-studio-new');
+        await ui.press('shop-form-kind-title');
+        await ui.type('shop-form-nameZh', '夜航者');
+        await ui.type('shop-form-nameEn', 'Night pilot');
+        await ui.type('shop-form-slug', 'night-pilot');
+        for (const id of ['palette-jade_mist', 'effect-metallic', 'icon-pick', 'icon-right']) await ui.press(`shop-form-title-${id}`);
+        const badges = ui.all('shop-form-title-preview')[0].findAllByType('HonorTitleBadge' as any);
+        expect(badges.map((n: any) => [n.props.forceScheme, n.props.size, n.props.label])).toEqual([['light', 'md', 'Night pilot'], ['light', 'sm', 'Night pilot'], ['dark', 'md', 'Night pilot'], ['dark', 'sm', 'Night pilot']]);
+        expect(badges[0].props.titleStyle).toEqual({ palette: 'jade_mist', effect: 'metallic', iconPosition: 'right', iconUrl: 'data:image/png;base64,AAAA' });
+        await ui.press('shop-form-save');
+        expect(api.create.mock.calls[0][0]).toMatchObject({ kind: 'title', titlePalette: 'jade_mist', titleEffect: 'metallic', titleIconPosition: 'right', stickerImage: { mimeType: 'image/png', base64: 'AAAA' } });
+    });
+
+    it('starts from a saved title’s look, and clears its icon only when asked', async () => {
+        const saved = { ...mascot, id: 'shop_item:custom_sage', kind: 'title', cosmeticId: 'title:custom_sage', assetUrl: null, titleZh: '智者', titleEn: 'Sage', stickerAssetUrl: '/st.png', titlePalette: 'cyber_violet', titleEffect: 'shimmer', titleIconPosition: 'right' };
+        api.list.mockResolvedValue({ communityConfig: {}, hiddenBuiltinIds: [], items: [saved] });
+        const ui = await render();
+        await ui.press('shop-edit-shop_item:custom_sage');
+        await ui.press('shop-form-save');
+        expect(api.update.mock.calls[0][1]).toMatchObject({ titlePalette: 'cyber_violet', titleEffect: 'shimmer', titleIconPosition: 'right' });
+        for (const key of ['stickerImage', 'clearSticker']) expect(api.update.mock.calls[0][1]).not.toHaveProperty(key);
+        await ui.press('shop-edit-shop_item:custom_sage');
+        await ui.press('shop-form-title-icon-clear');
+        await ui.press('shop-form-title-icon-restore');
+        await ui.press('shop-form-title-icon-clear');
+        await ui.press('shop-form-save');
+        expect(api.update.mock.calls[1][1]).toMatchObject({ clearSticker: true });
     });
 
     it('keeps the form open and says why when saving fails', async () => {

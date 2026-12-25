@@ -11,6 +11,7 @@ import { zhMO } from '@/text/translations/zh-MO';
 import { zhSG } from '@/text/translations/zh-SG';
 import { zhTW } from '@/text/translations/zh-TW';
 import { buildFlexCardSvg, escapeXml, estimateTextWidth, fitText, FLEX_CARD_HEIGHT, FLEX_CARD_WIDTH, FLEX_IMAGE_MAX_CHARS, flexPhotoSources, safeFlexImage, type FlexCardInput } from './flexCardExport';
+import { CUSTOM_TITLE_PALETTES } from './honorFramePalettes';
 import { FLEX_CARD_PALETTE, flexCardAccent } from './leaderboardV3Tokens';
 
 const CATALOGS = { en, de, fr, es, ru, ja, 'zh-Hans': zhHans, 'zh-SG': zhSG, 'zh-TW': zhTW, 'zh-HK': zhHK, 'zh-MO': zhMO };
@@ -139,6 +140,37 @@ describe('flex card geometry', () => {
         expect(buildFlexCardSvg(cardFor(en, { title: null }))).not.toContain('data-laurel');
     });
 
+    it('writes a styled title in its own colors, with its icon beside the words', () => {
+        const plain = buildFlexCardSvg(cardFor(en));
+        const titleOf = (svg: string) => [...svg.matchAll(/<text[^>]*data-title="1"[^>]*>/g)][0][0];
+        const iconOf = (svg: string) => [...svg.matchAll(/<image data-title-icon="(\w+)"[^>]*>/g)].map(([tag, side]) => ({ side, left: Number(attr(tag, 'x')), right: Number(attr(tag, 'x')) + Number(attr(tag, 'width')) }));
+        const sprays = (svg: string) => [...svg.matchAll(/data-laurel="-?1" transform="translate\(([\d.]+)/g)].map((match) => Number(match[1]));
+        for (const { dark } of Object.values(CUSTOM_TITLE_PALETTES)) {
+            const svg = buildFlexCardSvg(cardFor(en, { titleInk: dark }));
+            expect(attr(titleOf(svg), 'fill')).toBe(dark.ink);
+            // Two sprays and the halo's two stops.
+            expect(svg.split(dark.accent).length - 1).toBe(6);
+            expect(attr(titleOf(svg), 'x')).toBe(attr(titleOf(plain), 'x'));
+        }
+        for (const title of ['Bard', 'Keeper of the Archive', 'W'.repeat(60)]) for (const side of ['left', 'right'] as const) {
+            const svg = buildFlexCardSvg(cardFor(en, { title, titleIcon: BADGE, titleIconPosition: side }));
+            expect(collisions(svg)).toEqual([]);
+            const [icon] = iconOf(svg);
+            const words = textBoxes(svg).find((box) => box.id.startsWith(title.slice(0, 4)))!;
+            expect(icon.side).toBe(side);
+            if (side === 'left') expect(icon.right).toBeLessThan(words.left); else expect(icon.left).toBeGreaterThan(words.right);
+            // Words and icon are centred as one, and clear of the sprays.
+            const [a, b] = side === 'left' ? [icon.left, words.right] : [words.left, icon.right];
+            expect((a + b) / 2).toBeCloseTo(FLEX_CARD_WIDTH / 2, 0);
+            const [l, r] = sprays(svg);
+            expect([l < a, r > b]).toEqual([true, true]);
+            expect(l).toBeGreaterThan(24);
+        }
+        // Without words there is nothing to put an icon beside, and only clean values get in.
+        expect(iconOf(buildFlexCardSvg(cardFor(en, { title: null, titleIcon: BADGE })))).toEqual([]);
+        expect(buildFlexCardSvg(cardFor(en, { titleIcon: '/v1/lmc/honors/assets/a.png', titleInk: { ink: 'red" onload="x', accent: 'blue' } }))).toBe(plain);
+    });
+
     it('shrinks first and only then shortens', () => {
         expect(fitText('Reach', 20, 200, 14)).toEqual({ text: 'Reach', size: 20 });
         const shrunk = fitText('Производительность', 20, 190, 14);
@@ -231,7 +263,7 @@ describe('flex card markup', () => {
             name: evil, rankLabel: evil, totalPoints: evil, pointsUnit: evil, pointsCaption: evil, rankCaption: evil, tierLevel: 3, tierLabel: evil, streakValue: evil, streakCaption: evil, streakActive: true,
             split: cardFor(en).split.map((part) => ({ ...part, label: evil, value: evil })), purity: Number.NaN, purityLabel: evil,
             axes: Array.from({ length: 6 }, () => ({ label: evil, score: Number.POSITIVE_INFINITY })), medals: [{ label: evil, place: 1, image: evil }], archetype: evil, footer: evil,
-            department: evil, title: evil, monogram: evil, avatarImage: evil, frameImage: evil, bannerImage: evil,
+            department: evil, title: evil, titleInk: { ink: evil, accent: evil }, titleIcon: evil, titleIconPosition: evil as 'left', monogram: evil, avatarImage: evil, frameImage: evil, bannerImage: evil,
         });
         const clean = buildFlexCardSvg({ ...cardFor(en), medals: [{ label: 'x', place: 1 }] });
         const tags = (markup: string) => [...markup.matchAll(/<\/?([a-zA-Z]+)/g)].map((match) => match[1]);

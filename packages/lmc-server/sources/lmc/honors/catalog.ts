@@ -142,6 +142,38 @@ export function computeWorkshopRoyalty(cost: number, rate = WORKSHOP_ROYALTY_RAT
 export const BUBBLE_ACCENT_TINTS = ['auto', 'blue', 'green', 'purple', 'rose', 'amber', 'slate'] as const;
 export type BubbleAccentTint = (typeof BUBBLE_ACCENT_TINTS)[number];
 
+/** Curated dual-theme color palettes for Creative Workshop & personal custom titles (`auto` keeps default plaque colors). */
+export const TITLE_PALETTES = [
+    'auto',
+    'obsidian_aurora',
+    'warm_apricot',
+    'sakura_peach',
+    'gilded_gold',
+    'jade_mist',
+    'cyber_violet',
+    'glacier_mint',
+    'crimson_ember',
+] as const;
+export type TitlePalette = (typeof TITLE_PALETTES)[number];
+
+/** Restrained border finish & motion accents for custom/workshop titles (`shimmer` obeys `prefers-reduced-motion`). */
+export const TITLE_EFFECTS = ['none', 'metallic', 'soft_glow', 'shimmer'] as const;
+export type TitleEffect = (typeof TITLE_EFFECTS)[number];
+
+/** Placement for an optional uploaded transparent mini icon / sticker beside a custom or workshop title. */
+export const TITLE_ICON_POSITIONS = ['left', 'right'] as const;
+export type TitleIconPosition = (typeof TITLE_ICON_POSITIONS)[number];
+
+export interface ResolvedTitleView {
+    id: string;
+    zh: string;
+    en: string;
+    palette?: TitlePalette;
+    effect?: TitleEffect;
+    iconUrl?: string | null;
+    iconPosition?: TitleIconPosition;
+}
+
 export const CUSTOM_MEMBER_TITLE_ID = 'title:member_custom' as const;
 export const CUSTOM_MEMBER_BANNER_ID = 'banner:member_custom' as const;
 export const CUSTOM_MEMBER_BUBBLE_ID = 'bubble:member_custom' as const;
@@ -264,8 +296,8 @@ export const PERMANENT_ACHIEVEMENTS: ReadonlyArray<PermanentAchievementDef> = [
         icon: 'star',
         nameZh: '打工圣体',
         nameEn: 'Always Online',
-        descriptionZh: '在任意自然周连续 7 天或单月满 30 天保持活跃，碳基旗舰永不掉线',
-        descriptionEn: 'Active all 7 days in a week or 30 days in a month, zero downtime',
+        descriptionZh: '任意自然周活跃满 5 天或单月满 20 天（自动兼容周末与节假日），工作日稳步在线',
+        descriptionEn: 'Active 5+ days in a week or 20+ days in a month (weekends & holidays friendly)',
     },
     {
         id: 'ach:streakFlame',
@@ -286,8 +318,8 @@ export const PERMANENT_ACHIEVEMENTS: ReadonlyArray<PermanentAchievementDef> = [
         icon: 'compass',
         nameZh: '多模态战神',
         nameEn: 'Multimodal Speedrunner',
-        descriptionZh: '在至少 3 个使用通道丝滑切换推进工作，比原生多模态还能切',
-        descriptionEn: 'Work seamlessly across at least 3 channels from desk to phone',
+        descriptionZh: '在 Web 端、钉钉单聊机器人、钉钉群聊机器人 3 个渠道均有使用，跨端无缝衔接',
+        descriptionEn: 'Active across all 3 channels: Web app, DingTalk DM bot, and DingTalk group bot',
         titleId: 'title:ach_triChannel',
         titleZh: '多模态战神',
         titleEn: 'Multimodal Speedrunner',
@@ -573,6 +605,9 @@ export interface WorkshopRevisionSnapshotView {
     frameOffsetY: number;
     bubbleTint?: BubbleAccentTint;
     bubbleScrim?: number;
+    titlePalette?: TitlePalette;
+    titleEffect?: TitleEffect;
+    titleIconPosition?: TitleIconPosition;
 }
 
 export interface WorkshopPendingRevisionView extends WorkshopRevisionSnapshotView {
@@ -646,12 +681,18 @@ export interface PointsShopItemDef {
     rarityTag?: ShopRarityTag;
     /** Authenticated asset URL (`/v1/lmc/honors/assets/<file>`) for custom uploaded frames, banners, and bubble backgrounds. */
     assetUrl?: string | null;
-    /** Optional authenticated corner sticker URL (`/v1/lmc/honors/assets/<file>`) for custom uploaded chat bubbles. */
+    /** Optional authenticated corner sticker / mini title icon URL (`/v1/lmc/honors/assets/<file>`). */
     stickerAssetUrl?: string | null;
     /** Accent tint palette for custom chat bubbles (`auto` follows viewer accent). */
     bubbleTint?: BubbleAccentTint;
     /** Readability scrim strength (`0.45..0.92`) layered over uploaded bubble backgrounds. */
     bubbleScrim?: number;
+    /** Curated dual-theme color palette for custom/workshop titles (`auto` uses default). */
+    titlePalette?: TitlePalette;
+    /** Optional restrained border/motion accent for custom/workshop titles. */
+    titleEffect?: TitleEffect;
+    /** Placement for an optional mini icon sticker on custom/workshop titles (`left` or `right`). */
+    titleIconPosition?: TitleIconPosition;
     /** Frame overlay diameter multiplier relative to the inner avatar (default 1.32, range 1.0..1.75). */
     frameScale?: number;
     /** Vertical offset ratio relative to the inner avatar (default 0, range -0.25..0.25; negative shifts up for tall ears/hats). */
@@ -1324,6 +1365,10 @@ export interface HonorTitleDef {
     source: 'tier' | 'achievement' | 'special' | 'shop' | 'custom';
     unlockHintZh: string;
     unlockHintEn: string;
+    palette?: TitlePalette;
+    effect?: TitleEffect;
+    iconUrl?: string | null;
+    iconPosition?: TitleIconPosition;
 }
 
 export const BUILTIN_TIER_TITLES: ReadonlyArray<HonorTitleDef & { minTierLevel: number }> = [
@@ -1382,6 +1427,9 @@ export const SHOP_FRAME_ID_SET = new Set<string>(SHOP_FRAME_IDS);
 export const SHOP_BANNER_ID_SET = new Set<string>(SHOP_BANNER_IDS);
 export const SHOP_BUBBLE_ID_SET = new Set<string>(SHOP_BUBBLE_IDS);
 export const BUBBLE_ACCENT_TINT_SET = new Set<string>(BUBBLE_ACCENT_TINTS);
+export const TITLE_PALETTE_SET = new Set<string>(TITLE_PALETTES);
+export const TITLE_EFFECT_SET = new Set<string>(TITLE_EFFECTS);
+export const TITLE_ICON_POSITION_SET = new Set<string>(TITLE_ICON_POSITIONS);
 export const POINTS_SHOP_ITEM_BY_ID = new Map<string, PointsShopItemDef>(
     POINTS_SHOP_ITEMS.map((item) => [item.id, item]),
 );
@@ -1432,6 +1480,18 @@ export function clampBubbleScrim(raw: unknown): number {
 
 export function normalizeBubbleTint(raw: unknown): BubbleAccentTint {
     return typeof raw === 'string' && BUBBLE_ACCENT_TINT_SET.has(raw) ? raw as BubbleAccentTint : 'auto';
+}
+
+export function normalizeTitlePalette(raw: unknown): TitlePalette {
+    return typeof raw === 'string' && TITLE_PALETTE_SET.has(raw) ? raw as TitlePalette : 'auto';
+}
+
+export function normalizeTitleEffect(raw: unknown): TitleEffect {
+    return typeof raw === 'string' && TITLE_EFFECT_SET.has(raw) ? raw as TitleEffect : 'none';
+}
+
+export function normalizeTitleIconPosition(raw: unknown): TitleIconPosition {
+    return typeof raw === 'string' && TITLE_ICON_POSITION_SET.has(raw) ? raw as TitleIconPosition : 'left';
 }
 
 export function isValidPublicFrameId(frameId: string): boolean {

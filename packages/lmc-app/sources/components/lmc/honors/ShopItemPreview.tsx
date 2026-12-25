@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { isCustomAvatarFrameId, isIllustratedShopBubbleId, isIllustratedShopFrameId, isPublicBannerId, type IllustratedShopBubbleId, type IllustratedShopFrameId, type PointsShopItemDef } from '@/sync/apiHonors';
+import { isCustomAvatarFrameId, isIllustratedShopBubbleId, isIllustratedShopFrameId, isPublicBannerId, shopTitleStyle, type IllustratedShopBubbleId, type IllustratedShopFrameId, type PointsShopItemDef } from '@/sync/apiHonors';
 import { ILLUSTRATED_PENDANT_SPECS } from './honorIllustratedAssets';
 import { ILLUSTRATED_BUBBLE_PALETTES, SHOP_RARITY_PALETTES } from './honorFramePalettes';
 import { HonorTitleBadge } from './HonorTitleBadge';
@@ -13,7 +13,7 @@ import { Typography } from '@/constants/Typography';
 
 /** The item itself at the top of a card: a worn frame, a cropped banner or a title plate. */
 export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = false }: {
-    item: Pick<PointsShopItemDef, 'kind' | 'cosmeticId' | 'rarityTag' | 'nameZh' | 'nameEn' | 'titleZh' | 'titleEn' | 'assetUrl' | 'stickerAssetUrl' | 'bubbleTint' | 'bubbleScrim' | 'frameScale' | 'frameOffsetY'>;
+    item: Pick<PointsShopItemDef, 'kind' | 'cosmeticId' | 'rarityTag' | 'nameZh' | 'nameEn' | 'titleZh' | 'titleEn' | 'assetUrl' | 'stickerAssetUrl' | 'bubbleTint' | 'bubbleScrim' | 'titlePalette' | 'titleEffect' | 'titleIconPosition' | 'frameScale' | 'frameOffsetY'>;
     zh: boolean;
     name: string;
     avatarUrl?: string | null;
@@ -66,7 +66,7 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
                     />
                 </View>
             ) : (
-                <HonorTitleBadge titleId={item.cosmeticId} label={titleLabel} size={compactTitle ? 'sm' : 'md'} centered wrap={!compact} />
+                <HonorTitleBadge titleId={item.cosmeticId} label={titleLabel} size={compactTitle ? 'sm' : 'md'} titleStyle={shopTitleStyle(item)} centered wrap={!compact} />
             )}
         </View>
     );

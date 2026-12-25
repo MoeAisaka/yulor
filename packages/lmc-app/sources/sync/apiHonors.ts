@@ -121,6 +121,47 @@ export type PublicBubbleId = ShopBubbleId | CustomShopBubbleId | MemberCustomBub
 export const BUBBLE_ACCENT_TINTS = ['auto', 'blue', 'green', 'purple', 'rose', 'amber', 'slate'] as const;
 export type BubbleAccentTint = (typeof BUBBLE_ACCENT_TINTS)[number];
 
+/** Curated title colors for light and dark; `auto` keeps the title's own plaque. */
+export const TITLE_PALETTES = [
+    'auto',
+    'obsidian_aurora',
+    'warm_apricot',
+    'sakura_peach',
+    'gilded_gold',
+    'jade_mist',
+    'cyber_violet',
+    'glacier_mint',
+    'crimson_ember',
+] as const;
+export type TitlePalette = (typeof TITLE_PALETTES)[number];
+
+/** Finish of a styled title. `shimmer` stands still under `prefers-reduced-motion`. */
+export const TITLE_EFFECTS = ['none', 'metallic', 'soft_glow', 'shimmer'] as const;
+export type TitleEffect = (typeof TITLE_EFFECTS)[number];
+
+/** Which side of the words an uploaded mini icon sits on. */
+export const TITLE_ICON_POSITIONS = ['left', 'right'] as const;
+export type TitleIconPosition = (typeof TITLE_ICON_POSITIONS)[number];
+
+/** How a custom or workshop title is dressed. The server leaves out whatever is at its default. */
+export interface HonorTitleStyle {
+    palette?: TitlePalette | null;
+    effect?: TitleEffect | null;
+    /** Authenticated asset URL, or a `data:`/`blob:` picture that is not saved yet. */
+    iconUrl?: string | null;
+    iconPosition?: TitleIconPosition | null;
+}
+
+export interface ResolvedTitleView {
+    id: string;
+    zh: string;
+    en: string;
+    palette?: TitlePalette;
+    effect?: TitleEffect;
+    iconUrl?: string | null;
+    iconPosition?: TitleIconPosition;
+}
+
 export const SHOP_RARITY_TAGS = ['common', 'featured', 'limited', 'collab'] as const;
 export type ShopRarityTag = (typeof SHOP_RARITY_TAGS)[number];
 
@@ -265,6 +306,10 @@ export interface PointsShopItemDef {
     frameOffsetY?: number;
     bubbleTint?: BubbleAccentTint | null;
     bubbleScrim?: number | null;
+    /** Titles only; their mini icon is `stickerAssetUrl`. */
+    titlePalette?: TitlePalette | null;
+    titleEffect?: TitleEffect | null;
+    titleIconPosition?: TitleIconPosition | null;
     hidden?: boolean;
     sortOrder?: number;
     createdAt?: number;
@@ -278,6 +323,11 @@ export interface PointsShopItemDef {
     /** Creator and admins only: a newer version of a live item is waiting for review or was rejected. */
     hasPendingRevision?: boolean;
     pendingRevision?: WorkshopPendingRevisionView | null;
+}
+
+/** A shop or workshop title's look, in the shape every title surface takes. */
+export function shopTitleStyle(item: Pick<PointsShopItemDef, 'titlePalette' | 'titleEffect' | 'titleIconPosition' | 'stickerAssetUrl'>): HonorTitleStyle {
+    return { palette: item.titlePalette, effect: item.titleEffect, iconUrl: item.stickerAssetUrl, iconPosition: item.titleIconPosition };
 }
 
 /** The artwork and wording of one workshop version. */
@@ -297,6 +347,9 @@ export interface WorkshopRevisionSnapshotView {
     frameOffsetY: number;
     bubbleTint?: BubbleAccentTint;
     bubbleScrim?: number;
+    titlePalette?: TitlePalette;
+    titleEffect?: TitleEffect;
+    titleIconPosition?: TitleIconPosition;
 }
 
 export interface WorkshopPendingRevisionView extends WorkshopRevisionSnapshotView {
@@ -360,6 +413,9 @@ export interface WorkshopRulesSummary {
         frameScaleRange: readonly [number, number];
         frameOffsetYRange: readonly [number, number];
         bubbleScrimRange: readonly [number, number];
+        titlePalettes?: readonly TitlePalette[];
+        titleEffects?: readonly TitleEffect[];
+        titleIconPositions?: readonly TitleIconPosition[];
     };
     moderation: 'admin_review';
     royaltyTarget: 'spendable_only_not_leaderboard';
@@ -506,7 +562,7 @@ export interface PublicMemberHonorView {
     featuredBadgeId: string | null;
     featuredBadge: PublicShowcaseBadgeView | null;
     showcaseBadges: PublicShowcaseBadgeView[];
-    equippedTitle: { id: string; zh: string; en: string } | null;
+    equippedTitle: ResolvedTitleView | null;
     equippedBannerId: PublicBannerId | null;
     equippedBannerAssetUrl?: string | null;
     equippedBubbleId?: PublicBubbleId | null;
@@ -541,7 +597,7 @@ export interface ResolvedMemberCosmetics {
     featuredBadgeId: string | null;
     showcaseBadgeIds: string[];
     titleId: string | null;
-    title: { id: string; zh: string; en: string } | null;
+    title: ResolvedTitleView | null;
     bannerId: PublicBannerId | null;
     bannerAssetUrl?: string | null;
     bubbleId?: PublicBubbleId | null;
@@ -559,13 +615,22 @@ export interface MyHonorCustomBubbleSlot {
     updatedAt: number;
 }
 
+export interface MyHonorCustomTitleSlot {
+    text: string;
+    palette?: TitlePalette;
+    effect?: TitleEffect;
+    iconPosition?: TitleIconPosition;
+    iconUrl?: string | null;
+    updatedAt: number;
+}
+
 export interface MyHonorCustomSlots {
     titleCost: number;
     bannerCost: number;
     bubbleCost?: number;
     titleMinLen: number;
     titleMaxLen: number;
-    customTitle: { text: string; updatedAt: number } | null;
+    customTitle: MyHonorCustomTitleSlot | null;
     customBanner: { assetUrl: string; updatedAt: number } | null;
     customBubble?: MyHonorCustomBubbleSlot | null;
 }
@@ -591,13 +656,14 @@ export interface MyHonorFrameItem extends HonorFrameDef {
     unlocked: boolean;
 }
 
-export interface MyHonorTitleItem {
-    id: string;
-    zh: string;
-    en: string;
+/** One title a member can wear, with the hint on how to earn it. */
+export interface HonorTitleDef extends ResolvedTitleView {
     source: 'tier' | 'achievement' | 'special' | 'shop' | 'custom';
     unlockHintZh: string;
     unlockHintEn: string;
+}
+
+export interface MyHonorTitleItem extends HonorTitleDef {
     unlocked: boolean;
 }
 
@@ -751,6 +817,9 @@ export interface CreateCustomShopItemInput {
     frameOffsetY?: number;
     bubbleTint?: BubbleAccentTint;
     bubbleScrim?: number;
+    titlePalette?: TitlePalette;
+    titleEffect?: TitleEffect;
+    titleIconPosition?: TitleIconPosition;
     hidden?: boolean;
     sortOrder?: number;
     image?: ShopAssetUploadInput | null;
@@ -772,12 +841,26 @@ export interface UpdateCustomShopItemInput {
     frameOffsetY?: number;
     bubbleTint?: BubbleAccentTint;
     bubbleScrim?: number;
+    titlePalette?: TitlePalette;
+    titleEffect?: TitleEffect;
+    titleIconPosition?: TitleIconPosition;
     hidden?: boolean;
     sortOrder?: number;
     image?: ShopAssetUploadInput | null;
     stickerImage?: ShopAssetUploadInput | null;
     clearImage?: boolean;
     clearSticker?: boolean;
+}
+
+export interface RedeemCustomTitleInput {
+    text: string;
+    palette?: TitlePalette;
+    effect?: TitleEffect;
+    iconPosition?: TitleIconPosition;
+    stickerImage?: ShopAssetUploadInput | null;
+    /** Carries the saved mini icon over; without it and without a new one the icon is dropped. */
+    keepExistingSticker?: boolean;
+    autoEquip?: boolean;
 }
 
 export interface RedeemCustomBubbleInput {
@@ -985,11 +1068,10 @@ export async function redeemPointsShopItem(
 }
 
 export async function redeemCustomTitle(
-    text: string,
-    autoEquip = true,
+    input: RedeemCustomTitleInput,
 ): Promise<{
     success: boolean;
-    customTitle: { text: string; updatedAt: number };
+    customTitle: MyHonorCustomTitleSlot;
     replaced: boolean;
     cost: number;
     wallet: MemberPointsWallet;
@@ -997,7 +1079,7 @@ export async function redeemCustomTitle(
 }> {
     return accountRequest<{
         success: boolean;
-        customTitle: { text: string; updatedAt: number };
+        customTitle: MyHonorCustomTitleSlot;
         replaced: boolean;
         cost: number;
         wallet: MemberPointsWallet;
@@ -1006,8 +1088,16 @@ export async function redeemCustomTitle(
         '/v1/lmc/honors/me/shop/custom-title',
         {
             method: 'POST',
-            body: JSON.stringify({ text, autoEquip }),
-            signal: AbortSignal.timeout(15_000),
+            body: JSON.stringify({
+                text: input.text,
+                ...(input.palette !== undefined ? { palette: input.palette } : {}),
+                ...(input.effect !== undefined ? { effect: input.effect } : {}),
+                ...(input.iconPosition !== undefined ? { iconPosition: input.iconPosition } : {}),
+                ...(input.stickerImage !== undefined ? { stickerImage: input.stickerImage } : {}),
+                ...(input.keepExistingSticker !== undefined ? { keepExistingSticker: input.keepExistingSticker } : {}),
+                autoEquip: input.autoEquip ?? true,
+            }),
+            signal: AbortSignal.timeout(30_000),
         },
     );
 }

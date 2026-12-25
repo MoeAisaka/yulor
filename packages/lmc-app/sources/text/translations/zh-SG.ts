@@ -2885,7 +2885,7 @@ export const zhSG: TranslationStructure = {
             achStreakFlame: '连胜火焰',
             achSharePioneer: '共享先锋',
             achMissingFullAttendance: ({ n }: { n: string | number }) => `还差 ${n} 天满勤`,
-            achMissingTriChannel: ({ n }: { n: string | number }) => `再使用 ${n} 个渠道`,
+            achMissingTriChannel: ({ n }: { n: string | number }) => `再使用 ${n} 个渠道（Web / 钉钉单聊 / 钉钉群聊）`,
             achMissingHighPurity: ({ n }: { n: string | number }) => `还差 ${n} 步达成高纯度`,
             achMissingFirstPromoted: ({ n }: { n: string | number }) => `再获 ${n} 次推荐`,
             achMissingBreakout: ({ n }: { n: string | number }) => `再获 ${n} 位订阅者`,

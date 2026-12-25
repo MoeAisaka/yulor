@@ -2885,7 +2885,7 @@ export const es: TranslationStructure = {
             achStreakFlame: 'Llama de racha',
             achSharePioneer: 'Pionero del compartir',
             achMissingFullAttendance: ({ n }: { n: string | number }) => `Faltan ${n} días para asistencia completa`,
-            achMissingTriChannel: ({ n }: { n: string | number }) => `Usa ${n} canales más`,
+            achMissingTriChannel: ({ n }: { n: string | number }) => `Usa ${n} canales más (Web / DM / Grupo)`,
             achMissingHighPurity: ({ n }: { n: string | number }) => `Faltan ${n} para alta pureza`,
             achMissingFirstPromoted: ({ n }: { n: string | number }) => `Falta ${n} promoción`,
             achMissingBreakout: ({ n }: { n: string | number }) => `Faltan ${n} suscriptores`,

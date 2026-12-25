@@ -1449,6 +1449,56 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
                 path: '/v1/lmc/honors/workshop/items/shop_item%3Acustom_test_ws_frame',
                 body: undefined,
             });
+
+            // Styled workshop title with palette, effect, right mini icon sticker, and clear_sticker update
+            expect((await runManageShopWorkshop(port, {
+                action: 'submit',
+                kind: 'title',
+                name_zh: '鎏金星火',
+                title_zh: '鎏金星火',
+                title_palette: 'gilded_gold',
+                title_effect: 'shimmer',
+                title_icon_position: 'right',
+                sticker_path: pngPath,
+                change_note: '含配色与小图标',
+            })).isError).toBe(false);
+            expect(calls[7]).toEqual({
+                method: 'POST',
+                path: '/v1/lmc/honors/workshop/items',
+                body: {
+                    kind: 'title',
+                    nameZh: '鎏金星火',
+                    titleZh: '鎏金星火',
+                    titlePalette: 'gilded_gold',
+                    titleEffect: 'shimmer',
+                    titleIconPosition: 'right',
+                    changeNote: '含配色与小图标',
+                    stickerImage: { mimeType: 'image/png', base64: pngBytes.toString('base64') },
+                },
+            });
+
+            expect((await runManageShopWorkshop(port, {
+                action: 'update',
+                item_id: 'shop_item:custom_gilded_title',
+                title_palette: 'obsidian_aurora',
+                title_effect: 'metallic',
+                clear_sticker: true,
+            })).isError).toBe(false);
+            expect(calls[8]).toEqual({
+                method: 'PATCH',
+                path: '/v1/lmc/honors/workshop/items/shop_item%3Acustom_gilded_title',
+                body: {
+                    titlePalette: 'obsidian_aurora',
+                    titleEffect: 'metallic',
+                    clearSticker: true,
+                },
+            });
+
+            const guideOut = await runManageShopWorkshop(port, { action: 'guide' });
+            expect(guideOut.isError).toBe(false);
+            expect(guideOut.text).toContain('obsidian_aurora');
+            expect(guideOut.text).toContain('title_effect');
+            expect(guideOut.text).toContain('title_icon_position');
         } finally {
             if (prevWsRoot === undefined) delete process.env.LMC_SHARED_WORKSPACE_ROOT;
             else process.env.LMC_SHARED_WORKSPACE_ROOT = prevWsRoot;

@@ -86,7 +86,7 @@ import { AxisMedal } from './leaderboard/AxisMedal';
 import { MemberAvatar, safeAvatarUrl } from './leaderboard/MemberAvatar';
 import { Podium } from './leaderboard/Podium';
 import { FlexCardModal, flexCardInputFor } from './leaderboard/FlexCardModal';
-import { ProfileCard } from './leaderboard/ProfileCard';
+import { InputsGrid, ProfileCard } from './leaderboard/ProfileCard';
 import { PurityGauge } from './leaderboard/AchievementBadge';
 import { BoardTabRail, formatCountdown, leaderboardZoneOf, TierGallery } from './leaderboard/ArenaParts';
 import { buildFlexCardSvg, escapeXml, FLEX_CARD_HEIGHT, FLEX_CARD_WIDTH } from '@/utils/lmc/flexCardExport';
@@ -378,5 +378,20 @@ describe('leaderboard v3 craft components', () => {
         expect(flatStyle(unselectedCard.props.style).borderWidth).toBe(1);
         expect(flatStyle(unselectedCard.props.style).borderColor).toBe('transparent');
         expect(tree.root.findAll((n: any) => n.type === 'View' && n.props?.testID === 'leaderboard-podium-crown')).toHaveLength(1);
+    });
+
+    it('drops flex: 1 on InputsGrid groups in narrow column mode so tall ecosystem cards do not overflow', async () => {
+        const flatStyle = (s: any) => Object.assign({}, ...(Array.isArray(s) ? s : [s]).filter(Boolean));
+        const narrowTree = await mount(React.createElement(InputsGrid, { entry: member(), narrow: true }));
+        for (const key of ['usage', 'knowledge', 'ecosystem']) {
+            const node = narrowTree.root.find((n: any) => n.type === 'View' && n.props?.testID === `leaderboard-inputs-group-${key}`);
+            const st = flatStyle(node.props.style);
+            expect(st.flexGrow).toBe(0);
+            expect(st.flexShrink).toBe(0);
+            expect(st.flexBasis).toBe('auto');
+        }
+        const wideTree = await mount(React.createElement(InputsGrid, { entry: member(), narrow: false }));
+        const wideNode = wideTree.root.find((n: any) => n.type === 'View' && n.props?.testID === 'leaderboard-inputs-group-ecosystem');
+        expect(flatStyle(wideNode.props.style).flex).toBe(1);
     });
 });
