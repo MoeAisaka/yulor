@@ -270,6 +270,77 @@ export interface PointsShopItemDef {
     createdAt?: number;
     updatedAt?: number;
     createdBy?: string | null;
+    /** Workshop items only: counts up from 1 and never goes back, a rollback included. */
+    version?: number;
+    /** Retained versions this viewer may see: all for the creator and admins, published ones for everyone else. */
+    versionCount?: number;
+    latestChangeNote?: string | null;
+    /** Creator and admins only: a newer version of a live item is waiting for review or was rejected. */
+    hasPendingRevision?: boolean;
+    pendingRevision?: WorkshopPendingRevisionView | null;
+}
+
+/** The artwork and wording of one workshop version. */
+export interface WorkshopRevisionSnapshotView {
+    nameZh: string;
+    nameEn: string;
+    descriptionZh: string;
+    descriptionEn: string;
+    titleZh?: string;
+    titleEn?: string;
+    badgeTextZh: string | null;
+    badgeTextEn: string | null;
+    rarityTag: ShopRarityTag;
+    assetUrl: string | null;
+    stickerAssetUrl?: string | null;
+    frameScale: number;
+    frameOffsetY: number;
+    bubbleTint?: BubbleAccentTint;
+    bubbleScrim?: number;
+}
+
+export interface WorkshopPendingRevisionView extends WorkshopRevisionSnapshotView {
+    targetVersion: number;
+    submittedAt: number;
+    updatedAt: number;
+    changeNote: string | null;
+    rolledBackFromVersion: number | null;
+    reviewStatus: 'pending' | 'rejected';
+    rejectionNote: string | null;
+    reviewedBy: string | null;
+    reviewedAt: number | null;
+}
+
+export interface WorkshopVersionView {
+    version: number;
+    createdAt: number;
+    actorId: string;
+    actorName?: string | null;
+    changeNote: string | null;
+    rolledBackFromVersion: number | null;
+    published: boolean;
+    snapshot: WorkshopRevisionSnapshotView;
+}
+
+export interface WorkshopItemVersionsResponse {
+    itemId: string;
+    currentVersion: number;
+    versionCount: number;
+    canEdit: boolean;
+    canRollback: boolean;
+    pendingRevision: WorkshopPendingRevisionView | null;
+    /** Newest first. */
+    versions: WorkshopVersionView[];
+}
+
+export interface RollbackWorkshopItemResponse {
+    success: boolean;
+    item: PointsShopItemDef;
+    currentVersion: number;
+    targetVersion?: number;
+    rolledBackFromVersion: number;
+    /** The old version was never approved, so it waits for review and the live one stays. */
+    reviewRequired: boolean;
 }
 
 export interface WorkshopRulesSummary {
@@ -283,6 +354,7 @@ export interface WorkshopRulesSummary {
     limits: {
         maxItemsPerCreator: number;
         maxPendingPerCreator: number;
+        maxVersionHistory?: number;
         titleMinLen: number;
         titleMaxLen: number;
         frameScaleRange: readonly [number, number];
@@ -326,8 +398,70 @@ export interface MyHonorBubbleItem {
 export interface MemberPointsWallet {
     earnedPoints: number;
     royaltyPoints?: number;
+    /** Granted by admins. Absent when zero, like the two transfer totals. */
+    bonusPoints?: number;
+    /** Received from teammates, after the fee. */
+    transferInPoints?: number;
+    /** Sent to teammates, fee included. */
+    transferOutPoints?: number;
     spentPoints: number;
     availablePoints: number;
+}
+
+export interface PointsTransferRules {
+    minAmount: number;
+    maxAmount: number;
+    taxRate: number;
+}
+
+/** The server's own limits, for a preview before it has answered. */
+export const DEFAULT_POINTS_TRANSFER_RULES: PointsTransferRules = { minAmount: 20, maxAmount: 50_000, taxRate: 0.05 };
+export const ADMIN_POINTS_GRANT_MAX_AMOUNT = 100_000;
+
+/** The transfer fee, rounded up and at least 1 point, exactly as the server takes it. */
+export function computePointsTransferTax(amount: number, rate = DEFAULT_POINTS_TRANSFER_RULES.taxRate): number {
+    if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(rate) || rate <= 0) return 0;
+    return Math.max(1, Math.ceil(Math.floor(amount) * rate));
+}
+
+export interface HonorPointsLedgerEntry {
+    id: string;
+    at: number;
+    kind: 'transfer' | 'admin_grant';
+    actorId: string;
+    fromAccountId?: string | null;
+    toAccountId?: string | null;
+    grossAmount: number;
+    taxAmount: number;
+    netAmount: number;
+    note?: string | null;
+    actorName?: string | null;
+    fromName?: string | null;
+    toName?: string | null;
+}
+
+export interface HonorPointsLedgerResponse {
+    wallet: MemberPointsWallet;
+    transferRules: PointsTransferRules;
+    /** Newest first. */
+    entries: HonorPointsLedgerEntry[];
+}
+
+export interface TransferHonorPointsResponse {
+    success: boolean;
+    entry: HonorPointsLedgerEntry;
+    wallet: MemberPointsWallet;
+    recipientName: string;
+    transferRules: PointsTransferRules;
+}
+
+export interface AdminGrantHonorPointsResponse {
+    success: boolean;
+    grantedCount: number;
+    amount: number;
+    totalGranted: number;
+    targetAccountIds: string[];
+    entry: HonorPointsLedgerEntry;
 }
 
 export interface BadgeRaritySummary {
@@ -467,6 +601,8 @@ export interface MyHonorsResponse {
     shopItems: MyPointsShopItem[];
     myWorkshopItems?: PointsShopItemDef[];
     workshopRules?: WorkshopRulesSummary;
+    /** Absent on a server that cannot transfer points. */
+    transferRules?: PointsTransferRules;
     banners: MyHonorBannerItem[];
     bubbles?: MyHonorBubbleItem[];
     seasonalFrameSkins: string[];
@@ -1108,6 +1244,54 @@ export async function fetchAdminWorkshop(params?: {
     });
 }
 
+/** Every retained version the viewer may see, newest first. */
+export async function fetchWorkshopItemVersions(itemId: string): Promise<WorkshopItemVersionsResponse> {
+    return accountRequest<WorkshopItemVersionsResponse>(`/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/versions`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(15_000),
+    });
+}
+
+/** Publishes an old version again under the next version number. */
+export async function rollbackWorkshopItem(
+    itemId: string,
+    input: { targetVersion: number; changeNote?: string | null },
+): Promise<RollbackWorkshopItemResponse> {
+    return accountRequest<RollbackWorkshopItemResponse>(`/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/rollback`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal: AbortSignal.timeout(15_000),
+    });
+}
+
+export async function transferHonorPoints(
+    input: { recipientAccountId: string; amount: number; note?: string | null },
+): Promise<TransferHonorPointsResponse> {
+    return accountRequest<TransferHonorPointsResponse>('/v1/lmc/honors/points/transfer', {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal: AbortSignal.timeout(20_000),
+    });
+}
+
+export async function fetchHonorPointsLedger(): Promise<HonorPointsLedgerResponse> {
+    return accountRequest<HonorPointsLedgerResponse>('/v1/lmc/honors/points/ledger', {
+        method: 'GET',
+        signal: AbortSignal.timeout(15_000),
+    });
+}
+
+export async function adminGrantHonorPoints(
+    input: { grantAllActive?: boolean; accountIds?: string[]; amount: number; note?: string | null },
+): Promise<AdminGrantHonorPointsResponse> {
+    return accountRequest<AdminGrantHonorPointsResponse>('/v1/lmc/honors/admin/points/grant', {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal: AbortSignal.timeout(30_000),
+    });
+}
+
+/** `expectedUpdatedAt` names the exact submission that was looked at; a newer one makes the server refuse. */
 export async function adminReviewWorkshopItem(
     itemId: string,
     input: { decision: 'approve' | 'reject'; note?: string | null; expectedUpdatedAt?: number },

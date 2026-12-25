@@ -11,10 +11,11 @@ const state = vi.hoisted(() => ({
     config: { leaderboardEnabled: true, honorsEnabled: true, pointsShopEnabled: true, holidayFramesEnabled: true, feedbackBoardEnabled: true, communityPlazaEnabled: true },
 }));
 const workshop = vi.hoisted(() => ({ withdraw: vi.fn(), review: vi.fn(), refresh: vi.fn() }));
+const points = vi.hoisted(() => ({ toast: vi.fn(), versions: vi.fn(), rollback: vi.fn(), transfer: vi.fn(), ledger: vi.fn(), refreshDirectory: vi.fn(), store: { myHonors: null, directory: null } as any }));
 const spies = vi.hoisted(() => ({ show: vi.fn(), cheer: vi.fn(), patch: vi.fn(), buyTitle: vi.fn(), buyBanner: vi.fn(), buyBubble: vi.fn(), zoomImage: vi.fn(), picked: null as any }));
 
 vi.mock('react-native', () => ({
-    Image: 'Image', TextInput: 'TextInput', View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 390, height: 800 }),
+    ActivityIndicator: 'ActivityIndicator', Image: 'Image', TextInput: 'TextInput', View: 'View', ScrollView: 'ScrollView', Platform: { OS: 'web' }, useWindowDimensions: () => ({ width: 390, height: 800 }),
 }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: { dark: false, colors: { surface: 'white', surfaceHigh: 'gainsboro', divider: 'silver', text: 'black', textSecondary: 'gray', textDestructive: 'red' } } }),
@@ -34,10 +35,14 @@ vi.mock('@/sync/apiHonors', async (load) => ({
     resolveHonorBadgeMeta: (id: string) => ({ id, nameZh: id, nameEn: id, icon: 'ribbon', metal: 'gold' }),
     withdrawMyWorkshopItem: workshop.withdraw,
     adminReviewWorkshopItem: workshop.review,
+    fetchWorkshopItemVersions: points.versions,
+    rollbackWorkshopItem: points.rollback,
+    transferHonorPoints: points.transfer,
+    fetchHonorPointsLedger: points.ledger,
 }));
 vi.mock('../settings/settingsPrimitives', () => ({
     SettingsBadge: 'SettingsBadge', SettingsButton: 'SettingsButton', SettingsCard: 'SettingsCard',
-    useSettingsTokens: () => ({ theme: { colors: { text: 'black', textSecondary: 'gray' } }, tones: { danger: { fg: 'crimson' } }, radius: { control: 8 }, border: 'silver', inputBg: 'white' }),
+    useSettingsTokens: () => ({ theme: { colors: { text: 'black', textSecondary: 'gray' } }, tones: { danger: { fg: 'crimson' }, accent: { fg: 'navy', bg: 'aliceblue' }, success: { fg: 'green' } }, radius: { control: 8, pill: 999 }, border: 'silver', inputBg: 'white' }),
 }));
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn() }));
 vi.mock('../christmasSkinArt', () => ({ resolveSvgFactory: () => (tag: string, props: any, ...children: any[]) => React.createElement(tag, props, ...children) }));
@@ -50,7 +55,11 @@ vi.mock('@/sync/useMemberHonors', () => ({
     useMemberHonor: () => ({ member: state.member, directory: { viewer: { accountId: state.viewerId } }, communityConfig: state.config }),
     patchHonorDirectoryCheer: spies.patch,
     refreshMyHonors: workshop.refresh,
+    refreshHonorDirectory: points.refreshDirectory,
+    useHonorDirectory: () => points.store,
 }));
+vi.mock('../UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
+vi.mock('../Toast', () => ({ showToast: points.toast }));
 vi.mock('./shopImagePicker', () => ({ pickShopImage: async (done: (result: unknown) => void) => done(spies.picked) }));
 vi.mock('./MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
 vi.mock('../ChristmasAvatarFrame', () => ({ ChristmasAvatarFrame: 'ChristmasAvatarFrame' }));
@@ -81,7 +90,10 @@ import { MemberIdentityChip } from './MemberIdentityChip';
 import { MyWorkshopPanel, WorkshopReviewQueue, workshopRoyaltyTerms, workshopTotals } from './WorkshopPanels';
 import { honorCopy } from './honorCopy';
 import { MemberMiniProfileCard } from './MemberMiniProfileCard';
-import { ProfileHonorBlock } from './LeaderboardHonors';
+import { HonorNameBadge, ProfileBannerHeader, ProfileHonorBlock } from './LeaderboardHonors';
+import { giftProblem, parsePoints, pointsText, PointsTransferDialog, wasRefused } from './PointsTransfer';
+import { awaitsWorkshopReview, revisionInReview, VersionChip, withWorkshopSnapshot, WorkshopVersionsDialog } from './WorkshopVersions';
+import { computePointsTransferTax, DEFAULT_POINTS_TRANSFER_RULES } from '@/sync/apiHonors';
 
 const badge = (id: string, isRare = false) => ({ id, rarityPercent: isRare ? 8 : 60, isRare, note: undefined });
 const member = () => ({
@@ -233,7 +245,7 @@ describe('per-member custom banner', () => {
         state.member = { ...member(), equippedBannerId: 'banner:member_custom', equippedBannerAssetUrl: '/mine.png' };
         const card = render(React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }));
         expect(card.root.findByType('Image').props.source).toEqual({ uri: 'blob:/mine.png' });
-        const ladder = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false, compact: true }));
+        const ladder = render(React.createElement(ProfileBannerHeader, { accountId: 'a', name: 'Ann', level: 2, compact: true }));
         expect(ladder.root.findByType('Image').props.source).toEqual({ uri: 'blob:/mine.png' });
     });
 });
@@ -381,7 +393,7 @@ describe('HonorTitleBadge', () => {
         state.member = { ...member(), equippedTitle: { id: 'title:member_custom', zh: 'z', en: 'Keyboard bard' } };
         for (const [element, id] of [
             [React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }), 'member-mini-title'],
-            [React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false, compact: true }), 'leaderboard-honor-title'],
+            [React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false }), 'leaderboard-honor-title'],
         ] as const) {
             const tree = render(element);
             expect(byId(tree, id)[0].props.children).toBe('Keyboard bard');
@@ -716,15 +728,15 @@ describe('MemberMiniProfileCard', () => {
 describe('ProfileHonorBlock', () => {
     it('opens the shop or wardrobe in place on your own profile only', () => {
         const open = vi.fn();
-        const mine = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: true, compact: false, onOpenCommunity: open }));
+        const mine = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: true, onOpenCommunity: open }));
         act(() => byId(mine, 'leaderboard-honor-shop')[0].props.onPress());
         act(() => byId(mine, 'leaderboard-honor-customize')[0].props.onPress());
         expect(open.mock.calls).toEqual([['shop'], ['wardrobe']]);
-        const other = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false, compact: false, onOpenCommunity: open }));
+        const other = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false, onOpenCommunity: open }));
         expect(byId(other, 'leaderboard-honor-shop')).toHaveLength(0);
         expect(byId(other, 'leaderboard-honor-customize')).toHaveLength(0);
         state.config = { ...state.config, pointsShopEnabled: false };
-        const noShop = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: true, compact: false, onOpenCommunity: open }));
+        const noShop = render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: true, onOpenCommunity: open }));
         expect(byId(noShop, 'leaderboard-honor-shop')).toHaveLength(0);
         expect(byId(noShop, 'leaderboard-honor-customize')).toHaveLength(1);
         state.config = { ...state.config, pointsShopEnabled: true };
@@ -895,5 +907,336 @@ describe('Creative Workshop panels', () => {
             expect(byId(tree, 'workshop-approve-shop_item:ws_fox')[0].props.disabled).toBe(true);
             expect(byId(tree, 'workshop-reject-shop_item:ws_fox')[0].props.disabled).toBe(true);
         });
+    });
+});
+
+describe('ladder profile header and badges', () => {
+    const badge = (id: string) => ({ id, kind: 'special', unlockedAt: 1, rarityPercent: 10, isRare: true, note: `note ${id}` });
+    const pill = (props: object = {}) => byId(render(React.createElement(HonorNameBadge, { accountId: 'a', ...props })), 'leaderboard-featured-a');
+    const tiles = () => render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: false })).root.findAll((n: any) => typeof n.type !== 'string' && /^leaderboard-showcase-/.test(n.props.testID ?? '')).map((n: any) => n.props.testID);
+
+    it('shows a badge once: as a showcase tile when it is there, otherwise beside the name', () => {
+        state.member = { ...member(), featuredBadge: badge('hot'), showcaseBadges: [badge('hot'), badge('early'), badge('hot')] };
+        expect(pill({ unlessShowcased: true })).toHaveLength(0);
+        // The tile keeps its rarity and note, a repeat is dropped, and distinct badges all stay.
+        expect([...new Set(tiles())]).toEqual(['leaderboard-showcase-hot', 'leaderboard-showcase-early']);
+        expect(tiles()).toHaveLength(2);
+        // List rows and the podium have no showcase below them, so they keep the pill.
+        expect(pill().length).toBeGreaterThan(0);
+        state.member = { ...member(), featuredBadge: badge('hot'), showcaseBadges: [badge('early')] };
+        expect(pill({ unlessShowcased: true }).length).toBeGreaterThan(0);
+        // A fourth showcase badge is not drawn, so it cannot stand in for the pill.
+        state.member = { ...member(), featuredBadge: badge('d'), showcaseBadges: ['a', 'b', 'c', 'd'].map(badge) };
+        expect(pill({ unlessShowcased: true }).length).toBeGreaterThan(0);
+    });
+
+    it('stands the framed avatar on the banner, outside its clip', () => {
+        state.member = { ...member(), equippedBannerId: 'banner:shop_aurora', equippedFrameId: 'shop:frame_neko_ears' };
+        const tree = render(React.createElement(ProfileBannerHeader, { accountId: 'a', name: 'Ann', avatarUrl: '/a.png', level: 3, compact: false, trailing: React.createElement('Crest') }));
+        const avatar = tree.root.findByType('MemberAvatar');
+        expect(avatar.props).toMatchObject({ name: 'Ann', avatarUrl: '/a.png', frameId: 'shop:frame_neko_ears', size: 60 });
+        for (let node = avatar.parent; node; node = node.parent) expect(Object.assign({}, ...[node.props.style].flat(3).filter(Boolean)).overflow).not.toBe('hidden');
+        expect(tree.root.findAllByType('Crest')).toHaveLength(1);
+        // A tall pendant gets its reach as room: clear of the left edge and of the name underneath.
+        const row = (frameId: string) => { state.member = { ...state.member, equippedFrameId: frameId }; const header = render(React.createElement(ProfileBannerHeader, { accountId: 'a', name: 'Ann', level: 3, compact: false })); return header.root.findByType('MemberAvatar').parent.parent.parent.props.style; };
+        const pendant = illustratedPendantBox('shop:frame_qq_frog_slacking', 60);
+        const tall = row('shop:frame_qq_frog_slacking');
+        expect(tall.paddingLeft).toBeGreaterThanOrEqual(-pendant.left);
+        expect(tall.marginBottom + 16).toBeGreaterThanOrEqual(pendant.top + pendant.size - 60);
+        expect(row('off')).toMatchObject({ paddingLeft: 12, marginBottom: 0 });
+        // The honors below no longer repeat the banner.
+        expect(render(React.createElement(ProfileHonorBlock, { accountId: 'a', isMe: true })).root.findAllByType(ProfileBannerArt)).toHaveLength(0);
+        state.member = { ...member(), equippedBannerId: null };
+        expect(render(React.createElement(ProfileBannerHeader, { accountId: 'a', name: 'Ann', level: 3, compact: false })).toJSON()).toBeNull();
+    });
+});
+
+describe('PersonalCustomShop layout', () => {
+    const myHonors = { highestTierLevel: 2, wallet: { availablePoints: 9000, earnedPoints: 9000, spentPoints: 0 }, cosmetics: { frameId: 'auto', titleId: null, bannerId: null, bubbleId: null }, customSlots: { titleCost: 1000, bannerCost: 1000, bubbleCost: 1000, titleMinLen: 2, titleMaxLen: 6, customTitle: null, customBanner: null, customBubble: null } };
+    const layout = (width: number) => {
+        const tree = render(React.createElement(PersonalCustomShop, { kinds: ['title', 'banner', 'bubble'], width, myHonors, zh: false, run: vi.fn(), save: vi.fn(), avatar: { name: 'A' } } as any));
+        const style = (id: string) => Object.assign({}, ...[byId(tree, id)[0].props.style].flat(3).filter(Boolean));
+        return { tree, style, inside: (outer: string, inner: string) => byId(tree, outer)[0].findAll((n: any) => n.props.testID === inner && typeof n.type === 'string').length };
+    };
+
+    it('pairs title and banner in equal columns, and gives the bubble studio its own split row', () => {
+        const wide = layout(832);
+        expect(wide.style('community-personal-pair')).toMatchObject({ flexDirection: 'row', alignItems: 'stretch' });
+        for (const id of ['community-custom-title', 'community-custom-banner']) {
+            expect(wide.inside('community-personal-pair', id)).toBe(1);
+            expect(wide.style(id)).toMatchObject({ flexGrow: 1, flexBasis: 0 });
+        }
+        expect(wide.inside('community-personal-pair', 'personal-custom-bubble')).toBe(0);
+        const studio = byId(wide.tree, 'personal-custom-bubble-studio')[0];
+        expect(wide.style('personal-custom-bubble-studio').flexDirection).toBe('row');
+        const [controls, result] = studio.children;
+        const has = (node: any, id: string) => node.findAll((n: any) => n.props.testID === id && typeof n.type === 'string').length > 0;
+        expect([has(controls, 'personal-custom-bubble-tint-auto'), has(result, 'personal-custom-bubble-tint-auto')]).toEqual([true, false]);
+        for (const id of ['personal-custom-bubble-preview', 'personal-custom-bubble-buy']) expect([has(controls, id), has(result, id)]).toEqual([false, true]);
+    });
+
+    it('stacks everything below 720', () => {
+        for (const width of [0, 358, 719]) {
+            const narrow = layout(width);
+            expect(narrow.style('community-personal-pair').flexDirection).toBe('column');
+            expect(narrow.style('personal-custom-bubble-studio').flexDirection).toBeUndefined();
+        }
+        expect(layout(720).style('community-personal-pair').flexDirection).toBe('row');
+    });
+});
+
+describe('workshop versions', () => {
+    const snapshot = (id: string, extra: object = {}) => ({ nameZh: id, nameEn: id, descriptionZh: '', descriptionEn: '', badgeTextZh: null, badgeTextEn: null, rarityTag: 'common', assetUrl: `/${id}.png`, stickerAssetUrl: null, frameScale: 1.3, frameOffsetY: 0, ...extra });
+    const live = (extra: object = {}) => ({
+        id: 'shop_item:custom_fox', kind: 'frame', cost: 300, cosmeticId: 'shop:custom_frame_fox', source: 'workshop', reviewStatus: 'published', creatorName: 'Mika', updatedAt: 50, version: 2, versionCount: 2, ...snapshot('fox-live'), ...extra,
+    }) as any;
+    const revision = (extra: object = {}) => ({ ...snapshot('fox-new', { frameScale: 1.6 }), targetVersion: 3, submittedAt: 90, updatedAt: 99, changeNote: 'Softer ears', rolledBackFromVersion: null, reviewStatus: 'pending', rejectionNote: null, reviewedBy: null, reviewedAt: null, ...extra });
+    const entry = (version: number, extra: object = {}) => ({ version, createdAt: 1_766_000_000_000, actorId: 'maker', actorName: 'Mika', changeNote: null, rolledBackFromVersion: null, published: true, snapshot: snapshot(`fox-v${version}`), ...extra });
+    const history = (extra: object = {}) => ({ itemId: 'shop_item:custom_fox', currentVersion: 3, versionCount: 3, canEdit: true, canRollback: true, pendingRevision: null, versions: [entry(3, { rolledBackFromVersion: 1, changeNote: 'Back to the first' }), entry(2, { published: false }), entry(1)], ...extra });
+    const copy = honorCopy(false);
+    const text = (node: any) => [node.props.children].flat().join('');
+    const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const label = (tree: any, id: string) => byId(tree, id)[0].props.label;
+
+    beforeEach(() => {
+        points.store = { myHonors: { accountId: 'maker', canManage: false }, directory: null };
+        points.versions.mockResolvedValue(history());
+        points.rollback.mockResolvedValue({ success: true, currentVersion: 4, rolledBackFromVersion: 1, reviewRequired: false });
+        workshop.refresh.mockResolvedValue(null);
+        workshop.review.mockResolvedValue({ success: true });
+    });
+    const open = async (item = live(), onChanged = vi.fn()) => {
+        const tree = render(React.createElement(WorkshopVersionsDialog, { item, onChanged, onClose: vi.fn() }));
+        await settle();
+        return { tree, onChanged, press: (id: string) => act(async () => { await byId(tree, id)[0].props.onPress(); }) };
+    };
+
+    it('lists every version with its own artwork, author and note, newest first', async () => {
+        const { tree } = await open();
+        expect(points.versions).toHaveBeenCalledWith('shop_item:custom_fox');
+        const order = tree.root.findAll((n: any) => typeof n.type === 'string' && /^workshop-version-\d+$/.test(n.props.testID ?? '')).map((n: any) => n.props.testID);
+        expect(order).toEqual(['workshop-version-3', 'workshop-version-2', 'workshop-version-1']);
+        // Each row previews its snapshot, not what is live now.
+        expect(tree.root.findAllByType('MemberFramedAvatar').map((n: any) => n.props.previewOverride.assetUrl)).toEqual(['/fox-v3.png', '/fox-v2.png', '/fox-v1.png']);
+        expect(label(tree, 'workshop-version-label-3')).toBe('v3');
+        expect(label(tree, 'workshop-version-rolled-3')).toBe('Rolled back from v1');
+        expect(text(byId(tree, 'workshop-version-note-3')[0])).toBe('Back to the first');
+        expect(text(byId(tree, 'workshop-version-by-1')[0])).toMatch(/^Mika · .*2025/);
+        expect(byId(tree, 'workshop-version-draft-2')).toHaveLength(1);
+        expect(byId(tree, 'workshop-version-rollback-3')).toHaveLength(0);
+        expect(byId(tree, 'workshop-version-rollback-1')).toHaveLength(1);
+    });
+
+    it('rolls back in two steps, then refreshes everything that shows the item', async () => {
+        const { tree, press, onChanged } = await open();
+        await press('workshop-version-rollback-1');
+        expect(points.rollback).not.toHaveBeenCalled();
+        expect(label(tree, 'workshop-version-rollback-1')).toBe('Confirm roll back to v1');
+        await press('workshop-version-cancel-1');
+        expect(label(tree, 'workshop-version-rollback-1')).toBe('Roll back');
+        await press('workshop-version-rollback-1');
+        await press('workshop-version-rollback-1');
+        expect(points.rollback).toHaveBeenCalledWith('shop_item:custom_fox', { targetVersion: 1 });
+        expect(points.toast).toHaveBeenCalledWith('Rolled back. Now at v4', 'success');
+        expect(workshop.refresh).toHaveBeenCalled();
+        expect(points.refreshDirectory).toHaveBeenCalledWith(true);
+        expect(onChanged).toHaveBeenCalledTimes(1);
+        expect(points.versions).toHaveBeenCalledTimes(2);
+    });
+
+    it('says when a rollback needs review, and what it withdraws', async () => {
+        points.versions.mockResolvedValue(history({ pendingRevision: revision({ targetVersion: 4 }) }));
+        const mine = await open();
+        await mine.press('workshop-version-rollback-2');
+        const hint = text(byId(mine.tree, 'workshop-version-hint-2')[0]);
+        expect(hint).toContain('never approved');
+        expect(hint).toContain('v4, now in review, will be withdrawn');
+        points.rollback.mockResolvedValue({ success: true, currentVersion: 3, targetVersion: 4, rolledBackFromVersion: 2, reviewRequired: true });
+        await mine.press('workshop-version-rollback-2');
+        expect(points.toast).toHaveBeenCalledWith('Sent for review. It goes live once approved', 'success');
+        // An admin's rollback needs no review.
+        points.store = { myHonors: { accountId: 'boss', canManage: true }, directory: null };
+        const admin = await open();
+        await admin.press('workshop-version-rollback-2');
+        expect(text(byId(admin.tree, 'workshop-version-hint-2')[0])).not.toContain('never approved');
+    });
+
+    it('offers shoppers no rollback, and a retry when the list fails', async () => {
+        points.versions.mockResolvedValue(history({ canRollback: false }));
+        expect(byId((await open()).tree, 'workshop-version-rollback-1')).toHaveLength(0);
+        points.versions.mockRejectedValueOnce(new Error('offline'));
+        const failed = await open();
+        expect(text(byId(failed.tree, 'workshop-versions-error')[0])).toBe('offline');
+        await failed.press('workshop-versions-retry');
+        expect(byId(failed.tree, 'workshop-version-1')).toHaveLength(1);
+    });
+
+    it('knows what awaits review', () => {
+        expect(awaitsWorkshopReview(live())).toBe(false);
+        expect(awaitsWorkshopReview(live({ reviewStatus: 'pending' }))).toBe(true);
+        expect(awaitsWorkshopReview(live({ pendingRevision: revision() }))).toBe(true);
+        expect(awaitsWorkshopReview(live({ pendingRevision: revision({ reviewStatus: 'rejected' }) }))).toBe(false);
+        expect(awaitsWorkshopReview(live({ source: 'admin', reviewStatus: 'pending' }))).toBe(false);
+        expect(revisionInReview(live({ reviewStatus: 'rejected', pendingRevision: revision() }))).toBeNull();
+        // Nothing of the live artwork survives under a snapshot that has none.
+        const bare = withWorkshopSnapshot(live({ stickerAssetUrl: '/old.png', bubbleTint: 'rose' }), revision({ assetUrl: null }) as any);
+        expect(bare).toMatchObject({ id: 'shop_item:custom_fox', cost: 300, nameEn: 'fox-new', assetUrl: null, stickerAssetUrl: null, bubbleTint: null });
+    });
+
+    it('reviews an update by its new artwork and signs the decision with the revision time', async () => {
+        const run = vi.fn(async (action: () => Promise<unknown>) => { await action(); return true; });
+        const items = [live({ pendingRevision: revision() }), live({ id: 'shop_item:custom_owl', reviewStatus: 'pending', updatedAt: 70 })];
+        const tree = render(React.createElement(WorkshopReviewQueue, { items, busy: false, run, copy, zh: false, avatar: { name: 'A' } } as any));
+        const press = (id: string) => act(async () => { await byId(tree, id)[0].props.onPress(); });
+        expect(label(tree, 'workshop-review-update-shop_item:custom_fox')).toBe('Update v2 → v3');
+        expect(text(byId(tree, 'workshop-review-change-shop_item:custom_fox')[0])).toBe('What changed: Softer ears');
+        const card = byId(tree, 'workshop-review-shop_item:custom_fox')[0];
+        const previews = card.findAllByType('MemberFramedAvatar').map((n: any) => n.props.previewOverride);
+        expect(previews.length).toBeGreaterThan(0);
+        for (const preview of previews) expect(preview).toEqual({ assetUrl: '/fox-new.png', frameScale: 1.6, frameOffsetY: 0 });
+        expect(JSON.stringify(card.findAllByType('Text').map(text))).not.toContain('fox-live');
+        expect(byId(tree, 'workshop-review-update-shop_item:custom_owl')).toHaveLength(0);
+        await press('workshop-approve-shop_item:custom_fox');
+        expect(workshop.review).toHaveBeenLastCalledWith('shop_item:custom_fox', { decision: 'approve', expectedUpdatedAt: 99 });
+        await press('workshop-reject-shop_item:custom_fox');
+        await press('workshop-reject-shop_item:custom_fox');
+        expect(workshop.review).toHaveBeenLastCalledWith('shop_item:custom_fox', { decision: 'reject', expectedUpdatedAt: 99 });
+        await press('workshop-approve-shop_item:custom_owl');
+        expect(workshop.review).toHaveBeenLastCalledWith('shop_item:custom_owl', { decision: 'approve', expectedUpdatedAt: 70 });
+    });
+
+    it('keeps the live state clear in My Workshop while a new version waits or was rejected', () => {
+        const mount = (items: unknown[]) => render(React.createElement(MyWorkshopPanel, { myHonors: { highestTierLevel: 1, wallet: {}, myWorkshopItems: items }, copy, zh: false, run: vi.fn(), avatar: { name: 'A' } } as any));
+        const waiting = mount([live({ pendingRevision: revision() })]);
+        const id = 'shop_item:custom_fox';
+        expect(label(waiting, `community-my-workshop-status-${id}`)).toBe('Published');
+        expect(label(waiting, `community-my-workshop-version-${id}`)).toBe('v2');
+        expect(byId(waiting, `community-my-workshop-revision-${id}`)[0].props).toMatchObject({ tone: 'warning', label: 'v3 in review' });
+        act(() => byId(waiting, `community-my-workshop-versions-${id}`)[0].props.onPress());
+        expect(spies.show.mock.lastCall![0]).toMatchObject({ component: WorkshopVersionsDialog, props: { item: { id } } });
+        const refused = mount([live({ pendingRevision: revision({ reviewStatus: 'rejected', rejectionNote: 'Too dark' }) })]);
+        expect(byId(refused, `community-my-workshop-revision-${id}`)[0].props).toMatchObject({ tone: 'danger', label: 'v3 rejected' });
+        expect(text(byId(refused, `community-my-workshop-revision-note-${id}`)[0])).toBe('Reason: Too dark');
+        expect(label(refused, `community-my-workshop-status-${id}`)).toBe('Published');
+        const legacy = mount([live({ version: undefined })]);
+        expect(byId(legacy, `community-my-workshop-version-${id}`)).toHaveLength(0);
+        expect(byId(legacy, `community-my-workshop-versions-${id}`)).toHaveLength(0);
+    });
+
+    it('opens the history from the chip on a shop card', () => {
+        const chip = render(React.createElement(VersionChip, { item: live(), copy, zh: false, testID: 'chip' }));
+        expect(chip.root.findAllByType('Text').map(text)).toEqual(['v2 · Versions']);
+        act(() => byId(chip, 'chip')[0].props.onPress());
+        expect(spies.show.mock.lastCall![0].component).toBe(WorkshopVersionsDialog);
+        expect(render(React.createElement(VersionChip, { item: live({ version: 0 }), copy, zh: false, testID: 'chip' })).toJSON()).toBeNull();
+    });
+});
+
+describe('points transfer', () => {
+    const copy = honorCopy(false);
+    const text = (node: any) => [node.props.children].flat().join('');
+    const person = (accountId: string, displayName: string, dept: string) => ({ accountId, displayName, avatarUrl: null, department: { topDeptId: dept, topDeptName: dept }, highestTierLevel: 2, equippedFrameId: 'off' });
+    const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    beforeEach(() => {
+        points.store = {
+            myHonors: { accountId: 'me', wallet: { availablePoints: 450 }, transferRules: DEFAULT_POINTS_TRANSFER_RULES },
+            directory: { viewer: { accountId: 'me' }, members: { me: person('me', 'Me', 'Ops'), bo: person('bo', 'Bo', 'Design'), al: person('al', 'Al', 'Research') } },
+        };
+        points.ledger.mockResolvedValue({ wallet: {}, transferRules: DEFAULT_POINTS_TRANSFER_RULES, entries: [] });
+        points.transfer.mockResolvedValue({ success: true, recipientName: 'Bo', entry: { netAmount: 285 } });
+        workshop.refresh.mockResolvedValue(null);
+    });
+    const open = async () => {
+        const tree = render(React.createElement(PointsTransferDialog, { onClose: vi.fn() }));
+        await settle();
+        const node = (id: string) => byId(tree, id)[0];
+        return {
+            tree, node,
+            press: (id: string) => act(async () => { await node(id).props.onPress(); }),
+            type: (id: string, value: string) => act(async () => { node(id).props.onChangeText(value); }),
+            members: () => tree.root.findAll((n: any) => typeof n.type === 'string' && /^points-transfer-member-/.test(n.props.testID ?? '')).map((n: any) => n.props.testID.slice(23)),
+        };
+    };
+
+    it('takes the fee the way the server does', () => {
+        for (const [amount, tax] of [[20, 1], [21, 2], [100, 5], [101, 6], [300, 15], [50_000, 2500], [1, 1], [0, 0], [-5, 0], [Number.NaN, 0]]) expect(computePointsTransferTax(amount), String(amount)).toBe(tax);
+        expect([pointsText('1,000 pts', 6), pointsText('007', 6), pointsText('-12.5', 6), pointsText('99999999', 6), pointsText('', 6)]).toEqual(['1000', '7', '125', '999999', '']);
+        expect([parsePoints('300'), parsePoints(''), parsePoints('1e3')]).toEqual([300, 0, 0]);
+        const problem = (amount: number, available = 450) => giftProblem(amount, available, DEFAULT_POINTS_TRANSFER_RULES, copy);
+        expect([problem(0), problem(19), problem(20), problem(450), problem(451), problem(50_001, 99_999)]).toEqual([null, 'At least 20 points each time', null, null, '1 points short', 'At most 50000 points each time']);
+        expect([wasRefused({ status: 400 }), wasRefused({ status: 403 }), wasRefused({ status: 502 }), wasRefused({ status: 408 }), wasRefused(new Error('timeout')), wasRefused(null)]).toEqual([true, true, false, false, false, false]);
+    });
+
+    it('lists teammates without yourself, and finds them by name or department', async () => {
+        const ui = await open();
+        expect(ui.members()).toEqual(['al', 'bo']);
+        await ui.type('points-transfer-search', 'design');
+        expect(ui.members()).toEqual(['bo']);
+        await ui.type('points-transfer-search', 'zzz');
+        expect(ui.members()).toEqual([]);
+    });
+
+    it('previews the fee live and only sends a valid gift, after asking twice', async () => {
+        const ui = await open();
+        const send = () => ui.node('points-transfer-send').props;
+        expect(send().disabled).toBe(true);
+        await ui.type('points-transfer-amount', '300');
+        expect(text(ui.node('points-transfer-breakdown'))).toBe('You send 300 · 5% fee 15 · They get 285');
+        expect(send().disabled).toBe(true);
+        await ui.press('points-transfer-member-bo');
+        expect(send().disabled).toBe(false);
+        for (const bad of ['19', '451']) {
+            await ui.type('points-transfer-amount', bad);
+            expect(send().disabled).toBe(true);
+            expect(ui.node('points-transfer-problem')).toBeDefined();
+        }
+        expect(ui.node('points-transfer-quick-500').props.disabled).toBe(true);
+        await ui.press('points-transfer-quick-300');
+        await ui.type('points-transfer-note', '  Thanks!  ');
+        await ui.press('points-transfer-send');
+        expect(points.transfer).not.toHaveBeenCalled();
+        expect(send().label).toBe('Confirm: 300 pts to Bo');
+        // Changing the draft asks again.
+        await ui.type('points-transfer-amount', '100');
+        expect(send().label).toBe('Gift');
+        await ui.press('points-transfer-quick-300');
+        await ui.press('points-transfer-send');
+        await ui.press('points-transfer-send');
+        expect(points.transfer.mock.calls).toEqual([[{ recipientAccountId: 'bo', amount: 300, note: 'Thanks!' }]]);
+        expect(points.toast).toHaveBeenCalledWith('Sent. Bo received 285 pts', 'success');
+        expect(workshop.refresh).toHaveBeenCalledTimes(2);
+        expect(points.ledger).toHaveBeenCalledTimes(2);
+        expect(ui.node('points-transfer-amount').props.value).toBe('');
+    });
+
+    it('repeats a refusal, but never calls a lost answer a failure', async () => {
+        const attempt = async (cause: unknown) => {
+            points.transfer.mockRejectedValueOnce(cause);
+            const ui = await open();
+            await ui.press('points-transfer-member-bo');
+            await ui.type('points-transfer-amount', '100');
+            await ui.press('points-transfer-send');
+            await ui.press('points-transfer-send');
+            return text(ui.node('points-transfer-error'));
+        };
+        expect(await attempt(Object.assign(new Error('Not enough points'), { status: 400 }))).toBe('Not enough points');
+        expect(await attempt(new Error('timeout'))).toContain('may already have been sent');
+        expect(await attempt(Object.assign(new Error('Bad gateway'), { status: 502 }))).toContain('may already have been sent');
+    });
+
+    it('shows gifts both ways and grants in the recent activity', async () => {
+        const row = (id: string, extra: object) => ({ id, at: 1_766_000_000_000, actorId: 'x', grossAmount: 100, taxAmount: 5, netAmount: 95, ...extra });
+        points.ledger.mockResolvedValue({ entries: [
+            row('out', { kind: 'transfer', fromAccountId: 'me', toAccountId: 'bo', toName: 'Bo', note: 'Thanks' }),
+            row('in', { kind: 'transfer', fromAccountId: 'al', toAccountId: 'me', fromName: 'Al' }),
+            row('grant', { kind: 'admin_grant', grossAmount: 500, taxAmount: 0, netAmount: 500 }),
+        ] });
+        const ui = await open();
+        const line = (id: string) => ui.node(`points-ledger-${id}`).findAllByType('Text').map(text).join(' | ');
+        expect(line('out')).toMatch(/^To Bo \| .*5 fee included · Thanks \| −100$/);
+        expect(line('in')).toMatch(/^From Al \| .* \| \+95$/);
+        expect(line('in')).not.toContain('fee');
+        expect(line('grant')).toMatch(/^Granted by admins \| .* \| \+500$/);
     });
 });

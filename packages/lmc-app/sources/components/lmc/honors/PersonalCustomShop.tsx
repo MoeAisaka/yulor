@@ -29,14 +29,23 @@ interface CardProps {
     /** Another purchase or save is running. */
     locked: boolean;
     onBusy: (busy: boolean) => void;
+    /** Two columns: the pair side by side, the bubble studio split in two. */
+    wide: boolean;
 }
+
+/** From this width the studio lays out in two columns. */
+export const PERSONAL_WIDE = 720;
+/** Both cards of the pair keep their picture in a stage of this height, so their text starts level. */
+const PREVIEW_STAGE = 160;
 
 /**
  * The two personal slots at the top of the points shop: a title in the member's own words and a
  * card background from their own picture. Each holds one entry; buying again replaces it.
  */
-export function PersonalCustomShop({ kinds, myHonors, zh, run, save, avatar }: {
+export function PersonalCustomShop({ kinds, width = 0, myHonors, zh, run, save, avatar }: {
     kinds: readonly PersonalCustomKind[];
+    /** Room for the cards; 0 until it has been measured, which stacks them. */
+    width?: number;
     myHonors: MyHonorsResponse;
     zh: boolean;
     run: Run;
@@ -47,16 +56,21 @@ export function PersonalCustomShop({ kinds, myHonors, zh, run, save, avatar }: {
     const copy = honorCopy(zh);
     const [busy, setBusy] = React.useState(false);
     if (!myHonors.customSlots || kinds.length === 0) return null;
-    const shared = { myHonors, copy, run, save, locked: busy, onBusy: setBusy };
+    const wide = width >= PERSONAL_WIDE;
+    const shared = { myHonors, copy, run, save, locked: busy, onBusy: setBusy, wide };
+    const pair = [
+        kinds.includes('title') ? <CustomTitleCard key="title" {...shared} /> : null,
+        kinds.includes('banner') ? <CustomBannerCard key="banner" {...shared} avatar={avatar} /> : null,
+    ].filter(Boolean);
     return (
         <View testID="community-personal-custom" style={{ gap: 8 }}>
             <View style={{ gap: 2 }}>
                 <Text accessibilityRole="header" style={{ fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default('semiBold') }}>{copy.personalCustom}</Text>
                 <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{copy.personalCustomHint}</Text>
             </View>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-                {kinds.includes('title') ? <CustomTitleCard {...shared} /> : null}
-                {kinds.includes('banner') ? <CustomBannerCard {...shared} avatar={avatar} /> : null}
+            <View style={{ gap: 10 }}>
+                {/* The two small cards share a row at equal height; the studio, twice their size, has its own. */}
+                {pair.length > 0 ? <View testID="community-personal-pair" style={{ flexDirection: wide ? 'row' : 'column', alignItems: 'stretch', gap: 10 }}>{pair}</View> : null}
                 {kinds.includes('bubble') ? <CustomBubbleCard {...shared} /> : null}
             </View>
         </View>
@@ -75,12 +89,12 @@ function useCardTokens() {
     };
 }
 
-function Shell({ testID, equipped, preview, children }: { testID: string; equipped: boolean; preview: React.ReactNode; children: React.ReactNode }) {
+function Shell({ testID, equipped, preview, children, wide = false }: { testID: string; equipped: boolean; wide?: boolean; preview: React.ReactNode; children: React.ReactNode }) {
     const { theme, colors } = useCardTokens();
     return (
         <View
             testID={testID}
-            style={{ flexGrow: 1, flexShrink: 1, flexBasis: 300, minWidth: 0, borderRadius: 14, borderWidth: 1, borderColor: equipped ? colors.brand : theme.colors.divider, backgroundColor: theme.colors.surface, overflow: 'hidden' }}
+            style={{ ...(wide ? { flexGrow: 1, flexShrink: 1, flexBasis: 0 } : null), minWidth: 0, borderRadius: 14, borderWidth: 1, borderColor: equipped ? colors.brand : theme.colors.divider, backgroundColor: theme.colors.surface, overflow: 'hidden' }}
         >
             {preview}
             <View style={{ flex: 1, gap: 8, padding: 12 }}>{children}</View>
@@ -195,7 +209,7 @@ function Purchase({ id, cost, available, ready, replaces, locked, copy, onConfir
     );
 }
 
-function CustomTitleCard({ myHonors, copy, run, save, locked, onBusy }: CardProps) {
+function CustomTitleCard({ myHonors, copy, run, save, locked, onBusy, wide }: CardProps) {
     const { theme, tint, meta, text } = useCardTokens();
     const slots = myHonors.customSlots!;
     const current = slots.customTitle?.text ?? '';
@@ -220,9 +234,10 @@ function CustomTitleCard({ myHonors, copy, run, save, locked, onBusy }: CardProp
     return (
         <Shell
             testID="community-custom-title"
+            wide={wide}
             equipped={equipped}
             preview={(
-                <View style={{ height: 96, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, backgroundColor: tint.bg }}>
+                <View style={{ height: wide ? PREVIEW_STAGE : 96, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, backgroundColor: tint.bg }}>
                     <HonorTitleBadge titleId={CUSTOM_MEMBER_TITLE_ID} label={shown} size="md" faded={!cleaned && !current} centered wrap testID="community-custom-title-preview" />
                 </View>
             )}
@@ -272,8 +287,8 @@ function CustomTitleCard({ myHonors, copy, run, save, locked, onBusy }: CardProp
     );
 }
 
-function CustomBannerCard({ myHonors, copy, run, save, locked, onBusy, avatar }: CardProps & { avatar: { name: string; avatarUrl?: string | null } }) {
-    const { theme, meta } = useCardTokens();
+function CustomBannerCard({ myHonors, copy, run, save, locked, onBusy, wide, avatar }: CardProps & { avatar: { name: string; avatarUrl?: string | null } }) {
+    const { theme, tint, meta } = useCardTokens();
     const slots = myHonors.customSlots!;
     const currentUrl = slots.customBanner?.assetUrl ?? null;
     const [image, setImage] = React.useState<PickedShopImage | null>(null);
@@ -305,9 +320,10 @@ function CustomBannerCard({ myHonors, copy, run, save, locked, onBusy, avatar }:
     return (
         <Shell
             testID="community-custom-banner"
+            wide={wide}
             equipped={equipped}
             preview={(
-                <View style={{ alignItems: 'center', paddingTop: 12, paddingHorizontal: 12 }}>
+                <View style={{ alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, ...(wide ? { height: PREVIEW_STAGE, backgroundColor: tint.bg } : { paddingTop: 12 }) }}>
                     <View testID="community-custom-banner-preview" style={{ width: 360, maxWidth: '100%', borderRadius: 14, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: theme.colors.surface, overflow: 'hidden' }}>
                         <ProfileBannerArt
                             bannerId={CUSTOM_MEMBER_BANNER_ID}
@@ -354,7 +370,7 @@ function CustomBannerCard({ myHonors, copy, run, save, locked, onBusy, avatar }:
     );
 }
 
-function CustomBubbleCard({ myHonors, copy, run, save, locked, onBusy }: CardProps) {
+function CustomBubbleCard({ myHonors, copy, run, save, locked, onBusy, wide }: CardProps) {
     const slots = myHonors.customSlots!;
     const current = slots.customBubble ?? null;
     const existing = current ? { assetUrl: current.assetUrl, stickerAssetUrl: current.stickerAssetUrl, tint: current.tint, scrim: current.scrim } : null;
@@ -384,11 +400,8 @@ function CustomBubbleCard({ myHonors, copy, run, save, locked, onBusy }: CardPro
         if (done) setDraft((prev) => ({ ...prev, background: null, sticker: null, keepBackground: true, keepSticker: true }));
     });
 
-    return (
-        <Shell testID="personal-custom-bubble" equipped={equipped} preview={null}>
-            <Header name={copy.customBubbleName} description={copy.customBubbleDesc} cost={copy.cost(cost)} state={current ? (equipped ? copy.equipped : copy.owned) : null} />
-            <BubbleStudioFields idPrefix="personal-custom-bubble" draft={draft} onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))} existing={existing} copy={copy} disabled={locked} />
-            <View style={{ flex: 1 }} />
+    const checkout = (
+        <>
             <Purchase id="personal-custom-bubble" cost={cost} available={myHonors.wallet.availablePoints} ready={art.any && art.changed} replaces={Boolean(current)} locked={locked} copy={copy} onConfirm={buy} />
             {current ? (
                 <View style={{ flexDirection: 'row' }}>
@@ -401,6 +414,12 @@ function CustomBubbleCard({ myHonors, copy, run, save, locked, onBusy }: CardPro
                     />
                 </View>
             ) : null}
+        </>
+    );
+    return (
+        <Shell testID="personal-custom-bubble" equipped={equipped} preview={null}>
+            <Header name={copy.customBubbleName} description={copy.customBubbleDesc} cost={copy.cost(cost)} state={current ? (equipped ? copy.equipped : copy.owned) : null} />
+            <BubbleStudioFields idPrefix="personal-custom-bubble" draft={draft} onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))} existing={existing} copy={copy} disabled={locked} split={wide} footer={checkout} />
         </Shell>
     );
 }

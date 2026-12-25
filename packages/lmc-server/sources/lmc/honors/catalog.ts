@@ -107,6 +107,7 @@ export const STANDARD_SHOP_BUBBLE_COST = 500;
 export const WORKSHOP_ROYALTY_RATE = 0.2;
 export const WORKSHOP_MAX_ITEMS_PER_CREATOR = 200;
 export const WORKSHOP_MAX_PENDING_PER_CREATOR = 200;
+export const WORKSHOP_MAX_VERSION_HISTORY = 20;
 export const MAX_WORKSHOP_SHOP_ITEMS = 2000;
 export const MAX_ADMIN_CUSTOM_SHOP_ITEMS = 120;
 export const WORKSHOP_TITLE_MIN_LEN = 2;
@@ -114,6 +115,18 @@ export const WORKSHOP_TITLE_MAX_LEN = 6;
 export const WORKSHOP_REVIEW_STATUSES = ['pending', 'published', 'rejected'] as const;
 export type WorkshopReviewStatus = (typeof WORKSHOP_REVIEW_STATUSES)[number];
 export type CustomShopItemSource = 'admin' | 'workshop';
+
+/** Member-to-member spendable points transfer rules (Web/Device only; never alters leaderboard score). */
+export const POINTS_TRANSFER_MIN_AMOUNT = 20;
+export const POINTS_TRANSFER_MAX_AMOUNT = 50_000;
+export const POINTS_TRANSFER_TAX_RATE = 0.05;
+export const ADMIN_POINTS_GRANT_MAX_AMOUNT = 100_000;
+
+/** Deflationary 5% transfer tax (at least 1 pt so circular transfers strictly burn points). */
+export function computePointsTransferTax(amount: number, rate = POINTS_TRANSFER_TAX_RATE): number {
+    if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(rate) || rate <= 0) return 0;
+    return Math.max(1, Math.ceil(Math.floor(amount) * rate));
+}
 
 /** Unified price enforced for every Creative Workshop submission. */
 export function workshopItemCostForKind(kind: PointsShopItemKind): number {
@@ -544,6 +557,47 @@ export const HONOR_FRAMES: ReadonlyArray<HonorFrameDef> = [
 
 export type PointsShopItemKind = 'frame' | 'title' | 'banner' | 'bubble';
 
+export interface WorkshopRevisionSnapshotView {
+    nameZh: string;
+    nameEn: string;
+    descriptionZh: string;
+    descriptionEn: string;
+    titleZh?: string;
+    titleEn?: string;
+    badgeTextZh: string | null;
+    badgeTextEn: string | null;
+    rarityTag: ShopRarityTag;
+    assetUrl: string | null;
+    stickerAssetUrl?: string | null;
+    frameScale: number;
+    frameOffsetY: number;
+    bubbleTint?: BubbleAccentTint;
+    bubbleScrim?: number;
+}
+
+export interface WorkshopPendingRevisionView extends WorkshopRevisionSnapshotView {
+    targetVersion: number;
+    submittedAt: number;
+    updatedAt: number;
+    changeNote: string | null;
+    rolledBackFromVersion: number | null;
+    reviewStatus: 'pending' | 'rejected';
+    rejectionNote: string | null;
+    reviewedBy: string | null;
+    reviewedAt: number | null;
+}
+
+export interface WorkshopVersionView {
+    version: number;
+    createdAt: number;
+    actorId: string;
+    actorName?: string | null;
+    changeNote: string | null;
+    rolledBackFromVersion: number | null;
+    published: boolean;
+    snapshot: WorkshopRevisionSnapshotView;
+}
+
 export interface PointsShopItemDef {
     id: string;
     kind: PointsShopItemKind;
@@ -567,6 +621,16 @@ export interface PointsShopItemDef {
     reviewStatus?: WorkshopReviewStatus;
     /** Optional admin rejection reason shown to the creator when `reviewStatus === 'rejected'`. */
     rejectionNote?: string | null;
+    /** Monotonic version number for Creative Workshop items (starts at 1; lazily bootstrapped for legacy items). */
+    version?: number;
+    /** Visible version history count (all retained versions for creator/admin, published versions only for shoppers). */
+    versionCount?: number;
+    /** Latest visible change note. */
+    latestChangeNote?: string | null;
+    /** True when a published workshop item currently has an unapproved or rejected newer revision queued for review (creator/admin only). */
+    hasPendingRevision?: boolean;
+    /** Pending/rejected newer revision queued on top of a live published workshop item (creator/admin only). */
+    pendingRevision?: WorkshopPendingRevisionView | null;
     /** Creator royalty rate (0.2 for workshop items, 0 otherwise). */
     royaltyRate?: number;
     /** Creator spendable points earned per paid teammate redemption (60 or 100 for workshop items). */

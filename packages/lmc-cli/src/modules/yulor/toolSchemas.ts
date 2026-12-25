@@ -439,13 +439,17 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         inputSchema: manageFeedbackSchema,
     },
     manage_shop_workshop: {
-        title: 'Points Shop Creative Workshop (Publish Cosmetics & Track 20% Creator Royalties)',
-        description: 'Publish original avatar frames, profile banners, chat bubbles, or short titles to the Yulor Points Shop Creative Workshop, track review status & 20% creator royalty earnings (spendable shop points only; never alters leaderboard ranking), withdraw/unlist creations, read exact canvas geometry & safe-zone specs (`action: "guide"` — ALWAYS call before drawing artwork!), or (admin only, read-only) list pending workshop submissions (`action: "admin_list"`). Final admin approval/rejection stays strictly Web-only in Yulor Community settings. Pass local PNG/WebP/GIF/JPEG file paths via `image_path` / `sticker_path` so the CLI validates and uploads bytes directly.',
+        title: 'Points Shop Creative Workshop (Publish Cosmetics, Versioning & 20% Royalties)',
+        description: 'Publish original avatar frames, profile banners, chat bubbles, or short titles to the Yulor Points Shop Creative Workshop, iterate published or draft creations with Marketplace-style version history & monotonic rollback (`action: "versions"` / `"rollback"`), track review status & 20% creator royalty earnings (spendable shop points only; never alters leaderboard ranking), withdraw/unlist creations, read exact canvas geometry & safe-zone specs (`action: "guide"` — ALWAYS call before drawing artwork!), or (admin only, read-only) list pending workshop submissions (`action: "admin_list"`). Final admin approval/rejection stays strictly Web-only in Yulor Community settings. Pass local PNG/WebP/GIF/JPEG file paths via `image_path` / `sticker_path` so the CLI validates and uploads bytes directly.',
         inputSchema: {
-            action: z.enum(['guide', 'list_workshop', 'list_mine', 'submit', 'update', 'withdraw', 'admin_list'])
-                .describe('Operation: guide (authoritative server pricing/limits, exact canvas sizes, avatar-hole math & banner/bubble safe zones — call first!), list_workshop (browse published community cosmetics), list_mine (own submissions, sales & royalty wallet), submit (new submission -> pending admin review), update (edit & resubmit own pending/rejected item), withdraw (delete unpublished/0-sale item or unlist sold item), admin_list (admin read-only moderation queue).'),
+            action: z.enum(['guide', 'list_workshop', 'list_mine', 'submit', 'update', 'versions', 'rollback', 'withdraw', 'admin_list'])
+                .describe('Operation: guide (authoritative server pricing/limits, versioning rules, exact canvas sizes, avatar-hole math & banner/bubble safe zones — call first!), list_workshop (browse published community cosmetics), list_mine (own submissions, version state, sales & royalty wallet), submit (new submission -> v1 pending admin review), update (edit draft -> bump version, OR submit a new version revision for an already-published item while keeping the live version intact until approved), versions (list version history & any pending revision), rollback (monotonically roll back to a previous version), withdraw (delete unpublished/0-sale item or unlist sold item), admin_list (admin read-only moderation queue).'),
             item_id: z.string().min(1).max(80).optional()
-                .describe('Target workshop item ID (`shop_item:custom_*`) for update or withdraw.'),
+                .describe('Target workshop item ID (`shop_item:custom_*`) for update, versions, rollback, or withdraw.'),
+            target_version: z.number().int().min(1).max(10_000).optional()
+                .describe('Target historical version integer to roll back to (required for action="rollback").'),
+            change_note: z.string().max(160).optional()
+                .describe('Optional short version changelog note for submit, update, or rollback (max 160 chars).'),
             kind: z.enum(['frame', 'banner', 'title', 'bubble']).optional()
                 .describe('Cosmetic kind (required for submit; optional filter for list_workshop / admin_list). Unified pricing: frame/banner/title = 300 pts (60 pt royalty/sale), bubble = 500 pts (100 pt royalty/sale).'),
             status: z.enum(['pending', 'published', 'rejected']).optional()

@@ -28,6 +28,7 @@ import { ProfileBannerArt } from '../honors/ProfileBannerArt';
 import { ShopItemPreview } from '../honors/ShopItemPreview';
 import { ShopRarityPill } from '../honors/ShopRarityPill';
 import { WorkshopReviewQueue } from '../honors/WorkshopPanels';
+import { awaitsWorkshopReview, openWorkshopVersions, VersionBadge, workshopVersionOf } from '../honors/WorkshopVersions';
 import { Field, Input, Option } from './AdminSpecialMedalsSection';
 import { useOwnTierAvatar } from './holidayFrameState';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from './settingsPrimitives';
@@ -74,10 +75,10 @@ export function AdminCustomShopSection() {
     }, [load]);
 
     const own = useOwnTierAvatar();
-    // A member submission waits in the review queue; it joins the list below once decided.
-    const isPending = (item: AdminShopItemView) => item.source === 'workshop' && item.reviewStatus === 'pending';
-    const pending = data?.items.filter(isPending) ?? [];
-    const custom = data?.items.filter((item) => (item.custom || item.source === 'workshop') && !isPending(item)) ?? [];
+    // A first submission lives only in the review queue until it is decided. A new version of a live
+    // item is queued too, while the live item itself stays in the list below.
+    const pending = data?.items.filter(awaitsWorkshopReview) ?? [];
+    const custom = data?.items.filter((item) => (item.custom || item.source === 'workshop') && !(item.source === 'workshop' && item.reviewStatus === 'pending')) ?? [];
     const builtin = data?.items.filter((item) => !item.custom && item.source !== 'workshop') ?? [];
     const hidden = new Set(data?.hiddenBuiltinIds ?? []);
     const close = () => setEditing(null);
@@ -157,6 +158,7 @@ function CustomItemRow({ item, busy, run, copy, zh, onEdit }: { item: AdminShopI
                         <ShopRarityPill item={item} zh={zh} />
                         {item.hidden ? <SettingsBadge label={copy.hidden} /> : null}
                         {workshop ? <SettingsBadge testID={`shop-workshop-badge-${item.id}`} icon="color-palette-outline" label={copy.shopWorkshop} /> : null}
+                        {workshop ? <VersionBadge item={item} copy={copy} testID={`shop-workshop-version-${item.id}`} /> : null}
                         {workshop && item.reviewStatus === 'rejected' ? <SettingsBadge tone="danger" label={copy.workshopStatus.rejected} /> : null}
                     </View>
                     <Text numberOfLines={2} style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>
@@ -174,6 +176,9 @@ function CustomItemRow({ item, busy, run, copy, zh, onEdit }: { item: AdminShopI
             ) : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                 {!workshop ? <SettingsButton testID={`shop-edit-${item.id}`} size="sm" label={copy.edit} disabled={busy} onPress={onEdit} /> : null}
+                {workshop && workshopVersionOf(item) !== null ? (
+                    <SettingsButton testID={`shop-versions-${item.id}`} size="sm" label={copy.versions} disabled={busy} onPress={() => openWorkshopVersions(item, () => { void run(async () => undefined); })} />
+                ) : null}
                 {(!workshop || item.reviewStatus === 'published') ? (
                     <SettingsButton testID={`shop-toggle-${item.id}`} size="sm" label={item.hidden ? copy.show : copy.hide} disabled={busy} onPress={() => { void run(() => adminUpdateCustomShopItem(item.id, { hidden: !item.hidden })); }} />
                 ) : null}

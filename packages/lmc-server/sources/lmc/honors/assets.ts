@@ -136,6 +136,27 @@ export function writeShopAssetFile(input: {
     };
 }
 
+export function existsShopAssetFile(fileName: string | null | undefined): boolean {
+    if (!fileName || !SAFE_SHOP_ASSET_NAME_RE.test(fileName) || basename(fileName) !== fileName) return false;
+    if (!mimeForShopAssetFileName(fileName)) return false;
+    const dir = shopAssetsRootPath();
+    if (!existsSync(dir)) return false;
+    let realRoot: string;
+    try {
+        realRoot = realpathSync(dir);
+    } catch {
+        return false;
+    }
+    const candidate = join(realRoot, fileName);
+    if (!existsSync(candidate)) return false;
+    try {
+        const resolved = realpathSync(candidate);
+        return resolved.startsWith(`${realRoot}${sep}`) && statSync(resolved).isFile();
+    } catch {
+        return false;
+    }
+}
+
 export function readShopAssetFile(fileName: string): { data: Buffer; mimeType: ShopAssetMime } | null {
     if (!SAFE_SHOP_ASSET_NAME_RE.test(fileName) || basename(fileName) !== fileName) return null;
     const mimeType = mimeForShopAssetFileName(fileName);

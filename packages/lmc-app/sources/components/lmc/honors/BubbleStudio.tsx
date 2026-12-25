@@ -62,12 +62,12 @@ function Small({ testID, label, icon, onPress, disabled, selected }: { testID: s
 }
 
 /** Both themes side by side on their own page colors, so readability is judged before saving. */
-export function BubbleDualPreview({ preview, text, testID }: { preview: BubblePreviewOverride; text: string; testID?: string }) {
+export function BubbleDualPreview({ preview, text, testID, fill = false }: { preview: BubblePreviewOverride; text: string; testID?: string; /** Takes the height that is left. */ fill?: boolean }) {
     const { theme } = useUnistyles();
     return (
-        <View testID={testID} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        <View testID={testID} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, ...(fill ? { flexGrow: 1, minHeight: 120, alignContent: 'stretch' } : null) }}>
             {(['light', 'dark'] as const).map((scheme) => (
-                <View key={scheme} style={{ flexGrow: 1, flexBasis: 150, minWidth: 0, alignItems: 'flex-end', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: BUBBLE_PREVIEW_CANVAS[scheme] }}>
+                <View key={scheme} style={{ flexGrow: 1, flexBasis: 150, minWidth: 0, alignItems: 'flex-end', justifyContent: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: BUBBLE_PREVIEW_CANVAS[scheme] }}>
                     <UserMessageBubbleShell testID={testID ? `${testID}-${scheme}` : undefined} previewOverride={preview} forceScheme={scheme} style={{ maxWidth: '100%', borderRadius: 14, borderWidth: 1, overflow: 'hidden', paddingHorizontal: 12, paddingVertical: 8 }}>
                         <Text style={{ fontSize: 13, lineHeight: 18, color: BUBBLE_TINT_PALETTES[preview.tint ?? 'auto'][scheme].proseText, ...Typography.default() }}>{text}</Text>
                     </UserMessageBubbleShell>
@@ -81,13 +81,17 @@ export function BubbleDualPreview({ preview, text, testID }: { preview: BubblePr
  * The controls of a custom bubble: background and corner sticker uploads, keep-or-clear for what
  * is already saved, tint, scrim strength, and a live light and dark preview.
  */
-export function BubbleStudioFields({ idPrefix, draft, onChange, existing, copy, disabled = false }: {
+export function BubbleStudioFields({ idPrefix, draft, onChange, existing, copy, disabled = false, split = false, footer }: {
     idPrefix: string;
     draft: BubbleDraft;
     onChange: (patch: Partial<BubbleDraft>) => void;
     existing?: BubbleExisting | null;
     copy: HonorCopy;
     disabled?: boolean;
+    /** Controls on the left, preview and `footer` on the right. */
+    split?: boolean;
+    /** What the draft leads to, such as the buy button; it stays with the preview. */
+    footer?: React.ReactNode;
 }) {
     const { theme } = useUnistyles();
     const [problem, setProblem] = React.useState<ShopImageProblem | null>(null);
@@ -121,7 +125,8 @@ export function BubbleStudioFields({ idPrefix, draft, onChange, existing, copy, 
         </View>
     );
     return (
-        <View testID={`${idPrefix}-studio`} style={{ gap: 8 }}>
+        <View testID={`${idPrefix}-studio`} style={split ? { flexDirection: 'row', alignItems: 'stretch', gap: 20 } : { gap: 8 }}>
+            <View style={{ ...(split ? { flex: 1 } : null), minWidth: 0, gap: 8 }}>
             {slot('background', copy.bubbleBackground, 'keepBackground', copy.keepBackground, copy.clearBackground, Boolean(existing?.assetUrl))}
             {slot('sticker', copy.bubbleSticker, 'keepSticker', copy.keepSticker, copy.clearSticker, Boolean(existing?.stickerAssetUrl))}
             <Text style={meta}>{copy.imageHintBubble}</Text>
@@ -153,7 +158,11 @@ export function BubbleStudioFields({ idPrefix, draft, onChange, existing, copy, 
                 <Small testID={`${idPrefix}-scrim-more`} label="+" disabled={disabled || draft.scrim >= MAX_BUBBLE_SCRIM} onPress={() => onChange({ scrim: stepScrim(draft.scrim, 0.05) })} />
                 <Text testID={`${idPrefix}-scrim-value`} style={{ ...meta, color: theme.colors.text, fontVariant: ['tabular-nums'], minWidth: 34, textAlign: 'right' }}>{`${Math.round(draft.scrim * 100)}%`}</Text>
             </View>
-            <BubbleDualPreview testID={`${idPrefix}-preview`} preview={preview} text={copy.bubbleSample} />
+            </View>
+            <View style={{ ...(split ? { flex: 1 } : null), minWidth: 0, gap: split ? 12 : 8 }}>
+                <BubbleDualPreview testID={`${idPrefix}-preview`} preview={preview} text={copy.bubbleSample} fill={split} />
+                {footer}
+            </View>
         </View>
     );
 }

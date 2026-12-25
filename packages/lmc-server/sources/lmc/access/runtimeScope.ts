@@ -213,7 +213,9 @@ export async function allowsRuntimeHttp(
 
     if (method === 'GET' && (pathname === '/v1/lmc/feedback' || pathname === '/v1/lmc/feedback/summary' || /^\/v1\/lmc\/feedback\/attachments\/[A-Za-z0-9_-]{8,64}\.(png|jpg|webp)$/.test(pathname) || /^\/v1\/lmc\/honors\/assets\/[a-f0-9]{24,64}\.(png|webp|gif|jpg)$/.test(pathname))) return true;
     if (method === 'GET' && (pathname === '/v1/lmc/honors/workshop' || pathname === '/v1/lmc/honors/workshop/mine' || pathname === '/v1/lmc/honors/admin/workshop')) return true;
+    if (method === 'GET' && /^\/v1\/lmc\/honors\/workshop\/items\/shop_item(?::|%3A)custom_[a-z0-9][a-z0-9_-]{1,39}\/versions$/i.test(pathname)) return true;
     if (method === 'POST' && pathname === '/v1/lmc/honors/workshop/items') return true;
+    if (method === 'POST' && /^\/v1\/lmc\/honors\/workshop\/items\/shop_item(?::|%3A)custom_[a-z0-9][a-z0-9_-]{1,39}\/rollback$/i.test(pathname)) return true;
     if ((method === 'PATCH' || method === 'DELETE') && /^\/v1\/lmc\/honors\/workshop\/items\/shop_item(?::|%3A)custom_[a-z0-9][a-z0-9_-]{1,39}$/i.test(pathname)) return true;
     if (method === 'POST' && (pathname === '/v1/lmc/feedback' || /^\/v1\/lmc\/feedback\/[A-Za-z0-9._-]{1,64}\/(?:vote|comments)$/.test(pathname))) return true;
     if (method === 'PATCH' && /^\/v1\/lmc\/feedback\/[A-Za-z0-9._-]{1,64}\/triage$/.test(pathname)) return true;

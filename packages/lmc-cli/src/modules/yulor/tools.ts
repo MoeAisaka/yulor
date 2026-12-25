@@ -2775,8 +2775,10 @@ function readLocalWorkshopImage(
 export async function runManageShopWorkshop(
     port: YulorToolPort,
     args: {
-        action: 'guide' | 'list_workshop' | 'list_mine' | 'submit' | 'update' | 'withdraw' | 'admin_list';
+        action: 'guide' | 'list_workshop' | 'list_mine' | 'submit' | 'update' | 'versions' | 'rollback' | 'withdraw' | 'admin_list';
         item_id?: string;
+        target_version?: number;
+        change_note?: string;
         kind?: 'frame' | 'banner' | 'title' | 'bubble';
         status?: 'pending' | 'published' | 'rejected';
         slug?: string;
@@ -2880,17 +2882,25 @@ export async function runManageShopWorkshop(
                             'Bubble backgrounds with tiny crisp edge borders look distorted on tall multi-line messages — keep backgrounds ambient and put crisp focal characters in `sticker_path` (256x256 transparent PNG, rendered at 42x42 top-right).',
                         ],
                         limits: {
-                            maxItemsPerCreator: limits.maxItemsPerCreator ?? 40,
-                            maxPendingPerCreator: limits.maxPendingPerCreator ?? 5,
+                            maxItemsPerCreator: limits.maxItemsPerCreator ?? 200,
+                            maxPendingPerCreator: limits.maxPendingPerCreator ?? 200,
+                            maxVersionHistory: limits.maxVersionHistory ?? 20,
                             supportedFormats: ['image/png', 'image/webp', 'image/gif', 'image/jpeg'],
                             maxAssetBytes: WORKSHOP_MAX_IMAGE_BYTES,
+                        },
+                        versioning: {
+                            model: 'Marketplace-style monotonic versions (v1, v2, v3...) capped at 20 historical snapshots per item.',
+                            publishedUpdate: 'Calling action="update" on an already-published item queues a pending new version for admin review while keeping the live version intact for all buyers and shoppers.',
+                            rollback: 'Calling action="rollback" with target_version produces a new monotonic version. Rolling back a published item to a previously approved version takes effect immediately; rolling back to an unapproved draft enters review.',
+                            history: 'Calling action="versions" returns full version history + any pending revision for creators/admins (other members see approved versions only).',
                         },
                         workflow: [
                             '1. Call manage_shop_workshop(action="guide") first to read exact geometry and safe zones.',
                             '2. Generate or prepare artwork locally matching the exact canvas & safe-zone specs above.',
                             '3. Visually inspect the rendered image (and verify alpha=0 cutout for frames/stickers) before submitting.',
-                            '4. Call manage_shop_workshop(action="submit", kind=..., name_zh=..., image_path=...).',
-                            '5. Track review status, rejection notes & 20% royalty earnings anytime with manage_shop_workshop(action="list_mine").',
+                            '4. Call manage_shop_workshop(action="submit", kind=..., name_zh=..., image_path=..., change_note=...).',
+                            '5. Iterate draft or published creations with action="update" + change_note, inspect history with action="versions", or roll back with action="rollback".',
+                            '6. Track review status, rejection notes & 20% royalty earnings anytime with manage_shop_workshop(action="list_mine").',
                         ],
                     }),
                 };
@@ -2935,6 +2945,7 @@ export async function runManageShopWorkshop(
                     ...(typeof args.frame_offset_y === 'number' ? { frameOffsetY: args.frame_offset_y } : {}),
                     ...(args.bubble_tint ? { bubbleTint: args.bubble_tint } : {}),
                     ...(typeof args.bubble_scrim === 'number' ? { bubbleScrim: args.bubble_scrim } : {}),
+                    ...(args.change_note?.trim() ? { changeNote: args.change_note.trim() } : {}),
                     ...(image ? { image: { mimeType: image.mimeType, base64: image.base64 } } : {}),
                     ...(stickerImage ? { stickerImage: { mimeType: stickerImage.mimeType, base64: stickerImage.base64 } } : {}),
                 };
@@ -2969,18 +2980,42 @@ export async function runManageShopWorkshop(
                     ...(typeof args.frame_offset_y === 'number' ? { frameOffsetY: args.frame_offset_y } : {}),
                     ...(args.bubble_tint !== undefined ? { bubbleTint: args.bubble_tint } : {}),
                     ...(typeof args.bubble_scrim === 'number' ? { bubbleScrim: args.bubble_scrim } : {}),
+                    ...(args.change_note !== undefined ? { changeNote: args.change_note.trim() || null } : {}),
                     ...(image ? { image: { mimeType: image.mimeType, base64: image.base64 } } : {}),
                     ...(stickerImage ? { stickerImage: { mimeType: stickerImage.mimeType, base64: stickerImage.base64 } } : {}),
                     ...(typeof args.clear_image === 'boolean' ? { clearImage: args.clear_image } : {}),
                     ...(typeof args.clear_sticker === 'boolean' ? { clearSticker: args.clear_sticker } : {}),
                 };
-                if (Object.keys(patch).length === 0) {
-                    return { isError: true, text: 'update requires at least one field or image_path/sticker_path to change.' };
+                if (!Object.keys(patch).some((k) => k !== 'changeNote')) {
+                    return { isError: true, text: 'update requires at least one content field or image_path/sticker_path to change.' };
                 }
                 const res = await port.marketplaceRequest(
                     'PATCH',
                     `/v1/lmc/honors/workshop/items/${encodeURIComponent(args.item_id.trim())}`,
                     patch,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'versions': {
+                if (!args.item_id?.trim()) return { isError: true, text: 'versions requires item_id.' };
+                const res = await port.marketplaceRequest(
+                    'GET',
+                    `/v1/lmc/honors/workshop/items/${encodeURIComponent(args.item_id.trim())}/versions`,
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'rollback': {
+                if (!args.item_id?.trim()) return { isError: true, text: 'rollback requires item_id.' };
+                if (typeof args.target_version !== 'number' || !Number.isInteger(args.target_version) || args.target_version < 1) {
+                    return { isError: true, text: 'rollback requires integer target_version >= 1.' };
+                }
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/honors/workshop/items/${encodeURIComponent(args.item_id.trim())}/rollback`,
+                    {
+                        targetVersion: args.target_version,
+                        ...(args.change_note?.trim() ? { changeNote: args.change_note.trim() } : {}),
+                    },
                 );
                 return { isError: false, text: compactJson(res) };
             }

@@ -94,7 +94,7 @@ import { SessionActionsPopover } from '@/components/SessionActionsPopover';
 import { SessionStatusRing } from './SessionStatusRing';
 import { AccountSettingsRow } from './AccountSettingsRow';
 import { DingtalkLinkPrompt } from './dingtalk/DingtalkLinkPrompt';
-import { lmcColors, withAlpha } from './lmcColors';
+import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { NewSessionButton } from './NewSessionButton';
 import { isNewTabGesture, openInNewTab, sessionTabPath } from '@/utils/lmc/openInNewTab';
@@ -228,10 +228,8 @@ const styles = StyleSheet.create((theme) => ({
     // The list's type scale: titles 14, meta 11, pills 10.5. Three steps and no others.
     rowLine: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
     metaText: { fontSize: 11, lineHeight: 15, ...Typography.default() },
-    // The border sits in the line's own gap, so a badge never makes a row taller than its neighbours.
-    recencyBadge: { flexShrink: 0, marginVertical: -1, paddingHorizontal: 5, borderRadius: 5, borderWidth: 1 },
-    recencyText: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
-    recencyEdge: { position: 'absolute', left: 0, top: 10, bottom: 10, width: 2, borderRadius: 1 },
+    recencyTodayText: { fontSize: 11, lineHeight: 15, flexShrink: 0, ...Typography.default('semiBold') },
+    recencyText: { fontSize: 11, lineHeight: 15, flexShrink: 0, ...Typography.default() },
     suffix: { fontSize: 11, maxWidth: 120, ...Typography.default() },
     toggle: { flexDirection: 'row', alignItems: 'center', gap: 2, minWidth: 20, minHeight: 20, paddingHorizontal: 3, borderRadius: 6 },
     hubGroup: { marginTop: 8, marginHorizontal: 2, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
@@ -396,30 +394,28 @@ function useTicker(active: boolean): number {
     return now;
 }
 
-/** "Today", "Yesterday" or "2d ago", quietest for the oldest; yesterday keeps full-strength text. */
-function SessionRecencyBadge({ bucket }: { bucket: SessionRecency }) {
+/**
+ * Quiet inline recency word ("Today", "Yesterday", "2d ago") without a pill box or row wash,
+ * so recent sessions stay easy to scan without competing with the selected row.
+ */
+function SessionRecencyLabel({ bucket, trailingDot = false }: { bucket: SessionRecency; trailingDot?: boolean }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const today = bucket === 'today';
+    const color = today ? colors.brandInk : bucket === 'yesterday' ? theme.colors.textSecondary : colors.tertiary;
     return (
         <View
             testID="session-row-recency-badge"
             {...(Platform.OS === 'web' ? { dataSet: { recency: bucket } } : {})}
-            style={[styles.recencyBadge, { backgroundColor: today ? colors.brandSoft : colors.subtle, borderColor: today ? 'transparent' : colors.border }]}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}
         >
-            <Text numberOfLines={1} style={[styles.recencyText, { color: today ? colors.brandInk : bucket === 'yesterday' ? theme.colors.text : theme.colors.textSecondary }]}>
+            <Text numberOfLines={1} style={[today ? styles.recencyTodayText : styles.recencyText, { color }]}>
                 {getSessionRecencyCopy(getCurrentLanguage())[bucket]}
             </Text>
+            {trailingDot ? <Text style={[styles.metaText, { color: colors.tertiary }]}>·</Text> : null}
         </View>
     );
 }
-
-/** The wash behind a recent row, fading with age. */
-const RECENCY_WASH: Record<SessionRecency, { dark: number; light: number; edge: number }> = {
-    today: { dark: 0.10, light: 0.055, edge: 0.75 },
-    yesterday: { dark: 0.065, light: 0.035, edge: 0.45 },
-    day_before: { dark: 0.035, light: 0.02, edge: 0.25 },
-};
 
 type RowMeta = {
     /** Device name, drawn with a laptop mark; omitted when the row sits under its device already. */
@@ -462,10 +458,7 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     // row that re-renders for that message asks the clock itself. Dormant (offline) sessions stay
     // in active lists and pinned projects until archived, so only archived rows are excluded.
     const recency = isArchived || isSessionArchived(session) ? null : resolveSessionRecency(getSessionActivityAt(session), Math.max(now, Date.now()));
-    // A selected row and one waiting on the person speak louder than its age.
-    const wash = recency && !selected && tone !== 'attention' ? RECENCY_WASH[recency] : null;
-    const background = tone === 'attention' ? colors.attentionSoft : selected ? colors.rowSelected
-        : wash ? withAlpha(colors.brandInk, theme.dark ? wash.dark : wash.light) : undefined;
+    const background = tone === 'attention' ? colors.attentionSoft : selected ? colors.rowSelected : undefined;
     // The status mark is the row's only trailing element now, so it stays put
     // instead of stepping aside for a hover button.
     const showRing = tone === 'working' || tone === 'attention' || tone === 'done';
@@ -512,7 +505,6 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                 {...menuProps}
             >
                 {contextHitOverlay}
-                {wash ? <View testID="session-row-recency-edge" pointerEvents="none" style={[styles.recencyEdge, { backgroundColor: withAlpha(colors.brandInk, wash.edge) }]} /> : null}
                 <View pointerEvents={hasNestedToggle ? 'box-none' : undefined} style={[{ flex: 1, minWidth: 0, gap: 3 }, hasNestedToggle ? ({ zIndex: 2 } as any) : null]}>
                     <View pointerEvents={hasNestedToggle ? 'none' : undefined} style={styles.rowLine}>
                         {engineBadge && !meta && <EngineBadge session={session} />}
@@ -532,13 +524,13 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                             </View>
                         )}
                         <View style={{ flex: 1 }} />
-                        {recency && !secondLine ? <SessionRecencyBadge bucket={recency} /> : null}
+                        {recency && !secondLine ? <SessionRecencyLabel bucket={recency} /> : null}
                         {!!suffix && !meta && <Text numberOfLines={1} style={[styles.suffix, { color: colors.tertiary }]}>{suffix}</Text>}
                     </View>
                     {secondLine && (
                         <View pointerEvents={hasNestedToggle ? 'box-none' : undefined} style={styles.rowLine}>
                             <View pointerEvents={hasNestedToggle ? 'none' : undefined} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 }}>
-                                {recency ? <SessionRecencyBadge bucket={recency} /> : null}
+                                {recency ? <SessionRecencyLabel bucket={recency} trailingDot={Boolean(meta!.device || meta!.engine || (meta!.extras && meta!.extras.length) || meta!.fastMode)} /> : null}
                                 {!!meta!.device && <><Ionicons name="laptop-outline" size={12} color={colors.tertiary} /><Text numberOfLines={1} style={[styles.metaText, { color: colors.tertiary, maxWidth: 96 }]}>{meta!.device}</Text></>}
                                 {!!meta!.engine && <ProviderIcon kind={meta!.engine} size={12} />}
                                 {(meta!.extras ?? []).map((extra, index) => <Text key={index} numberOfLines={1} style={[styles.metaText, { color: colors.tertiary, flexShrink: 1 }]}>{extra}</Text>)}

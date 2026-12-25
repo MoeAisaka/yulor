@@ -13,6 +13,7 @@ import {
     shopAssetUrl,
 } from './assets';
 import {
+    ADMIN_POINTS_GRANT_MAX_AMOUNT,
     BUBBLE_ACCENT_TINTS,
     CUSTOM_MEMBER_BANNER_COST,
     CUSTOM_MEMBER_BANNER_ID,
@@ -33,6 +34,9 @@ import {
     MIN_CUSTOM_FRAME_OFFSET_Y,
     MIN_CUSTOM_FRAME_SCALE,
     PERMANENT_ACHIEVEMENTS,
+    POINTS_TRANSFER_MAX_AMOUNT,
+    POINTS_TRANSFER_MIN_AMOUNT,
+    POINTS_TRANSFER_TAX_RATE,
     SAFE_MEDAL_SLUG_RE,
     SEASONAL_FRAME_SKINS,
     SHOP_RARITY_TAGS,
@@ -43,6 +47,7 @@ import {
     STANDARD_SHOP_ITEM_COST,
     WORKSHOP_MAX_ITEMS_PER_CREATOR,
     WORKSHOP_MAX_PENDING_PER_CREATOR,
+    WORKSHOP_MAX_VERSION_HISTORY,
     WORKSHOP_ROYALTY_RATE,
     WORKSHOP_TITLE_MAX_LEN,
     WORKSHOP_TITLE_MIN_LEN,
@@ -346,6 +351,7 @@ const submitWorkshopItemSchema = z.object({
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
+    changeNote: z.union([z.string().trim().max(160), z.null()]).optional(),
     image: shopAssetInputSchema.nullable().optional(),
     stickerImage: shopAssetInputSchema.nullable().optional(),
 }).strict();
@@ -364,12 +370,37 @@ const updateWorkshopItemSchema = z.object({
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
+    changeNote: z.union([z.string().trim().max(160), z.null()]).optional(),
     image: shopAssetInputSchema.nullable().optional(),
     stickerImage: shopAssetInputSchema.nullable().optional(),
     clearImage: z.boolean().optional(),
     clearSticker: z.boolean().optional(),
-}).strict().refine((value) => Object.keys(value).length > 0, {
-    message: 'At least one field must be provided',
+}).strict().refine((value) => Object.keys(value).some((k) => k !== 'changeNote'), {
+    message: 'At least one content field must be provided',
+});
+
+const rollbackWorkshopItemSchema = z.object({
+    targetVersion: z.coerce.number().int().min(1).max(10_000),
+    changeNote: z.union([z.string().trim().max(160), z.null()]).optional(),
+}).strict();
+
+const transferPointsSchema = z.object({
+    recipientAccountId: z.string().trim().min(1).max(80),
+    amount: z.coerce.number().int().min(POINTS_TRANSFER_MIN_AMOUNT).max(POINTS_TRANSFER_MAX_AMOUNT),
+    note: z.union([z.string().trim().max(80), z.null()]).optional(),
+}).strict();
+
+const adminGrantPointsSchema = z.object({
+    accountIds: z.array(z.string().trim().min(1).max(80)).max(1000).optional(),
+    grantAllActive: z.boolean().optional(),
+    amount: z.coerce.number().int().min(1).max(ADMIN_POINTS_GRANT_MAX_AMOUNT),
+    note: z.union([z.string().trim().max(120), z.null()]).optional(),
+}).strict().refine((value) => {
+    const hasExplicitIds = Array.isArray(value.accountIds) && value.accountIds.length > 0;
+    const isAll = value.grantAllActive === true;
+    return isAll !== hasExplicitIds;
+}, {
+    message: 'Specify either grantAllActive=true or a non-empty accountIds list, not both',
 });
 
 const reviewWorkshopItemSchema = z.object({
@@ -412,6 +443,7 @@ function workshopRulesSummary() {
         limits: {
             maxItemsPerCreator: WORKSHOP_MAX_ITEMS_PER_CREATOR,
             maxPendingPerCreator: WORKSHOP_MAX_PENDING_PER_CREATOR,
+            maxVersionHistory: WORKSHOP_MAX_VERSION_HISTORY,
             titleMinLen: WORKSHOP_TITLE_MIN_LEN,
             titleMaxLen: WORKSHOP_TITLE_MAX_LEN,
             frameScaleRange: [MIN_CUSTOM_FRAME_SCALE, MAX_CUSTOM_FRAME_SCALE] as const,
@@ -420,6 +452,14 @@ function workshopRulesSummary() {
         },
         moderation: 'admin_review' as const,
         royaltyTarget: 'spendable_only_not_leaderboard' as const,
+    };
+}
+
+function pointsTransferRulesSummary() {
+    return {
+        minAmount: POINTS_TRANSFER_MIN_AMOUNT,
+        maxAmount: POINTS_TRANSFER_MAX_AMOUNT,
+        taxRate: POINTS_TRANSFER_TAX_RATE,
     };
 }
 
@@ -721,6 +761,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 shopItems: visibleOrOwnedShopItems,
                 myWorkshopItems,
                 workshopRules: workshopRulesSummary(),
+                transferRules: pointsTransferRulesSummary(),
                 banners: [
                     ...(customBannerObj ? [{
                         id: CUSTOM_MEMBER_BANNER_ID as PublicBannerId,
@@ -1188,6 +1229,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 creatorAccountId: actor.id,
                 includeUnpublished: true,
                 includeTotalRoyalty: true,
+                includeDraftState: true,
             }).map((item) => enrichShopItemWithCreator(item, memberById));
             const totalSales = items.reduce((sum, item) => sum + (item.salesCount ?? 0), 0);
             const totalRoyaltyFromItems = items.reduce((sum, item) => sum + (item.totalRoyaltyPaid ?? 0), 0);
@@ -1197,7 +1239,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 wallet: computeMemberWallet(state.members[actor.id]),
                 stats: {
                     totalItems: items.length,
-                    pendingCount: items.filter((i) => i.reviewStatus === 'pending').length,
+                    pendingCount: items.filter((i) => i.reviewStatus === 'pending' || i.pendingRevision?.reviewStatus === 'pending').length,
                     publishedCount: items.filter((i) => i.reviewStatus === 'published' && !i.hidden).length,
                     rejectedCount: items.filter((i) => i.reviewStatus === 'rejected').length,
                     totalSales,
@@ -1217,8 +1259,11 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const nowMs = now();
             assertCosmeticsRateLimit(actor.id, nowMs);
             const body = submitWorkshopItemSchema.parse(req.body ?? {});
+            const members = await deps.listMembers().catch(() => []);
+            const creator = members.find((m) => m.id === actor.id);
             const item = honorStore.submitWorkshopItem({
                 creatorAccountId: actor.id,
+                creatorName: creator?.displayName ?? null,
                 slug: body.slug ?? null,
                 kind: body.kind,
                 nameZh: body.nameZh,
@@ -1234,14 +1279,13 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 frameOffsetY: body.frameOffsetY,
                 bubbleTint: body.bubbleTint,
                 bubbleScrim: body.bubbleScrim,
+                changeNote: body.changeNote ?? null,
                 image: body.image ?? null,
                 stickerImage: body.stickerImage ?? null,
                 nowMs,
             });
             if (deps.onWorkshopSubmitted) {
                 void Promise.resolve().then(async () => {
-                    const members = await deps.listMembers().catch(() => []);
-                    const creator = members.find((m) => m.id === actor.id);
                     await deps.onWorkshopSubmitted!({
                         creatorAccountId: actor.id,
                         creatorName: creator?.displayName ?? '团队成员',
@@ -1254,7 +1298,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             return { success: true, item, rules: workshopRulesSummary() };
         });
 
-        /** Creative Workshop: creator updates and resubmits their own pending or rejected creation. */
+        /** Creative Workshop: creator updates a pending/rejected creation or submits a new pending revision for a published creation. */
         scope.patch('/v1/lmc/honors/workshop/items/:itemId', { bodyLimit: 14 * 1024 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
@@ -1265,9 +1309,13 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const { itemId } = req.params as { itemId: string };
             const body = updateWorkshopItemSchema.parse(req.body ?? {});
             const prev = honorStore.readForDisplay().customShopItems[itemId];
-            const wasRejected = prev?.reviewStatus === 'rejected';
+            const shouldNotify = prev?.reviewStatus === 'rejected'
+                || (prev?.reviewStatus === 'published' && prev?.pendingRevision?.reviewStatus !== 'pending');
+            const members = await deps.listMembers().catch(() => []);
+            const creator = members.find((m) => m.id === actor.id);
             const item = honorStore.updateWorkshopItem({
                 creatorAccountId: actor.id,
+                creatorName: creator?.displayName ?? null,
                 itemId,
                 ...(body.nameZh !== undefined ? { nameZh: body.nameZh } : {}),
                 ...(body.nameEn !== undefined ? { nameEn: body.nameEn } : {}),
@@ -1282,26 +1330,84 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 ...(body.frameOffsetY !== undefined ? { frameOffsetY: body.frameOffsetY } : {}),
                 ...(body.bubbleTint !== undefined ? { bubbleTint: body.bubbleTint } : {}),
                 ...(body.bubbleScrim !== undefined ? { bubbleScrim: body.bubbleScrim } : {}),
+                ...(body.changeNote !== undefined ? { changeNote: body.changeNote } : {}),
                 ...(body.image !== undefined ? { image: body.image } : {}),
                 ...(body.stickerImage !== undefined ? { stickerImage: body.stickerImage } : {}),
                 ...(body.clearImage !== undefined ? { clearImage: body.clearImage } : {}),
                 ...(body.clearSticker !== undefined ? { clearSticker: body.clearSticker } : {}),
                 nowMs,
             });
-            if (wasRejected && deps.onWorkshopSubmitted) {
+            if (shouldNotify && deps.onWorkshopSubmitted) {
                 void Promise.resolve().then(async () => {
-                    const members = await deps.listMembers().catch(() => []);
-                    const creator = members.find((m) => m.id === actor.id);
                     await deps.onWorkshopSubmitted!({
                         creatorAccountId: actor.id,
                         creatorName: creator?.displayName ?? '团队成员',
                         creatorDepartment: creator?.department?.topDeptName ?? null,
-                        itemName: item.nameZh,
+                        itemName: item.pendingRevision?.nameZh ?? item.nameZh,
                         kind: item.kind,
                     });
                 }).catch(() => undefined);
             }
             return { success: true, item };
+        });
+
+        /** Creative Workshop: list version history (creator/admin see full history + pending revision; shoppers see published versions only). */
+        scope.get('/v1/lmc/honors/workshop/items/:itemId/versions', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可访问创意工坊版本记录');
+            }
+            const { itemId } = req.params as { itemId: string };
+            const res = honorStore.listWorkshopItemVersions({
+                itemId,
+                viewerAccountId: actor.id,
+                viewerRole: actor.role,
+            });
+            const members = await deps.listMembers().catch(() => []);
+            const memberById = new Map(members.map((m) => [m.id, m]));
+            return {
+                ...res,
+                versions: res.versions.map((v) => ({
+                    ...v,
+                    actorName: v.actorName || memberById.get(v.actorId)?.displayName || null,
+                })),
+            };
+        });
+
+        /** Creative Workshop: creator or Web/Device admin rolls back a workshop item monotonically to a historical version. Session tokens NEVER inherit admin rollback privileges (blocks prompt-injection moderation bypass). */
+        scope.post('/v1/lmc/honors/workshop/items/:itemId/rollback', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device', 'session']);
+            if (actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group') {
+                throw new AccessError(403, 'forbidden', '群聊机器人会话不可回滚创意工坊作品');
+            }
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            const { itemId } = req.params as { itemId: string };
+            const body = rollbackWorkshopItemSchema.parse(req.body ?? {});
+            const members = await deps.listMembers().catch(() => []);
+            const actorProfile = members.find((m) => m.id === actor.id);
+            const effectiveRole = actor.tokenKind === 'session' ? 'member' : actor.role;
+            const result = honorStore.rollbackWorkshopItem({
+                actorId: actor.id,
+                actorRole: effectiveRole,
+                actorName: actorProfile?.displayName ?? null,
+                itemId,
+                targetVersion: body.targetVersion,
+                changeNote: body.changeNote ?? null,
+                nowMs,
+            });
+            if (result.reviewRequired && deps.onWorkshopSubmitted) {
+                void Promise.resolve().then(async () => {
+                    await deps.onWorkshopSubmitted!({
+                        creatorAccountId: actor.id,
+                        creatorName: actorProfile?.displayName ?? '团队成员',
+                        creatorDepartment: actorProfile?.department?.topDeptName ?? null,
+                        itemName: result.item.pendingRevision?.nameZh ?? result.item.nameZh,
+                        kind: result.item.kind,
+                    });
+                }).catch(() => undefined);
+            }
+            return { success: true, ...result };
         });
 
         /** Creative Workshop: creator withdraws an unpublished/0-sale item or unlists a sold item. */
@@ -1321,6 +1427,90 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             return { success: true, ...res };
         });
 
+        /** Points Transfer: Web/Device-only member-to-member spendable points gift with 5% deflationary tax (min 20 pts). */
+        scope.post('/v1/lmc/honors/points/transfer', { bodyLimit: 16 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const nowMs = now();
+            assertCosmeticsRateLimit(actor.id, nowMs);
+            if (deps.ensureSynced) {
+                try {
+                    await deps.ensureSynced();
+                } catch {
+                    // Best-effort sync before checking available points.
+                }
+            }
+            const body = transferPointsSchema.parse(req.body ?? {});
+            const members = await deps.listMembers();
+            const recipient = members.find((m) => m.id === body.recipientAccountId);
+            if (!recipient) {
+                throw new AccessError(404, 'member_not_found', '找不到目标成员账号');
+            }
+            const result = honorStore.transferPoints({
+                senderAccountId: actor.id,
+                recipientAccountId: recipient.id,
+                amount: body.amount,
+                note: body.note ?? null,
+                nowMs,
+            });
+            return {
+                success: true,
+                entry: result.entry,
+                wallet: result.wallet,
+                recipientName: recipient.displayName,
+                transferRules: pointsTransferRulesSummary(),
+            };
+        });
+
+        /** Points Ledger: signed-in member's recent point transfers and admin grants (Web/Device only; never exposes other grant recipients). */
+        scope.get('/v1/lmc/honors/points/ledger', async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const members = await deps.listMembers();
+            const nameById = new Map(members.map((m) => [m.id, m.displayName]));
+            const entries = honorStore.listMemberPointsLedger(actor.id, 30).map((ev) => ({
+                id: ev.id,
+                at: ev.at,
+                kind: ev.kind,
+                actorId: ev.actorId,
+                ...(ev.fromAccountId ? { fromAccountId: ev.fromAccountId } : {}),
+                ...(ev.toAccountId ? { toAccountId: ev.toAccountId } : {}),
+                grossAmount: ev.grossAmount,
+                taxAmount: ev.taxAmount,
+                netAmount: ev.netAmount,
+                ...(ev.note ? { note: ev.note } : {}),
+                actorName: nameById.get(ev.actorId) ?? null,
+                fromName: ev.fromAccountId ? (nameById.get(ev.fromAccountId) ?? null) : null,
+                toName: ev.toAccountId ? (nameById.get(ev.toAccountId) ?? null) : null,
+            }));
+            return {
+                wallet: computeMemberWallet(honorStore.readForDisplay().members[actor.id]),
+                transferRules: pointsTransferRulesSummary(),
+                entries,
+            };
+        });
+
+        /** Admin: bulk-grant spendable bonus points to all active members or selected accounts (Web/Device admin only). */
+        scope.post('/v1/lmc/honors/admin/points/grant', { bodyLimit: 64 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            const body = adminGrantPointsSchema.parse(req.body ?? {});
+            const members = await deps.listMembers();
+            const validIds = new Set(members.map((m) => m.id));
+            const targetAccountIds = body.grantAllActive === true
+                ? members.map((m) => m.id)
+                : [...new Set((body.accountIds ?? []).filter((id) => validIds.has(id)))];
+            if (targetAccountIds.length === 0) {
+                throw new AccessError(400, 'no_target_members', '未匹配到可发放积分的有效成员');
+            }
+            const result = honorStore.adminGrantPoints({
+                actorId: actor.id,
+                targetAccountIds,
+                amount: body.amount,
+                note: body.note ?? null,
+                nowMs: now(),
+            });
+            return { success: true, ...result };
+        });
+
         /** Admin: lists Creative Workshop submissions (pending first) with creator attribution, sales, and royalty totals. */
         scope.get('/v1/lmc/honors/admin/workshop', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
@@ -1335,19 +1525,26 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const allItems = listWorkshopItems(state, {
                 includeUnpublished: true,
                 includeTotalRoyalty: true,
+                includeDraftState: true,
             });
+            const isItemPending = (i: PointsShopItemDef) => i.reviewStatus === 'pending' || i.pendingRevision?.reviewStatus === 'pending';
             const items = allItems
-                .filter((item) => (!query.status || item.reviewStatus === query.status) && (!query.kind || item.kind === query.kind))
+                .filter((item) => {
+                    if (query.kind && item.kind !== query.kind) return false;
+                    if (query.status === 'pending') return isItemPending(item);
+                    if (query.status) return item.reviewStatus === query.status;
+                    return true;
+                })
                 .map((item) => enrichShopItemWithCreator(item, memberById));
             return {
                 communityConfig: state.communityConfig,
-                pendingCount: allItems.filter((i) => i.reviewStatus === 'pending').length,
+                pendingCount: allItems.filter(isItemPending).length,
                 rules: workshopRulesSummary(),
                 items,
             };
         });
 
-        /** Admin: approves (publishes + grants free to creator + enables 20% royalties) or rejects a workshop submission. Strictly Web/Device only (never agent session token) to block indirect prompt injection. */
+        /** Admin: approves (publishes + grants free to creator + enables 20% royalties, or promotes pending version update) or rejects a workshop submission. Strictly Web/Device only. */
         scope.post('/v1/lmc/honors/admin/workshop/:itemId/review', { bodyLimit: 16 * 1024 }, async (req) => {
             const actor = await requireAuth(req, ['web', 'device']);
             if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
@@ -1380,7 +1577,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const members = await deps.listMembers();
             const memberById = new Map(members.map((m) => [m.id, m]));
             const state = honorStore.readForDisplay();
-            const items = listAllShopItems(state, { includeUnpublishedWorkshop: true, includeTotalRoyalty: true });
+            const items = listAllShopItems(state, { includeUnpublishedWorkshop: true, includeTotalRoyalty: true, includeDraftState: true });
             const ownerCounts = new Map<string, number>();
             for (const rec of Object.values(state.members)) {
                 for (const itemId of Object.keys(rec.redeemedItems)) {
@@ -1390,7 +1587,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             return {
                 communityConfig: state.communityConfig,
                 hiddenBuiltinIds: state.hiddenBuiltinShopItemIds,
-                pendingWorkshopCount: items.filter((i) => i.source === 'workshop' && i.reviewStatus === 'pending').length,
+                pendingWorkshopCount: items.filter((i) => i.source === 'workshop' && (i.reviewStatus === 'pending' || i.pendingRevision?.reviewStatus === 'pending')).length,
                 items: items.map((item) => ({
                     ...enrichShopItemWithCreator(item, memberById),
                     ownerCount: ownerCounts.get(item.id) ?? 0,

@@ -24,6 +24,7 @@ import { MemberFramedAvatar } from './MemberFramedAvatar';
 import { ProfileBannerArt } from './ProfileBannerArt';
 import { ShopItemPreview } from './ShopItemPreview';
 import { UserMessageBubbleShell, clampBubbleScrim } from './UserMessageBubbleShell';
+import { openWorkshopVersions, revisionInReview, VersionBadge, withWorkshopSnapshot, workshopVersionOf } from './WorkshopVersions';
 
 /** Used until the server sends its own rules: 20% of a 300 or 500 point item. */
 const FALLBACK_RULES = { percent: 20, royalties: [60, 100] as number[] };
@@ -376,6 +377,7 @@ export function MyWorkshopPanel({ myHonors, copy, zh, run, avatar }: {
                 const status = item.reviewStatus ?? 'pending';
                 const published = status === 'published';
                 const asking = confirming === item.id;
+                const revision = published ? item.pendingRevision ?? null : null;
                 return (
                     <View key={item.id} testID={`community-my-workshop-${item.id}`} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
                         <Thumb item={item} zh={zh} avatar={avatar} level={myHonors.highestTierLevel} />
@@ -383,6 +385,14 @@ export function MyWorkshopPanel({ myHonors, copy, zh, run, avatar }: {
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                                 <Text numberOfLines={1} style={[text.body, { flexShrink: 1, ...Typography.default('semiBold') }]}>{zh ? item.nameZh : item.nameEn}</Text>
                                 <SettingsBadge testID={`community-my-workshop-status-${item.id}`} tone={STATUS_TONE[status]} label={copy.workshopStatus[status]} />
+                                <VersionBadge item={item} copy={copy} testID={`community-my-workshop-version-${item.id}`} />
+                                {revision ? (
+                                    <SettingsBadge
+                                        testID={`community-my-workshop-revision-${item.id}`}
+                                        tone={STATUS_TONE[revision.reviewStatus]}
+                                        label={revision.reviewStatus === 'pending' ? copy.revisionPending(revision.targetVersion) : copy.revisionRejected(revision.targetVersion)}
+                                    />
+                                ) : null}
                             </View>
                             <Text numberOfLines={2} style={text.meta}>
                                 {[copy.kinds[item.kind], copy.cost(item.cost), ...(published ? [copy.workshopItemStats(item.salesCount ?? 0, item.totalRoyaltyPaid ?? 0)] : [])].join(' · ')}
@@ -390,8 +400,14 @@ export function MyWorkshopPanel({ myHonors, copy, zh, run, avatar }: {
                             {status === 'rejected' && item.rejectionNote ? (
                                 <Text testID={`community-my-workshop-note-${item.id}`} style={[text.meta, { color: text.tokens.tones.danger.fg }]}>{copy.workshopRejectedNote(item.rejectionNote)}</Text>
                             ) : null}
+                            {revision?.reviewStatus === 'rejected' && revision.rejectionNote ? (
+                                <Text testID={`community-my-workshop-revision-note-${item.id}`} style={[text.meta, { color: text.tokens.tones.danger.fg }]}>{copy.workshopRejectedNote(revision.rejectionNote)}</Text>
+                            ) : null}
                         </View>
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                            {workshopVersionOf(item) !== null ? (
+                                <SettingsButton testID={`community-my-workshop-versions-${item.id}`} size="sm" label={copy.versions} disabled={Boolean(busy)} onPress={() => openWorkshopVersions(item)} />
+                            ) : null}
                             <SettingsButton
                                 testID={`community-my-workshop-withdraw-${item.id}`}
                                 size="sm"
@@ -433,7 +449,13 @@ export function WorkshopReviewQueue({ items, busy, run, copy, zh, avatar }: {
         <SettingsCard testID="workshop-review-queue">
             <Text accessibilityRole="header" style={text.title}>{copy.workshopQueue(items.length)}</Text>
             {items.length === 0 ? <Text testID="workshop-review-empty" style={text.meta}>{copy.workshopQueueEmpty}</Text> : null}
-            {items.map((item) => {
+            {items.map((live) => {
+                // A new version of a live item is judged by its own artwork and words, never the live ones.
+                const revision = revisionInReview(live);
+                const item = revision ? withWorkshopSnapshot(live, revision) : live;
+                // Names what was looked at, so a change made meanwhile is refused instead of waved through.
+                const seen = revision ? revision.updatedAt : live.updatedAt;
+                const expected = typeof seen === 'number' ? { expectedUpdatedAt: seen } : {};
                 const asking = rejecting === item.id;
                 const royalty = item.royaltyPerSale ?? Math.round(item.cost * (item.royaltyRate ?? FALLBACK_RULES.percent / 100));
                 const primaryName = zh ? item.nameZh : item.nameEn;
@@ -447,8 +469,13 @@ export function WorkshopReviewQueue({ items, busy, run, copy, zh, avatar }: {
                                 <Text numberOfLines={2} style={[text.body, { ...Typography.default('semiBold') }]}>
                                     {secondaryName ? `${primaryName} · ${secondaryName}` : primaryName}
                                 </Text>
+                                {revision ? (
+                                    <SettingsBadge testID={`workshop-review-update-${item.id}`} tone="accent" icon="git-compare-outline" label={copy.revisionUpdate(live.version ?? 1, revision.targetVersion)} />
+                                ) : null}
                                 {badgeText ? <SettingsBadge label={badgeText} /> : null}
                             </View>
+                            {revision ? <Text testID={`workshop-review-live-hint-${item.id}`} style={text.meta}>{copy.revisionLiveHint}</Text> : null}
+                            {revision?.changeNote ? <Text testID={`workshop-review-change-${item.id}`} style={[text.meta, { color: tokens.theme.colors.text }]}>{copy.revisionNote(revision.changeNote)}</Text> : null}
                             <Text testID={`workshop-review-author-${item.id}`} numberOfLines={1} style={text.meta}>
                                 {[item.creatorName || copy.workshopAuthorUnknown, item.creatorDepartment].filter(Boolean).join(' · ')}
                             </Text>
@@ -483,7 +510,7 @@ export function WorkshopReviewQueue({ items, busy, run, copy, zh, avatar }: {
                                     onPress={() => {
                                         void run(() => adminReviewWorkshopItem(item.id, {
                                             decision: 'approve',
-                                            ...(typeof item.updatedAt === 'number' ? { expectedUpdatedAt: item.updatedAt } : {}),
+                                            ...expected,
                                         }));
                                     }}
                                 />
@@ -501,7 +528,7 @@ export function WorkshopReviewQueue({ items, busy, run, copy, zh, avatar }: {
                                     void run(() => adminReviewWorkshopItem(item.id, {
                                         decision: 'reject',
                                         ...(reason ? { note: reason } : {}),
-                                        ...(typeof item.updatedAt === 'number' ? { expectedUpdatedAt: item.updatedAt } : {}),
+                                        ...expected,
                                     }));
                                 }}
                             />

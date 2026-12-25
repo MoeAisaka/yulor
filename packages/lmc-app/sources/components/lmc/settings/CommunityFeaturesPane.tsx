@@ -36,6 +36,8 @@ import { PersonalCustomShop, type PersonalCustomKind } from '../honors/PersonalC
 import { takeRequestedCommunityTab } from '../honors/communityTabRequest';
 import { openMemberMiniProfile } from '../honors/MemberIdentityChip';
 import { MyWorkshopPanel } from '../honors/WorkshopPanels';
+import { openPointsTransfer } from '../honors/PointsTransfer';
+import { VersionChip } from '../honors/WorkshopVersions';
 import { ShopItemPreview } from '../honors/ShopItemPreview';
 import { UserMessageBubbleShell } from '../honors/UserMessageBubbleShell';
 import { AdminCustomShopSection } from './AdminCustomShopSection';
@@ -567,7 +569,12 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
     // The workshop shelf is what members made: every kind, and none of the personal one-off cards.
     const workshop = filter === 'workshop';
     const personal = PERSONAL_KINDS.filter((kind) => filter === 'all' || filter === kind);
-    const royalty = wallet.royaltyPoints ?? 0;
+    const sources = ([
+        ['royalty', 'accent', 'sparkles-outline', wallet.royaltyPoints ?? 0, copy.royaltyPill],
+        ['bonus', 'neutral', 'ribbon-outline', wallet.bonusPoints ?? 0, copy.bonusPill],
+        ['received', 'neutral', 'gift-outline', wallet.transferInPoints ?? 0, copy.receivedPill],
+        ['sent', 'neutral', 'arrow-up-outline', wallet.transferOutPoints ?? 0, copy.sentPill],
+    ] as const).filter(([, , , points]) => points > 0);
     const shelfLabel: Record<PointsShopItemKind, string> = { frame: copy.shopFrame, banner: copy.shopBanner, title: copy.shopTitle, bubble: copy.shopBubble };
     const shelves = SHELVES
         .filter(({ kind }) => filter === 'all' || workshop || filter === kind)
@@ -592,9 +599,14 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                         </View>
                     ))}
                 </View>
-                {royalty > 0 ? (
+                {sources.length > 0 ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {sources.map(([key, tone, icon, points, label]) => <SettingsBadge key={key} testID={`community-wallet-${key}`} tone={tone} icon={icon} label={label(points)} />)}
+                    </View>
+                ) : null}
+                {myHonors.transferRules ? (
                     <View style={{ flexDirection: 'row' }}>
-                        <SettingsBadge testID="community-wallet-royalty" tone="accent" icon="sparkles-outline" label={copy.royaltyPill(royalty)} />
+                        <SettingsButton testID="community-wallet-gift" size="sm" icon="gift-outline" label={copy.giftPoints} onPress={() => openPointsTransfer()} />
                     </View>
                 ) : null}
                 <Text style={{ ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() }}>{copy.walletNote}</Text>
@@ -616,7 +628,7 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                 ]}
             />
             {workshop ? <MyWorkshopPanel myHonors={myHonors} copy={copy} zh={zh} run={run} avatar={{ name: own.fallbackInitial, avatarUrl: own.avatarUrl }} /> : null}
-            <PersonalCustomShop kinds={personal} myHonors={myHonors} zh={zh} run={run} save={save} avatar={{ name: own.fallbackInitial, avatarUrl: own.avatarUrl }} />
+            <PersonalCustomShop kinds={personal} width={width} myHonors={myHonors} zh={zh} run={run} save={save} avatar={{ name: own.fallbackInitial, avatarUrl: own.avatarUrl }} />
             <View testID="community-shop-items" style={{ gap: uiSpace.lg }}>
                 {shelves.length === 0 ? <Text style={{ ...uiSettingsFont.body, color: colors.textSecondary, ...Typography.default() }}>{copy.shopEmpty}</Text> : null}
                 {shelves.map(({ kind, min, max, least, items }) => (
@@ -669,7 +681,7 @@ function ShopCard({ item, myHonors, equipped, busy, locked, copy, zh, onRedeem, 
             <ShopItemPreview item={item} zh={zh} name={own.fallbackInitial} avatarUrl={own.avatarUrl} level={myHonors.highestTierLevel} />
             <View style={{ flex: 1, gap: 8, padding: 12 }}>
                 <Text numberOfLines={2} style={{ ...uiSettingsFont.item, color: colors.text, ...Typography.default('semiBold') }}>{zh ? item.nameZh : item.nameEn}</Text>
-                {item.source === 'workshop' ? <WorkshopByline item={item} copy={copy} /> : null}
+                {item.source === 'workshop' ? <WorkshopByline item={item} copy={copy} zh={zh} /> : null}
                 <View style={{ flex: 1 }} />
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', justifyContent: 'space-between', gap: 8, minHeight: 32 }}>
                     {item.owned ? (
@@ -696,7 +708,7 @@ function ShopCard({ item, myHonors, equipped, busy, locked, copy, zh, onRedeem, 
 }
 
 /** Who made a workshop item and how it is selling: one quiet line under the name. */
-function WorkshopByline({ item, copy }: { item: MyPointsShopItem; copy: HonorCopy }) {
+function WorkshopByline({ item, copy, zh }: { item: MyPointsShopItem; copy: HonorCopy; zh: boolean }) {
     const tokens = useSettingsTokens();
     const { colors } = tokens.theme;
     const name = item.creatorName || copy.workshopAuthorUnknown;
@@ -725,6 +737,7 @@ function WorkshopByline({ item, copy }: { item: MyPointsShopItem; copy: HonorCop
             </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                 <SettingsBadge testID={`community-shop-workshop-pill-${item.id}`} icon="color-palette-outline" label={copy.shopWorkshop} />
+                <VersionChip item={item} copy={copy} zh={zh} testID={`community-shop-version-${item.id}`} />
                 {sales > 0 ? (
                     <Text testID={`community-shop-sold-${item.id}`} style={{ ...uiSettingsFont.meta, color: colors.textSecondary, fontVariant: ['tabular-nums'], ...Typography.default() }}>{copy.workshopSold(sales)}</Text>
                 ) : null}

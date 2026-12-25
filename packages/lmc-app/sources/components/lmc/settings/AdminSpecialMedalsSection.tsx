@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, TextInput, View } from 'react-native';
+import { Platform, ScrollView, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
@@ -8,7 +8,9 @@ import { uiSettingsFont, uiSpace } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import {
     adminCreateSpecialMedal,
+    ADMIN_POINTS_GRANT_MAX_AMOUNT,
     adminDeleteSpecialMedal,
+    adminGrantHonorPoints,
     adminGrantSpecialMedal,
     adminListSpecialMedals,
     adminRevokeSpecialMedal,
@@ -16,6 +18,7 @@ import {
     SPECIAL_MEDAL_CATEGORIES,
     SPECIAL_MEDAL_ICONS,
     SPECIAL_MEDAL_STYLES,
+    type AdminHonorMemberOption,
     type AdminSpecialMedalItem,
     type AdminSpecialMedalsResponse,
     type CommunityFeaturesConfig,
@@ -25,6 +28,8 @@ import {
 import { refreshHonorDirectory, refreshMyHonors, saveAdminCommunityConfig, useHonorDirectory } from '@/sync/useMemberHonors';
 import { honorBadgeInk } from '../honors/HonorBadgePill';
 import { honorCopy, honorZh, type HonorCopy } from '../honors/honorCopy';
+import { parsePoints, pointsText, wasRefused } from '../honors/PointsTransfer';
+import { showToast } from '../Toast';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens } from './settingsPrimitives';
 
 const SWITCHES: Array<{ key: keyof CommunityFeaturesConfig; label: (copy: HonorCopy, zh: boolean) => string }> = [
@@ -115,6 +120,8 @@ export function AdminSpecialMedalsSection({ children }: { children?: React.React
                 </View>
             </SettingsCard>
 
+            {data ? <PointsGrantCard members={data.members} locked={busy} copy={copy} /> : null}
+
             {children}
 
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -132,6 +139,108 @@ export function AdminSpecialMedalsSection({ children }: { children?: React.React
                 )
             ))}
         </View>
+    );
+}
+
+const GRANT_PRESETS = [500, 1000, 2000] as const;
+
+/** Gives spendable points to the whole team or to a few people. The last step names how many and how much. */
+function PointsGrantCard({ members, locked, copy }: { members: readonly AdminHonorMemberOption[]; locked: boolean; copy: HonorCopy }) {
+    const tokens = useSettingsTokens();
+    const { colors } = tokens.theme;
+    const [all, setAll] = React.useState(true);
+    const [picked, setPicked] = React.useState<readonly string[]>([]);
+    const [query, setQuery] = React.useState('');
+    const [amountText, setAmountText] = React.useState('');
+    const [note, setNote] = React.useState('');
+    const [confirming, setConfirming] = React.useState(false);
+    const [sending, setSending] = React.useState(false);
+    const [error, setError] = React.useState<string | null>(null);
+    const meta = { ...uiSettingsFont.meta, color: colors.textSecondary, ...Typography.default() };
+    const busy = locked || sending;
+
+    const needle = query.trim().toLowerCase();
+    const shown = needle ? members.filter((member) => `${member.displayName} ${member.department ?? ''}`.toLowerCase().includes(needle)) : members;
+    // Someone who left the team since being picked is neither counted nor sent.
+    const chosen = members.filter((member) => picked.includes(member.id)).map((member) => member.id);
+    const count = all ? members.length : chosen.length;
+    const amount = parsePoints(amountText);
+    const ready = count > 0 && amount >= 1 && amount <= ADMIN_POINTS_GRANT_MAX_AMOUNT;
+    // Any change to who or how much asks again.
+    React.useEffect(() => { setConfirming(false); }, [all, picked, amountText, members]);
+
+    const grant = async () => {
+        if (busy || !ready) return;
+        if (!confirming) { setConfirming(true); return; }
+        setSending(true);
+        setError(null);
+        try {
+            const result = await adminGrantHonorPoints({ ...(all ? { grantAllActive: true } : { accountIds: chosen }), amount, ...(note.trim() ? { note: note.trim() } : {}) });
+            showToast(copy.grantDone(result.grantedCount, result.totalGranted), 'success');
+            setAmountText('');
+            setNote('');
+            setPicked([]);
+        } catch (cause) {
+            setError(wasRefused(cause) && cause instanceof Error && cause.message ? cause.message : copy.grantUnsure);
+        } finally {
+            void refreshMyHonors();
+            setConfirming(false);
+            setSending(false);
+        }
+    };
+
+    return (
+        <SettingsCard testID="community-points-grant">
+            <Text accessibilityRole="header" style={{ ...uiSettingsFont.item, color: colors.text, ...Typography.default('semiBold') }}>{copy.grantPoints}</Text>
+            <Text style={meta}>{copy.grantPointsHint}</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <Option testID="community-points-grant-all" label={copy.grantAll(members.length)} selected={all} onPress={() => setAll(true)} />
+                <Option testID="community-points-grant-some" label={copy.grantSome} selected={!all} onPress={() => setAll(false)} />
+            </View>
+            {!all ? (
+                <View style={{ gap: 8 }}>
+                    <Input testID="community-points-grant-search" placeholder={copy.searchMembers} value={query} onChangeText={setQuery} />
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                        <Text testID="community-points-grant-picked" style={meta}>{copy.grantPicked(chosen.length)}</Text>
+                        <SettingsButton testID="community-points-grant-select-shown" size="sm" variant="ghost" label={copy.grantSelectShown} disabled={busy || shown.length === 0} onPress={() => setPicked((ids) => [...new Set([...ids, ...shown.map((member) => member.id)])])} />
+                        <SettingsButton testID="community-points-grant-clear" size="sm" variant="ghost" label={copy.grantClear} disabled={busy || chosen.length === 0} onPress={() => setPicked([])} />
+                    </View>
+                    <ScrollView testID="community-points-grant-members" nestedScrollEnabled style={{ maxHeight: 200, borderRadius: tokens.radius.control, borderWidth: 1, borderColor: tokens.border }} contentContainerStyle={{ padding: 4 }}>
+                        {shown.map((member) => {
+                            const selected = picked.includes(member.id);
+                            return (
+                                <Pressable
+                                    key={member.id}
+                                    testID={`community-points-grant-member-${member.id}`}
+                                    accessibilityRole="checkbox"
+                                    accessibilityState={{ checked: selected, disabled: busy }}
+                                    accessibilityLabel={[member.displayName, member.department].filter(Boolean).join(' · ')}
+                                    disabled={busy}
+                                    onPress={() => setPicked((ids) => (selected ? ids.filter((id) => id !== member.id) : [...ids, member.id]))}
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, paddingHorizontal: 8, borderRadius: 8 }}
+                                >
+                                    <Ionicons name={selected ? 'checkbox' : 'square-outline'} size={16} color={selected ? tokens.tones.accent.fg : colors.textSecondary} />
+                                    <Text numberOfLines={1} style={{ ...uiSettingsFont.body, color: colors.text, flexShrink: 1, ...Typography.default() }}>{member.displayName}</Text>
+                                    <Text numberOfLines={1} style={{ ...meta, flex: 1, minWidth: 0 }}>{member.department ?? ''}</Text>
+                                </Pressable>
+                            );
+                        })}
+                        {shown.length === 0 ? <Text style={{ ...meta, padding: 8 }}>{copy.noMembers}</Text> : null}
+                    </ScrollView>
+                </View>
+            ) : null}
+            <Field label={copy.grantAmount}>
+                <Input testID="community-points-grant-amount" numeric placeholder={copy.giftAmountRange(1, ADMIN_POINTS_GRANT_MAX_AMOUNT)} label={copy.grantAmount} value={amountText} editable={!busy} onChangeText={(value) => setAmountText(pointsText(value, 6))} />
+                {GRANT_PRESETS.map((value) => <Option key={value} testID={`community-points-grant-preset-${value}`} label={String(value)} selected={amount === value} onPress={() => { if (!busy) setAmountText(String(value)); }} />)}
+            </Field>
+            {amount > ADMIN_POINTS_GRANT_MAX_AMOUNT ? <Text testID="community-points-grant-problem" accessibilityRole="alert" style={{ ...meta, color: tokens.tones.danger.fg }}>{copy.giftAmountRange(1, ADMIN_POINTS_GRANT_MAX_AMOUNT)}</Text> : null}
+            <Input testID="community-points-grant-note" placeholder={copy.grantReason} value={note} maxLength={120} editable={!busy} onChangeText={(value) => setNote(value.slice(0, 120))} />
+            {error ? <Text testID="community-points-grant-error" accessibilityRole="alert" style={{ ...meta, color: tokens.tones.danger.fg }}>{error}</Text> : null}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <SettingsButton testID="community-points-grant-submit" size="sm" variant="primary" label={confirming ? copy.grantConfirm(count, count * amount) : copy.grantSubmit} loading={sending} disabled={!ready || busy} onPress={() => { void grant(); }} />
+                {confirming && !sending ? <SettingsButton testID="community-points-grant-cancel" size="sm" variant="ghost" label={copy.cancel} onPress={() => setConfirming(false)} /> : null}
+            </View>
+        </SettingsCard>
     );
 }
 

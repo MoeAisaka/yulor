@@ -1597,14 +1597,30 @@ describe('honors catalog, store, and routes', () => {
         expect(doubleApprove.statusCode).toBe(409);
         expect(doubleApprove.json().code).toBe('workshop_already_published');
 
-        // Anti-bait-and-switch: Alice CANNOT edit an already-published workshop item
+        // Anti-bait-and-switch: updating a published item queues a pending revision and NEVER mutates the live published item before approval
         const baitSwitch = await app.inject({
             method: 'PATCH',
             url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(frameItem.id)}`,
             headers: { authorization: 'Bearer member-session' },
             payload: { nameZh: '偷换素材' },
         });
-        expect(baitSwitch.statusCode).toBe(409);
+        expect(baitSwitch.statusCode).toBe(200);
+        expect(baitSwitch.json().item.nameZh).toBe('爱丽丝猫耳 Pro');
+        expect(baitSwitch.json().item.pendingRevision).toMatchObject({ nameZh: '偷换素材', reviewStatus: 'pending' });
+        const publicDuringPending = await app.inject({ method: 'GET', url: '/v1/lmc/honors/workshop', headers: { authorization: 'Bearer acct_bob' } });
+        const liveFrameForBob = publicDuringPending.json().items.find((i: any) => i.id === frameItem.id);
+        expect(liveFrameForBob.nameZh).toBe('爱丽丝猫耳 Pro');
+        expect(liveFrameForBob.pendingRevision).toBeUndefined();
+        // Admin rejects the unwanted pending revision so live item stays clean
+        const rejectPendingRev = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(frameItem.id)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'reject', note: '暂不更换', expectedUpdatedAt: baitSwitch.json().item.pendingRevision.updatedAt },
+        });
+        expect(rejectPendingRev.statusCode).toBe(200);
+        expect(rejectPendingRev.json().item.nameZh).toBe('爱丽丝猫耳 Pro');
+        expect(rejectPendingRev.json().item.pendingRevision.reviewStatus).toBe('rejected');
 
         // Alice owns her frame for free (spentPoints still 0, royaltyPoints still 0!)
         const aliceMeAfterApprove = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_alice' } });
@@ -1645,7 +1661,7 @@ describe('honors catalog, store, and routes', () => {
             method: 'POST',
             url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(bubbleId)}/review`,
             headers: { authorization: 'Bearer acct_admin' },
-            payload: { decision: 'approve' },
+            payload: { decision: 'approve', expectedUpdatedAt: submitBubble.json().item.updatedAt },
         });
         await app.inject({
             method: 'POST',
@@ -1690,6 +1706,338 @@ describe('honors catalog, store, and routes', () => {
         expect(aliceAfterClawback.json().wallet).toEqual({ earnedPoints: 0, royaltyPoints: 60, spentPoints: 0, availablePoints: 60 });
         const bobAfterRefund = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_bob' } });
         expect(bobAfterRefund.json().wallet).toEqual({ earnedPoints: 2000, royaltyPoints: 0, spentPoints: 300, availablePoints: 1700 });
+
+        await app.close();
+    });
+
+    it('supports Creative Workshop version history, published revision review, monotonic rollback, asset ACL, legacy bootstrap, and 20-version cap', async () => {
+        const makePng = (byte: number) => Buffer.from([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, byte,
+        ]).toString('base64');
+        const app = createApp();
+        await app.ready();
+
+        // 1. Submit v1 -> edit draft to v2 -> approve v2 -> Bob MUST see ONLY published v2 (never unapproved draft v1!)
+        const sub = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/workshop/items',
+            headers: { authorization: 'Bearer member-session' },
+            payload: {
+                slug: 'ver_frame',
+                kind: 'frame',
+                nameZh: '版本框初代',
+                changeNote: '初稿内部备注',
+                image: { mimeType: 'image/png', base64: makePng(1) },
+            },
+        });
+        expect(sub.statusCode).toBe(200);
+        const itemId = sub.json().item.id;
+        const v1AssetUrl: string = sub.json().item.assetUrl;
+        expect(sub.json().item).toMatchObject({ version: 1, versionCount: 1, latestChangeNote: '初稿内部备注' });
+
+        const editV2 = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}`,
+            headers: { authorization: 'Bearer member-session' },
+            payload: {
+                nameZh: '版本框正式版',
+                changeNote: '精修边缘并定稿',
+                image: { mimeType: 'image/png', base64: makePng(2) },
+            },
+        });
+        expect(editV2.statusCode).toBe(200);
+        const v2AssetUrl: string = editV2.json().item.assetUrl;
+        expect(editV2.json().item).toMatchObject({ version: 2, versionCount: 2, latestChangeNote: '精修边缘并定稿' });
+
+        // Unpublished item versions are hidden (404) from Bob
+        expect((await app.inject({ method: 'GET', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/versions`, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+
+        const approveV2 = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(itemId)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve', expectedUpdatedAt: editV2.json().item.updatedAt },
+        });
+        expect(approveV2.statusCode).toBe(200);
+
+        // Bob sees ONLY approved v2; unapproved draft v1 asset stays blocked (404) for Bob while v2 asset is public (200)
+        const bobHist = await app.inject({ method: 'GET', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/versions`, headers: { authorization: 'Bearer acct_bob' } });
+        expect(bobHist.statusCode).toBe(200);
+        expect(bobHist.json().versions.map((v: any) => v.version)).toEqual([2]);
+        expect(bobHist.json().canEdit).toBe(false);
+        expect(bobHist.json().canRollback).toBe(false);
+        expect((await app.inject({ method: 'GET', url: v1AssetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: v2AssetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(200);
+
+        // Alice (creator) sees both v2 & v1
+        const aliceHist = await app.inject({ method: 'GET', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/versions`, headers: { authorization: 'Bearer member-session' } });
+        expect(aliceHist.json().versions.map((v: any) => v.version)).toEqual([2, 1]);
+        expect(aliceHist.json().canRollback).toBe(true);
+
+        // 2. Alice submits v3 update on the published item -> live stays v2, pendingRevision asset hidden from Bob, stale expectedUpdatedAt returns 409
+        const revV3 = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}`,
+            headers: { authorization: 'Bearer member-session' },
+            payload: {
+                nameZh: '版本框三代',
+                changeNote: '升级流光边框',
+                image: { mimeType: 'image/png', base64: makePng(3) },
+            },
+        });
+        expect(revV3.statusCode).toBe(200);
+        expect(revV3.json().item.version).toBe(2);
+        expect(revV3.json().item.nameZh).toBe('版本框正式版');
+        expect(revV3.json().item.hasPendingRevision).toBe(true);
+        const v3PendingAssetUrl: string = revV3.json().item.pendingRevision.assetUrl;
+        expect((await app.inject({ method: 'GET', url: v3PendingAssetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: v3PendingAssetUrl, headers: { authorization: 'Bearer acct_admin' } })).statusCode).toBe(200);
+
+        // Missing expectedUpdatedAt on approve -> 400 expected_updated_at_required
+        const missingRevApprove = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(itemId)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve' },
+        });
+        expect(missingRevApprove.statusCode).toBe(400);
+        expect(missingRevApprove.json().code).toBe('expected_updated_at_required');
+
+        // Stale expectedUpdatedAt -> 409 workshop_item_changed
+        const staleApprove = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(itemId)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve', expectedUpdatedAt: 1 },
+        });
+        expect(staleApprove.statusCode).toBe(409);
+        expect(staleApprove.json().code).toBe('workshop_item_changed');
+
+        // Admin image edit on published workshop item MUST keep historical/pending assets intact and record version history!
+        const adminEditFrame = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/honors/admin/shop/items/${encodeURIComponent(itemId)}`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { image: { mimeType: 'image/png', base64: makePng(9) } },
+        });
+        expect(adminEditFrame.statusCode).toBe(200);
+        expect(adminEditFrame.json().item.version).toBe(3);
+        // Old v2 asset is STILL readable because version v2 retains it!
+        expect((await app.inject({ method: 'GET', url: v2AssetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(200);
+        const targetAfterAdminEdit = adminEditFrame.json().item.pendingRevision.targetVersion;
+        expect(targetAfterAdminEdit).toBe(4);
+
+        // Approve pending revision with exact pendingRevision.updatedAt -> promotes live to v4!
+        const approveV3 = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(itemId)}/review`,
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { decision: 'approve', expectedUpdatedAt: revV3.json().item.pendingRevision.updatedAt },
+        });
+        expect(approveV3.statusCode).toBe(200);
+        expect(approveV3.json().item).toMatchObject({ version: 4, nameZh: '版本框三代', hasPendingRevision: false });
+        expect((await app.inject({ method: 'GET', url: v3PendingAssetUrl, headers: { authorization: 'Bearer acct_bob' } })).statusCode).toBe(200);
+
+        // 3. Rollback guards & monotonic v5 (including admin-session prompt-injection guard!)
+        expect((await app.inject({ method: 'POST', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/rollback`, headers: { authorization: 'Bearer acct_bob' }, payload: { targetVersion: 2 } })).statusCode).toBe(403);
+        expect((await app.inject({ method: 'POST', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/rollback`, headers: { authorization: 'Bearer admin-session' }, payload: { targetVersion: 1 } })).statusCode).toBe(403);
+        expect((await app.inject({ method: 'POST', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/rollback`, headers: { authorization: 'Bearer member-session' }, payload: { targetVersion: 4 } })).statusCode).toBe(400);
+        expect((await app.inject({ method: 'POST', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/rollback`, headers: { authorization: 'Bearer member-session' }, payload: { targetVersion: 99 } })).statusCode).toBe(404);
+
+        // Creator rolling back published item to UNAPPROVED draft v1 CANNOT bypass moderation -> queues pendingRevision!
+        const rbDraft = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/rollback`,
+            headers: { authorization: 'Bearer member-session' },
+            payload: { targetVersion: 1, changeNote: '尝试回滚未过审初稿' },
+        });
+        expect(rbDraft.statusCode).toBe(200);
+        expect(rbDraft.json()).toMatchObject({ currentVersion: 4, targetVersion: 5, rolledBackFromVersion: 1, reviewRequired: true });
+        expect(rbDraft.json().item.nameZh).toBe('版本框三代');
+
+        // Creator rolling back published item to ALREADY-APPROVED v2 applies immediately as monotonic v5!
+        const rbApproved = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/rollback`,
+            headers: { authorization: 'Bearer member-session' },
+            payload: { targetVersion: 2, changeNote: '恢复稳定二版' },
+        });
+        expect(rbApproved.statusCode).toBe(200);
+        expect(rbApproved.json()).toMatchObject({ currentVersion: 5, rolledBackFromVersion: 2, reviewRequired: false });
+        expect(rbApproved.json().item).toMatchObject({ version: 5, nameZh: '版本框正式版', hasPendingRevision: false });
+
+        // Bob sees published versions [5, 4, 3, 2]
+        const bobAfterRb = await app.inject({ method: 'GET', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/versions`, headers: { authorization: 'Bearer acct_bob' } });
+        expect(bobAfterRb.json().versions.map((v: any) => v.version)).toEqual([5, 4, 3, 2]);
+        expect(bobAfterRb.json().versions[0].rolledBackFromVersion).toBe(2);
+
+        // 4. Legacy v1 lazy bootstrap: strip version/versions on disk -> GET /versions still yields v1
+        const storePath = process.env.LMC_MEMBER_HONORS_PATH!;
+        const disk = JSON.parse(readFileSync(storePath, 'utf8'));
+        delete disk.customShopItems[itemId].version;
+        delete disk.customShopItems[itemId].versions;
+        writeFileSync(storePath, JSON.stringify(disk));
+        resetHonorsStoreCacheForTests();
+        const legacyHist = await app.inject({ method: 'GET', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/versions`, headers: { authorization: 'Bearer acct_bob' } });
+        expect(legacyHist.statusCode).toBe(200);
+        expect(legacyHist.json().versions).toHaveLength(1);
+        expect(legacyHist.json().versions[0].version).toBe(1);
+
+        // 5. History caps cleanly at 20 versions
+        for (let i = 2; i <= 24; i++) {
+            const u = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}`,
+                headers: { authorization: 'Bearer member-session' },
+                payload: { nameZh: `迭代框${i}`, changeNote: `第 ${i} 次迭代` },
+            });
+            expect(u.statusCode).toBe(200);
+            const revUpdAt = u.json().item.pendingRevision.updatedAt;
+            const ap = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/honors/admin/workshop/${encodeURIComponent(itemId)}/review`,
+                headers: { authorization: 'Bearer acct_admin' },
+                payload: { decision: 'approve', expectedUpdatedAt: revUpdAt },
+            });
+            expect(ap.statusCode).toBe(200);
+        }
+        const capped = (await app.inject({ method: 'GET', url: `/v1/lmc/honors/workshop/items/${encodeURIComponent(itemId)}/versions`, headers: { authorization: 'Bearer member-session' } })).json();
+        expect(capped.currentVersion).toBe(24);
+        expect(capped.versions).toHaveLength(20);
+        expect(capped.versions[0].version).toBe(24);
+        expect(capped.versions[19].version).toBe(5);
+
+        await app.close();
+    });
+
+    it('supports Web/Device-only points transfers with 5% deflationary tax (min 20) and admin bulk points grant without altering leaderboard earnedPoints', async () => {
+        const app = createApp();
+        await app.ready();
+
+        // Session tokens CANNOT transfer points or call admin grant
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/points/transfer',
+            headers: { authorization: 'Bearer member-session' },
+            payload: { recipientAccountId: 'acct_bob', amount: 100 },
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/points/grant',
+            headers: { authorization: 'Bearer member-session' },
+            payload: { grantAllActive: true, amount: 1000 },
+        })).statusCode).toBe(403);
+
+        // Non-admin web user CANNOT bulk-grant points
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/points/grant',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { grantAllActive: true, amount: 1000 },
+        })).statusCode).toBe(403);
+
+        // Reject ambiguous grantAllActive + accountIds combination
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/points/grant',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { grantAllActive: true, accountIds: ['acct_alice'], amount: 100 },
+        })).statusCode).toBe(400);
+
+        // Admin grants +1000 starter points to all active members
+        const grantAll = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/admin/points/grant',
+            headers: { authorization: 'Bearer acct_admin' },
+            payload: { grantAllActive: true, amount: 1000, note: '初始体验积分' },
+        });
+        expect(grantAll.statusCode).toBe(200);
+        expect(grantAll.json()).toMatchObject({ grantedCount: MEMBERS.length, amount: 1000, totalGranted: MEMBERS.length * 1000 });
+
+        // Alice has bonusPoints: 1000, earnedPoints STILL 0 (never pollutes leaderboard!)
+        const aliceMe = await app.inject({ method: 'GET', url: '/v1/lmc/honors/me', headers: { authorization: 'Bearer acct_alice' } });
+        expect(aliceMe.json().wallet).toEqual({
+            earnedPoints: 0,
+            royaltyPoints: 0,
+            bonusPoints: 1000,
+            spentPoints: 0,
+            availablePoints: 1000,
+        });
+        expect(aliceMe.json().transferRules).toEqual({ minAmount: 20, maxAmount: 50000, taxRate: 0.05 });
+
+        // Validation guards: self-transfer, below min 20, insufficient funds, nonexistent target
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/points/transfer',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { recipientAccountId: 'acct_alice', amount: 100 },
+        })).statusCode).toBe(400);
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/points/transfer',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { recipientAccountId: 'acct_bob', amount: 19 },
+        })).statusCode).toBe(400);
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/points/transfer',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { recipientAccountId: 'acct_bob', amount: 1500 },
+        })).statusCode).toBe(400);
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/points/transfer',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { recipientAccountId: 'acct_nobody', amount: 50 },
+        })).statusCode).toBe(404);
+
+        // Alice transfers 100 pts to Bob -> 5% tax (5 pts burned), Bob receives 95 net
+        const t1 = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/points/transfer',
+            headers: { authorization: 'Bearer acct_alice' },
+            payload: { recipientAccountId: 'acct_bob', amount: 100, note: '辛苦了' },
+        });
+        expect(t1.statusCode).toBe(200);
+        expect(t1.json().entry).toMatchObject({ grossAmount: 100, taxAmount: 5, netAmount: 95, note: '辛苦了' });
+        expect(t1.json().wallet).toEqual({
+            earnedPoints: 0,
+            royaltyPoints: 0,
+            bonusPoints: 1000,
+            transferOutPoints: 100,
+            spentPoints: 0,
+            availablePoints: 900,
+        });
+        // Privacy: transfer response MUST NOT expose recipient's wallet balance
+        expect(t1.json().recipientAvailablePoints).toBeUndefined();
+
+        // Minimum 20 pts transfer -> ceil(20*0.05) = 1 pt tax, 19 net
+        const t2 = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/honors/points/transfer',
+            headers: { authorization: 'Bearer acct_bob' },
+            payload: { recipientAccountId: 'acct_cara', amount: 20 },
+        });
+        expect(t2.statusCode).toBe(200);
+        expect(t2.json().entry).toMatchObject({ grossAmount: 20, taxAmount: 1, netAmount: 19 });
+
+        // Ledger shows Bob's grant + inbound + outbound entries, and NEVER leaks other grant recipients' account IDs
+        const bobLedger = await app.inject({ method: 'GET', url: '/v1/lmc/honors/points/ledger', headers: { authorization: 'Bearer acct_bob' } });
+        expect(bobLedger.statusCode).toBe(200);
+        expect(bobLedger.json().entries).toHaveLength(3);
+        for (const ev of bobLedger.json().entries) {
+            expect(ev.targetAccountIds).toBeUndefined();
+        }
+        expect(bobLedger.json().wallet).toEqual({
+            earnedPoints: 0,
+            royaltyPoints: 0,
+            bonusPoints: 1000,
+            transferInPoints: 95,
+            transferOutPoints: 20,
+            spentPoints: 0,
+            availablePoints: 1075,
+        });
 
         await app.close();
     });

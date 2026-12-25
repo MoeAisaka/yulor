@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), hide: vi.fn(), review: vi.fn() }));
+const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), hide: vi.fn(), review: vi.fn(), show: vi.fn() }));
 
 vi.mock('react-native', () => ({ Image: 'Image', View: 'View', TextInput: 'TextInput', Platform: { OS: 'web' } }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
@@ -50,6 +50,10 @@ vi.mock('./settingsPrimitives', () => ({
     SettingsBadge: 'SettingsBadge', SettingsButton: 'SettingsButton', SettingsCard: 'SettingsCard',
     useSettingsTokens: () => ({ theme: { colors: {} }, tones: { accent: {}, danger: {} }, radius: {} }),
 }));
+
+vi.mock('../UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
+vi.mock('../Toast', () => ({ showToast: vi.fn() }));
+vi.mock('@/modal', () => ({ Modal: { show: api.show } }));
 
 import { AdminCustomShopSection, parseShopImage } from './AdminCustomShopSection';
 
@@ -206,6 +210,28 @@ describe('AdminCustomShopSection', () => {
             expect(ui.all('workshop-review-shop_item:ws_fox')).toHaveLength(0);
             expect(ui.all('workshop-review-empty')).toHaveLength(1);
             expect(ui.all('shop-custom-shop_item:ws_fox')).toHaveLength(1);
+        });
+
+        it('queues a new version of a live item while the live item stays manageable, and opens its history', async () => {
+            const revision = { nameZh: 'fox2', nameEn: 'fox2', descriptionZh: '', descriptionEn: '', badgeTextZh: null, badgeTextEn: null, rarityTag: 'common', assetUrl: '/new.png', frameScale: 1.4, frameOffsetY: 0, targetVersion: 3, updatedAt: 99, changeNote: 'Softer', reviewStatus: 'pending', rejectionNote: null };
+            api.list.mockResolvedValue({ communityConfig: {}, hiddenBuiltinIds: [], items: [
+                made('fox', { version: 2, updatedAt: 50, pendingRevision: revision }),
+                made('owl', { version: 1, pendingRevision: { ...revision, reviewStatus: 'rejected' } }),
+            ] });
+            const ui = await render();
+            expect(ui.all('workshop-review-queue')[0].findAllByType('Text').map(text)[0]).toBe('Workshop review queue (1)');
+            expect(ui.all('shop-custom-shop_item:ws_fox')).toHaveLength(1);
+            expect(ui.all('shop-workshop-version-shop_item:ws_fox')[0].props.label).toBe('v2');
+            expect(ui.all('workshop-review-shop_item:ws_owl')).toHaveLength(0);
+            await ui.press('workshop-approve-shop_item:ws_fox');
+            expect(api.review).toHaveBeenCalledWith('shop_item:ws_fox', { decision: 'approve', expectedUpdatedAt: 99 });
+            await ui.press('shop-versions-shop_item:ws_fox');
+            const { props } = api.show.mock.lastCall![0];
+            expect(props.item.id).toBe('shop_item:ws_fox');
+            // A rollback made in the dialog reloads this list.
+            const before = api.list.mock.calls.length;
+            await act(async () => { props.onChanged(); });
+            expect(api.list.mock.calls.length).toBe(before + 1);
         });
 
         it('stays calm with nothing to review', async () => {

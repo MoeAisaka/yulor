@@ -5,7 +5,7 @@ import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ store: null as any }));
-const spies = vi.hoisted(() => ({ save: vi.fn(), buy: vi.fn(), select: vi.fn(), profile: vi.fn(), pickAvatar: vi.fn() }));
+const spies = vi.hoisted(() => ({ save: vi.fn(), buy: vi.fn(), select: vi.fn(), profile: vi.fn(), pickAvatar: vi.fn(), gift: vi.fn() }));
 const upload = vi.hoisted(() => ({ busy: false }));
 vi.mock('./useAccountAvatarUpload', () => ({ useAccountAvatarUpload: () => ({ busy: upload.busy, pickAvatar: spies.pickAvatar, removeAvatar: vi.fn(), save: vi.fn() }) }));
 
@@ -55,6 +55,8 @@ vi.mock('../honors/HonorTitleBadge', () => ({ HonorTitleBadge: 'HonorTitleBadge'
 vi.mock('../honors/UserMessageBubbleShell', () => ({ UserMessageBubbleShell: 'BubbleShell' }));
 vi.mock('../honors/PersonalCustomShop', () => ({ PersonalCustomShop: 'PersonalCustomShop' }));
 vi.mock('../honors/MemberIdentityChip', () => ({ openMemberMiniProfile: spies.profile }));
+vi.mock('../honors/PointsTransfer', () => ({ openPointsTransfer: spies.gift }));
+vi.mock('../honors/WorkshopVersions', () => ({ VersionChip: 'VersionChip' }));
 vi.mock('../honors/WorkshopPanels', () => ({ MyWorkshopPanel: 'MyWorkshopPanel' }));
 vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview', illustratedPreviewFit: (_id: string, height: number, preferred: number) => ({ size: Math.min(preferred, Math.floor(height / 2.3)), shift: 4 }) }));
 vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
@@ -268,6 +270,26 @@ describe('CommunityFeaturesPane', () => {
             expect(byId(tree, 'community-shop-workshop-shop_item:cheap')).toHaveLength(0);
             // The author button never sits inside another button.
             for (let node = author.parent; node; node = node.parent) expect(node.type).not.toBe('Pressable');
+        });
+
+        it('breaks the wallet down by source only where there is something, and opens the gift dialog', () => {
+            const pills = (wallet: object) => { const tree = withWorkshop(wallet); return ['royalty', 'bonus', 'received', 'sent'].flatMap((key) => byId(tree, `community-wallet-${key}`).map((n: any) => n.props.label)); };
+            expect(pills({})).toEqual([]);
+            expect(pills({ bonusPoints: 0, transferInPoints: 0, transferOutPoints: 0 })).toEqual([]);
+            expect(pills({ bonusPoints: 500, transferInPoints: 95, transferOutPoints: 100 })).toEqual(['Granted by admins +500', 'Gifts received +95', 'Gifts sent −100']);
+            // A server without transfers offers no button that could only fail.
+            expect(byId(withWorkshop(), 'community-wallet-gift')).toHaveLength(0);
+            state.store = { ...state.store, myHonors: { ...honors(), transferRules: { minAmount: 20, maxAmount: 50000, taxRate: 0.05 } } };
+            const gifting = render('shop');
+            act(() => byId(gifting, 'community-wallet-gift')[0].props.onPress());
+            expect(spies.gift).toHaveBeenCalledTimes(1);
+        });
+
+        it('puts the version chip on workshop cards only', () => {
+            const tree = withWorkshop();
+            const chips = (id: string) => byId(tree, `community-shop-${id}`)[0].findAllByType('VersionChip');
+            expect(chips('shop_item:ws_fox')).toHaveLength(1);
+            expect(chips('shop_item:cheap')).toHaveLength(0);
         });
 
         it('shows creator royalties in the wallet only when there are some', () => {

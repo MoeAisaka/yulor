@@ -1395,18 +1395,46 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
                 action: 'update',
                 item_id: 'shop_item:custom_test_ws_frame',
                 name_zh: '测试工坊框 v2',
+                change_note: '调整圆孔比例',
             })).isError).toBe(false);
             expect(calls[2]).toEqual({
                 method: 'PATCH',
                 path: '/v1/lmc/honors/workshop/items/shop_item%3Acustom_test_ws_frame',
-                body: { nameZh: '测试工坊框 v2' },
+                body: { nameZh: '测试工坊框 v2', changeNote: '调整圆孔比例' },
             });
+
+            expect((await runManageShopWorkshop(port, {
+                action: 'versions',
+                item_id: 'shop_item:custom_test_ws_frame',
+            })).isError).toBe(false);
+            expect(calls[3]).toEqual({
+                method: 'GET',
+                path: '/v1/lmc/honors/workshop/items/shop_item%3Acustom_test_ws_frame/versions',
+                body: undefined,
+            });
+
+            expect((await runManageShopWorkshop(port, {
+                action: 'rollback',
+                item_id: 'shop_item:custom_test_ws_frame',
+                target_version: 1,
+                change_note: '回滚至稳定版',
+            })).isError).toBe(false);
+            expect(calls[4]).toEqual({
+                method: 'POST',
+                path: '/v1/lmc/honors/workshop/items/shop_item%3Acustom_test_ws_frame/rollback',
+                body: { targetVersion: 1, changeNote: '回滚至稳定版' },
+            });
+
+            expect((await runManageShopWorkshop(port, {
+                action: 'rollback',
+                item_id: 'shop_item:custom_test_ws_frame',
+            })).isError).toBe(true);
 
             expect((await runManageShopWorkshop(port, {
                 action: 'admin_list',
                 status: 'pending',
             })).isError).toBe(false);
-            expect(calls[3]).toEqual({
+            expect(calls[5]).toEqual({
                 method: 'GET',
                 path: '/v1/lmc/honors/admin/workshop?status=pending',
                 body: undefined,
@@ -1416,7 +1444,7 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
                 action: 'withdraw',
                 item_id: 'shop_item:custom_test_ws_frame',
             })).isError).toBe(false);
-            expect(calls[4]).toEqual({
+            expect(calls[6]).toEqual({
                 method: 'DELETE',
                 path: '/v1/lmc/honors/workshop/items/shop_item%3Acustom_test_ws_frame',
                 body: undefined,

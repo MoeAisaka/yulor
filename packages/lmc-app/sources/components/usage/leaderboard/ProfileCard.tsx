@@ -26,7 +26,7 @@ import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { PurityGauge, TrophyCabinet } from './AchievementBadge';
 import { AxisMedal } from './AxisMedal';
 import { ArchetypePill, TierBadge } from './ChaseBar';
-import { HonorMemberAvatar, HonorNameBadge, ProfileHonorBlock } from '@/components/lmc/honors/LeaderboardHonors';
+import { HonorMemberAvatar, HonorNameBadge, ProfileBannerHeader, ProfileHonorBlock, useProfileBanner } from '@/components/lmc/honors/LeaderboardHonors';
 import { RadarChart } from './RadarChart';
 import { StreakFlame } from './ArenaParts';
 import { TierCrest } from './TierCrest';
@@ -210,6 +210,7 @@ export const ProfileCard = React.memo(function ProfileCard({
     const shelf = deriveAchievementShelf(entry, period);
     const progress = tierProgress(entry);
     const inline = variant === 'inline';
+    const bannered = useProfileBanner(entry.accountId);
     const showCompare = !entry.isMe && Boolean(myAxes);
     const thumb = useSlidingThumb(mode === 'member' ? null : mode, 'mine|leader');
     // Another member settles in on the same nodes, so the ring, gauge and bars glide between values.
@@ -258,8 +259,18 @@ export const ProfileCard = React.memo(function ProfileCard({
             {!inline && mode === 'member' ? (
                 <Text numberOfLines={1} style={[styles.title, { color: theme.colors.textSecondary }]}>{title}</Text>
             ) : null}
+            {bannered ? (
+                <ProfileBannerHeader
+                    accountId={entry.accountId}
+                    name={entry.displayName}
+                    avatarUrl={entry.avatarUrl}
+                    level={entry.tier.level}
+                    compact={inline}
+                    trailing={inline ? null : <CrestProgressRing entry={entry} size={52} />}
+                />
+            ) : null}
             <View style={styles.head}>
-                {inline
+                {bannered ? null : inline
                     ? <HonorMemberAvatar accountId={entry.accountId} name={entry.displayName} avatarUrl={entry.avatarUrl} level={entry.tier.level} size={38} />
                     : <CrestProgressRing entry={entry} />}
                 <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
@@ -268,7 +279,7 @@ export const ProfileCard = React.memo(function ProfileCard({
                         <ArchetypePill axes={axes} />
                         <TierBadge entry={entry} />
                         <StreakFlame entry={entry} />
-                        <HonorNameBadge accountId={entry.accountId} />
+                        <HonorNameBadge accountId={entry.accountId} unlessShowcased />
                     </View>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 2 }}>
@@ -291,7 +302,7 @@ export const ProfileCard = React.memo(function ProfileCard({
                     </Pressable>
                 </View>
             ) : null}
-            <ProfileHonorBlock accountId={entry.accountId} isMe={Boolean(entry.isMe)} compact={inline} onOpenCommunity={onOpenCommunity} />
+            <ProfileHonorBlock accountId={entry.accountId} isMe={Boolean(entry.isMe)} onOpenCommunity={onOpenCommunity} />
             <View style={inline ? styles.inlineTop : undefined}>
                 <RadarChart
                     axes={axes}
