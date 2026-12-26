@@ -1184,3 +1184,113 @@ export async function notifyLiaisonReplyReceived(
         },
     });
 }
+
+/**
+ * 10. Digital Specialist human-in-the-loop approval & run completion notifications.
+ * Escalations fan out to Message Box + Web Push + DingTalk DM so owners/approvers
+ * can approve or reject promptly in Yulor Web.
+ */
+export async function notifySpecialistApprovalRequired(
+    deps: UnifiedNotifierDeps,
+    input: {
+        runId: string;
+        specialistName: string;
+        specialistRole: string;
+        inputTitle: string;
+        reason: string;
+        proposedAction: string;
+        recipientAccountIds: string[];
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!deps.loadRecipient || input.recipientAccountIds.length === 0) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const loaded = await Promise.all(
+        [...new Set(input.recipientAccountIds)].map((id) => deps.loadRecipient!(id).catch(() => null)),
+    );
+    const recipients = loaded.filter((r): r is NotificationRecipient => Boolean(r));
+    if (recipients.length === 0) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const name = sanitizeNotificationLine(input.specialistName, 40) || '数字专员';
+    const role = sanitizeNotificationLine(input.specialistRole, 40);
+    const taskTitle = sanitizeNotificationLine(input.inputTitle, 80) || '专员任务';
+    const reason = sanitizeNotificationLine(input.reason, 160);
+    const proposed = sanitizeNotificationLine(input.proposedAction, 200);
+    const url = safeOriginUrl(deps.origin, '/');
+
+    const lines = [
+        `### Yulor · 数字专员待审批`,
+        '',
+        `- **专员**：${escapeDingtalkMarkdown(role ? `${name} · ${role}` : name)}`,
+        `- **任务**：${escapeDingtalkMarkdown(taskTitle)}`,
+    ];
+    if (reason) lines.push(`- **挂起原因**：${escapeDingtalkMarkdown(reason)}`);
+    if (proposed) lines.push(`- **拟执行方案**：${escapeDingtalkMarkdown(proposed)}`);
+    lines.push('');
+    lines.push(`请前往 ${markdownLink('Yulor 自动化中心 · 数字专员', url, 'Yulor 自动化中心 · 数字专员')} 查看详情并批准继续或拒绝中止。`);
+
+    return fanOutToRecipients(deps, recipients, {
+        pushTitle: `${name} 等待审批`,
+        pushBody: reason ? `${taskTitle}：${reason}` : taskTitle,
+        pushKind: 'permission',
+        pushUrl: '/',
+        dingtalkTitle: `数字专员待审批 · ${name}`,
+        dingtalkMarkdown: lines.join('\n'),
+        shouldSendDingtalk: (r, prefs, policy) =>
+            canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkSessionAttention,
+        inbox: {
+            kind: 'specialist_approval',
+            title: `${name} 等待审批：${taskTitle}`,
+            body: reason || proposed || '数字专员遇到高风险或决策点，等待你确认是否继续执行。',
+            statusBadge: '待审批',
+            target: { type: 'specialist', id: input.runId },
+        },
+    });
+}
+
+export async function notifySpecialistRunFinished(
+    deps: UnifiedNotifierDeps,
+    input: {
+        runId: string;
+        specialistName: string;
+        inputTitle: string;
+        status: 'completed' | 'failed' | 'cancelled';
+        summary?: string | null;
+        error?: string | null;
+        recipientAccountIds: string[];
+    },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    if (!deps.loadRecipient || input.recipientAccountIds.length === 0) {
+        return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    }
+    const loaded = await Promise.all(
+        [...new Set(input.recipientAccountIds)].map((id) => deps.loadRecipient!(id).catch(() => null)),
+    );
+    const recipients = loaded.filter((r): r is NotificationRecipient => Boolean(r));
+    if (recipients.length === 0) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+
+    const name = sanitizeNotificationLine(input.specialistName, 40) || '数字专员';
+    const taskTitle = sanitizeNotificationLine(input.inputTitle, 80) || '专员任务';
+    const detail = sanitizeNotificationLine(input.status === 'completed' ? input.summary : (input.error || input.summary), 180);
+    const isOk = input.status === 'completed';
+    const badge = isOk ? '已结单' : input.status === 'cancelled' ? '已中止' : '执行异常';
+    const inboxKind: InboxNotificationKind = isOk ? 'specialist_completed' : 'specialist_failed';
+
+    return fanOutToRecipients(deps, recipients, {
+        pushTitle: `${name} ${badge}`,
+        pushBody: detail || taskTitle,
+        pushKind: 'done',
+        pushUrl: '/',
+        dingtalkTitle: `${name} ${badge} · ${taskTitle}`,
+        dingtalkMarkdown: '',
+        shouldSendWebPush: () => !isOk,
+        shouldSendDingtalk: () => false,
+        inbox: {
+            kind: inboxKind,
+            title: `${name} ${badge}：${taskTitle}`,
+            body: detail || taskTitle,
+            statusBadge: badge,
+            target: { type: 'specialist', id: input.runId },
+        },
+    });
+}

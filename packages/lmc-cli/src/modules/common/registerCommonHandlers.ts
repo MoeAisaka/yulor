@@ -147,6 +147,15 @@ export interface SpawnSessionOptions {
         daemonInstanceId: string;
         canonicalRepoRoot?: string;
     };
+    /** Internal daemon-only Digital Specialist context; never accepted from ordinary spawn RPC. */
+    specialistContext?: {
+        specialistId: string;
+        runId: string;
+        permissionMode?: 'default' | 'read-only';
+        allowedMarketplaceItemIds?: string[];
+    };
+    /** Internal daemon-only flag: forces forwarding `--permission-mode` even when `'default'` (e.g. bot-trigger/specialist). */
+    forceExplicitPermissionMode?: boolean;
     /** Internal daemon-only flag: marks a turn-boundary automatic MCP reload relaunch. */
     autoReloadMcp?: boolean;
     /** Internal daemon-only revision string carried across auto-reload for rollback latch. */

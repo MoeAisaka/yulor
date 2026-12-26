@@ -40,6 +40,7 @@ import { agySessionRefresh } from './sessionRefresh';
 import { clearStaleRefreshMetadata, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
+import { clampSpecialistRuntimePermissionMode, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
 import { connectionState } from '@/utils/serverConnectionErrors';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { AgyDisplay } from '@/ui/ink/AgyDisplay';
@@ -352,6 +353,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const forkAgyConversationId = process.env.HAPPY_FORK_AGY_CONVERSATION_ID;
   const initialResumeConversationId = opts.resume ?? forkAgyConversationId;
   const missionBirth = readMissionBirthFromEnv();
+  const specialistBirth = readSpecialistBirthFromEnv();
 
   const { state, metadata } = createSessionMetadata({
     flavor: 'agy',
@@ -364,11 +366,16 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   metadata.agentBuild = createHash('sha256').update(readFileSync(join(projectPath(), 'dist', 'index.mjs'))).digest('hex');
   metadata.modelMode = initialSelection.model;
   metadata.effortLevel = initialSelection.effort;
-  metadata.permissionMode = normalizeRemotePermissionMode(opts.permissionMode) ?? 'default';
+  metadata.permissionMode = specialistBirth
+    ? (specialistBirth.permissionMode === 'read-only' ? 'read-only' : 'default')
+    : (normalizeRemotePermissionMode(opts.permissionMode) ?? 'default');
   metadata.sessionCapabilities = engineCapabilities('agy');
   if (missionBirth) {
     metadata.missionId = missionBirth.missionId;
     metadata.missionGated = true;
+  }
+  if (specialistBirth) {
+    metadata.specialist = specialistBirth;
   }
   if (initialResumeConversationId) {
     metadata.agyConversationId = initialResumeConversationId;
@@ -530,9 +537,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   })();
   let displayedModel = restoredSelection.model;
   let currentEffort = restoredSelection.effort;
-  let permissionMode = normalizeRemotePermissionMode(
+  const rawRestoredPermissionMode = normalizeRemotePermissionMode(
     mergedReconnectMeta?.permissionMode ?? opts.permissionMode,
   ) ?? 'default';
+  let permissionMode = specialistBirth
+    ? clampSpecialistRuntimePermissionMode('agy', rawRestoredPermissionMode, specialistBirth)
+    : rawRestoredPermissionMode;
   const handoff = createHandoffPort(session, 'Antigravity', 'agy', () => {
     const id = session.getMetadata()?.agyConversationId;
     return id ? { engine: 'Antigravity', id } : null;
@@ -829,7 +839,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         patch.effortLevel !== undefined ? patch.effortLevel : patch.modelMode !== undefined ? undefined : currentEffort);
     }
     if (patch.permissionMode !== undefined) {
-      permissionMode = normalizeRemotePermissionMode(patch.permissionMode ?? undefined) ?? 'default';
+      const normalizedPatchPerm = normalizeRemotePermissionMode(patch.permissionMode ?? undefined) ?? 'default';
+      permissionMode = specialistBirth
+        ? clampSpecialistRuntimePermissionMode('agy', normalizedPatchPerm, specialistBirth)
+        : normalizedPatchPerm;
     }
   });
 
@@ -1190,6 +1203,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;
   nativeEnvironment.LMC_MCP_ACTOR_ROLE = happyServer.actorRole;
   nativeEnvironment.LMC_MCP_INCLUDE_ADMIN = happyServer.includeAdminTools ? '1' : '0';
+  if (specialistBirth) {
+    nativeEnvironment.LMC_SPECIALIST_ID = specialistBirth.specialistId;
+  }
   if (ownerDirectSqlServers.length > 0) {
     nativeEnvironment.LMC_SQL_READONLY_ENABLED = '1';
   }
@@ -1240,7 +1256,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     } else if (message.meta && Array.isArray(message.meta.peerExcludedSessionIds)) {
       currentPeerExcludedSessionIds = normalizeExcludedSessionIds(message.meta.peerExcludedSessionIds);
     }
-    const mode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
+    const rawMode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
+    const mode = specialistBirth
+      ? { ...rawMode, permissionMode: clampSpecialistRuntimePermissionMode('agy', rawMode.permissionMode, specialistBirth) }
+      : rawMode;
     if ((message.content.text ?? '').trim().length > 0) {
       turnNotifications.onUserMessage();
     }
@@ -1442,7 +1461,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       lastUpstreamRetrySummary = null;
       progressMonitor.setBusy(true);
       backend.setModel(batch.mode.model);
-      backend.setPermissionMode(batch.mode.permissionMode);
+      backend.setPermissionMode(
+        specialistBirth
+          ? clampSpecialistRuntimePermissionMode('agy', batch.mode.permissionMode, specialistBirth)
+          : batch.mode.permissionMode,
+      );
       if (hasTTY) messageBuffer.addMessage(`[MODEL:${batch.mode.model}]`, 'system');
       usageTurn = { id: randomUUID(), model: batch.mode.model, startedAt: Date.now() };
       backend.setTurnStartedAt(usageTurn.startedAt);

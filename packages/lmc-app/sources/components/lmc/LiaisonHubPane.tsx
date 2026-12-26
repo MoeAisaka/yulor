@@ -144,7 +144,7 @@ function PersonMark({ name, avatarUrl, online }: { name: string; avatarUrl?: str
 }
 
 /** Long text stays at a few lines until it is asked for. */
-function FoldedText({ children, lines, color, testID }: { children: string; lines: number; color: string; testID?: string }) {
+export function FoldedText({ children, lines, color, testID }: { children: string; lines: number; color: string; testID?: string }) {
     const colors = lmcColors(useUnistyles().theme);
     const [open, setOpen] = React.useState(false);
     const long = children.length > lines * 60 || children.split('\n').length > lines;

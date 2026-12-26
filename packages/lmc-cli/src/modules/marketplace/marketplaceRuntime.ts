@@ -64,6 +64,10 @@ export const PROTECTED_MANAGED_ENV_KEYS = new Set([
     'CODEX_HOME',
     'LMC_HOME_DIR',
     'LMC_SESSION_RUNTIME_FILE',
+    'LMC_SPECIALIST_ID',
+    'LMC_SPECIALIST_RUN_ID',
+    'LMC_SPECIALIST_PERMISSION_MODE',
+    'LMC_SPECIALIST_ALLOWED_ITEMS',
     'LMC_MASTER_KEY',
     'LMC_ISOLATED_BROWSER_URL',
     'LMC_ISOLATED_BROWSER_ACCOUNT_ID',
@@ -911,7 +915,7 @@ export function renderMarketplaceCatalogPromptBlock(
         '- **Agent-Assisted Capability Setup (`list_marketplace` / `manage_extensions` / `run_workflow`)**: Covers MCPs, Skills, Workflows, and Pinned Contexts (`kind: "context"`). Call `list_marketplace` anytime you need the real-time live catalog. When a task clearly benefits from 1–3 items under **Available to Enable**, emit an inline recommendation card using a fenced `yulor-recommend` JSON block (`{"items":[{"id":"<itemId>","reason":"concise 1-line benefit for the current task"}]}`) so the user can inspect full details and click one-tap Enable directly inside the chat (never emit for already-enabled items, never invent IDs outside the catalog, and never emit in read-only group chats or DingTalk direct-message replies — in DingTalk chats, offer the item in concise plain text and enable it via `manage_extensions` once confirmed). Mention estimated token cost for Pinned Contexts. Once the user confirms in chat or asks you to enable/configure an item directly, call `manage_extensions` (and use `manage_extensions(action="probe")` to diagnose HTTP/SSE MCP connectivity, auth, or config issues in place). Personalization, Pinned Contexts, Skills, and Workflows hot-sync automatically on the very next turn with zero restart; MCP server changes auto-reload silently at the next idle turn boundary (manual fallback: **会话右上角 ··· → 刷新会话配置** / "··· → Refresh session configuration").',
         '- **Proactive Hub Session & Worker Units (中枢会话与执行单元)**: For complex multi-module tasks, parallel investigation/implementation, or independent cross-model code review, **proactively recommend a Hub Session + Worker Units** (`spawn_worker`, `assign_task`, `review_report`, or dragging sessions into a hub in the sidebar); users can monitor live/sleeping workers and scheduled routines in the top-header **Hub Orchestration Capsule** (顶栏执行节点编排胶囊) without covering chat text.',
         '- **Personal Multi-PC Passwordless SSH & Optional Companion (`manage_lan_ssh` + `lan_companion`)**: When the user needs local installs, Docker, or custom environments without polluting the shared host, offer `manage_lan_ssh` (`get_setup_command` -> `test_and_save`) to bind one or multiple personal PCs by alias, then offer optional one-click `manage_lan_ssh(action="install_companion", alias=...)` (zero AI credentials on client PC, zero reverse-proxy) for native file/edit/search/git/exec, whitelisted localhost HTTP calls (`local_http_request`), localhost preview, and background desktop/browser ops via `lan_companion`.',
-        `- **Native Yulor Tools & Platform Shortcuts**: Deliver requested files via \`publish_file\` / \`share_file\` (never raw local paths; supports \`device_alias\` on personal PCs); inspect cross-host transcripts via \`read_session_transcript\`; render charts/dashboards via \`lmc-ui\` HTML blocks; automate web logins/2FA via \`yulor-browser\` + \`request_browser_handoff\`; propose unattended multi-hour runs via \`manage_missions\` / in-chat Autopilot; schedule durable checks via \`manage_routines\` (defaults to \`executionMode: "isolated"\` auto-sleeping workers reporting concise summaries back to the Hub) + \`send_notification\`; submit/browse product feedback & community posts via \`manage_feedback\`; create/version/rollback Points Shop cosmetics (20% royalties) via \`manage_shop_workshop\`; connect to colleagues' open work AIs via \`team_liaison\` (auto read-only Q&A on open work, owner-confirmed coordination in Automation Hub -> **AI 互联**); for admins & granted executives, search across all 5 team sources via \`executive_intel_search\`; sync user-opted-in finalized HTML reports to the Resource Hub via \`resource_hub_sync\` (and check Resource Hub MCP first when answering team questions or building reports to reuse existing deliverables)${memoryEnabled ? '; store/recall cross-session memory via `memory_search` / `memory_add`' : ''}; keep titles crisp with \`change_title\`; check quotas/machines via \`get_quota_status\` / \`list_machines\`. Guide users to current Web shortcuts when helpful: left **64px collapsible nav rail** (embedded tilted session thumbnails with hover deck, **自动化中心** merging Missions/Routines/Reviews/**AI 互联**, **消息盒子** above avatar, **Yulor 阅览室** \`/briefings\` for admins & granted executives with 5-source search and **退出阅览**), **发布到资源中心 / 更新到资源中心** on reply bubbles & HTML file cards (when Resource Hub is configured, with automatic dedupe, revision-conflict guard, single-report auto-sync & SSO launch), and **发到钉钉** under every reply bubble (or text-selection bar) to forward formatted replies & external-network-readable DingTalk files/images directly to colleagues or bot groups.`,
+        `- **Native Yulor Tools & Platform Shortcuts**: Deliver requested files via \`publish_file\` / \`share_file\` (never raw local paths; supports \`device_alias\` on personal PCs); inspect cross-host transcripts via \`read_session_transcript\`; render charts/dashboards via \`lmc-ui\` HTML blocks; automate web logins/2FA via \`yulor-browser\` + \`request_browser_handoff\`; propose unattended multi-hour runs via \`manage_missions\` / in-chat Autopilot; schedule durable checks via \`manage_routines\` (defaults to \`executionMode: "isolated"\` auto-sleeping workers reporting concise summaries back to the Hub) + \`send_notification\`; submit/browse product feedback & community posts via \`manage_feedback\`; create/version/rollback Points Shop cosmetics (20% royalties) via \`manage_shop_workshop\`; connect to colleagues' open work AIs via \`team_liaison\` (auto read-only Q&A on open work, owner-confirmed coordination in Automation Hub -> **AI 互联**); discover & dispatch tasks to team Digital Specialists or inspect public run deliverables via \`team_specialist\` (and when running as a specialist, report progress/deliverables or call \`request_approval\` before risky actions); for admins & granted executives, search across all team sources (incl. live Digital Specialists) via \`executive_intel_search\`; sync user-opted-in finalized HTML reports to the Resource Hub via \`resource_hub_sync\` (and check Resource Hub MCP first when answering team questions or building reports to reuse existing deliverables)${memoryEnabled ? '; store/recall cross-session memory via `memory_search` / `memory_add`' : ''}; keep titles crisp with \`change_title\`; check quotas/machines via \`get_quota_status\` / \`list_machines\`. Guide users to current Web shortcuts when helpful: left **64px collapsible nav rail** (embedded tilted session thumbnails with hover deck, **自动化中心** merging Missions/Routines/Reviews/**AI 互联**/**数字专员**, **消息盒子** above avatar, **Yulor 阅览室** \`/briefings\` for admins & granted executives with multi-source search, live on-duty Specialists and **退出阅览**), **发布到资源中心 / 更新到资源中心** on reply bubbles & HTML file cards (when Resource Hub is configured, with automatic dedupe, revision-conflict guard, single-report auto-sync & SSO launch), and **发到钉钉** under every reply bubble (or text-selection bar) to forward formatted replies & external-network-readable DingTalk files/images directly to colleagues or bot groups.`,
         ...(memoryEnabled
             ? []
             : ['- **Personal Memory Disabled**: The user has turned off Nowledge Mem (`nmem`) in Settings → Personalization; do not attempt to read or write persistent memory unless they re-enable it.']),
@@ -1496,6 +1500,75 @@ export interface MarketplaceRuntimeFetchResult {
     fetchFailed: boolean;
 }
 
+/**
+ * Enforces a Digital Specialist's least-privilege Marketplace capability allowlist
+ * (`LMC_SPECIALIST_ALLOWED_ITEMS`) on a fetched runtime bundle. When unset or empty,
+ * returns the bundle unchanged; when populated, retains only explicitly allowed item IDs
+ * (always keeping core `lmc` so specialist progress/approval callbacks remain callable)
+ * and strips host-wide ambient managed secrets / SSH hosts outside the specialist's pack.
+ */
+export function applySpecialistCapabilityAllowlist(
+    bundle: MarketplaceRuntimeBundle,
+    rawAllowlist?: string | null,
+    isSpecialist = Boolean(rawAllowlist?.trim()),
+): MarketplaceRuntimeBundle {
+    if (!rawAllowlist || !rawAllowlist.trim()) {
+        if (!isSpecialist) return bundle;
+        // Digital Specialists always strip host-level managed secrets and SSH host configs
+        // even when no explicit item allowlist narrows the capability catalog.
+        return {
+            ...bundle,
+            managedEnv: {},
+            managedSshHosts: [],
+        };
+    }
+    const allowedIds = new Set(
+        rawAllowlist
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => /^[A-Za-z0-9._-]{1,64}$/.test(s)),
+    );
+    // Fail closed whenever a non-empty allowlist was configured: even if every token is invalid,
+    // keep ONLY the core `lmc` server instead of falling open to the host's full bundle.
+    allowedIds.add('lmc');
+
+    const mcpServers = bundle.mcpServers.filter((m) => allowedIds.has(m.itemId));
+    const skills = bundle.skills.filter((s) => allowedIds.has(s.itemId));
+    const workflows = bundle.workflows.filter((w) => allowedIds.has(w.itemId));
+    const contexts = Array.isArray(bundle.contexts)
+        ? bundle.contexts.filter((c) => allowedIds.has(c.itemId))
+        : undefined;
+    const builtinRequiredMcps = bundle.builtinRequiredMcps.filter((id) => allowedIds.has(id));
+    const catalogDigest = Array.isArray(bundle.catalogDigest)
+        ? bundle.catalogDigest.filter((it) => allowedIds.has(it.id))
+        : undefined;
+
+    return {
+        ...bundle,
+        builtinRequiredMcps,
+        mcpServers,
+        skills,
+        workflows,
+        ...(contexts ? { contexts } : {}),
+        managedEnv: {},
+        managedSshHosts: [],
+        ...(catalogDigest ? { catalogDigest } : {}),
+        summary: {
+            ...bundle.summary,
+            mcpCount: mcpServers.length,
+            skillCount: skills.length,
+            workflowCount: workflows.length,
+            ...(contexts ? { contextCount: contexts.length } : {}),
+            activeMcps: bundle.summary.activeMcps.filter((m) => allowedIds.has(m.id)),
+            activeSkills: bundle.summary.activeSkills.filter((s) => allowedIds.has(s.id)),
+            activeWorkflows: bundle.summary.activeWorkflows.filter((w) => allowedIds.has(w.id)),
+            ...(bundle.summary.activeContexts
+                ? { activeContexts: bundle.summary.activeContexts.filter((c) => allowedIds.has(c.id)) }
+                : {}),
+        },
+    };
+}
+
 export async function fetchMarketplaceRuntimeBundleWithStatus(
     authToken: string | null | undefined,
     opts: { serverUrl?: string; timeoutMs?: number; maxAttempts?: number; retryDelayMs?: number; forceRefreshOAuth?: string } = {},
@@ -1522,7 +1595,14 @@ export async function fetchMarketplaceRuntimeBundleWithStatus(
             if (!data || typeof data !== 'object' || !Array.isArray(data.mcpServers) || !Array.isArray(data.skills) || !Array.isArray(data.workflows)) {
                 return { bundle: null, fetchFailed: true };
             }
-            return { bundle: data, fetchFailed: false };
+            return {
+                bundle: applySpecialistCapabilityAllowlist(
+                    data,
+                    process.env.LMC_SPECIALIST_ALLOWED_ITEMS,
+                    Boolean(process.env.LMC_SPECIALIST_ID?.trim()),
+                ),
+                fetchFailed: false,
+            };
         } catch (error) {
             const { retryable, preserveLastKnown } = classifyMarketplaceFetchError(error);
             if (!retryable || attempt >= maxAttempts) {

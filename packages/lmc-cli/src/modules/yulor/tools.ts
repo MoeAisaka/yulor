@@ -3202,7 +3202,7 @@ export async function runExecutiveIntelSearch(
     args: {
         query?: string;
         department?: string;
-        sources?: Array<'knowledge' | 'briefings_routines' | 'community_feedback' | 'shared_sessions' | 'open_work_digests'>;
+        sources?: Array<'knowledge' | 'briefings_routines' | 'community_feedback' | 'shared_sessions' | 'open_work_digests' | 'specialists'>;
         limit?: number;
     },
 ): Promise<YulorToolResponse> {
@@ -3375,5 +3375,132 @@ export async function runResourceHubSync(
         return { isError: true, text: `Unsupported resource_hub_sync action: ${String(args.action)}` };
     } catch (error) {
         return { isError: true, text: `resource_hub_sync failed: ${extractHttpError(error, 'Unknown error')}` };
+    }
+}
+
+export async function runTeamSpecialist(
+    port: YulorToolPort,
+    args: {
+        action: 'list' | 'runs' | 'status' | 'dispatch' | 'report_progress' | 'report_complete' | 'report_fail' | 'request_approval';
+        specialist_id?: string;
+        run_id?: string;
+        status?: 'queued' | 'running' | 'needs_approval' | 'completed' | 'failed' | 'cancelled';
+        limit?: number;
+        title?: string;
+        prompt?: string;
+        context_summary?: string;
+        note?: string;
+        summary?: string;
+        error?: string;
+        reason?: string;
+        proposed_action?: string;
+        deliverables?: Array<{ label: string; url: string; kind?: 'resource_hub' | 'file' | 'link'; resource_id?: string }>;
+    },
+): Promise<YulorToolResponse> {
+    if (!port.marketplaceRequest) {
+        return { isError: true, text: 'team_specialist is unavailable because server HTTP transport is not configured.' };
+    }
+    const resolveRunId = (): string => (args.run_id?.trim() || process.env.LMC_SPECIALIST_RUN_ID?.trim() || '');
+    const mapDeliverables = (
+        list?: Array<{ label: string; url: string; kind?: 'resource_hub' | 'file' | 'link'; resource_id?: string }>,
+    ) => (Array.isArray(list) && list.length > 0
+        ? list.map((d) => ({
+            label: d.label.trim(),
+            url: d.url.trim(),
+            kind: d.kind ?? 'link',
+            ...(d.resource_id?.trim() ? { resourceId: d.resource_id.trim() } : {}),
+        }))
+        : undefined);
+    try {
+        switch (args.action) {
+            case 'list': {
+                const res = await port.marketplaceRequest('GET', '/v1/lmc/specialists');
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'runs': {
+                const params = new URLSearchParams();
+                if (args.specialist_id?.trim()) params.set('specialistId', args.specialist_id.trim());
+                if (args.status) params.set('status', args.status);
+                if (typeof args.limit === 'number' && Number.isFinite(args.limit)) {
+                    params.set('limit', String(Math.max(1, Math.min(100, Math.floor(args.limit)))));
+                }
+                const qs = params.toString();
+                const res = await port.marketplaceRequest('GET', `/v1/lmc/specialists/runs${qs ? `?${qs}` : ''}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'status': {
+                const runId = resolveRunId();
+                if (!runId) return { isError: true, text: 'status requires run_id.' };
+                const res = await port.marketplaceRequest('GET', `/v1/lmc/specialists/runs/${encodeURIComponent(runId)}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'dispatch': {
+                if (process.env.LMC_SPECIALIST_ID?.trim()) {
+                    return { isError: true, text: 'A running Digital Specialist session cannot dispatch other specialists.' };
+                }
+                const specId = args.specialist_id?.trim();
+                if (!specId) return { isError: true, text: 'dispatch requires specialist_id (call action="list" first).' };
+                if (!args.title?.trim() || !args.prompt?.trim()) {
+                    return { isError: true, text: 'dispatch requires both title and prompt.' };
+                }
+                const res = await port.marketplaceRequest('POST', `/v1/lmc/specialists/${encodeURIComponent(specId)}/dispatch`, {
+                    title: args.title.trim(),
+                    prompt: args.prompt.trim(),
+                    ...(args.context_summary?.trim() ? { contextSummary: args.context_summary.trim() } : {}),
+                });
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'report_progress':
+            case 'report_complete':
+            case 'report_fail':
+            case 'request_approval': {
+                if (!port.sessionId) {
+                    return { isError: true, text: `${args.action} requires an active bound specialist session context.` };
+                }
+                const runId = resolveRunId();
+                if (!runId) {
+                    return { isError: true, text: `${args.action} requires run_id (or LMC_SPECIALIST_RUN_ID in environment).` };
+                }
+                const mappedAction = args.action === 'report_progress'
+                    ? 'progress'
+                    : args.action === 'report_complete'
+                        ? 'complete'
+                        : args.action === 'report_fail'
+                            ? 'fail'
+                            : 'escalate';
+                if (mappedAction === 'progress' && !args.note?.trim()) {
+                    return { isError: true, text: 'report_progress requires note.' };
+                }
+                if (mappedAction === 'complete' && !args.summary?.trim()) {
+                    return { isError: true, text: 'report_complete requires summary.' };
+                }
+                if (mappedAction === 'fail' && !args.error?.trim() && !args.summary?.trim()) {
+                    return { isError: true, text: 'report_fail requires error.' };
+                }
+                if (mappedAction === 'escalate' && (!args.reason?.trim() || !args.proposed_action?.trim())) {
+                    return { isError: true, text: 'request_approval requires both reason and proposed_action.' };
+                }
+                const deliverables = mapDeliverables(args.deliverables);
+                const res = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/specialists/runs/${encodeURIComponent(runId)}/report`,
+                    {
+                        sessionId: port.sessionId,
+                        action: mappedAction,
+                        ...(args.note?.trim() ? { note: args.note.trim() } : {}),
+                        ...(args.summary?.trim() ? { summary: args.summary.trim() } : {}),
+                        ...(args.error?.trim() ? { error: args.error.trim() } : {}),
+                        ...(args.reason?.trim() ? { reason: args.reason.trim() } : {}),
+                        ...(args.proposed_action?.trim() ? { proposedAction: args.proposed_action.trim() } : {}),
+                        ...(deliverables ? { deliverables } : {}),
+                    },
+                );
+                return { isError: false, text: compactJson(res) };
+            }
+            default:
+                return { isError: true, text: `Unsupported team_specialist action: ${String(args.action)}` };
+        }
+    } catch (error) {
+        return { isError: true, text: `team_specialist failed: ${extractHttpError(error, 'Unknown error')}` };
     }
 }

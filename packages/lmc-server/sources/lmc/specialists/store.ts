@@ -1,0 +1,1298 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { AccessError, type AccountRole } from '../access/policy';
+import type { BotTriggerProvider } from '../botTriggerRoutes';
+import {
+    DEFAULT_MARKETPLACE_AUDIENCE,
+    matchesMarketplaceAudience,
+    normalizeMarketplaceAudience,
+} from '../marketplace/store';
+import type { AccountAudienceContext } from '../marketplace/types';
+import { isValidSpecialistTimeZone, parseSpecialistCron } from './cron';
+import {
+    DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE,
+    MAX_ACTIVE_RUNS_PER_SPECIALIST,
+    MAX_ALLOWED_ITEMS_PER_SPECIALIST,
+    MAX_APPROVAL_HISTORY,
+    MAX_APPROVERS_PER_SPECIALIST,
+    MAX_DELIVERABLES_PER_RUN,
+    MAX_SPECIALIST_RUNS,
+    MAX_SPECIALISTS,
+    SPECIALIST_AGENTS,
+    SPECIALIST_EFFORTS,
+    SPECIALIST_ICONS,
+    SPECIALIST_ID_RE,
+    SPECIALIST_ITEM_ID_RE,
+    SPECIALIST_PERMISSION_MODES,
+    SPECIALIST_RUN_ID_RE,
+    SPECIALIST_SLUG_RE,
+    SAFE_ACCOUNT_ID_RE,
+    isSafeDeliverableUrl,
+    type DigitalSpecialist,
+    type LiveReadingRoomSpecialist,
+    type SpecialistAgent,
+    type SpecialistApprovalRecord,
+    type SpecialistCreateInputSchema,
+    type SpecialistDeliverable,
+    type SpecialistEffort,
+    type SpecialistIcon,
+    type SpecialistPermissionMode,
+    type SpecialistRun,
+    type SpecialistRunStatus,
+    type SpecialistStats,
+    type SpecialistTriggerKind,
+    type SpecialistUpdateInputSchema,
+} from './types';
+import type { z } from 'zod';
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+export const STALE_QUEUED_RUN_MS = 5 * 60 * 1000;
+export const STALE_RUNNING_RUN_MS = 2 * 60 * 60 * 1000;
+export const STALE_APPROVAL_RUN_MS = 72 * 60 * 60 * 1000;
+const ACTIVE_STATUSES = new Set<SpecialistRunStatus>(['queued', 'running', 'needs_approval']);
+const TERMINAL_STATUSES = new Set<SpecialistRunStatus>(['completed', 'failed', 'cancelled']);
+const VALID_ICONS = new Set<string>(SPECIALIST_ICONS);
+const VALID_AGENTS = new Set<string>(SPECIALIST_AGENTS);
+const VALID_EFFORTS = new Set<string>(SPECIALIST_EFFORTS);
+const VALID_PERMISSIONS = new Set<string>(SPECIALIST_PERMISSION_MODES);
+
+interface StoredSpecialistsFile {
+    version: 1;
+    updatedAt: number;
+    specialists: DigitalSpecialist[];
+    runs: SpecialistRun[];
+}
+
+function storeFilePath(): string {
+    if (process.env.LMC_SPECIALISTS_PATH) return process.env.LMC_SPECIALISTS_PATH;
+    const dataDir = process.env.DATA_DIR || process.env.LMC_DATA_DIR || './data';
+    return join(dataDir, 'lmc-specialists.json');
+}
+
+function emptyFile(): StoredSpecialistsFile {
+    return {
+        version: 1,
+        updatedAt: 0,
+        specialists: [],
+        runs: [],
+    };
+}
+
+export function scrubSpecialistText(raw: unknown, maxChars: number, allowNewlines = false): string {
+    if (typeof raw !== 'string') return '';
+    let cleaned = raw
+        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, '');
+    if (allowNewlines) {
+        cleaned = cleaned.replace(/\r\n?/g, '\n').replace(/\t/g, '  ').trim();
+    } else {
+        cleaned = cleaned.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    }
+    const chars = Array.from(cleaned);
+    return chars.length <= maxChars ? cleaned : `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`;
+}
+
+function dedupIds(raw: unknown, re: RegExp, max: number): string[] {
+    if (!Array.isArray(raw)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of raw) {
+        if (typeof entry !== 'string') continue;
+        const trimmed = entry.trim();
+        if (!trimmed || !re.test(trimmed) || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        out.push(trimmed);
+        if (out.length >= max) break;
+    }
+    return out;
+}
+
+function sanitizeDeliverables(raw: unknown): SpecialistDeliverable[] {
+    if (!Array.isArray(raw)) return [];
+    const out: SpecialistDeliverable[] = [];
+    const seen = new Set<string>();
+    for (const entry of raw) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const obj = entry as Record<string, unknown>;
+        const label = scrubSpecialistText(obj.label, 80, false);
+        const url = typeof obj.url === 'string' ? obj.url.trim() : '';
+        if (!label || !isSafeDeliverableUrl(url) || seen.has(url)) continue;
+        seen.add(url);
+        const kind = obj.kind === 'resource_hub' || obj.kind === 'file' || obj.kind === 'link' ? obj.kind : 'link';
+        const resourceId = typeof obj.resourceId === 'string' && obj.resourceId.trim()
+            ? scrubSpecialistText(obj.resourceId, 80, false)
+            : undefined;
+        out.push({ label, url, kind, ...(resourceId ? { resourceId } : {}) });
+        if (out.length >= MAX_DELIVERABLES_PER_RUN) break;
+    }
+    return out;
+}
+
+function mergeDeliverables(
+    existing: readonly SpecialistDeliverable[],
+    incoming: readonly SpecialistDeliverable[] | undefined,
+): SpecialistDeliverable[] {
+    if (!incoming || incoming.length === 0) return existing.map((d) => ({ ...d }));
+    const byUrl = new Map<string, SpecialistDeliverable>();
+    for (const d of existing) byUrl.set(d.url, { ...d });
+    for (const d of sanitizeDeliverables(incoming)) {
+        byUrl.set(d.url, d);
+    }
+    return [...byUrl.values()].slice(0, MAX_DELIVERABLES_PER_RUN);
+}
+
+function cloneSpecialist(s: DigitalSpecialist): DigitalSpecialist {
+    return {
+        ...s,
+        approverAccountIds: [...s.approverAccountIds],
+        audience: {
+            mode: s.audience.mode,
+            deptIds: [...s.audience.deptIds],
+            accountIds: [...s.audience.accountIds],
+            excludeAccountIds: [...s.audience.excludeAccountIds],
+        },
+        execution: {
+            ...s.execution,
+            allowedMarketplaceItemIds: [...s.execution.allowedMarketplaceItemIds],
+        },
+        triggers: {
+            manualEnabled: s.triggers.manualEnabled,
+            schedule: s.triggers.schedule ? { ...s.triggers.schedule } : null,
+            webhook: s.triggers.webhook ? { ...s.triggers.webhook } : null,
+        },
+        delivery: { ...s.delivery },
+    };
+}
+
+function cloneRun(r: SpecialistRun): SpecialistRun {
+    return {
+        ...r,
+        ...(r.executionSnapshot
+            ? {
+                executionSnapshot: {
+                    ...r.executionSnapshot,
+                    allowedMarketplaceItemIds: [...r.executionSnapshot.allowedMarketplaceItemIds],
+                },
+            }
+            : {}),
+        deliverables: r.deliverables.map((d) => ({ ...d })),
+        pendingApproval: r.pendingApproval ? { ...r.pendingApproval } : null,
+        approvalHistory: r.approvalHistory.map((a) => ({ ...a })),
+    };
+}
+
+function sanitizeApproval(raw: unknown): SpecialistApprovalRecord | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
+    const reason = scrubSpecialistText(obj.reason, 400, true);
+    const proposedAction = scrubSpecialistText(obj.proposedAction, 800, true);
+    if (!reason || !proposedAction) return null;
+    const decision = obj.decision === 'approved' || obj.decision === 'rejected' ? obj.decision : null;
+    return {
+        id: obj.id.trim().slice(0, 64),
+        reason,
+        proposedAction,
+        requestedAt: typeof obj.requestedAt === 'number' && Number.isFinite(obj.requestedAt) ? Math.floor(obj.requestedAt) : Date.now(),
+        resolvedAt: typeof obj.resolvedAt === 'number' && Number.isFinite(obj.resolvedAt) ? Math.floor(obj.resolvedAt) : null,
+        resolvedByAccountId: typeof obj.resolvedByAccountId === 'string' && obj.resolvedByAccountId.trim() ? obj.resolvedByAccountId.trim().slice(0, 191) : null,
+        resolvedByName: typeof obj.resolvedByName === 'string' && obj.resolvedByName.trim() ? scrubSpecialistText(obj.resolvedByName, 80, false) : null,
+        decision,
+        note: typeof obj.note === 'string' && obj.note.trim() ? scrubSpecialistText(obj.note, 600, true) : null,
+    };
+}
+
+function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.id !== 'string' || !SPECIALIST_ID_RE.test(obj.id)) return null;
+    const name = scrubSpecialistText(obj.name, 48, false);
+    const role = scrubSpecialistText(obj.role, 48, false);
+    const duty = scrubSpecialistText(obj.duty, 120, false);
+    if (!name || !role || !duty) return null;
+    const slug = typeof obj.slug === 'string' && SPECIALIST_SLUG_RE.test(obj.slug) ? obj.slug : obj.id;
+    const icon = typeof obj.icon === 'string' && VALID_ICONS.has(obj.icon) ? (obj.icon as SpecialistIcon) : 'sparkles';
+    const ownerAccountId = typeof obj.ownerAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.ownerAccountId)
+        ? obj.ownerAccountId
+        : '';
+    if (!ownerAccountId) return null;
+    const execObj = (obj.execution && typeof obj.execution === 'object' && !Array.isArray(obj.execution)
+        ? obj.execution
+        : null) as Record<string, unknown> | null;
+    if (!execObj || typeof execObj.machineId !== 'string' || !execObj.machineId.trim() || typeof execObj.directory !== 'string' || !execObj.directory.trim()) {
+        return null;
+    }
+    const agent = typeof execObj.agent === 'string' && VALID_AGENTS.has(execObj.agent)
+        ? (execObj.agent as SpecialistAgent)
+        : 'agy';
+    const effort = typeof execObj.effort === 'string' && VALID_EFFORTS.has(execObj.effort)
+        ? (execObj.effort as SpecialistEffort)
+        : undefined;
+    const permissionMode = typeof execObj.permissionMode === 'string' && VALID_PERMISSIONS.has(execObj.permissionMode)
+        ? (execObj.permissionMode as SpecialistPermissionMode)
+        : 'default';
+
+    const trigObj = (obj.triggers && typeof obj.triggers === 'object' && !Array.isArray(obj.triggers)
+        ? obj.triggers
+        : {}) as Record<string, unknown>;
+    const rawSched = trigObj.schedule && typeof trigObj.schedule === 'object' && !Array.isArray(trigObj.schedule)
+        ? (trigObj.schedule as Record<string, unknown>)
+        : null;
+    const schedule = rawSched && typeof rawSched.cronExpression === 'string' && rawSched.cronExpression.trim()
+        ? {
+            enabled: rawSched.enabled === true,
+            cronExpression: rawSched.cronExpression.trim().slice(0, 120),
+            timezone: typeof rawSched.timezone === 'string' && rawSched.timezone.trim() ? rawSched.timezone.trim().slice(0, 64) : 'Asia/Shanghai',
+            prompt: scrubSpecialistText(rawSched.prompt, 4000, true),
+            lastRunSlot: typeof rawSched.lastRunSlot === 'string' && rawSched.lastRunSlot.trim() ? rawSched.lastRunSlot.trim().slice(0, 120) : null,
+            lastRunAt: typeof rawSched.lastRunAt === 'number' && Number.isFinite(rawSched.lastRunAt) ? Math.floor(rawSched.lastRunAt) : null,
+            scheduleUpdatedAt: typeof rawSched.scheduleUpdatedAt === 'number' && Number.isFinite(rawSched.scheduleUpdatedAt)
+                ? Math.floor(rawSched.scheduleUpdatedAt)
+                : null,
+        }
+        : null;
+
+    const rawHook = trigObj.webhook && typeof trigObj.webhook === 'object' && !Array.isArray(trigObj.webhook)
+        ? (trigObj.webhook as Record<string, unknown>)
+        : null;
+    const provider: BotTriggerProvider = rawHook?.provider === 'dingtalk' || rawHook?.provider === 'yunxiao' || rawHook?.provider === 'github' || rawHook?.provider === 'generic'
+        ? rawHook.provider
+        : 'generic';
+    const webhook = rawHook && typeof rawHook.secret === 'string' && rawHook.secret.trim().length >= 8
+        ? {
+            enabled: rawHook.enabled === true,
+            provider,
+            secret: rawHook.secret.trim().slice(0, 128),
+            promptTemplate: scrubSpecialistText(rawHook.promptTemplate, 4000, true) || DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE,
+            lastTriggeredAt: typeof rawHook.lastTriggeredAt === 'number' && Number.isFinite(rawHook.lastTriggeredAt) ? Math.floor(rawHook.lastTriggeredAt) : null,
+            triggerCount: typeof rawHook.triggerCount === 'number' && Number.isFinite(rawHook.triggerCount) && rawHook.triggerCount >= 0 ? Math.floor(rawHook.triggerCount) : 0,
+        }
+        : null;
+
+    const deliveryObj = (obj.delivery && typeof obj.delivery === 'object' && !Array.isArray(obj.delivery)
+        ? obj.delivery
+        : {}) as Record<string, unknown>;
+
+    return {
+        id: obj.id,
+        slug,
+        name,
+        role,
+        duty,
+        description: scrubSpecialistText(obj.description, 800, true),
+        icon,
+        enabled: obj.enabled !== false,
+        ownerAccountId,
+        approverAccountIds: dedupIds(obj.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST),
+        audience: normalizeMarketplaceAudience(obj.audience),
+        execution: {
+            machineId: execObj.machineId.trim().slice(0, 191),
+            directory: execObj.directory.trim().slice(0, 500),
+            agent,
+            ...(typeof execObj.model === 'string' && execObj.model.trim() ? { model: execObj.model.trim().slice(0, 120) } : {}),
+            ...(effort ? { effort } : {}),
+            useWorktree: execObj.useWorktree === true,
+            permissionMode,
+            allowedMarketplaceItemIds: dedupIds(execObj.allowedMarketplaceItemIds, SPECIALIST_ITEM_ID_RE, MAX_ALLOWED_ITEMS_PER_SPECIALIST),
+            systemInstructions: scrubSpecialistText(execObj.systemInstructions, 3000, true),
+        },
+        triggers: {
+            manualEnabled: trigObj.manualEnabled !== false,
+            schedule,
+            webhook,
+        },
+        delivery: {
+            showInReadingRoom: deliveryObj.showInReadingRoom !== false,
+            notifyOwnerOnComplete: deliveryObj.notifyOwnerOnComplete === true,
+        },
+        createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? Math.floor(obj.createdAt) : Date.now(),
+        updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? Math.floor(obj.updatedAt) : Date.now(),
+        createdBy: typeof obj.createdBy === 'string' && obj.createdBy.trim() ? obj.createdBy.trim().slice(0, 191) : ownerAccountId,
+    };
+}
+
+function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.id !== 'string' || !SPECIALIST_RUN_ID_RE.test(obj.id)) return null;
+    if (typeof obj.specialistId !== 'string' || !SPECIALIST_ID_RE.test(obj.specialistId)) return null;
+    const status = typeof obj.status === 'string'
+        && (ACTIVE_STATUSES.has(obj.status as SpecialistRunStatus) || TERMINAL_STATUSES.has(obj.status as SpecialistRunStatus))
+        ? (obj.status as SpecialistRunStatus)
+        : null;
+    if (!status) return null;
+    const triggerKind = obj.triggerKind === 'manual' || obj.triggerKind === 'schedule' || obj.triggerKind === 'webhook'
+        ? obj.triggerKind
+        : 'manual';
+    const icon = typeof obj.specialistIcon === 'string' && VALID_ICONS.has(obj.specialistIcon)
+        ? (obj.specialistIcon as SpecialistIcon)
+        : 'sparkles';
+    const approvalHistory = Array.isArray(obj.approvalHistory)
+        ? obj.approvalHistory.map(sanitizeApproval).filter((a): a is SpecialistApprovalRecord => Boolean(a)).slice(0, MAX_APPROVAL_HISTORY)
+        : [];
+    const rawSnap = obj.executionSnapshot && typeof obj.executionSnapshot === 'object' && !Array.isArray(obj.executionSnapshot)
+        ? (obj.executionSnapshot as Record<string, unknown>)
+        : null;
+    const executionSnapshot = rawSnap && typeof rawSnap.machineId === 'string' && rawSnap.machineId.trim()
+        ? {
+            machineId: rawSnap.machineId.trim().slice(0, 191),
+            permissionMode: (typeof rawSnap.permissionMode === 'string' && VALID_PERMISSIONS.has(rawSnap.permissionMode)
+                ? rawSnap.permissionMode
+                : 'default') as SpecialistPermissionMode,
+            allowedMarketplaceItemIds: dedupIds(rawSnap.allowedMarketplaceItemIds, SPECIALIST_ITEM_ID_RE, MAX_ALLOWED_ITEMS_PER_SPECIALIST),
+        }
+        : undefined;
+    return {
+        id: obj.id,
+        specialistId: obj.specialistId,
+        specialistName: scrubSpecialistText(obj.specialistName, 48, false) || '数字专员',
+        specialistRole: scrubSpecialistText(obj.specialistRole, 48, false) || '专员',
+        specialistIcon: icon,
+        triggerKind,
+        triggeredByAccountId: typeof obj.triggeredByAccountId === 'string' && obj.triggeredByAccountId.trim()
+            ? obj.triggeredByAccountId.trim().slice(0, 191)
+            : null,
+        triggeredByName: scrubSpecialistText(obj.triggeredByName, 60, false) || '系统',
+        inputTitle: scrubSpecialistText(obj.inputTitle, 120, false) || '专员任务',
+        inputPrompt: scrubSpecialistText(obj.inputPrompt, 4000, true),
+        contextSummary: typeof obj.contextSummary === 'string' && obj.contextSummary.trim()
+            ? scrubSpecialistText(obj.contextSummary, 600, true)
+            : null,
+        status,
+        machineId: typeof obj.machineId === 'string' ? obj.machineId.trim().slice(0, 191) : '',
+        ...(executionSnapshot ? { executionSnapshot } : {}),
+        sessionId: typeof obj.sessionId === 'string' && obj.sessionId.trim() ? obj.sessionId.trim().slice(0, 191) : null,
+        progressNote: typeof obj.progressNote === 'string' && obj.progressNote.trim() ? scrubSpecialistText(obj.progressNote, 500, true) : null,
+        summary: typeof obj.summary === 'string' && obj.summary.trim() ? scrubSpecialistText(obj.summary, 1600, true) : null,
+        error: typeof obj.error === 'string' && obj.error.trim() ? scrubSpecialistText(obj.error, 500, true) : null,
+        deliverables: sanitizeDeliverables(obj.deliverables),
+        pendingApproval: sanitizeApproval(obj.pendingApproval),
+        approvalHistory,
+        createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? Math.floor(obj.createdAt) : Date.now(),
+        updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? Math.floor(obj.updatedAt) : Date.now(),
+        completedAt: typeof obj.completedAt === 'number' && Number.isFinite(obj.completedAt) ? Math.floor(obj.completedAt) : null,
+    };
+}
+
+let cached: { filePath: string; mtimeMs: number; size: number; data: StoredSpecialistsFile; hadMalformed: boolean } | null = null;
+
+function readFileState(strict: boolean): StoredSpecialistsFile {
+    const filePath = storeFilePath();
+    if (!existsSync(filePath)) {
+        cached = null;
+        return emptyFile();
+    }
+    try {
+        const stat = statSync(filePath);
+        if (cached && cached.filePath === filePath && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+            if (strict && cached.hadMalformed) {
+                throw new Error('Cached store snapshot had malformed entries');
+            }
+            return cached.data;
+        }
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Invalid specialists store JSON root');
+        }
+        if (parsed.specialists !== undefined && !Array.isArray(parsed.specialists)) {
+            throw new Error('Invalid specialists array');
+        }
+        if (parsed.runs !== undefined && !Array.isArray(parsed.runs)) {
+            throw new Error('Invalid specialist runs array');
+        }
+        let hadMalformed = false;
+        const specialists: DigitalSpecialist[] = [];
+        const seenSpec = new Set<string>();
+        for (const entry of (parsed.specialists as unknown[] | undefined) ?? []) {
+            const clean = sanitizeStoredSpecialist(entry);
+            if (!clean) {
+                if (strict) throw new Error('Malformed specialist entry in store');
+                hadMalformed = true;
+                continue;
+            }
+            if (seenSpec.has(clean.id)) continue;
+            seenSpec.add(clean.id);
+            specialists.push(clean);
+            if (specialists.length >= MAX_SPECIALISTS) break;
+        }
+        const runs: SpecialistRun[] = [];
+        const seenRun = new Set<string>();
+        for (const entry of (parsed.runs as unknown[] | undefined) ?? []) {
+            const clean = sanitizeStoredRun(entry);
+            if (!clean) {
+                if (strict) throw new Error('Malformed specialist run entry in store');
+                hadMalformed = true;
+                continue;
+            }
+            if (seenRun.has(clean.id)) continue;
+            seenRun.add(clean.id);
+            runs.push(clean);
+        }
+        runs.sort((a, b) => b.createdAt - a.createdAt);
+        const data: StoredSpecialistsFile = {
+            version: 1,
+            updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
+            specialists,
+            runs,
+        };
+        cached = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, data, hadMalformed };
+        return data;
+    } catch (err) {
+        if (!strict) cached = null;
+        if (strict) {
+            throw new AccessError(503, 'specialists_store_unavailable', '数字专员存储文件损坏或不可读，已暂停操作以防数据覆盖');
+        }
+        throw new AccessError(503, 'specialists_store_unavailable', '数字专员存储文件损坏或不可读，请联系管理员排查');
+    }
+}
+
+function writeFileState(data: StoredSpecialistsFile): void {
+    const filePath = storeFilePath();
+    const dir = dirname(filePath);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+    const serialized = `${JSON.stringify(data, null, 2)}\n`;
+    try {
+        writeFileSync(tmpPath, serialized, { mode: 0o600 });
+        renameSync(tmpPath, filePath);
+        const stat = statSync(filePath);
+        cached = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, data, hadMalformed: false };
+    } catch (err) {
+        try { unlinkSync(tmpPath); } catch { /* ignore */ }
+        throw err;
+    }
+}
+
+function cloneFileState(src: StoredSpecialistsFile): StoredSpecialistsFile {
+    return {
+        version: 1,
+        updatedAt: src.updatedAt,
+        specialists: src.specialists.map(cloneSpecialist),
+        runs: src.runs.map(cloneRun),
+    };
+}
+
+function trimRunsTerminalFirst(runs: SpecialistRun[]): SpecialistRun[] {
+    if (runs.length <= MAX_SPECIALIST_RUNS) return runs;
+    const active = runs.filter((r) => ACTIVE_STATUSES.has(r.status));
+    const terminal = runs.filter((r) => TERMINAL_STATUSES.has(r.status));
+    const keepTerminalCount = Math.max(0, MAX_SPECIALIST_RUNS - active.length);
+    const merged = [...active, ...terminal.slice(0, keepTerminalCount)];
+    merged.sort((a, b) => b.createdAt - a.createdAt);
+    return merged;
+}
+
+function buildAutoSlug(name: string, id: string, existingSlugs: Set<string>): string {
+    const ascii = name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32);
+    const base = ascii.length >= 2 && SPECIALIST_SLUG_RE.test(ascii) ? ascii : id.replace(/^sp_/, 'spec-');
+    if (!existingSlugs.has(base)) return base;
+    for (let i = 2; i < 100; i += 1) {
+        const candidate = `${base.slice(0, 42)}-${i}`;
+        if (!existingSlugs.has(candidate)) return candidate;
+    }
+    return id.replace(/^sp_/, 'spec-');
+}
+
+function validateScheduleOrThrow(sched: { cronExpression: string; timezone?: string; prompt: string }): void {
+    if (!parseSpecialistCron(sched.cronExpression)) {
+        throw new AccessError(400, 'invalid_cron_expression', '定时 Cron 表达式格式无效，需要标准 5 段格式（分 时 日 月 周）');
+    }
+    if (sched.timezone && !isValidSpecialistTimeZone(sched.timezone)) {
+        throw new AccessError(400, 'invalid_timezone', '定时时区无效，请使用标准 IANA 时区（如 Asia/Shanghai）');
+    }
+    if (!scrubSpecialistText(sched.prompt, 4000, true)) {
+        throw new AccessError(400, 'invalid_schedule_prompt', '定时任务执行指令不能为空');
+    }
+}
+
+export function canAccountApproveSpecialist(
+    specialist: Pick<DigitalSpecialist, 'ownerAccountId' | 'approverAccountIds'>,
+    accountId: string,
+    role: AccountRole,
+): boolean {
+    return role === 'admin'
+        || specialist.ownerAccountId === accountId
+        || specialist.approverAccountIds.includes(accountId);
+}
+
+export function isSpecialistVisibleToAccount(
+    specialist: DigitalSpecialist,
+    accountId: string,
+    role: AccountRole,
+    audienceCtx?: AccountAudienceContext | null,
+): boolean {
+    if (role === 'admin') return true;
+    if (specialist.ownerAccountId === accountId || specialist.approverAccountIds.includes(accountId)) {
+        return true;
+    }
+    if (!specialist.enabled) return false;
+    return matchesMarketplaceAudience(specialist.audience, accountId, audienceCtx);
+}
+
+export function computeSpecialistStats(
+    runs: readonly SpecialistRun[],
+    specialistId: string,
+    nowMs = Date.now(),
+): SpecialistStats {
+    const cutoff7d = nowMs - SEVEN_DAYS_MS;
+    let runsTotal = 0;
+    let runs7d = 0;
+    let completed7d = 0;
+    let failed7d = 0;
+    let activeRuns = 0;
+    let pendingApprovals = 0;
+    let lastRunAt: number | null = null;
+    let lastStatus: SpecialistRunStatus | null = null;
+
+    for (const r of runs) {
+        if (r.specialistId !== specialistId) continue;
+        runsTotal += 1;
+        if (lastRunAt === null || r.createdAt > lastRunAt) {
+            lastRunAt = r.createdAt;
+            lastStatus = r.status;
+        }
+        if (r.createdAt >= cutoff7d) {
+            runs7d += 1;
+            if (r.status === 'completed') completed7d += 1;
+            else if (r.status === 'failed') failed7d += 1;
+        }
+        if (ACTIVE_STATUSES.has(r.status)) activeRuns += 1;
+        if (r.status === 'needs_approval') pendingApprovals += 1;
+    }
+
+    return {
+        runsTotal,
+        runs7d,
+        completed7d,
+        failed7d,
+        activeRuns,
+        pendingApprovals,
+        lastRunAt,
+        lastStatus,
+    };
+}
+
+export const specialistStore = {
+    resetCacheForTests(): void {
+        cached = null;
+    },
+
+    assertReadable(): void {
+        readFileState(true);
+    },
+
+    listSpecialists(): DigitalSpecialist[] {
+        return readFileState(false).specialists.map(cloneSpecialist);
+    },
+
+    getSpecialist(id: string): DigitalSpecialist | null {
+        const found = readFileState(false).specialists.find((s) => s.id === id);
+        return found ? cloneSpecialist(found) : null;
+    },
+
+    listRuns(filter?: {
+        specialistId?: string;
+        status?: SpecialistRunStatus;
+        limit?: number;
+    }): SpecialistRun[] {
+        const data = readFileState(false);
+        let out = data.runs;
+        if (filter?.specialistId) {
+            out = out.filter((r) => r.specialistId === filter.specialistId);
+        }
+        if (filter?.status) {
+            out = out.filter((r) => r.status === filter.status);
+        }
+        const limit = typeof filter?.limit === 'number' && Number.isFinite(filter.limit)
+            ? Math.max(1, Math.min(MAX_SPECIALIST_RUNS, Math.floor(filter.limit)))
+            : 60;
+        return out.slice(0, limit).map(cloneRun);
+    },
+
+    getRun(runId: string): SpecialistRun | null {
+        const found = readFileState(false).runs.find((r) => r.id === runId);
+        return found ? cloneRun(found) : null;
+    },
+
+    readSnapshot(): { specialists: DigitalSpecialist[]; runs: SpecialistRun[] } {
+        const data = readFileState(false);
+        return {
+            specialists: data.specialists.map(cloneSpecialist),
+            runs: data.runs.map(cloneRun),
+        };
+    },
+
+    createSpecialist(
+        input: z.infer<typeof SpecialistCreateInputSchema>,
+        actorId: string,
+        nowMs = Date.now(),
+    ): { specialist: DigitalSpecialist; webhookSecret?: string } {
+        const state = cloneFileState(readFileState(true));
+        if (state.specialists.length >= MAX_SPECIALISTS) {
+            throw new AccessError(409, 'specialist_limit_reached', `最多支持创建 ${MAX_SPECIALISTS} 位数字专员`);
+        }
+        const existingSlugs = new Set(state.specialists.map((s) => s.slug));
+        const id = `sp_${randomBytes(6).toString('hex')}`;
+        const slug = input.slug ? input.slug : buildAutoSlug(input.name, id, existingSlugs);
+        if (existingSlugs.has(slug)) {
+            throw new AccessError(409, 'specialist_slug_conflict', `标识 ${slug} 已被其他数字专员使用`);
+        }
+
+        let schedule = null;
+        if (input.triggers.schedule) {
+            validateScheduleOrThrow(input.triggers.schedule);
+            schedule = {
+                enabled: input.triggers.schedule.enabled,
+                cronExpression: input.triggers.schedule.cronExpression.trim(),
+                timezone: input.triggers.schedule.timezone.trim() || 'Asia/Shanghai',
+                prompt: scrubSpecialistText(input.triggers.schedule.prompt, 4000, true),
+                lastRunSlot: null,
+                lastRunAt: null,
+                scheduleUpdatedAt: nowMs,
+            };
+        }
+
+        let webhook = null;
+        let webhookSecret: string | undefined;
+        if (input.triggers.webhook) {
+            webhookSecret = input.triggers.webhook.secret?.trim() || randomBytes(24).toString('hex');
+            webhook = {
+                enabled: input.triggers.webhook.enabled,
+                provider: input.triggers.webhook.provider,
+                secret: webhookSecret,
+                promptTemplate: scrubSpecialistText(input.triggers.webhook.promptTemplate, 4000, true) || DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE,
+                lastTriggeredAt: null,
+                triggerCount: 0,
+            };
+        }
+
+        const ownerAccountId = input.ownerAccountId || actorId;
+        const created: DigitalSpecialist = {
+            id,
+            slug,
+            name: scrubSpecialistText(input.name, 48, false),
+            role: scrubSpecialistText(input.role, 48, false),
+            duty: scrubSpecialistText(input.duty, 120, false),
+            description: scrubSpecialistText(input.description, 800, true),
+            icon: input.icon,
+            enabled: input.enabled,
+            ownerAccountId,
+            approverAccountIds: dedupIds(input.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST)
+                .filter((aid) => aid !== ownerAccountId),
+            audience: input.audience ? normalizeMarketplaceAudience(input.audience) : { ...DEFAULT_MARKETPLACE_AUDIENCE },
+            execution: {
+                machineId: input.execution.machineId.trim(),
+                directory: input.execution.directory.trim(),
+                agent: input.execution.agent,
+                ...(input.execution.model?.trim() ? { model: input.execution.model.trim() } : {}),
+                ...(input.execution.effort ? { effort: input.execution.effort } : {}),
+                useWorktree: input.execution.useWorktree,
+                permissionMode: input.execution.permissionMode,
+                allowedMarketplaceItemIds: dedupIds(
+                    input.execution.allowedMarketplaceItemIds,
+                    SPECIALIST_ITEM_ID_RE,
+                    MAX_ALLOWED_ITEMS_PER_SPECIALIST,
+                ),
+                systemInstructions: scrubSpecialistText(input.execution.systemInstructions, 3000, true),
+            },
+            triggers: {
+                manualEnabled: input.triggers.manualEnabled,
+                schedule,
+                webhook,
+            },
+            delivery: {
+                showInReadingRoom: input.delivery.showInReadingRoom,
+                notifyOwnerOnComplete: input.delivery.notifyOwnerOnComplete,
+            },
+            createdAt: nowMs,
+            updatedAt: nowMs,
+            createdBy: actorId,
+        };
+
+        state.specialists.unshift(created);
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return { specialist: cloneSpecialist(created), ...(webhookSecret ? { webhookSecret } : {}) };
+    },
+
+    updateSpecialist(
+        id: string,
+        patch: z.infer<typeof SpecialistUpdateInputSchema>,
+        nowMs = Date.now(),
+    ): { specialist: DigitalSpecialist; webhookSecret?: string } {
+        const state = cloneFileState(readFileState(true));
+        const idx = state.specialists.findIndex((s) => s.id === id);
+        if (idx < 0) {
+            throw new AccessError(404, 'specialist_not_found', '找不到该数字专员');
+        }
+        const cur = state.specialists[idx];
+        const nextOwner = patch.ownerAccountId ?? cur.ownerAccountId;
+        const nextApprovers = patch.approverAccountIds !== undefined
+            ? dedupIds(patch.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST).filter((a) => a !== nextOwner)
+            : cur.approverAccountIds.filter((a) => a !== nextOwner);
+
+        let nextSchedule = cur.triggers.schedule;
+        if (patch.triggers?.schedule === null) {
+            nextSchedule = null;
+        } else if (patch.triggers?.schedule) {
+            validateScheduleOrThrow(patch.triggers.schedule);
+            const nextCron = patch.triggers.schedule.cronExpression.trim();
+            const nextTz = patch.triggers.schedule.timezone.trim() || 'Asia/Shanghai';
+            const sameSlotKey = cur.triggers.schedule
+                && cur.triggers.schedule.cronExpression === nextCron
+                && cur.triggers.schedule.timezone === nextTz
+                && cur.triggers.schedule.enabled === patch.triggers.schedule.enabled;
+            nextSchedule = {
+                enabled: patch.triggers.schedule.enabled,
+                cronExpression: nextCron,
+                timezone: nextTz,
+                prompt: scrubSpecialistText(patch.triggers.schedule.prompt, 4000, true),
+                lastRunSlot: sameSlotKey ? cur.triggers.schedule!.lastRunSlot : null,
+                lastRunAt: cur.triggers.schedule?.lastRunAt ?? null,
+                scheduleUpdatedAt: sameSlotKey
+                    ? (cur.triggers.schedule?.scheduleUpdatedAt ?? cur.createdAt)
+                    : nowMs,
+            };
+        }
+
+        let nextWebhook = cur.triggers.webhook;
+        let rotatedSecret: string | undefined;
+        if (patch.triggers?.webhook === null) {
+            nextWebhook = null;
+        } else if (patch.triggers?.webhook) {
+            const explicitSecret = patch.triggers.webhook.secret?.trim();
+            if (patch.rotateWebhookSecret) {
+                rotatedSecret = randomBytes(24).toString('hex');
+            } else if (explicitSecret) {
+                rotatedSecret = explicitSecret;
+            } else if (!cur.triggers.webhook?.secret) {
+                rotatedSecret = randomBytes(24).toString('hex');
+            }
+            nextWebhook = {
+                enabled: patch.triggers.webhook.enabled,
+                provider: patch.triggers.webhook.provider,
+                secret: rotatedSecret ?? cur.triggers.webhook!.secret,
+                promptTemplate: scrubSpecialistText(patch.triggers.webhook.promptTemplate, 4000, true)
+                    || cur.triggers.webhook?.promptTemplate
+                    || DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE,
+                lastTriggeredAt: cur.triggers.webhook?.lastTriggeredAt ?? null,
+                triggerCount: cur.triggers.webhook?.triggerCount ?? 0,
+            };
+        } else if (patch.rotateWebhookSecret && cur.triggers.webhook) {
+            rotatedSecret = randomBytes(24).toString('hex');
+            nextWebhook = {
+                ...cur.triggers.webhook,
+                secret: rotatedSecret,
+            };
+        }
+
+        const nextExec = patch.execution
+            ? {
+                machineId: patch.execution.machineId?.trim() || cur.execution.machineId,
+                directory: patch.execution.directory?.trim() || cur.execution.directory,
+                agent: patch.execution.agent ?? cur.execution.agent,
+                ...(patch.execution.model !== undefined
+                    ? (patch.execution.model && patch.execution.model.trim() ? { model: patch.execution.model.trim() } : {})
+                    : (cur.execution.model ? { model: cur.execution.model } : {})),
+                ...(patch.execution.effort !== undefined
+                    ? (patch.execution.effort ? { effort: patch.execution.effort } : {})
+                    : (cur.execution.effort ? { effort: cur.execution.effort } : {})),
+                useWorktree: patch.execution.useWorktree ?? cur.execution.useWorktree,
+                permissionMode: patch.execution.permissionMode ?? cur.execution.permissionMode,
+                allowedMarketplaceItemIds: patch.execution.allowedMarketplaceItemIds !== undefined
+                    ? dedupIds(patch.execution.allowedMarketplaceItemIds, SPECIALIST_ITEM_ID_RE, MAX_ALLOWED_ITEMS_PER_SPECIALIST)
+                    : cur.execution.allowedMarketplaceItemIds,
+                systemInstructions: patch.execution.systemInstructions !== undefined
+                    ? scrubSpecialistText(patch.execution.systemInstructions, 3000, true)
+                    : cur.execution.systemInstructions,
+            }
+            : cur.execution;
+
+        const updated: DigitalSpecialist = {
+            ...cur,
+            ...(patch.name !== undefined ? { name: scrubSpecialistText(patch.name, 48, false) } : {}),
+            ...(patch.role !== undefined ? { role: scrubSpecialistText(patch.role, 48, false) } : {}),
+            ...(patch.duty !== undefined ? { duty: scrubSpecialistText(patch.duty, 120, false) } : {}),
+            ...(patch.description !== undefined ? { description: scrubSpecialistText(patch.description, 800, true) } : {}),
+            ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+            ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+            ownerAccountId: nextOwner,
+            approverAccountIds: nextApprovers,
+            audience: patch.audience !== undefined ? normalizeMarketplaceAudience(patch.audience) : cur.audience,
+            execution: nextExec,
+            triggers: {
+                manualEnabled: patch.triggers?.manualEnabled ?? cur.triggers.manualEnabled,
+                schedule: nextSchedule,
+                webhook: nextWebhook,
+            },
+            delivery: {
+                showInReadingRoom: patch.delivery?.showInReadingRoom ?? cur.delivery.showInReadingRoom,
+                notifyOwnerOnComplete: patch.delivery?.notifyOwnerOnComplete ?? cur.delivery.notifyOwnerOnComplete,
+            },
+            updatedAt: nowMs,
+        };
+
+        state.specialists[idx] = updated;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return { specialist: cloneSpecialist(updated), ...(rotatedSecret ? { webhookSecret: rotatedSecret } : {}) };
+    },
+
+    deleteSpecialist(id: string, nowMs = Date.now()): { deleted: boolean; cancelledRuns: SpecialistRun[] } {
+        const state = cloneFileState(readFileState(true));
+        const before = state.specialists.length;
+        state.specialists = state.specialists.filter((s) => s.id !== id);
+        if (state.specialists.length === before) return { deleted: false, cancelledRuns: [] };
+        const cancelledRuns: SpecialistRun[] = [];
+        for (const r of state.runs) {
+            if (r.specialistId === id && ACTIVE_STATUSES.has(r.status)) {
+                r.status = 'cancelled';
+                r.pendingApproval = null;
+                r.error = '专员已被管理员删除，运行已自动中止';
+                r.updatedAt = nowMs;
+                r.completedAt = nowMs;
+                cancelledRuns.push(cloneRun(r));
+            }
+        }
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return { deleted: true, cancelledRuns };
+    },
+
+    reapStaleRuns(nowMs = Date.now()): SpecialistRun[] {
+        const state = cloneFileState(readFileState(true));
+        const reaped: SpecialistRun[] = [];
+        for (const r of state.runs) {
+            if (r.status === 'queued' && nowMs - r.createdAt >= STALE_QUEUED_RUN_MS) {
+                r.status = 'failed';
+                r.progressNote = null;
+                r.error = '派发超时或服务端重启中断，已自动释放队列';
+                r.updatedAt = nowMs;
+                r.completedAt = nowMs;
+                reaped.push(cloneRun(r));
+            } else if (r.status === 'running' && nowMs - r.updatedAt >= STALE_RUNNING_RUN_MS) {
+                r.status = 'failed';
+                r.progressNote = null;
+                r.error = '执行超过 2 小时未回传结单，已自动超时关闭';
+                r.updatedAt = nowMs;
+                r.completedAt = nowMs;
+                reaped.push(cloneRun(r));
+            } else if (r.status === 'needs_approval' && nowMs - (r.pendingApproval?.requestedAt ?? r.updatedAt) >= STALE_APPROVAL_RUN_MS) {
+                if (r.pendingApproval) {
+                    r.approvalHistory = [
+                        {
+                            ...r.pendingApproval,
+                            resolvedAt: nowMs,
+                            resolvedByAccountId: null,
+                            resolvedByName: '系统超时',
+                            decision: 'rejected' as const,
+                            note: '超过 72 小时未审批，自动中止',
+                        },
+                        ...r.approvalHistory,
+                    ].slice(0, MAX_APPROVAL_HISTORY);
+                    r.pendingApproval = null;
+                }
+                r.status = 'cancelled';
+                r.progressNote = null;
+                r.error = '审批等待超过 72 小时未处理，已自动中止';
+                r.updatedAt = nowMs;
+                r.completedAt = nowMs;
+                reaped.push(cloneRun(r));
+            }
+        }
+        if (reaped.length > 0) {
+            state.updatedAt = nowMs;
+            writeFileState(state);
+        }
+        return reaped;
+    },
+
+    claimScheduleSlotAndCreateRun(
+        specialistId: string,
+        slot: string,
+        nowMs = Date.now(),
+    ): { created: true; specialist: DigitalSpecialist; run: SpecialistRun } | { created: false; reason: 'not_found' | 'disabled' | 'already_claimed' | 'overlap' | 'busy' } {
+        const state = cloneFileState(readFileState(true));
+        const spec = state.specialists.find((s) => s.id === specialistId);
+        if (!spec) return { created: false, reason: 'not_found' };
+        if (!spec.enabled || !spec.triggers.schedule?.enabled) return { created: false, reason: 'disabled' };
+        if (spec.triggers.schedule.lastRunSlot === slot) return { created: false, reason: 'already_claimed' };
+
+        const activeRuns = state.runs.filter((r) => r.specialistId === specialistId && ACTIVE_STATUSES.has(r.status));
+        if (activeRuns.some((r) => r.triggerKind === 'schedule')) {
+            // Advance slot to avoid hammering while an earlier scheduled run is still executing or awaiting approval.
+            spec.triggers.schedule.lastRunSlot = slot;
+            state.updatedAt = nowMs;
+            writeFileState(state);
+            return { created: false, reason: 'overlap' };
+        }
+        if (activeRuns.length >= MAX_ACTIVE_RUNS_PER_SPECIALIST) {
+            spec.triggers.schedule.lastRunSlot = slot;
+            state.updatedAt = nowMs;
+            writeFileState(state);
+            return { created: false, reason: 'busy' };
+        }
+
+        const run: SpecialistRun = {
+            id: `sr_${randomBytes(8).toString('hex')}`,
+            specialistId: spec.id,
+            specialistName: spec.name,
+            specialistRole: spec.role,
+            specialistIcon: spec.icon,
+            triggerKind: 'schedule',
+            triggeredByAccountId: null,
+            triggeredByName: '定时巡检',
+            inputTitle: `${spec.name} · 定时例行巡检`.slice(0, 120),
+            inputPrompt: spec.triggers.schedule.prompt,
+            contextSummary: `Cron: ${spec.triggers.schedule.cronExpression} (${spec.triggers.schedule.timezone})`,
+            status: 'queued',
+            machineId: spec.execution.machineId,
+            executionSnapshot: {
+                machineId: spec.execution.machineId,
+                permissionMode: spec.execution.permissionMode,
+                allowedMarketplaceItemIds: [...spec.execution.allowedMarketplaceItemIds],
+            },
+            sessionId: null,
+            progressNote: '正在向执行宿主机派发定时任务',
+            summary: null,
+            error: null,
+            deliverables: [],
+            pendingApproval: null,
+            approvalHistory: [],
+            createdAt: nowMs,
+            updatedAt: nowMs,
+            completedAt: null,
+        };
+        spec.triggers.schedule.lastRunSlot = slot;
+        spec.triggers.schedule.lastRunAt = nowMs;
+        state.runs.unshift(run);
+        state.runs = trimRunsTerminalFirst(state.runs);
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return { created: true, specialist: cloneSpecialist(spec), run: cloneRun(run) };
+    },
+
+    createRun(input: {
+        specialistId: string;
+        triggerKind: SpecialistTriggerKind;
+        triggeredByAccountId: string | null;
+        triggeredByName: string;
+        inputTitle: string;
+        inputPrompt: string;
+        contextSummary?: string | null;
+    }, nowMs = Date.now()): { specialist: DigitalSpecialist; run: SpecialistRun } {
+        const state = cloneFileState(readFileState(true));
+        const spec = state.specialists.find((s) => s.id === input.specialistId);
+        if (!spec) {
+            throw new AccessError(404, 'specialist_not_found', '找不到该数字专员');
+        }
+        if (!spec.enabled) {
+            throw new AccessError(403, 'specialist_disabled', '该数字专员当前已停用');
+        }
+        const activeCount = state.runs.filter((r) => r.specialistId === spec.id && ACTIVE_STATUSES.has(r.status)).length;
+        if (activeCount >= MAX_ACTIVE_RUNS_PER_SPECIALIST) {
+            throw new AccessError(429, 'specialist_busy', `该专员当前已有 ${activeCount} 个进行中或待审批任务，请稍后再派单`);
+        }
+
+        const run: SpecialistRun = {
+            id: `sr_${randomBytes(8).toString('hex')}`,
+            specialistId: spec.id,
+            specialistName: spec.name,
+            specialistRole: spec.role,
+            specialistIcon: spec.icon,
+            triggerKind: input.triggerKind,
+            triggeredByAccountId: input.triggeredByAccountId,
+            triggeredByName: scrubSpecialistText(input.triggeredByName, 60, false) || '成员',
+            inputTitle: scrubSpecialistText(input.inputTitle, 120, false) || `${spec.name} 任务`,
+            inputPrompt: scrubSpecialistText(input.inputPrompt, 4000, true),
+            contextSummary: input.contextSummary ? scrubSpecialistText(input.contextSummary, 600, true) : null,
+            status: 'queued',
+            machineId: spec.execution.machineId,
+            executionSnapshot: {
+                machineId: spec.execution.machineId,
+                permissionMode: spec.execution.permissionMode,
+                allowedMarketplaceItemIds: [...spec.execution.allowedMarketplaceItemIds],
+            },
+            sessionId: null,
+            progressNote: '正在创建专员执行会话',
+            summary: null,
+            error: null,
+            deliverables: [],
+            pendingApproval: null,
+            approvalHistory: [],
+            createdAt: nowMs,
+            updatedAt: nowMs,
+            completedAt: null,
+        };
+        if (input.triggerKind === 'webhook' && spec.triggers.webhook) {
+            spec.triggers.webhook.lastTriggeredAt = nowMs;
+            spec.triggers.webhook.triggerCount += 1;
+        }
+        if (input.triggerKind === 'schedule' && spec.triggers.schedule) {
+            spec.triggers.schedule.lastRunAt = nowMs;
+        }
+        state.runs.unshift(run);
+        state.runs = trimRunsTerminalFirst(state.runs);
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return { specialist: cloneSpecialist(spec), run: cloneRun(run) };
+    },
+
+    markRunDispatched(runId: string, sessionId: string, nowMs = Date.now()): SpecialistRun | null {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find((r) => r.id === runId);
+        if (!run) return null;
+        if (TERMINAL_STATUSES.has(run.status)) return cloneRun(run);
+        run.sessionId = sessionId.trim().slice(0, 191);
+        if (run.status === 'queued') {
+            run.status = 'running';
+            run.progressNote = '专员已接单执行中';
+        }
+        run.updatedAt = nowMs;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return cloneRun(run);
+    },
+
+    markRunDispatchFailed(runId: string, errorMessage: string, nowMs = Date.now()): SpecialistRun | null {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find((r) => r.id === runId);
+        if (!run) return null;
+        if (TERMINAL_STATUSES.has(run.status)) return cloneRun(run);
+        run.status = 'failed';
+        run.error = scrubSpecialistText(errorMessage, 500, false) || '派发到执行宿主机失败';
+        run.progressNote = null;
+        run.updatedAt = nowMs;
+        run.completedAt = nowMs;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return cloneRun(run);
+    },
+
+    reportFromSession(input: {
+        runId: string;
+        sessionId: string;
+        action: 'progress' | 'complete' | 'fail' | 'escalate';
+        note?: string;
+        summary?: string;
+        error?: string;
+        reason?: string;
+        proposedAction?: string;
+        deliverables?: SpecialistDeliverable[];
+    }, nowMs = Date.now()): { run: SpecialistRun; specialist: DigitalSpecialist | null } {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find((r) => r.id === input.runId);
+        if (!run) {
+            throw new AccessError(404, 'specialist_run_not_found', '找不到对应的专员运行记录');
+        }
+        if (!run.sessionId || run.sessionId !== input.sessionId) {
+            throw new AccessError(403, 'specialist_session_mismatch', '当前会话未绑定该专员运行记录，无权回传进度或结果');
+        }
+        if (TERMINAL_STATUSES.has(run.status)) {
+            throw new AccessError(409, 'specialist_run_terminal', '该专员运行已结束，不可重复提交状态');
+        }
+        if (run.status === 'needs_approval') {
+            throw new AccessError(409, 'specialist_awaiting_approval', '该任务正在等待负责人审批，审批前不可推进或结单');
+        }
+
+        if (input.deliverables && input.deliverables.length > 0) {
+            run.deliverables = mergeDeliverables(run.deliverables, input.deliverables);
+        }
+
+        if (input.action === 'progress') {
+            const note = scrubSpecialistText(input.note, 500, true);
+            if (!note) throw new AccessError(400, 'progress_note_required', '回传进度时请提供简明进展说明');
+            run.status = 'running';
+            run.progressNote = note;
+        } else if (input.action === 'complete') {
+            const summary = scrubSpecialistText(input.summary, 1600, true);
+            if (!summary) throw new AccessError(400, 'summary_required', '完成结单时请提供结论摘要');
+            run.status = 'completed';
+            run.summary = summary;
+            run.progressNote = null;
+            run.error = null;
+            run.completedAt = nowMs;
+        } else if (input.action === 'fail') {
+            const errText = scrubSpecialistText(input.error || input.summary, 500, true);
+            if (!errText) throw new AccessError(400, 'error_required', '上报失败时请说明阻塞或失败原因');
+            run.status = 'failed';
+            run.error = errText;
+            if (input.summary) run.summary = scrubSpecialistText(input.summary, 1600, true);
+            run.progressNote = null;
+            run.completedAt = nowMs;
+        } else if (input.action === 'escalate') {
+            const reason = scrubSpecialistText(input.reason, 400, true);
+            const proposedAction = scrubSpecialistText(input.proposedAction, 800, true);
+            if (!reason || !proposedAction) {
+                throw new AccessError(400, 'escalation_details_required', '挂起审批需同时提供挂起原因与拟执行方案');
+            }
+            run.status = 'needs_approval';
+            run.progressNote = `等待负责人审批：${scrubSpecialistText(reason, 160, false)}`;
+            run.pendingApproval = {
+                id: `ap_${randomBytes(6).toString('hex')}`,
+                reason,
+                proposedAction,
+                requestedAt: nowMs,
+                resolvedAt: null,
+                resolvedByAccountId: null,
+                resolvedByName: null,
+                decision: null,
+                note: null,
+            };
+        }
+
+        run.updatedAt = nowMs;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        const specialist = state.specialists.find((s) => s.id === run.specialistId) ?? null;
+        return { run: cloneRun(run), specialist: specialist ? cloneSpecialist(specialist) : null };
+    },
+
+    applyApprovalDecision(input: {
+        runId: string;
+        approvalId: string;
+        actorId: string;
+        actorName: string;
+        decision: 'approve' | 'reject';
+        note?: string | null;
+    }, nowMs = Date.now()): { run: SpecialistRun; specialist: DigitalSpecialist | null; resolvedApproval: SpecialistApprovalRecord } {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find((r) => r.id === input.runId);
+        if (!run) {
+            throw new AccessError(404, 'specialist_run_not_found', '找不到对应的专员运行记录');
+        }
+        if (run.status !== 'needs_approval' || !run.pendingApproval) {
+            throw new AccessError(409, 'no_pending_approval', '该任务当前没有待处理的审批请求');
+        }
+        if (run.pendingApproval.id !== input.approvalId) {
+            throw new AccessError(409, 'approval_id_mismatch', '该审批单已更新或已处理，请刷新后查看最新状态');
+        }
+
+        const resolved: SpecialistApprovalRecord = {
+            ...run.pendingApproval,
+            resolvedAt: nowMs,
+            resolvedByAccountId: input.actorId,
+            resolvedByName: scrubSpecialistText(input.actorName, 60, false) || input.actorId.slice(0, 8),
+            decision: input.decision === 'approve' ? 'approved' : 'rejected',
+            note: input.note ? scrubSpecialistText(input.note, 600, true) : null,
+        };
+        run.approvalHistory = [resolved, ...run.approvalHistory].slice(0, MAX_APPROVAL_HISTORY);
+        run.pendingApproval = null;
+
+        if (input.decision === 'approve') {
+            run.status = 'running';
+            run.progressNote = `负责人 ${resolved.resolvedByName} 已批准继续执行`;
+        } else {
+            run.status = 'cancelled';
+            run.progressNote = null;
+            run.error = resolved.note
+                ? `负责人 ${resolved.resolvedByName} 已拒绝：${resolved.note}`
+                : `负责人 ${resolved.resolvedByName} 已拒绝该操作，任务中止`;
+            run.completedAt = nowMs;
+        }
+        run.updatedAt = nowMs;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        const specialist = state.specialists.find((s) => s.id === run.specialistId) ?? null;
+        return {
+            run: cloneRun(run),
+            specialist: specialist ? cloneSpecialist(specialist) : null,
+            resolvedApproval: { ...resolved },
+        };
+    },
+
+    cancelRun(input: {
+        runId: string;
+        actorId: string;
+        actorName: string;
+        note?: string | null;
+    }, nowMs = Date.now()): { run: SpecialistRun; specialist: DigitalSpecialist | null } {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find((r) => r.id === input.runId);
+        if (!run) {
+            throw new AccessError(404, 'specialist_run_not_found', '找不到对应的专员运行记录');
+        }
+        if (TERMINAL_STATUSES.has(run.status)) {
+            throw new AccessError(409, 'specialist_run_terminal', '该任务已结束，无需取消');
+        }
+        const actorName = scrubSpecialistText(input.actorName, 60, false) || input.actorId.slice(0, 8);
+        if (run.pendingApproval) {
+            run.approvalHistory = [
+                {
+                    ...run.pendingApproval,
+                    resolvedAt: nowMs,
+                    resolvedByAccountId: input.actorId,
+                    resolvedByName: actorName,
+                    decision: 'rejected' as const,
+                    note: input.note ? scrubSpecialistText(input.note, 600, true) : '任务已取消',
+                },
+                ...run.approvalHistory,
+            ].slice(0, MAX_APPROVAL_HISTORY);
+            run.pendingApproval = null;
+        }
+        run.status = 'cancelled';
+        run.progressNote = null;
+        run.error = input.note ? scrubSpecialistText(input.note, 500, false) : `已由 ${actorName} 取消`;
+        run.updatedAt = nowMs;
+        run.completedAt = nowMs;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        const specialist = state.specialists.find((s) => s.id === run.specialistId) ?? null;
+        return { run: cloneRun(run), specialist: specialist ? cloneSpecialist(specialist) : null };
+    },
+
+    listLiveReadingRoomSpecialists(nowMs = Date.now()): LiveReadingRoomSpecialist[] {
+        let data: StoredSpecialistsFile;
+        try {
+            data = readFileState(false);
+        } catch {
+            return [];
+        }
+        const visible = data.specialists.filter((s) => s.enabled && s.delivery.showInReadingRoom);
+        const items: LiveReadingRoomSpecialist[] = visible.map((spec) => {
+            const stats = computeSpecialistStats(data.runs, spec.id, nowMs);
+            const specRuns = data.runs.filter((r) => r.specialistId === spec.id);
+            const latestCompleted = specRuns.find((r) => r.status === 'completed' && r.summary);
+            const latestDeliverable = specRuns.find((r) => r.deliverables.length > 0)?.deliverables[0] ?? null;
+            const status: LiveReadingRoomSpecialist['status'] = stats.pendingApprovals > 0
+                ? 'needs_approval'
+                : stats.activeRuns > 0
+                    ? 'active'
+                    : spec.triggers.schedule?.enabled || spec.triggers.webhook?.enabled
+                        ? 'scheduled'
+                        : 'standby';
+            return {
+                id: spec.id,
+                name: spec.name,
+                role: spec.role,
+                duty: spec.duty,
+                icon: spec.icon,
+                status,
+                runs7d: stats.runs7d,
+                completed7d: stats.completed7d,
+                activeRuns: stats.activeRuns,
+                pendingApprovals: stats.pendingApprovals,
+                triggers: {
+                    manual: spec.triggers.manualEnabled,
+                    schedule: spec.triggers.schedule?.enabled === true,
+                    webhook: spec.triggers.webhook?.enabled === true,
+                },
+                lastRunAt: stats.lastRunAt,
+                lastSummary: latestCompleted?.summary ? scrubSpecialistText(latestCompleted.summary, 160, false) : null,
+                latestDeliverable: latestDeliverable ? { ...latestDeliverable } : null,
+            };
+        });
+        items.sort((a, b) => {
+            const rank = (s: LiveReadingRoomSpecialist) => (s.pendingApprovals > 0 ? 0 : s.activeRuns > 0 ? 1 : 2);
+            const diff = rank(a) - rank(b);
+            if (diff !== 0) return diff;
+            if (b.runs7d !== a.runs7d) return b.runs7d - a.runs7d;
+            return (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0);
+        });
+        return items;
+    },
+};

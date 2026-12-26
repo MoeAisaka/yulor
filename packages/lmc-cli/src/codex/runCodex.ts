@@ -6,6 +6,7 @@ import { normalizePermissionModeForEngine } from 'lmc-wire';
 import { cachedDefaultEffort, cachedDefaultModel } from '@/runtime/modelCatalogCache';
 import { startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
 import { readComputerUseSetup } from '@/runtime/computerUse';
+import { clampSpecialistRuntimePermissionMode, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
 import { codexUsageLimits } from './usageLimits';
 import { engineCapabilities } from '@/runtime/managedRuntime';
 import { registerEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
@@ -297,7 +298,10 @@ export async function runCodex(opts: {
     // Create session
     //
 
-    const initialPermissionMode = normalizePermissionModeForEngine('codex', opts.permissionMode ?? DEFAULT_CODEX_PERMISSION_MODE);
+    const specialistBirth = readSpecialistBirthFromEnv();
+    const initialPermissionMode = specialistBirth
+        ? (specialistBirth.permissionMode === 'read-only' ? 'read-only' : 'default')
+        : normalizePermissionModeForEngine('codex', opts.permissionMode ?? DEFAULT_CODEX_PERMISSION_MODE);
     // Lineage from the daemon's spawn RPC (set by app-side fork / duplicate).
     const forkedFromSessionId = process.env.HAPPY_FORKED_FROM_SESSION_ID;
     const forkedFromMessageId = process.env.HAPPY_FORKED_FROM_MESSAGE_ID;
@@ -329,6 +333,9 @@ export async function runCodex(opts: {
     if (missionBirth) {
         metadata.missionId = missionBirth.missionId;
         metadata.missionGated = true;
+    }
+    if (specialistBirth) {
+        metadata.specialist = specialistBirth;
     }
 
     const sharedRuntime = getSharedRuntime();
@@ -494,8 +501,13 @@ export async function runCodex(opts: {
                 serviceTier = metadata.fastMode === null ? undefined : (metadata.fastMode ? 'fast' : 'default');
                 client?.setDefaultServiceTier(serviceTier);
             }
+            const nextMetaPermissionMode = metadata.permissionMode
+                ? (specialistBirth
+                    ? clampSpecialistRuntimePermissionMode('codex', metadata.permissionMode, specialistBirth)
+                    : metadata.permissionMode)
+                : undefined;
             remoteModeState.resolve({
-                ...(metadata.permissionMode ? { permissionMode: metadata.permissionMode } : {}),
+                ...(nextMetaPermissionMode ? { permissionMode: nextMetaPermissionMode } : {}),
                 ...(metadata.modelMode !== undefined ? { model: metadata.modelMode } : {}),
                 ...(metadata.effortLevel !== undefined ? { effort: metadata.effortLevel as ReasoningEffort } : {}),
                 ...(metadata.fastMode !== undefined ? { fastMode: metadata.fastMode } : {}),
@@ -538,7 +550,14 @@ export async function runCodex(opts: {
         hadUserInteraction = true;
         const metadata = session.getMetadata();
         const workerMode = metadata?.orchestration?.role === 'worker' ? resolveWorkerPermissionMode(metadata, 'codex') : undefined;
-        const modeResolution = remoteModeState.resolve({ ...message.meta, ...(!message.meta?.permissionMode && workerMode ? { permissionMode: workerMode } : {}) });
+        const rawIncomingPerm = message.meta?.permissionMode ?? workerMode;
+        const clampedIncomingPerm = rawIncomingPerm && specialistBirth
+            ? clampSpecialistRuntimePermissionMode('codex', rawIncomingPerm, specialistBirth)
+            : rawIncomingPerm;
+        const modeResolution = remoteModeState.resolve({
+            ...message.meta,
+            ...(clampedIncomingPerm ? { permissionMode: clampedIncomingPerm } : {}),
+        });
         permissionHandler?.onPolicyChange(modeResolution.permissionMode, hubCodexApprovalDenied(session.getMetadata(), activeTurnIsHub));
         const attachmentsForThisMessage = await session.drainAttachmentsForUserMessage();
         if (modeResolution.permission.kind === 'updated') {
@@ -1333,6 +1352,9 @@ export async function runCodex(opts: {
     });
 
     let nudgeSessionMissionLoop: (() => void) | undefined;
+    // Digital Specialists never inherit LMC-sandbox auto-bypass; read client.sandboxEnabled lazily
+    // because connect() populates it after setup, keeping ordinary sandbox sessions unchanged.
+    const codexSandboxManagedByLmc = () => !specialistBirth && Boolean(client.sandboxEnabled);
     if (missionBirth) {
         liveMissionRuntime = await attachLiveMissionRuntime({
             missionId: missionBirth.missionId,
@@ -1345,7 +1367,7 @@ export async function runCodex(opts: {
             canonicalRepoRoot: missionBirth.canonicalRepoRoot,
             token: typeof session.getAuthToken === 'function' ? session.getAuthToken() : opts.credentials.token,
             isSharedAccount: Boolean(policyAccountId),
-            sandboxManagedByLmc: Boolean(client.sandboxEnabled),
+            sandboxManagedByLmc: codexSandboxManagedByLmc(),
         });
     } else if (marketplaceBundle?.groupSafeOnly !== true) {
         dynamicMission = createDynamicSessionMissionController({
@@ -1358,7 +1380,7 @@ export async function runCodex(opts: {
             getToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : opts.credentials.token),
             onDraftProposed: () => nudgeSessionMissionLoop?.(),
             isSharedAccount: Boolean(policyAccountId),
-            sandboxManagedByLmc: Boolean(client.sandboxEnabled),
+            sandboxManagedByLmc: codexSandboxManagedByLmc(),
         });
     }
 
@@ -1389,7 +1411,7 @@ export async function runCodex(opts: {
         const staticMissionGated = session.getMetadata()?.missionGated === true && Boolean(session.getMetadata()?.missionId);
         const dynamicMissionActive = !staticMissionGated && dynamicMission?.isMissionGateActiveForCurrentTurn() === true;
         const isMissionGated = staticMissionGated || dynamicMissionActive;
-        const decision = resolveCodexApprovalDecision(activePermissionMode, client.sandboxEnabled, {
+        const decision = resolveCodexApprovalDecision(activePermissionMode, codexSandboxManagedByLmc(), {
             hubGuarded: hubCodexApprovalDenied(session.getMetadata(), activeTurnIsHub),
             latestPermissionMode,
             missionGated: isMissionGated,
@@ -1812,7 +1834,7 @@ export async function runCodex(opts: {
     // codex would otherwise fail to start the MCP server, the change_title tool would
     // not be visible to the model, and the model would improvise with shell echoes.
     const bridgeEntrypoint = join(projectPath(), 'bin', 'happy-mcp.mjs');
-    const computerUse = policyAccountId ? { mcpServers: {} } : readComputerUseSetup('codex');
+    const computerUse = (policyAccountId || specialistBirth) ? { mcpServers: {} } : readComputerUseSetup('codex');
     const mcpServersForRole = () => ({
         ...computerUse.mcpServers,
         ...ownerMarketplaceCodexMcps,
@@ -1831,6 +1853,7 @@ export async function runCodex(opts: {
             ],
             env: {
                 HAPPY_HTTP_MCP_TOKEN: happyServer.authToken,
+                ...(specialistBirth ? { LMC_SPECIALIST_ID: specialistBirth.specialistId } : {}),
             },
             // Explicit per-tool trust preserves hub orchestration under `never`
             // without granting approval to other MCP servers or native tools.
@@ -2206,12 +2229,15 @@ export async function runCodex(opts: {
             try {
                 // Map permission mode to approval policy and sandbox.
                 // With app-server, these are per-turn — no restart needed on mode change.
-                const sandboxManagedByLmc = client.sandboxEnabled;
+                const sandboxManagedByLmc = codexSandboxManagedByLmc();
                 const missionGated = (session.getMetadata()?.missionGated === true && Boolean(session.getMetadata()?.missionId))
                     || dynamicMission?.isMissionGateActiveForCurrentTurn() === true;
                 activeTurnIsHub = isHub(session.getMetadata());
                 hubDenialSent = false;
-                activeTurnPermissionMode = hubCodexPermissionMode(session.getMetadata(), remoteModeState.currentPermissionMode);
+                const rawTurnPerm = hubCodexPermissionMode(session.getMetadata(), remoteModeState.currentPermissionMode);
+                activeTurnPermissionMode = specialistBirth
+                    ? clampSpecialistRuntimePermissionMode('codex', rawTurnPerm, specialistBirth)
+                    : rawTurnPerm;
                 const executionPolicy = resolveCodexExecutionPolicy(
                     activeTurnPermissionMode,
                     activeTurnPermissionMode === 'read-only' ? false : sandboxManagedByLmc,

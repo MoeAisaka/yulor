@@ -6,8 +6,10 @@ import { assertCodexModelEffort } from '@/codex/modelEffort';
 export function shouldForwardDaemonPermissionMode(
   agent: string,
   permissionMode: string | undefined,
+  forceExplicitDefault = false,
 ): permissionMode is string {
   if (!permissionMode) return false;
+  if (forceExplicitDefault) return true;
 
   // Claude's "default" means no harness override. Codex's "default" is a
   // concrete ask-first execution policy and differs from its ambient "auto".
@@ -25,9 +27,15 @@ export function appendDaemonSpawnModeArgs(
   const effectiveCodexTier = options.codexServiceTier ?? (typeof options.fastMode === 'boolean' ? (options.fastMode ? 'fast' : 'default') : undefined);
   const tierArgs = agent === 'codex' ? codexServiceTierArgs(effectiveCodexTier) : [];
   const contextArgs = agent === 'codex' ? codexContextLimitArgs(options.codexContextLimits) : [];
+  const forceExplicitDefault = Boolean(options.specialistContext || options.forceExplicitPermissionMode);
+  const effectivePerm = options.specialistContext
+    ? (options.specialistContext.permissionMode === 'read-only' || options.permissionMode === 'read-only'
+      ? (agent === 'claude' ? 'plan' : 'read-only')
+      : 'default')
+    : options.permissionMode;
 
-  if (shouldForwardDaemonPermissionMode(agent, options.permissionMode)) {
-    args.push('--permission-mode', options.permissionMode);
+  if (shouldForwardDaemonPermissionMode(agent, effectivePerm, forceExplicitDefault)) {
+    args.push('--permission-mode', effectivePerm);
   }
   if (options.modelMode && options.modelMode !== 'default') {
     args.push('--model', options.modelMode);

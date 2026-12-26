@@ -64,6 +64,13 @@ describe('who the guide is for', () => {
         }
     });
 
+    it('explains digital specialists to everyone, with their triggers, limits and approvals', () => {
+        for (const who of [account(), account({ accountId: null, role: null })]) expect(visible(who)).toContain('digital-specialists');
+        const article = WIKI_ARTICLES.find(({ id }) => id === 'digital-specialists')!;
+        const zh = [...article.steps.zh, ...article.tips!.zh].join('');
+        for (const word of ['人工派单', '定时巡检', '事件触发', '允许使用的能力', '批准继续', '拒绝中止']) expect(zh).toContain(word);
+    });
+
     it('hides an article about an engine the member may not use, and unknown audiences', () => {
         const codex = { ...WIKI_ARTICLES[0], id: 'x', requiresEngine: 'codex' } as WikiArticle;
         const ids = (patch: object) => filterWikiArticles([codex], account(patch)).length;

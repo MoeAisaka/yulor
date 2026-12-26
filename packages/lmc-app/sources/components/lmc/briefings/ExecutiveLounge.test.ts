@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
     drawer: vi.fn(),
     show: vi.fn(),
     fetch: vi.fn(),
+    hub: vi.fn(),
+    deliverable: vi.fn(),
     read: vi.fn(async (_id: string) => ({ ok: true, readAt: 5, openCount: 1, unreadCount: 0 })),
 }));
 
@@ -50,7 +52,10 @@ vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: dom(
 vi.mock('@/components/StyledText', () => ({ Text: dom('span') }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
 vi.mock('@/components/ui/tokens', () => ({ lmcColors: () => ({ brandInk: 'blue', brand: 'blue', onBrand: 'white' }) }));
-vi.mock('@/text', () => ({ getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true }));
+vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
+vi.mock('../ScheduledRoutinesDialog', () => ({ openSpecialistsHub: state.hub }));
+vi.mock('../specialists/openDeliverable', () => ({ openDeliverable: state.deliverable }));
+vi.mock('@/text', () => ({ t: (key: string, args?: Record<string, unknown>) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : ''), getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true }));
 vi.mock('@/modal', () => ({ Modal: { show: state.show } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => state.account }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'test' }) } }));
@@ -118,6 +123,21 @@ describe('ExecutiveLounge', () => {
         expect(host.querySelectorAll('button button')).toHaveLength(0);
         for (const button of host.querySelectorAll('button')) expect(button.dataset.radius, button.dataset.testid).not.toBe('undefined');
     });
+    it('shows specialists on duty beside the printed staff, and without an issue', async () => {
+        const live = { id: 'sp_a', name: 'Checker', role: 'QA', duty: 'Checks', icon: 'shield', status: 'needs_approval', runs7d: 4, completed7d: 3, lastRunAt: 1, lastSummary: null, latestDeliverable: { label: 'Report', url: 'https://example.com', kind: 'link' } };
+        await lounge();
+        expect($('lounge-live-specialists')).toBeNull();
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ liveSpecialists: [live] }) as any }); });
+        expect($('lounge-staff-ada')).toBeTruthy();
+        expect($('lounge-live-sp_a')!.textContent).toMatch(/Checker.*QA.*Checks.*Report.*statusApproval.*3/);
+        await press('lounge-live-deliverable-sp_a');
+        await vi.waitFor(() => expect(state.deliverable).toHaveBeenCalledWith(live.latestDeliverable, expect.any(Function)));
+        await press('lounge-specialists-open');
+        await vi.waitFor(() => expect(state.hub).toHaveBeenCalledWith());
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ liveSpecialists: [live], issues: [], latestIssue: null }) as any }); });
+        expect([$('lounge-live-specialists') !== null, $('lounge-staff')]).toEqual([true, null]);
+    });
+
     it('offers the cross-team search with the same way to start a chat', async () => {
         await lounge();
         expect($('executive-intel')!.dataset.ready).toBe('true');

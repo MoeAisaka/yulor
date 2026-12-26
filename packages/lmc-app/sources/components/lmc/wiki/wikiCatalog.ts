@@ -269,6 +269,19 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         tips: { zh: ['任务保存在服务端，页面关闭后仍会触发，但运行会话的设备需要在线。', '默认开启「独立执行节点」模式：定时巡检在隔离节点里自动唤醒执行，完成后把一行结论回传中枢会话并自动休眠释放资源，不打断你的日常对话。'], en: ['Routines live on the server and run with the page closed, but the session’s device must be online.', 'By default, routines run in Isolated worker mode: an isolated worker wakes on schedule, reports a concise one-line summary back to the Hub session, and auto-sleeps without interrupting your chat.'] },
     },
     {
+        id: 'digital-specialists', category: 'autonomy', audience: 'all', icon: 'sparkles-outline',
+        title: { zh: '数字专员', en: 'Digital specialists' },
+        summary: { zh: '固定岗位、固定负责人的 AI 同事：可以派单、定时巡检，也能响应外部事件，每次执行都有台账。', en: 'AI colleagues with a fixed duty and a named owner. Give them work, let them run on a schedule or react to events, and find every run in one ledger.' },
+        steps: {
+            zh: ['打开「自动化中心」，切到「数字专员」。「专员花名册」列出每位专员的职责、负责人、执行设备和近 7 天的运行情况。', '点「派单」，写清任务标题和要求。提交后会跳到「执行台账」，进展、结论和成果链接都在这里。', '专员有三种触发方式：「人工派单」由成员发起，「定时巡检」到点自动执行，「事件触发」由外部系统通过带签名的 Webhook 发起。', '遇到高风险操作，专员会停下来请示。负责人或审批人在台账或消息盒子里查看原因和拟执行方案，再选「批准继续」或「拒绝中止」。', '管理员点「新建专员」设定身份、负责人、可见范围、执行设备和触发方式，并可随时停用。'],
+            en: ['Open Automation and switch to Specialists. On duty lists each one with its duty, owner, computer and the last seven days.', 'Press Give work and describe the task. You land in the Run ledger, where progress, conclusions and result links appear.', 'Three things can start a specialist: By hand, when a member gives it work; On a schedule, at set times; and On an event, when another system sends a signed webhook.', 'Before a risky step the specialist stops and asks. The owner or an approver reads the reason and the plan in the ledger or Message Box, then chooses Approve and continue or Reject and stop.', 'Administrators press New specialist to set its identity, owner, audience, computer and triggers, and can pause it at any time.'],
+        },
+        tips: {
+            zh: ['权限只有「只读」和「默认」两档，不提供免审批模式。为专员选定「允许使用的能力」后，它只能使用这些能力。', 'Webhook 密钥只在创建或更换时显示一次。遗失后请更换，旧密钥会立即失效。', '开启「展示在 Yulor 阅览室」后，读者可以看到专员的状态和最新成果。'],
+            en: ['Permission is either Read-only or Standard. There is no mode that skips approval. Once you choose Allowed capabilities, the specialist can use only those.', 'A webhook secret is shown once, when it is created or replaced. If it is lost, replace it; the old one stops working at once.', 'With Show in the Yulor Reading Room on, readers see its status and latest result.'],
+        },
+    },
+    {
         id: 'reading-room', category: 'autonomy', audience: 'all', icon: 'newspaper-outline',
         title: { zh: 'Yulor 阅览室', en: 'Yulor Reading Room' },
         summary: { zh: '面向管理员与受邀高管的杂志式周报阅览空间，一眼掌握团队进展、数字员工战报并随时发问。', en: 'An editorial briefing lounge for administrators and granted executives to browse visual weekly editions, digital staff showcases, and ask follow-up questions directly.' },

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { accountRequest } from './apiAccounts';
 import { getServerUrl } from './serverConfig';
+import type { LiveReadingRoomSpecialist } from './apiSpecialists';
 import { sync } from './sync';
 
 export type BriefingIssueStatus = 'draft' | 'published';
@@ -104,6 +105,8 @@ export interface BriefingsOverviewResponse {
     unreadCount: number;
     latestIssue: BriefingIssue | null;
     issues: BriefingIssue[];
+    /** Specialists on duty now, apart from what an issue prints. Absent on older servers. */
+    liveSpecialists?: LiveReadingRoomSpecialist[];
 }
 
 export interface BriefingIssueUpsertInput {

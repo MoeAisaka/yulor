@@ -15,9 +15,12 @@ export type InboxNotificationKind =
     | 'liaison_request'
     | 'liaison_reply'
     | 'liaison_auto_reply'
-    | 'resource_hub_conflict';
+    | 'resource_hub_conflict'
+    | 'specialist_approval'
+    | 'specialist_completed'
+    | 'specialist_failed';
 
-export type InboxTargetType = 'feedback' | 'plaza' | 'marketplace' | 'workshop' | 'honors' | 'liaison' | 'session';
+export type InboxTargetType = 'feedback' | 'plaza' | 'marketplace' | 'workshop' | 'honors' | 'liaison' | 'session' | 'specialist';
 
 export interface InboxNotificationTarget {
     type: InboxTargetType;

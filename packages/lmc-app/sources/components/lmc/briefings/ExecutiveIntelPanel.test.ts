@@ -22,7 +22,7 @@ vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: el('
 vi.mock('@/components/StyledText', () => ({ Text: el('span') }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ canViewBriefings: state.can }) }));
-vi.mock('@/sync/apiLiaison', () => ({ INTEL_SOURCES: ['knowledge', 'briefingsRoutines', 'communityFeedback', 'sharedSessions', 'openWorkDigests'], LIAISON_LIMITS: { intelQuery: 160 }, fetchExecutiveIntelligence: state.fetch }));
+vi.mock('@/sync/apiLiaison', () => ({ INTEL_SOURCES: ['knowledge', 'briefingsRoutines', 'communityFeedback', 'sharedSessions', 'openWorkDigests', 'specialists'], LIAISON_LIMITS: { intelQuery: 160 }, fetchExecutiveIntelligence: state.fetch }));
 vi.mock('@/sync/storage', () => ({ storage: { getState: () => ({ sessions: state.sessions, settings: { lockedSessionIds: ['s2'] } }) } }));
 vi.mock('@/text', () => ({ t: (key: string, args?: any) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : '') }));
 vi.mock('@/utils/lmc/briefingsViewModel', () => ({ formatIssueNumber: (number: string) => `No.${number}` }));
@@ -48,6 +48,7 @@ const response = {
         communityFeedback: { label: '', items: [{ id: 'f1', board: 'plaza', category: 'chat', status: 'open', fixedInVersion: null, featured: false, title: 'A post', excerpt: 'Hello', authorName: 'Cy', department: null, upvotes: 1, commentCount: 2, updatedAt: 1 }] },
         sharedSessions: { label: '', items: [{ sessionId: 's1', ownerAccountId: 'a', ownerName: 'Bo', department: null, active: true, updatedAt: 1 }, { sessionId: 's2', ownerAccountId: 'a', ownerName: 'Bo', department: null, active: false, updatedAt: 1 }] },
         openWorkDigests: { label: '', items: [] },
+        specialists: { label: '', items: [{ id: 'sp_a', name: 'Checker', role: 'QA', duty: 'Checks', status: 'active', runs7d: 4, completed7d: 3, pendingApprovals: 0, lastRunAt: 1, lastSummary: null, latestDeliverable: null }] },
     },
 } as any;
 
@@ -93,7 +94,8 @@ describe('ExecutiveIntelPanel', () => {
         expect(state.fetch.mock.calls[0][0]).toEqual({ q: 'plan', limit: 6 });
         expect($('intel-group-briefingsRoutines')!.textContent).toContain('Disk full');
         expect($('intel-group-openWorkDigests')).toBeNull();
-        expect($('intel-results')!.textContent).toContain('results:6');
+        expect($('intel-results')!.textContent).toContain('results:7');
+        expect($('intel-group-specialists')!.textContent).toContain('Checker · QAChecksstatusRunning · weekStats:4,3 · 2m');
     });
 
     it('narrows to one source at once, shows its latest without words, and remembers answers', async () => {

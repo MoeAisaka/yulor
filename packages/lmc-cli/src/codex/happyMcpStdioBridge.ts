@@ -26,6 +26,7 @@ import {
 import { WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { FILE_PUBLISH_TOOL, FILE_SHARE_TOOL } from '@/modules/common/fileDelivery';
 import { SQL_READONLY_TOOL_DEFS, SQL_READONLY_TOOL_NAMES } from '@/modules/sqlReadonly/sqlToolSchemas';
+import { isSpecialistSessionEnv, SPECIALIST_EXCLUDED_TOOL_NAMES } from '@/modules/yulor/specialistRuntime';
 
 function parseArgs(argv: string[]): {
   url: string | null;
@@ -195,18 +196,24 @@ async function main() {
   }
 
   // Create STDIO MCP server
+  const isSpecialist = isSpecialistSessionEnv();
+  const offered = (name: string): boolean => !isSpecialist || !SPECIALIST_EXCLUDED_TOOL_NAMES.has(name);
   const server = new McpServer({
     name: 'Happy MCP Bridge',
     version: '1.0.0',
   });
-  server.registerTool('publish_file', FILE_PUBLISH_TOOL, async (args) => {
-    try { return await callForwardedTool('publish_file', args as Record<string, unknown>); }
-    catch { return { isError: true, content: [{ type: 'text' as const, text: 'Persistent file publishing is unavailable. Upgrade the LMC center and Agent, then retry.' }] }; }
-  });
-  server.registerTool('share_file', FILE_SHARE_TOOL, async (args) => {
-    try { return await callForwardedTool('share_file', args as Record<string, unknown>); }
-    catch { return { isError: true, content: [{ type: 'text' as const, text: 'File sharing is unavailable. Use the signed-in LMC file page or upgrade the Agent.' }] }; }
-  });
+  if (offered('publish_file')) {
+    server.registerTool('publish_file', FILE_PUBLISH_TOOL, async (args) => {
+      try { return await callForwardedTool('publish_file', args as Record<string, unknown>); }
+      catch { return { isError: true, content: [{ type: 'text' as const, text: 'Persistent file publishing is unavailable. Upgrade the LMC center and Agent, then retry.' }] }; }
+    });
+  }
+  if (offered('share_file')) {
+    server.registerTool('share_file', FILE_SHARE_TOOL, async (args) => {
+      try { return await callForwardedTool('share_file', args as Record<string, unknown>); }
+      catch { return { isError: true, content: [{ type: 'text' as const, text: 'File sharing is unavailable. Use the signed-in LMC file page or upgrade the Agent.' }] }; }
+    });
+  }
 
   // Register the single tool and forward to HTTP MCP
   server.registerTool(
@@ -249,85 +256,98 @@ async function main() {
     }
   };
 
-  server.registerTool(
-    'list_sessions',
-    LIST_SESSIONS_TOOL_DEF,
-    forward('list_sessions'),
-  );
+  if (offered('list_sessions')) {
+    server.registerTool(
+      'list_sessions',
+      LIST_SESSIONS_TOOL_DEF,
+      forward('list_sessions'),
+    );
+  }
 
-  server.registerTool(
-    'send_to_session',
-    {
-      description: 'Write to another agent session on this account. The recipient sees it as agent mail, not as its user speaking.',
-      title: 'Write To Another Session',
-      inputSchema: {
-        sessionId: z.string().describe('Recipient session id, from list_sessions'),
-        text: z.string().describe('What to say'),
-        hop: z.number().int().min(1).max(4).optional()
-          .describe('Relay count. Omit when writing on your own initiative; when answering agent mail, pass the number the incoming message told you.'),
+  if (offered('send_to_session')) {
+    server.registerTool(
+      'send_to_session',
+      {
+        description: 'Write to another agent session on this account. The recipient sees it as agent mail, not as its user speaking.',
+        title: 'Write To Another Session',
+        inputSchema: {
+          sessionId: z.string().describe('Recipient session id, from list_sessions'),
+          text: z.string().describe('What to say'),
+          hop: z.number().int().min(1).max(4).optional()
+            .describe('Relay count. Omit when writing on your own initiative; when answering agent mail, pass the number the incoming message told you.'),
+        },
       },
-    },
-    forward('send_to_session'),
-  );
+      forward('send_to_session'),
+    );
+  }
 
-  server.registerTool(
-    'submit_handoff',
-    {
-      description: 'Hand this session over to the engine taking it next. Call this only when the user has asked to change engine and you have been asked for a handoff. Write for a colleague who has none of your memory and cannot see this conversation — not for your user. State what they need to continue, not what you did.',
-      title: 'Submit Handoff',
-      inputSchema: {
-        goal: z.string().describe('What the user is trying to get. Not what you just did.'),
-        done: z.string().describe('What is finished and verified.'),
-        pending: z.string().optional().describe('What is started or intended but not finished.'),
-        files: z.array(z.string()).optional().describe('Files touched and why — a path alone says nothing.'),
-        pitfalls: z.array(z.string()).optional().describe('Dead ends, environment quirks, things not worth trying again.'),
-        nextStep: z.string().describe('The specific first action for whoever picks this up.'),
-        openQuestions: z.array(z.string()).optional().describe('Anything needing the user to decide.'),
+  if (offered('submit_handoff')) {
+    server.registerTool(
+      'submit_handoff',
+      {
+        description: 'Hand this session over to the engine taking it next. Call this only when the user has asked to change engine and you have been asked for a handoff. Write for a colleague who has none of your memory and cannot see this conversation — not for your user. State what they need to continue, not what you did.',
+        title: 'Submit Handoff',
+        inputSchema: {
+          goal: z.string().describe('What the user is trying to get. Not what you just did.'),
+          done: z.string().describe('What is finished and verified.'),
+          pending: z.string().optional().describe('What is started or intended but not finished.'),
+          files: z.array(z.string()).optional().describe('Files touched and why — a path alone says nothing.'),
+          pitfalls: z.array(z.string()).optional().describe('Dead ends, environment quirks, things not worth trying again.'),
+          nextStep: z.string().describe('The specific first action for whoever picks this up.'),
+          openQuestions: z.array(z.string()).optional().describe('Anything needing the user to decide.'),
+        },
       },
-    },
-    forward('submit_handoff'),
-  );
+      forward('submit_handoff'),
+    );
+  }
 
-  server.registerTool(
-    'read_session_transcript',
-    {
-      description: 'Read this session\'s transcript — or another same-account session\'s transcript (local or cross-host) by passing session_id — covering every engine that has worked on it. Returns the most recent messages first; pass before_seq to page further back.',
-      title: 'Read Session Transcript',
-      inputSchema: {
-        count: z.number().int().min(1).max(200).optional().describe('How many messages to read (default 60).'),
-        before_seq: z.number().int().min(1).optional().describe('Read the messages before this sequence number; the previous page tells you which value to pass.'),
-        session_id: z.string().min(1).max(128).optional().describe('Optional other same-account session id (local or cross-host); omit to read the current session.'),
+  if (offered('read_session_transcript')) {
+    server.registerTool(
+      'read_session_transcript',
+      {
+        description: 'Read this session\'s transcript — or another same-account session\'s transcript (local or cross-host) by passing session_id — covering every engine that has worked on it. Returns the most recent messages first; pass before_seq to page further back.',
+        title: 'Read Session Transcript',
+        inputSchema: {
+          count: z.number().int().min(1).max(200).optional().describe('How many messages to read (default 60).'),
+          before_seq: z.number().int().min(1).optional().describe('Read the messages before this sequence number; the previous page tells you which value to pass.'),
+          session_id: z.string().min(1).max(128).optional().describe('Optional other same-account session id (local or cross-host); omit to read the current session.'),
+        },
       },
-    },
-    forward('read_session_transcript'),
-  );
+      forward('read_session_transcript'),
+    );
+  }
 
-  server.registerTool(
-    'recall_interactive_block',
-    {
-      description: 'Fetch the HTML source of an interactive answer (an ```lmc-ui``` block) written earlier, by its id, so you can show it again with a ref or write a changed version. Defaults to this session; pass session_id for a block from another same-account session (local or cross-host; nmem notes carry both ids).',
-      title: 'Recall Interactive Block',
-      inputSchema: {
-        id: z.string().min(1).max(40).describe('The block id from its fence (id=...).'),
-        session_id: z.string().optional().describe('Another same-account session (local or cross-host); omit for this one.'),
+  if (offered('recall_interactive_block')) {
+    server.registerTool(
+      'recall_interactive_block',
+      {
+        description: 'Fetch the HTML source of an interactive answer (an ```lmc-ui``` block) written earlier, by its id, so you can show it again with a ref or write a changed version. Defaults to this session; pass session_id for a block from another same-account session (local or cross-host; nmem notes carry both ids).',
+        title: 'Recall Interactive Block',
+        inputSchema: {
+          id: z.string().min(1).max(40).describe('The block id from its fence (id=...).'),
+          session_id: z.string().optional().describe('Another same-account session (local or cross-host); omit for this one.'),
+        },
       },
-    },
-    forward('recall_interactive_block'),
-  );
+      forward('recall_interactive_block'),
+    );
+  }
 
   // Hub-and-workers tools, one definition shared with the HTTP server.
   for (const name of ORCHESTRATION_TOOL_NAMES) {
-    server.registerTool(name, ORCHESTRATION_TOOL_DEFS[name], forward(name));
+    if (offered(name)) server.registerTool(name, ORCHESTRATION_TOOL_DEFS[name], forward(name));
   }
 
   // Yulor platform, routine, and role-authorized tools, matching the HTTP server's actor scope.
-  for (const name of getYulorToolNamesForActor(actor)) {
-    server.registerTool(name, YULOR_PLATFORM_TOOL_DEFS[name], forward(name));
+  for (const name of getYulorToolNamesForActor({
+    ...actor,
+    includeAdmin: isSpecialist ? false : actor.includeAdmin,
+  })) {
+    if (offered(name)) server.registerTool(name, YULOR_PLATFORM_TOOL_DEFS[name], forward(name));
   }
 
   // Workspace tools (bidirectional interactive panels, worktrees, structured plan review).
   for (const name of WORKSPACE_TOOL_NAMES) {
-    server.registerTool(name, WORKSPACE_TOOL_DEFS[name], forward(name));
+    if (offered(name)) server.registerTool(name, WORKSPACE_TOOL_DEFS[name], forward(name));
   }
 
   // Built-in direct read-only SQL tools (enabled dynamically for owner Agy sessions with direct SQL MCPs).

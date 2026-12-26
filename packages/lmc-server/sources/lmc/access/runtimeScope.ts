@@ -73,6 +73,7 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     if (pathname === '/v1/lmc/liaison' || pathname.startsWith('/v1/lmc/liaison/')) return true;
     if (pathname === '/v1/lmc/executive' || pathname.startsWith('/v1/lmc/executive/')) return true;
     if (pathname === '/v1/lmc/resource-hub' || pathname.startsWith('/v1/lmc/resource-hub/')) return true;
+    if (pathname === '/v1/lmc/specialists' || pathname.startsWith('/v1/lmc/specialists/')) return true;
     // Account-wide published files, cloud file uploads/shares, and shared machine directories are private to the hosting account.
     if (/^\/v1\/lmc\/runtime\/[^/]+\/published-files$/.test(pathname)) return true;
     if (pathname === '/v1/files' || pathname.startsWith('/v1/files/') || pathname.startsWith('/v1/file-shares/')) return true;
@@ -245,6 +246,17 @@ export async function allowsRuntimeHttp(
         return searchParams?.get('sessionId') === scope.sessionId;
     }
     if (method === 'POST' && pathname === '/v1/lmc/resource-hub/auto-sync-report') {
+        return body?.sessionId === scope.sessionId;
+    }
+    // Digital Specialists: read roster/runs, manual dispatch, and own-session bound run progress/completion/escalation callback.
+    // Owner approvals (/decision), cancellations (/cancel), admin CRUD (/admin/*), and webhooks (/hooks/*) remain strictly denied to session tokens.
+    if (method === 'GET' && (pathname === '/v1/lmc/specialists' || pathname === '/v1/lmc/specialists/runs' || /^\/v1\/lmc\/specialists\/runs\/sr_[a-z0-9]{10,32}$/.test(pathname))) {
+        return true;
+    }
+    if (method === 'POST' && /^\/v1\/lmc\/specialists\/sp_[a-z0-9]{8,24}\/dispatch$/.test(pathname)) {
+        return true;
+    }
+    if (method === 'POST' && /^\/v1\/lmc\/specialists\/runs\/sr_[a-z0-9]{10,32}\/report$/.test(pathname)) {
         return body?.sessionId === scope.sessionId;
     }
 

@@ -28,6 +28,9 @@ import { showToast } from './Toast';
 
 type InboxFilter = 'all' | 'unread';
 
+/** The word the server stamps on a run that was stopped or rejected, which is no fault of the run. */
+const RUN_STOPPED = '已中止';
+
 function inboxCopy(zh: boolean) {
     return zh
         ? {
@@ -60,6 +63,7 @@ function inboxCopy(zh: boolean) {
                 promote_to_team: '入选团队',
                 royalty: '分成到账',
                 medal: '特别勋章',
+                [RUN_STOPPED]: '专员已中止',
             } as Record<string, string>,
             kindFallback: {
                 feedback_status: '反馈进展',
@@ -75,6 +79,9 @@ function inboxCopy(zh: boolean) {
                 liaison_reply: '协同回复',
                 liaison_auto_reply: '自动回复',
                 resource_hub_conflict: '资源更新冲突',
+                specialist_approval: '专员待审批',
+                specialist_completed: '专员已结单',
+                specialist_failed: '专员异常',
             } as Record<InboxNotificationKind, string>,
         }
         : {
@@ -107,6 +114,7 @@ function inboxCopy(zh: boolean) {
                 promote_to_team: 'Team catalog',
                 royalty: 'Royalty',
                 medal: 'Medal',
+                [RUN_STOPPED]: 'Specialist stopped',
             } as Record<string, string>,
             kindFallback: {
                 feedback_status: 'Feedback update',
@@ -122,12 +130,17 @@ function inboxCopy(zh: boolean) {
                 liaison_reply: 'Colleague reply',
                 liaison_auto_reply: 'Auto-reply',
                 resource_hub_conflict: 'Update conflict',
+                specialist_approval: 'Approval needed',
+                specialist_completed: 'Specialist done',
+                specialist_failed: 'Specialist failed',
             } as Record<InboxNotificationKind, string>,
         };
 }
 
 function badgeToneFor(item: InboxNotificationItem): UiTone {
-    if (item.kind === 'liaison_request' || item.kind === 'resource_hub_conflict') return 'warning';
+    if (item.kind === 'liaison_request' || item.kind === 'resource_hub_conflict' || item.kind === 'specialist_approval') return 'warning';
+    if (item.kind === 'specialist_completed') return 'success';
+    if (item.kind === 'specialist_failed') return item.statusBadge === RUN_STOPPED ? 'neutral' : 'danger';
     if (item.kind === 'liaison_reply') return 'accent';
     const b = item.statusBadge ?? '';
     if (b === 'resolved' || b === 'approve' || b === 'restore' || b === 'promote_to_team' || b === 'royalty') return 'success';
@@ -160,6 +173,12 @@ function kindIconFor(kind: InboxNotificationKind): React.ComponentProps<typeof I
             return 'people-outline';
         case 'resource_hub_conflict':
             return 'cloud-offline-outline';
+        case 'specialist_approval':
+            return 'shield-checkmark-outline';
+        case 'specialist_completed':
+            return 'sparkles-outline';
+        case 'specialist_failed':
+            return 'alert-circle-outline';
     }
 }
 
@@ -187,6 +206,12 @@ function openInboxTarget(item: InboxNotificationItem, resourceHub: boolean): voi
     if (target.type === 'liaison') {
         void import('./ScheduledRoutinesDialog')
             .then((m) => m.openLiaisonHub(target.id ?? undefined))
+            .catch(() => {});
+        return;
+    }
+    if (target.type === 'specialist') {
+        void import('./ScheduledRoutinesDialog')
+            .then((m) => m.openSpecialistsHub(target.id ?? undefined))
             .catch(() => {});
         return;
     }

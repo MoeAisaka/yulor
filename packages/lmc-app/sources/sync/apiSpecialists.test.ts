@@ -1,0 +1,162 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ accountRequest: vi.fn(), token: 'tok-a' as string | null }));
+vi.mock('./apiAccounts', () => ({ accountRequest: mocks.accountRequest }));
+vi.mock('./sync', () => ({ sync: { getCredentials: () => (mocks.token ? { token: mocks.token } : null) } }));
+
+import {
+    cancelSpecialistRun, decideSpecialistRun, dispatchSpecialist, fetchSpecialistRuns, handleRealtimeSpecialistsChanged, patchSpecialist, refreshSpecialists,
+    removeSpecialist, resetSpecialistsStoreForTests, runSpecialistScheduleNow, saveSpecialist, useSpecialistsPendingCount, useSpecialistsStore,
+    type DigitalSpecialist, type SpecialistRun, type SpecialistsState,
+} from './apiSpecialists';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const run = (id: string, patch: Partial<SpecialistRun> = {}) => ({ id, specialistId: 'sp_a', status: 'completed', triggerKind: 'manual', inputTitle: id, canApprove: true, canCancel: false, pendingApproval: null, deliverables: [], approvalHistory: [], ...patch }) as unknown as SpecialistRun;
+const waiting = (id: string) => run(id, { status: 'needs_approval', pendingApproval: { id: `ap-${id}` } as SpecialistRun['pendingApproval'] });
+const specialist = (id: string, patch: Partial<DigitalSpecialist> = {}) => ({ id, name: id, enabled: true, ...patch }) as DigitalSpecialist;
+const server = { specialists: [] as DigitalSpecialist[], runs: [] as SpecialistRun[], pending: 0 };
+const paths = () => mocks.accountRequest.mock.calls.map(([path, init]) => `${init?.method ?? 'GET'} ${path}`);
+const settle = () => act(async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); });
+const FULL = ['GET /v1/lmc/specialists', 'GET /v1/lmc/specialists/runs?limit=150'];
+const COUNT = 'GET /v1/lmc/specialists/runs?pendingApproval=1&limit=1';
+
+let seen: { pane: SpecialistsState | null; count: number | null };
+const roots: Array<() => Promise<void>> = [];
+async function watch(what: { pane?: boolean; count?: boolean }) {
+    const root = createRoot(document.createElement('div'));
+    function Pane() { seen.pane = useSpecialistsStore(); return null; }
+    function Count() { seen.count = useSpecialistsPendingCount(what.count === true); return null; }
+    await act(async () => { root.render(React.createElement(React.Fragment, null, what.pane ? React.createElement(Pane) : null, React.createElement(Count))); });
+    await settle();
+    const leave = async () => { await act(async () => { root.unmount(); }); };
+    roots.push(leave);
+    return leave;
+}
+
+beforeEach(() => {
+    resetSpecialistsStoreForTests();
+    mocks.token = 'tok-a';
+    seen = { pane: null, count: null };
+    Object.assign(server, { specialists: [specialist('sp_a')], runs: [waiting('sr_1')], pending: 1 });
+    mocks.accountRequest.mockReset().mockImplementation(async (path: string) => {
+        if (path === '/v1/lmc/specialists') return { canManage: true, pendingApprovalsCount: server.pending, defaultWebhookTemplate: 'T', specialists: server.specialists };
+        if (path.startsWith('/v1/lmc/specialists/runs?')) return { runs: server.runs, pendingApprovalsCount: server.pending };
+        throw new Error(`unexpected ${path}`);
+    });
+});
+afterEach(async () => { for (const leave of roots.splice(0)) await leave(); vi.useRealTimers(); });
+
+describe('apiSpecialists store', () => {
+    it('asks for nothing when nobody looks, even when an event arrives', async () => {
+        await watch({});
+        handleRealtimeSpecialistsChanged();
+        await settle();
+        expect([paths(), seen.count]).toEqual([[], 0]);
+    });
+
+    it('asks only for the figure behind a button, follows the socket, and never polls', async () => {
+        vi.useFakeTimers();
+        await watch({ count: true });
+        expect([paths(), seen.count]).toEqual([[COUNT], 1]);
+        server.pending = 4;
+        await act(async () => { handleRealtimeSpecialistsChanged(); });
+        await settle();
+        expect([paths(), seen.count]).toEqual([[COUNT, COUNT], 4]);
+        await act(async () => { vi.advanceTimersByTime(300_000); });
+        expect(paths()).toHaveLength(2);
+    });
+
+    it('loads the roster and the ledger in the open pane, and looks again only while a run is under way', async () => {
+        vi.useFakeTimers();
+        const leave = await watch({ pane: true });
+        expect(paths().sort()).toEqual(FULL);
+        expect(seen.pane).toMatchObject({ loaded: true, loading: false, canManage: true, defaultWebhookTemplate: 'T', pendingApprovalsCount: 1, error: null });
+        server.runs = [run('sr_1')];
+        await act(async () => { vi.advanceTimersByTime(20_000); });
+        await settle();
+        expect(paths()).toHaveLength(4);
+        await act(async () => { vi.advanceTimersByTime(200_000); });
+        expect(paths()).toHaveLength(4);
+        await leave();
+        handleRealtimeSpecialistsChanged();
+        expect(paths()).toHaveLength(4);
+    });
+
+    it('never shows one account the runs of another', async () => {
+        await watch({ pane: true });
+        let answer!: (value: unknown) => void;
+        mocks.accountRequest.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+        await act(async () => { void refreshSpecialists({ force: true }); });
+        mocks.token = null;
+        await act(async () => { void refreshSpecialists(); });
+        expect(seen.pane).toMatchObject({ loaded: false, specialists: [], runs: [], pendingApprovalsCount: 0 });
+        await act(async () => { answer({ runs: [run('late')], pendingApprovalsCount: 9 }); });
+        expect(seen.pane!.pendingApprovalsCount).toBe(0);
+    });
+
+    it('settles an approval at once, and shows how it ended when someone else was first', async () => {
+        await watch({ pane: true, count: true });
+        mocks.accountRequest.mockImplementationOnce(async () => { Object.assign(server, { runs: [run('sr_1', { status: 'running' })], pending: 0 }); return { ok: true, run: server.runs[0] }; });
+        await act(async () => { await decideSpecialistRun('sr_1', { approvalId: 'ap-sr_1', decision: 'approve', note: 'ok' }); });
+        const [path, init] = mocks.accountRequest.mock.calls.find(([, options]) => options?.method === 'POST')!;
+        expect([path, init.body]).toEqual(['/v1/lmc/specialists/runs/sr_1/decision', '{"approvalId":"ap-sr_1","decision":"approve","note":"ok"}']);
+        await settle();
+        expect([seen.pane!.runs[0].status, seen.count]).toEqual(['running', 0]);
+
+        server.runs = [run('sr_1', { status: 'cancelled' })];
+        mocks.accountRequest.mockImplementationOnce(async () => { throw Object.assign(new Error('late'), { status: 409, code: 'specialist_run_terminal' }); });
+        await act(async () => { await expect(cancelSpecialistRun('sr_1')).rejects.toThrow('late'); });
+        await settle();
+        expect(seen.pane!.runs[0].status).toBe('cancelled');
+    });
+
+    it('puts a new run on top, and finds the ledger entry of one that could not start', async () => {
+        await watch({ pane: true });
+        const started = run('sr_2', { status: 'running', sessionId: 's1' });
+        mocks.accountRequest.mockImplementationOnce(async () => { server.runs = [started, ...server.runs]; return { ok: true, run: started }; });
+        await act(async () => { expect((await dispatchSpecialist('sp_a', { title: 'Check', prompt: 'Do it' })).id).toBe('sr_2'); });
+        await settle();
+        expect(seen.pane!.runs.map((item) => item.id)).toEqual(['sr_2', 'sr_1']);
+
+        const failed = run('sr_3', { status: 'failed', inputTitle: 'Again', error: 'offline' });
+        mocks.accountRequest.mockImplementationOnce(async () => { server.runs = [failed, run('sr_0', { status: 'failed', inputTitle: 'Other' })]; throw Object.assign(new Error('bad gateway'), { status: 502 }); });
+        await act(async () => { expect(await dispatchSpecialist('sp_a', { title: 'Again', prompt: 'Do it' })).toMatchObject({ id: 'sr_3', error: 'offline' }); });
+        expect(paths()).toContain('GET /v1/lmc/specialists/runs?specialistId=sp_a&status=failed&limit=5');
+
+        // A bad gateway that left nothing on the ledger stays an error.
+        mocks.accountRequest.mockImplementationOnce(async () => { server.runs = []; throw Object.assign(new Error('proxy'), { status: 502 }); });
+        await act(async () => { await expect(runSpecialistScheduleNow('sp_a')).rejects.toThrow('proxy'); });
+    });
+
+    it('hands the one-time secret to the caller and keeps no copy', async () => {
+        await watch({ pane: true });
+        server.specialists = [specialist('sp_a', { name: 'Renamed' })];
+        mocks.accountRequest.mockImplementationOnce(async () => ({ specialist: server.specialists[0], webhookSecret: 'once-only' }));
+        await act(async () => { expect((await saveSpecialist('sp_a', { rotateWebhookSecret: true })).webhookSecret).toBe('once-only'); });
+        await settle();
+        expect(mocks.accountRequest).toHaveBeenCalledWith('/v1/lmc/specialists/admin/sp_a', { method: 'PATCH', body: '{"rotateWebhookSecret":true}' });
+        expect(seen.pane!.specialists[0].name).toBe('Renamed');
+        expect(JSON.stringify(seen.pane)).not.toContain('once-only');
+
+        server.specialists = [];
+        mocks.accountRequest.mockImplementationOnce(async () => ({ ok: true }));
+        await act(async () => { await removeSpecialist('sp_a'); });
+        await settle();
+        expect(seen.pane!.specialists).toEqual([]);
+    });
+});
+
+describe('requests', () => {
+    it('keeps ids and limits inside what the server takes', async () => {
+        mocks.accountRequest.mockResolvedValue({});
+        await fetchSpecialistRuns({ specialistId: 'sp_a', status: 'failed', mine: true, limit: 999 });
+        expect(mocks.accountRequest).toHaveBeenLastCalledWith('/v1/lmc/specialists/runs?specialistId=sp_a&status=failed&mine=1&limit=150');
+        await patchSpecialist('a/b', { enabled: false });
+        expect(mocks.accountRequest).toHaveBeenLastCalledWith('/v1/lmc/specialists/admin/a%2Fb', { method: 'PATCH', body: '{"enabled":false}' });
+    });
+});

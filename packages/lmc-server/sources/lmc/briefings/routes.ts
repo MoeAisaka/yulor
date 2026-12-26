@@ -17,12 +17,15 @@ import {
     toClientBriefingIssue,
 } from './store';
 
+import type { LiveReadingRoomSpecialist } from '../specialists/types';
+
 export interface BriefingRouteDeps {
     origin?: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind?: string; extras?: unknown } | null>;
     loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
     isExecutiveBriefingEnabled: (accountId: string) => boolean;
     listMemberNames?: () => Promise<Record<string, string>>;
+    listLiveSpecialists?: () => LiveReadingRoomSpecialist[];
 }
 
 interface BriefingActor {
@@ -159,6 +162,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             }));
             const latestPublished = issues.find((it) => it.status === 'published') ?? issues[0] ?? null;
             const unreadCount = briefingStore.countUnread(actor.id, actor.canManage);
+            const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
             return {
                 canView: actor.canView,
                 canManage: actor.canManage,
@@ -166,6 +170,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 unreadCount,
                 latestIssue: latestPublished,
                 issues,
+                liveSpecialists,
             };
         });
 

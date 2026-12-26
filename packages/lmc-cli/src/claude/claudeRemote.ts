@@ -22,6 +22,7 @@ import { configuration } from "@/configuration";
 import { getSharedRuntime } from "@/daemon/sharedRuntime";
 import { resolveClaudeSharedAccountIsolation } from "@/daemon/sharedAccountIsolation";
 import { resolveSharedAccountOverrideForSession } from "@/daemon/sharedAccountPolicyProxy";
+import { readSpecialistBirthFromEnv } from "@/modules/yulor/specialistRuntime";
 
 /**
  * Applies a throttled one-shot Marketplace catalog delta notice AFTER automatic-goal
@@ -205,18 +206,24 @@ export async function claudeRemote(opts: {
     const effectiveSystemPrompt = opts.marketplaceCatalogPrompt?.trim()
         ? `${baseSystemPrompt}\n\n${opts.marketplaceCatalogPrompt.trim()}`
         : baseSystemPrompt;
+    const specialistBirth = readSpecialistBirthFromEnv();
+    const effectiveClaudePermissionMode = specialistBirth
+        ? (specialistBirth.permissionMode === 'read-only' ? 'plan' as const : 'default' as const)
+        : mapToClaudeMode(initial.mode.permissionMode);
     const sdkOptions: QueryOptions = {
         cwd: opts.path,
         resume: startFrom ?? undefined,
         mcpServers: claudeIsolation ? { ...claudeIsolation.mcpServers, ...opts.mcpServers } : opts.mcpServers,
-        strictMcpConfig: claudeIsolation ? true : undefined,
+        strictMcpConfig: (claudeIsolation || specialistBirth) ? true : undefined,
         settingSources: claudeIsolation?.settingSources,
         plugins: claudeIsolation?.plugins,
         skills: claudeIsolation?.skills,
-        chrome: claudeIsolation ? false : claudeChromeChoice(opts.claudeArgs),
-        permissionMode: mapToClaudeMode(initial.mode.permissionMode),
-        allowDangerouslySkipPermissions: opts.allowWorkerPermissionControl
-            || initial.mode.permissionMode === 'bypassPermissions' || initial.mode.permissionMode === 'yolo' || undefined,
+        chrome: (claudeIsolation || specialistBirth) ? false : claudeChromeChoice(opts.claudeArgs),
+        permissionMode: effectiveClaudePermissionMode,
+        allowDangerouslySkipPermissions: specialistBirth
+            ? undefined
+            : (opts.allowWorkerPermissionControl
+                || initial.mode.permissionMode === 'bypassPermissions' || initial.mode.permissionMode === 'yolo' || undefined),
         model: initial.mode.model,
         fallbackModel: initial.mode.fallbackModel,
         customSystemPrompt: initial.mode.customSystemPrompt ? initial.mode.customSystemPrompt + '\n\n' + effectiveSystemPrompt : undefined,

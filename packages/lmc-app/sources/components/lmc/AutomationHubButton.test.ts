@@ -5,7 +5,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const store = vi.hoisted(() => ({ missions: [] as unknown[], poll: 0, reviews: [] as unknown[], locked: [] as string[], refresh: vi.fn(), liaison: false, liaisonPending: 0 }));
+const store = vi.hoisted(() => ({ missions: [] as unknown[], poll: 0, reviews: [] as unknown[], locked: [] as string[], refresh: vi.fn(), liaison: false, liaisonPending: 0, specialistsPending: 0 }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: true, colors: { surface: '#111', text: '#fff', textSecondary: '#999', textLink: '#60a5fa' } } }) }));
@@ -16,6 +16,7 @@ vi.mock('@/constants/Typography', () => ({ Typography: { mono: () => ({}) } }));
 vi.mock('@/sync/missionsStore', () => ({ useMissions: (poll: number) => { store.poll = poll; return { missions: store.missions, loaded: true, failed: false }; } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ canUseTeamLiaison: store.liaison }) }));
 vi.mock('@/sync/apiLiaison', () => ({ useLiaisonPendingCount: (enabled: boolean) => (enabled ? store.liaisonPending : 0) }));
+vi.mock('@/sync/apiSpecialists', () => ({ useSpecialistsPendingCount: () => store.specialistsPending }));
 vi.mock('@/sync/storage', () => ({ useSetting: () => store.locked }));
 vi.mock('@/sync/reviewQueueKv', () => ({ useReviewQueueStore: (pick: any) => pick({ items: store.reviews, refresh: store.refresh }) }));
 vi.mock('@/text', () => ({ t: (key: string) => key.split('.').pop(), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));

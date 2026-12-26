@@ -3442,6 +3442,9 @@ class Sync {
         apiSocket.onMessage('lmc-liaison-changed', () => {
             void import('./apiLiaison').then((m) => m.handleRealtimeLiaisonChanged()).catch(() => {});
         });
+        apiSocket.onMessage('lmc-specialists-changed', () => {
+            void import('./apiSpecialists').then((m) => m.handleRealtimeSpecialistsChanged()).catch(() => {});
+        });
         apiSocket.onMessage('lmc-policy-blocked', (payload: { sid?: string; code?: string; error?: string }) => {
             const msg = translateLmcServerMessage(payload?.error, payload?.code) || payload?.error || t('lmc.sharing.actionFailed');
             void import('@/components/lmc/Toast').then((m) => m.showToast(msg, 'error')).catch(() => {});
@@ -3471,6 +3474,7 @@ class Sync {
             void import('./adminSharingOverview').then((m) => m.invalidateAdminSharingOverview()).catch(() => {});
             void import('./apiInbox').then((m) => m.refreshInboxIfWatched()).catch(() => {});
             void import('./apiLiaison').then((m) => m.refreshLiaisonIfWatched()).catch(() => {});
+            void import('./apiSpecialists').then((m) => m.refreshSpecialistsIfWatched()).catch(() => {});
             log.log('🔌 Socket reconnected: Invalidating artifacts sync');
             this.artifactsSync.invalidate();
             this.friendsSync.invalidate();

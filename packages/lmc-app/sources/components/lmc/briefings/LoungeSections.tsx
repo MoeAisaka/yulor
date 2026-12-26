@@ -4,6 +4,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
+import type { LiveReadingRoomSpecialist, SpecialistDeliverable } from '@/sync/apiSpecialists';
+import { t } from '@/text';
+import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
+import { specialistIcon } from '../specialists/specialistIcons';
+import { liveStatusLabel } from './liveSpecialists';
 import type { BriefingAdoption, BriefingDigitalStaff, BriefingHighlight, BriefingIssue, BriefingKpi, BriefingProductionLine } from '@/sync/apiBriefings';
 import {
     adoptionRate, clampPercent, filterIssues, formatIssueNumber, issueMonths, staffOnDuty, staffStatusLabel, wallColumns,
@@ -211,10 +216,13 @@ function Portrait({ member, size }: { member: BriefingDigitalStaff; size: number
 
 function StatusDot({ status }: { status: BriefingDigitalStaff['status'] }) {
     const c = useLoungePalette();
-    const color = status === 'active' ? c.live : status === 'scheduled' ? c.accent : c.mute;
+    return <Dot color={status === 'active' ? c.live : status === 'scheduled' ? c.accent : c.mute} breathing={status === 'active'} />;
+}
+
+function Dot({ color, breathing }: { color: string; breathing: boolean }) {
     return (
         <View style={{ width: 8, height: 8 }}>
-            {status === 'active' ? <View {...webData({ lmcLoungeBreathe: 'true' })} style={{ position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: color, opacity: 0 }} /> : null}
+            {breathing ? <View {...webData({ lmcLoungeBreathe: 'true' })} style={{ position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: color, opacity: 0 }} /> : null}
             <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />
         </View>
     );
@@ -255,6 +263,54 @@ export function StaffWall({ staff, width, pending, onAsk }: { staff: BriefingDig
                     </View></Reveal>
                 ))}
             </View>
+        </View>
+    );
+}
+
+/** Specialists at work now, as a ruled list: who, what they last delivered, and the week's figure. */
+export function LiveSpecialistsLedger({ specialists, width, onOpenHub, onOpenDeliverable }: { specialists: LiveReadingRoomSpecialist[]; width: number; onOpenHub: () => void; onOpenDeliverable: (item: SpecialistDeliverable) => void }) {
+    const c = useLoungePalette();
+    const wide = width >= 860;
+    const now = Date.now();
+    return (
+        <View testID="lounge-live-specialists" style={{ gap: 0 }}>
+            <Reveal><SectionHeading title={t('lmc.specialists.liveTitle')} aside={<LoungeButton testID="lounge-specialists-open" kind="outline" size={36} label={t('lmc.specialists.liveOpen')} onPress={onOpenHub} trail />} /></Reveal>
+            {specialists.map((item, index) => {
+                const color = item.status === 'needs_approval' ? c.accent : item.status === 'active' ? c.live : item.status === 'scheduled' ? c.sub : c.mute;
+                const deliverable = item.latestDeliverable;
+                return (
+                    <Reveal key={item.id} order={Math.min(index, 3)}><View testID={`lounge-live-${item.id}`} style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'center' : 'stretch', gap: wide ? 32 : 12, paddingVertical: 20, borderBottomWidth: 1, borderBottomColor: c.line }}>
+                        <View style={{ width: wide ? 280 : undefined, flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                            <View style={{ width: 44, height: 44, borderRadius: 22, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: c.line, backgroundColor: c.paper }}>
+                                <Ionicons name={specialistIcon(item.icon)} size={19} color={c.ink} />
+                            </View>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                                <Text style={{ fontSize: 20, lineHeight: 28, color: c.ink, ...serif }}>{item.name}</Text>
+                                <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{item.role}</Text>
+                            </View>
+                        </View>
+                        <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 6 }}>
+                            <Text numberOfLines={3} style={{ fontSize: 14, lineHeight: 22, color: c.sub }}>{item.lastSummary || item.duty}</Text>
+                            {deliverable ? (
+                                <Pressable testID={`lounge-live-deliverable-${item.id}`} accessibilityRole="link" accessibilityLabel={deliverable.label} onPress={() => onOpenDeliverable(deliverable)} hitSlop={{ top: 6, bottom: 6 }} style={({ pressed }) => ({ alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 6, opacity: pressed ? 0.75 : 1 })}>
+                                    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 13, lineHeight: 20, color: c.accent, ...Typography.default('semiBold') }}>{deliverable.label}</Text>
+                                    <Ionicons name="arrow-forward" size={13} color={c.accent} />
+                                </Pressable>
+                            ) : null}
+                        </View>
+                        <View style={{ width: wide ? 230 : undefined, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+                            <View style={{ flexShrink: 1, minWidth: 0 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                                    <Dot color={color} breathing={item.status === 'active'} />
+                                    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, lineHeight: 18, color: c.sub }}>{liveStatusLabel(item.status)}</Text>
+                                </View>
+                                {item.lastRunAt ? <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{formatRelativeShort(item.lastRunAt, now)}</Text> : null}
+                            </View>
+                            <Figure value={String(item.completed7d)} unit={t('lmc.specialists.liveUnit')} size={30} color={c.ink} unitColor={c.sub} />
+                        </View>
+                    </View></Reveal>
+                );
+            })}
         </View>
     );
 }

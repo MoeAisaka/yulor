@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { accountRequest } from './apiAccounts';
+import type { LiveReadingRoomSpecialist } from './apiSpecialists';
 import { sync } from './sync';
 
 export type LiaisonRequestKind = 'readonly_query' | 'coordinate';
@@ -123,10 +124,10 @@ export async function revokeLiaisonDigest(sessionId: string): Promise<boolean> {
 }
 
 // ---------------------------------------------------------------------------
-// Executive intelligence: five read-only team sources in one answer.
+// Executive intelligence: six read-only team sources in one answer.
 // ---------------------------------------------------------------------------
 
-export type IntelSource = 'knowledge' | 'briefingsRoutines' | 'communityFeedback' | 'sharedSessions' | 'openWorkDigests';
+export type IntelSource = 'knowledge' | 'briefingsRoutines' | 'communityFeedback' | 'sharedSessions' | 'openWorkDigests' | 'specialists';
 /** The query names sources in snake case and the answer in camel case. */
 export const INTEL_SOURCE_PARAM: Record<IntelSource, string> = {
     knowledge: 'knowledge',
@@ -134,6 +135,7 @@ export const INTEL_SOURCE_PARAM: Record<IntelSource, string> = {
     communityFeedback: 'community_feedback',
     sharedSessions: 'shared_sessions',
     openWorkDigests: 'open_work_digests',
+    specialists: 'specialists',
 };
 export const INTEL_SOURCES = Object.keys(INTEL_SOURCE_PARAM) as IntelSource[];
 
@@ -183,6 +185,7 @@ export interface IntelOpenWorkItem extends OpenWorkItem {
     canAskLiaison: boolean;
     autoReadOnlyReply: boolean;
 }
+export type IntelSpecialistItem = Pick<LiveReadingRoomSpecialist, 'id' | 'name' | 'role' | 'duty' | 'status' | 'runs7d' | 'completed7d' | 'pendingApprovals' | 'lastRunAt' | 'lastSummary' | 'latestDeliverable'>;
 export interface ExecutiveIntelResponse {
     generatedAt: number;
     query: string;
@@ -193,6 +196,7 @@ export interface ExecutiveIntelResponse {
         communityFeedback: { label: string; items: IntelFeedbackItem[] };
         sharedSessions: { label: string; items: IntelSharedSessionItem[] };
         openWorkDigests: { label: string; items: IntelOpenWorkItem[] };
+        specialists: { label: string; items: IntelSpecialistItem[] };
     }>;
 }
 

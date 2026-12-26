@@ -93,6 +93,21 @@ export interface ExecutiveSharedSessionHit {
     updatedAt: number;
 }
 
+export interface ExecutiveSpecialistHit {
+    id: string;
+    name: string;
+    role: string;
+    duty: string;
+    icon: string;
+    status: 'active' | 'scheduled' | 'needs_approval' | 'standby';
+    runs7d: number;
+    completed7d: number;
+    pendingApprovals: number;
+    lastRunAt: number | null;
+    lastSummary: string | null;
+    latestDeliverable: { label: string; url: string; kind: string } | null;
+}
+
 export interface LiaisonAndExecutiveRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
@@ -116,6 +131,7 @@ export interface LiaisonAndExecutiveRouteDeps {
     listTeamKnowledge?: (viewer: { accountId: string; role: AccountRole }) => Promise<ExecutiveKnowledgeHit[]>;
     listTeamRoutineRecaps?: (viewer: { accountId: string; role: AccountRole }) => Promise<ExecutiveRoutineRecapHit[]>;
     listSharedSessionsForActor?: (accountId: string, authKind: 'web' | 'device' | 'session') => Promise<ExecutiveSharedSessionHit[]>;
+    listSpecialistsIntel?: () => Promise<ExecutiveSpecialistHit[]>;
     onApprovalRequired?: (rec: LiaisonRequestRecord) => Promise<void>;
     onAutoAnswered?: (rec: LiaisonRequestRecord) => Promise<void>;
     onReplyReceived?: (rec: LiaisonRequestRecord) => Promise<void>;
@@ -229,6 +245,7 @@ const ALL_EXEC_SOURCES = new Set([
     'community_feedback',
     'shared_sessions',
     'open_work_digests',
+    'specialists',
 ]);
 
 export function registerLiaisonAndExecutiveRoutes(
@@ -866,12 +883,13 @@ export function registerLiaisonAndExecutiveRoutes(
             const want = (name: string) => requestedSources.has(name);
 
             const viewer = { accountId: actor.id, role: actor.role };
-            const [members, liveSessionIds, rawKnowledge, rawRoutines, rawSharedSessions] = await Promise.all([
+            const [members, liveSessionIds, rawKnowledge, rawRoutines, rawSharedSessions, rawSpecialists] = await Promise.all([
                 deps.listMembers(),
                 want('open_work_digests') ? deps.listLiveSessionIds().catch(() => new Set<string>()) : Promise.resolve(new Set<string>()),
                 want('knowledge') && deps.listTeamKnowledge ? deps.listTeamKnowledge(viewer).catch(() => []) : Promise.resolve([]),
                 want('briefings_routines') && deps.listTeamRoutineRecaps ? deps.listTeamRoutineRecaps(viewer).catch(() => []) : Promise.resolve([]),
                 want('shared_sessions') && deps.listSharedSessionsForActor ? deps.listSharedSessionsForActor(actor.id, actor.tokenKind).catch(() => []) : Promise.resolve([]),
+                want('specialists') && deps.listSpecialistsIntel ? deps.listSpecialistsIntel().catch(() => []) : Promise.resolve([]),
             ]);
             const memberById = new Map(members.map((m) => [m.accountId, m]));
 
@@ -1006,6 +1024,20 @@ export function registerLiaisonAndExecutiveRoutes(
                     })
                 : [];
 
+            // Source 6: On-Duty Digital Specialists & Public Deliverable Ledger
+            const specialistItems = want('specialists')
+                ? rawSpecialists
+                    .map((s) => ({
+                        ...s,
+                        name: scrubLiaisonText(s.name, 48, false),
+                        role: scrubLiaisonText(s.role, 48, false),
+                        duty: scrubLiaisonText(s.duty, 120, false),
+                        lastSummary: s.lastSummary ? scrubLiaisonText(s.lastSummary, 200, false) : null,
+                    }))
+                    .filter((s) => matchesSearch(q, [s.name, s.role, s.duty, s.lastSummary, s.latestDeliverable?.label]))
+                    .slice(0, limit)
+                : [];
+
             void deps.audit?.({
                 actorId: actor.id,
                 targetId: 'executive_intelligence',
@@ -1020,6 +1052,7 @@ export function registerLiaisonAndExecutiveRoutes(
                         community: communityItems.length,
                         sharedSessions: sharedSessionItems.length,
                         openWork: openWorkItems.length,
+                        specialists: specialistItems.length,
                     },
                 },
             }).catch(() => {});
@@ -1050,6 +1083,10 @@ export function registerLiaisonAndExecutiveRoutes(
                     openWorkDigests: {
                         label: '成员开放工作进展',
                         items: openWorkItems,
+                    },
+                    specialists: {
+                        label: '数字专员与公开台账',
+                        items: specialistItems,
                     },
                 },
             };

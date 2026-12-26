@@ -18,6 +18,7 @@ export const YULOR_COMMON_TOOL_NAMES = [
     'manage_feedback',
     'manage_shop_workshop',
     'team_liaison',
+    'team_specialist',
     'executive_intel_search',
     'resource_hub_sync',
 ] as const;
@@ -50,6 +51,7 @@ export const YULOR_ACCOUNT_TOKEN_TOOL_NAMES = [
     'manage_feedback',
     'manage_shop_workshop',
     'team_liaison',
+    'team_specialist',
     'executive_intel_search',
     'resource_hub_sync',
 ] as const;
@@ -560,14 +562,53 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         },
     },
     executive_intel_search: {
-        title: 'Executive & Admin 5-Source Cross-Team Intelligence Search',
-        description: 'Read-only cross-team intelligence search strictly for administrators and granted executives (same permission gate as Yulor Reading Room). Aggregates 5 live team sources in one call: (1) team published capabilities & knowledge (`knowledge` — also pair with Nowledge Mem `shared-all` when mounted), (2) published weekly briefings & team scheduled routine recaps (`briefings_routines`), (3) community plaza & product feedback (`community_feedback`), (4) shared work sessions (`shared_sessions`), and (5) members\' non-private open work digests (`open_work_digests`). Private/locked chats are strictly excluded.',
+        title: 'Executive & Admin Cross-Team Intelligence Search',
+        description: 'Read-only cross-team intelligence search strictly for administrators and granted executives (same permission gate as Yulor Reading Room). Aggregates live team sources in one call: (1) team published capabilities & knowledge (`knowledge` — also pair with Nowledge Mem `shared-all` when mounted), (2) published weekly briefings & team scheduled routine recaps (`briefings_routines`), (3) community plaza & product feedback (`community_feedback`), (4) shared work sessions (`shared_sessions`), (5) members\' non-private open work digests (`open_work_digests`), and (6) on-duty Digital Specialists & public deliverable ledger (`specialists`). Private/locked chats are strictly excluded.',
         inputSchema: {
             query: z.string().max(160).optional().describe('Optional search keywords (matches across all selected sources). Omit for a latest cross-team snapshot.'),
             department: z.string().max(64).optional().describe('Optional department filter.'),
-            sources: z.array(z.enum(['knowledge', 'briefings_routines', 'community_feedback', 'shared_sessions', 'open_work_digests'])).max(5).optional()
-                .describe('Optional subset of sources to query (defaults to all 5).'),
+            sources: z.array(z.enum(['knowledge', 'briefings_routines', 'community_feedback', 'shared_sessions', 'open_work_digests', 'specialists'])).max(6).optional()
+                .describe('Optional subset of sources to query (defaults to all 6).'),
             limit: z.number().int().min(1).max(20).optional().describe('Maximum items returned per source (1–20, default 8).'),
+        },
+    },
+    team_specialist: {
+        title: 'Team Digital Specialists (Roster, Task Dispatch, Run Ledger & Approval Escalation)',
+        description: 'Interact with Yulor team Digital Specialists (数字专员): list authorized on-duty specialists & 7d stats (`action="list"`), browse the public run & deliverable ledger (`action="runs"`), inspect one run (`action="status"`), dispatch a structured task order to a specialist (`action="dispatch"`), OR — when executing as a bound specialist session — update progress (`action="report_progress"`), submit final summary & public deliverable links (`action="report_complete"`), report blocking failure (`action="report_fail"`), or escalate a decision point / risky operation to the human owner/approver (`action="request_approval"`). Approvals remain strictly human-controlled in Yulor Web.',
+        inputSchema: {
+            action: z.enum(['list', 'runs', 'status', 'dispatch', 'report_progress', 'report_complete', 'report_fail', 'request_approval'])
+                .describe('Operation: list (available specialists), runs (public deliverable & run ledger), status (single run detail), dispatch (submit task order to specialist_id), report_progress / report_complete / report_fail / request_approval (bound specialist session callbacks; run_id defaults to LMC_SPECIALIST_RUN_ID).'),
+            specialist_id: z.string().regex(/^sp_[a-z0-9]{8,24}$/).optional()
+                .describe('Target Digital Specialist ID (`sp_*`) for dispatch or filtering runs.'),
+            run_id: z.string().regex(/^sr_[a-z0-9]{10,32}$/).optional()
+                .describe('Specialist run ID (`sr_*`) for status or bound session report actions (defaults to LMC_SPECIALIST_RUN_ID when inside a specialist run).'),
+            status: z.enum(['queued', 'running', 'needs_approval', 'completed', 'failed', 'cancelled']).optional()
+                .describe('Optional run status filter for action="runs".'),
+            limit: z.number().int().min(1).max(100).optional()
+                .describe('Max runs returned by action="runs" (default 30, max 100).'),
+            title: z.string().trim().min(2).max(120).optional()
+                .describe('Short task order title (required for action="dispatch").'),
+            prompt: z.string().trim().min(2).max(4000).optional()
+                .describe('Clear task instructions for the specialist (required for action="dispatch").'),
+            context_summary: z.string().trim().max(600).optional()
+                .describe('Optional concise background context for action="dispatch".'),
+            note: z.string().trim().max(500).optional()
+                .describe('Concise progress note (required for action="report_progress").'),
+            summary: z.string().trim().max(1600).optional()
+                .describe('Structured final conclusion summary (required for action="report_complete"; optional for report_fail).'),
+            error: z.string().trim().max(500).optional()
+                .describe('Blocking failure reason (required for action="report_fail").'),
+            reason: z.string().trim().max(400).optional()
+                .describe('Why human approval is required (required for action="request_approval").'),
+            proposed_action: z.string().trim().max(800).optional()
+                .describe('Concrete action awaiting owner approval (required for action="request_approval").'),
+            deliverables: z.array(z.object({
+                label: z.string().trim().min(1).max(80),
+                url: z.string().trim().min(1).max(1000),
+                kind: z.enum(['resource_hub', 'file', 'link']).optional(),
+                resource_id: z.string().trim().max(80).optional(),
+            })).max(10).optional()
+                .describe('Optional public deliverable links (Resource Hub URLs, publish_file URLs, or external https links) attached on report_progress / report_complete.'),
         },
     },
     resource_hub_sync: {

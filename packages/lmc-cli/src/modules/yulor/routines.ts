@@ -658,7 +658,7 @@ export async function dispatchPromptToLocalSession(
     prompt: string,
     routineTitle: string,
     serverUrl = configuration.serverUrl,
-    options?: { missionDispatch?: boolean; routineId?: string },
+    options?: { missionDispatch?: boolean; routineId?: string; displayPrefix?: string },
 ): Promise<{ delivered: true; channel: 'local-session' } | { delivered: false; reason: string }> {
     const persisted = readPersistedSessions()[sessionId];
     if (!persisted?.encryptionKey) {
@@ -666,6 +666,7 @@ export async function dispatchPromptToLocalSession(
     }
     const key = decodeBase64(persisted.encryptionKey);
     const localId = randomUUID();
+    const prefix = options?.displayPrefix?.trim();
     const record = {
         role: 'user',
         localKey: localId,
@@ -674,9 +675,11 @@ export async function dispatchPromptToLocalSession(
             sentFrom: 'web',
             displayText: options?.missionDispatch
                 ? `[Autopilot · ${routineTitle}]`
-                : `[定时巡检 · ${routineTitle}] ${prompt}`,
+                : prefix
+                    ? `[${prefix} · ${routineTitle}]`
+                    : `[定时巡检 · ${routineTitle}] ${prompt}`,
             ...(options?.missionDispatch ? { missionDispatch: true } : {}),
-            ...(!options?.missionDispatch && options?.routineId ? { routineId: options.routineId } : {}),
+            ...(!options?.missionDispatch && !prefix && options?.routineId ? { routineId: options.routineId } : {}),
         },
     };
     const encrypted = encodeBase64(encrypt(key, persisted.encryptionVariant, record));

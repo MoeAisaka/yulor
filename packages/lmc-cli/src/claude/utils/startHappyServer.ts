@@ -21,6 +21,7 @@ import { isInsideRoot, resolveSharedAccountWorkspacePaths } from '@/daemon/share
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { startSessionRoutineRunner } from '@/daemon/routineRunner';
 import { isRoutinePendingInQueue } from '@/modules/yulor/routines';
+import { isSpecialistSessionEnv, SPECIALIST_EXCLUDED_TOOL_NAMES } from '@/modules/yulor/specialistRuntime';
 import { isMetadataPeerIsolated } from '@/daemon/peerSessionAwareness';
 import { startSessionMissionLoop } from '@/daemon/missionLoop';
 import { formatConcurrencyLimitError, isCanonicalSharedPermissionMode } from '@/daemon/concurrencyLimits';
@@ -75,6 +76,7 @@ import {
     runManageFeedback,
     runManageShopWorkshop,
     runTeamLiaison,
+    runTeamSpecialist,
     runExecutiveIntelSearch,
     runResourceHubSync,
     runManageLanSsh,
@@ -126,6 +128,7 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'manage_feedback',
     'manage_shop_workshop',
     'team_liaison',
+    'team_specialist',
     'executive_intel_search',
     'resource_hub_sync',
     // Admin governance, extension management, outbound notification/sharing and review-queue writes:
@@ -192,6 +195,7 @@ export function createMcpServer(
         directSqlServers?: DirectSqlServerSpec[];
         directSqlAuditLog?: DirectSqlAuditLog;
         isGroupBot?: boolean;
+        isSpecialistSession?: boolean;
         missionPort?: MissionToolPort | null;
         inspectTargetIsolation?: (targetSessionId: string) => Promise<'isolated' | 'allowed' | 'error'>;
     },
@@ -201,7 +205,12 @@ export function createMcpServer(
         version: "1.0.0",
     });
     const groupBot = actorOptions?.isGroupBot === true;
-    const offered = (name: string): boolean => !groupBot || !GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name);
+    const specialistSession = actorOptions?.isSpecialistSession === true;
+    const offered = (name: string): boolean => {
+        if (groupBot && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
+        if (specialistSession && SPECIALIST_EXCLUDED_TOOL_NAMES.has(name)) return false;
+        return true;
+    };
     const isCallerIsolated = (): boolean => isMetadataPeerIsolated(orchestration?.metadata());
     const checkCrossSessionAccess = async (targetId: string): Promise<string | null> => {
         if (relation(targetId) !== null) return null;
@@ -505,6 +514,12 @@ export function createMcpServer(
                 }
                 return wrapYulor(() => runTeamLiaison(yulor, args as any))();
             });
+            if (offered('team_specialist')) mcp.registerTool('team_specialist', YULOR_PLATFORM_TOOL_DEFS.team_specialist, async (args) => {
+                if (isCallerIsolated()) {
+                    return { content: [{ type: 'text', text: 'This session is privately isolated and cannot dispatch or report Digital Specialist tasks.' }], isError: true };
+                }
+                return wrapYulor(() => runTeamSpecialist(yulor, args as any))();
+            });
             if (offered('executive_intel_search')) mcp.registerTool('executive_intel_search', YULOR_PLATFORM_TOOL_DEFS.executive_intel_search, async (args) => {
                 if (isCallerIsolated()) {
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot run cross-team executive intelligence search.' }], isError: true };
@@ -634,8 +649,10 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         const m = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;
         return m?.summary?.text?.trim() || m?.name?.trim() || '';
     };
-    // A group-bot session never gets admin governance tools, even when hosted under an admin account.
-    const includeAdminTools = actorRole === 'admin' && host?.isGroupBot !== true;
+    // Neither a group-bot session nor a Digital Specialist session ever gets admin governance tools.
+    const isSpecialistSession = isSpecialistSessionEnv()
+        || Boolean(typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' && client.getMetadata()?.specialist?.specialistId);
+    const includeAdminTools = actorRole === 'admin' && host?.isGroupBot !== true && !isSpecialistSession;
 
     const handler = async (title: string) => {
         logger.debug('[happyMCP] Changing title to:', title);
@@ -983,6 +1000,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 directSqlServers: host?.directSqlServers,
                 directSqlAuditLog,
                 isGroupBot: host?.isGroupBot === true,
+                isSpecialistSession,
                 inspectTargetIsolation: (other) => typeof (client as Partial<ApiSessionClient>).inspectPeerIsolation === 'function'
                     ? client.inspectPeerIsolation(other)
                     : Promise.resolve('allowed' as const),
@@ -1046,6 +1064,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         excludeAccountTools: isLegacyOverrideMember,
         toolNames: HAPPY_MCP_TOOL_NAMES.filter(name => {
             if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
+            if (isSpecialistSession && SPECIALIST_EXCLUDED_TOOL_NAMES.has(name)) return false;
             if (name === 'propose_autopilot' && isLegacyOverrideMember) return false;
             if (name === 'submit_handoff') return !!handoff;
             if (name === 'list_sessions' || name === 'send_to_session') return !!mail;

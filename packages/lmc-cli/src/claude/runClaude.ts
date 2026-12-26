@@ -50,6 +50,7 @@ import {
 } from '@/claude/claudeGoalStatus';
 import { Session } from './session';
 import { applySandboxPermissionPolicy, isPermissionMode, normalizeRemotePermissionMode, resolveInitialClaudePermissionMode, resolveRemoteClaudePermissionMode } from './utils/permissionMode';
+import { readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import type { Session as ApiSession } from '@/api/types';
 import { getProjectPath } from './utils/path';
@@ -163,9 +164,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         ? resolveSharedAccountOverrideForSession(process.env.HAPPY_RECONNECT_SESSION_ID, configuration.lmcHomeDir)
         : null;
     const isSharedAccount = Boolean(getSharedRuntime() || preSessionOverride);
+    const specialistBirth = readSpecialistBirthFromEnv();
     const poeEnv = poeClaudeEnvironment(readPoeSettings());
     if (poeEnv) options = { ...options, claudeEnvVars: { ...options.claudeEnvVars, ...poeEnv } };
-    const computerUse = isSharedAccount ? { mcpServers: {}, chrome: false } : readComputerUseSetup('claude');
+    const computerUse = (isSharedAccount || specialistBirth) ? { mcpServers: {}, chrome: false } : readComputerUseSetup('claude');
     options = { ...options, claudeArgs: withClaudeChromeDefault(options.claudeArgs, computerUse.chrome) };
     logger.debug(`[CLAUDE] ===== CLAUDE MODE STARTING =====`);
     logger.debug(`[CLAUDE] This is the Claude agent, NOT Gemini`);
@@ -205,16 +207,22 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const settings = await readSettings();
     let machineId = settings?.machineId
     const sandboxConfig = options.noSandbox ? undefined : settings?.sandboxConfig;
-    const sandboxEnabled = Boolean(sandboxConfig?.enabled);
-    const initialPermissionMode = applySandboxPermissionPolicy(
+    const sandboxEnabled = Boolean(sandboxConfig?.enabled) && !specialistBirth;
+    const specialistClampedMode = specialistBirth
+        ? (specialistBirth.permissionMode === 'read-only' ? 'plan' as const : 'default' as const)
+        : undefined;
+    const initialPermissionMode = specialistClampedMode ?? applySandboxPermissionPolicy(
         resolveInitialClaudePermissionMode(options.permissionMode, options.claudeArgs),
         sandboxEnabled,
     );
-    const dangerouslySkipPermissions =
-        initialPermissionMode === 'bypassPermissions' ||
-        initialPermissionMode === 'yolo' ||
-        sandboxEnabled ||
-        Boolean(options.claudeArgs?.includes('--dangerously-skip-permissions'));
+    const dangerouslySkipPermissions = specialistBirth
+        ? false
+        : (
+            initialPermissionMode === 'bypassPermissions' ||
+            initialPermissionMode === 'yolo' ||
+            sandboxEnabled ||
+            Boolean(options.claudeArgs?.includes('--dangerously-skip-permissions'))
+        );
     if (!machineId) {
         console.error(`[START] No machine ID found in settings, which is unexpected since authAndSetupMachineIfNeeded should have created it. Please report this issue on https://github.com/slopus/happy-cli/issues`);
         process.exit(1);
@@ -269,6 +277,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         ...(forkedFromMessageId ? { forkedFromMessageId } : {}),
         ...(isSideChat ? { isSideChat: true } : {}),
         ...(missionBirth ? { missionId: missionBirth.missionId, missionGated: true } : {}),
+        ...(specialistBirth ? { specialist: specialistBirth } : {}),
     };
 
     // Check for session reconnection env vars (set by daemon for resume-in-place)
@@ -1073,7 +1082,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             const chosen = normalizeRemotePermissionMode(metadata.permissionMode ?? undefined);
             // An accepted metadata edit is an explicit control action, not an
             // ambient `default` attached to an old app's ordinary message.
-            currentPermissionMode = applySandboxPermissionPolicy(chosen, sandboxEnabled);
+            currentPermissionMode = specialistClampedMode ?? applySandboxPermissionPolicy(chosen, sandboxEnabled);
             permissionPickedByMessage = false;
         }
         if (metadata.modelMode !== undefined) {
@@ -1269,12 +1278,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Resolve permission mode from meta - pass through as-is, mapping happens at SDK boundary
         const acceptedMetadata = session.getMetadata();
         if (!message.meta?.permissionMode && acceptedMetadata?.orchestration?.role === 'worker') {
-            currentPermissionMode = applySandboxPermissionPolicy(normalizeRemotePermissionMode(resolveWorkerPermissionMode(acceptedMetadata, 'claude') ?? undefined), sandboxEnabled);
+            currentPermissionMode = specialistClampedMode ?? applySandboxPermissionPolicy(normalizeRemotePermissionMode(resolveWorkerPermissionMode(acceptedMetadata, 'claude') ?? undefined), sandboxEnabled);
         }
-        let messagePermissionMode: PermissionMode | undefined = currentPermissionMode;
+        let messagePermissionMode: PermissionMode | undefined = specialistClampedMode ?? currentPermissionMode;
         if (message.meta?.permissionMode) {
             const previousPermissionMode = currentPermissionMode;
-            messagePermissionMode = resolveRemoteClaudePermissionMode(
+            messagePermissionMode = specialistClampedMode ?? resolveRemoteClaudePermissionMode(
                 currentPermissionMode,
                 normalizeRemotePermissionMode(message.meta.permissionMode),
                 sandboxEnabled,

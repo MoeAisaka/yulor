@@ -206,6 +206,59 @@ describe('shouldRebalanceClusterSession', () => {
         });
         expect(delta).toMatchObject({ rebalance: true, reason: 'score_delta' });
     });
+
+    it('rebalances heavy Windows-vs-Linux session and quota skew without double-counting affinity hysteresis', () => {
+        const now = Date.UTC(2026, 11, 26, 3, 55, 0);
+        const companySettings = { ...settings, lowQuotaFloorPct: 38, rebalancePeerMinQuotaPct: 42, rebalanceScoreDelta: 10 };
+        const work1 = cand('work1-win', {
+            poolId: 'agy-main',
+            quota: { sevenDayRemainingPct: 80, sevenDayResetsAt: now + 22 * 3600_000, fiveHourRemainingPct: 96 },
+            poolActiveSessions: 3,
+            poolBusyRequests: 0,
+            machineActiveSessions: 4,
+            memory: { totalBytes: 34.2e9, availableBytes: 15.9e9 },
+            cpu: { cores: 12, usagePct: 25 },
+            egress: { status: 'ok', latencyMs: 902 },
+        });
+        const work2 = cand('work2-linux', {
+            poolId: 'agy-work2',
+            quota: { sevenDayRemainingPct: 76, sevenDayResetsAt: now + 6 * 86400_000, fiveHourRemainingPct: 60 },
+            poolActiveSessions: 17,
+            poolBusyRequests: 2,
+            machineActiveSessions: 17,
+            memory: { totalBytes: 33.4e9, availableBytes: 26.0e9 },
+            cpu: { cores: 12, usagePct: 1 },
+            egress: { status: 'ok', latencyMs: 889 },
+        });
+
+        // New sessions clearly prefer less-loaded, higher-quota work1 despite Linux having higher raw free RAM.
+        const selected = selectClusterHost({ engine: 'agy', candidates: [work1, work2], activeBreakers: new Set(), settings: companySettings, now });
+        expect(selected.best?.machineId).toBe('work1-win');
+
+        // Idle sessions resuming on overloaded work2 rebalance over to work1 cleanly.
+        const decision = shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [work1, work2],
+            activeBreakers: new Set(),
+            settings: companySettings,
+            currentMachineId: 'work2-linux',
+            now,
+        });
+        expect(decision).toMatchObject({ rebalance: true, reason: 'score_delta', target: { machineId: 'work1-win' } });
+
+        // Once balanced (e.g. 9 vs 8 sessions, similar quota), hysteresis keeps sessions steady without thrashing.
+        const balancedW1 = { ...work1, poolActiveSessions: 9, machineActiveSessions: 9, quota: { sevenDayRemainingPct: 78, sevenDayResetsAt: now + 4 * 86400_000, fiveHourRemainingPct: 80 } };
+        const balancedW2 = { ...work2, poolActiveSessions: 8, poolBusyRequests: 0, machineActiveSessions: 8, quota: { sevenDayRemainingPct: 76, sevenDayResetsAt: now + 4 * 86400_000, fiveHourRemainingPct: 78 } };
+        const steady = shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [balancedW1, balancedW2],
+            activeBreakers: new Set(),
+            settings: companySettings,
+            currentMachineId: 'work2-linux',
+            now,
+        });
+        expect(steady.rebalance).toBe(false);
+    });
 });
 
 function body(over: Partial<ClusterSyncPushBody> = {}): ClusterSyncPushBody {
@@ -681,6 +734,55 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
             currentMachineId: 'm-tight-cpu',
         });
         expect(blockedByQuota.rebalance).toBe(false);
+    });
+
+    it('does not ping-pong when both current host and peer share preferredTags or when rebalanceScoreDelta is 0', () => {
+        const hostA = cand('host-a', {
+            poolId: 'pool-a',
+            quota: { sevenDayRemainingPct: 80, fiveHourRemainingPct: 80 },
+            poolActiveSessions: 5,
+            machineActiveSessions: 5,
+            tags: ['intranet-db'],
+        });
+        const hostB = cand('host-b', {
+            poolId: 'pool-b',
+            quota: { sevenDayRemainingPct: 80, fiveHourRemainingPct: 80 },
+            poolActiveSessions: 5,
+            machineActiveSessions: 5,
+            tags: ['intranet-db'],
+        });
+        const delta10 = { ...DEFAULT_CLUSTER_SETTINGS, rebalanceIdleSessions: true, rebalanceScoreDelta: 10 };
+        const aToB = shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [hostA, hostB],
+            activeBreakers: new Set(),
+            settings: delta10,
+            currentMachineId: 'host-a',
+            preferredTags: ['intranet-db'],
+        });
+        const bToA = shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [hostA, hostB],
+            activeBreakers: new Set(),
+            settings: delta10,
+            currentMachineId: 'host-b',
+            preferredTags: ['intranet-db'],
+        });
+        expect(aToB.rebalance).toBe(false);
+        expect(bToA.rebalance).toBe(false);
+
+        // Even with rebalanceScoreDelta=0, the minimum hysteresis floor prevents single-session untagged ping-pong
+        const zeroDelta = { ...DEFAULT_CLUSTER_SETTINGS, rebalanceIdleSessions: true, rebalanceScoreDelta: 0 };
+        const untaggedOne = cand('u-1', { poolId: 'p1', quota: { sevenDayRemainingPct: 80, fiveHourRemainingPct: 80 }, poolActiveSessions: 1, machineActiveSessions: 1 });
+        const untaggedZero = cand('u-0', { poolId: 'p2', quota: { sevenDayRemainingPct: 80, fiveHourRemainingPct: 80 }, poolActiveSessions: 0, machineActiveSessions: 0 });
+        const noPingPong = shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [untaggedOne, untaggedZero],
+            activeBreakers: new Set(),
+            settings: zeroDelta,
+            currentMachineId: 'u-1',
+        });
+        expect(noPingPong.rebalance).toBe(false);
     });
 
     it('does not inherit stale trippedAt from an expired unpruned breaker on subsequent session report', () => {

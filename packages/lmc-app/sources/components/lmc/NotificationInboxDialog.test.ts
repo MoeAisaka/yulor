@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
     openMarketplace: vi.fn(),
     openLmcSettings: vi.fn(),
     openLiaisonHub: vi.fn(),
+    openSpecialistsHub: vi.fn(),
     push: vi.fn(),
     reloadHub: vi.fn(async () => {}),
     resourceHub: true,
@@ -90,7 +91,7 @@ vi.mock('./settings/settingsPrimitives', () => {
 });
 vi.mock('./Toast', () => ({ showToast: mocks.showToast }));
 vi.mock('./FeedbackDialog', () => ({ openFeedback: mocks.openFeedback }));
-vi.mock('./ScheduledRoutinesDialog', () => ({ openLiaisonHub: mocks.openLiaisonHub }));
+vi.mock('./ScheduledRoutinesDialog', () => ({ openLiaisonHub: mocks.openLiaisonHub, openSpecialistsHub: mocks.openSpecialistsHub }));
 vi.mock('./MarketplaceDialog', () => ({ openMarketplace: mocks.openMarketplace }));
 vi.mock('./settings/LmcSettingsDialog', () => ({ openLmcSettings: mocks.openLmcSettings }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ resourceHub: mocks.resourceHub }) }));
@@ -188,6 +189,22 @@ describe('NotificationInboxDialog & NotificationInboxButton', () => {
         expect(['l1', 'l2', 'l3'].map((id) => byTestId(tree, `inbox-open-${id}`)[0].props.accessibilityLabel)).toEqual(['协同请求 l1', '协同回复 l2', '自动回复 l3']);
         await act(async () => { byTestId(tree, 'inbox-open-l1')[0].props.onPress(); });
         await vi.waitFor(() => expect(mocks.openLiaisonHub).toHaveBeenCalledWith('req-l1'));
+    });
+
+    it('names and colours specialist runs, and opens the run itself', async () => {
+        const base = { ...mocks.inboxState.items[0], statusBadge: null, target: { type: 'specialist', id: 'sr_1234567890' } };
+        mocks.inboxState = { ...mocks.inboxState, items: [
+            { ...base, id: 'p1', kind: 'specialist_approval', title: 'p1', statusBadge: '待审批' },
+            { ...base, id: 'p2', kind: 'specialist_completed', title: 'p2', statusBadge: '已结单' },
+            { ...base, id: 'p3', kind: 'specialist_failed', title: 'p3', statusBadge: '执行异常' },
+            { ...base, id: 'p4', kind: 'specialist_failed', title: 'p4', statusBadge: '已中止' },
+        ] };
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(NotificationInboxDialog, { onClose: vi.fn() })); });
+        await flush();
+        expect(['p1', 'p2', 'p3', 'p4'].map((id) => byTestId(tree, `inbox-open-${id}`)[0].props.accessibilityLabel)).toEqual(['专员待审批 p1', '专员已结单 p2', '专员异常 p3', '专员已中止 p4']);
+        await act(async () => { byTestId(tree, 'inbox-open-p1')[0].props.onPress(); });
+        await vi.waitFor(() => expect(mocks.openSpecialistsHub).toHaveBeenCalledWith('sr_1234567890'));
     });
 
     it('opens the chat of a resource conflict, and refreshes its receipts only where a hub is connected', async () => {

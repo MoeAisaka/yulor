@@ -19,7 +19,8 @@ import { loadBriefings, useBriefings } from './briefingsStore';
 import { ExecutiveIntelPanel } from './ExecutiveIntelPanel';
 import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
 import { AskCapsule, LoungeButton } from './loungeControls';
-import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, ProductionBand, StaffWall } from './LoungeSections';
+import type { SpecialistDeliverable } from '@/sync/apiSpecialists';
+import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, LiveSpecialistsLedger, ProductionBand, StaffWall } from './LoungeSections';
 import { ProgressLine, installLoungeStyle, motionAllowed, play, useScrollProgress } from './loungeMotion';
 import { isWeb, isZh, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
 import { useDesktopPane } from '../desktopShell';
@@ -62,6 +63,8 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
 
     const issues = React.useMemo(() => shelfIssues(overview?.issues ?? []), [overview]);
     const latest = issues[0] ?? null;
+    const live = overview?.liveSpecialists ?? [];
+    const printedStaff = latest && latest.digitalStaff.length > 0 ? latest.digitalStaff : null;
     const wide = windowWidth >= 1000;
     const width = Math.min(1200, windowWidth - (windowWidth >= 700 ? 96 : 40));
     const gap = windowWidth >= 700 ? 88 : 60;
@@ -69,7 +72,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const sections = [
         { key: 'overview' as const, label: zh ? '全景总览' : 'Overview', shown: true },
         { key: 'shelf' as const, label: zh ? '报刊杂志架' : 'Magazine rack', shown: issues.length > 0 },
-        { key: 'staff' as const, label: zh ? '数字员工' : 'Digital staff', shown: Boolean(latest && latest.digitalStaff.length > 0) },
+        { key: 'staff' as const, label: zh ? '数字员工' : 'Digital staff', shown: live.length > 0 || printedStaff !== null },
         { key: 'impact' as const, label: zh ? '提效精选' : 'Highlights', shown: Boolean(latest && (latest.highlights.length > 0 || latest.adoption)) },
     ].filter((item) => item.shown);
     const tabs = useSlidingThumb(wide ? section : null, sections.map((item) => item.label).join(' '));
@@ -92,6 +95,10 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const anchor = (key: SectionKey) => (event: { nativeEvent: { layout: { y: number } } }) => { offsets.current[key] = event.nativeEvent.layout.y; };
 
     const read = React.useCallback((issue: BriefingIssue) => router.push({ pathname: '/briefings/[id]', params: { id: issue.id } }), [router]);
+    const openSpecialists = () => { void import('../ScheduledRoutinesDialog').then((m) => m.openSpecialistsHub()).catch(() => {}); };
+    const openSpecialistDeliverable = (item: SpecialistDeliverable) => {
+        void import('../specialists/openDeliverable').then((m) => m.openDeliverable(item, (id) => router.push({ pathname: '/session/[id]', params: { id } }))).catch(() => {});
+    };
     const askAboutIssue = () => {
         setAboutIssue(true);
         scrollRef.current?.scrollTo({ y: 0, animated: true });
@@ -189,12 +196,13 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                 )}
                 {issues.length > 0 ? <View onLayout={anchor('shelf')}><IssueShelf issues={issues} width={width} onOpen={read} /></View> : null}
                 {latest?.productionLine ? <ProductionBand line={latest.productionLine} width={width} /> : null}
-                {latest && latest.digitalStaff.length > 0 ? (
-                    <View onLayout={anchor('staff')}>
-                        <StaffWall staff={latest.digitalStaff} width={width} pending={pending} onAsk={(member) => {
+                {live.length > 0 || printedStaff ? (
+                    <View onLayout={anchor('staff')} style={{ gap }}>
+                        {live.length > 0 ? <LiveSpecialistsLedger specialists={live} width={width} onOpenHub={openSpecialists} onOpenDeliverable={openSpecialistDeliverable} /> : null}
+                        {latest && printedStaff ? <StaffWall staff={printedStaff} width={width} pending={pending} onAsk={(member) => {
                             const { question, about } = staffAsk(member, zh);
                             void ask(composeBriefingAsk(question, latest, zh, about), `staff-${member.id}`);
-                        }} />
+                        }} /> : null}
                     </View>
                 ) : null}
                 {latest && (latest.highlights.length > 0 || latest.adoption) ? (

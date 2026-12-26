@@ -1,4 +1,4 @@
-/** One search across the five team sources an executive may read, with the results handed on to a chat. */
+/** One search across the six team sources an executive may read, with the results handed on to a chat. */
 import * as React from 'react';
 import { ActivityIndicator, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -13,12 +13,13 @@ import { t } from '@/text';
 import { formatIssueNumber } from '@/utils/lmc/briefingsViewModel';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { getSessionName } from '@/utils/sessionUtils';
+import { liveStatusLabel } from './liveSpecialists';
 import { LoungeButton, SectionHeading } from './loungeControls';
 import { isWeb, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
 import type { ExecutiveAsk } from './useExecutiveAsk';
 
 export type IntelFilter = 'all' | IntelSource;
-export type IntelRow = { key: string; title: string; detail: string | null; meta: string; open: { kind: 'briefing' | 'session' | 'plaza' | 'feedback'; id: string } | null };
+export type IntelRow = { key: string; title: string; detail: string | null; meta: string; open: { kind: 'briefing' | 'session' | 'plaza' | 'feedback' | 'specialist'; id: string } | null };
 export type IntelGroup = { source: IntelSource; rows: IntelRow[] };
 
 /** Typing pauses this long before a search goes out; the server allows sixty in a quarter of an hour. */
@@ -34,14 +35,15 @@ export function intelSourceLabel(source: IntelSource): string {
         case 'communityFeedback': return t('lmc.intel.communityFeedback');
         case 'sharedSessions': return t('lmc.intel.sharedSessions');
         case 'openWorkDigests': return t('lmc.intel.openWorkDigests');
+        case 'specialists': return t('lmc.specialists.tab');
     }
 }
 
 const line = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(' · ');
 
-/** The five differently shaped answers as one kind of row. Sources with nothing to show are left out. */
+/** The six differently shaped answers as one kind of row. Sources with nothing to show are left out. */
 export function intelGroups(response: ExecutiveIntelResponse, sessionTitle: (id: string) => string | null, now: number): IntelGroup[] {
-    const { knowledge, briefingsRoutines, communityFeedback, sharedSessions, openWorkDigests } = response.sources;
+    const { knowledge, briefingsRoutines, communityFeedback, sharedSessions, openWorkDigests, specialists } = response.sources;
     const ago = (at: number | null) => (at ? formatRelativeShort(at, now) : null);
     const rows: Record<IntelSource, IntelRow[]> = {
         knowledge: (knowledge?.items ?? []).map((item) => ({ key: item.id, title: item.name, detail: item.description || null, meta: line(item.authorName, item.usageCount > 0 && t('lmc.intel.uses', { count: item.usageCount })), open: null })),
@@ -67,6 +69,10 @@ export function intelGroups(response: ExecutiveIntelResponse, sessionTitle: (id:
         openWorkDigests: (openWorkDigests?.items ?? []).map((item) => ({
             key: `${item.accountId}-${item.sessionId}`, title: item.title, detail: item.summary || null,
             meta: line(item.ownerName, item.department, item.project, item.status === 'working' && t('lmc.liaison.workWorking'), ago(item.updatedAt)), open: null,
+        })),
+        specialists: (specialists?.items ?? []).map((item) => ({
+            key: item.id, title: `${item.name} · ${item.role}`, detail: item.lastSummary || item.duty || null,
+            meta: line(liveStatusLabel(item.status), t('lmc.specialists.weekStats', { runs: item.runs7d, done: item.completed7d }), item.latestDeliverable?.label, ago(item.lastRunAt)), open: { kind: 'specialist', id: item.id },
         })),
     };
     return INTEL_SOURCES.map((source) => ({ source, rows: rows[source] })).filter((group) => group.rows.length > 0);
@@ -120,7 +126,7 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
     const answers = React.useRef(new Map<string, ExecutiveIntelResponse>());
 
     const topic = query.trim();
-    // With no words, one source still shows its latest; all five at once wait for a question.
+    // With no words, one source still shows its latest; all of them at once wait for a question.
     const idle = topic === '' && filter === 'all';
     const key = `${filter}\n${topic}`;
     React.useEffect(() => {
@@ -153,6 +159,7 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
 
     const open = (target: NonNullable<IntelRow['open']>) => {
         if (target.kind === 'briefing') router.push({ pathname: '/briefings/[id]', params: { id: target.id } });
+        else if (target.kind === 'specialist') void import('../ScheduledRoutinesDialog').then((m) => m.openSpecialistsHub()).catch(() => {});
         else if (target.kind === 'session') router.push({ pathname: '/session/[id]', params: { id: target.id } });
         else void import('../FeedbackDialog').then((m) => m.openFeedback({ initialSegment: target.kind === 'plaza' ? 'plaza' : 'feedback', initialItemId: target.id })).catch(() => {});
     };

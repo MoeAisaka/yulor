@@ -378,22 +378,50 @@ export function resetUrgencyScoreOf(c: ClusterCandidate, now: number = Date.now(
     return Math.round(clamp(raw * sevenSafety * fiveSafety, 0, 100) * 100) / 100;
 }
 
+/**
+ * Multi-session load score in (0, 100]. Uses a gentler rational slope calibrated for
+ * multi-user cluster nodes (1–30 active sessions) so heavy session skew (e.g. 17 vs 3)
+ * remains clearly distinguishable instead of flattening out above 3 sessions.
+ */
 function loadScoreOf(c: ClusterCandidate): number {
     const pool = Math.max(0, c.poolActiveSessions ?? 0);
     const busy = Math.max(0, c.poolBusyRequests ?? 0);
     const machine = Math.max(0, c.machineActiveSessions ?? 0);
-    return 100 / (1 + pool * 0.5 + busy * 0.4 + machine * 0.35);
+    return 100 / (1 + pool * 0.14 + busy * 0.25 + machine * 0.08);
 }
 
+/**
+ * Memory headroom score in [0, 100]. Saturates smoothly once a host has >=45% free RAM
+ * (~90–100) so two healthy machines with different baseline OS footprints (e.g. Windows
+ * 46% free vs headless Linux 78% free) do not create a structural bias that overrides real
+ * session load and quota skew, while low-memory hosts (<35% free) still penalize steeply.
+ */
 function memScoreOf(c: ClusterCandidate): number {
     const total = c.memory?.totalBytes ?? 0;
     if (!c.memory || total <= 0) return 50;
-    return clamp((c.memory.availableBytes / total) * 100, 0, 100);
+    const availPct = clamp((c.memory.availableBytes / total) * 100, 0, 100);
+    const healthyBase = clamp(availPct / 45, 0, 1) * 90;
+    const extraBonus = clamp((availPct - 45) / 55, 0, 1) * 10;
+    return clamp(healthyBase + extraBonus, 0, 100);
 }
+
+/**
+ * CPU headroom score in [0, 100]. Healthy hosts under 45% CPU usage score 90–100;
+ * busy hosts ramp down sharply above 45% CPU so saturation steers traffic away cleanly.
+ */
+function cpuScoreOf(c: ClusterCandidate): number {
+    if (!c.cpu || !Number.isFinite(c.cpu.usagePct)) return 50;
+    const usagePct = clamp(c.cpu.usagePct, 0, 100);
+    if (usagePct <= 45) {
+        return clamp(100 - (usagePct / 45) * 10, 90, 100);
+    }
+    return clamp(((100 - usagePct) / 55) * 90, 0, 90);
+}
+
 export function hardwareScoreOf(c: ClusterCandidate): number {
     const memory = memScoreOf(c);
-    const cpuIdle = c.cpu ? clamp(100 - c.cpu.usagePct, 0, 100) : 50;
-    return 0.65 * memory + 0.35 * cpuIdle;
+    const cpu = cpuScoreOf(c);
+    return 0.65 * memory + 0.35 * cpu;
 }
 
 /** Outbound network egress quality score in [0, 100]. */
@@ -430,6 +458,24 @@ function modelMatches(c: ClusterCandidate, modelMode: string): boolean {
     const wanted = modelMode.trim().toLowerCase();
     return catalog.some((m) => m.trim().toLowerCase() === wanted || wanted.startsWith(`${m.trim().toLowerCase()}-`));
 }
+
+function tagAffinityScoreOf(candidate: ClusterCandidate | undefined, preferredTags: readonly string[]): number {
+    if (!candidate || preferredTags.length === 0) return 0;
+    const hostTags = new Set((candidate.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+    const matchedCount = preferredTags.filter((tag) => hostTags.has(tag)).length;
+    if (matchedCount <= 0) return 0;
+    return Math.round((matchedCount / preferredTags.length) * 100);
+}
+
+function computeBaseScore(components: { quota: number; resetUrgency: number; load: number; egress: number; hardware: number }): number {
+    return 0.29 * components.quota
+        + 0.09 * components.resetUrgency
+        + 0.22 * components.load
+        + 0.14 * components.egress
+        + 0.16 * components.hardware;
+}
+
+const MIN_REBALANCE_SCORE_DELTA = 5;
 
 /**
  * Pure, deterministic cluster host selection.
@@ -494,22 +540,16 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
         const egress = egressScoreOf(c);
         const memory = memScoreOf(c);
         const hardware = hardwareScoreOf(c);
-        let affinity = 0;
+        let selfStayAffinity = 0;
         const isAffine = c.machineId === input.currentMachineId || (!input.currentMachineId && c.machineId === input.preferredMachineId);
         if (isAffine) {
             const pressured = quota < input.settings.lowQuotaFloorPct && bestPeerQuota >= input.settings.rebalancePeerMinQuotaPct;
             const egressWeak = c.egress?.status === 'degraded';
-            if (!pressured && !egressWeak) affinity = 100;
+            if (!pressured && !egressWeak) selfStayAffinity = 100;
         }
-        if (preferredTags.length > 0) {
-            const hostTags = new Set((c.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
-            const matchedCount = preferredTags.filter((tag) => hostTags.has(tag)).length;
-            if (matchedCount > 0) {
-                const tagAffinity = Math.round((matchedCount / preferredTags.length) * 100);
-                affinity = Math.max(affinity, tagAffinity);
-            }
-        }
-        const base = 0.29 * quota + 0.09 * resetUrgency + 0.22 * load + 0.14 * egress + 0.16 * hardware;
+        const tagAffinity = tagAffinityScoreOf(c, preferredTags);
+        const affinity = Math.max(selfStayAffinity, tagAffinity);
+        const base = computeBaseScore({ quota, resetUrgency, load, egress, hardware });
         const raw = base + 0.1 * affinity;
         // Affinity capped at +12 for an existing idle session.
         const score = Math.round(clamp(Math.min(raw, base + 12), 0, 100) * 100) / 100;
@@ -585,7 +625,20 @@ export function shouldRebalanceClusterSession(
     if (currentScored.quotaPct < input.settings.lowQuotaFloorPct && bestPeer.quotaPct >= input.settings.rebalancePeerMinQuotaPct) {
         return { rebalance: true, reason: 'quota_pressure', target: bestPeer, currentScore: currentScored.score, currentFailure: null };
     }
-    if (bestPeer.score - currentScored.score >= input.settings.rebalanceScoreDelta) {
+    // `rebalanceScoreDelta` IS the hysteresis threshold for idle migration; strip ONLY the
+    // self-stay affinity added inside `selectClusterHost` while preserving `current`'s own
+    // tag affinity symmetrically against `bestPeer` so two equally tagged hosts never ping-pong.
+    const preferredTags = Array.isArray(input.preferredTags)
+        ? Array.from(new Set(input.preferredTags.map((t) => t.trim().toLowerCase()).filter(Boolean)))
+        : [];
+    const currentBase = computeBaseScore(currentScored.components);
+    const currentTagAffinity = tagAffinityScoreOf(current, preferredTags);
+    const currentComparableScore = Math.round(clamp(Math.min(currentBase + 0.1 * currentTagAffinity, currentBase + 12), 0, 100) * 100) / 100;
+    const effectiveRebalanceDelta = Math.max(
+        MIN_REBALANCE_SCORE_DELTA,
+        Number.isFinite(input.settings.rebalanceScoreDelta) ? input.settings.rebalanceScoreDelta : MIN_REBALANCE_SCORE_DELTA,
+    );
+    if (bestPeer.score - currentComparableScore >= effectiveRebalanceDelta) {
         return { rebalance: true, reason: 'score_delta', target: bestPeer, currentScore: currentScored.score, currentFailure: null };
     }
     return { rebalance: false, reason: null, target: null, currentScore: currentScored.score, currentFailure: null };

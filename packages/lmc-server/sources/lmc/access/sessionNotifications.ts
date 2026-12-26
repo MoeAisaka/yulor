@@ -58,3 +58,10 @@ export function notifyLiaisonChanged(accountIds: string[]) {
         if (accountId) io.to(`user:${accountId}:web-ui`).emit('lmc-liaison-changed', { ts: Date.now() });
     }
 }
+
+export function notifySpecialistsChanged(accountIds: string[]) {
+    if (!io) return;
+    for (const accountId of new Set(accountIds)) {
+        if (accountId) io.to(`user:${accountId}:web-ui`).emit('lmc-specialists-changed', { ts: Date.now() });
+    }
+}

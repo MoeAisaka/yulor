@@ -25,7 +25,7 @@ import { resolveAccountClusterPoolAccess } from './access/clusterPools';
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
-import { notifyAccountAccessChanged, notifyInboxChanged, notifyLiaisonChanged } from './access/sessionNotifications';
+import { notifyAccountAccessChanged, notifyInboxChanged, notifyLiaisonChanged, notifySpecialistsChanged } from './access/sessionNotifications';
 import { memberPolicyStore } from './access/memberPolicies';
 import { isUserActive } from '@/app/push/focusTracker';
 import { setSessionDingtalkNotifier, type SessionDingtalkNotifier } from '@/app/push/pushDispatch';
@@ -90,7 +90,11 @@ import {
     notifyLiaisonApprovalRequired,
     notifyLiaisonAutoAnswered,
     notifyLiaisonReplyReceived,
+    notifySpecialistApprovalRequired,
+    notifySpecialistRunFinished,
 } from './notifications/service';
+import { registerSpecialistRoutes } from './specialists/routes';
+import { specialistStore } from './specialists/store';
 import type { DingtalkMediaFetchLike } from './access/dingtalk/botReply';
 import { readableFile } from './access/resources';
 import { readableSession } from './access/sessions';
@@ -836,6 +840,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
             return map;
         },
+        listLiveSpecialists: () => specialistStore.listLiveReadingRoomSpecialists(),
     });
     const callMachineHostNetworkRpc = async (
         actorUserId: string,
@@ -1946,6 +1951,22 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 updatedAt: row.updatedAt.getTime(),
             }));
         },
+        listSpecialistsIntel: async () => specialistStore.listLiveReadingRoomSpecialists().map((s) => ({
+            id: s.id,
+            name: s.name,
+            role: s.role,
+            duty: s.duty,
+            icon: s.icon,
+            status: s.status,
+            runs7d: s.runs7d,
+            completed7d: s.completed7d,
+            pendingApprovals: s.pendingApprovals,
+            lastRunAt: s.lastRunAt,
+            lastSummary: s.lastSummary,
+            latestDeliverable: s.latestDeliverable
+                ? { label: s.latestDeliverable.label, url: s.latestDeliverable.url, kind: s.latestDeliverable.kind }
+                : null,
+        })),
         onApprovalRequired: async (rec) => {
             await notifyLiaisonApprovalRequired(createUnifiedNotifierDeps(), {
                 requestId: rec.id,
@@ -1994,6 +2015,343 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         log: (message: string) => console.warn(message),
     });
+    const { scheduler: specialistScheduler } = registerSpecialistRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadAccount: async (userId: string) => {
+            const acct = await db.account.findUnique({
+                where: { id: userId },
+                select: { id: true, role: true, enabled: true, username: true, firstName: true, lastName: true },
+            });
+            if (!acct) return null;
+            const fullName = [acct.firstName, acct.lastName]
+                .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                .join(' ')
+                .trim();
+            return {
+                id: acct.id,
+                role: (multiAccountEnabled() ? acct.role : 'admin') as AccountRole,
+                enabled: acct.enabled,
+                displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || fullName || acct.username?.trim() || acct.id.slice(0, 8),
+            };
+        },
+        loadAudienceContext: (accountId: string) => loadAccountAudienceContext(accountId),
+        ownsSession: async (accountId: string, sessionId: string) => {
+            const row = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true } });
+            return Boolean(row);
+        },
+        listAccountNames: async (accountIds: string[]) => {
+            if (accountIds.length === 0) return {};
+            const rows = await db.account.findMany({
+                where: { id: { in: accountIds } },
+                select: { id: true, username: true, firstName: true, lastName: true },
+            });
+            const out: Record<string, string> = {};
+            for (const row of rows) {
+                const full = [row.firstName, row.lastName]
+                    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                    .join(' ')
+                    .trim();
+                out[row.id] = memberPolicyStore.getAdminNote(row.id)?.trim() || full || row.username?.trim() || row.id.slice(0, 8);
+            }
+            return out;
+        },
+        listMachineNames: async (machineIds: string[]) => {
+            if (machineIds.length === 0) return {};
+            const rows = await db.machine.findMany({
+                where: { id: { in: machineIds } },
+                select: { id: true, accountId: true, metadata: true, dataEncryptionKey: true },
+            });
+            const out: Record<string, string> = {};
+            for (const m of rows) {
+                if (!m.dataEncryptionKey) {
+                    out[m.id] = m.id.slice(0, 12);
+                    continue;
+                }
+                try {
+                    const meta = await db.$transaction((tx) =>
+                        lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: m.accountId, ownerKey: m.dataEncryptionKey!, keyMode: 'sealed' },
+                            (key) => decryptResourceJson(key, m.metadata),
+                        ),
+                    ) as Record<string, unknown> | null;
+                    const display = typeof meta?.displayName === 'string' && meta.displayName.trim()
+                        ? meta.displayName.trim()
+                        : (typeof meta?.host === 'string' && meta.host.trim() ? meta.host.trim() : m.id.slice(0, 12));
+                    out[m.id] = display;
+                } catch {
+                    out[m.id] = m.id.slice(0, 12);
+                }
+            }
+            return out;
+        },
+        listAdminOptions: async () => {
+            const [machineRows, accountRows, knownDepts] = await Promise.all([
+                db.machine.findMany({
+                    ...(multiAccountEnabled() ? { where: { account: { role: 'admin', enabled: true } } } : {}),
+                    select: { id: true, accountId: true, active: true, metadata: true, dataEncryptionKey: true },
+                    orderBy: { updatedAt: 'desc' },
+                    take: 60,
+                }),
+                db.account.findMany({
+                    where: { enabled: true },
+                    select: { id: true, username: true, firstName: true, lastName: true },
+                    orderBy: { createdAt: 'asc' },
+                    take: 300,
+                }),
+                listKnownDepartments().catch(() => []),
+            ]);
+            const deptsByAcct = await resolveAccountDepartments(accountRows.map((a) => a.id)).catch(() => null);
+            const machines = await Promise.all(machineRows.map(async (m) => {
+                let name = m.id.slice(0, 12);
+                let defaultDirectory = '';
+                const agents: Array<'claude' | 'codex' | 'agy'> = [];
+                if (m.dataEncryptionKey) {
+                    try {
+                        const meta = await db.$transaction((tx) =>
+                            lmcAuth.withResourceKey(
+                                tx,
+                                { accountId: m.accountId, ownerKey: m.dataEncryptionKey!, keyMode: 'sealed' },
+                                (key) => decryptResourceJson(key, m.metadata),
+                            ),
+                        ) as Record<string, unknown> | null;
+                        if (typeof meta?.displayName === 'string' && meta.displayName.trim()) name = meta.displayName.trim();
+                        else if (typeof meta?.host === 'string' && meta.host.trim()) name = meta.host.trim();
+                        if (typeof meta?.defaultWorkspaceDir === 'string' && meta.defaultWorkspaceDir.trim()) {
+                            defaultDirectory = meta.defaultWorkspaceDir.trim();
+                        } else if (typeof meta?.homeDir === 'string' && meta.homeDir.trim()) {
+                            defaultDirectory = meta.homeDir.trim();
+                        }
+                        const avail = meta?.cliAvailability as Record<string, unknown> | undefined;
+                        if (avail && typeof avail === 'object') {
+                            if (avail.agy) agents.push('agy');
+                            if (avail.claude) agents.push('claude');
+                            if (avail.codex) agents.push('codex');
+                        }
+                    } catch { /* ignore */ }
+                }
+                const online = m.active === true || await hasOnlineMachineRpc(m.accountId, m.id, 'specialist-dispatch').catch(() => false);
+                return {
+                    id: m.id,
+                    name,
+                    online,
+                    defaultDirectory,
+                    agents: agents.length > 0 ? agents : (['agy', 'claude', 'codex'] as Array<'claude' | 'codex' | 'agy'>),
+                };
+            }));
+            const members = accountRows.map((a) => {
+                const full = [a.firstName, a.lastName]
+                    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                    .join(' ')
+                    .trim();
+                return {
+                    id: a.id,
+                    displayName: memberPolicyStore.getAdminNote(a.id)?.trim() || full || a.username?.trim() || a.id.slice(0, 8),
+                    department: deptsByAcct?.get(a.id)?.topDeptName ?? null,
+                };
+            });
+            const departments = knownDepts.map((d) => ({ id: d.deptId, name: d.name }));
+            const marketplaceItems = marketplaceStore
+                .listPublishedTeamKnowledge({ accountId: '', role: 'admin', audienceCtx: null })
+                .map((it) => ({ id: it.id, name: it.name, kind: it.kind }));
+            return { machines, members, departments, marketplaceItems };
+        },
+        dispatchSpecialistSession: async ({ specialist, run, prompt, title }) => {
+            const machine = await db.machine.findUnique({
+                where: { id: specialist.execution.machineId },
+                include: { account: { select: { role: true, enabled: true } } },
+            });
+            if (!machine) return { ok: false, error: '目标执行宿主机不存在' };
+            if (multiAccountEnabled() && (!machine.account?.enabled || machine.account.role !== 'admin')) {
+                return { ok: false, error: '数字专员仅允许调度到主管理员纳管的执行宿主机' };
+            }
+            if (!machine.dataEncryptionKey) return { ok: false, error: '目标执行宿主机密钥版本较旧' };
+            let target;
+            try {
+                target = await sharedMachineTarget(machine.accountId, specialist.execution.machineId);
+            } catch {
+                return { ok: false, error: '目标执行宿主机当前离线或 Agent 未连接' };
+            }
+            const payload = {
+                directory: specialist.execution.directory,
+                agent: specialist.execution.agent,
+                ...(specialist.execution.model ? { modelMode: specialist.execution.model } : {}),
+                ...(specialist.execution.effort ? { effortLevel: specialist.execution.effort } : {}),
+                useWorktree: specialist.execution.useWorktree,
+                permissionMode: specialist.execution.permissionMode,
+                title,
+                prompt,
+                specialistId: specialist.id,
+                specialistName: specialist.name,
+                runId: run.id,
+                allowedMarketplaceItemIds: specialist.execution.allowedMarketplaceItemIds,
+            };
+            const encryptedParams = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => encryptResourceJson(key, payload),
+                ),
+            );
+            let raw: unknown;
+            try {
+                // Exceed daemon's 90s session registration window so slow starts don't mark failed while still running.
+                raw = await target.timeout(100_000).emitWithAck('rpc-request', {
+                    method: `${specialist.execution.machineId}:specialist-dispatch`,
+                    params: encryptedParams,
+                });
+            } catch {
+                return { ok: false, error: '目标执行宿主机派发超时' };
+            }
+            if (typeof raw !== 'string') {
+                return { ok: false, error: '目标宿主机 Agent 版本较旧，请升级至最新 Agent 后再试' };
+            }
+            const decoded = (await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => decryptResourceJson(key, raw),
+                ),
+            )) as { ok?: boolean; sessionId?: string; error?: string } | null;
+            if (!decoded || decoded.ok !== true || typeof decoded.sessionId !== 'string' || !decoded.sessionId.trim()) {
+                return { ok: false, error: decoded?.error || '宿主机未返回有效专员会话' };
+            }
+            return { ok: true, sessionId: decoded.sessionId };
+        },
+        continueSpecialistSession: async ({ specialist, run, machineId, allowedMarketplaceItemIds, permissionMode, sessionId, prompt, title }) => {
+            const machine = await db.machine.findUnique({
+                where: { id: machineId },
+                include: { account: { select: { role: true, enabled: true } } },
+            });
+            if (!machine || !machine.dataEncryptionKey) return { ok: false, error: '目标宿主机不可用' };
+            if (multiAccountEnabled() && (!machine.account?.enabled || machine.account.role !== 'admin')) {
+                return { ok: false, error: '目标宿主机不在主管理员纳管范围' };
+            }
+            let target;
+            try {
+                target = await sharedMachineTarget(machine.accountId, machineId);
+            } catch {
+                return { ok: false, error: '目标执行宿主机当前离线' };
+            }
+            const encryptedParams = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => encryptResourceJson(key, {
+                        sessionId,
+                        prompt,
+                        title,
+                        specialistId: specialist?.id ?? run.specialistId,
+                        runId: run.id,
+                        permissionMode,
+                        allowedMarketplaceItemIds,
+                    }),
+                ),
+            );
+            try {
+                const raw = await target.timeout(30_000).emitWithAck('rpc-request', {
+                    method: `${machineId}:specialist-continue`,
+                    params: encryptedParams,
+                });
+                if (typeof raw !== 'string') return { ok: false, error: '宿主机未响应继续指令' };
+                const decoded = (await db.$transaction((tx) =>
+                    lmcAuth.withResourceKey(
+                        tx,
+                        { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, raw),
+                    ),
+                )) as { ok?: boolean; error?: string } | null;
+                return decoded?.ok === true ? { ok: true } : { ok: false, error: decoded?.error || '宿主机续跑失败' };
+            } catch {
+                return { ok: false, error: '宿主机续跑指令超时' };
+            }
+        },
+        stopSpecialistSession: async ({ machineId, sessionId }) => {
+            const machine = await db.machine.findUnique({
+                where: { id: machineId },
+                include: { account: { select: { role: true, enabled: true } } },
+            });
+            if (!machine || !machine.dataEncryptionKey) return { ok: false, error: '目标宿主机不可用' };
+            if (multiAccountEnabled() && (!machine.account?.enabled || machine.account.role !== 'admin')) {
+                return { ok: false, error: '目标宿主机不在主管理员纳管范围' };
+            }
+            let target;
+            try {
+                target = await sharedMachineTarget(machine.accountId, machineId);
+            } catch {
+                return { ok: false, error: '目标执行宿主机当前离线' };
+            }
+            const encryptedParams = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => encryptResourceJson(key, { sessionId }),
+                ),
+            );
+            try {
+                const raw = await target.timeout(15_000).emitWithAck('rpc-request', {
+                    method: `${machineId}:specialist-stop`,
+                    params: encryptedParams,
+                });
+                if (typeof raw !== 'string') return { ok: false, error: '宿主机未响应停止指令' };
+                const decoded = (await db.$transaction((tx) =>
+                    lmcAuth.withResourceKey(
+                        tx,
+                        { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, raw),
+                    ),
+                )) as { ok?: boolean; error?: string } | null;
+                return decoded?.ok === true ? { ok: true } : { ok: false, error: decoded?.error || '停止会话失败' };
+            } catch {
+                return { ok: false, error: '停止会话指令超时' };
+            }
+        },
+        accountExists: async (accountId: string) => {
+            const row = await db.account.findFirst({ where: { id: accountId, enabled: true }, select: { id: true } });
+            return Boolean(row);
+        },
+        onApprovalRequired: async ({ specialist, run, recipientAccountIds }) => {
+            await notifySpecialistApprovalRequired(createUnifiedNotifierDeps(), {
+                runId: run.id,
+                specialistName: specialist.name,
+                specialistRole: specialist.role,
+                inputTitle: run.inputTitle,
+                reason: run.pendingApproval?.reason || '等待负责人确认',
+                proposedAction: run.pendingApproval?.proposedAction || '',
+                recipientAccountIds,
+            });
+        },
+        onRunFinished: async ({ specialist, run, recipientAccountIds }) => {
+            if (run.status !== 'completed' && run.status !== 'failed' && run.status !== 'cancelled') return;
+            await notifySpecialistRunFinished(createUnifiedNotifierDeps(), {
+                runId: run.id,
+                specialistName: specialist?.name || run.specialistName,
+                inputTitle: run.inputTitle,
+                status: run.status,
+                summary: run.summary,
+                error: run.error,
+                recipientAccountIds,
+            });
+        },
+        notifyRealtime: (accountIds: string[]) => notifySpecialistsChanged(accountIds),
+        onAudit: async (actorId, action, detail) => {
+            try {
+                await db.lmcAccessAudit.create({
+                    data: {
+                        actorId,
+                        targetId: typeof detail?.specialistId === 'string' ? detail.specialistId : 'specialists',
+                        kind: 'account',
+                        action,
+                        after: (detail ?? {}) as unknown as Prisma.InputJsonValue,
+                    },
+                });
+            } catch { /* best-effort */ }
+        },
+        log: (message: string) => console.warn(message),
+    });
+    onShutdown('lmc-specialists-scheduler', async () => specialistScheduler.stop());
+    app.addHook('onClose', async () => specialistScheduler.stop());
     dingtalk.reconcileScheduler();
     dingtalkBot.reconcile();
     onShutdown('lmc-dingtalk-bot', async () => dingtalkBot.stop());

@@ -497,6 +497,13 @@ export type Metadata = {
   /** Mission sessions are gated locally before every privileged action. */
   missionId?: string;
   missionGated?: boolean;
+  /** Digital Specialist sessions retain their least-privilege allowlist & permission clamp across every resume. */
+  specialist?: {
+    specialistId: string;
+    runId: string;
+    permissionMode: 'default' | 'read-only';
+    allowedMarketplaceItemIds?: string[];
+  };
   sharedDevice?: boolean;
   /** E2EE-safe opaque project attribution key (HMAC-SHA256 of canonical repo root). */
   projectKey?: string;

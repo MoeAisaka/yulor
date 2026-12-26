@@ -34,7 +34,8 @@ vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: host
 vi.mock('@/components/StyledText', () => ({ Text: host('span') }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/components/ui/tokens', () => ({ lmcColors: () => ({ brandInk: 'blue', brand: 'blue', onBrand: 'white' }) }));
-vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
+vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
+vi.mock('@/text', () => ({ t: (key: string, args?: Record<string, unknown>) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : ''), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn() } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ loaded: true, canViewBriefings: true, displayName: 'Sam' }) }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'test' }) } }));
