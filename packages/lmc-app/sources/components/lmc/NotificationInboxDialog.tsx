@@ -79,6 +79,7 @@ function inboxCopy(zh: boolean) {
                 liaison_reply: '协同回复',
                 liaison_auto_reply: '自动回复',
                 resource_hub_conflict: '资源更新冲突',
+                resource_hub_followup: '交代跟进',
                 specialist_approval: '专员待审批',
                 specialist_completed: '专员已结单',
                 specialist_failed: '专员异常',
@@ -130,6 +131,7 @@ function inboxCopy(zh: boolean) {
                 liaison_reply: 'Colleague reply',
                 liaison_auto_reply: 'Auto-reply',
                 resource_hub_conflict: 'Update conflict',
+                resource_hub_followup: 'Follow-up',
                 specialist_approval: 'Approval needed',
                 specialist_completed: 'Specialist done',
                 specialist_failed: 'Specialist failed',
@@ -171,6 +173,8 @@ function kindIconFor(kind: InboxNotificationKind): React.ComponentProps<typeof I
         case 'liaison_reply':
         case 'liaison_auto_reply':
             return 'people-outline';
+        case 'resource_hub_followup':
+            return 'paper-plane-outline';
         case 'resource_hub_conflict':
             return 'cloud-offline-outline';
         case 'specialist_approval':
@@ -212,6 +216,12 @@ function openInboxTarget(item: InboxNotificationItem, resourceHub: boolean): voi
     if (target.type === 'specialist') {
         void import('./ScheduledRoutinesDialog')
             .then((m) => m.openSpecialistsHub(target.id ?? undefined))
+            .catch(() => {});
+        return;
+    }
+    if (target.type === 'resource_hub') {
+        void import('expo-router')
+            .then(({ router }) => router.push(target.id ? `/resources/${encodeURIComponent(target.id)}` : '/resources'))
             .catch(() => {});
         return;
     }

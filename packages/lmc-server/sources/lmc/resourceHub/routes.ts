@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { AccountRole } from '../access/policy';
+import { AccessError, type AccountRole } from '../access/policy';
 import type { MarketplaceRuntimeIdentity } from '../marketplace/identityToken';
 import { readSessionCookies } from '../sessionCookies';
 import {
@@ -10,7 +10,15 @@ import {
     type PinnedRequestImpl,
     type ResourceHubRemoteRecord,
 } from './client';
-import { readResourceHubConfig, type ResolvedResourceHubConfig } from './config';
+import { isNativeResourceHubEnabled, readResourceHubConfig, type ResolvedResourceHubConfig } from './config';
+import { isWellFormedUtf16, MAX_NATIVE_HTML_BYTES, saveNativeHtmlAsset } from './nativeHtmlAssets';
+import {
+    mapSimpleScopesToPermissions,
+    registerNativeResourceHubRoutes,
+    toViewerContext,
+    type NativeActiveMember,
+} from './nativeRoutes';
+import { nativeResourceHubStore } from './nativeStore';
 import {
     makePublicationId,
     normalizeTargetFilename,
@@ -24,6 +32,7 @@ export interface ResourceHubActor {
     enabled: boolean;
     approvalPending?: boolean;
     displayName: string;
+    executiveBriefing?: boolean;
     tokenKind: string;
     sessionId?: string | null;
     isGroupBot?: boolean;
@@ -36,9 +45,22 @@ export interface ResourceHubRouteDeps {
     loadAccountIdentity: (accountId: string) => Promise<MarketplaceRuntimeIdentity | null>;
     verifySessionOwner: (accountId: string, sessionId: string) => Promise<boolean>;
     readConfig?: () => ResolvedResourceHubConfig | null;
+    nativeEnabled?: () => boolean;
+    listActiveMembers?: () => Promise<NativeActiveMember[]>;
+    onExecutiveFollowUp?: (input: {
+        fromAccountId: string;
+        fromDisplayName: string;
+        toAccountId: string;
+        resourceId: string;
+        resourceName: string;
+        resourceUrl: string;
+        note: string;
+        notifyDingtalk: boolean;
+    }) => Promise<{ inboxDelivered: boolean; dingtalkDelivered: boolean }>;
     requestImpl?: PinnedRequestImpl;
     readSecret?: (serverName: string) => string;
     store?: typeof resourceHubStore;
+    nativeStore?: typeof nativeResourceHubStore;
     now?: () => number;
     onAutoSyncConflict?: (input: {
         accountId: string;
@@ -72,6 +94,9 @@ const PublishBodySchema = z.object({
     project: z.string().trim().min(1).max(40),
     type: z.string().trim().min(1).max(40),
     description: z.string().trim().max(250).default(''),
+    background: z.string().trim().max(600).optional(),
+    conclusion: z.string().trim().max(600).optional(),
+    submittedToExecutive: z.boolean().optional(),
     url: z.string().trim().max(2048).optional(),
     filename: z.string().trim().max(155).optional(),
     htmlBase64: z.string().min(4).max(14 * 1024 * 1024).optional(),
@@ -98,6 +123,9 @@ const UpdateBodySchema = z.object({
     project: z.string().trim().min(1).max(40).optional(),
     type: z.string().trim().min(1).max(40).optional(),
     description: z.string().trim().max(250).optional(),
+    background: z.string().trim().max(600).nullable().optional(),
+    conclusion: z.string().trim().max(600).nullable().optional(),
+    submittedToExecutive: z.boolean().optional(),
     url: z.string().trim().max(2048).optional(),
     filename: z.string().trim().max(155).optional(),
     htmlBase64: z.string().min(4).max(14 * 1024 * 1024).optional(),
@@ -148,6 +176,7 @@ function normalizeHttpUrl(raw: string | undefined): string | null {
         const u = new URL(raw.trim());
         if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
         if (u.username || u.password) return null;
+        if (u.href.length > 2048) return null;
         return u.href;
     } catch {
         return null;
@@ -168,7 +197,7 @@ function normalizeUrlCompareKey(raw: string | undefined): string {
 
 function decodeValidatedHtml(filename: string | undefined, htmlBase64: string | undefined, maxBytes: number): { filename: string; bytes: Buffer; sha256: string } {
     const cleanName = (filename ?? '').trim();
-    if (!SAFE_HTML_FILENAME_RE.test(cleanName)) {
+    if (!SAFE_HTML_FILENAME_RE.test(cleanName) || !isWellFormedUtf16(cleanName)) {
         throw new ResourceHubClientError(400, 'invalid_html_filename', '仅支持有效的 .html / .htm 单文件名称');
     }
     if (typeof htmlBase64 !== 'string' || !htmlBase64.trim()) {
@@ -196,6 +225,13 @@ function decodeValidatedHtml(filename: string | undefined, htmlBase64: string | 
 }
 
 function handleError(reply: FastifyReply, err: unknown) {
+    if (err instanceof AccessError) {
+        return reply.code(err.status).send({
+            error: err.code,
+            message: err.message,
+            ...(err.details ?? {}),
+        });
+    }
     if (err instanceof ResourceHubClientError) {
         return reply.code(err.status).send({
             error: err.code,
@@ -203,8 +239,8 @@ function handleError(reply: FastifyReply, err: unknown) {
             ...(err.detail ?? {}),
         });
     }
-    const message = err instanceof Error && err.message ? err.message : '资源中心操作失败';
-    return reply.code(500).send({ error: 'internal_error', message });
+    console.error('[resourceHub] unexpected error:', err);
+    return reply.code(500).send({ error: 'internal_error', message: '资源中心操作失败，请稍后重试' });
 }
 
 interface IdempotencyEntry {
@@ -215,7 +251,9 @@ interface IdempotencyEntry {
 
 export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHubRouteDeps): void {
     const readConfig = deps.readConfig ?? readResourceHubConfig;
+    const nativeEnabled = deps.nativeEnabled ?? isNativeResourceHubEnabled;
     const store = deps.store ?? resourceHubStore;
+    const nativeStore = deps.nativeStore ?? nativeResourceHubStore;
     const now = deps.now ?? (() => Date.now());
 
     const idempotencyCache = new Map<string, IdempotencyEntry>();
@@ -275,11 +313,15 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         }
     }
 
-    async function authenticate(
+    type AuthResult =
+        | { mode: 'external'; actor: ResourceHubActor; cfg: ResolvedResourceHubConfig; identity: MarketplaceRuntimeIdentity }
+        | { mode: 'native'; actor: ResourceHubActor };
+
+    async function authenticateActorCore(
         req: FastifyRequest,
         reply: FastifyReply,
         opts?: { allowSessionToken?: boolean },
-    ): Promise<{ actor: ResourceHubActor; cfg: ResolvedResourceHubConfig; identity: MarketplaceRuntimeIdentity } | null> {
+    ): Promise<ResourceHubActor | null> {
         const headerOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
         if (headerOrigin && headerOrigin !== deps.origin) {
             reply.code(403).send({ error: 'invalid_origin', message: '请求来源不受信任' });
@@ -317,17 +359,44 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
             reply.code(403).send({ error: 'web_or_device_required', message: '该操作需要本人在 Yulor 界面中确认执行' });
             return null;
         }
+        return actor;
+    }
+
+    async function authenticate(
+        req: FastifyRequest,
+        reply: FastifyReply,
+        opts?: { allowSessionToken?: boolean },
+    ): Promise<AuthResult | null> {
+        const actor = await authenticateActorCore(req, reply, opts);
+        if (!actor) return null;
         const cfg = readConfig();
-        if (!cfg) {
-            reply.code(503).send({ error: 'resource_hub_not_configured', message: '当前站点尚未配置资源中心对接' });
+        if (cfg) {
+            const identity = await deps.loadAccountIdentity(actor.id).catch(() => null);
+            if (!identity) {
+                reply.code(403).send({ error: 'identity_unavailable', message: '无法读取当前账号身份信息' });
+                return null;
+            }
+            return { mode: 'external', actor, cfg, identity };
+        }
+        if (nativeEnabled()) {
+            return { mode: 'native', actor };
+        }
+        reply.code(503).send({ error: 'resource_hub_not_configured', message: '当前站点尚未配置资源中心对接' });
+        return null;
+    }
+
+    async function authenticateNative(
+        req: FastifyRequest,
+        reply: FastifyReply,
+        opts?: { allowSessionToken?: boolean },
+    ): Promise<ResourceHubActor | null> {
+        const actor = await authenticateActorCore(req, reply, opts);
+        if (!actor) return null;
+        if (readConfig() !== null || !nativeEnabled()) {
+            reply.code(503).send({ error: 'native_resource_hub_disabled', message: '当前站点未启用内置原生资源中心' });
             return null;
         }
-        const identity = await deps.loadAccountIdentity(actor.id).catch(() => null);
-        if (!identity) {
-            reply.code(403).send({ error: 'identity_unavailable', message: '无法读取当前账号身份信息' });
-            return null;
-        }
-        return { actor, cfg, identity };
+        return actor;
     }
 
     async function withUploadSlot<T>(accountId: string, run: () => Promise<T>): Promise<T> {
@@ -381,15 +450,22 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
             // Evict failed non-2xx attempts so user can fix and retry with a fresh attempt,
             // except 409 revision_conflict which should also let user retry cleanly.
             idempotencyCache.delete(key);
+            if (err instanceof AccessError) {
+                return {
+                    status: err.status,
+                    body: { error: err.code, message: err.message, ...(err.details ?? {}) },
+                };
+            }
             if (err instanceof ResourceHubClientError) {
                 return {
                     status: err.status,
                     body: { error: err.code, message: err.message, ...(err.detail ?? {}) },
                 };
             }
+            console.error('[resourceHub] idempotent unexpected error:', err);
             return {
                 status: 500,
-                body: { error: 'internal_error', message: err instanceof Error ? err.message : '操作失败' },
+                body: { error: 'internal_error', message: '资源中心操作失败，请稍后重试' },
             };
         });
         idempotencyCache.set(key, {
@@ -401,10 +477,46 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         return reply.code(res.status).send(res.body);
     }
 
+    // Mount built-in pure-MIT native Resource Center endpoints (library, preview, download, topics, executive controls, admin settings)
+    registerNativeResourceHubRoutes(app, {
+        authenticateNative,
+        withUploadSlot,
+        withResourceLock,
+        listActiveMembers: deps.listActiveMembers,
+        onExecutiveFollowUp: deps.onExecutiveFollowUp,
+        nativeStore,
+        now,
+    });
+
     // 1. Dynamic Resource Hub configuration & capabilities (projects, types, topics, visibility, SSO)
     app.get('/v1/lmc/resource-hub/config', async (req, reply) => {
         const auth = await authenticate(req, reply);
         if (!auth) return;
+        if (auth.mode === 'native') {
+            try {
+                const viewer = toViewerContext(auth.actor);
+                const lib = nativeStore.getLibraryForViewer(viewer, { includeArchived: false });
+                return reply.send({
+                    enabled: true,
+                    mode: 'native',
+                    name: '资源中心',
+                    nameEn: 'Resource Hub',
+                    webUrl: '/resources',
+                    projects: lib.projects,
+                    types: lib.types,
+                    maxHtmlBytes: MAX_NATIVE_HTML_BYTES,
+                    supportsTopics: true,
+                    topics: lib.topics.map((t) => ({ id: t.id, name: t.name })),
+                    supportsVisibility: true,
+                    ssoEnabled: false,
+                    marketplaceItemId: null,
+                    canManage: auth.actor.role === 'admin',
+                    isExecutive: viewer.isExecutive,
+                });
+            } catch (err) {
+                return handleError(reply, err);
+            }
+        }
         const { cfg, identity } = auth;
         const client = getClient(cfg);
         const [caps, topicsRes] = await Promise.all([
@@ -413,6 +525,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         ]);
         return reply.send({
             enabled: true,
+            mode: 'external',
             name: cfg.name,
             nameEn: cfg.nameEn,
             webUrl: cfg.webUrl,
@@ -468,7 +581,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         if (!parsed.success) {
             return reply.code(400).send({ error: 'invalid_request', message: '查重参数无效' });
         }
-        const { actor, cfg, identity } = auth;
+        const { actor } = auth;
         const input = parsed.data;
         if (input.sessionId) {
             const owns = await deps.verifySessionOwner(actor.id, input.sessionId).catch(() => false);
@@ -532,7 +645,6 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
             }
         }
 
-        const client = getClient(cfg);
         const searchQueries: Array<{ q: string; reason: 'same_url' | 'similar_title' }> = [];
         if (input.url && normalizeHttpUrl(input.url)) {
             searchQueries.push({ q: input.url.trim(), reason: 'same_url' });
@@ -542,6 +654,43 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         }
 
         let upstreamError: string | null = null;
+        if (auth.mode === 'native') {
+            const viewer = toViewerContext(actor);
+            for (const sq of searchQueries) {
+                try {
+                    const items = nativeStore.searchResourcesForViewer(viewer, { q: sq.q, limit: 10 });
+                    for (const r of items) {
+                        const existingLocal = store.findByResourceId(actor.id, r.id);
+                        const isExactUrl = Boolean(targetUrlKey && normalizeUrlCompareKey(r.url) === targetUrlKey);
+                        const reason = matchesMap.get(r.id)?.matchReason ?? (isExactUrl ? 'same_url' : sq.reason);
+                        matchesMap.set(r.id, {
+                            resourceId: r.id,
+                            name: r.name,
+                            project: r.project,
+                            type: r.type,
+                            url: r.url,
+                            owner: r.ownerName,
+                            updated: new Date(r.updatedAt).toISOString().slice(0, 10),
+                            editRevision: r.editRevision,
+                            hosted: r.hosted,
+                            canEdit: r.canEdit,
+                            matchReason: reason,
+                            ...(existingLocal ? { publicationId: existingLocal.id } : {}),
+                        });
+                    }
+                } catch (err) {
+                    console.error('[resourceHub] native check-duplicates error:', err);
+                    upstreamError = '查重服务暂时不可用';
+                }
+            }
+            return reply.send({
+                matches: [...matchesMap.values()].slice(0, 12),
+                ...(upstreamError ? { warning: upstreamError } : {}),
+            });
+        }
+
+        const { cfg, identity } = auth;
+        const client = getClient(cfg);
         for (const sq of searchQueries) {
             try {
                 const res = await client.searchResources(identity, { query: sq.q, limit: 10 });
@@ -584,9 +733,24 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         if (!parsed.success) {
             return reply.code(400).send({ error: 'invalid_request', message: '请检查名称、项目、类型或内容格式' });
         }
-        const { actor, cfg, identity } = auth;
+        const { actor } = auth;
         const input = parsed.data;
-        if (!cfg.projects.includes(input.project) || !cfg.types.includes(input.type)) {
+        let allowedProjects: readonly string[];
+        let allowedTypes: readonly string[];
+        const maxHtmlBytes = auth.mode === 'native' ? MAX_NATIVE_HTML_BYTES : auth.cfg.maxHtmlBytes;
+        try {
+            if (auth.mode === 'native') {
+                const tax = nativeStore.getTaxonomy();
+                allowedProjects = tax.projects;
+                allowedTypes = tax.types;
+            } else {
+                allowedProjects = auth.cfg.projects;
+                allowedTypes = auth.cfg.types;
+            }
+        } catch (err) {
+            return handleError(reply, err);
+        }
+        if (!allowedProjects.includes(input.project) || !allowedTypes.includes(input.type)) {
             return reply.code(400).send({ error: 'invalid_category', message: '所选项目或类型不在资源中心允许列表中' });
         }
         const owns = await deps.verifySessionOwner(actor.id, input.sessionId).catch(() => false);
@@ -598,7 +762,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         let normalizedUrl: string | null = null;
         try {
             if (input.kind === 'hosted_html') {
-                htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, cfg.maxHtmlBytes);
+                htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, maxHtmlBytes);
             } else {
                 normalizedUrl = normalizeHttpUrl(input.url);
                 if (!normalizedUrl) {
@@ -618,6 +782,9 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                 input.project,
                 input.type,
                 input.description,
+                input.background ?? '',
+                input.conclusion ?? '',
+                input.submittedToExecutive === true,
                 normalizedUrl ?? '',
                 htmlPayload?.filename ?? '',
                 htmlPayload?.sha256 ?? '',
@@ -634,8 +801,104 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
 
         return runIdempotent(actor.id, 'publish', input.requestId, fingerprint, reply, () =>
             withUploadSlot(actor.id, async () => {
-                // Fail fast before creating any upstream resource if local persistence is unreadable.
+                // Fail fast before creating any resource if local persistence is unreadable.
                 assertStoreReadable();
+
+                if (auth.mode === 'native') {
+                    nativeStore.assertReadable();
+                    const permMapping = mapSimpleScopesToPermissions(input.readScope, input.downloadScope);
+                    let savedAsset: { assetFile: string; sha256: string; size: number } | undefined;
+                    if (input.kind === 'hosted_html' && htmlPayload) {
+                        savedAsset = saveNativeHtmlAsset(htmlPayload.bytes);
+                    }
+                    const ts = now();
+                    let createdRec;
+                    try {
+                        createdRec = nativeStore.createResource(
+                            {
+                                kind: input.kind,
+                                name: input.name,
+                                project: input.project,
+                                type: input.type,
+                                description: input.description,
+                                background: input.background,
+                                conclusion: input.conclusion,
+                                ownerName: actor.displayName,
+                                url: normalizedUrl ?? undefined,
+                                assetFile: savedAsset?.assetFile,
+                                filename: htmlPayload?.filename,
+                                sha256: savedAsset?.sha256,
+                                size: savedAsset?.size,
+                                accountRequired: input.accountRequired,
+                                lanOnly: input.lanOnly,
+                                source: 'chat',
+                                inheritPermissions: permMapping.inheritPermissions,
+                                permissions: permMapping.permissions,
+                                topicIds: input.topicId ? [input.topicId] : undefined,
+                                submittedToExecutive: input.submittedToExecutive,
+                            },
+                            { ...toViewerContext(actor), displayName: actor.displayName },
+                            ts,
+                        );
+                    } catch (createErr) {
+                        if (savedAsset?.assetFile) {
+                            nativeStore.cleanupAssetIfUnreferenced(savedAsset.assetFile);
+                        }
+                        throw createErr;
+                    }
+                    const targetKey = input.kind === 'hosted_html'
+                        ? (input.sourceAssetId ? `file:${input.sourceAssetId}` : `file_name:${normalizeTargetFilename(htmlPayload?.filename)}`)
+                        : `url:${normalizeUrlCompareKey(normalizedUrl ?? createdRec.url)}`;
+                    const publication = store.upsertPublication({
+                        id: makePublicationId(),
+                        accountId: actor.id,
+                        sessionId: input.sessionId,
+                        messageId: input.messageId,
+                        targetKey,
+                        kind: input.kind,
+                        resourceId: createdRec.id,
+                        resourceUrl: createdRec.url,
+                        name: createdRec.name,
+                        project: createdRec.project,
+                        type: createdRec.type,
+                        description: createdRec.description,
+                        ...(htmlPayload ? { filename: htmlPayload.filename } : {}),
+                        ...(input.sourceAssetId ? { sourceAssetId: input.sourceAssetId } : {}),
+                        ...(savedAsset?.sha256 ? { sha256: savedAsset.sha256 } : {}),
+                        ...(savedAsset?.size !== undefined ? { size: savedAsset.size } : {}),
+                        lastKnownRevision: createdRec.editRevision,
+                        ...(input.accountRequired !== undefined ? { accountRequired: input.accountRequired } : {}),
+                        ...(input.lanOnly !== undefined ? { lanOnly: input.lanOnly } : {}),
+                        ...(input.topicId ? { topicId: input.topicId } : {}),
+                        ...(input.topicId && input.topicName ? { topicName: input.topicName } : {}),
+                        ...(input.readScope ? { readScope: input.readScope } : {}),
+                        ...(input.downloadScope ? { downloadScope: input.downloadScope } : {}),
+                        autoSyncEnabled: input.kind === 'hosted_html' && input.autoSyncEnabled === true,
+                        createdAt: ts,
+                        updatedAt: ts,
+                        lastSyncedAt: ts,
+                        lastSyncStatus: 'ok',
+                        history: [
+                            {
+                                action: 'publish',
+                                at: ts,
+                                revision: createdRec.editRevision,
+                                ...(savedAsset?.sha256 ? { sha256: savedAsset.sha256 } : {}),
+                                messageId: input.messageId,
+                            },
+                        ],
+                    });
+                    return {
+                        status: 200,
+                        body: {
+                            publication,
+                            created: true,
+                            resource: createdRec,
+                        },
+                    };
+                }
+
+                const { cfg, identity } = auth;
                 const client = getClient(cfg);
                 let remote: ResourceHubRemoteRecord;
                 let created = true;
@@ -758,12 +1021,27 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         if (!parsed.success) {
             return reply.code(400).send({ error: 'invalid_request', message: '更新参数无效' });
         }
-        const { actor, cfg, identity } = auth;
+        const { actor } = auth;
         const input = parsed.data;
-        if (input.project && !cfg.projects.includes(input.project)) {
+        let allowedProjects: readonly string[];
+        let allowedTypes: readonly string[];
+        const maxHtmlBytes = auth.mode === 'native' ? MAX_NATIVE_HTML_BYTES : auth.cfg.maxHtmlBytes;
+        try {
+            if (auth.mode === 'native') {
+                const tax = nativeStore.getTaxonomy();
+                allowedProjects = tax.projects;
+                allowedTypes = tax.types;
+            } else {
+                allowedProjects = auth.cfg.projects;
+                allowedTypes = auth.cfg.types;
+            }
+        } catch (err) {
+            return handleError(reply, err);
+        }
+        if (input.project && !allowedProjects.includes(input.project)) {
             return reply.code(400).send({ error: 'invalid_category', message: '项目不在允许列表中' });
         }
-        if (input.type && !cfg.types.includes(input.type)) {
+        if (input.type && !allowedTypes.includes(input.type)) {
             return reply.code(400).send({ error: 'invalid_category', message: '类型不在允许列表中' });
         }
         const owns = await deps.verifySessionOwner(actor.id, input.sessionId).catch(() => false);
@@ -775,7 +1053,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         let normalizedUrl: string | null = null;
         try {
             if (input.kind === 'hosted_html' && input.htmlBase64 !== undefined) {
-                htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, cfg.maxHtmlBytes);
+                htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, maxHtmlBytes);
             } else if (input.kind === 'link' && input.url !== undefined) {
                 normalizedUrl = normalizeHttpUrl(input.url);
                 if (!normalizedUrl) {
@@ -799,6 +1077,9 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                 input.project ?? '',
                 input.type ?? '',
                 input.description ?? '',
+                input.background ?? '',
+                input.conclusion ?? '',
+                input.submittedToExecutive ?? null,
                 normalizedUrl ?? '',
                 htmlPayload?.filename ?? '',
                 htmlPayload?.sha256 ?? '',
@@ -813,11 +1094,11 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
             ]))
             .digest('hex');
 
+        const lockKey = auth.mode === 'native' ? `native:${input.resourceId}` : `${actor.id}:${input.resourceId}`;
         return runIdempotent(actor.id, 'update', input.requestId, fingerprint, reply, () =>
             withUploadSlot(actor.id, () =>
-                withResourceLock(`${actor.id}:${input.resourceId}`, async () => {
+                withResourceLock(lockKey, async () => {
                 assertStoreReadable();
-                const client = getClient(cfg);
                 let existing: ResourceHubPublication | null = null;
                 if (input.publicationId) {
                     const byId = store.findById(actor.id, input.publicationId);
@@ -828,6 +1109,147 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                 } else {
                     existing = store.findByResourceId(actor.id, input.resourceId);
                 }
+
+                if (auth.mode === 'native') {
+                    nativeStore.assertReadable();
+                    const baselineRevision = (input.expectedRevision?.trim() || existing?.lastKnownRevision || '').trim();
+                    const permPatch = (input.readScope !== undefined || input.downloadScope !== undefined)
+                        ? mapSimpleScopesToPermissions(input.readScope, input.downloadScope)
+                        : null;
+                    let savedAsset: { assetFile: string; sha256: string; size: number } | undefined;
+                    if (input.kind === 'hosted_html' && htmlPayload) {
+                        savedAsset = saveNativeHtmlAsset(htmlPayload.bytes);
+                    }
+                    const ts = now();
+                    let updatedRec;
+                    try {
+                        updatedRec = nativeStore.updateResource(
+                            input.resourceId,
+                            {
+                                expectedRevision: baselineRevision,
+                                forceOverwrite: input.forceOverwrite,
+                                ...(input.name !== undefined ? { name: input.name } : {}),
+                                ...(input.project !== undefined ? { project: input.project } : {}),
+                                ...(input.type !== undefined ? { type: input.type } : {}),
+                                ...(input.description !== undefined ? { description: input.description } : {}),
+                                ...(input.background !== undefined ? { background: input.background } : {}),
+                                ...(input.conclusion !== undefined ? { conclusion: input.conclusion } : {}),
+                                ...(input.submittedToExecutive !== undefined ? { submittedToExecutive: input.submittedToExecutive } : {}),
+                                ...(input.kind === 'link' && normalizedUrl ? { url: normalizedUrl } : {}),
+                                ...(savedAsset ? {
+                                    assetFile: savedAsset.assetFile,
+                                    filename: htmlPayload?.filename,
+                                    sha256: savedAsset.sha256,
+                                    size: savedAsset.size,
+                                } : {}),
+                                ...(input.accountRequired !== undefined ? { accountRequired: input.accountRequired } : {}),
+                                ...(input.lanOnly !== undefined ? { lanOnly: input.lanOnly } : {}),
+                                ...(permPatch ? {
+                                    inheritPermissions: permPatch.inheritPermissions,
+                                    ...(permPatch.permissions ? { permissions: permPatch.permissions } : {}),
+                                } : {}),
+                            },
+                            { ...toViewerContext(actor), displayName: actor.displayName },
+                            ts,
+                        );
+                    } catch (updateErr) {
+                        if (savedAsset?.assetFile) {
+                            nativeStore.cleanupAssetIfUnreferenced(savedAsset.assetFile);
+                        }
+                        throw updateErr;
+                    }
+                    if (input.topicId) {
+                        try {
+                            nativeStore.upsertTopicItem(input.topicId, { resourceId: updatedRec.id }, toViewerContext(actor), ts);
+                        } catch {
+                            // Keep updated resource if topic attachment is rejected
+                        }
+                    }
+                    const latest = (existing ? store.findById(actor.id, existing.id) : null)
+                        ?? store.findByResourceId(actor.id, updatedRec.id)
+                        ?? existing;
+                    const targetKey = latest?.targetKey ?? (
+                        input.kind === 'hosted_html'
+                            ? (input.sourceAssetId ? `file:${input.sourceAssetId}` : `file_name:${normalizeTargetFilename(htmlPayload?.filename ?? updatedRec.filename)}`)
+                            : `url:${normalizeUrlCompareKey(normalizedUrl ?? updatedRec.url)}`
+                    );
+                    const publication = store.upsertPublication({
+                        id: latest?.id ?? makePublicationId(),
+                        accountId: actor.id,
+                        sessionId: input.sessionId,
+                        messageId: input.messageId,
+                        targetKey,
+                        kind: input.kind,
+                        resourceId: updatedRec.id,
+                        resourceUrl: updatedRec.url,
+                        name: updatedRec.name,
+                        project: updatedRec.project,
+                        type: updatedRec.type,
+                        description: updatedRec.description,
+                        ...(updatedRec.filename ? { filename: updatedRec.filename } : {}),
+                        ...(input.sourceAssetId || latest?.sourceAssetId ? { sourceAssetId: input.sourceAssetId ?? latest?.sourceAssetId } : {}),
+                        ...(updatedRec.sha256 ? { sha256: updatedRec.sha256 } : {}),
+                        ...(updatedRec.size !== undefined ? { size: updatedRec.size } : {}),
+                        lastKnownRevision: updatedRec.editRevision,
+                        ...(input.accountRequired !== undefined
+                            ? { accountRequired: input.accountRequired }
+                            : latest?.accountRequired !== undefined
+                                ? { accountRequired: latest.accountRequired }
+                                : {}),
+                        ...(input.lanOnly !== undefined
+                            ? { lanOnly: input.lanOnly }
+                            : latest?.lanOnly !== undefined
+                                ? { lanOnly: latest.lanOnly }
+                                : {}),
+                        ...(input.topicId !== undefined
+                            ? (input.topicId ? { topicId: input.topicId } : {})
+                            : latest?.topicId
+                                ? { topicId: latest.topicId }
+                                : {}),
+                        ...(input.topicId !== undefined
+                            ? (input.topicId && input.topicName ? { topicName: input.topicName } : {})
+                            : latest?.topicName
+                                ? { topicName: latest.topicName }
+                                : {}),
+                        ...(input.readScope !== undefined
+                            ? (input.readScope ? { readScope: input.readScope } : {})
+                            : latest?.readScope
+                                ? { readScope: latest.readScope }
+                                : {}),
+                        ...(input.downloadScope !== undefined
+                            ? (input.downloadScope ? { downloadScope: input.downloadScope } : {})
+                            : latest?.downloadScope
+                                ? { downloadScope: latest.downloadScope }
+                                : {}),
+                        autoSyncEnabled: input.kind === 'hosted_html'
+                            ? (input.autoSyncEnabled ?? latest?.autoSyncEnabled ?? false)
+                            : false,
+                        createdAt: latest?.createdAt ?? ts,
+                        updatedAt: ts,
+                        lastSyncedAt: ts,
+                        lastSyncStatus: 'ok',
+                        history: [
+                            {
+                                action: 'update',
+                                at: ts,
+                                revision: updatedRec.editRevision,
+                                ...(updatedRec.sha256 ? { sha256: updatedRec.sha256 } : {}),
+                                messageId: input.messageId,
+                            },
+                            ...(latest?.history ?? []),
+                        ],
+                    });
+                    return {
+                        status: 200,
+                        body: {
+                            publication,
+                            resource: updatedRec,
+                        },
+                    };
+                }
+
+                const { cfg, identity } = auth;
+                const client = getClient(cfg);
 
                 // Always inspect live upstream revision before mutating so concurrent edits are never silently overwritten.
                 const live = await client.getResource(identity, input.resourceId);
@@ -1042,7 +1464,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         if (!parsed.success) {
             return reply.code(400).send({ error: 'invalid_request', message: '自动更新参数无效' });
         }
-        const { actor, cfg, identity } = auth;
+        const { actor } = auth;
         const input = parsed.data;
         if (input.stage !== 'final') {
             return reply.code(400).send({ error: 'draft_not_synced', message: '草稿和预览状态不触发自动更新，仅定稿后同步' });
@@ -1071,14 +1493,16 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
 
         let htmlPayload: { filename: string; bytes: Buffer; sha256: string };
         try {
-            htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, cfg.maxHtmlBytes);
+            const maxHtmlBytes = auth.mode === 'native' ? MAX_NATIVE_HTML_BYTES : auth.cfg.maxHtmlBytes;
+            htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, maxHtmlBytes);
         } catch (err) {
             return handleError(reply, err);
         }
 
+        const lockKey = auth.mode === 'native' ? `native:${initialExisting.resourceId}` : `${actor.id}:${initialExisting.resourceId}`;
         try {
             const res = await withUploadSlot(actor.id, () =>
-                withResourceLock(`${actor.id}:${initialExisting.resourceId}`, async () => {
+                withResourceLock(lockKey, async () => {
                 assertStoreReadable();
                 // Re-read inside the per-resource lock so back-to-back auto-syncs see the latest revision & toggle state.
                 const existing = store.findById(actor.id, input.publicationId);
@@ -1089,7 +1513,6 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                     throw new ResourceHubClientError(403, 'auto_sync_disabled', '该报告未开启定稿自动更新，请由用户在界面手动点击更新');
                 }
 
-                const client = getClient(cfg);
                 const pauseAndAlertConflict = async (liveRev: string): Promise<never> => {
                     store.recordSyncStatus(
                         actor.id,
@@ -1115,6 +1538,81 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                         { liveRevision: liveRev, expectedRevision: existing.lastKnownRevision },
                     );
                 };
+
+                if (auth.mode === 'native') {
+                    nativeStore.assertReadable();
+                    const viewer = toViewerContext(actor);
+                    const found = nativeStore.getResourceForViewer(existing.resourceId, viewer);
+                    if (!found || !found.record.hosted || !found.client.canEdit) {
+                        throw new ResourceHubClientError(404, 'resource_not_found', '目标托管报告不存在或已无编辑权限');
+                    }
+                    if (found.record.archived) {
+                        throw new ResourceHubClientError(409, 'resource_archived', '目标报告已归档，请取消归档后再同步更新');
+                    }
+                    const liveRevision = found.record.editRevision;
+                    if (!liveRevision || !existing.lastKnownRevision || liveRevision !== existing.lastKnownRevision) {
+                        return await pauseAndAlertConflict(liveRevision);
+                    }
+                    if (existing.sha256 && existing.sha256 === htmlPayload.sha256 && !input.name && !input.description) {
+                        return { publication: existing, skipped: true };
+                    }
+                    const savedAsset = saveNativeHtmlAsset(htmlPayload.bytes);
+                    const ts = now();
+                    let updatedRec;
+                    try {
+                        updatedRec = nativeStore.updateResource(
+                            existing.resourceId,
+                            {
+                                expectedRevision: liveRevision,
+                                ...(input.name ? { name: input.name } : {}),
+                                ...(input.description !== undefined ? { description: input.description } : {}),
+                                assetFile: savedAsset.assetFile,
+                                filename: htmlPayload.filename,
+                                sha256: savedAsset.sha256,
+                                size: savedAsset.size,
+                            },
+                            { ...viewer, displayName: actor.displayName },
+                            ts,
+                        );
+                    } catch (updateErr) {
+                        nativeStore.cleanupAssetIfUnreferenced(savedAsset.assetFile);
+                        if (updateErr instanceof AccessError && updateErr.status === 409) {
+                            return await pauseAndAlertConflict('');
+                        }
+                        throw updateErr;
+                    }
+                    const latest = store.findById(actor.id, existing.id) ?? existing;
+                    const updated: ResourceHubPublication = store.upsertPublication({
+                        ...latest,
+                        messageId: input.messageId ?? latest.messageId,
+                        name: updatedRec.name,
+                        description: updatedRec.description,
+                        filename: htmlPayload.filename,
+                        ...(input.sourceAssetId ? { sourceAssetId: input.sourceAssetId } : {}),
+                        sha256: savedAsset.sha256,
+                        size: savedAsset.size,
+                        lastKnownRevision: updatedRec.editRevision,
+                        autoSyncEnabled: latest.autoSyncEnabled,
+                        updatedAt: ts,
+                        lastSyncedAt: ts,
+                        lastSyncStatus: 'ok',
+                        lastSyncNote: undefined,
+                        history: [
+                            {
+                                action: 'auto_sync',
+                                at: ts,
+                                revision: updatedRec.editRevision,
+                                sha256: savedAsset.sha256,
+                                ...(input.messageId ? { messageId: input.messageId } : {}),
+                            },
+                            ...latest.history,
+                        ],
+                    });
+                    return { publication: updated, skipped: false };
+                }
+
+                const { cfg, identity } = auth;
+                const client = getClient(cfg);
 
                 const live = await client.getResource(identity, existing.resourceId);
                 const liveRevision = live.resource.editRevision ?? '';
@@ -1205,6 +1703,44 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         if (!auth) return;
         const parsed = SsoLaunchBodySchema.safeParse(req.body ?? {});
         if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_request', message: '目标链接无效' });
+        }
+        if (auth.mode === 'native') {
+            const target = parsed.data.resourceUrl.trim();
+            if (!target || /[\r\n\x00\\]/.test(target)) {
+                return reply.code(400).send({ error: 'invalid_request', message: '目标链接无效' });
+            }
+            if (target.startsWith('/')) {
+                if (target.startsWith('//')) {
+                    return reply.code(400).send({ error: 'invalid_request', message: '目标链接无效' });
+                }
+                try {
+                    const resolved = new URL(target, deps.origin);
+                    if (
+                        resolved.origin === deps.origin
+                        && resolved.pathname.startsWith('/resources/')
+                        && !resolved.pathname.startsWith('//')
+                    ) {
+                        return reply.send({ launchUrl: `${resolved.pathname}${resolved.search}${resolved.hash}` });
+                    }
+                } catch {
+                    // fall through
+                }
+                return reply.code(400).send({ error: 'invalid_request', message: '目标链接无效' });
+            }
+            try {
+                const u = new URL(target);
+                if (
+                    (u.protocol === 'http:' || u.protocol === 'https:')
+                    && !u.username
+                    && !u.password
+                    && u.origin === deps.origin
+                ) {
+                    return reply.send({ launchUrl: u.href });
+                }
+            } catch {
+                // fall through
+            }
             return reply.code(400).send({ error: 'invalid_request', message: '目标链接无效' });
         }
         try {

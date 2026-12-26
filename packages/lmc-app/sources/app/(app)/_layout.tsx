@@ -113,6 +113,14 @@ export default function RootLayout() {
                 options={{ headerShown: false, headerTitle: '' }}
             />
             <Stack.Screen
+                name="resources/index"
+                options={{ headerShown: false, headerTitle: '' }}
+            />
+            <Stack.Screen
+                name="resources/[id]"
+                options={{ headerShown: false, headerTitle: '' }}
+            />
+            <Stack.Screen
                 name="inbox/index"
                 options={{
                     headerShown: false,

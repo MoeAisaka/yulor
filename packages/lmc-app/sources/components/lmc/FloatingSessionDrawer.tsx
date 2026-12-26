@@ -18,6 +18,7 @@ import { DeviceEngineSessionList } from './DeviceEngineSessionList';
 import { openAutomationHub } from './ScheduledRoutinesDialog';
 import { AutomationHubButton } from './AutomationHubButton';
 import { BriefingsNavButton } from './briefings/BriefingsNavButton';
+import { HubNavButton } from './resourceHub/native/HubNavButton';
 import { NotificationInboxButton, openNotificationInbox } from './NotificationInboxDialog';
 import { openReflectDialog } from './ReflectDialog';
 import { openWiki } from './wiki/WikiDialog';
@@ -199,6 +200,7 @@ export const FloatingSessionDrawer = React.memo(() => {
                                 style={styles.headerAction}
                             />
                             <BriefingsNavButton testID="drawer-briefings-button" size={HEADER_ACTION_SIZE} rowGap={HEADER_ACTION_GAP} style={styles.headerAction} onOpen={close} />
+                            <HubNavButton testID="drawer-resources-button" size={HEADER_ACTION_SIZE} rowGap={HEADER_ACTION_GAP} style={styles.headerAction} onOpen={close} />
                             {/* The account menu holds these two on the web; the native app has no such menu. */}
                             {Platform.OS !== 'web' ? ([['drawer-reflect-button', 'sparkles-outline', t('lmc.workspace.reflectTitle'), openReflectDialog], ['drawer-wiki-button', 'book-outline', 'Yulor Wiki', () => openWiki()]] as const).map(([testID, icon, label, open]) => (
                                 <Pressable

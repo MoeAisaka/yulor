@@ -625,10 +625,15 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         },
     },
     resource_hub_sync: {
-        title: 'Resource Hub Single-Report Auto-Sync (Opt-In Finalized HTML Only)',
-        description: 'Inspect bound Resource Hub publications for the current session (`action="list_bindings"`) and perform an in-place update (`action="auto_sync_html"`) strictly for a single hosted HTML report whose owner explicitly enabled per-report auto-sync in Yulor Web. First-time publishing ALWAYS requires user confirmation via the Web "发布到资源中心" button; drafts/previews (`stage != "final"`) are rejected; online revision conflicts abort safely and alert the owner.',
+        title: 'Yulor Native Resource Hub Search, Read & Opt-In Finalized HTML Sync',
+        description: 'Interact with Yulor\'s built-in Resource Hub: search reports/dashboards/links visible to the current user (`action="search"`), fetch verified metadata & readable plain-text excerpt of a visible report for analysis (`action="read"`), inspect bound publications for the current session (`action="list_bindings"`), or perform an in-place update (`action="auto_sync_html"`) strictly for a hosted HTML report whose owner explicitly enabled per-report auto-sync in Yulor Web. First-time publishing ALWAYS requires user confirmation in Yulor Web; drafts/previews (`stage != "final"`) are rejected.',
         inputSchema: {
-            action: z.enum(['list_bindings', 'auto_sync_html']).describe('Operation: list_bindings (inspect publications bound to this session and their autoSyncEnabled flags) or auto_sync_html (push a finalized HTML file to an opted-in bound publication).'),
+            action: z.enum(['search', 'read', 'list_bindings', 'auto_sync_html']).describe('Operation: search (find visible reports/dashboards in Resource Hub), read (fetch verified report metadata & text excerpt by resource_id), list_bindings (inspect publications bound to this session), or auto_sync_html (push finalized HTML to an opted-in publication).'),
+            query: z.string().max(120).optional().describe('Search keyword for action="search" (title, project, conclusion, owner, or topic).'),
+            project: z.string().max(60).optional().describe('Optional project filter for action="search".'),
+            type: z.string().max(60).optional().describe('Optional resource type filter for action="search".'),
+            limit: z.number().int().min(1).max(50).optional().describe('Max results for action="search" (default 12).'),
+            resource_id: z.string().min(2).max(80).optional().describe('Resource ID returned by search (required for action="read").'),
             publication_id: z.string().min(1).max(80).optional().describe('Bound publication ID from list_bindings (required for auto_sync_html).'),
             file_path: z.string().min(1).max(1024).optional().describe('Absolute path to the finalized UTF-8 single-file .html/.htm report (<=10 MiB, required for auto_sync_html).'),
             stage: z.enum(['final', 'draft', 'preview']).optional().describe('Report stage (must be "final" to sync; drafts and previews are rejected).'),

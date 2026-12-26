@@ -558,4 +558,33 @@ describe('CLI blindMcpProxy serverRelay & tlsPinSha256 + resource_hub_sync tool'
             fs.rmSync(outsideRoot, { recursive: true, force: true });
         }
     });
+
+    it('supports read-only native Resource Hub search and ai-context read while rejecting invalid resource_id', async () => {
+        const calls: Array<{ method: string; path: string }> = [];
+        const port = {
+            sessionId: 'sess-rh-search',
+            marketplaceRequest: async (method: string, reqPath: string) => {
+                calls.push({ method, path: reqPath });
+                if (reqPath.startsWith('/v1/lmc/resource-hub/search')) {
+                    return { resources: [{ id: 'res_abc123', name: 'Q4 Report' }] };
+                }
+                if (reqPath === '/v1/lmc/resource-hub/resources/res_abc123/ai-context') {
+                    return { id: 'res_abc123', textExcerpt: 'Revenue +14%' };
+                }
+                throw new Error(`unexpected ${method} ${reqPath}`);
+            },
+        } as unknown as YulorToolPort;
+        const searchRes = await runResourceHubSync(port, { action: 'search', query: 'Q4', project: 'General', limit: 5 });
+        expect(searchRes.isError).toBe(false);
+        expect(searchRes.text).toContain('res_abc123');
+        expect(calls[0].path).toBe('/v1/lmc/resource-hub/search?q=Q4&project=General&limit=5');
+
+        const badRead = await runResourceHubSync(port, { action: 'read', resource_id: '../etc/passwd' });
+        expect(badRead.isError).toBe(true);
+        expect(calls).toHaveLength(1);
+
+        const okRead = await runResourceHubSync(port, { action: 'read', resource_id: 'res_abc123' });
+        expect(okRead.isError).toBe(false);
+        expect(okRead.text).toContain('Revenue +14%');
+    });
 });

@@ -74,6 +74,7 @@ vi.mock('../YulorLogo', () => ({ YulorLogo: dom('i') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./KnowledgeCrystalModal', () => ({ openKnowledgeCrystal: state.crystal }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: dom('div') }));
+vi.mock('../resourceHub/native/ExecutiveDeck', () => ({ ExecutiveDeck: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-deck', 'data-total': deck.totalVisibleCount, 'data-width': width }) }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: ({ ask, pending, width }: any) => React.createElement('div', { 'data-testid': 'executive-intel', 'data-ready': String(ask === state.ask && pending === null && width > 0) }) }));
 vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
 vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont: state.loadUIFont }));
@@ -143,6 +144,18 @@ describe('ExecutiveLounge', () => {
         await vi.waitFor(() => expect(state.hub).toHaveBeenCalledWith());
         await act(async () => { useBriefingsStore.setState({ overview: overview({ liveSpecialists: [live], issues: [], latestIssue: null }) as any }); });
         expect([$('lounge-live-specialists') !== null, $('lounge-staff')]).toEqual([true, null]);
+    });
+
+    it('puts dashboards and what waits right above the search, and only when the server sends them', async () => {
+        const deck = { enabled: true, pendingReview: [], pinnedDashboards: [], globalPinned: [], recentHighlights: [], unreadSubmittedCount: 0, totalVisibleCount: 3 };
+        await lounge();
+        for (const resourceDeck of [undefined, { ...deck, enabled: false }]) {
+            await act(async () => { useBriefingsStore.setState({ overview: overview({ resourceDeck }) as any }); });
+            expect($('executive-deck')).toBeNull();
+        }
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ resourceDeck: deck }) as any }); });
+        expect($('executive-deck')!.dataset.total).toBe('3');
+        expect($('executive-deck')!.compareDocumentPosition($('executive-intel')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it('has no trace of shared knowledge, and asks for none, unless the server has it', async () => {

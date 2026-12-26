@@ -2,7 +2,7 @@ import { APP_NAME } from '@/brand';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useRouter, usePathname } from 'expo-router';
 import { InteractionPressable as Pressable } from './InteractionPressable';
 import { YulorIcon } from './lmc/YulorIcon';
 import { YulorLogoEasterEgg } from './lmc/YulorLogoEasterEgg';
@@ -14,6 +14,8 @@ import { useAutomationAttention } from './lmc/automationHub';
 import { NavCountBadge, NavDot } from './lmc/NavBadge';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useUnreadInboxCount } from '@/sync/apiInbox';
+import { openResourceCenter } from '@/components/lmc/resourceHub/resourceHubController';
+import { isResourcesPath } from '@/utils/lmc/briefingsViewModel';
 import { useBriefings } from './lmc/briefings/briefingsStore';
 import { openNotificationInbox } from './lmc/NotificationInboxDialog';
 import { SidebarNavRow } from './lmc/SidebarNavRow';
@@ -164,7 +166,8 @@ export const SidebarView = React.memo(() => {
     const [query, setQuery] = React.useState('');
     const router = useRouter();
     const zh = isChineseLanguage(getCurrentLanguage());
-    const { canViewBriefings } = useCurrentLmcAccount();
+    const { canViewBriefings, resourceHub, nativeResourceHub } = useCurrentLmcAccount();
+    const inResources = isResourcesPath(usePathname());
     const { overview } = useBriefings(canViewBriefings);
     const unreadIssue = (overview?.unreadCount ?? 0) > 0;
     const readingRoom = zh ? 'Yulor 阅览室' : 'Yulor Reading Room';
@@ -220,6 +223,16 @@ export const SidebarView = React.memo(() => {
                                     active={inLounge}
                                     dot={unreadIssue ? 'accent' : null}
                                     onPress={() => router.navigate('/briefings')}
+                                />
+                            ) : null}
+                            {resourceHub ? (
+                                <BrandAction
+                                    testID="sidebar-resources-button"
+                                    icon="library-outline"
+                                    label={t('lmc.hub.title')}
+                                    tooltip={t('lmc.hub.title')}
+                                    active={inResources}
+                                    onPress={() => void openResourceCenter(nativeResourceHub)}
                                 />
                             ) : null}
                             <Pressable

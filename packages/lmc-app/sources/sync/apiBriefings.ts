@@ -1,3 +1,4 @@
+import type { ExecutiveResourceDeck } from './apiNativeHub';
 import * as React from 'react';
 import { accountRequest } from './apiAccounts';
 import { getServerUrl } from './serverConfig';
@@ -148,6 +149,8 @@ export interface BriefingsOverviewResponse {
     liveSpecialists?: LiveReadingRoomSpecialist[];
     /** Absent on older servers, `enabled: false` where no knowledge space is connected. */
     sharedKnowledge?: SharedKnowledgeOverview;
+    /** Reports handed in and dashboards kept at hand. Only where the server has its own resource hub. */
+    resourceDeck?: ExecutiveResourceDeck;
 }
 
 export interface BriefingIssueUpsertInput {

@@ -17,6 +17,7 @@ import { openSessionDrawer } from '../sessionDrawerStore';
 import { YulorLogo } from '../YulorLogo';
 import { BriefingPublisherDialog } from './BriefingPublisherDialog';
 import { loadBriefings, useBriefings } from './briefingsStore';
+import { ExecutiveDeck } from '../resourceHub/native/ExecutiveDeck';
 import { ExecutiveIntelPanel } from './ExecutiveIntelPanel';
 import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
 import { KnowledgeCrystalsSection } from './KnowledgeCrystalsSection';
@@ -207,6 +208,8 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                         ) : null}
                     </View>
                 </View>
+
+                {overview.resourceDeck?.enabled ? <ExecutiveDeck deck={overview.resourceDeck} width={width} ask={ask} /> : null}
 
                 <ExecutiveIntelPanel width={width} ask={ask} pending={pending} />
 

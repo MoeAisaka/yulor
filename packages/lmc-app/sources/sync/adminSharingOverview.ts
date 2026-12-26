@@ -35,6 +35,8 @@ export interface AdminSharingOverviewState {
     canUseTeamLiaison: boolean;
     /** True only on servers connected to a resource hub that replies can be published to. */
     resourceHub: boolean;
+    /** The hub is this server's own, with its pages at /resources. */
+    nativeResourceHub: boolean;
     /** True only while an admin has OpenID Connect sign-in switched on. */
     oidcLogin: boolean;
     /** Signed in but waiting for an administrator to assign permissions (server refuses everything else). */
@@ -60,6 +62,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     dingtalkForward: false,
     canUseTeamLiaison: false,
     resourceHub: false,
+    nativeResourceHub: false,
     oidcLogin: false,
     approvalPending: false,
     hasOtherAccounts: false,
@@ -171,6 +174,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             dingtalkForward: meRes.capabilities?.dingtalkForward === true,
             canUseTeamLiaison: meRes.capabilities?.teamLiaison === true && normalizedPolicy?.teamLiaisonEnabled !== false,
             resourceHub: meRes.capabilities?.resourceHub === true,
+            nativeResourceHub: meRes.capabilities?.nativeResourceHub === true,
             oidcLogin: meRes.capabilities?.oidcLogin === true,
             approvalPending: me.role !== 'admin' && me.approvalPending === true,
             hasOtherAccounts,
@@ -310,6 +314,7 @@ export function useCurrentLmcAccount() {
         dingtalkForward: overview.dingtalkForward,
         canUseTeamLiaison: overview.canUseTeamLiaison,
         resourceHub: overview.resourceHub,
+        nativeResourceHub: overview.nativeResourceHub,
         oidcLogin: overview.oidcLogin,
         approvalPending: overview.approvalPending,
         showQuota,

@@ -22,7 +22,7 @@ vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: el('
 vi.mock('@/components/StyledText', () => ({ Text: el('span') }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ canViewBriefings: state.can }) }));
-vi.mock('@/sync/apiLiaison', () => ({ INTEL_SOURCES: ['knowledge', 'briefingsRoutines', 'communityFeedback', 'sharedSessions', 'openWorkDigests', 'specialists'], LIAISON_LIMITS: { intelQuery: 160 }, fetchExecutiveIntelligence: state.fetch }));
+vi.mock('@/sync/apiLiaison', () => ({ INTEL_SOURCES: ['knowledge', 'briefingsRoutines', 'communityFeedback', 'sharedSessions', 'openWorkDigests', 'specialists', 'resources'], LIAISON_LIMITS: { intelQuery: 160 }, fetchExecutiveIntelligence: state.fetch }));
 vi.mock('@/sync/storage', () => ({ storage: { getState: () => ({ sessions: state.sessions, settings: { lockedSessionIds: ['s2'] } }) } }));
 vi.mock('@/text', () => ({ t: (key: string, args?: any) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : '') }));
 vi.mock('@/utils/lmc/briefingsViewModel', () => ({ formatIssueNumber: (number: string) => `No.${number}` }));
@@ -50,6 +50,7 @@ const response = {
         sharedSessions: { label: '', items: [{ sessionId: 's1', ownerAccountId: 'a', ownerName: 'Bo', department: null, active: true, updatedAt: 1 }, { sessionId: 's2', ownerAccountId: 'a', ownerName: 'Bo', department: null, active: false, updatedAt: 1 }] },
         openWorkDigests: { label: '', items: [] },
         specialists: { label: '', items: [{ id: 'sp_a', name: 'Checker', role: 'QA', duty: 'Checks', status: 'active', runs7d: 4, completed7d: 3, pendingApprovals: 0, lastRunAt: 1, lastSummary: null, latestDeliverable: null }] },
+        resources: { label: '', items: [{ id: 'r1', name: 'Checkout review', project: 'Shop', type: 'Report', description: '', conclusion: 'Three steps are enough', ownerName: 'Di', hosted: true, url: '/resources/r1', submittedToExecutive: true, pinnedGlobally: false, updatedAt: 1 }] },
     },
 } as any;
 
@@ -95,7 +96,7 @@ describe('ExecutiveIntelPanel', () => {
         expect(state.fetch.mock.calls[0][0]).toEqual({ q: 'plan', limit: 6 });
         expect($('intel-group-briefingsRoutines')!.textContent).toContain('Disk full');
         expect($('intel-group-openWorkDigests')).toBeNull();
-        expect($('intel-results')!.textContent).toContain('results:7');
+        expect($('intel-results')!.textContent).toContain('results:8');
         expect($('intel-group-specialists')!.textContent).toContain('Checker · QAChecksstatusRunning · weekStats:4,3 · 2m');
     });
 
@@ -134,6 +135,9 @@ describe('ExecutiveIntelPanel', () => {
         expect(state.push.mock.calls.map(([to]) => to)).toEqual([{ pathname: '/briefings/[id]', params: { id: 'b1' } }, { pathname: '/session/[id]', params: { id: 's1' } }]);
         await press('intel-row-f1');
         await vi.waitFor(() => expect(state.feedback).toHaveBeenCalledWith({ initialSegment: 'plaza', initialItemId: 'f1' }));
+        expect($('intel-row-r1')!.textContent).toContain('Three steps are enough');
+        await press('intel-row-r1');
+        expect(state.push).toHaveBeenLastCalledWith({ pathname: '/resources/[id]', params: { id: 'r1' } });
         expect($('intel-row-k1')!.tagName).toBe('DIV');
         expect($('intel-row-s1')!.textContent).toContain('Shared plan');
         expect(host.textContent).not.toContain('Private title');

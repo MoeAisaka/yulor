@@ -1,7 +1,8 @@
 import { Platform } from 'react-native';
+import { router } from 'expo-router';
 import { Modal } from '@/modal';
 import { storage } from '@/sync/storage';
-import { launchResourceHubSso, readSessionResourceHubPublications, setResourceHubAutoSync, type ResourceHubPublication } from '@/sync/apiResourceHub';
+import { launchResourceHubSso, loadResourceHubConfig, readSessionResourceHubPublications, setResourceHubAutoSync, type ResourceHubPublication } from '@/sync/apiResourceHub';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { t } from '@/text';
 import { buildAgentTurnCopyTextByMessageId } from '@/utils/agentTurnCopy';
@@ -10,6 +11,7 @@ import { openExternalUrl } from '@/utils/openExternalUrl';
 import { openDingtalkForwardForMessage } from '../dingtalk/dingtalkForwardController';
 import { showToast } from '../Toast';
 import { ResourceHubPublishDialog } from './ResourceHubPublishDialog';
+import { hubResourceIdOf } from './native/hubModel';
 import { extractHubTargets, htmlTarget, newestSameNameFile, replyIdFor, savedFilesForReply, type HubTarget } from './resourceHubExtract';
 import { forwardTextOf, hubFailure, publicationForTarget, targetOfPublication, type HubDialogRequest } from './resourceHubModel';
 
@@ -83,8 +85,19 @@ export function openResourceHubUpdate(publication: ResourceHubPublication): void
 
 const isWebUrl = (value: unknown): value is string => typeof value === 'string' && /^https?:\/\//i.test(value);
 
+/** The hub's own front page: this app's, or the one the team already runs elsewhere. */
+export async function openResourceCenter(native: boolean): Promise<void> {
+    if (native) { router.navigate('/resources'); return; }
+    await loadResourceHubConfig().then((config) => openHubResource(config.webUrl), () => showToast(t('lmc.resourceHub.openFailed'), 'error'));
+}
+
 /** Opens an entry signed in. The tab opens during the press itself, or browsers would block it. */
 export async function openHubResource(resourceUrl: string): Promise<void> {
+    const own = hubResourceIdOf(resourceUrl, typeof window !== 'undefined' ? window.location?.origin : undefined);
+    if (own) {
+        router.push({ pathname: '/resources/[id]', params: { id: own } });
+        return;
+    }
     const tab = Platform.OS === 'web' && !isTauri() && typeof window !== 'undefined' ? window.open('about:blank', '_blank') : null;
     if (tab) tab.opener = null;
     let url = isWebUrl(resourceUrl) ? resourceUrl : '';

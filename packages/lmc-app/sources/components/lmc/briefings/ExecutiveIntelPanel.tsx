@@ -1,4 +1,4 @@
-/** One search across the six team sources an executive may read, with the results handed on to a chat. */
+/** One search across the seven team sources an executive may read, with the results handed on to a chat. */
 import * as React from 'react';
 import { ActivityIndicator, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -19,7 +19,7 @@ import { isWeb, serif, useLoungePalette, webData, webStyle } from './loungeTheme
 import type { ExecutiveAsk } from './useExecutiveAsk';
 
 export type IntelFilter = 'all' | IntelSource;
-export type IntelRow = { key: string; /** What sort of thing it is, where one source mixes several. */ tag?: string; title: string; detail: string | null; meta: string; open: { kind: 'briefing' | 'session' | 'plaza' | 'feedback' | 'specialist' | 'crystal'; id: string } | null };
+export type IntelRow = { key: string; /** What sort of thing it is, where one source mixes several. */ tag?: string; title: string; detail: string | null; meta: string; open: { kind: 'briefing' | 'session' | 'plaza' | 'feedback' | 'specialist' | 'crystal' | 'resource'; id: string } | null };
 export type IntelGroup = { source: IntelSource; rows: IntelRow[] };
 
 /** Typing pauses this long before a search goes out; the server allows sixty in a quarter of an hour. */
@@ -36,14 +36,15 @@ export function intelSourceLabel(source: IntelSource): string {
         case 'sharedSessions': return t('lmc.intel.sharedSessions');
         case 'openWorkDigests': return t('lmc.intel.openWorkDigests');
         case 'specialists': return t('lmc.specialists.tab');
+        case 'resources': return t('lmc.hub.title');
     }
 }
 
 const line = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(' · ');
 
-/** The six differently shaped answers as one kind of row. Sources with nothing to show are left out. */
+/** The seven differently shaped answers as one kind of row. Sources with nothing to show are left out. */
 export function intelGroups(response: ExecutiveIntelResponse, sessionTitle: (id: string) => string | null, now: number): IntelGroup[] {
-    const { knowledge, briefingsRoutines, communityFeedback, sharedSessions, openWorkDigests, specialists } = response.sources;
+    const { knowledge, briefingsRoutines, communityFeedback, sharedSessions, openWorkDigests, specialists, resources } = response.sources;
     const ago = (at: number | null) => (at ? formatRelativeShort(at, now) : null);
     const rows: Record<IntelSource, IntelRow[]> = {
         knowledge: (knowledge?.items ?? []).map((item): IntelRow => (item.kind === 'crystal' ? {
@@ -77,6 +78,10 @@ export function intelGroups(response: ExecutiveIntelResponse, sessionTitle: (id:
         specialists: (specialists?.items ?? []).map((item) => ({
             key: item.id, title: `${item.name} · ${item.role}`, detail: item.lastSummary || item.duty || null,
             meta: line(liveStatusLabel(item.status), t('lmc.specialists.weekStats', { runs: item.runs7d, done: item.completed7d }), item.latestDeliverable?.label, ago(item.lastRunAt)), open: { kind: 'specialist', id: item.id },
+        })),
+        resources: (resources?.items ?? []).map((item) => ({
+            key: item.id, title: item.name, detail: item.conclusion || item.description || null,
+            meta: line(item.project, item.type, item.ownerName, ago(item.updatedAt)), open: { kind: 'resource', id: item.id },
         })),
     };
     return INTEL_SOURCES.map((source) => ({ source, rows: rows[source] })).filter((group) => group.rows.length > 0);
@@ -165,6 +170,7 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
         if (target.kind === 'crystal') void import('./KnowledgeCrystalModal').then((m) => m.openKnowledgeCrystalHit({ id: target.id, title }, ask)).catch(() => {});
         else if (target.kind === 'briefing') router.push({ pathname: '/briefings/[id]', params: { id: target.id } });
         else if (target.kind === 'specialist') void import('../ScheduledRoutinesDialog').then((m) => m.openSpecialistsHub()).catch(() => {});
+        else if (target.kind === 'resource') router.push({ pathname: '/resources/[id]', params: { id: target.id } });
         else if (target.kind === 'session') router.push({ pathname: '/session/[id]', params: { id: target.id } });
         else void import('../FeedbackDialog').then((m) => m.openFeedback({ initialSegment: target.kind === 'plaza' ? 'plaza' : 'feedback', initialItemId: target.id })).catch(() => {});
     };

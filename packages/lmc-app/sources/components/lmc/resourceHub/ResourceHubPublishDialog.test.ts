@@ -8,7 +8,7 @@ const state = vi.hoisted(() => ({
     account: { resourceHub: true, dingtalkForward: true } as any,
     store: { sessions: { s1: { id: 's1', customName: 'Checkout' } }, sessionMessages: { s1: { messages: [] } } } as any,
     show: vi.fn((_config: any) => 'modal-1'),
-    hide: vi.fn(),
+    hide: vi.fn(), routerPush: vi.fn(),
     toast: vi.fn(),
     forward: vi.fn(),
     openUrl: vi.fn(),
@@ -43,6 +43,7 @@ vi.mock('../missionUi', () => ({
 }));
 vi.mock('../dingtalk/dingtalkForwardController', () => ({ openDingtalkForwardForMessage: state.forward }));
 vi.mock('./ResourceHubPublishDialog', () => ({ ResourceHubPublishDialog: () => null }));
+vi.mock('expo-router', () => ({ router: { push: state.routerPush, navigate: state.routerPush } }));
 vi.mock('@/modal', () => ({ Modal: { show: state.show, hide: state.hide } }));
 vi.mock('@/text', () => ({ t: (key: string, params?: any) => key.replace('lmc.resourceHub.', '') + (params ? `:${Object.values(params).join(',')}` : ''), isChineseLanguage: () => false, getDateLocale: () => 'en-US' }));
 vi.mock('@/sync/storage', () => ({ storage: Object.assign((select: any) => select(state.store), { getState: () => state.store }) }));
@@ -123,6 +124,20 @@ describe('publish dialog', () => {
         expect(body.requestId.length).toBeGreaterThanOrEqual(8);
         expect(body).not.toHaveProperty('readScope');
         expect(onClose).toHaveBeenCalled();
+    });
+
+    it('asks for a conclusion and offers to submit it only where this server keeps the entries', async () => {
+        await open();
+        expect([$('resource-hub-conclusion'), $('resource-hub-submit-executive')]).toEqual([null, null]);
+        act(() => root.unmount());
+        root = createRoot(host);
+        resetResourceHubStoreForTests();
+        state.replies['/config'] = { ...config, mode: 'native' };
+        await open();
+        await type('resource-hub-conclusion', 'Three steps are enough');
+        await press('resource-hub-submit-executive');
+        await press('resource-hub-submit');
+        expect(sent('/publish')[0]).toMatchObject({ conclusion: 'Three steps are enough', submittedToExecutive: true });
     });
 
     it('stops once for entries it had not shown yet, and takes one over in place', async () => {
@@ -270,6 +285,14 @@ describe('under a reply', () => {
         have(pub({ kind: 'link', targetKey: 'url:https://docs.test/a' }));
         await receipts();
         expect($('resource-hub-receipt-auto-sync')).toBeNull();
+    });
+
+    it('opens its own entries inside the app, without a sign-in link', async () => {
+        const opened = vi.fn();
+        vi.stubGlobal('open', opened);
+        await openHubResource('/resources/r1');
+        expect(state.routerPush).toHaveBeenCalledWith({ pathname: '/resources/[id]', params: { id: 'r1' } });
+        expect([opened.mock.calls.length, sent('/sso-launch').length]).toEqual([0, 0]);
     });
 
     it('opens the entry itself when signing in is not possible', async () => {

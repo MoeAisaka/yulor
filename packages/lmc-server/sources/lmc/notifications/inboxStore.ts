@@ -25,6 +25,7 @@ export const INBOX_NOTIFICATION_KINDS = [
     'liaison_reply',
     'liaison_auto_reply',
     'resource_hub_conflict',
+    'resource_hub_followup',
     'specialist_approval',
     'specialist_completed',
     'specialist_failed',
@@ -32,7 +33,7 @@ export const INBOX_NOTIFICATION_KINDS = [
 
 export type InboxNotificationKind = (typeof INBOX_NOTIFICATION_KINDS)[number];
 
-export const INBOX_TARGET_TYPES = ['feedback', 'plaza', 'marketplace', 'workshop', 'honors', 'liaison', 'session', 'specialist'] as const;
+export const INBOX_TARGET_TYPES = ['feedback', 'plaza', 'marketplace', 'workshop', 'honors', 'liaison', 'session', 'specialist', 'resource_hub'] as const;
 export type InboxTargetType = (typeof INBOX_TARGET_TYPES)[number];
 
 export interface InboxNotificationTarget {

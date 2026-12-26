@@ -17,6 +17,11 @@ export function isBriefingsPath(pathname: string | null | undefined): boolean {
     return /^\/briefings(?:\/|$)/.test(pathname ?? '');
 }
 
+/** The resource center and its entries. */
+export function isResourcesPath(pathname: string | null | undefined): boolean {
+    return /^\/resources(?:\/|$)/.test(pathname ?? '');
+}
+
 /** Null until the account is known, so nobody lands on the wrong page and is moved again. */
 export function resolveLandingRoute(input: { ready: boolean; accountLoaded: boolean; executiveBriefing: boolean; waitedOut?: boolean }): '/briefings' | '/new' | null {
     if (!input.ready) return null;

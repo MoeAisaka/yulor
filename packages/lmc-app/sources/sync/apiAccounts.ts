@@ -138,7 +138,7 @@ export type LmcAccount = {
     extraClusterPoolIds?: string[];
     effectiveMultiPoolMode?: ClusterMultiPoolMode;
 };
-export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true; dingtalkForward?: true; oidcLogin?: true; teamLiaison?: true; resourceHub?: true } };
+export type AccountCapabilities = { account: LmcAccount; capabilities: { version: number; fileSharing: boolean; sessionSharing: boolean; sharedExecution: boolean; deviceSharing?: boolean; modelIdentity?: 'device'; dingtalkLogin?: true; dingtalkForward?: true; oidcLogin?: true; teamLiaison?: true; resourceHub?: true; nativeResourceHub?: true } };
 export type OnboardingMachineGrantPreset = { machineId: string; actions: OnboardingMachineAction[] };
 export type OnboardingPreset = {
     machines: OnboardingMachineGrantPreset[];

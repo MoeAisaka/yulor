@@ -11,10 +11,11 @@ import { getAvatarUrl, getDisplayName } from '@/sync/profile';
 import { useProfile } from '@/sync/storage';
 import { useYulorTier } from '@/sync/useYulorTier';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
-import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
+import { isBriefingsPath, isResourcesPath } from '@/utils/lmc/briefingsViewModel';
 import { isNewTabGesture, NEW_SESSION_PATH, openInNewTab } from '@/utils/lmc/openInNewTab';
 import { openAccountMenu } from './AccountMenu';
 import { AutomationCrewPopover, CREW_POPOVER_REPLACES_TOOLTIP } from './AutomationCrewPopover';
+import { openResourceCenter } from './resourceHub/resourceHubController';
 import { useAutomationAttention } from './automationHub';
 import { useBriefings } from './briefings/briefingsStore';
 import { DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './desktopShell';
@@ -78,7 +79,9 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
     const railRef = React.useRef<View>(null);
     useInert(railRef, !visible);
     const router = useRouter();
-    const onBriefings = isBriefingsPath(usePathname());
+    const pathname = usePathname();
+    const onBriefings = isBriefingsPath(pathname);
+    const onResources = isResourcesPath(pathname);
     const { setCollapsed } = useSidebarCollapse();
     const account = useCurrentLmcAccount();
     const { overview } = useBriefings(account.canViewBriefings);
@@ -103,7 +106,7 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
         const ro = new ResizeObserver(measureMiddle);
         ro.observe(el);
         return () => ro.disconnect();
-    }, [visible, account.canViewBriefings, measureMiddle]);
+    }, [visible, account.canViewBriefings, account.resourceHub, measureMiddle]);
     const expand = React.useCallback(() => setCollapsed(false), [setCollapsed]);
 
     const search = React.useCallback(() => {
@@ -175,6 +178,7 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
                             {unreadIssue ? <NavDot testID="rail-briefings-unread" tone="accent" /> : null}
                         </RailButton>
                     ) : null}
+                    {account.resourceHub ? <RailButton testID="rail-resources-button" icon="library-outline" active={onResources} label={t('lmc.hub.title')} onPress={() => void openResourceCenter(account.nativeResourceHub)} /> : null}
                     <AutomationCrewPopover placement="right" enabled={visible}>
                         <RailButton testID="rail-automation-button" icon="rocket-outline" label={automation.label} tooltip={CREW_POPOVER_REPLACES_TOOLTIP ? null : undefined} onPress={() => openAutomationHub()}>
                             {automation.count > 0

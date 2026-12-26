@@ -1,0 +1,53 @@
+import * as React from 'react';
+import { ActivityIndicator, View } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
+import { useRouter } from 'expo-router';
+import { fetchHubResource, findHubResource, loadHubLibrary, useNativeHubStore } from '@/sync/apiNativeHub';
+import type { ResourceHubError } from '@/sync/apiResourceHub';
+import { t } from '@/text';
+import { Notice } from '../../briefings/ExecutiveLounge';
+import { isWeb, useLoungePalette, useLoungeSerifFont } from '../../briefings/loungeTheme';
+import { useExecutiveAsk } from '../../briefings/useExecutiveAsk';
+import { useHubAsk } from './hubActions';
+import { EVERYTHING, filterHubResources, hubDays } from './hubModel';
+import { openHubEditor } from './hubDialogs';
+import { HubDetailsSheet } from './HubInspector';
+import { HubReader } from './HubReader';
+
+export const HubEntryPage = React.memo(function HubEntryPage({ id }: { id: string }) {
+    const c = useLoungePalette();
+    useLoungeSerifFont();
+    const router = useRouter();
+    const focused = useIsFocused();
+    const state = useNativeHubStore();
+    const [fetched, setFetched] = React.useState<{ id: string; failed: 'gone' | 'network' | null } | null>(null);
+    const [attempt, setAttempt] = React.useState(0);
+    const [details, setDetails] = React.useState(false);
+    const { ask } = useExecutiveAsk();
+    const { busy, askAbout } = useHubAsk(ask);
+    React.useEffect(() => {
+        let live = true;
+        setFetched(null);
+        // The list first: an entry is put into it, and the arrows walk through it.
+        void loadHubLibrary().then(() => fetchHubResource(id)).then(
+            () => { if (live) setFetched({ id, failed: null }); },
+            (error: ResourceHubError) => { if (live) setFetched({ id, failed: error?.status === 0 || error?.status >= 500 ? 'network' : 'gone' }); },
+        );
+        return () => { live = false; };
+    }, [id, attempt]);
+    const resource = findHubResource(state, id);
+    const list = React.useMemo(() => hubDays(filterHubResources(state.library?.resources ?? [], EVERYTHING, null)).flatMap((day) => day.items), [state.library]);
+    const close = () => { if (router.canGoBack()) router.back(); else router.replace('/resources'); };
+
+    if (!resource && fetched?.id === id && fetched.failed === 'gone') return <Notice title={t('lmc.hub.goneTitle')} body={t('lmc.hub.gone')} action={t('lmc.hub.title')} onPress={() => router.replace('/resources')} />;
+    if (!resource && fetched?.id === id && fetched.failed === 'network') return <Notice title={t('lmc.hub.unreachable')} body={t('lmc.hub.unreachableBody')} action={t('common.retry')} onPress={() => setAttempt((count) => count + 1)} />;
+    return (
+        <View testID="hub-entry" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.canvas }}>
+            {/* Another screen on top must not find the reader still covering the window. */}
+            {resource && focused
+                ? <HubReader resource={resource} list={list} asking={busy === resource.id} onAsk={() => void askAbout(resource)} onTurn={(next) => router.setParams({ id: next.id })} onDetails={() => setDetails(true)} onClose={close} />
+                : <ActivityIndicator color={c.sub} />}
+            {resource && focused && details ? <HubDetailsSheet resource={resource} asking={busy === resource.id} onAsk={() => void askAbout(resource)} onRead={() => setDetails(false)} onEdit={isWeb && resource.canEdit ? () => openHubEditor(resource) : null} onClose={() => setDetails(false)} /> : null}
+        </View>
+    );
+});

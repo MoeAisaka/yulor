@@ -18,6 +18,7 @@ import {
 } from './store';
 
 import type { LiveReadingRoomSpecialist } from '../specialists/types';
+import type { ExecutiveResourceDeck } from '../resourceHub/nativeStore';
 import {
     SHARED_KNOWLEDGE_UNIT_TYPES,
     type SharedKnowledgeOverview,
@@ -39,6 +40,7 @@ export interface BriefingRouteDeps {
         limit?: number;
         forceRefresh?: boolean;
     }) => Promise<SharedKnowledgeQueryResult>;
+    getExecutiveResourceDeck?: (viewer: { accountId: string; role: AccountRole; isExecutive: boolean }) => Promise<ExecutiveResourceDeck>;
 }
 
 interface BriefingActor {
@@ -202,9 +204,18 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             const latestPublished = issues.find((it) => it.status === 'published') ?? issues[0] ?? null;
             const unreadCount = briefingStore.countUnread(actor.id, actor.canManage);
             const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
-            const sharedKnowledge = deps.getSharedKnowledgeOverview
-                ? await deps.getSharedKnowledgeOverview().catch(() => EMPTY_SHARED_KNOWLEDGE_OVERVIEW)
-                : EMPTY_SHARED_KNOWLEDGE_OVERVIEW;
+            const [sharedKnowledge, resourceDeck] = await Promise.all([
+                deps.getSharedKnowledgeOverview
+                    ? deps.getSharedKnowledgeOverview().catch(() => EMPTY_SHARED_KNOWLEDGE_OVERVIEW)
+                    : Promise.resolve(EMPTY_SHARED_KNOWLEDGE_OVERVIEW),
+                deps.getExecutiveResourceDeck
+                    ? deps.getExecutiveResourceDeck({
+                        accountId: actor.id,
+                        role: actor.role,
+                        isExecutive: actor.canView,
+                    }).catch(() => undefined)
+                    : Promise.resolve(undefined),
+            ]);
             return {
                 canView: actor.canView,
                 canManage: actor.canManage,
@@ -214,6 +225,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 issues,
                 liveSpecialists,
                 sharedKnowledge,
+                ...(resourceDeck ? { resourceDeck } : {}),
             };
         });
 

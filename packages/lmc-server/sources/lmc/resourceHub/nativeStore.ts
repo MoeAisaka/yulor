@@ -1,0 +1,1960 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+import { AccessError, type AccountRole } from '../access/policy';
+import { SAFE_NATIVE_HTML_ASSET_RE, unlinkNativeHtmlAsset } from './nativeHtmlAssets';
+
+const NATIVE_STORE_FILE_NAME = 'lmc-native-resource-hub.json';
+export const NATIVE_MAX_RESOURCES = 2000;
+export const NATIVE_MAX_TOPICS = 200;
+export const NATIVE_MAX_GROUPS = 64;
+export const NATIVE_MAX_DEFAULT_POLICIES = 128;
+export const NATIVE_MAX_EXECUTIVE_PINS = 12;
+export const NATIVE_MAX_FAVORITES_PER_ACCOUNT = 500;
+export const NATIVE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,79}$/;
+
+export const DEFAULT_NATIVE_PROJECTS = ['General'] as const;
+export const DEFAULT_NATIVE_TYPES = ['Report', 'Dashboard', 'Tool', 'Link'] as const;
+
+export const ResourceReadModeSchema = z.enum(['all', 'selected', 'private']);
+export const ResourceDownloadModeSchema = z.enum(['readers', 'selected', 'private']);
+export type ResourceReadMode = z.infer<typeof ResourceReadModeSchema>;
+export type ResourceDownloadMode = z.infer<typeof ResourceDownloadModeSchema>;
+
+export const ResourcePermissionsSchema = z.object({
+    read: ResourceReadModeSchema,
+    download: ResourceDownloadModeSchema,
+    readers: z.array(z.string().trim().min(1).max(191)).max(100).default([]),
+    downloaders: z.array(z.string().trim().min(1).max(191)).max(100).default([]),
+    readGroups: z.array(z.string().trim().min(1).max(80)).max(64).default([]),
+    downloadGroups: z.array(z.string().trim().min(1).max(80)).max(64).default([]),
+}).strict();
+export type ResourcePermissions = z.infer<typeof ResourcePermissionsSchema>;
+
+export const SYSTEM_DEFAULT_PERMISSIONS: ResourcePermissions = {
+    read: 'all',
+    download: 'readers',
+    readers: [],
+    downloaders: [],
+    readGroups: [],
+    downloadGroups: [],
+};
+
+const AccessGroupSchema = z.object({
+    id: z.string().regex(NATIVE_ID_RE),
+    name: z.string().trim().min(1).max(60),
+    memberIds: z.array(z.string().trim().min(1).max(191)).max(500).default([]),
+    updatedAt: z.number().int().nonnegative(),
+}).strict();
+export type NativeAccessGroup = z.infer<typeof AccessGroupSchema>;
+
+const DefaultPolicySchema = z.object({
+    id: z.string().regex(NATIVE_ID_RE),
+    project: z.string().trim().min(1).max(60).optional(),
+    type: z.string().trim().min(1).max(60).optional(),
+    permissions: ResourcePermissionsSchema,
+    updatedAt: z.number().int().nonnegative(),
+    updatedBy: z.string().trim().min(1).max(191),
+}).strict();
+export type NativeDefaultPolicy = z.infer<typeof DefaultPolicySchema>;
+
+const NativeResourceRecordSchema = z.object({
+    id: z.string().regex(NATIVE_ID_RE),
+    kind: z.enum(['hosted_html', 'link']),
+    name: z.string().trim().min(1).max(120),
+    project: z.string().trim().min(1).max(60),
+    type: z.string().trim().min(1).max(60),
+    description: z.string().max(400).default(''),
+    background: z.string().max(600).optional(),
+    conclusion: z.string().max(600).optional(),
+    provenance: z.string().max(240).optional(),
+    sentAt: z.string().max(40).optional(),
+    ownerName: z.string().max(80).default(''),
+    audiences: z.array(z.string().trim().min(1).max(40)).max(12).default([]),
+    url: z.string().max(2048).default(''),
+    hosted: z.boolean(),
+    assetFile: z.string().regex(SAFE_NATIVE_HTML_ASSET_RE).optional(),
+    filename: z.string().max(180).optional(),
+    sha256: z.string().max(64).optional(),
+    size: z.number().int().nonnegative().optional(),
+    entryAnchor: z.string().max(120).optional(),
+    accountRequired: z.enum(['', '是', '否']).optional(),
+    lanOnly: z.enum(['', '是', '否']).optional(),
+    source: z.enum(['native', 'chat', 'imported', 'catalog']).default('native'),
+    createdBy: z.string().trim().min(1).max(191),
+    createdByName: z.string().max(80).default(''),
+    createdAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+    updatedBy: z.string().trim().min(1).max(191),
+    editRevision: z.string().min(4).max(128),
+    archived: z.boolean().default(false),
+    archivedAt: z.number().int().nonnegative().optional(),
+    archivedBy: z.string().max(191).optional(),
+    archivedByName: z.string().max(80).optional(),
+    inheritPermissions: z.boolean().default(true),
+    permissions: ResourcePermissionsSchema.optional(),
+    submittedToExecutive: z.boolean().default(false),
+    submittedToExecutiveAt: z.number().int().nonnegative().optional(),
+    submittedToExecutiveBy: z.string().max(191).optional(),
+    submittedToExecutiveByName: z.string().max(80).optional(),
+    pinnedGlobally: z.boolean().default(false),
+    pinnedGloballyAt: z.number().int().nonnegative().optional(),
+    pinnedGloballyBy: z.string().max(191).optional(),
+}).strict();
+export type NativeResourceRecord = z.infer<typeof NativeResourceRecordSchema>;
+
+const TopicItemSchema = z.object({
+    resourceId: z.string().regex(NATIVE_ID_RE),
+    day: z.string().trim().max(32).default(''),
+    stage: z.string().trim().max(48).optional(),
+    addedBy: z.string().trim().min(1).max(191),
+    addedAt: z.number().int().nonnegative(),
+}).strict();
+export type NativeTopicItem = z.infer<typeof TopicItemSchema>;
+
+const NativeTopicRecordSchema = z.object({
+    id: z.string().regex(NATIVE_ID_RE),
+    name: z.string().trim().min(1).max(80),
+    note: z.string().max(400).default(''),
+    leadResourceId: z.string().regex(NATIVE_ID_RE).optional(),
+    items: z.array(TopicItemSchema).max(200).default([]),
+    createdBy: z.string().trim().min(1).max(191),
+    createdByName: z.string().max(80).default(''),
+    createdAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+}).strict();
+export type NativeTopicRecord = z.infer<typeof NativeTopicRecordSchema>;
+
+const ViewReceiptSchema = z.object({
+    lastReadAt: z.number().int().nonnegative(),
+    openCount: z.number().int().min(1),
+}).strict();
+export type NativeViewReceipt = z.infer<typeof ViewReceiptSchema>;
+
+interface PersistedNativeResourceHubState {
+    schemaVersion: 1;
+    settings: {
+        projects: string[];
+        types: string[];
+        accessGroups: NativeAccessGroup[];
+        defaultPolicies: NativeDefaultPolicy[];
+    };
+    resources: NativeResourceRecord[];
+    topics: NativeTopicRecord[];
+    favoritesByAccount: Record<string, string[]>;
+    executivePinsByAccount: Record<string, string[]>;
+    likesByResource: Record<string, Record<string, number>>;
+    viewsByResource: Record<string, Record<string, NativeViewReceipt>>;
+}
+
+export interface NativeViewerContext {
+    accountId: string;
+    role: AccountRole;
+    isExecutive: boolean;
+}
+
+export interface ClientNativeResource {
+    id: string;
+    kind: 'hosted_html' | 'link';
+    name: string;
+    project: string;
+    type: string;
+    description: string;
+    background?: string;
+    conclusion?: string;
+    provenance?: string;
+    sentAt?: string;
+    ownerName: string;
+    audiences: string[];
+    url: string;
+    previewPath?: string;
+    downloadPath?: string;
+    hosted: boolean;
+    filename?: string;
+    sha256?: string;
+    size?: number;
+    entryAnchor?: string;
+    accountRequired?: '' | '是' | '否';
+    lanOnly?: '' | '是' | '否';
+    source: 'native' | 'chat' | 'imported' | 'catalog';
+    createdBy: string;
+    createdByName: string;
+    createdAt: number;
+    updatedAt: number;
+    editRevision: string;
+    archived: boolean;
+    archivedAt?: number;
+    archivedByName?: string;
+    submittedToExecutive: boolean;
+    submittedToExecutiveAt?: number;
+    submittedToExecutiveByName?: string;
+    pinnedGlobally: boolean;
+    pinnedGloballyAt?: number;
+    restricted: boolean;
+    canDownload: boolean;
+    canEdit: boolean;
+    canDelete: boolean;
+    canExecutiveControl: boolean;
+    favorite: boolean;
+    executivePinned: boolean;
+    likedByMe: boolean;
+    likeCount: number;
+    readByMe: boolean;
+    lastReadAt: number | null;
+    viewCount: number;
+    topicIds: string[];
+    inheritPermissions?: boolean;
+    permissions?: ResourcePermissions;
+    sharedMembers?: Array<{ id: string; displayName: string }>;
+    likers?: Array<{ id: string; displayName: string; likedAt: number }>;
+    readers?: Array<{ id: string; displayName: string; lastReadAt: number; openCount: number }>;
+}
+
+export interface ClientNativeTopic {
+    id: string;
+    name: string;
+    note: string;
+    leadResourceId?: string;
+    items: Array<{
+        resourceId: string;
+        day: string;
+        stage?: string;
+        addedBy: string;
+        addedAt: number;
+        canRemove: boolean;
+    }>;
+    createdBy: string;
+    createdByName: string;
+    createdAt: number;
+    updatedAt: number;
+    canManage: boolean;
+}
+
+export interface ExecutiveResourceDeck {
+    enabled: boolean;
+    pendingReview: ClientNativeResource[];
+    pinnedDashboards: ClientNativeResource[];
+    globalPinned: ClientNativeResource[];
+    recentHighlights: ClientNativeResource[];
+    unreadSubmittedCount: number;
+    totalVisibleCount: number;
+}
+
+let cache: { filePath: string; state: PersistedNativeResourceHubState } | null = null;
+
+export function makeNativeRevision(ts: number): string {
+    return `${ts}-${randomBytes(4).toString('hex')}`;
+}
+
+export function makeNativeResourceId(): string {
+    return `res_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+}
+
+export function makeNativeTopicId(): string {
+    return `top_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+}
+
+export function makeNativeGroupId(): string {
+    return `grp_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+}
+
+export function makeNativePolicyId(): string {
+    return `pol_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+}
+
+function storePath(): string {
+    const custom = process.env.LMC_NATIVE_RESOURCE_HUB_PATH?.trim();
+    if (custom) return path.resolve(custom);
+    const dataDir = process.env.DATA_DIR?.trim() || process.env.LMC_DATA_DIR?.trim() || './data';
+    return path.resolve(dataDir, NATIVE_STORE_FILE_NAME);
+}
+
+function createEmptyState(): PersistedNativeResourceHubState {
+    return {
+        schemaVersion: 1,
+        settings: {
+            projects: [...DEFAULT_NATIVE_PROJECTS],
+            types: [...DEFAULT_NATIVE_TYPES],
+            accessGroups: [],
+            defaultPolicies: [],
+        },
+        resources: [],
+        topics: [],
+        favoritesByAccount: {},
+        executivePinsByAccount: {},
+        likesByResource: {},
+        viewsByResource: {},
+    };
+}
+
+function normalizeStringList(raw: unknown, maxItems: number, maxLen: number, fallback: readonly string[]): string[] {
+    if (!Array.isArray(raw)) return [...fallback];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim().slice(0, maxLen);
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= maxItems) break;
+    }
+    return out.length > 0 ? out : [...fallback];
+}
+
+function canonicalizeStoredGroupRefs(
+    permissions: ResourcePermissions | undefined,
+    groups: readonly NativeAccessGroup[],
+): void {
+    if (!permissions) return;
+    const byId = new Set(groups.map((g) => g.id));
+    const idByName = new Map(groups.map((g) => [g.name, g.id]));
+    const mapList = (raw: string[]): string[] => {
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const token of raw) {
+            const resolved = byId.has(token) ? token : idByName.get(token);
+            // Drop unresolved legacy group names so creating a future group with that name never binds unexpectedly.
+            if (resolved && !seen.has(resolved)) {
+                seen.add(resolved);
+                out.push(resolved);
+            }
+        }
+        return out;
+    };
+    permissions.readGroups = mapList(permissions.readGroups);
+    permissions.downloadGroups = mapList(permissions.downloadGroups);
+    if (permissions.read === 'selected' && permissions.readers.length === 0 && permissions.readGroups.length === 0) {
+        permissions.read = 'private';
+        permissions.download = 'private';
+        permissions.downloaders = [];
+        permissions.downloadGroups = [];
+    } else if (permissions.download === 'selected' && permissions.downloaders.length === 0 && permissions.downloadGroups.length === 0) {
+        permissions.download = 'private';
+    }
+}
+
+function readState(): PersistedNativeResourceHubState {
+    const filePath = storePath();
+    if (cache && cache.filePath === filePath) return cache.state;
+    let raw: string;
+    try {
+        raw = fs.readFileSync(filePath, 'utf8');
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+            const fresh = createEmptyState();
+            cache = { filePath, state: fresh };
+            return fresh;
+        }
+        throw new Error(`Failed to read native Resource Hub store: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    let parsed: Partial<PersistedNativeResourceHubState>;
+    try {
+        parsed = JSON.parse(raw) as Partial<PersistedNativeResourceHubState>;
+    } catch (err) {
+        throw new Error(`Corrupted native Resource Hub store JSON; refusing to overwrite (${err instanceof Error ? err.message : String(err)})`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Corrupted native Resource Hub store root; refusing to overwrite');
+    }
+    const rawSettings = (parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings))
+        ? parsed.settings
+        : undefined;
+    const accessGroups: NativeAccessGroup[] = [];
+    if (Array.isArray(rawSettings?.accessGroups)) {
+        for (const item of rawSettings.accessGroups) {
+            const res = AccessGroupSchema.safeParse(item);
+            if (!res.success) {
+                throw new Error('Corrupted native Resource Hub accessGroup entry; refusing to overwrite');
+            }
+            accessGroups.push(res.data);
+        }
+    }
+    const defaultPolicies: NativeDefaultPolicy[] = [];
+    if (Array.isArray(rawSettings?.defaultPolicies)) {
+        for (const item of rawSettings.defaultPolicies) {
+            const res = DefaultPolicySchema.safeParse(item);
+            if (!res.success) {
+                throw new Error('Corrupted native Resource Hub defaultPolicy entry; refusing to overwrite');
+            }
+            canonicalizeStoredGroupRefs(res.data.permissions, accessGroups);
+            defaultPolicies.push(res.data);
+        }
+    }
+    const resources: NativeResourceRecord[] = [];
+    if (Array.isArray(parsed.resources)) {
+        for (const item of parsed.resources) {
+            const res = NativeResourceRecordSchema.safeParse(item);
+            if (!res.success) {
+                throw new Error('Corrupted native Resource Hub resource entry; refusing to overwrite');
+            }
+            canonicalizeStoredGroupRefs(res.data.permissions, accessGroups);
+            resources.push(res.data);
+        }
+    }
+    const topics: NativeTopicRecord[] = [];
+    if (Array.isArray(parsed.topics)) {
+        for (const item of parsed.topics) {
+            const res = NativeTopicRecordSchema.safeParse(item);
+            if (!res.success) {
+                throw new Error('Corrupted native Resource Hub topic entry; refusing to overwrite');
+            }
+            topics.push(res.data);
+        }
+    }
+    const normalizeIdMap = (obj: unknown, maxPerKey: number): Record<string, string[]> => {
+        const out: Record<string, string[]> = {};
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+        for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+            if (!Array.isArray(v)) continue;
+            const clean = [...new Set(v.filter((x): x is string => typeof x === 'string' && NATIVE_ID_RE.test(x)))].slice(0, maxPerKey);
+            if (clean.length > 0) out[k] = clean;
+        }
+        return out;
+    };
+    const likesByResource: Record<string, Record<string, number>> = {};
+    if (parsed.likesByResource && typeof parsed.likesByResource === 'object' && !Array.isArray(parsed.likesByResource)) {
+        for (const [resId, inner] of Object.entries(parsed.likesByResource)) {
+            if (!NATIVE_ID_RE.test(resId) || !inner || typeof inner !== 'object' || Array.isArray(inner)) continue;
+            const cleanInner: Record<string, number> = {};
+            for (const [uid, ts] of Object.entries(inner as Record<string, unknown>)) {
+                if (typeof ts === 'number' && Number.isFinite(ts) && ts >= 0) cleanInner[uid] = Math.trunc(ts);
+            }
+            if (Object.keys(cleanInner).length > 0) likesByResource[resId] = cleanInner;
+        }
+    }
+    const viewsByResource: Record<string, Record<string, NativeViewReceipt>> = {};
+    if (parsed.viewsByResource && typeof parsed.viewsByResource === 'object' && !Array.isArray(parsed.viewsByResource)) {
+        for (const [resId, inner] of Object.entries(parsed.viewsByResource)) {
+            if (!NATIVE_ID_RE.test(resId) || !inner || typeof inner !== 'object' || Array.isArray(inner)) continue;
+            const cleanInner: Record<string, NativeViewReceipt> = {};
+            for (const [uid, receipt] of Object.entries(inner as Record<string, unknown>)) {
+                const parsedReceipt = ViewReceiptSchema.safeParse(receipt);
+                if (parsedReceipt.success) cleanInner[uid] = parsedReceipt.data;
+            }
+            if (Object.keys(cleanInner).length > 0) viewsByResource[resId] = cleanInner;
+        }
+    }
+
+    const state: PersistedNativeResourceHubState = {
+        schemaVersion: 1,
+        settings: {
+            projects: normalizeStringList(rawSettings?.projects, 48, 40, DEFAULT_NATIVE_PROJECTS),
+            types: normalizeStringList(rawSettings?.types, 32, 40, DEFAULT_NATIVE_TYPES),
+            accessGroups: accessGroups.slice(0, NATIVE_MAX_GROUPS),
+            defaultPolicies: defaultPolicies.slice(0, NATIVE_MAX_DEFAULT_POLICIES),
+        },
+        resources: resources.slice(0, NATIVE_MAX_RESOURCES),
+        topics: topics.slice(0, NATIVE_MAX_TOPICS),
+        favoritesByAccount: normalizeIdMap(parsed.favoritesByAccount, NATIVE_MAX_FAVORITES_PER_ACCOUNT),
+        executivePinsByAccount: normalizeIdMap(parsed.executivePinsByAccount, NATIVE_MAX_EXECUTIVE_PINS),
+        likesByResource,
+        viewsByResource,
+    };
+    cache = { filePath, state };
+    return state;
+}
+
+/**
+ * Copy-on-write transactional mutation: mutates a detached clone of current state,
+ * persists atomically via temp+rename (cleaning up temp file on error), and swaps the
+ * in-memory cache ONLY after disk persistence succeeds.
+ */
+function commitState<T>(mutate: (draft: PersistedNativeResourceHubState) => T): { result: T; state: PersistedNativeResourceHubState } {
+    const filePath = storePath();
+    const current = readState();
+    const draft = structuredClone(current);
+    const result = mutate(draft);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    try {
+        fs.writeFileSync(tmp, JSON.stringify(draft, null, 2), { mode: 0o600 });
+        fs.renameSync(tmp, filePath);
+    } catch (err) {
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+        throw err;
+    }
+    cache = { filePath, state: draft };
+    return { result, state: draft };
+}
+
+function clonePermissions(p: ResourcePermissions): ResourcePermissions {
+    return {
+        read: p.read,
+        download: p.download,
+        readers: [...p.readers],
+        downloaders: [...p.downloaders],
+        readGroups: [...p.readGroups],
+        downloadGroups: [...p.downloadGroups],
+    };
+}
+
+/**
+ * Validates and canonicalizes permissions, resolving group names to immutable `group.id`s
+ * so renaming a group or reusing an old name can NEVER grant access to a different group.
+ */
+export function validateResourcePermissions(
+    input: unknown,
+    accessGroups: readonly NativeAccessGroup[],
+    activeMemberIds?: ReadonlySet<string>,
+    previous?: ResourcePermissions,
+): ResourcePermissions {
+    const parsed = ResourcePermissionsSchema.safeParse(input);
+    if (!parsed.success) {
+        throw new AccessError(400, 'invalid_permissions', '请核对阅读与下载权限设置');
+    }
+    const p = parsed.data;
+    const byId = new Set(accessGroups.map((g) => g.id));
+    const idByName = new Map(accessGroups.map((g) => [g.name, g.id]));
+    const resolveGroupList = (tokens: readonly string[]): string[] => {
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const raw of tokens) {
+            const resolved = byId.has(raw) ? raw : idByName.get(raw);
+            if (!resolved) {
+                throw new AccessError(400, 'invalid_access_group', '所选权限组不存在，请刷新后重试');
+            }
+            if (!seen.has(resolved)) {
+                seen.add(resolved);
+                out.push(resolved);
+            }
+        }
+        return out;
+    };
+
+    const readers = [...new Set(p.readers)];
+    const downloaders = [...new Set(p.downloaders)];
+    const readGroups = resolveGroupList(p.readGroups);
+    const downloadGroups = resolveGroupList(p.downloadGroups);
+
+    if (p.read === 'selected' && readers.length + readGroups.length === 0) {
+        throw new AccessError(400, 'invalid_permissions', '指定范围阅读时至少需选择一名成员或一个权限组');
+    }
+    if (p.read !== 'selected' && (readers.length > 0 || readGroups.length > 0)) {
+        throw new AccessError(400, 'invalid_permissions', '仅在指定范围阅读时填写可读成员或权限组');
+    }
+    if (p.download === 'selected' && downloaders.length + downloadGroups.length === 0) {
+        throw new AccessError(400, 'invalid_permissions', '指定范围下载时至少需选择一名成员或一个权限组');
+    }
+    if (p.download !== 'selected' && (downloaders.length > 0 || downloadGroups.length > 0)) {
+        throw new AccessError(400, 'invalid_permissions', '仅在指定范围下载时填写可下载成员或权限组');
+    }
+    if (p.read === 'private' && p.download !== 'private') {
+        throw new AccessError(400, 'invalid_permissions', '仅自己可见的报告不可向他人开放下载');
+    }
+    if (p.read === 'selected') {
+        if (downloadGroups.some((g) => !readGroups.includes(g))) {
+            throw new AccessError(400, 'invalid_permissions', '可下载权限组必须同时具有阅读权限');
+        }
+        if (downloaders.some((id) => !readers.includes(id))) {
+            throw new AccessError(400, 'invalid_permissions', '可下载成员必须同时具有阅读权限');
+        }
+    }
+    if (activeMemberIds) {
+        const prevMembers = new Set([...(previous?.readers ?? []), ...(previous?.downloaders ?? [])]);
+        for (const uid of new Set([...readers, ...downloaders])) {
+            if (!activeMemberIds.has(uid) && !prevMembers.has(uid)) {
+                throw new AccessError(400, 'invalid_member', '所选成员不存在或已停用，请重新选择');
+            }
+        }
+    }
+    return {
+        read: p.read,
+        download: p.download,
+        readers,
+        downloaders,
+        readGroups,
+        downloadGroups,
+    };
+}
+
+function resolveMatchedDefaultPolicy(
+    state: PersistedNativeResourceHubState,
+    record: NativeResourceRecord,
+): NativeDefaultPolicy | null {
+    if (record.source === 'catalog' && !record.permissions) return null;
+    if (!record.inheritPermissions && record.permissions) return null;
+    const policies = state.settings.defaultPolicies;
+    return policies.find((p) => p.project === record.project && p.type === record.type)
+        ?? policies.find((p) => p.project === record.project && !p.type)
+        ?? policies.find((p) => !p.project && p.type === record.type)
+        ?? null;
+}
+
+/**
+ * Resolves effective permissions for a resource:
+ * 1. Explicit non-inherited permissions on the resource itself
+ * 2. Matching (project + type) default policy
+ * 3. Matching (project-only) default policy
+ * 4. Matching (type-only) default policy
+ * 5. System default (`read: all, download: readers`)
+ */
+export function resolveEffectivePermissions(
+    state: PersistedNativeResourceHubState,
+    record: NativeResourceRecord,
+): ResourcePermissions | null {
+    if (record.source === 'catalog' && !record.permissions) {
+        return null;
+    }
+    if (!record.inheritPermissions && record.permissions) {
+        return record.permissions;
+    }
+    const matched = resolveMatchedDefaultPolicy(state, record);
+    if (matched) return matched.permissions;
+    return record.permissions ?? SYSTEM_DEFAULT_PERMISSIONS;
+}
+
+/** Matches strictly by immutable `group.id` (never mutable display name). */
+function viewerGroupIds(state: PersistedNativeResourceHubState, accountId: string): Set<string> {
+    const out = new Set<string>();
+    for (const g of state.settings.accessGroups) {
+        if (g.memberIds.includes(accountId)) {
+            out.add(g.id);
+        }
+    }
+    return out;
+}
+
+export function evaluateNativeResourceAccess(
+    state: PersistedNativeResourceHubState,
+    record: NativeResourceRecord,
+    viewer: NativeViewerContext,
+    precomputedGroupIds?: ReadonlySet<string>,
+): { canRead: boolean; canDownload: boolean; restricted: boolean; effectivePermissions: ResourcePermissions | null } {
+    const isAdmin = viewer.role === 'admin';
+    const isCreator = record.createdBy === viewer.accountId;
+    const isPrivileged = isAdmin || isCreator || viewer.isExecutive;
+
+    // Imported catalog records without reviewed permissions stay strictly admin-only until explicitly granted.
+    if (record.source === 'catalog' && !record.permissions) {
+        if (!isAdmin) {
+            return { canRead: false, canDownload: false, restricted: true, effectivePermissions: null };
+        }
+        return { canRead: true, canDownload: true, restricted: true, effectivePermissions: SYSTEM_DEFAULT_PERMISSIONS };
+    }
+
+    const effective = resolveEffectivePermissions(state, record);
+    if (!effective) {
+        return { canRead: false, canDownload: false, restricted: true, effectivePermissions: null };
+    }
+    const restricted = effective.read !== 'all';
+    if (isPrivileged) {
+        return { canRead: true, canDownload: true, restricted, effectivePermissions: effective };
+    }
+    const groups = precomputedGroupIds ?? viewerGroupIds(state, viewer.accountId);
+    const matches = (ids: readonly string[], gIds: readonly string[]): boolean =>
+        ids.includes(viewer.accountId) || gIds.some((g) => groups.has(g));
+
+    const canRead = effective.read === 'all'
+        || (effective.read === 'selected' && matches(effective.readers, effective.readGroups));
+    if (!canRead) {
+        return { canRead: false, canDownload: false, restricted, effectivePermissions: effective };
+    }
+    const canDownload = effective.download === 'readers'
+        || (effective.download === 'selected' && matches(effective.downloaders, effective.downloadGroups));
+    return { canRead: true, canDownload, restricted, effectivePermissions: effective };
+}
+
+function buildTopicIdsByResource(topics: readonly NativeTopicRecord[]): Map<string, string[]> {
+    const map = new Map<string, string[]>();
+    for (const topic of topics) {
+        for (const item of topic.items) {
+            const list = map.get(item.resourceId);
+            if (list) list.push(topic.id);
+            else map.set(item.resourceId, [topic.id]);
+        }
+    }
+    return map;
+}
+
+function presentResource(
+    state: PersistedNativeResourceHubState,
+    record: NativeResourceRecord,
+    viewer: NativeViewerContext,
+    opts: {
+        groupIds: ReadonlySet<string>;
+        favoriteSet: ReadonlySet<string>;
+        execPinSet: ReadonlySet<string>;
+        topicIdsByResource: ReadonlyMap<string, string[]>;
+        memberNames?: Readonly<Record<string, string>>;
+        includeDetailLists?: boolean;
+    },
+): ClientNativeResource | null {
+    const access = evaluateNativeResourceAccess(state, record, viewer, opts.groupIds);
+    if (!access.canRead) return null;
+
+    const isAdmin = viewer.role === 'admin';
+    const isCreator = record.createdBy === viewer.accountId;
+    const canEdit = isAdmin || isCreator;
+    const canDelete = isAdmin || isCreator;
+    const canExecutiveControl = isAdmin || viewer.isExecutive;
+
+    const likesMap = state.likesByResource[record.id] ?? {};
+    const likeEntries = Object.entries(likesMap);
+    const viewsMap = state.viewsByResource[record.id] ?? {};
+    const viewEntries = Object.entries(viewsMap);
+    const myView = viewsMap[viewer.accountId];
+    const resolveName = (uid: string) => opts.memberNames?.[uid] || uid.slice(0, 8);
+
+    const out: ClientNativeResource = {
+        id: record.id,
+        kind: record.kind,
+        name: record.name,
+        project: record.project,
+        type: record.type,
+        description: record.description,
+        ...(record.background ? { background: record.background } : {}),
+        ...(record.conclusion ? { conclusion: record.conclusion } : {}),
+        ...(record.provenance ? { provenance: record.provenance } : {}),
+        ...(record.sentAt ? { sentAt: record.sentAt } : {}),
+        ownerName: record.ownerName || record.createdByName,
+        audiences: [...record.audiences],
+        url: record.hosted ? `/resources/${encodeURIComponent(record.id)}` : record.url,
+        ...(record.hosted ? { previewPath: `/v1/lmc/resource-hub/resources/${encodeURIComponent(record.id)}/preview` } : {}),
+        ...(record.hosted && access.canDownload
+            ? { downloadPath: `/v1/lmc/resource-hub/resources/${encodeURIComponent(record.id)}/download` }
+            : {}),
+        hosted: record.hosted,
+        ...(record.filename ? { filename: record.filename } : {}),
+        ...(record.sha256 ? { sha256: record.sha256 } : {}),
+        ...(record.size !== undefined ? { size: record.size } : {}),
+        ...(record.entryAnchor ? { entryAnchor: record.entryAnchor } : {}),
+        ...(record.accountRequired !== undefined ? { accountRequired: record.accountRequired } : {}),
+        ...(record.lanOnly !== undefined ? { lanOnly: record.lanOnly } : {}),
+        source: record.source,
+        createdBy: record.createdBy,
+        createdByName: record.createdByName || resolveName(record.createdBy),
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        editRevision: record.editRevision,
+        archived: record.archived,
+        ...(record.archived && record.archivedAt ? { archivedAt: record.archivedAt } : {}),
+        ...(record.archived && canEdit && record.archivedByName ? { archivedByName: record.archivedByName } : {}),
+        submittedToExecutive: record.submittedToExecutive,
+        ...(record.submittedToExecutive && record.submittedToExecutiveAt
+            ? { submittedToExecutiveAt: record.submittedToExecutiveAt }
+            : {}),
+        ...(record.submittedToExecutive && record.submittedToExecutiveByName
+            ? { submittedToExecutiveByName: record.submittedToExecutiveByName }
+            : {}),
+        pinnedGlobally: record.pinnedGlobally,
+        ...(record.pinnedGlobally && record.pinnedGloballyAt ? { pinnedGloballyAt: record.pinnedGloballyAt } : {}),
+        restricted: access.restricted,
+        canDownload: access.canDownload,
+        canEdit,
+        canDelete,
+        canExecutiveControl,
+        favorite: opts.favoriteSet.has(record.id),
+        executivePinned: opts.execPinSet.has(record.id),
+        likedByMe: Object.prototype.hasOwnProperty.call(likesMap, viewer.accountId),
+        likeCount: likeEntries.length,
+        readByMe: Boolean(myView),
+        lastReadAt: myView?.lastReadAt ?? null,
+        viewCount: viewEntries.length,
+        topicIds: [...(opts.topicIdsByResource.get(record.id) ?? [])],
+    };
+
+    if (canEdit && access.effectivePermissions) {
+        out.inheritPermissions = record.inheritPermissions;
+        out.permissions = clonePermissions(access.effectivePermissions);
+        const memberIds = [...new Set([...access.effectivePermissions.readers, ...access.effectivePermissions.downloaders])];
+        out.sharedMembers = memberIds.map((id) => ({ id, displayName: resolveName(id) }));
+    }
+
+    if (opts.includeDetailLists) {
+        out.likers = likeEntries
+            .map(([id, likedAt]) => ({ id, displayName: resolveName(id), likedAt }))
+            .sort((a, b) => b.likedAt - a.likedAt);
+        if (canEdit || canExecutiveControl) {
+            out.readers = viewEntries
+                .map(([id, receipt]) => ({
+                    id,
+                    displayName: resolveName(id),
+                    lastReadAt: receipt.lastReadAt,
+                    openCount: receipt.openCount,
+                }))
+                .sort((a, b) => b.lastReadAt - a.lastReadAt);
+        }
+    }
+
+    return out;
+}
+
+function presentTopicsForViewer(
+    state: PersistedNativeResourceHubState,
+    viewer: NativeViewerContext,
+    visibleResourceIds: ReadonlySet<string>,
+): ClientNativeTopic[] {
+    const isAdmin = viewer.role === 'admin';
+    const out: ClientNativeTopic[] = [];
+    for (const topic of state.topics) {
+        const canManage = isAdmin || topic.createdBy === viewer.accountId;
+        const visibleItems = topic.items
+            .filter((item) => visibleResourceIds.has(item.resourceId))
+            .sort((a, b) => {
+                const dayCmp = (a.day || '').localeCompare(b.day || '');
+                if (dayCmp !== 0) return dayCmp;
+                return a.addedAt - b.addedAt;
+            })
+            .map((item) => ({
+                ...item,
+                canRemove: canManage || item.addedBy === viewer.accountId,
+            }));
+        // Never leak existence of a topic when the viewer cannot see any of its items (unless creator/admin).
+        if (visibleItems.length === 0 && !canManage) continue;
+        const leadVisible = topic.leadResourceId && visibleResourceIds.has(topic.leadResourceId)
+            ? topic.leadResourceId
+            : undefined;
+        out.push({
+            id: topic.id,
+            name: topic.name,
+            note: topic.note,
+            ...(leadVisible ? { leadResourceId: leadVisible } : {}),
+            items: visibleItems,
+            createdBy: topic.createdBy,
+            createdByName: topic.createdByName,
+            createdAt: topic.createdAt,
+            updatedAt: topic.updatedAt,
+            canManage,
+        });
+    }
+    return out.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function matchesQuery(q: string, fields: ReadonlyArray<string | undefined>): boolean {
+    const trimmed = q.trim().toLowerCase();
+    if (!trimmed) return true;
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    const haystack = fields.filter(Boolean).join('\n').toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+}
+
+function cleanupUnreferencedAsset(state: PersistedNativeResourceHubState, assetFile: string | undefined): void {
+    if (!assetFile) return;
+    const stillUsed = state.resources.some((r) => r.assetFile === assetFile);
+    if (!stillUsed) {
+        unlinkNativeHtmlAsset(assetFile);
+    }
+}
+
+function assertValidResourceRecord(record: NativeResourceRecord): NativeResourceRecord {
+    const parsed = NativeResourceRecordSchema.safeParse(record);
+    if (!parsed.success) {
+        throw new AccessError(400, 'invalid_resource_record', '资源字段超长或格式无效，请精简后重试');
+    }
+    return parsed.data;
+}
+
+export const nativeResourceHubStore = {
+    resetCacheForTests(): void {
+        cache = null;
+    },
+
+    assertReadable(): void {
+        readState();
+    },
+
+    cleanupAssetIfUnreferenced(assetFile: string): void {
+        try {
+            const state = readState();
+            cleanupUnreferencedAsset(state, assetFile);
+        } catch {
+            // Do not delete on unreadable store
+        }
+    },
+
+    getTaxonomy(): { projects: string[]; types: string[] } {
+        const state = readState();
+        return {
+            projects: [...state.settings.projects],
+            types: [...state.settings.types],
+        };
+    },
+
+    updateTaxonomy(input: { projects: string[]; types: string[] }): { projects: string[]; types: string[] } {
+        const { result } = commitState((draft) => {
+            const projects = normalizeStringList(input.projects, 48, 40, []);
+            const types = normalizeStringList(input.types, 32, 40, []);
+            if (projects.length === 0 || types.length === 0) {
+                throw new AccessError(400, 'invalid_taxonomy', '项目与类型列表均不可为空');
+            }
+            draft.settings.projects = projects;
+            draft.settings.types = types;
+            return { projects: [...projects], types: [...types] };
+        });
+        return result;
+    },
+
+    listAccessGroups(includeMembers: boolean): Array<{ id: string; name: string; memberCount: number; memberIds?: string[]; updatedAt: number }> {
+        const state = readState();
+        return state.settings.accessGroups.map((g) => ({
+            id: g.id,
+            name: g.name,
+            memberCount: g.memberIds.length,
+            ...(includeMembers ? { memberIds: [...g.memberIds] } : {}),
+            updatedAt: g.updatedAt,
+        }));
+    },
+
+    upsertAccessGroup(
+        input: { id?: string; name: string; memberIds: string[] },
+        nowMs: number,
+    ): NativeAccessGroup {
+        const { result } = commitState((draft) => {
+            const name = input.name.trim().slice(0, 60);
+            if (!name) throw new AccessError(400, 'invalid_group_name', '权限组名称不能为空');
+            const memberIds = [...new Set(input.memberIds.map((s) => s.trim()).filter(Boolean))].slice(0, 500);
+            const existingIdx = input.id
+                ? draft.settings.accessGroups.findIndex((g) => g.id === input.id)
+                : -1;
+            if (input.id && existingIdx < 0) {
+                throw new AccessError(404, 'group_not_found', '找不到要修改的权限组');
+            }
+            const dupName = draft.settings.accessGroups.find((g, idx) => g.name === name && idx !== existingIdx);
+            if (dupName) {
+                throw new AccessError(409, 'duplicate_group_name', '已存在同名权限组，如需修改请传权限组编号');
+            }
+            if (existingIdx >= 0) {
+                const updated: NativeAccessGroup = {
+                    ...draft.settings.accessGroups[existingIdx],
+                    name,
+                    memberIds,
+                    updatedAt: nowMs,
+                };
+                draft.settings.accessGroups[existingIdx] = updated;
+                return updated;
+            }
+            if (draft.settings.accessGroups.length >= NATIVE_MAX_GROUPS) {
+                throw new AccessError(400, 'groups_limit_reached', '权限组数量已达上限');
+            }
+            const created: NativeAccessGroup = {
+                id: makeNativeGroupId(),
+                name,
+                memberIds,
+                updatedAt: nowMs,
+            };
+            draft.settings.accessGroups.push(created);
+            return created;
+        });
+        return result;
+    },
+
+    deleteAccessGroup(groupId: string): boolean {
+        const { result } = commitState((draft) => {
+            const target = draft.settings.accessGroups.find((g) => g.id === groupId);
+            if (!target) return false;
+            draft.settings.accessGroups = draft.settings.accessGroups.filter((g) => g.id !== groupId);
+            const removeRefs = (p: ResourcePermissions | undefined): void => {
+                if (!p) return;
+                p.readGroups = p.readGroups.filter((g) => g !== target.id && g !== target.name);
+                p.downloadGroups = p.downloadGroups.filter((g) => g !== target.id && g !== target.name);
+                if (p.read === 'selected' && p.readers.length === 0 && p.readGroups.length === 0) {
+                    p.read = 'private';
+                    p.download = 'private';
+                    p.downloaders = [];
+                    p.downloadGroups = [];
+                } else if (p.download === 'selected' && p.downloaders.length === 0 && p.downloadGroups.length === 0) {
+                    p.download = 'private';
+                }
+            };
+            for (const pol of draft.settings.defaultPolicies) removeRefs(pol.permissions);
+            for (const rec of draft.resources) removeRefs(rec.permissions);
+            return true;
+        });
+        return result;
+    },
+
+    listDefaultPolicies(): NativeDefaultPolicy[] {
+        const state = readState();
+        return state.settings.defaultPolicies.map((p) => ({
+            ...p,
+            permissions: clonePermissions(p.permissions),
+        }));
+    },
+
+    upsertDefaultPolicy(
+        input: { id?: string; project?: string; type?: string; permissions: unknown },
+        actorId: string,
+        nowMs: number,
+        activeMemberIds?: ReadonlySet<string>,
+    ): NativeDefaultPolicy {
+        const { result } = commitState((draft) => {
+            const project = input.project?.trim() || undefined;
+            const type = input.type?.trim() || undefined;
+            if (!project && !type) {
+                throw new AccessError(400, 'invalid_default_policy', '默认权限至少需指定一个项目或类型');
+            }
+            const existingIdx = input.id
+                ? draft.settings.defaultPolicies.findIndex((p) => p.id === input.id)
+                : draft.settings.defaultPolicies.findIndex((p) => p.project === project && p.type === type);
+            const prev = existingIdx >= 0 ? draft.settings.defaultPolicies[existingIdx] : undefined;
+            const permissions = validateResourcePermissions(
+                input.permissions,
+                draft.settings.accessGroups,
+                activeMemberIds,
+                prev?.permissions,
+            );
+            const conflict = draft.settings.defaultPolicies.find(
+                (p, idx) => idx !== existingIdx && p.project === project && p.type === type,
+            );
+            if (conflict) {
+                throw new AccessError(409, 'duplicate_default_policy', '相同项目与类型组合的默认规则已存在');
+            }
+            const entry: NativeDefaultPolicy = {
+                id: prev?.id ?? (input.id && NATIVE_ID_RE.test(input.id) ? input.id : makeNativePolicyId()),
+                ...(project ? { project } : {}),
+                ...(type ? { type } : {}),
+                permissions,
+                updatedAt: nowMs,
+                updatedBy: actorId,
+            };
+            if (existingIdx >= 0) {
+                const prevPolicy = draft.settings.defaultPolicies[existingIdx];
+                const scopeChanged = prevPolicy.project !== entry.project || prevPolicy.type !== entry.type;
+                const prevRestrictive = prevPolicy.permissions.read !== 'all' || prevPolicy.permissions.download !== 'readers';
+                const affectedBefore = scopeChanged && prevRestrictive
+                    ? draft.resources.filter((rec) => rec.inheritPermissions && resolveMatchedDefaultPolicy(draft, rec)?.id === prevPolicy.id)
+                    : [];
+                draft.settings.defaultPolicies[existingIdx] = entry;
+                for (const rec of affectedBefore) {
+                    // Snapshot whenever the winning policy after retargeting is no longer this policy (covers precedence shadow too).
+                    if (resolveMatchedDefaultPolicy(draft, rec)?.id !== entry.id) {
+                        rec.inheritPermissions = false;
+                        rec.permissions = clonePermissions(prevPolicy.permissions);
+                    }
+                }
+            } else {
+                if (draft.settings.defaultPolicies.length >= NATIVE_MAX_DEFAULT_POLICIES) {
+                    throw new AccessError(400, 'default_policies_limit', '默认权限规则数量已达上限');
+                }
+                draft.settings.defaultPolicies.push(entry);
+            }
+            return { ...entry, permissions: clonePermissions(entry.permissions) };
+        });
+        return result;
+    },
+
+    /**
+     * Deletes a default policy fail-closed: any resource currently inheriting a restrictive
+     * policy snapshots that policy as explicit permissions so deletion never silently widens access.
+     */
+    deleteDefaultPolicy(policyId: string): boolean {
+        const { result } = commitState((draft) => {
+            const target = draft.settings.defaultPolicies.find((p) => p.id === policyId);
+            if (!target) return false;
+            const isRestrictive = target.permissions.read !== 'all' || target.permissions.download !== 'readers';
+            if (isRestrictive) {
+                for (const rec of draft.resources) {
+                    if (rec.inheritPermissions && resolveMatchedDefaultPolicy(draft, rec)?.id === policyId) {
+                        rec.inheritPermissions = false;
+                        rec.permissions = clonePermissions(target.permissions);
+                    }
+                }
+            }
+            draft.settings.defaultPolicies = draft.settings.defaultPolicies.filter((p) => p.id !== policyId);
+            return true;
+        });
+        return result;
+    },
+
+    getLibraryForViewer(
+        viewer: NativeViewerContext,
+        opts?: { includeArchived?: boolean; memberNames?: Readonly<Record<string, string>> },
+    ): {
+        projects: string[];
+        types: string[];
+        resources: ClientNativeResource[];
+        topics: ClientNativeTopic[];
+        favorites: string[];
+        executivePins: string[];
+        accessGroups: Array<{ id: string; name: string; memberCount: number; memberIds?: string[]; updatedAt: number }>;
+        defaultPolicies?: NativeDefaultPolicy[];
+    } {
+        const state = readState();
+        const groupIds = viewerGroupIds(state, viewer.accountId);
+        const rawFavs = state.favoritesByAccount[viewer.accountId] ?? [];
+        const rawPins = state.executivePinsByAccount[viewer.accountId] ?? [];
+        const favoriteSet = new Set(rawFavs);
+        const execPinSet = new Set(rawPins);
+        const topicIdsByResource = buildTopicIdsByResource(state.topics);
+
+        const allVisible: ClientNativeResource[] = [];
+        const visibleIds = new Set<string>();
+        const visibleNonArchivedIds = new Set<string>();
+
+        for (const rec of state.resources) {
+            const presented = presentResource(state, rec, viewer, {
+                groupIds,
+                favoriteSet,
+                execPinSet,
+                topicIdsByResource,
+                memberNames: opts?.memberNames,
+            });
+            if (!presented) continue;
+            visibleIds.add(presented.id);
+            if (!presented.archived) visibleNonArchivedIds.add(presented.id);
+            if (opts?.includeArchived || !presented.archived) {
+                allVisible.push(presented);
+            }
+        }
+
+        allVisible.sort((a, b) => {
+            if (a.pinnedGlobally !== b.pinnedGlobally) return a.pinnedGlobally ? -1 : 1;
+            return b.updatedAt - a.updatedAt;
+        });
+
+        const topics = presentTopicsForViewer(state, viewer, visibleIds);
+        const isAdmin = viewer.role === 'admin';
+        return {
+            projects: [...state.settings.projects],
+            types: [...state.settings.types],
+            resources: allVisible,
+            topics,
+            favorites: rawFavs.filter((id) => visibleIds.has(id)),
+            executivePins: viewer.isExecutive ? rawPins.filter((id) => visibleNonArchivedIds.has(id)) : [],
+            accessGroups: this.listAccessGroups(isAdmin),
+            ...(isAdmin ? { defaultPolicies: this.listDefaultPolicies() } : {}),
+        };
+    },
+
+    getResourceForViewer(
+        id: string,
+        viewer: NativeViewerContext,
+        opts?: { memberNames?: Readonly<Record<string, string>>; includeDetailLists?: boolean },
+    ): { record: NativeResourceRecord; client: ClientNativeResource } | null {
+        const state = readState();
+        const record = state.resources.find((r) => r.id === id);
+        if (!record) return null;
+        const groupIds = viewerGroupIds(state, viewer.accountId);
+        const favoriteSet = new Set(state.favoritesByAccount[viewer.accountId] ?? []);
+        const execPinSet = new Set(state.executivePinsByAccount[viewer.accountId] ?? []);
+        const topicIdsByResource = buildTopicIdsByResource(state.topics);
+        const client = presentResource(state, record, viewer, {
+            groupIds,
+            favoriteSet,
+            execPinSet,
+            topicIdsByResource,
+            memberNames: opts?.memberNames,
+            includeDetailLists: opts?.includeDetailLists,
+        });
+        if (!client) return null;
+        return { record, client };
+    },
+
+    findRawResourceById(id: string): NativeResourceRecord | null {
+        const state = readState();
+        return state.resources.find((r) => r.id === id) ?? null;
+    },
+
+    searchResourcesForViewer(
+        viewer: NativeViewerContext,
+        opts: { q?: string; project?: string; type?: string; limit?: number; includeArchived?: boolean; memberNames?: Readonly<Record<string, string>> },
+    ): ClientNativeResource[] {
+        const lib = this.getLibraryForViewer(viewer, {
+            includeArchived: opts.includeArchived,
+            memberNames: opts.memberNames,
+        });
+        const q = opts.q?.trim() ?? '';
+        const project = opts.project?.trim() ?? '';
+        const type = opts.type?.trim() ?? '';
+        const limit = Math.max(1, Math.min(100, opts.limit ?? 20));
+        return lib.resources
+            .filter((r) => (!project || r.project === project) && (!type || r.type === type))
+            .filter((r) => matchesQuery(q, [
+                r.name,
+                r.project,
+                r.type,
+                r.description,
+                r.background,
+                r.conclusion,
+                r.provenance,
+                r.ownerName,
+                r.createdByName,
+                ...r.audiences,
+                r.url,
+            ]))
+            .slice(0, limit);
+    },
+
+    buildExecutiveResourceDeck(
+        viewer: NativeViewerContext,
+        memberNames?: Readonly<Record<string, string>>,
+    ): ExecutiveResourceDeck {
+        if (!viewer.isExecutive && viewer.role !== 'admin') {
+            return {
+                enabled: false,
+                pendingReview: [],
+                pinnedDashboards: [],
+                globalPinned: [],
+                recentHighlights: [],
+                unreadSubmittedCount: 0,
+                totalVisibleCount: 0,
+            };
+        }
+        const lib = this.getLibraryForViewer(viewer, { includeArchived: false, memberNames });
+        const byId = new Map(lib.resources.map((r) => [r.id, r]));
+
+        const pendingReview = lib.resources
+            .filter((r) => r.submittedToExecutive)
+            .sort((a, b) => {
+                if (a.readByMe !== b.readByMe) return a.readByMe ? 1 : -1;
+                if (a.pinnedGlobally !== b.pinnedGlobally) return a.pinnedGlobally ? -1 : 1;
+                const tsA = a.submittedToExecutiveAt ?? a.updatedAt;
+                const tsB = b.submittedToExecutiveAt ?? b.updatedAt;
+                return tsB - tsA;
+            });
+
+        const pinnedDashboards = lib.executivePins
+            .map((id) => byId.get(id))
+            .filter((r): r is ClientNativeResource => Boolean(r));
+
+        const globalPinned = lib.resources
+            .filter((r) => r.pinnedGlobally)
+            .sort((a, b) => (b.pinnedGloballyAt ?? b.updatedAt) - (a.pinnedGloballyAt ?? a.updatedAt));
+
+        const recentHighlights = lib.resources
+            .filter((r) => Boolean(r.conclusion?.trim()))
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .slice(0, 8);
+
+        return {
+            enabled: true,
+            pendingReview,
+            pinnedDashboards,
+            globalPinned,
+            recentHighlights,
+            unreadSubmittedCount: pendingReview.filter((r) => !r.readByMe).length,
+            totalVisibleCount: lib.resources.length,
+        };
+    },
+
+    createResource(
+        input: {
+            id?: string;
+            kind: 'hosted_html' | 'link';
+            name: string;
+            project: string;
+            type: string;
+            description?: string;
+            background?: string;
+            conclusion?: string;
+            provenance?: string;
+            sentAt?: string;
+            ownerName?: string;
+            audiences?: string[];
+            url?: string;
+            assetFile?: string;
+            filename?: string;
+            sha256?: string;
+            size?: number;
+            entryAnchor?: string;
+            accountRequired?: '' | '是' | '否';
+            lanOnly?: '' | '是' | '否';
+            source?: 'native' | 'chat' | 'imported' | 'catalog';
+            inheritPermissions?: boolean;
+            permissions?: unknown;
+            topicIds?: string[];
+            submittedToExecutive?: boolean;
+            pinnedGlobally?: boolean;
+        },
+        actor: NativeViewerContext & { displayName: string },
+        nowMs: number,
+        opts?: { activeMemberIds?: ReadonlySet<string>; memberNames?: Readonly<Record<string, string>>; allowCustomTaxonomy?: boolean },
+    ): ClientNativeResource {
+        const { result: createdId } = commitState((draft) => {
+            if (draft.resources.length >= NATIVE_MAX_RESOURCES) {
+                throw new AccessError(400, 'resources_limit_reached', '资源数量已达上限');
+            }
+            const project = input.project.trim();
+            const type = input.type.trim();
+            if (!opts?.allowCustomTaxonomy) {
+                if (!draft.settings.projects.includes(project) || !draft.settings.types.includes(type)) {
+                    throw new AccessError(400, 'invalid_category', '所选项目或类型不在允许列表中');
+                }
+            }
+            if (input.inheritPermissions === false && !input.permissions) {
+                throw new AccessError(400, 'invalid_permissions', '关闭继承默认权限时必须明确指定阅读与下载权限');
+            }
+            const inheritPermissions = input.inheritPermissions !== false && !input.permissions;
+            let validatedPermissions: ResourcePermissions | undefined;
+            if (!inheritPermissions && input.permissions) {
+                validatedPermissions = validateResourcePermissions(
+                    input.permissions,
+                    draft.settings.accessGroups,
+                    opts?.activeMemberIds,
+                );
+            }
+            const id = input.id && NATIVE_ID_RE.test(input.id) ? input.id : makeNativeResourceId();
+            if (draft.resources.some((r) => r.id === id)) {
+                throw new AccessError(409, 'duplicate_resource_id', '资源编号已存在');
+            }
+            const hosted = input.kind === 'hosted_html';
+            if (hosted && !input.assetFile) {
+                throw new AccessError(400, 'missing_html_asset', '托管 HTML 报告缺少文件资产');
+            }
+            const normalizedUrl = hosted ? `/resources/${encodeURIComponent(id)}` : (input.url ?? '').trim();
+            if (normalizedUrl.length > 2048) {
+                throw new AccessError(400, 'invalid_url', '链接编码后长度超过 2048 字符上限');
+            }
+            const canPinGlobal = actor.role === 'admin' || actor.isExecutive;
+            const submitted = Boolean(input.submittedToExecutive);
+            const pinned = canPinGlobal && Boolean(input.pinnedGlobally);
+
+            const record = assertValidResourceRecord({
+                id,
+                kind: input.kind,
+                name: input.name.trim().slice(0, 120),
+                project: project.slice(0, 60),
+                type: type.slice(0, 60),
+                description: (input.description ?? '').trim().slice(0, 400),
+                ...(input.background?.trim() ? { background: input.background.trim().slice(0, 600) } : {}),
+                ...(input.conclusion?.trim() ? { conclusion: input.conclusion.trim().slice(0, 600) } : {}),
+                ...(input.provenance?.trim() ? { provenance: input.provenance.trim().slice(0, 240) } : {}),
+                ...(input.sentAt?.trim() ? { sentAt: input.sentAt.trim().slice(0, 40) } : {}),
+                ownerName: (input.ownerName?.trim() || actor.displayName).slice(0, 80),
+                audiences: normalizeStringList(input.audiences, 12, 40, []),
+                url: normalizedUrl,
+                hosted,
+                ...(hosted && input.assetFile ? { assetFile: input.assetFile } : {}),
+                ...(hosted && input.filename ? { filename: input.filename.trim().slice(0, 180) } : {}),
+                ...(hosted && input.sha256 ? { sha256: input.sha256 } : {}),
+                ...(hosted && input.size !== undefined ? { size: input.size } : {}),
+                ...(input.entryAnchor?.trim() ? { entryAnchor: input.entryAnchor.trim().slice(0, 120) } : {}),
+                ...(input.accountRequired !== undefined ? { accountRequired: input.accountRequired } : {}),
+                ...(input.lanOnly !== undefined ? { lanOnly: input.lanOnly } : {}),
+                source: input.source ?? 'native',
+                createdBy: actor.accountId,
+                createdByName: actor.displayName.slice(0, 80),
+                createdAt: nowMs,
+                updatedAt: nowMs,
+                updatedBy: actor.accountId,
+                editRevision: makeNativeRevision(nowMs),
+                archived: false,
+                inheritPermissions,
+                ...(validatedPermissions ? { permissions: validatedPermissions } : {}),
+                submittedToExecutive: submitted,
+                ...(submitted ? {
+                    submittedToExecutiveAt: nowMs,
+                    submittedToExecutiveBy: actor.accountId,
+                    submittedToExecutiveByName: actor.displayName.slice(0, 80),
+                } : {}),
+                pinnedGlobally: pinned,
+                ...(pinned ? {
+                    pinnedGloballyAt: nowMs,
+                    pinnedGloballyBy: actor.accountId,
+                } : {}),
+            });
+            draft.resources.unshift(record);
+
+            if (Array.isArray(input.topicIds) && input.topicIds.length > 0) {
+                const day = new Date(nowMs).toISOString().slice(0, 10);
+                const visibleIds = new Set<string>([record.id]);
+                const gIds = viewerGroupIds(draft, actor.accountId);
+                for (const r of draft.resources) {
+                    if (evaluateNativeResourceAccess(draft, r, actor, gIds).canRead) visibleIds.add(r.id);
+                }
+                for (const tid of new Set(input.topicIds)) {
+                    const topic = draft.topics.find((t) => t.id === tid);
+                    if (!topic) continue;
+                    const canSeeTopic = actor.role === 'admin'
+                        || topic.createdBy === actor.accountId
+                        || topic.items.some((it) => visibleIds.has(it.resourceId));
+                    if (!canSeeTopic) continue;
+                    if (!topic.items.some((it) => it.resourceId === record.id) && topic.items.length < 200) {
+                        topic.items.push({
+                            resourceId: record.id,
+                            day,
+                            addedBy: actor.accountId,
+                            addedAt: nowMs,
+                        });
+                        topic.updatedAt = nowMs;
+                    }
+                }
+            }
+            return record.id;
+        });
+        return this.getResourceForViewer(createdId, actor, { memberNames: opts?.memberNames, includeDetailLists: true })!.client;
+    },
+
+    updateResource(
+        id: string,
+        patch: {
+            expectedRevision?: string;
+            forceOverwrite?: boolean;
+            name?: string;
+            project?: string;
+            type?: string;
+            description?: string;
+            background?: string | null;
+            conclusion?: string | null;
+            provenance?: string | null;
+            sentAt?: string | null;
+            ownerName?: string;
+            audiences?: string[];
+            url?: string;
+            assetFile?: string;
+            filename?: string;
+            sha256?: string;
+            size?: number;
+            entryAnchor?: string | null;
+            accountRequired?: '' | '是' | '否';
+            lanOnly?: '' | '是' | '否';
+            inheritPermissions?: boolean;
+            permissions?: unknown;
+            archived?: boolean;
+            submittedToExecutive?: boolean;
+            pinnedGlobally?: boolean;
+        },
+        actor: NativeViewerContext & { displayName: string },
+        nowMs: number,
+        opts?: { activeMemberIds?: ReadonlySet<string>; memberNames?: Readonly<Record<string, string>>; allowCustomTaxonomy?: boolean },
+    ): ClientNativeResource {
+        const { result: prevAssetToClean, state: committed } = commitState((draft) => {
+            const idx = draft.resources.findIndex((r) => r.id === id);
+            if (idx < 0) {
+                throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
+            }
+            const current = draft.resources[idx];
+            const access = evaluateNativeResourceAccess(draft, current, actor);
+            if (!access.canRead) {
+                throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
+            }
+            const isAdmin = actor.role === 'admin';
+            const isCreator = current.createdBy === actor.accountId;
+            const canEdit = isAdmin || isCreator;
+            const isExecControl = isAdmin || actor.isExecutive;
+
+            const touchesContentOrAcl = patch.name !== undefined
+                || patch.project !== undefined
+                || patch.type !== undefined
+                || patch.description !== undefined
+                || patch.background !== undefined
+                || patch.conclusion !== undefined
+                || patch.provenance !== undefined
+                || patch.sentAt !== undefined
+                || patch.ownerName !== undefined
+                || patch.audiences !== undefined
+                || patch.url !== undefined
+                || patch.assetFile !== undefined
+                || patch.filename !== undefined
+                || patch.entryAnchor !== undefined
+                || patch.accountRequired !== undefined
+                || patch.lanOnly !== undefined
+                || patch.inheritPermissions !== undefined
+                || patch.permissions !== undefined;
+
+            if (touchesContentOrAcl && !canEdit) {
+                throw new AccessError(403, 'resource_edit_forbidden', '仅管理员或发布者可修改该资源内容与权限');
+            }
+            if (patch.pinnedGlobally !== undefined && !isExecControl) {
+                throw new AccessError(403, 'executive_only', '仅管理员或高管可设置全员置顶');
+            }
+            if ((patch.archived !== undefined || patch.submittedToExecutive !== undefined) && !canEdit && !isExecControl) {
+                throw new AccessError(403, 'resource_edit_forbidden', '无权执行此操作');
+            }
+            if (!current.hosted && patch.assetFile !== undefined) {
+                throw new AccessError(400, 'kind_mismatch', '外部链接资源不支持上传 HTML 正文');
+            }
+            if (current.hosted && patch.url !== undefined) {
+                throw new AccessError(400, 'kind_mismatch', '托管 HTML 资源不可修改为外部链接');
+            }
+
+            if (touchesContentOrAcl) {
+                const expected = patch.expectedRevision?.trim() ?? '';
+                const forceStillStale = patch.forceOverwrite === true && Boolean(expected) && expected !== current.editRevision;
+                if (((!expected || expected !== current.editRevision) && patch.forceOverwrite !== true) || forceStillStale) {
+                    throw new AccessError(
+                        409,
+                        'revision_conflict',
+                        '线上版本已被其他人修改，请核对当前版本后再决定是否覆盖',
+                        {
+                            liveRevision: current.editRevision,
+                            expectedRevision: expected,
+                            liveResource: {
+                                id: current.id,
+                                name: current.name,
+                                project: current.project,
+                                type: current.type,
+                                ownerName: current.ownerName,
+                                description: current.description,
+                                url: current.url,
+                                updatedAt: current.updatedAt,
+                                hosted: current.hosted,
+                                filename: current.filename,
+                                sha256: current.sha256,
+                                size: current.size,
+                            },
+                        },
+                    );
+                }
+            }
+
+            const nextProject = patch.project !== undefined ? patch.project.trim() : current.project;
+            const nextType = patch.type !== undefined ? patch.type.trim() : current.type;
+            if (!opts?.allowCustomTaxonomy && (patch.project !== undefined || patch.type !== undefined)) {
+                if (!draft.settings.projects.includes(nextProject) || !draft.settings.types.includes(nextType)) {
+                    throw new AccessError(400, 'invalid_category', '所选项目或类型不在允许列表中');
+                }
+            }
+
+            let nextInherit = current.inheritPermissions;
+            let nextPermissions = current.permissions;
+            if (patch.inheritPermissions === true) {
+                nextInherit = true;
+                nextPermissions = undefined;
+            } else if (patch.permissions !== undefined) {
+                nextInherit = false;
+                nextPermissions = validateResourcePermissions(
+                    patch.permissions,
+                    draft.settings.accessGroups,
+                    opts?.activeMemberIds,
+                    current.permissions,
+                );
+            } else if (patch.inheritPermissions === false && !current.permissions) {
+                throw new AccessError(400, 'invalid_permissions', '关闭继承默认权限时必须明确指定阅读与下载权限');
+            }
+
+            const nextUrl = !current.hosted && patch.url !== undefined ? patch.url.trim() : current.url;
+            if (nextUrl.length > 2048) {
+                throw new AccessError(400, 'invalid_url', '链接编码后长度超过 2048 字符上限');
+            }
+
+            const prevAsset = current.assetFile;
+            const updatedCandidate: NativeResourceRecord = {
+                ...current,
+                ...(patch.name !== undefined ? { name: patch.name.trim().slice(0, 120) } : {}),
+                project: nextProject.slice(0, 60),
+                type: nextType.slice(0, 60),
+                ...(patch.description !== undefined ? { description: patch.description.trim().slice(0, 400) } : {}),
+                ...(patch.ownerName !== undefined ? { ownerName: patch.ownerName.trim().slice(0, 80) } : {}),
+                ...(patch.audiences !== undefined ? { audiences: normalizeStringList(patch.audiences, 12, 40, []) } : {}),
+                url: nextUrl,
+                ...(current.hosted && patch.assetFile ? {
+                    assetFile: patch.assetFile,
+                    filename: patch.filename?.trim().slice(0, 180) ?? current.filename,
+                    sha256: patch.sha256 ?? current.sha256,
+                    size: patch.size ?? current.size,
+                } : {}),
+                ...(patch.accountRequired !== undefined ? { accountRequired: patch.accountRequired } : {}),
+                ...(patch.lanOnly !== undefined ? { lanOnly: patch.lanOnly } : {}),
+                inheritPermissions: nextInherit,
+                updatedAt: touchesContentOrAcl ? nowMs : current.updatedAt,
+                updatedBy: touchesContentOrAcl ? actor.accountId : current.updatedBy,
+                // Keep editRevision unchanged when only executive control flags (pin/submit/archive) toggle so owner auto-sync never breaks spuriously.
+                editRevision: touchesContentOrAcl ? makeNativeRevision(nowMs) : current.editRevision,
+            };
+
+            if (patch.background !== undefined) {
+                if (patch.background && patch.background.trim()) updatedCandidate.background = patch.background.trim().slice(0, 600);
+                else delete updatedCandidate.background;
+            }
+            if (patch.conclusion !== undefined) {
+                if (patch.conclusion && patch.conclusion.trim()) updatedCandidate.conclusion = patch.conclusion.trim().slice(0, 600);
+                else delete updatedCandidate.conclusion;
+            }
+            if (patch.provenance !== undefined) {
+                if (patch.provenance && patch.provenance.trim()) updatedCandidate.provenance = patch.provenance.trim().slice(0, 240);
+                else delete updatedCandidate.provenance;
+            }
+            if (patch.sentAt !== undefined) {
+                if (patch.sentAt && patch.sentAt.trim()) updatedCandidate.sentAt = patch.sentAt.trim().slice(0, 40);
+                else delete updatedCandidate.sentAt;
+            }
+            if (patch.entryAnchor !== undefined) {
+                if (patch.entryAnchor && patch.entryAnchor.trim()) updatedCandidate.entryAnchor = patch.entryAnchor.trim().slice(0, 120);
+                else delete updatedCandidate.entryAnchor;
+            }
+            if (nextPermissions) updatedCandidate.permissions = nextPermissions;
+            else delete updatedCandidate.permissions;
+
+            if (patch.archived !== undefined) {
+                updatedCandidate.archived = patch.archived;
+                if (patch.archived) {
+                    updatedCandidate.archivedAt = nowMs;
+                    updatedCandidate.archivedBy = actor.accountId;
+                    updatedCandidate.archivedByName = actor.displayName.slice(0, 80);
+                    updatedCandidate.pinnedGlobally = false;
+                    delete updatedCandidate.pinnedGloballyAt;
+                    delete updatedCandidate.pinnedGloballyBy;
+                } else {
+                    delete updatedCandidate.archivedAt;
+                    delete updatedCandidate.archivedBy;
+                    delete updatedCandidate.archivedByName;
+                }
+            }
+            if (patch.submittedToExecutive !== undefined) {
+                updatedCandidate.submittedToExecutive = patch.submittedToExecutive;
+                if (patch.submittedToExecutive) {
+                    updatedCandidate.submittedToExecutiveAt = nowMs;
+                    updatedCandidate.submittedToExecutiveBy = actor.accountId;
+                    updatedCandidate.submittedToExecutiveByName = actor.displayName.slice(0, 80);
+                } else {
+                    delete updatedCandidate.submittedToExecutiveAt;
+                    delete updatedCandidate.submittedToExecutiveBy;
+                    delete updatedCandidate.submittedToExecutiveByName;
+                }
+            }
+            if (patch.pinnedGlobally !== undefined) {
+                updatedCandidate.pinnedGlobally = patch.pinnedGlobally && !updatedCandidate.archived;
+                if (updatedCandidate.pinnedGlobally) {
+                    updatedCandidate.pinnedGloballyAt = nowMs;
+                    updatedCandidate.pinnedGloballyBy = actor.accountId;
+                } else {
+                    delete updatedCandidate.pinnedGloballyAt;
+                    delete updatedCandidate.pinnedGloballyBy;
+                }
+            }
+
+            const validated = assertValidResourceRecord(updatedCandidate);
+            draft.resources[idx] = validated;
+            return prevAsset && prevAsset !== validated.assetFile ? prevAsset : undefined;
+        });
+
+        if (prevAssetToClean) {
+            cleanupUnreferencedAsset(committed, prevAssetToClean);
+        }
+        return this.getResourceForViewer(id, actor, { memberNames: opts?.memberNames, includeDetailLists: true })!.client;
+    },
+
+    deleteResource(id: string, actor: NativeViewerContext): { deleted: boolean; name?: string } {
+        const { result, state: committed } = commitState((draft) => {
+            const idx = draft.resources.findIndex((r) => r.id === id);
+            if (idx < 0) return { deleted: false as const };
+            const target = draft.resources[idx];
+            const canDelete = actor.role === 'admin' || target.createdBy === actor.accountId;
+            if (!canDelete) {
+                throw new AccessError(403, 'resource_delete_forbidden', '仅管理员或发布者可删除该资源');
+            }
+            draft.resources.splice(idx, 1);
+            for (const topic of draft.topics) {
+                topic.items = topic.items.filter((it) => it.resourceId !== id);
+                if (topic.leadResourceId === id) delete topic.leadResourceId;
+            }
+            for (const uid of Object.keys(draft.favoritesByAccount)) {
+                draft.favoritesByAccount[uid] = draft.favoritesByAccount[uid].filter((rid) => rid !== id);
+                if (draft.favoritesByAccount[uid].length === 0) delete draft.favoritesByAccount[uid];
+            }
+            for (const uid of Object.keys(draft.executivePinsByAccount)) {
+                draft.executivePinsByAccount[uid] = draft.executivePinsByAccount[uid].filter((rid) => rid !== id);
+                if (draft.executivePinsByAccount[uid].length === 0) delete draft.executivePinsByAccount[uid];
+            }
+            delete draft.likesByResource[id];
+            delete draft.viewsByResource[id];
+            return { deleted: true as const, name: target.name, assetFile: target.assetFile };
+        });
+        if (result.deleted && result.assetFile) {
+            cleanupUnreferencedAsset(committed, result.assetFile);
+        }
+        return result.deleted ? { deleted: true, name: result.name } : { deleted: false };
+    },
+
+    setFavorite(resourceId: string, viewer: NativeViewerContext, enabled: boolean): string[] {
+        const { result } = commitState((draft) => {
+            const list = [...(draft.favoritesByAccount[viewer.accountId] ?? [])];
+            if (enabled) {
+                const record = draft.resources.find((r) => r.id === resourceId);
+                if (!record || !evaluateNativeResourceAccess(draft, record, viewer).canRead) {
+                    throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
+                }
+                if (!list.includes(resourceId)) {
+                    list.unshift(resourceId);
+                }
+                draft.favoritesByAccount[viewer.accountId] = list.slice(0, NATIVE_MAX_FAVORITES_PER_ACCOUNT);
+            } else {
+                const next = list.filter((id) => id !== resourceId);
+                if (next.length > 0) draft.favoritesByAccount[viewer.accountId] = next;
+                else delete draft.favoritesByAccount[viewer.accountId];
+            }
+            const gIds = viewerGroupIds(draft, viewer.accountId);
+            return (draft.favoritesByAccount[viewer.accountId] ?? []).filter((rid) => {
+                const rec = draft.resources.find((r) => r.id === rid);
+                return Boolean(rec && evaluateNativeResourceAccess(draft, rec, viewer, gIds).canRead);
+            });
+        });
+        return result;
+    },
+
+    setExecutivePin(resourceId: string, viewer: NativeViewerContext, enabled: boolean): string[] {
+        if (!viewer.isExecutive && viewer.role !== 'admin') {
+            throw new AccessError(403, 'executive_only', '仅高管或管理员可使用首屏看板直达坞');
+        }
+        const { result } = commitState((draft) => {
+            const list = [...(draft.executivePinsByAccount[viewer.accountId] ?? [])];
+            if (enabled) {
+                const record = draft.resources.find((r) => r.id === resourceId);
+                if (!record || record.archived || !evaluateNativeResourceAccess(draft, record, viewer).canRead) {
+                    throw new AccessError(404, 'resource_not_found', '找不到可钉选的资源');
+                }
+                if (!list.includes(resourceId)) {
+                    if (list.length >= NATIVE_MAX_EXECUTIVE_PINS) {
+                        throw new AccessError(400, 'executive_pins_limit', `首屏直达坞最多钉选 ${NATIVE_MAX_EXECUTIVE_PINS} 项`);
+                    }
+                    list.push(resourceId);
+                }
+                draft.executivePinsByAccount[viewer.accountId] = list;
+            } else {
+                const next = list.filter((id) => id !== resourceId);
+                if (next.length > 0) draft.executivePinsByAccount[viewer.accountId] = next;
+                else delete draft.executivePinsByAccount[viewer.accountId];
+            }
+            return [...(draft.executivePinsByAccount[viewer.accountId] ?? [])];
+        });
+        return result;
+    },
+
+    reorderExecutivePins(resourceIds: string[], viewer: NativeViewerContext): string[] {
+        if (!viewer.isExecutive && viewer.role !== 'admin') {
+            throw new AccessError(403, 'executive_only', '仅高管或管理员可调整直达坞顺序');
+        }
+        const { result } = commitState((draft) => {
+            const gIds = viewerGroupIds(draft, viewer.accountId);
+            const cleaned = [...new Set(resourceIds)].filter((rid) => {
+                const rec = draft.resources.find((r) => r.id === rid);
+                return Boolean(rec && !rec.archived && evaluateNativeResourceAccess(draft, rec, viewer, gIds).canRead);
+            }).slice(0, NATIVE_MAX_EXECUTIVE_PINS);
+            if (cleaned.length > 0) draft.executivePinsByAccount[viewer.accountId] = cleaned;
+            else delete draft.executivePinsByAccount[viewer.accountId];
+            return cleaned;
+        });
+        return result;
+    },
+
+    setLike(resourceId: string, viewer: NativeViewerContext, liked: boolean, nowMs: number): { likedByMe: boolean; likeCount: number } {
+        const { result } = commitState((draft) => {
+            const record = draft.resources.find((r) => r.id === resourceId);
+            if (!record || !evaluateNativeResourceAccess(draft, record, viewer).canRead) {
+                throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
+            }
+            const map = { ...(draft.likesByResource[resourceId] ?? {}) };
+            if (liked) {
+                if (!Object.prototype.hasOwnProperty.call(map, viewer.accountId)) {
+                    map[viewer.accountId] = nowMs;
+                }
+                draft.likesByResource[resourceId] = map;
+            } else {
+                delete map[viewer.accountId];
+                if (Object.keys(map).length > 0) draft.likesByResource[resourceId] = map;
+                else delete draft.likesByResource[resourceId];
+            }
+            return {
+                likedByMe: Object.prototype.hasOwnProperty.call(map, viewer.accountId),
+                likeCount: Object.keys(map).length,
+            };
+        });
+        return result;
+    },
+
+    recordView(resourceId: string, viewer: NativeViewerContext, nowMs: number): { lastReadAt: number; openCount: number; viewCount: number } {
+        const { result } = commitState((draft) => {
+            const record = draft.resources.find((r) => r.id === resourceId);
+            if (!record || !evaluateNativeResourceAccess(draft, record, viewer).canRead) {
+                throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
+            }
+            const map = { ...(draft.viewsByResource[resourceId] ?? {}) };
+            const prev = map[viewer.accountId];
+            const next: NativeViewReceipt = {
+                lastReadAt: nowMs,
+                openCount: (prev?.openCount ?? 0) + 1,
+            };
+            map[viewer.accountId] = next;
+            draft.viewsByResource[resourceId] = map;
+            return {
+                lastReadAt: next.lastReadAt,
+                openCount: next.openCount,
+                viewCount: Object.keys(map).length,
+            };
+        });
+        return result;
+    },
+
+    createTopic(
+        input: { name: string; note?: string; items?: Array<{ resourceId: string; day?: string; stage?: string }> },
+        actor: NativeViewerContext & { displayName: string },
+        nowMs: number,
+    ): ClientNativeTopic {
+        const { result } = commitState((draft) => {
+            if (draft.topics.length >= NATIVE_MAX_TOPICS) {
+                throw new AccessError(400, 'topics_limit_reached', '专题数量已达上限');
+            }
+            const name = input.name.trim().slice(0, 80);
+            if (!name) throw new AccessError(400, 'invalid_topic_name', '专题名称不能为空');
+            const gIds = viewerGroupIds(draft, actor.accountId);
+            const items: NativeTopicItem[] = [];
+            const seen = new Set<string>();
+            const defaultDay = new Date(nowMs).toISOString().slice(0, 10);
+            for (const rawItem of input.items ?? []) {
+                if (seen.has(rawItem.resourceId)) continue;
+                const rec = draft.resources.find((r) => r.id === rawItem.resourceId);
+                if (!rec || !evaluateNativeResourceAccess(draft, rec, actor, gIds).canRead) {
+                    throw new AccessError(404, 'resource_not_found', '专题中包含无权查看或不存在的资源');
+                }
+                seen.add(rawItem.resourceId);
+                items.push({
+                    resourceId: rec.id,
+                    day: (rawItem.day?.trim() || defaultDay).slice(0, 32),
+                    ...(rawItem.stage?.trim() ? { stage: rawItem.stage.trim().slice(0, 48) } : {}),
+                    addedBy: actor.accountId,
+                    addedAt: nowMs,
+                });
+            }
+            const topic: NativeTopicRecord = {
+                id: makeNativeTopicId(),
+                name,
+                note: (input.note ?? '').trim().slice(0, 400),
+                items,
+                createdBy: actor.accountId,
+                createdByName: actor.displayName.slice(0, 80),
+                createdAt: nowMs,
+                updatedAt: nowMs,
+            };
+            draft.topics.unshift(topic);
+            const visibleIds = new Set(items.map((i) => i.resourceId));
+            return presentTopicsForViewer(draft, actor, visibleIds).find((t) => t.id === topic.id)!;
+        });
+        return result;
+    },
+
+    updateTopic(
+        topicId: string,
+        patch: { name?: string; note?: string; leadResourceId?: string | null },
+        actor: NativeViewerContext,
+        nowMs: number,
+    ): ClientNativeTopic {
+        const { result } = commitState((draft) => {
+            const topic = draft.topics.find((t) => t.id === topicId);
+            if (!topic) throw new AccessError(404, 'topic_not_found', '找不到该专题');
+            if (actor.role !== 'admin' && topic.createdBy !== actor.accountId) {
+                throw new AccessError(403, 'topic_manage_forbidden', '仅专题创建者或管理员可修改专题信息');
+            }
+            if (patch.name !== undefined) {
+                const clean = patch.name.trim().slice(0, 80);
+                if (!clean) throw new AccessError(400, 'invalid_topic_name', '专题名称不能为空');
+                topic.name = clean;
+            }
+            if (patch.note !== undefined) {
+                topic.note = patch.note.trim().slice(0, 400);
+            }
+            if (patch.leadResourceId !== undefined) {
+                if (patch.leadResourceId === null || patch.leadResourceId === '') {
+                    delete topic.leadResourceId;
+                } else {
+                    if (!topic.items.some((it) => it.resourceId === patch.leadResourceId)) {
+                        throw new AccessError(400, 'invalid_lead_resource', '「以这份为准」必须指向专题内的资源');
+                    }
+                    topic.leadResourceId = patch.leadResourceId;
+                }
+            }
+            topic.updatedAt = nowMs;
+            const gIds = viewerGroupIds(draft, actor.accountId);
+            const visibleIds = new Set(
+                draft.resources.filter((r) => evaluateNativeResourceAccess(draft, r, actor, gIds).canRead).map((r) => r.id),
+            );
+            return presentTopicsForViewer(draft, actor, visibleIds).find((t) => t.id === topic.id)!;
+        });
+        return result;
+    },
+
+    deleteTopic(topicId: string, actor: NativeViewerContext): boolean {
+        const { result } = commitState((draft) => {
+            const idx = draft.topics.findIndex((t) => t.id === topicId);
+            if (idx < 0) return false;
+            const topic = draft.topics[idx];
+            if (actor.role !== 'admin' && topic.createdBy !== actor.accountId) {
+                throw new AccessError(403, 'topic_manage_forbidden', '仅专题创建者或管理员可删除专题');
+            }
+            draft.topics.splice(idx, 1);
+            return true;
+        });
+        return result;
+    },
+
+    upsertTopicItem(
+        topicId: string,
+        input: { resourceId: string; day?: string; stage?: string },
+        actor: NativeViewerContext,
+        nowMs: number,
+    ): ClientNativeTopic {
+        const { result } = commitState((draft) => {
+            const topic = draft.topics.find((t) => t.id === topicId);
+            if (!topic) throw new AccessError(404, 'topic_not_found', '找不到该专题');
+            const gIds = viewerGroupIds(draft, actor.accountId);
+            const visibleIds = new Set(
+                draft.resources.filter((r) => evaluateNativeResourceAccess(draft, r, actor, gIds).canRead).map((r) => r.id),
+            );
+            const canSeeTopic = actor.role === 'admin'
+                || topic.createdBy === actor.accountId
+                || topic.items.some((it) => visibleIds.has(it.resourceId));
+            if (!canSeeTopic) {
+                throw new AccessError(404, 'topic_not_found', '找不到该专题');
+            }
+            if (!visibleIds.has(input.resourceId)) {
+                throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
+            }
+            const defaultDay = new Date(nowMs).toISOString().slice(0, 10);
+            const existing = topic.items.find((it) => it.resourceId === input.resourceId);
+            if (existing) {
+                const canModify = actor.role === 'admin'
+                    || topic.createdBy === actor.accountId
+                    || existing.addedBy === actor.accountId;
+                if (!canModify) {
+                    throw new AccessError(403, 'topic_item_forbidden', '仅专题管理者或加入者本人可调整该条目时间与阶段');
+                }
+                if (input.day !== undefined) existing.day = input.day.trim().slice(0, 32);
+                if (input.stage !== undefined) {
+                    if (input.stage.trim()) existing.stage = input.stage.trim().slice(0, 48);
+                    else delete existing.stage;
+                }
+            } else {
+                if (topic.items.length >= 200) {
+                    throw new AccessError(400, 'topic_items_limit', '单个专题条目数已达上限');
+                }
+                topic.items.push({
+                    resourceId: input.resourceId,
+                    day: (input.day?.trim() || defaultDay).slice(0, 32),
+                    ...(input.stage?.trim() ? { stage: input.stage.trim().slice(0, 48) } : {}),
+                    addedBy: actor.accountId,
+                    addedAt: nowMs,
+                });
+            }
+            topic.updatedAt = nowMs;
+            return presentTopicsForViewer(draft, actor, visibleIds).find((t) => t.id === topic.id)!;
+        });
+        return result;
+    },
+
+    removeTopicItem(topicId: string, resourceId: string, actor: NativeViewerContext, nowMs: number): ClientNativeTopic {
+        const { result } = commitState((draft) => {
+            const topic = draft.topics.find((t) => t.id === topicId);
+            if (!topic) throw new AccessError(404, 'topic_not_found', '找不到该专题');
+            const itemIdx = topic.items.findIndex((it) => it.resourceId === resourceId);
+            if (itemIdx < 0) throw new AccessError(404, 'topic_item_not_found', '专题中不存在该条目');
+            const item = topic.items[itemIdx];
+            const canRemove = actor.role === 'admin'
+                || topic.createdBy === actor.accountId
+                || item.addedBy === actor.accountId;
+            if (!canRemove) {
+                throw new AccessError(403, 'topic_item_forbidden', '无权从专题移出该条目');
+            }
+            topic.items.splice(itemIdx, 1);
+            if (topic.leadResourceId === resourceId) delete topic.leadResourceId;
+            topic.updatedAt = nowMs;
+            const gIds = viewerGroupIds(draft, actor.accountId);
+            const visibleIds = new Set(
+                draft.resources.filter((r) => evaluateNativeResourceAccess(draft, r, actor, gIds).canRead).map((r) => r.id),
+            );
+            return presentTopicsForViewer(draft, actor, visibleIds).find((t) => t.id === topic.id) ?? {
+                id: topic.id,
+                name: topic.name,
+                note: topic.note,
+                items: [],
+                createdBy: topic.createdBy,
+                createdByName: topic.createdByName,
+                createdAt: topic.createdAt,
+                updatedAt: topic.updatedAt,
+                canManage: actor.role === 'admin' || topic.createdBy === actor.accountId,
+            };
+        });
+        return result;
+    },
+};

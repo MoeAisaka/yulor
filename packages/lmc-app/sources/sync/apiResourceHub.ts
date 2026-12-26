@@ -26,6 +26,10 @@ export interface ResourceHubConfig {
     supportsVisibility: boolean;
     ssoEnabled: boolean;
     marketplaceItemId: string | null;
+    /** `native` keeps the entries on this server and shows them at /resources. Absent on older servers. */
+    mode?: 'native' | 'external';
+    canManage?: boolean;
+    isExecutive?: boolean;
 }
 
 export interface ResourceHubPublication {
@@ -117,6 +121,9 @@ export interface PublishResourceRequest extends ContentFields {
     project: string;
     type: string;
     description?: string;
+    /** The two below are only for a native hub. */
+    conclusion?: string;
+    submittedToExecutive?: boolean;
 }
 
 export interface UpdateResourceRequest extends ContentFields {
@@ -132,6 +139,8 @@ export interface UpdateResourceRequest extends ContentFields {
     project?: string;
     type?: string;
     description?: string;
+    conclusion?: string;
+    submittedToExecutive?: boolean;
 }
 
 export class ResourceHubError extends Error {
@@ -152,13 +161,13 @@ export function isRevisionConflict(error: unknown): error is ResourceHubError {
     return error instanceof ResourceHubError && error.status === 409 && error.code === 'revision_conflict';
 }
 
-const BASE = '/v1/lmc/resource-hub';
+export const BASE = '/v1/lmc/resource-hub';
 const READ_TIMEOUT_MS = 20_000;
 /** Up to 14 MB of text goes up, and the server then talks to the hub several times. */
 const WRITE_TIMEOUT_MS = 150_000;
 
 /** Status 0 means no answer arrived, so the outcome is unknown. */
-async function hubRequest<T>(path: string, options: { method?: string; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
+export async function hubRequest<T>(path: string, options: { method?: string; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
     const token = sync.getCredentials()?.token;
     if (!token) throw new ResourceHubError(401, 'unauthorized', 'Not signed in');
     let response: Response;

@@ -41,9 +41,12 @@ export interface HubFields {
     readScope: string;
     downloadScope: string;
     autoSync: boolean;
+    /** Asked for only where the hub is this server's own. */
+    conclusion: string;
+    submittedToExecutive: boolean;
 }
 
-export const EMPTY_FIELDS: HubFields = { name: '', description: '', project: '', type: '', lanOnly: '', accountRequired: '', topicId: '', readScope: '', downloadScope: '', autoSync: false };
+export const EMPTY_FIELDS: HubFields = { name: '', description: '', project: '', type: '', lanOnly: '', accountRequired: '', topicId: '', readScope: '', downloadScope: '', autoSync: false, conclusion: '', submittedToExecutive: false };
 
 /** An entry that is already online. `baseline` leaves out what we were never told about it. */
 export interface HubEntry {
@@ -216,6 +219,8 @@ export async function submitToHub(run: HubSubmission): Promise<ResourceHubPublic
             ...(changes.project ? { project: changes.project } : {}),
             ...(changes.type ? { type: changes.type } : {}),
             ...(changes.description !== undefined ? { description: changes.description } : {}),
+            ...(changes.conclusion?.trim() ? { conclusion: changes.conclusion.trim() } : {}),
+            ...(changes.submittedToExecutive ? { submittedToExecutive: true } : {}),
             ...content,
             ...(target.kind === 'link' && resourceUrlKey(target.url) !== resourceUrlKey(entry.url) ? { url: target.url } : {}),
             ...wireOptions(changes, run.topicName, isPage),
@@ -229,6 +234,8 @@ export async function submitToHub(run: HubSubmission): Promise<ResourceHubPublic
             project: fields.project,
             type: fields.type,
             description: fields.description.trim(),
+            ...(fields.conclusion.trim() ? { conclusion: fields.conclusion.trim() } : {}),
+            ...(fields.submittedToExecutive ? { submittedToExecutive: true } : {}),
             ...content,
             ...(target.kind === 'link' ? { url: target.url } : {}),
             ...wireOptions({

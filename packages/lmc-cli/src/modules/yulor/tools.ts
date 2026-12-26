@@ -3264,7 +3264,12 @@ const SAFE_HTML_EXT_RE = /\.html?$/i;
 export async function runResourceHubSync(
     port: YulorToolPort,
     args: {
-        action: 'list_bindings' | 'auto_sync_html';
+        action: 'search' | 'read' | 'list_bindings' | 'auto_sync_html';
+        query?: string;
+        project?: string;
+        type?: string;
+        limit?: number;
+        resource_id?: string;
         publication_id?: string;
         file_path?: string;
         stage?: 'final' | 'draft' | 'preview';
@@ -3279,6 +3284,29 @@ export async function runResourceHubSync(
         return { isError: true, text: 'resource_hub_sync requires an active session context.' };
     }
     try {
+        if (args.action === 'search') {
+            const params = new URLSearchParams();
+            if (args.query?.trim()) params.set('q', args.query.trim().slice(0, 120));
+            if (args.project?.trim()) params.set('project', args.project.trim().slice(0, 60));
+            if (args.type?.trim()) params.set('type', args.type.trim().slice(0, 60));
+            const lim = typeof args.limit === 'number' && Number.isFinite(args.limit)
+                ? Math.max(1, Math.min(50, Math.trunc(args.limit)))
+                : 12;
+            params.set('limit', String(lim));
+            const res = await port.marketplaceRequest('GET', `/v1/lmc/resource-hub/search?${params.toString()}`);
+            return { isError: false, text: compactJson(res) };
+        }
+        if (args.action === 'read') {
+            const rid = args.resource_id?.trim() ?? '';
+            if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,79}$/.test(rid)) {
+                return { isError: true, text: 'action="read" requires a valid resource_id.' };
+            }
+            const res = await port.marketplaceRequest(
+                'GET',
+                `/v1/lmc/resource-hub/resources/${encodeURIComponent(rid)}/ai-context`,
+            );
+            return { isError: false, text: compactJson(res) };
+        }
         if (args.action === 'list_bindings') {
             const res = await port.marketplaceRequest(
                 'GET',

@@ -110,6 +110,21 @@ export interface ExecutiveSpecialistHit {
     latestDeliverable: { label: string; url: string; kind: string } | null;
 }
 
+export interface ExecutiveResourceHit {
+    id: string;
+    name: string;
+    project: string;
+    type: string;
+    description: string;
+    conclusion: string | null;
+    ownerName: string;
+    hosted: boolean;
+    url: string;
+    submittedToExecutive: boolean;
+    pinnedGlobally: boolean;
+    updatedAt: number;
+}
+
 export interface LiaisonAndExecutiveRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
@@ -134,6 +149,7 @@ export interface LiaisonAndExecutiveRouteDeps {
     listTeamRoutineRecaps?: (viewer: { accountId: string; role: AccountRole }) => Promise<ExecutiveRoutineRecapHit[]>;
     listSharedSessionsForActor?: (accountId: string, authKind: 'web' | 'device' | 'session') => Promise<ExecutiveSharedSessionHit[]>;
     listSpecialistsIntel?: () => Promise<ExecutiveSpecialistHit[]>;
+    listExecutiveResources?: (viewer: { accountId: string; role: AccountRole; isExecutive: boolean }) => Promise<ExecutiveResourceHit[]>;
     onApprovalRequired?: (rec: LiaisonRequestRecord) => Promise<void>;
     onAutoAnswered?: (rec: LiaisonRequestRecord) => Promise<void>;
     onReplyReceived?: (rec: LiaisonRequestRecord) => Promise<void>;
@@ -248,6 +264,7 @@ const ALL_EXEC_SOURCES = new Set([
     'shared_sessions',
     'open_work_digests',
     'specialists',
+    'resources',
 ]);
 
 export function registerLiaisonAndExecutiveRoutes(
@@ -885,13 +902,16 @@ export function registerLiaisonAndExecutiveRoutes(
             const want = (name: string) => requestedSources.has(name);
 
             const viewer = { accountId: actor.id, role: actor.role };
-            const [members, liveSessionIds, rawKnowledge, rawRoutines, rawSharedSessions, rawSpecialists] = await Promise.all([
+            const [members, liveSessionIds, rawKnowledge, rawRoutines, rawSharedSessions, rawSpecialists, rawResources] = await Promise.all([
                 deps.listMembers(),
                 want('open_work_digests') ? deps.listLiveSessionIds().catch(() => new Set<string>()) : Promise.resolve(new Set<string>()),
                 want('knowledge') && deps.listTeamKnowledge ? deps.listTeamKnowledge(viewer).catch(() => []) : Promise.resolve([]),
                 want('briefings_routines') && deps.listTeamRoutineRecaps ? deps.listTeamRoutineRecaps(viewer).catch(() => []) : Promise.resolve([]),
                 want('shared_sessions') && deps.listSharedSessionsForActor ? deps.listSharedSessionsForActor(actor.id, actor.tokenKind).catch(() => []) : Promise.resolve([]),
                 want('specialists') && deps.listSpecialistsIntel ? deps.listSpecialistsIntel().catch(() => []) : Promise.resolve([]),
+                want('resources') && deps.listExecutiveResources
+                    ? deps.listExecutiveResources({ accountId: actor.id, role: actor.role, isExecutive: actor.role === 'admin' || actor.executiveBriefing }).catch(() => [])
+                    : Promise.resolve([]),
             ]);
             const memberById = new Map(members.map((m) => [m.accountId, m]));
 
@@ -1055,6 +1075,68 @@ export function registerLiaisonAndExecutiveRoutes(
                     .slice(0, limit)
                 : [];
 
+            // Source 7: Team Resource Center (reports, dashboards, tools, links)
+            const scrubResourceUrl = (rawUrl: string): string => {
+                if (!rawUrl || rawUrl.startsWith('/')) return rawUrl;
+                try {
+                    const u = new URL(rawUrl);
+                    const sensitiveKeyRe = /(?:^|[_-])(token|key|secret|auth|sig|signature|pass|password|passwd|pwd|apikey|ticket|code|session|jwt|bearer|cred|credential|credentials)(?:$|[_-])/i;
+                    const isSensitiveKey = (rawKey: string): boolean => {
+                        const decamel = rawKey.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+                        return sensitiveKeyRe.test(decamel);
+                    };
+                    let changed = false;
+                    for (const k of [...u.searchParams.keys()]) {
+                        if (isSensitiveKey(k)) {
+                            u.searchParams.set(k, '[REDACTED]');
+                            changed = true;
+                        }
+                    }
+                    if (u.hash && u.hash.length > 1) {
+                        const rawHash = u.hash.slice(1);
+                        const qIdx = rawHash.indexOf('?');
+                        const hashPrefix = qIdx >= 0 ? rawHash.slice(0, qIdx + 1) : '';
+                        const hashParams = qIdx >= 0 ? rawHash.slice(qIdx + 1) : rawHash;
+                        if (hashParams.includes('=')) {
+                            let hashChanged = false;
+                            const scrubbedParts = hashParams.split('&').map((part) => {
+                                const eq = part.indexOf('=');
+                                if (eq <= 0) return part;
+                                const k = part.slice(0, eq);
+                                if (isSensitiveKey(k)) {
+                                    hashChanged = true;
+                                    changed = true;
+                                    return `${k}=[REDACTED]`;
+                                }
+                                return part;
+                            });
+                            if (hashChanged) u.hash = `#${hashPrefix}${scrubbedParts.join('&')}`;
+                        }
+                    }
+                    return changed ? u.href : rawUrl;
+                } catch {
+                    return scrubLiaisonText(rawUrl, 512, false);
+                }
+            };
+            const resourceItems = want('resources')
+                ? rawResources
+                    .map((r) => ({
+                        ...r,
+                        name: scrubLiaisonText(r.name, 120, false),
+                        description: scrubLiaisonText(r.description, 240, false),
+                        conclusion: r.conclusion ? scrubLiaisonText(r.conclusion, 280, false) : null,
+                        ownerName: scrubLiaisonText(r.ownerName, 60, false),
+                        url: scrubResourceUrl(r.url),
+                    }))
+                    .filter((r) => matchesSearch(q, [r.name, r.project, r.type, r.description, r.conclusion, r.ownerName]))
+                    .sort((a, b) => {
+                        if (a.pinnedGlobally !== b.pinnedGlobally) return a.pinnedGlobally ? -1 : 1;
+                        if (a.submittedToExecutive !== b.submittedToExecutive) return a.submittedToExecutive ? -1 : 1;
+                        return b.updatedAt - a.updatedAt;
+                    })
+                    .slice(0, limit)
+                : [];
+
             void deps.audit?.({
                 actorId: actor.id,
                 targetId: 'executive_intelligence',
@@ -1070,6 +1152,7 @@ export function registerLiaisonAndExecutiveRoutes(
                         sharedSessions: sharedSessionItems.length,
                         openWork: openWorkItems.length,
                         specialists: specialistItems.length,
+                        resources: resourceItems.length,
                     },
                 },
             }).catch(() => {});
@@ -1106,6 +1189,10 @@ export function registerLiaisonAndExecutiveRoutes(
                     specialists: {
                         label: '数字专员与公开台账',
                         items: specialistItems,
+                    },
+                    resources: {
+                        label: '团队资源中心',
+                        items: resourceItems,
                     },
                 },
             };

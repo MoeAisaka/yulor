@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { BriefingIssue } from '@/sync/apiBriefings';
 import {
     BRIEFING_IMAGE_MAX_BYTES, adoptionRate, briefingDownloadName, briefingForm, briefingFormInput, briefingImageProblem, clampPercent, composeBriefingAsk, filterIssues,
-    formatIssueNumber, highlightAsk, holdsSection, isBriefingsPath, issueMonths, loungeGreeting, mergeDraftInput, neighbourIssue, readerImageWidth, resolveLandingRoute, resolveLoungeExit, scrollProgress, segmentOffset, shelfIssues, staffAsk, staffOnDuty, turnDirection, wallColumns, zoomSettleScale,
+    formatIssueNumber, highlightAsk, holdsSection, isBriefingsPath, isResourcesPath, issueMonths, loungeGreeting, mergeDraftInput, neighbourIssue, readerImageWidth, resolveLandingRoute, resolveLoungeExit, scrollProgress, segmentOffset, shelfIssues, staffAsk, staffOnDuty, turnDirection, wallColumns, zoomSettleScale,
 } from './briefingsViewModel';
 
 function issue(over: Partial<BriefingIssue> = {}): BriefingIssue {
@@ -26,6 +26,7 @@ describe('landing', () => {
     });
     it('matches only the lounge routes', () => {
         expect(['/briefings', '/briefings/issue-1', '/briefings-old', '/new', null].map(isBriefingsPath)).toEqual([true, true, false, false, false]);
+        expect(['/resources', '/resources/r1', '/resources-old', '/new', null].map(isResourcesPath)).toEqual([true, true, false, false, false]);
     });
 });
 

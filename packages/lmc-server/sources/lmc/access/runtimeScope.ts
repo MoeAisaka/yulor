@@ -241,9 +241,15 @@ export async function allowsRuntimeHttp(
     }
     // Executive & Admin 5-source cross-team intelligence (route additionally enforces admin || executiveBriefing).
     if (method === 'GET' && pathname === '/v1/lmc/executive/intelligence') return true;
-    // Resource Hub session-scoped bindings inspection and opt-in finalized HTML auto-sync (first-time publish stays Web-only; group bots denied above).
+    // Resource Hub session-scoped bindings inspection, read-only visible search/ai-context, and opt-in finalized HTML auto-sync (first-time publish & mutations stay Web-only; group bots denied above).
     if (method === 'GET' && pathname === '/v1/lmc/resource-hub/publications') {
         return searchParams?.get('sessionId') === scope.sessionId;
+    }
+    if (method === 'GET' && pathname === '/v1/lmc/resource-hub/search') {
+        return true;
+    }
+    if (method === 'GET' && /^\/v1\/lmc\/resource-hub\/resources\/[A-Za-z0-9][A-Za-z0-9._-]{1,79}\/ai-context$/.test(pathname)) {
+        return true;
     }
     if (method === 'POST' && pathname === '/v1/lmc/resource-hub/auto-sync-report') {
         return body?.sessionId === scope.sessionId;

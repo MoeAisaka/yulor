@@ -464,6 +464,7 @@ function PublishForm({ request, targets, config, onClose }: { request: HubDialog
                     onChangeText={(value) => set({ description: value })}
                     style={{ height: windowHeight < 700 ? 68 : 84, lineHeight: 20, textAlignVertical: 'top' }}
                 />
+                {config.mode === 'native' ? <MissionField testID="resource-hub-conclusion" label={t('lmc.hub.conclusion')} placeholder={t('lmc.hub.conclusionHint')} value={fields.conclusion} maxLength={600} onChangeText={(conclusion) => set({ conclusion })} /> : null}
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
                     <Choice testID="resource-hub-project" label={t('lmc.resourceHub.project')} value={fields.project} options={listed(config.projects, fields.project)} onChange={(project) => set({ project })} />
                     <Choice testID="resource-hub-type" label={t('lmc.resourceHub.type')} value={fields.type} options={listed(config.types, fields.type)} onChange={(type) => set({ type })} />
@@ -480,6 +481,15 @@ function PublishForm({ request, targets, config, onClose }: { request: HubDialog
                             <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 140, minWidth: 0 }}><MissionField testID="resource-hub-download" label={t('lmc.resourceHub.downloadScope')} placeholder={t('lmc.resourceHub.scopeDefault')} value={fields.downloadScope} maxLength={60} onChangeText={(downloadScope) => set({ downloadScope })} /></View>
                         </View>
                         <Hint>{t('lmc.resourceHub.scopeHint')}</Hint>
+                    </View>
+                ) : null}
+                {config.mode === 'native' ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{t('lmc.hub.submit')}</Text>
+                            <Hint>{t('lmc.hub.submitHint')}</Hint>
+                        </View>
+                        <Switch testID="resource-hub-submit-executive" accessibilityLabel={t('lmc.hub.submit')} value={fields.submittedToExecutive} onValueChange={(submittedToExecutive) => set({ submittedToExecutive })} />
                     </View>
                 ) : null}
                 {target.kind === 'hosted_html' ? (

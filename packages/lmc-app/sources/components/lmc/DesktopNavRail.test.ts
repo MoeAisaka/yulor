@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-    path: '/session/a', canViewBriefings: true, unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, activeCrewCount: 0, label: 'Automation' },
+    path: '/session/a', canViewBriefings: true, resourceHub: true, resources: vi.fn(), unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, activeCrewCount: 0, label: 'Automation' },
     navigate: vi.fn(), zen: vi.fn(), account: vi.fn(), hub: vi.fn(), inbox: vi.fn(), briefings: vi.fn(), stage: null as any,
 }));
 const inert: string[] = [];
@@ -29,13 +29,14 @@ vi.mock('@/components/ui/tokens', () => ({ uiTones: () => ({ accent: { fg: 'blue
 vi.mock('@/hooks/useLayoutWindowDimensions', () => ({ useLayoutWindowDimensions: () => ({ width: 1440, height: 800 }) }));
 vi.mock('@/utils/responsive', () => ({ useIsTablet: () => true }));
 vi.mock('@/utils/isTauri', () => ({ isTauri: () => false }));
-vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ canViewBriefings: state.canViewBriefings, username: 'sam' }) }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ canViewBriefings: state.canViewBriefings, resourceHub: state.resourceHub, nativeResourceHub: true, username: 'sam' }) }));
 vi.mock('@/sync/apiInbox', () => ({ useUnreadInboxCount: () => state.unread }));
 vi.mock('@/sync/profile', () => ({ getAvatarUrl: () => null, getDisplayName: () => 'Sam' }));
 vi.mock('@/sync/storage', () => ({ useProfile: () => ({}), useSettingMutable: () => [true, state.zen] }));
 vi.mock('@/sync/useYulorTier', () => ({ useYulorTier: () => ({ loaded: false }) }));
 vi.mock('@/text', () => ({ t: (key: string) => key.split('.').pop(), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
-vi.mock('@/utils/lmc/briefingsViewModel', () => ({ isBriefingsPath: (path: string) => path.startsWith('/briefings') }));
+vi.mock('@/utils/lmc/briefingsViewModel', () => ({ isBriefingsPath: (path: string) => path.startsWith('/briefings'), isResourcesPath: (path: string) => path.startsWith('/resources') }));
+vi.mock('./resourceHub/resourceHubController', () => ({ openResourceCenter: state.resources }));
 vi.mock('./AccountMenu', () => ({ openAccountMenu: state.account }));
 vi.mock('./automationHub', () => ({ useAutomationAttention: () => state.attention }));
 vi.mock('./briefings/briefingsStore', () => ({ useBriefings: (enabled: boolean) => { state.briefings(enabled); return { overview: { unreadCount: state.unreadIssues } }; } }));
@@ -65,7 +66,7 @@ const render = (visible = true) => act(() => root.render(React.createElement(Des
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
-    Object.assign(state, { path: '/session/a', canViewBriefings: true, unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, activeCrewCount: 0, label: 'Automation' } });
+    Object.assign(state, { path: '/session/a', canViewBriefings: true, resourceHub: true, unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, activeCrewCount: 0, label: 'Automation' } });
     useDesktopShell.setState({ loungeExpanded: false, searchRequests: 0 });
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
@@ -76,7 +77,7 @@ describe('DesktopNavRail', () => {
     it('lists the destinations top to bottom, the message box right above the avatar, with no button in a button', () => {
         render();
         const ids = [...host.querySelectorAll('button')].map((node) => node.dataset.testid);
-        expect(ids).toEqual(['sidebar-toggle-button', 'rail-new-chat', 'rail-search', 'rail-briefings-button', 'rail-automation-button', 'rail-inbox-button', 'rail-account-button']);
+        expect(ids).toEqual(['sidebar-toggle-button', 'rail-new-chat', 'rail-search', 'rail-briefings-button', 'rail-resources-button', 'rail-automation-button', 'rail-inbox-button', 'rail-account-button']);
         expect(host.querySelectorAll('button button')).toHaveLength(0);
         expect(host.querySelectorAll('button:not([aria-label])')).toHaveLength(0);
         expect(host.querySelectorAll('b')).toHaveLength(0);
@@ -87,6 +88,17 @@ describe('DesktopNavRail', () => {
         render();
         expect($('rail-briefings-button')).toBeNull();
         expect(state.briefings).toHaveBeenLastCalledWith(false);
+    });
+
+    it('shows the resource center only where the server has one, and marks it while it is open', () => {
+        state.resourceHub = false;
+        render();
+        expect($('rail-resources-button')).toBeNull();
+        Object.assign(state, { resourceHub: true, path: '/resources/r1' });
+        render();
+        expect($('rail-resources-button')!.getAttribute('aria-selected')).toBe('true');
+        press('rail-resources-button');
+        expect(state.resources).toHaveBeenCalledWith(true);
     });
 
     it('marks where you are and what waits', () => {

@@ -37,8 +37,9 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         const source = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
         const brandRow = source.slice(source.indexOf('<View style={styles.brandRow}>'), source.indexOf('<SessionSearchRow'));
         const ids = [...brandRow.matchAll(/testID="([^"]+)"/g)].map((match) => match[1]);
-        expect(ids).toEqual(['sidebar-inbox-button', 'sidebar-automation-button', 'sidebar-briefings-button', 'sidebar-toggle-button']);
+        expect(ids).toEqual(['sidebar-inbox-button', 'sidebar-automation-button', 'sidebar-briefings-button', 'sidebar-resources-button', 'sidebar-toggle-button']);
         expect(brandRow).toMatch(/\{canViewBriefings \? \(\s*<BrandAction\s*testID="sidebar-briefings-button"/);
+        expect(brandRow).toMatch(/\{resourceHub \? \(\s*<BrandAction\s*testID="sidebar-resources-button"/);
         const rest = source.slice(source.indexOf('<SessionSearchRow'));
         // The only rows left are the two the native app cannot reach from an account menu.
         expect(rest).toMatch(/Platform\.OS !== 'web' \? \(\s*<View style=\{styles\.navRows\}>/);

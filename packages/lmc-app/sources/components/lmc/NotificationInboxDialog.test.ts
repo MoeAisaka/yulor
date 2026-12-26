@@ -207,6 +207,16 @@ describe('NotificationInboxDialog & NotificationInboxButton', () => {
         await vi.waitFor(() => expect(mocks.openSpecialistsHub).toHaveBeenCalledWith('sr_1234567890'));
     });
 
+    it('names a follow-up and opens the resource it is about', async () => {
+        mocks.inboxState = { ...mocks.inboxState, items: [{ ...mocks.inboxState.items[0], id: 'u1', kind: 'resource_hub_followup', statusBadge: '待跟进', title: 'u1', target: { type: 'resource_hub', id: 'res/1' } }] };
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(NotificationInboxDialog, { onClose: vi.fn() })); });
+        await flush();
+        expect(byTestId(tree, 'inbox-open-u1')[0].props.accessibilityLabel).toBe('交代跟进 u1');
+        await act(async () => { byTestId(tree, 'inbox-open-u1')[0].props.onPress(); });
+        await vi.waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/resources/res%2F1'));
+    });
+
     it('opens the chat of a resource conflict, and refreshes its receipts only where a hub is connected', async () => {
         const notice = { ...mocks.inboxState.items[0], id: 'c1', kind: 'resource_hub_conflict', statusBadge: null, title: 'c1', target: { type: 'session', id: 'chat/1' } };
         mocks.inboxState = { ...mocks.inboxState, items: [notice] };

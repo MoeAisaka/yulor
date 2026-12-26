@@ -1,0 +1,372 @@
+/** The server's own resource hub: reports and links the whole team can open at /resources. */
+import { create } from 'zustand';
+import { getServerUrl } from './serverConfig';
+import { BASE, ResourceHubError, hubRequest } from './apiResourceHub';
+import { sync } from './sync';
+
+export type HubReadScope = 'all' | 'selected' | 'private';
+export type HubDownloadScope = 'readers' | 'selected' | 'private';
+export interface HubPermissions {
+    read: HubReadScope;
+    download: HubDownloadScope;
+    readers: string[];
+    downloaders: string[];
+    readGroups: string[];
+    downloadGroups: string[];
+}
+export const OPEN_PERMISSIONS: HubPermissions = { read: 'all', download: 'readers', readers: [], downloaders: [], readGroups: [], downloadGroups: [] };
+
+export interface HubResource {
+    id: string;
+    kind: 'hosted_html' | 'link';
+    name: string;
+    project: string;
+    type: string;
+    description: string;
+    background?: string;
+    conclusion?: string;
+    provenance?: string;
+    sentAt?: string;
+    ownerName: string;
+    audiences: string[];
+    url: string;
+    hosted: boolean;
+    filename?: string;
+    size?: number;
+    entryAnchor?: string;
+    accountRequired?: '' | '是' | '否';
+    lanOnly?: '' | '是' | '否';
+    source: 'native' | 'chat' | 'imported' | 'catalog';
+    createdBy: string;
+    createdByName: string;
+    createdAt: number;
+    updatedAt: number;
+    editRevision: string;
+    archived: boolean;
+    archivedAt?: number;
+    archivedByName?: string;
+    submittedToExecutive: boolean;
+    submittedToExecutiveAt?: number;
+    submittedToExecutiveByName?: string;
+    pinnedGlobally: boolean;
+    pinnedGloballyAt?: number;
+    restricted: boolean;
+    canDownload: boolean;
+    canEdit: boolean;
+    canDelete: boolean;
+    canExecutiveControl: boolean;
+    favorite: boolean;
+    executivePinned: boolean;
+    likedByMe: boolean;
+    likeCount: number;
+    readByMe: boolean;
+    lastReadAt: number | null;
+    viewCount: number;
+    topicIds: string[];
+    inheritPermissions?: boolean;
+    permissions?: HubPermissions;
+    sharedMembers?: { id: string; displayName: string }[];
+    likers?: { id: string; displayName: string; likedAt: number }[];
+    /** Only for whoever published it and for executives. */
+    readers?: { id: string; displayName: string; lastReadAt: number; openCount: number }[];
+}
+
+export interface HubTopicItem { resourceId: string; day: string; stage?: string; addedBy: string; addedAt: number; canRemove: boolean }
+export interface HubTopic {
+    id: string;
+    name: string;
+    note: string;
+    /** The one entry the rest of the topic defers to. */
+    leadResourceId?: string;
+    items: HubTopicItem[];
+    createdBy: string;
+    createdByName: string;
+    createdAt: number;
+    updatedAt: number;
+    canManage: boolean;
+}
+export interface HubMember { id: string; displayName: string; department: string | null }
+export interface HubAccessGroup { id: string; name: string; memberCount: number; memberIds?: string[]; updatedAt: number }
+export interface HubDefaultPolicy { id: string; project?: string; type?: string; permissions: HubPermissions; updatedAt?: number }
+
+export interface HubLibrary {
+    canManage: boolean;
+    isExecutive: boolean;
+    projects: string[];
+    types: string[];
+    resources: HubResource[];
+    topics: HubTopic[];
+    favorites: string[];
+    executivePins: string[];
+    accessGroups: HubAccessGroup[];
+    defaultPolicies?: HubDefaultPolicy[];
+    members: HubMember[];
+}
+
+export interface ExecutiveResourceDeck {
+    enabled: boolean;
+    pendingReview: HubResource[];
+    pinnedDashboards: HubResource[];
+    globalPinned: HubResource[];
+    recentHighlights: HubResource[];
+    unreadSubmittedCount: number;
+    totalVisibleCount: number;
+}
+export type ExecutiveOverview = ExecutiveResourceDeck & { members: HubMember[] };
+
+export interface HubResourceInput {
+    name?: string;
+    project?: string;
+    type?: string;
+    description?: string;
+    background?: string | null;
+    conclusion?: string | null;
+    provenance?: string | null;
+    ownerName?: string;
+    url?: string;
+    filename?: string;
+    htmlBase64?: string;
+    inheritPermissions?: boolean;
+    permissions?: HubPermissions;
+    submittedToExecutive?: boolean;
+}
+
+export interface HubAiContext {
+    id: string;
+    name: string;
+    project: string;
+    type: string;
+    updatedAt: number;
+    ownerName: string;
+    description: string;
+    background: string | null;
+    conclusion: string | null;
+    provenance: string | null;
+    hosted: boolean;
+    url: string;
+    textExcerpt: string;
+    truncated: boolean;
+    referenceNotice: string;
+}
+
+export type ExecutiveAction = 'submit' | 'unsubmit' | 'pin_global' | 'unpin_global' | 'archive' | 'unarchive';
+
+const WRITE_TIMEOUT_MS = 120_000;
+const at = (id: string) => encodeURIComponent(id);
+
+// ---------------------------------------------------------------------------
+// What is on screen now, shared by /resources and the Reading Room
+// ---------------------------------------------------------------------------
+
+interface NativeHubState {
+    /** Whose entries these are; another sign-in never sees them. */
+    token: string | null;
+    library: HubLibrary | null;
+    deck: ExecutiveResourceDeck | null;
+    members: HubMember[];
+    error: 'off' | 'network' | null;
+    fetchedAt: number;
+}
+const EMPTY: NativeHubState = { token: null, library: null, deck: null, members: [], error: null, fetchedAt: 0 };
+export const useNativeHubStore = create<NativeHubState>(() => EMPTY);
+
+const STALE_MS = 45_000;
+const tokenNow = () => sync.getCredentials()?.token ?? null;
+/** Drops everything another account left behind, and tells whether an answer still has a reader. */
+function claim(): string | null {
+    const token = tokenNow();
+    if (useNativeHubStore.getState().token !== token) {
+        useNativeHubStore.setState({ ...EMPTY, token });
+        previews.clear();
+    }
+    return token;
+}
+
+/** One entry changed: every list that holds it shows the new one. */
+export function patchHubResource(id: string, patch: (resource: HubResource) => HubResource): void {
+    const each = (list: HubResource[]) => (list.some((item) => item.id === id) ? list.map((item) => (item.id === id ? patch(item) : item)) : list);
+    useNativeHubStore.setState(({ library, deck }) => ({
+        library: library && { ...library, resources: each(library.resources) },
+        deck: deck && countUnread({ ...deck, pendingReview: each(deck.pendingReview), pinnedDashboards: each(deck.pinnedDashboards), globalPinned: each(deck.globalPinned), recentHighlights: each(deck.recentHighlights) }),
+    }));
+}
+const countUnread = (deck: ExecutiveResourceDeck): ExecutiveResourceDeck => ({ ...deck, unreadSubmittedCount: deck.pendingReview.filter((item) => !item.readByMe).length });
+
+function putHubResource(resource: HubResource): HubResource {
+    const { library } = useNativeHubStore.getState();
+    if (library && !library.resources.some((item) => item.id === resource.id)) {
+        useNativeHubStore.setState({ library: { ...library, resources: [resource, ...library.resources] } });
+    } else patchHubResource(resource.id, (known) => ({ ...known, ...resource }));
+    return resource;
+}
+
+export function findHubResource(state: Pick<NativeHubState, 'library' | 'deck'>, id: string): HubResource | null {
+    const { library, deck } = state;
+    for (const list of [library?.resources, deck?.pendingReview, deck?.pinnedDashboards, deck?.globalPinned]) {
+        const found = list?.find((item) => item.id === id);
+        if (found) return found;
+    }
+    return null;
+}
+
+let loading: { token: string; request: Promise<void> } | null = null;
+export function loadHubLibrary(force = false): Promise<void> {
+    const token = claim();
+    if (!token) return Promise.resolve();
+    if (loading?.token === token && !force) return loading.request;
+    if (!force && Date.now() - useNativeHubStore.getState().fetchedAt < STALE_MS) return Promise.resolve();
+    const entry = {
+        token,
+        request: hubRequest<HubLibrary>('/library?includeArchived=1').then(
+            (library) => { if (loading === entry && tokenNow() === token) useNativeHubStore.setState({ library, members: library.members ?? [], error: null, fetchedAt: Date.now() }); },
+            (error: ResourceHubError) => { if (loading === entry && tokenNow() === token) useNativeHubStore.setState({ error: error.status === 0 || error.status >= 500 ? 'network' : 'off' }); },
+        ).finally(() => { if (loading === entry) loading = null; }),
+    };
+    loading = entry;
+    return entry.request;
+}
+
+export function seedExecutiveDeck(deck: ExecutiveResourceDeck): void {
+    if (claim()) useNativeHubStore.setState({ deck });
+}
+
+let deckAsk = 0;
+export async function loadExecutiveDeck(): Promise<void> {
+    const token = claim();
+    if (!token) return;
+    const mine = ++deckAsk;
+    const { members, ...deck } = await hubRequest<ExecutiveOverview>('/executive-overview');
+    if (mine === deckAsk && tokenNow() === token) useNativeHubStore.setState((state) => ({ deck, members: members?.length ? members : state.members }));
+}
+
+/** Shows the change at once and takes it back when the server says no. */
+async function optimistic<T>(id: string, patch: (resource: HubResource) => HubResource, call: () => Promise<T>): Promise<T> {
+    const before = findHubResource(useNativeHubStore.getState(), id);
+    patchHubResource(id, patch);
+    try {
+        return await call();
+    } catch (error) {
+        if (before) patchHubResource(id, () => before);
+        throw error;
+    }
+}
+
+export const fetchHubResource = async (id: string) => putHubResource((await hubRequest<{ resource: HubResource }>(`/resources/${at(id)}`)).resource);
+export const createHubResource = async (input: HubResourceInput & { kind: HubResource['kind']; topicIds?: string[] }) =>
+    putHubResource((await hubRequest<{ resource: HubResource }>('/resources', { method: 'POST', body: input, timeoutMs: WRITE_TIMEOUT_MS })).resource);
+export const updateHubResource = async (id: string, input: HubResourceInput & { expectedRevision: string; forceOverwrite?: boolean }) => {
+    const { resource } = await hubRequest<{ resource: HubResource }>(`/resources/${at(id)}`, { method: 'PATCH', body: input, timeoutMs: WRITE_TIMEOUT_MS });
+    previews.delete(id);
+    return putHubResource(resource);
+};
+export const deleteHubResource = async (id: string) => {
+    await hubRequest(`/resources/${at(id)}`, { method: 'DELETE' });
+    previews.delete(id);
+    useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, resources: library.resources.filter((item) => item.id !== id) } }));
+};
+
+export const setHubFavorite = (id: string, favorite: boolean) =>
+    optimistic(id, (item) => ({ ...item, favorite }), () => hubRequest(`/favorites/${at(id)}`, { method: favorite ? 'PUT' : 'DELETE' }));
+export const setHubLike = async (id: string, likedByMe: boolean) => {
+    const answer = await optimistic(id, (item) => ({ ...item, likedByMe, likeCount: Math.max(0, item.likeCount + (likedByMe === item.likedByMe ? 0 : likedByMe ? 1 : -1)) }),
+        () => hubRequest<{ likedByMe: boolean; likeCount: number }>(`/likes/${at(id)}`, { method: likedByMe ? 'PUT' : 'DELETE' }));
+    patchHubResource(id, (item) => ({ ...item, likedByMe: answer.likedByMe, likeCount: answer.likeCount }));
+};
+/** Called when someone really opens it, which is what a read receipt says. */
+export const recordHubView = async (id: string) => {
+    const answer = await optimistic(id, (item) => ({ ...item, readByMe: true }), () => hubRequest<{ lastReadAt: number; viewCount: number }>(`/views/${at(id)}`, { method: 'POST' }));
+    patchHubResource(id, (item) => ({ ...item, lastReadAt: answer.lastReadAt, viewCount: answer.viewCount }));
+};
+export const setExecutivePin = async (id: string, executivePinned: boolean) => {
+    await optimistic(id, (item) => ({ ...item, executivePinned }), () => hubRequest(`/executive/pins/${at(id)}`, { method: executivePinned ? 'PUT' : 'DELETE' }));
+    await loadExecutiveDeck().catch(() => {});
+};
+export const orderExecutivePins = async (resourceIds: string[]) => {
+    const before = useNativeHubStore.getState().deck;
+    if (before) useNativeHubStore.setState({ deck: { ...before, pinnedDashboards: resourceIds.map((id) => before.pinnedDashboards.find((item) => item.id === id)!).filter(Boolean) } });
+    try {
+        await hubRequest('/executive/pins/order', { method: 'PUT', body: { resourceIds } });
+    } catch (error) {
+        useNativeHubStore.setState({ deck: before });
+        throw error;
+    }
+};
+export const runExecutiveAction = async (id: string, action: ExecutiveAction) => {
+    const { resource } = await hubRequest<{ resource: HubResource }>(`/resources/${at(id)}/executive-action`, { method: 'POST', body: { action } });
+    putHubResource(resource);
+    if (useNativeHubStore.getState().deck) await loadExecutiveDeck().catch(() => {});
+    return resource;
+};
+export const sendHubFollowUp = (id: string, input: { recipientAccountId: string; note: string }) =>
+    hubRequest<{ recipientName: string; inboxDelivered: boolean; dingtalkDelivered: boolean }>(`/resources/${at(id)}/follow-up`, { method: 'POST', body: input });
+export const getHubAiContext = (id: string) => hubRequest<HubAiContext>(`/resources/${at(id)}/ai-context`);
+
+const putTopic = (topic: HubTopic) => {
+    useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, topics: library.topics.some((item) => item.id === topic.id) ? library.topics.map((item) => (item.id === topic.id ? topic : item)) : [topic, ...library.topics] } }));
+    return topic;
+};
+type TopicAnswer = { topic: HubTopic };
+export const createHubTopic = async (input: { name: string; note: string }) => putTopic((await hubRequest<TopicAnswer>('/topics', { method: 'POST', body: input })).topic);
+export const updateHubTopic = async (id: string, input: { name?: string; note?: string; leadResourceId?: string | null }) => putTopic((await hubRequest<TopicAnswer>(`/topics/${at(id)}`, { method: 'PATCH', body: input })).topic);
+export const deleteHubTopic = async (id: string) => {
+    await hubRequest(`/topics/${at(id)}`, { method: 'DELETE' });
+    useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, topics: library.topics.filter((item) => item.id !== id) } }));
+};
+export const putHubTopicItem = async (id: string, input: { resourceId: string; day: string; stage?: string }) => putTopic((await hubRequest<TopicAnswer>(`/topics/${at(id)}/items`, { method: 'POST', body: input })).topic);
+export const removeHubTopicItem = async (id: string, resourceId: string) => putTopic((await hubRequest<TopicAnswer>(`/topics/${at(id)}/items/${at(resourceId)}`, { method: 'DELETE' })).topic);
+
+const patchLibrary = (patch: Partial<HubLibrary>) => useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, ...patch } }));
+export const saveHubTaxonomy = async (input: { projects: string[]; types: string[] }) => {
+    const { projects, types } = await hubRequest<{ projects: string[]; types: string[] }>('/admin/taxonomy', { method: 'PUT', body: input });
+    patchLibrary({ projects, types });
+};
+export const saveHubGroup = async (input: { id?: string; name: string; memberIds: string[] }) => patchLibrary({ accessGroups: (await hubRequest<{ accessGroups: HubAccessGroup[] }>('/admin/groups', { method: 'PUT', body: input })).accessGroups });
+export const deleteHubGroup = async (id: string) => { await hubRequest(`/admin/groups/${at(id)}`, { method: 'DELETE' }); await loadHubLibrary(true); };
+export const saveHubPolicy = async (input: { id?: string; project?: string; type?: string; permissions: HubPermissions }) => patchLibrary({ defaultPolicies: (await hubRequest<{ defaultPolicies: HubDefaultPolicy[] }>('/admin/default-policies', { method: 'PUT', body: input })).defaultPolicies });
+export const deleteHubPolicy = async (id: string) => { await hubRequest(`/admin/default-policies/${at(id)}`, { method: 'DELETE' }); await loadHubLibrary(true); };
+
+// ---------------------------------------------------------------------------
+// The pages themselves. The sign-in travels in a header and never in an address.
+// ---------------------------------------------------------------------------
+
+const previews = new Map<string, { revision: string; html: Promise<string> }>();
+const KEPT_PREVIEWS = 16;
+
+async function hubBytes(path: string): Promise<Response> {
+    const token = tokenNow();
+    if (!token) throw new ResourceHubError(401, 'unauthorized', 'Not signed in');
+    let response: Response;
+    try {
+        response = await fetch(`${getServerUrl()}${BASE}${path}`, { cache: 'no-store', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000) });
+    } catch (error) {
+        throw new ResourceHubError(0, 'network', error instanceof Error ? error.message : 'Network error');
+    }
+    if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: string; message?: string } | null;
+        throw new ResourceHubError(response.status, body?.error ?? 'unknown', body?.message ?? '');
+    }
+    return response;
+}
+
+/** The page as the server prepared it for reading. Kept until its entry changes. */
+export function loadHubPreview(resource: Pick<HubResource, 'id' | 'editRevision'>): Promise<string> {
+    claim();
+    const known = previews.get(resource.id);
+    if (known?.revision === resource.editRevision) return known.html;
+    const entry = { revision: resource.editRevision, html: hubBytes(`/resources/${at(resource.id)}/preview`).then((response) => response.text()) };
+    previews.delete(resource.id);
+    previews.set(resource.id, entry);
+    if (previews.size > KEPT_PREVIEWS) previews.delete(previews.keys().next().value!);
+    entry.html.catch(() => { if (previews.get(resource.id) === entry) previews.delete(resource.id); });
+    return entry.html;
+}
+
+export async function downloadHubOriginal(resource: Pick<HubResource, 'id' | 'name' | 'filename'>): Promise<void> {
+    const blob = await (await hubBytes(`/resources/${at(resource.id)}/download`)).blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = resource.filename || `${resource.name}.html`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}

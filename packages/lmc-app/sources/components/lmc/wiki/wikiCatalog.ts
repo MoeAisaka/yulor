@@ -193,6 +193,19 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         },
     },
     {
+        id: 'resource-center', category: 'quickstart', audience: 'all', icon: 'library-outline',
+        title: { zh: '在资源中心浏览团队的报告', en: 'Browse the team’s reports in the resource center' },
+        summary: { zh: '按日期、封面墙或专题查看团队发布的网页报告和链接，不离开 Yulor 就能全屏阅读、收藏和让 AI 解读。', en: 'See web reports and links the team has published by date, as covers or by topic. Read them full screen, keep favorites and ask AI without leaving Yulor.' },
+        steps: {
+            zh: ['服务器启用内置资源中心后，点侧栏顶部的书架图标进入；手机上在会话抽屉的顶部。', '用「列表」按日期看，用「封面墙」看页面缩略图；电脑宽屏右侧的展柜会显示结论、来源、权限和已读情况。', '点开后全屏阅读，底部工具栏会在开始滚动时自动收起；点「问 AI 解读」会新建一个私人对话。', '点「发布资源」可拖入 HTML 文件或填写链接，写一句话结论；需要高管过目时打开「呈报高管」。', '「专题」把同一件事的多份报告排成时间线，并标出以哪一份为准。'],
+            en: ['Where the server runs its own resource center, press the bookshelf icon at the top of the sidebar. On a phone it is at the top of the session drawer.', 'List goes by date and Covers shows small pictures of the pages. On a wide screen the case on the right adds the conclusion, source, access and who has read it.', 'An entry opens full screen, and the bar at the bottom steps aside once you scroll. Ask AI starts a private chat about it.', 'Press Publish to drop in an HTML file or enter a link, with a one-line conclusion. Turn on Submit to executives when they should see it.', 'Topics put several reports on one subject along a timeline and mark the one to go by.'],
+        },
+        tips: {
+            zh: ['报告在隔离的页面里运行，读不到你的登录信息。', '高管在阅览室的「待您过目」里看到呈报内容，可以交代跟进；被交代的人会在消息盒子收到，点开就是那份报告。', '「仅自己」和「指定成员」的内容不会出现在其他人的列表里。下载原文件需要发布者允许。'],
+            en: ['Reports run in an isolated page and cannot read your sign-in.', 'Executives find what was submitted under For your review in the Reading Room and can hand over a follow-up. It arrives in the message box and opens that report.', 'Entries for only you or for selected people never appear in anyone else’s list. Downloading the original needs the publisher’s permission.'],
+        },
+    },
+    {
         id: 'files-review', category: 'quickstart', audience: 'all', icon: 'document-text-outline',
         title: { zh: '文件交付、代码阅读与改动审查', en: 'Files, code reading and reviewing changes' },
         summary: { zh: '生成的文件以卡片交付，改动可以逐个文件查看，不用离开会话。', en: 'Finished files arrive as cards and every change can be read without leaving the session.' },
@@ -290,8 +303,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             en: ['Administrators and granted executives can open Yulor Reading Room from the 64px left rail; executive accounts also land there by default.', 'Ask a question from the top bar to start a chat right away, browse or filter editions by month and keyword below, and open any issue in the fullscreen zoom reader.', 'Press Exit reading in the top right anytime to return to your previous page or latest active chat.'],
         },
         tips: {
-            zh: ['管理员可在阅览室顶部的「发布与管理」上传封面与多页长图、管理草稿与查看已读名单，并在成员治理里为指定高管开启阅览室权限。', '服务端接入团队共享知识空间后，阅览室会多出「知识结晶」栏目：可按类型筛选、搜索、打开全文，并就某一条直接提问。内容只读，未接入时不显示。'],
-            en: ['Admins can upload covers and multi-page spreads, manage drafts, and check reader lists under Publish & manage, and grant Reading Room access to executives in member governance.', 'When the server is connected to a shared team knowledge space, a Knowledge section appears: filter by type, search, open the full text and ask about an entry. It is read-only, and hidden when nothing is connected.'],
+            zh: ['管理员可在阅览室顶部的「发布与管理」上传封面与多页长图、管理草稿与查看已读名单，并在成员治理里为指定高管开启阅览室权限。', '服务端接入团队共享知识空间后，阅览室会多出「知识结晶」栏目：可按类型筛选、搜索、打开全文，并就某一条直接提问。内容只读，未接入时不显示。', '服务端启用内置资源中心后，问答栏下方会出现「核心看板」和「待您过目」：看板点一下就全屏打开，呈报的报告可以沉浸阅读、问 AI 解读、交代跟进或钉到首屏。'],
+            en: ['Admins can upload covers and multi-page spreads, manage drafts, and check reader lists under Publish & manage, and grant Reading Room access to executives in member governance.', 'When the server is connected to a shared team knowledge space, a Knowledge section appears: filter by type, search, open the full text and ask about an entry. It is read-only, and hidden when nothing is connected.', 'Where the server runs its own resource center, Dashboards and For your review appear below the question bar: one press opens a dashboard full screen, and submitted reports can be read, explained by AI, followed up or kept at hand.'],
         },
     },
     {

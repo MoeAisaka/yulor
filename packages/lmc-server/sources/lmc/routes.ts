@@ -79,7 +79,8 @@ import { prismaDingtalkRepo } from './access/dingtalk/repo';
 import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
 import { registerDingtalkForwardRoutes } from './access/dingtalk/forwardRoutes';
-import { isResourceHubConfigured } from './resourceHub/config';
+import { isNativeResourceHubEnabled, isResourceHubConfigured } from './resourceHub/config';
+import { nativeResourceHubStore } from './resourceHub/nativeStore';
 import { registerResourceHubRoutes } from './resourceHub/routes';
 import { registerLiaisonAndExecutiveRoutes } from './liaison/routes';
 import { teamLiaisonStore } from './liaison/store';
@@ -416,7 +417,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             ...(dingtalk.active() ? { dingtalkLogin: true as const } : {}),
             ...(multiAccountEnabled() && dingtalk.active() && resolveDingtalkRuntime().botActive ? { dingtalkForward: true as const } : {}),
             ...(multiAccountEnabled() ? { teamLiaison: true as const } : {}),
-            ...(isResourceHubConfigured() ? { resourceHub: true as const } : {}),
+            ...(isResourceHubConfigured() || isNativeResourceHubEnabled() ? { resourceHub: true as const } : {}),
+            ...(isNativeResourceHubEnabled() ? { nativeResourceHub: true as const } : {}),
             ...(oidc.active() ? { oidcLogin: true as const } : {}),
         }),
     });
@@ -844,6 +846,26 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         listLiveSpecialists: () => specialistStore.listLiveReadingRoomSpecialists(),
         getSharedKnowledgeOverview: () => defaultSharedKnowledgeClient.getOverview(),
         querySharedKnowledge: (opts) => defaultSharedKnowledgeClient.query(opts),
+        getExecutiveResourceDeck: async (viewer) => {
+            if (!isNativeResourceHubEnabled()) {
+                return {
+                    enabled: false,
+                    pendingReview: [],
+                    pinnedDashboards: [],
+                    globalPinned: [],
+                    recentHighlights: [],
+                    unreadSubmittedCount: 0,
+                    totalVisibleCount: 0,
+                };
+            }
+            const rows = await db.account.findMany({ where: { enabled: true }, select: { id: true, username: true, firstName: true, lastName: true } });
+            const memberNames: Record<string, string> = {};
+            for (const row of rows) {
+                const full = [row.firstName, row.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+                memberNames[row.id] = memberPolicyStore.getAdminNote(row.id)?.trim() || full || row.username?.trim() || row.id.slice(0, 8);
+            }
+            return nativeResourceHubStore.buildExecutiveResourceDeck(viewer, memberNames);
+        },
     });
     const callMachineHostNetworkRpc = async (
         actorUserId: string,
@@ -1584,12 +1606,75 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 enabled: acct.enabled,
                 approvalPending,
                 displayName: adminNote || fullName || acct.username?.trim() || acct.id.slice(0, 8),
+                executiveBriefing: role === 'admin' || memberPolicyStore.getExecutiveBriefing(acct.id),
                 tokenKind,
                 sessionId,
                 isGroupBot: scope?.botMode === 'group',
             };
         },
         loadAccountIdentity: loadMarketplaceAccountIdentity,
+        listActiveMembers: async () => {
+            const rows = await db.account.findMany({
+                where: { enabled: true },
+                select: { id: true, role: true, username: true, firstName: true, lastName: true },
+                take: 1000,
+            });
+            const active = rows.filter((row) => {
+                const r = (multiAccountEnabled() ? row.role : 'admin') as AccountRole;
+                return r === 'admin' || !memberPolicyStore.isApprovalPending(row.id);
+            });
+            const depts = await resolveAccountDepartments(active.map((r) => r.id)).catch(() => null);
+            return active.map((row) => {
+                const r = (multiAccountEnabled() ? row.role : 'admin') as AccountRole;
+                const full = [row.firstName, row.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+                return {
+                    id: row.id,
+                    displayName: full || row.username?.trim() || row.id.slice(0, 8),
+                    department: depts?.get(row.id)?.topDeptName ?? null,
+                    role: r,
+                    executiveBriefing: r === 'admin' || memberPolicyStore.getExecutiveBriefing(row.id),
+                };
+            });
+        },
+        onExecutiveFollowUp: async (input) => {
+            notificationInboxStore.appendMany([{
+                accountId: input.toAccountId,
+                kind: 'resource_hub_followup',
+                title: `${input.fromDisplayName} 交代跟进：${input.resourceName}`,
+                body: input.note,
+                statusBadge: '待跟进',
+                target: { type: 'resource_hub', id: input.resourceId },
+            }]);
+            notifyInboxChanged([input.toAccountId]);
+            let dingtalkDelivered = false;
+            if (input.notifyDingtalk) {
+                const dtRuntime = resolveDingtalkRuntime();
+                const dtCreds = dtRuntime.botActive ? dtRuntime.credentials : null;
+                if (dtCreds) {
+                    const binding = await db.lmcDingtalkBinding.findUnique({
+                        where: { accountId: input.toAccountId },
+                        select: { corpId: true, userId: true, offboardedAt: true },
+                    }).catch(() => null);
+                    if (binding && !binding.offboardedAt && binding.corpId === dtCreds.corpId && binding.userId) {
+                        const targetUrl = input.resourceUrl.startsWith('/') ? `${origin}${input.resourceUrl}` : input.resourceUrl;
+                        dingtalkDelivered = await sendProactiveDmMarkdown(
+                            {
+                                fetch: fetch as unknown as FetchLike,
+                                getAppToken: () => dingtalkClientFor(dtCreds).getAppToken(),
+                                onFailure: (detail) => logDingtalkDmFailure('resource-hub-followup', detail),
+                            },
+                            {
+                                robotCode: dtCreds.appKey,
+                                userId: binding.userId,
+                                title: `${input.fromDisplayName} 交代跟进`,
+                                text: `**${input.fromDisplayName}** 在阅览室对报告 **${input.resourceName}** 交代了跟进事项：\n\n> ${input.note.replace(/\n+/g, '\n> ')}\n\n[在 Yulor 中查看报告](${targetUrl})`,
+                            },
+                        ).catch(() => false);
+                    }
+                }
+            }
+            return { inboxDelivered: true, dingtalkDelivered };
+        },
         verifySessionOwner: async (accountId: string, sessionId: string) => {
             const row = await db.session.findFirst({
                 where: { id: sessionId, accountId },
@@ -1972,6 +2057,24 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 ? { label: s.latestDeliverable.label, url: s.latestDeliverable.url, kind: s.latestDeliverable.kind }
                 : null,
         })),
+        listExecutiveResources: async (viewer) => {
+            if (!isNativeResourceHubEnabled()) return [];
+            const lib = nativeResourceHubStore.getLibraryForViewer(viewer, { includeArchived: false });
+            return lib.resources.map((r) => ({
+                id: r.id,
+                name: r.name,
+                project: r.project,
+                type: r.type,
+                description: r.description,
+                conclusion: r.conclusion ?? null,
+                ownerName: r.ownerName,
+                hosted: r.hosted,
+                url: r.url,
+                submittedToExecutive: r.submittedToExecutive,
+                pinnedGlobally: r.pinnedGlobally,
+                updatedAt: r.updatedAt,
+            }));
+        },
         onApprovalRequired: async (rec) => {
             await notifyLiaisonApprovalRequired(createUnifiedNotifierDeps(), {
                 requestId: rec.id,

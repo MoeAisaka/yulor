@@ -120,6 +120,37 @@ export function isResourceHubConfigured(): boolean {
 }
 
 /**
+ * Pure-MIT built-in native Resource Hub mode is enabled by default unless:
+ * - `LMC_NATIVE_RESOURCE_HUB` is explicitly set to `'0'` / `'false'` / `'off'`, OR
+ * - `LMC_RESOURCE_HUB_CONFIG_JSON` is non-empty and does NOT explicitly select `{ "mode": "native" }`
+ *   (fail-closed so a malformed external config such as a bad URL or TLS pin never silently falls back to local storage).
+ */
+export function isNativeResourceHubEnabled(): boolean {
+    const rawFlag = process.env.LMC_NATIVE_RESOURCE_HUB?.trim().toLowerCase();
+    if (rawFlag === '0' || rawFlag === 'false' || rawFlag === 'off') return false;
+    const rawJson = (process.env.LMC_RESOURCE_HUB_CONFIG_JSON ?? '').trim();
+    if (rawJson) {
+        try {
+            const parsed = JSON.parse(rawJson) as { enabled?: unknown; mode?: unknown };
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                if (parsed.enabled === false) return false;
+                if (parsed.mode === 'native') return true;
+            }
+        } catch {
+            return false;
+        }
+        return false;
+    }
+    return true;
+}
+
+export function resolveResourceHubMode(): 'native' | 'external' | 'disabled' {
+    if (readResourceHubConfig() !== null) return 'external';
+    if (isNativeResourceHubEnabled()) return 'native';
+    return 'disabled';
+}
+
+/**
  * Checks whether a candidate URL is strictly within the configured Resource Hub web origin
  * (or MCP origin, when web and MCP share host with http/https). Prevents open-redirect abuse.
  */

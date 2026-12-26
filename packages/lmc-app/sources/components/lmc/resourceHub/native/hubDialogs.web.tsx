@@ -1,0 +1,491 @@
+import * as React from 'react';
+import { ScrollView, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useUnistyles } from 'react-native-unistyles';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { Text } from '@/components/StyledText';
+import { Switch } from '@/components/Switch';
+import { uiDialog, uiFont, uiRadius, uiStableGutter } from '@/components/ui/tokens';
+import { Typography } from '@/constants/Typography';
+import { encodeBase64 } from '@/encryption/base64';
+import { Modal } from '@/modal';
+import {
+    OPEN_PERMISSIONS, createHubResource, createHubTopic, deleteHubGroup, deleteHubPolicy, putHubTopicItem, saveHubGroup, saveHubPolicy, saveHubTaxonomy, updateHubResource, updateHubTopic, useNativeHubStore,
+    type HubDownloadScope, type HubLibrary, type HubMember, type HubPermissions, type HubReadScope, type HubResource, type HubResourceInput, type HubTopic,
+} from '@/sync/apiNativeHub';
+import { isRevisionConflict, loadResourceHubConfig, type ResourceHubError } from '@/sync/apiResourceHub';
+import { t } from '@/text';
+import { fileSize } from '@/utils/fileSize';
+import { lmcColors } from '../../lmcColors';
+import { MissionButton, MissionField, MissionNotice, MissionSegmented } from '../../missionUi';
+import { showToast } from '../../Toast';
+import { UtilityDialog } from '../../UtilityDialog';
+import { safeHtmlFilename } from '../resourceHubModel';
+import { hubActionFailure } from './hubActions';
+import { linesOf } from './hubModel';
+
+const show = (component: React.ComponentType<any>, props: object) => { Modal.show({ component, props, blurBackdrop: true, animateExit: true }); };
+export function openHubEditor(resource?: HubResource): void { show(HubEditorDialog, { resource }); }
+export function openHubSettings(): void { show(HubSettingsDialog, {}); }
+export function openHubTopicDialog(topic?: HubTopic): void { show(HubTopicDialog, { topic }); }
+export function openHubTopicItemDialog(topic: HubTopic): void { show(HubTopicItemDialog, { topic }); }
+
+const MAX_HTML_BYTES = 10 * 1024 * 1024;
+
+function useLook() {
+    const { theme } = useUnistyles();
+    return { theme, colors: lmcColors(theme) };
+}
+
+function Label({ children }: { children: string }) {
+    const { theme } = useLook();
+    return <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{children}</Text>;
+}
+
+function Choice({ label, value, options, onChange, testID }: { label: string; value: string; options: readonly { value: string; label: string }[]; onChange: (value: string) => void; testID: string }) {
+    const { theme, colors } = useLook();
+    return (
+        <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0, gap: 4 }}>
+            <Label>{label}</Label>
+            <View style={{ position: 'relative' }}>
+                <select data-testid={testID} aria-label={label} value={value} onChange={(event) => onChange(event.target.value)}
+                    style={{ appearance: 'none', WebkitAppearance: 'none', width: '100%', height: 36, padding: '0 30px 0 10px', borderRadius: uiRadius.control, border: `1px solid ${colors.border}`, background: theme.colors.surface, color: theme.colors.text, fontSize: uiFont.bodySm.fontSize, fontFamily: 'inherit', textOverflow: 'ellipsis', colorScheme: theme.dark ? 'dark' : 'light', cursor: 'pointer' }}>
+                    {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+                <View pointerEvents="none" style={{ position: 'absolute', right: 10, top: 11 }}><Ionicons name="chevron-down" size={14} color={theme.colors.textSecondary} /></View>
+            </View>
+        </View>
+    );
+}
+
+function Shell({ title, onClose, footer, children, testID }: { title: string; onClose?: () => void; footer: React.ReactNode; children: React.ReactNode; testID: string }) {
+    const { theme } = useLook();
+    return (
+        <UtilityDialog title={title} onClose={onClose} maxWidth={uiDialog.compactWidth} fitContent testID={testID}>
+            <View style={{ flexShrink: 1, minHeight: 0 }}>
+                <ScrollView style={[{ flexShrink: 1 }, uiStableGutter as object]} contentContainerStyle={{ padding: 20, gap: 16 }} keyboardShouldPersistTaps="handled">{children}</ScrollView>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, paddingHorizontal: 20, paddingVertical: 12, borderTopWidth: 1, borderTopColor: theme.colors.divider }}>{footer}</View>
+            </View>
+        </UtilityDialog>
+    );
+}
+
+function Line({ label, hint, value, onChange, testID }: { label: string; hint: string; value: boolean; onChange: (value: boolean) => void; testID: string }) {
+    const { theme } = useLook();
+    return (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                <Text style={{ ...uiFont.bodySm, color: theme.colors.text }}>{label}</Text>
+                <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary }}>{hint}</Text>
+            </View>
+            <Switch testID={testID} accessibilityLabel={label} value={value} onValueChange={onChange} />
+        </View>
+    );
+}
+
+/** Names that can be switched on and off, with a search once there are many. */
+function People({ members, groups = [], chosen, chosenGroups = [], onToggle, onToggleGroup, testID }: {
+    members: readonly HubMember[]; groups?: readonly { id: string; name: string; memberCount: number }[]; chosen: readonly string[]; chosenGroups?: readonly string[];
+    onToggle: (id: string) => void; onToggleGroup?: (id: string) => void; testID: string;
+}) {
+    const { theme, colors } = useLook();
+    const [query, setQuery] = React.useState('');
+    const words = query.trim().toLocaleLowerCase();
+    const found = members.filter((member) => !words || `${member.displayName} ${member.department ?? ''}`.toLocaleLowerCase().includes(words));
+    // Those already chosen never hide behind the cut.
+    const shown = [...found.filter((member) => chosen.includes(member.id)), ...found.filter((member) => !chosen.includes(member.id))].slice(0, Math.max(24, chosen.length));
+    const chip = (key: string, label: string, on: boolean, press: () => void, icon?: 'people-outline') => (
+        <Pressable key={key} testID={`${testID}-${key}`} accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked: on }} aria-checked={on} onPress={press}
+            style={{ minHeight: 32, borderRadius: 16, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: on ? theme.colors.text : colors.border, backgroundColor: on ? theme.colors.surfaceHigh : 'transparent' }}>
+            {icon ? <Ionicons name={icon} size={13} color={theme.colors.textSecondary} /> : null}
+            <Text style={{ ...uiFont.caption, color: theme.colors.text }}>{label}</Text>
+            {on ? <Ionicons name="checkmark" size={13} color={theme.colors.text} /> : null}
+        </Pressable>
+    );
+    return (
+        <View style={{ gap: 8 }}>
+            {members.length > 12 ? <MissionField testID={`${testID}-search`} label={t('lmc.hub.findPerson')} value={query} onChangeText={setQuery} maxLength={60} /> : null}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {groups.map((group) => chip(group.id, `${group.name} (${group.memberCount})`, chosenGroups.includes(group.id), () => onToggleGroup?.(group.id), 'people-outline'))}
+                {shown.map((member) => chip(member.id, member.displayName, chosen.includes(member.id), () => onToggle(member.id)))}
+            </View>
+        </View>
+    );
+}
+
+const flip = (list: readonly string[], id: string) => (list.includes(id) ? list.filter((item) => item !== id) : [...list, id]);
+
+/** Keeps permission state strictly compatible with the server ACL invariants on every transition. */
+function normalizePermissions(next: HubPermissions): HubPermissions {
+    if (next.read === 'private') {
+        return { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] };
+    }
+    const readers = next.read === 'selected' ? [...next.readers] : [];
+    const readGroups = next.read === 'selected' ? [...next.readGroups] : [];
+    if (next.download !== 'selected') {
+        return { read: next.read, download: next.download, readers, downloaders: [], readGroups, downloadGroups: [] };
+    }
+    const downloaders = next.read === 'selected' ? next.downloaders.filter((id) => readers.includes(id)) : [...next.downloaders];
+    const downloadGroups = next.read === 'selected' ? next.downloadGroups.filter((id) => readGroups.includes(id)) : [...next.downloadGroups];
+    return { read: next.read, download: 'selected', readers, downloaders, readGroups, downloadGroups };
+}
+
+function isPermissionsComplete(p: HubPermissions): boolean {
+    if (p.read === 'selected' && p.readers.length + p.readGroups.length === 0) return false;
+    if (p.read !== 'private' && p.download === 'selected' && p.downloaders.length + p.downloadGroups.length === 0) return false;
+    return true;
+}
+
+function Permissions({ value, onChange, library }: { value: HubPermissions; onChange: (value: HubPermissions) => void; library: HubLibrary }) {
+    const update = (patch: Partial<HubPermissions>) => onChange(normalizePermissions({ ...value, ...patch }));
+    const downloaderMembers = value.read === 'selected'
+        ? library.members.filter((m) => value.readers.includes(m.id))
+        : library.members;
+    const downloaderGroups = value.read === 'selected'
+        ? library.accessGroups.filter((g) => value.readGroups.includes(g.id))
+        : library.accessGroups;
+    return (
+        <View style={{ gap: 12 }}>
+            <View style={{ gap: 4 }}>
+                <Label>{t('lmc.hub.whoReads')}</Label>
+                <MissionSegmented<HubReadScope> testID="hub-read" value={value.read} onChange={(read) => update({ read })} options={[{ value: 'all', label: t('lmc.hub.readAll') }, { value: 'selected', label: t('lmc.hub.readSelected') }, { value: 'private', label: t('lmc.hub.readPrivate') }]} />
+            </View>
+            {value.read === 'selected' ? <People testID="hub-readers" members={library.members} groups={library.accessGroups} chosen={value.readers} chosenGroups={value.readGroups} onToggle={(id) => update({ readers: flip(value.readers, id) })} onToggleGroup={(id) => update({ readGroups: flip(value.readGroups, id) })} /> : null}
+            {value.read === 'private' ? null : (
+                <View style={{ gap: 4 }}>
+                    <Label>{t('lmc.hub.whoDownloads')}</Label>
+                    <MissionSegmented<HubDownloadScope> testID="hub-download" value={value.download} onChange={(download) => update({ download })} options={[{ value: 'readers', label: t('lmc.hub.downloadReaders') }, { value: 'selected', label: t('lmc.hub.readSelected') }, { value: 'private', label: t('lmc.hub.readPrivate') }]} />
+                </View>
+            )}
+            {value.read !== 'private' && value.download === 'selected' ? <People testID="hub-downloaders" members={downloaderMembers} groups={downloaderGroups} chosen={value.downloaders} chosenGroups={value.downloadGroups} onToggle={(id) => update({ downloaders: flip(value.downloaders, id) })} onToggleGroup={(id) => update({ downloadGroups: flip(value.downloadGroups, id) })} /> : null}
+        </View>
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Publish and edit
+// ---------------------------------------------------------------------------
+
+type Page = { filename: string; htmlBase64: string; size: number };
+
+async function readPage(file: File, limit: number): Promise<Page> {
+    if (!/\.html?$/i.test(file.name)) throw new Error(t('lmc.hub.onlyHtml'));
+    if (file.size > limit) throw new Error(t('lmc.resourceHub.errTooLarge'));
+    if (file.size === 0) throw new Error(t('lmc.resourceHub.errEmpty'));
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw new Error(t('lmc.resourceHub.errNotUtf8')); }
+    return { filename: safeHtmlFilename(file.name), htmlBase64: encodeBase64(bytes), size: bytes.length };
+}
+
+export function HubEditorDialog({ resource, onClose }: { resource?: HubResource; onClose?: () => void }) {
+    const { theme, colors } = useLook();
+    const library = useNativeHubStore((state) => state.library);
+    const [kind, setKind] = React.useState<HubResource['kind']>(resource?.kind ?? 'hosted_html');
+    const [page, setPage] = React.useState<Page | null>(null);
+    const [url, setUrl] = React.useState(resource && !resource.hosted ? resource.url : '');
+    const [form, setForm] = React.useState({
+        name: resource?.name ?? '', project: resource?.project ?? library?.projects[0] ?? '', type: resource?.type ?? library?.types[0] ?? '', conclusion: resource?.conclusion ?? '', background: resource?.background ?? '',
+        provenance: resource?.provenance ?? '', description: resource?.description ?? '', ownerName: resource?.ownerName ?? '',
+    });
+    const [topicIds, setTopicIds] = React.useState<string[]>([]);
+    const [submitted, setSubmitted] = React.useState(resource?.submittedToExecutive ?? false);
+    const [inherit, setInherit] = React.useState(resource?.inheritPermissions ?? true);
+    const [permissions, setPermissions] = React.useState<HubPermissions>(resource?.permissions ?? OPEN_PERMISSIONS);
+    const [revision, setRevision] = React.useState(resource?.editRevision ?? '');
+    const [conflict, setConflict] = React.useState<ResourceHubError | null>(null);
+    const [problem, setProblem] = React.useState<string | null>(null);
+    const [busy, setBusy] = React.useState(false);
+    const [over, setOver] = React.useState(false);
+    const [limit, setLimit] = React.useState(MAX_HTML_BYTES);
+    const input = React.useRef<HTMLInputElement>(null);
+    React.useEffect(() => { loadResourceHubConfig().then((config) => { if (config.maxHtmlBytes > 0) setLimit(config.maxHtmlBytes); }, () => {}); }, []);
+    if (!library) return null;
+    // Leaving a topic happens on the topic's own page.
+    const topics = library.topics.filter((topic) => !resource?.topicIds.includes(topic.id));
+    const set = (patch: Partial<typeof form>) => { setForm((known) => ({ ...known, ...patch })); setProblem(null); };
+    const take = async (file: File | undefined) => {
+        if (!file) return;
+        try {
+            const next = await readPage(file, limit);
+            setPage(next);
+            setKind('hosted_html');
+            setProblem(null);
+            setForm((known) => (known.name.trim() ? known : { ...known, name: next.filename.replace(/\.html$/i, '').slice(0, 120) }));
+        } catch (error) {
+            setProblem(error instanceof Error ? error.message : t('lmc.resourceHub.errUnreadable'));
+        }
+    };
+    const link = /^https?:\/\/\S+$/i.test(url.trim());
+    // “Selected people” with nobody selected would quietly hide the entry from everyone or fail server ACL checks.
+    const normalizedPerms = normalizePermissions(permissions);
+    const readable = inherit || isPermissionsComplete(normalizedPerms);
+    const ready = readable && form.name.trim() !== '' && form.project !== '' && form.type !== '' && (kind === 'link' ? link : page !== null || resource?.hosted === true) && !busy;
+    const save = async (overwrite?: { liveRevision?: string }) => {
+        if (!ready) return;
+        setBusy(true);
+        setProblem(null);
+        const text = (value: string) => value.trim();
+        const body: HubResourceInput = {
+            name: text(form.name), project: form.project, type: form.type, description: text(form.description),
+            ...(text(form.ownerName) ? { ownerName: text(form.ownerName) } : {}),
+            ...(kind === 'link' ? { url: text(url) } : page ? { filename: page.filename, htmlBase64: page.htmlBase64 } : {}),
+            inheritPermissions: inherit, ...(inherit ? {} : { permissions: normalizedPerms }), submittedToExecutive: submitted,
+        };
+        const optional = { background: text(form.background), conclusion: text(form.conclusion), provenance: text(form.provenance) };
+        try {
+            if (resource) {
+                const saved = await updateHubResource(resource.id, {
+                    ...body, ...Object.fromEntries(Object.entries(optional).map(([key, value]) => [key, value || null])),
+                    expectedRevision: overwrite?.liveRevision ?? revision, ...(overwrite ? { forceOverwrite: true } : {}),
+                });
+                const today = new Date().toISOString().slice(0, 10);
+                for (const id of topicIds) await putHubTopicItem(id, { resourceId: saved.id, day: today });
+            } else {
+                await createHubResource({ kind, ...body, ...Object.fromEntries(Object.entries(optional).filter(([, value]) => value)), ...(topicIds.length ? { topicIds } : {}) });
+            }
+            showToast(resource ? t('lmc.hub.saved') : t('lmc.hub.published'), 'success');
+            onClose?.();
+        } catch (error) {
+            if (isRevisionConflict(error)) setConflict(error as ResourceHubError);
+            else setProblem(hubActionFailure(error));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    if (conflict) return (
+        <Shell testID="hub-editor-conflict" title={t('lmc.hub.conflictTitle')} onClose={onClose} footer={(
+            <>
+                <MissionButton testID="hub-conflict-back" label={t('lmc.hub.conflictBack')} onPress={() => setConflict(null)} />
+                <MissionButton testID="hub-conflict-overwrite" kind="danger" busy={busy} label={t('lmc.hub.conflictOverwrite')} onPress={() => { const live = conflict.liveRevision; if (live) setRevision(live); setConflict(null); void save({ liveRevision: live }); }} />
+            </>
+        )}>
+            <Text style={{ ...uiFont.bodySm, color: theme.colors.text }}>{t('lmc.hub.conflictBody')}</Text>
+            {conflict.liveResource ? (
+                <View style={{ borderRadius: uiRadius.control, borderWidth: 1, borderColor: colors.border, padding: 14, gap: 4 }}>
+                    <Label>{t('lmc.hub.conflictLive')}</Label>
+                    <Text style={{ ...uiFont.bodySm, color: theme.colors.text }}>{conflict.liveResource.name}</Text>
+                    {conflict.liveResource.description ? <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary }}>{conflict.liveResource.description}</Text> : null}
+                </View>
+            ) : null}
+        </Shell>
+    );
+
+    return (
+        <Shell testID="hub-editor" title={resource ? t('lmc.hub.editTitle') : t('lmc.hub.publish')} onClose={onClose} footer={(
+            <>
+                <MissionButton testID="hub-editor-cancel" label={t('common.cancel')} onPress={() => onClose?.()} />
+                <MissionButton testID="hub-editor-save" kind="primary" busy={busy} disabled={!ready} label={resource ? t('common.save') : t('lmc.hub.publish')} onPress={() => void save()} />
+            </>
+        )}>
+            {resource ? null : <MissionSegmented<HubResource['kind']> testID="hub-kind" value={kind} onChange={setKind} options={[{ value: 'hosted_html', label: t('lmc.hub.kindPage') }, { value: 'link', label: t('lmc.hub.kindLink') }]} />}
+            {kind === 'hosted_html' ? (
+                <div
+                    data-testid="hub-drop"
+                    onDragOver={(event) => { event.preventDefault(); setOver(true); }}
+                    onDragLeave={() => setOver(false)}
+                    onDrop={(event) => { event.preventDefault(); setOver(false); void take(event.dataTransfer.files[0]); }}
+                >
+                    <Pressable testID="hub-pick" accessibilityRole="button" accessibilityLabel={t('lmc.hub.dropPage')} onPress={() => input.current?.click()}
+                        style={{ width: '100%', minHeight: 92, borderRadius: 14, borderWidth: 1, borderStyle: page ? 'solid' : 'dashed', borderColor: over ? theme.colors.text : colors.border, backgroundColor: over ? theme.colors.surfaceHigh : 'transparent', alignItems: 'center', justifyContent: 'center', gap: 5, padding: 14 }}>
+                        <Ionicons name={page ? 'document-text-outline' : 'arrow-up-outline'} size={20} color={theme.colors.textSecondary} />
+                        <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: theme.colors.text }}>{page ? page.filename : resource?.hosted ? t('lmc.hub.replacePage') : t('lmc.hub.dropPage')}</Text>
+                        <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary }}>{page ? fileSize(page.size) : t('lmc.hub.dropHint', { name: fileSize(limit) })}</Text>
+                    </Pressable>
+                    <input ref={input} data-testid="hub-file" type="file" accept=".html,.htm,text/html" aria-label={t('lmc.hub.dropPage')} style={{ display: 'none' }} onChange={(event) => { void take(event.target.files?.[0]); event.target.value = ''; }} />
+                </div>
+            ) : <MissionField testID="hub-url" label={t('lmc.hub.address')} placeholder="https://" value={url} onChangeText={setUrl} maxLength={2048} autoCapitalize="none" />}
+            <MissionField testID="hub-name" label={t('lmc.hub.name')} value={form.name} maxLength={120} onChangeText={(name) => set({ name })} />
+            <MissionField testID="hub-conclusion" label={t('lmc.hub.conclusion')} hint={t('lmc.hub.conclusionHint')} value={form.conclusion} maxLength={600} onChangeText={(conclusion) => set({ conclusion })} />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+                <Choice testID="hub-editor-project" label={t('lmc.hub.project')} value={form.project} options={[...new Set([form.project, ...library.projects])].filter(Boolean).map((value) => ({ value, label: value }))} onChange={(project) => set({ project })} />
+                <Choice testID="hub-editor-type" label={t('lmc.hub.type')} value={form.type} options={[...new Set([form.type, ...library.types])].filter(Boolean).map((value) => ({ value, label: value }))} onChange={(type) => set({ type })} />
+            </View>
+            <MissionField testID="hub-background" label={t('lmc.hub.background')} value={form.background} maxLength={600} multiline numberOfLines={2} onChangeText={(background) => set({ background })} />
+            <MissionField testID="hub-provenance" label={t('lmc.hub.provenance')} value={form.provenance} maxLength={240} onChangeText={(provenance) => set({ provenance })} />
+            <MissionField testID="hub-owner" label={t('lmc.hub.owner')} placeholder={t('lmc.hub.ownerHint')} value={form.ownerName} maxLength={80} onChangeText={(ownerName) => set({ ownerName })} />
+            {topics.length ? (
+                <View style={{ gap: 6 }}>
+                    <Label>{t('lmc.hub.joinTopics')}</Label>
+                    <People testID="hub-editor-topics" members={topics.map((topic) => ({ id: topic.id, displayName: topic.name, department: null }))} chosen={topicIds} onToggle={(id) => setTopicIds((known) => flip(known, id))} />
+                </View>
+            ) : null}
+            <Line testID="hub-submit-toggle" label={t('lmc.hub.submit')} hint={t('lmc.hub.submitHint')} value={submitted} onChange={setSubmitted} />
+            <Line testID="hub-inherit" label={t('lmc.hub.inherit')} hint={t('lmc.hub.inheritHint')} value={inherit} onChange={setInherit} />
+            {inherit ? null : <Permissions value={permissions} onChange={setPermissions} library={library} />}
+            {problem ? <MissionNotice testID="hub-editor-problem" tone="danger" icon="alert-circle-outline">{problem}</MissionNotice> : null}
+        </Shell>
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Topics
+// ---------------------------------------------------------------------------
+
+function useSave(onClose?: () => void) {
+    const [busy, setBusy] = React.useState(false);
+    const [problem, setProblem] = React.useState<string | null>(null);
+    const save = async (call: () => Promise<unknown>, done?: string) => {
+        setBusy(true);
+        setProblem(null);
+        try {
+            await call();
+            showToast(done ?? t('lmc.hub.saved'), 'success');
+            onClose?.();
+            return true;
+        } catch (error) {
+            setProblem(hubActionFailure(error));
+            return false;
+        } finally {
+            setBusy(false);
+        }
+    };
+    return { busy, problem: problem ? <MissionNotice testID="hub-problem" tone="danger" icon="alert-circle-outline">{problem}</MissionNotice> : null, save };
+}
+
+export function HubTopicDialog({ topic, onClose }: { topic?: HubTopic; onClose?: () => void }) {
+    const [name, setName] = React.useState(topic?.name ?? '');
+    const [note, setNote] = React.useState(topic?.note ?? '');
+    const { busy, problem, save } = useSave(onClose);
+    const input = { name: name.trim(), note: note.trim() };
+    return (
+        <Shell testID="hub-topic-dialog" title={topic ? t('lmc.hub.topicEdit') : t('lmc.hub.topicNew')} onClose={onClose} footer={(
+            <>
+                <MissionButton label={t('common.cancel')} onPress={() => onClose?.()} />
+                <MissionButton testID="hub-topic-save" kind="primary" busy={busy} disabled={!input.name} label={t('common.save')} onPress={() => void save(() => (topic ? updateHubTopic(topic.id, input) : createHubTopic(input)))} />
+            </>
+        )}>
+            <MissionField testID="hub-topic-name" label={t('lmc.hub.topicName')} value={name} maxLength={80} onChangeText={setName} />
+            <MissionField testID="hub-topic-note" label={t('lmc.hub.topicNote')} value={note} maxLength={400} multiline numberOfLines={3} onChangeText={setNote} />
+            {problem}
+        </Shell>
+    );
+}
+
+export function HubTopicItemDialog({ topic, onClose }: { topic: HubTopic; onClose?: () => void }) {
+    const library = useNativeHubStore((state) => state.library);
+    const free = (library?.resources ?? []).filter((item) => !item.archived && !topic.items.some((entry) => entry.resourceId === item.id));
+    const [resourceId, setResourceId] = React.useState(free[0]?.id ?? '');
+    const [day, setDay] = React.useState(() => new Date().toISOString().slice(0, 10));
+    const [stage, setStage] = React.useState('');
+    const { busy, problem, save } = useSave(onClose);
+    return (
+        <Shell testID="hub-topic-item-dialog" title={t('lmc.hub.topicAddTitle', { name: topic.name })} onClose={onClose} footer={(
+            <>
+                <MissionButton label={t('common.cancel')} onPress={() => onClose?.()} />
+                <MissionButton testID="hub-topic-item-save" kind="primary" busy={busy} disabled={!resourceId || !day.trim()} label={t('lmc.hub.topicAdd')} onPress={() => void save(() => putHubTopicItem(topic.id, { resourceId, day: day.trim(), ...(stage.trim() ? { stage: stage.trim() } : {}) }))} />
+            </>
+        )}>
+            {free.length ? <View style={{ flexDirection: 'row' }}><Choice testID="hub-topic-item-resource" label={t('lmc.hub.entry')} value={resourceId} options={free.map((item) => ({ value: item.id, label: item.name }))} onChange={setResourceId} /></View> : <MissionNotice>{t('lmc.hub.topicAllIn')}</MissionNotice>}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+                <View style={{ flexGrow: 1, flexBasis: 160 }}><MissionField testID="hub-topic-item-day" label={t('lmc.hub.date')} value={day} maxLength={32} onChangeText={setDay} /></View>
+                <View style={{ flexGrow: 1, flexBasis: 160 }}><MissionField testID="hub-topic-item-stage" label={t('lmc.hub.stage')} placeholder={t('lmc.hub.stageHint')} value={stage} maxLength={48} onChangeText={setStage} /></View>
+            </View>
+            {problem}
+        </Shell>
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Settings, for administrators
+// ---------------------------------------------------------------------------
+
+type SettingsTab = 'lists' | 'groups' | 'defaults';
+
+export function HubSettingsDialog({ onClose }: { onClose?: () => void }) {
+    const [tab, setTab] = React.useState<SettingsTab>('lists');
+    const library = useNativeHubStore((state) => state.library);
+    if (!library?.canManage) return null;
+    return (
+        <Shell testID="hub-settings-dialog" title={t('lmc.hub.settings')} onClose={onClose} footer={<MissionButton testID="hub-settings-done" label={t('lmc.hub.done')} onPress={() => onClose?.()} />}>
+            <MissionSegmented<SettingsTab> testID="hub-settings-tab" value={tab} onChange={setTab} options={[{ value: 'lists', label: t('lmc.hub.setLists') }, { value: 'groups', label: t('lmc.hub.setGroups') }, { value: 'defaults', label: t('lmc.hub.setDefaults') }]} />
+            {tab === 'lists' ? <Lists library={library} /> : tab === 'groups' ? <Groups library={library} /> : <Defaults library={library} />}
+        </Shell>
+    );
+}
+
+function Lists({ library }: { library: HubLibrary }) {
+    const [projects, setProjects] = React.useState(library.projects.join('\n'));
+    const [types, setTypes] = React.useState(library.types.join('\n'));
+    const { busy, problem, save } = useSave();
+    const input = { projects: linesOf(projects, 48), types: linesOf(types, 32) };
+    return (
+        <>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+                <View style={{ flexGrow: 1, flexBasis: 220 }}><MissionField testID="hub-set-projects" label={t('lmc.hub.project')} hint={t('lmc.hub.onePerLine')} value={projects} multiline style={{ minHeight: 190, textAlignVertical: 'top' }} onChangeText={setProjects} /></View>
+                <View style={{ flexGrow: 1, flexBasis: 220 }}><MissionField testID="hub-set-types" label={t('lmc.hub.type')} hint={t('lmc.hub.onePerLine')} value={types} multiline style={{ minHeight: 190, textAlignVertical: 'top' }} onChangeText={setTypes} /></View>
+            </View>
+            {problem}
+            <View style={{ alignSelf: 'flex-end' }}><MissionButton testID="hub-set-lists-save" kind="primary" busy={busy} disabled={!input.projects.length || !input.types.length} label={t('common.save')} onPress={() => void save(() => saveHubTaxonomy(input))} /></View>
+        </>
+    );
+}
+
+function Listed({ title, detail, onEdit, onDelete, testID }: { title: string; detail: string; onEdit: () => void; onDelete: () => void; testID: string }) {
+    const { theme } = useLook();
+    return (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, borderBottomWidth: 1, borderBottomColor: theme.colors.divider, paddingBottom: 8 }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+                <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: theme.colors.text }}>{title}</Text>
+                <Text numberOfLines={1} style={{ ...uiFont.caption, color: theme.colors.textSecondary }}>{detail}</Text>
+            </View>
+            <MissionButton testID={`${testID}-edit`} label={t('lmc.hub.edit')} onPress={onEdit} />
+            <MissionButton testID={`${testID}-delete`} label={t('common.delete')} onPress={onDelete} />
+        </View>
+    );
+}
+
+function Groups({ library }: { library: HubLibrary }) {
+    const [editing, setEditing] = React.useState<{ id?: string; name: string; memberIds: string[] } | null>(null);
+    const { busy, problem, save } = useSave();
+    if (editing) return (
+        <>
+            <MissionField testID="hub-group-name" label={t('lmc.hub.groupName')} value={editing.name} maxLength={60} onChangeText={(name) => setEditing({ ...editing, name })} />
+            <People testID="hub-group-members" members={library.members} chosen={editing.memberIds} onToggle={(id) => setEditing({ ...editing, memberIds: flip(editing.memberIds, id) })} />
+            {problem}
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                <MissionButton label={t('common.cancel')} onPress={() => setEditing(null)} />
+                <MissionButton testID="hub-group-save" kind="primary" busy={busy} disabled={!editing.name.trim()} label={t('common.save')} onPress={() => void save(() => saveHubGroup({ ...editing, name: editing.name.trim() })).then((done) => { if (done) setEditing(null); })} />
+            </View>
+        </>
+    );
+    return (
+        <>
+            {library.accessGroups.length === 0 ? <MissionNotice>{t('lmc.hub.groupsEmpty')}</MissionNotice> : library.accessGroups.map((group) => (
+                <Listed key={group.id} testID={`hub-group-${group.id}`} title={group.name} detail={t('lmc.hub.memberCount', { count: group.memberCount })} onEdit={() => setEditing({ id: group.id, name: group.name, memberIds: group.memberIds ?? [] })} onDelete={() => void save(() => deleteHubGroup(group.id), t('lmc.hub.deleted'))} />
+            ))}
+            {problem}
+            <View style={{ alignSelf: 'flex-start' }}><MissionButton testID="hub-group-new" icon="add" label={t('lmc.hub.groupNew')} onPress={() => setEditing({ name: '', memberIds: [] })} /></View>
+        </>
+    );
+}
+
+function Defaults({ library }: { library: HubLibrary }) {
+    const [editing, setEditing] = React.useState<{ id?: string; project: string; type: string; permissions: HubPermissions } | null>(null);
+    const { busy, problem, save } = useSave();
+    const scope: Record<HubReadScope, string> = { all: t('lmc.hub.readAll'), selected: t('lmc.hub.readSelected'), private: t('lmc.hub.readPrivate') };
+    if (editing) return (
+        <>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+                <Choice testID="hub-policy-project" label={t('lmc.hub.project')} value={editing.project} options={[{ value: '', label: t('lmc.hub.anyProject') }, ...library.projects.map((value) => ({ value, label: value }))]} onChange={(project) => setEditing({ ...editing, project })} />
+                <Choice testID="hub-policy-type" label={t('lmc.hub.type')} value={editing.type} options={[{ value: '', label: t('lmc.hub.anyType') }, ...library.types.map((value) => ({ value, label: value }))]} onChange={(type) => setEditing({ ...editing, type })} />
+            </View>
+            <Permissions value={editing.permissions} onChange={(permissions) => setEditing({ ...editing, permissions })} library={library} />
+            {problem}
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                <MissionButton label={t('common.cancel')} onPress={() => setEditing(null)} />
+                <MissionButton testID="hub-policy-save" kind="primary" busy={busy} disabled={(!editing.project && !editing.type) || !isPermissionsComplete(normalizePermissions(editing.permissions))} label={t('common.save')} onPress={() => void save(() => saveHubPolicy({ ...(editing.id ? { id: editing.id } : {}), ...(editing.project ? { project: editing.project } : {}), ...(editing.type ? { type: editing.type } : {}), permissions: normalizePermissions(editing.permissions) })).then((done) => { if (done) setEditing(null); })} />
+            </View>
+        </>
+    );
+    const policies = library.defaultPolicies ?? [];
+    return (
+        <>
+            {policies.length === 0 ? <MissionNotice>{t('lmc.hub.defaultsEmpty')}</MissionNotice> : policies.map((policy) => (
+                <Listed key={policy.id} testID={`hub-policy-${policy.id}`} title={`${policy.project ?? t('lmc.hub.anyProject')} · ${policy.type ?? t('lmc.hub.anyType')}`} detail={scope[policy.permissions.read]} onEdit={() => setEditing({ id: policy.id, project: policy.project ?? '', type: policy.type ?? '', permissions: policy.permissions })} onDelete={() => void save(() => deleteHubPolicy(policy.id), t('lmc.hub.deleted'))} />
+            ))}
+            {problem}
+            <View style={{ alignSelf: 'flex-start' }}><MissionButton testID="hub-policy-new" icon="add" label={t('lmc.hub.defaultNew')} onPress={() => setEditing({ project: '', type: '', permissions: OPEN_PERMISSIONS })} /></View>
+        </>
+    );
+}
