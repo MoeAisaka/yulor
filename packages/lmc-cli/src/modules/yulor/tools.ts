@@ -3235,7 +3235,7 @@ export async function runExecutiveIntelSearch(
     args: {
         query?: string;
         department?: string;
-        sources?: Array<'knowledge' | 'briefings_routines' | 'community_feedback' | 'shared_sessions' | 'open_work_digests' | 'specialists'>;
+        sources?: Array<'knowledge' | 'briefings_routines' | 'community_feedback' | 'shared_sessions' | 'open_work_digests' | 'specialists' | 'resources'>;
         limit?: number;
     },
 ): Promise<YulorToolResponse> {

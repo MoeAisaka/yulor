@@ -160,7 +160,7 @@ describe('LiaisonClient & Yulor team_liaison / executive_intel_search tools', ()
         expect((await runTeamLiaison(port, { action: 'coordinate', to_account_id: 'acct-bob', subject: '排期', question: '周四联调？' })).isError).toBe(false);
         expect((await runTeamLiaison(port, { action: 'reply', request_id: 'lia_1', answer: '已确认' })).isError).toBe(false);
         expect((await runTeamLiaison(port, { action: 'escalate_to_owner', request_id: 'lia_2', reason: '涉及修改' })).isError).toBe(false);
-        expect((await runExecutiveIntelSearch(port, { query: '周报', sources: ['briefings_routines', 'open_work_digests'], limit: 5 })).isError).toBe(false);
+        expect((await runExecutiveIntelSearch(port, { query: '周报', sources: ['briefings_routines', 'open_work_digests', 'resources'], limit: 5 })).isError).toBe(false);
 
         expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
             'GET /v1/lmc/liaison/directory?q=%E8%AE%A2%E5%8D%95',
@@ -168,7 +168,7 @@ describe('LiaisonClient & Yulor team_liaison / executive_intel_search tools', ()
             'POST /v1/lmc/liaison/requests',
             'POST /v1/lmc/liaison/requests/lia_1/reply',
             'POST /v1/lmc/liaison/requests/lia_2/reply',
-            'GET /v1/lmc/executive/intelligence?q=%E5%91%A8%E6%8A%A5&sources=briefings_routines%2Copen_work_digests&limit=5',
+            'GET /v1/lmc/executive/intelligence?q=%E5%91%A8%E6%8A%A5&sources=briefings_routines%2Copen_work_digests%2Cresources&limit=5',
         ]);
         expect(calls[1].body).toMatchObject({ kind: 'readonly_query', fromSessionId: 'sess-alice' });
         expect(calls[2].body).toMatchObject({ kind: 'coordinate', fromSessionId: 'sess-alice' });

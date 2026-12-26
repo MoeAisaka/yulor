@@ -2256,9 +2256,10 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         for (const part of ['续接', 'Claude', '会话自带设置（claude-opus-5-5）', '会话自带设置（high）']) expect(picked).toContain(part);
         const help = await w.ask('/help');
         for (const command of ['/sessions', '/use', '/model', '/effort', '/mission', '/new', '/status']) expect(help).toContain(command);
-        for (const command of ['/sessions', '/model', '/effort', '/mission', 'propose_autopilot', 'yulor-recommend']) expect(BOT_DM_PREFIX).toContain(command);
+        for (const command of ['/sessions', '/model', '/effort', '/mission', 'propose_autopilot', 'yulor-recommend', 'resource_hub_sync']) expect(BOT_DM_PREFIX).toContain(command);
         expect(BOT_GROUP_PREFIX).toContain('yulor-recommend');
         expect(BOT_GROUP_PREFIX).not.toContain('/model');
+        expect(BOT_GROUP_PREFIX).not.toContain('resource_hub_sync');
     });
 
     it('sanitizes web-only tone spans, yulor-recommend, and lmc-ui in DM and group replies while preserving publish_file links', async () => {

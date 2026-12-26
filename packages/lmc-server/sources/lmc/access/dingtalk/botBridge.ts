@@ -87,7 +87,7 @@ const MAX_TRACKED_KEYS = 5_000;
 /** Keeps a turn from ending on a transition sentence after tools ran. */
 export const BOT_COMPLETION_GUARD = '若调用了工具或子代理，完成后务必输出一句清晰的中文结果回复，切勿停留在过渡句或空回复。';
 /** Per-turn framing. It tells the agent where this one message came from and how to answer there. */
-export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：用户此刻不在电脑前，打不开 Yulor 网页端，也看不到本机文件。请把这件事端到端做完——需要的工具调用、命令、文件修改与验证都执行到位，不要停在计划、过渡句或等待确认上；随后在本次回复里完整交付：先给结论，再把关键结果、数据与必要步骤直接写全，排版适合手机阅读，不要让用户回网页端查看。产出文件时调用 publish_file，并把返回的下载链接写进回复。禁止在钉钉回复中输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签，请改用纯文本与常规 Markdown 表达。若调用 propose_autopilot 或 manage_missions 创建了自主推进草稿，请明确告知用户草稿已就绪、回到 Yulor 网页端即可一键启动。用户可以单独发送 /sessions 切换会话、/model 切换模型、/effort 调整思考深度、/mission 创建自主推进草稿，需要时请这样告诉用户，不要自行更改。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。' + BOT_COMPLETION_GUARD + '\n---\n';
+export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：用户此刻不在电脑前，打不开 Yulor 网页端，也看不到本机文件。请把这件事端到端做完——需要的工具调用、命令、文件修改与验证都执行到位，不要停在计划、过渡句或等待确认上；随后在本次回复里完整交付：先给结论，再把关键结果、数据与必要步骤直接写全，排版适合手机阅读，不要让用户回网页端查看。产出文件时调用 publish_file，并把返回的下载链接写进回复；查询或解读团队资源中心报告时可直接调用 resource_hub_sync 检索并读取正文后直接交付结论。禁止在钉钉回复中输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签，请改用纯文本与常规 Markdown 表达。若调用 propose_autopilot 或 manage_missions 创建了自主推进草稿，请明确告知用户草稿已就绪、回到 Yulor 网页端即可一键启动。用户可以单独发送 /sessions 切换会话、/model 切换模型、/effort 调整思考深度、/mission 创建自主推进草稿，需要时请这样告诉用户，不要自行更改。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。' + BOT_COMPLETION_GUARD + '\n---\n';
 /** Single chat and groups alike start here unless the admin configured another effort. */
 export const BOT_DEFAULT_EFFORT = 'medium';
 /** What a member may ask for with `/effort`, as far as their policy and the model allow. */

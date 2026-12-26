@@ -576,12 +576,12 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     executive_intel_search: {
         title: 'Executive & Admin Cross-Team Intelligence Search',
-        description: 'Read-only cross-team intelligence search strictly for administrators and granted executives (same permission gate as Yulor Reading Room). Aggregates live team sources in one call: (1) team published capabilities & knowledge (`knowledge` — also pair with Nowledge Mem `shared-all` when mounted), (2) published weekly briefings & team scheduled routine recaps (`briefings_routines`), (3) community plaza & product feedback (`community_feedback`), (4) shared work sessions (`shared_sessions`), (5) members\' non-private open work digests (`open_work_digests`), and (6) on-duty Digital Specialists & public deliverable ledger (`specialists`). Private/locked chats are strictly excluded.',
+        description: 'Read-only cross-team intelligence search strictly for administrators and granted executives (same permission gate as Yulor Reading Room). Aggregates live team sources in one call: (1) team published capabilities & knowledge (`knowledge` — also pair with Nowledge Mem `shared-all` when mounted), (2) published weekly briefings & team scheduled routine recaps (`briefings_routines`), (3) community plaza & product feedback (`community_feedback`), (4) shared work sessions (`shared_sessions`), (5) members\' non-private open work digests (`open_work_digests`), (6) on-duty Digital Specialists & public deliverable ledger (`specialists`), and (7) built-in Resource Center reports & links (`resources`). Private/locked chats are strictly excluded.',
         inputSchema: {
             query: z.string().max(160).optional().describe('Optional search keywords (matches across all selected sources). Omit for a latest cross-team snapshot.'),
             department: z.string().max(64).optional().describe('Optional department filter.'),
-            sources: z.array(z.enum(['knowledge', 'briefings_routines', 'community_feedback', 'shared_sessions', 'open_work_digests', 'specialists'])).max(6).optional()
-                .describe('Optional subset of sources to query (defaults to all 6).'),
+            sources: z.array(z.enum(['knowledge', 'briefings_routines', 'community_feedback', 'shared_sessions', 'open_work_digests', 'specialists', 'resources'])).max(7).optional()
+                .describe('Optional subset of sources to query (defaults to all 7).'),
             limit: z.number().int().min(1).max(20).optional().describe('Maximum items returned per source (1–20, default 8).'),
         },
     },
