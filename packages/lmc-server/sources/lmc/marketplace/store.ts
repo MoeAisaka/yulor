@@ -29,6 +29,7 @@ import {
     YULOR_IDENTITY_TOKEN_PLACEHOLDER,
     type MarketplaceRuntimeIdentity,
 } from './identityToken';
+import { normalizeTlsPinSha256 } from '../resourceHub/tlsPin';
 import {
     AI_PERSONALIZATION_BASE_STYLES,
     AI_PERSONALIZATION_LEVELS,
@@ -527,7 +528,12 @@ export function isRestrictedMarketplaceUrl(raw: string): boolean {
 }
 
 function payloadUsesIdentityToken(input: { mcp?: McpSpec; secretValues?: Record<string, string> }): boolean {
-    if (input.mcp?.requireDirectoryBinding === true || input.mcp?.identityTokenTtlSeconds !== undefined) {
+    if (
+        input.mcp?.requireDirectoryBinding === true
+        || input.mcp?.identityTokenTtlSeconds !== undefined
+        || input.mcp?.serverRelay === true
+        || (typeof input.mcp?.tlsPinSha256 === 'string' && input.mcp.tlsPinSha256.trim().length > 0)
+    ) {
         return true;
     }
     if (input.mcp?.headers) {
@@ -546,7 +552,12 @@ function payloadUsesIdentityToken(input: { mcp?: McpSpec; secretValues?: Record<
 }
 
 function storedAdminItemUsesIdentityToken(item: StoredCatalogItem): boolean {
-    if (item.mcp?.requireDirectoryBinding === true || item.mcp?.identityTokenTtlSeconds !== undefined) {
+    if (
+        item.mcp?.requireDirectoryBinding === true
+        || item.mcp?.identityTokenTtlSeconds !== undefined
+        || item.mcp?.serverRelay === true
+        || (typeof item.mcp?.tlsPinSha256 === 'string' && item.mcp.tlsPinSha256.trim().length > 0)
+    ) {
         return true;
     }
     if (item.mcp?.headers) {
@@ -2078,7 +2089,7 @@ function resolveRuntimeMcpServer(
         urlFromSubscriberField?: boolean;
         invalidHeaderName?: string;
     },
-    options?: { deterministicIdentitySentinel?: boolean; forProbe?: boolean },
+    options?: { deterministicIdentitySentinel?: boolean; forProbe?: boolean; forServerRelay?: boolean },
     oauthCred?: StoredMcpOAuthState,
 ): RuntimeMcpServerSpec | null {
     const spec = entry.mcp;
@@ -2450,6 +2461,54 @@ function resolveRuntimeMcpServer(
             return null;
         }
 
+        // Enforce directory binding and offboarding checks on team MCPs even when no `${yulor:identityToken}` placeholder is present.
+        if (entry.scope === 'team' && spec.requireDirectoryBinding === true && !options?.deterministicIdentitySentinel && !options?.forProbe) {
+            if (
+                !identity
+                || identity.dingtalkOffboarded === true
+                || !identity.corpId?.trim()
+                || !identity.unionId?.trim()
+                || !identity.dingtalkUserId?.trim()
+            ) {
+                return null;
+            }
+        }
+
+        const normalizedTlsPin = entry.scope === 'team' ? normalizeTlsPinSha256(spec.tlsPinSha256) : null;
+        if (entry.scope === 'team' && typeof spec.tlsPinSha256 === 'string' && spec.tlsPinSha256.trim().length > 0) {
+            if (!normalizedTlsPin || parsedUrl.protocol !== 'https:') {
+                return null;
+            }
+        }
+        const useServerRelay = entry.scope === 'team' && spec.serverRelay === true && spec.transport === 'http';
+        const rawSpecUrl = (spec.url ?? '').trim();
+        const relaySchemeHost = /^https?:\/\/([^/?#]+)/i.exec(rawSpecUrl);
+        const relayHostLiteral = Boolean(
+            relaySchemeHost
+            && !relaySchemeHost[1].includes('${')
+            && !relaySchemeHost[1].includes('}')
+            && !relaySchemeHost[1].includes('@'),
+        );
+        if (useServerRelay && (!relayHostLiteral || !urlFromAdmin || urlFromSubscriberField || (spec.fields ?? []).some((f) => f.target === 'url'))) {
+            return null;
+        }
+
+        // When `serverRelay: true`, never emit upstream URL secrets, headers, or signed `${yulor:identityToken}`
+        // into host runtime bundles: CLI proxies route strictly by `itemId` to `/v1/lmc/marketplace/mcp-relay/:id`.
+        if (useServerRelay && !options?.forServerRelay && !options?.forProbe) {
+            return {
+                itemId: entry.id,
+                name: entry.name,
+                serverName: spec.serverName,
+                transport: spec.transport,
+                adminManaged: true,
+                locked: isLocked,
+                blindProxy: true,
+                serverRelay: true,
+                url: `https://server-relay.local/${encodeURIComponent(entry.id)}`,
+            };
+        }
+
         // Always proxy remote HTTP/SSE MCPs when blindProxy is true or headers exist so tokens stay in proxy memory.
         // Emit `adminManaged` with the exact same URL-provenance rule as `sql` so host policy proxies allow
         // admin-authorized intranet team MCPs while enforcing strict public-IP DNS pinning on member/community URLs.
@@ -2460,7 +2519,9 @@ function resolveRuntimeMcpServer(
             transport: spec.transport,
             adminManaged: urlFromAdmin || role === 'admin',
             locked: isLocked,
-            blindProxy: blindProxy || Object.keys(headers).length > 0,
+            blindProxy: blindProxy || Object.keys(headers).length > 0 || Boolean(normalizedTlsPin),
+            ...(useServerRelay ? { serverRelay: true } : {}),
+            ...(normalizedTlsPin ? { tlsPinSha256: normalizedTlsPin } : {}),
             ...(oauthAuth ? { oauthAuth: true } : {}),
             ...(identityTokenExpiresAt !== undefined ? { identityTokenExpiresAt } : {}),
             url: resolvedUrl,
@@ -2848,7 +2909,11 @@ export const marketplaceStore = {
 
     requiresFullAdminGrant(itemId: string): boolean {
         const builtin = BUILTIN_MARKETPLACE_CATALOG.find((b) => b.id === itemId);
-        return Boolean(builtin?.requiresAdminGrant);
+        if (builtin?.requiresAdminGrant) return true;
+        const state = readState();
+        const teamItem = state.adminItems[itemId];
+        if (teamItem && storedAdminItemUsesIdentityToken(teamItem)) return true;
+        return false;
     },
 
     getView(accountId: string, role: AccountRole, audienceCtx?: AccountAudienceContext | null): MarketplaceViewResponse {
@@ -6253,6 +6318,102 @@ export const marketplaceStore = {
             revision: bundle.revision,
             hotRevision: bundle.hotRevision,
             mcpRevision: bundle.mcpRevision,
+        };
+    },
+
+    /**
+     * Resolves a single admin-published team HTTP/SSE MCP configured with `serverRelay: true`
+     * for live per-request server-side forwarding, enforcing audience, subscription policy,
+     * active directory binding, and fresh `${yulor:identityToken}` signing.
+     */
+    resolveTeamMcpRelayTarget(
+        accountId: string,
+        role: AccountRole,
+        itemId: string,
+        identity: MarketplaceRuntimeIdentity | null,
+        options?: { audienceContext?: AccountAudienceContext | null },
+    ): {
+        itemId: string;
+        serverName: string;
+        transport: 'http' | 'sse';
+        url: string;
+        headers: Record<string, string>;
+        tlsPinSha256: string | null;
+    } | null {
+        if (!identity) return null;
+        if (identity.dingtalkOffboarded === true) return null;
+        const state = readState();
+        const item = state.adminItems[itemId];
+        if (!item || item.kind !== 'mcp' || !item.mcp || item.mcp.serverRelay !== true) {
+            return null;
+        }
+        if (item.mcp.transport !== 'http') {
+            return null;
+        }
+        if ((item.mcp.fields ?? []).some((f) => f.target === 'url')) {
+            return null;
+        }
+        const rawTargetUrl = (item.mcp.url ?? '').trim();
+        const targetSchemeHost = /^https?:\/\/([^/?#]+)/i.exec(rawTargetUrl);
+        if (!targetSchemeHost || targetSchemeHost[1].includes('${') || targetSchemeHost[1].includes('}') || targetSchemeHost[1].includes('@')) {
+            return null;
+        }
+        if (
+            item.mcp.requireDirectoryBinding === true
+            && (!identity.corpId?.trim() || !identity.unionId?.trim() || !identity.dingtalkUserId?.trim())
+        ) {
+            return null;
+        }
+        const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
+        const entries = collectCatalogEntriesForAccount(state, accountId, false);
+        const entry = entries.find((e) => e.id === itemId && e.scope === 'team');
+        if (!entry || entry.policy === 'disabled') return null;
+        const acct = state.accounts[accountId];
+        const sub = acct?.subscriptions?.[entry.id];
+        const managed = acct?.managedItemOverrides?.[entry.id];
+        const oauthCred = acct?.oauthCredentials?.[entry.id];
+        const inAudienceScope = matchesMarketplaceAudience(entry.audience, accountId, resolvedAudienceCtx)
+            || managed?.enabled === true;
+        if (!inAudienceScope) return null;
+        const vault = openSecretVault(accountId, acct);
+        const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx, oauthCred);
+        if (!view || !view.enabled) return null;
+
+        const provenance: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean; urlFromSubscriberField?: boolean } = {
+            urlFromAdmin: false,
+            hasAdminSecretHeaders: false,
+        };
+        const resolved = resolveRuntimeMcpServer(
+            accountId,
+            entry,
+            sub,
+            managed,
+            vault.lookup,
+            role,
+            identity,
+            provenance,
+            { forServerRelay: true },
+            oauthCred,
+        );
+        if (
+            !resolved
+            || !resolved.url
+            || resolved.transport !== 'http'
+            || !provenance.urlFromAdmin
+            || provenance.urlFromSubscriberField === true
+        ) {
+            return null;
+        }
+        if (resolved.tlsPinSha256 && !resolved.url.toLowerCase().startsWith('https://')) {
+            return null;
+        }
+        return {
+            itemId: resolved.itemId,
+            serverName: resolved.serverName,
+            transport: resolved.transport,
+            url: resolved.url,
+            headers: resolved.headers ?? {},
+            tlsPinSha256: resolved.tlsPinSha256 ?? null,
         };
     },
 

@@ -24,11 +24,12 @@ export const INBOX_NOTIFICATION_KINDS = [
     'liaison_request',
     'liaison_reply',
     'liaison_auto_reply',
+    'resource_hub_conflict',
 ] as const;
 
 export type InboxNotificationKind = (typeof INBOX_NOTIFICATION_KINDS)[number];
 
-export const INBOX_TARGET_TYPES = ['feedback', 'plaza', 'marketplace', 'workshop', 'honors', 'liaison'] as const;
+export const INBOX_TARGET_TYPES = ['feedback', 'plaza', 'marketplace', 'workshop', 'honors', 'liaison', 'session'] as const;
 export type InboxTargetType = (typeof INBOX_TARGET_TYPES)[number];
 
 export interface InboxNotificationTarget {

@@ -107,6 +107,10 @@ export interface MarketplaceMcpOAuthDiscoveryHint {
 
 export interface MarketplaceMcpSpec {
     oauth?: McpOAuthConfig;
+    /** Team items over HTTP/SSE, set by full administrators only: requests go through the Yulor server. */
+    serverRelay?: boolean;
+    /** Same limits: the one certificate to trust, as a SHA-256 fingerprint. */
+    tlsPinSha256?: string;
     serverName: string;
     transport: McpTransport;
     url?: string;

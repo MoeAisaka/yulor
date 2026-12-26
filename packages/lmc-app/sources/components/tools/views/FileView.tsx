@@ -52,7 +52,7 @@ export { isImageAttachmentInput };
 export const FileView = React.memo<ToolViewProps>((props) => {
     const saved = z.object({ assetId: z.string().uuid(), name: z.string(), size: z.number() }).safeParse(props.tool.input);
     if (saved.success) {
-        return <SavedFileCard id={saved.data.assetId} name={saved.data.name} size={saved.data.size} />;
+        return <SavedFileCard id={saved.data.assetId} name={saved.data.name} size={saved.data.size} sessionId={props.sessionId} messageId={props.messageId} />;
     }
     const parsed = fileInputSchema.safeParse(props.tool.input);
     if (!parsed.success) return null;

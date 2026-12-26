@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
     openMarketplace: vi.fn(),
     openLmcSettings: vi.fn(),
     openLiaisonHub: vi.fn(),
+    push: vi.fn(),
+    reloadHub: vi.fn(async () => {}),
+    resourceHub: true,
     showToast: vi.fn(),
     refreshInbox: vi.fn(),
     markInboxItemReadOptimistic: vi.fn(),
@@ -90,6 +93,10 @@ vi.mock('./FeedbackDialog', () => ({ openFeedback: mocks.openFeedback }));
 vi.mock('./ScheduledRoutinesDialog', () => ({ openLiaisonHub: mocks.openLiaisonHub }));
 vi.mock('./MarketplaceDialog', () => ({ openMarketplace: mocks.openMarketplace }));
 vi.mock('./settings/LmcSettingsDialog', () => ({ openLmcSettings: mocks.openLmcSettings }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ resourceHub: mocks.resourceHub }) }));
+vi.mock('expo-router', () => ({ router: { push: mocks.push } }));
+vi.mock('@/hooks/useNavigateToSession', () => ({ navigateToSession: (router: any, id: string) => router.push(`/session/${encodeURIComponent(id)}`) }));
+vi.mock('@/sync/apiResourceHub', () => ({ loadSessionResourceHubPublications: mocks.reloadHub }));
 vi.mock('@/sync/apiInbox', () => ({
     useInboxStore: () => mocks.inboxState,
     useUnreadInboxCount: () => mocks.inboxState.unreadCount,
@@ -181,6 +188,29 @@ describe('NotificationInboxDialog & NotificationInboxButton', () => {
         expect(['l1', 'l2', 'l3'].map((id) => byTestId(tree, `inbox-open-${id}`)[0].props.accessibilityLabel)).toEqual(['协同请求 l1', '协同回复 l2', '自动回复 l3']);
         await act(async () => { byTestId(tree, 'inbox-open-l1')[0].props.onPress(); });
         await vi.waitFor(() => expect(mocks.openLiaisonHub).toHaveBeenCalledWith('req-l1'));
+    });
+
+    it('opens the chat of a resource conflict, and refreshes its receipts only where a hub is connected', async () => {
+        const notice = { ...mocks.inboxState.items[0], id: 'c1', kind: 'resource_hub_conflict', statusBadge: null, title: 'c1', target: { type: 'session', id: 'chat/1' } };
+        mocks.inboxState = { ...mocks.inboxState, items: [notice] };
+        for (const connected of [true, false]) {
+            mocks.resourceHub = connected;
+            mocks.push.mockClear();
+            mocks.reloadHub.mockClear();
+            const onClose = vi.fn();
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(NotificationInboxDialog, { onClose })); });
+            await flush();
+            expect(byTestId(tree, 'inbox-open-c1')[0].props.accessibilityLabel).toBe('资源更新冲突 c1');
+            await act(async () => { byTestId(tree, 'inbox-open-c1')[0].props.onPress(); });
+            await vi.waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/session/chat%2F1'));
+            await flush();
+            expect(onClose).toHaveBeenCalled();
+            if (connected) await vi.waitFor(() => expect(mocks.reloadHub).toHaveBeenCalledWith('chat/1', { force: true }));
+            else expect(mocks.reloadHub).not.toHaveBeenCalled();
+            act(() => tree.unmount());
+        }
+        mocks.resourceHub = true;
     });
 
     it('filters All/Unread, marks read and jumps to exact feedback target, and keeps delete sibling-only', async () => {

@@ -76,6 +76,8 @@ vi.mock('../elevation', () => ({
     lmcSurfaceBorder: () => ({}),
 }));
 
+vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ isAdmin: true }) }));
 vi.mock('@/modal', () => ({ Modal: { alert: vi.fn(), confirm: vi.fn(), prompt: vi.fn() } }));
 vi.mock('./MarketplaceSquircleIcon', () => ({ MarketplaceSquircleIcon: () => null }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '3m' }));

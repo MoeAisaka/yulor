@@ -49,6 +49,17 @@ describe('adminSharingOverview', () => {
         vi.useRealTimers();
     });
 
+    it('offers the resource hub only where the server says it is connected', async () => {
+        accountDirectoryMock.mockResolvedValue({ accounts: [] });
+        for (const capabilities of [{ resourceHub: true }, {}, undefined]) {
+            __resetAdminSharingOverviewForTest();
+            accountMeMock.mockResolvedValue({ account: { id: 'm1', username: 'ann', role: 'member' }, capabilities });
+            refreshAdminSharingOverview(false);
+            await flushMicrotasks();
+            expect(getAdminSharingOverviewSnapshot().resourceHub).toBe(capabilities?.resourceHub === true);
+        }
+    });
+
     it('recovers after a transient network error instead of locking into non-admin state', async () => {
         accountMeMock.mockRejectedValueOnce(new Error('network abort during mobile background wake'));
         accountDirectoryMock.mockResolvedValue({ accounts: [{ id: 'admin-1', username: 'owner' }, { id: 'member-1', username: 'alice' }] });

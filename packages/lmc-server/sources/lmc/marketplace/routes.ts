@@ -28,6 +28,7 @@ import {
     type OAuthTokenEndpointAuthMethod,
 } from './oauth';
 import { probeMarketplaceMcpItem } from './probe';
+import { PinnedHttpError, pinnedHttpStreamRequest } from '../resourceHub/tlsPin';
 import {
     buildPromptSuggestions,
     optimizePrompt,
@@ -371,7 +372,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     throw new AccessError(403, 'admin_required', '协管员不可修改管理员账号的托管能力或凭据');
                 }
                 if (itemId && marketplaceStore.requiresFullAdminGrant(itemId)) {
-                    throw new AccessError(403, 'admin_required', '宿主机桌面控制仅限管理员授权');
+                    throw new AccessError(403, 'admin_required', '该受限团队能力仅限管理员授权或修改');
                 }
             }
         };
@@ -1697,5 +1698,233 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const report = parse(LocalInventoryReportSchema, req.body ?? {});
             return marketplaceStore.reportLocalInventory(actor.id, actor.role, report);
         });
+
+        // ── Server-Side Team MCP Streamable HTTP Relay (`serverRelay: true` admin team MCPs) ──
+        const MCP_RELAY_BODY_LIMIT = 16 * 1024 * 1024;
+        const MCP_RELAY_FORWARDED_CLIENT_HEADERS = [
+            'accept',
+            'content-type',
+            'mcp-session-id',
+            'mcp-protocol-version',
+            'last-event-id',
+        ] as const;
+        const MCP_RELAY_FORWARDED_RESPONSE_HEADERS = [
+            'content-type',
+            'mcp-session-id',
+            'cache-control',
+            'x-accel-buffering',
+        ] as const;
+
+        const handleMcpRelay = async (req: FastifyRequest, reply: import('fastify').FastifyReply) => {
+            const actor = await requireAuth(req, ['device', 'session']);
+            if (isGroupBotSession(actor)) {
+                throw new AccessError(403, 'group_session_forbidden', '群机器人只读会话不允许调用服务端转发 MCP');
+            }
+            const { id } = parse(itemParamsSchema, req.params);
+            let identity: MarketplaceRuntimeIdentity | null = null;
+            if (deps.loadAccountIdentity) {
+                try {
+                    identity = await deps.loadAccountIdentity(actor.id);
+                } catch {
+                    identity = null;
+                }
+            }
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const target = marketplaceStore.resolveTeamMcpRelayTarget(actor.id, actor.role, id, identity, {
+                ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
+            });
+            if (!target) {
+                throw new AccessError(403, 'mcp_relay_unavailable', '该能力未启用、未开启服务端直连或当前账号不满足身份绑定要求');
+            }
+
+            const upstreamHeaders: Record<string, string> = {};
+            for (const name of MCP_RELAY_FORWARDED_CLIENT_HEADERS) {
+                const raw = req.headers[name];
+                const val = Array.isArray(raw) ? raw.join(', ') : raw;
+                if (typeof val === 'string' && val.trim().length > 0) {
+                    upstreamHeaders[name] = val.trim();
+                }
+            }
+            // Server-authoritative headers (including freshly signed `X-Yulor-Identity`) always override client headers.
+            for (const [hk, hv] of Object.entries(target.headers)) {
+                upstreamHeaders[hk] = hv;
+            }
+
+            let outboundBody: Buffer | undefined;
+            if (req.method !== 'GET' && req.method !== 'HEAD' && req.body !== undefined && req.body !== null) {
+                if (Buffer.isBuffer(req.body)) {
+                    outboundBody = req.body;
+                } else if (typeof req.body === 'string') {
+                    outboundBody = Buffer.from(req.body, 'utf8');
+                } else {
+                    outboundBody = Buffer.from(JSON.stringify(req.body), 'utf8');
+                    if (!Object.keys(upstreamHeaders).some((k) => k.toLowerCase() === 'content-type')) {
+                        upstreamHeaders['content-type'] = 'application/json';
+                    }
+                }
+            }
+
+            const MCP_RELAY_NON_SSE_DEADLINE_MS = 45_000;
+            const MCP_RELAY_SSE_IDLE_MS = 5 * 60_000;
+            const MCP_RELAY_SSE_HARD_MAX_MS = 60 * 60_000;
+            const abortController = new AbortController();
+            const onClientAborted = () => {
+                if (!abortController.signal.aborted) abortController.abort();
+            };
+            const onReplyClosed = () => {
+                if (!reply.raw.writableEnded && !abortController.signal.aborted) {
+                    abortController.abort();
+                }
+            };
+            req.raw.once('aborted', onClientAborted);
+            reply.raw.once('close', onReplyClosed);
+
+            const startedAt = Date.now();
+            try {
+                const upstreamRes = await pinnedHttpStreamRequest(target.url, {
+                    method: req.method,
+                    headers: upstreamHeaders,
+                    body: outboundBody,
+                    tlsPinSha256: target.tlsPinSha256,
+                    timeoutMs: MCP_RELAY_NON_SSE_DEADLINE_MS,
+                    signal: abortController.signal,
+                });
+
+                const contentType = String(upstreamRes.headers['content-type'] ?? '').toLowerCase();
+                const isSse = contentType.includes('text/event-stream');
+                const outHeaders: Record<string, string> = {};
+                for (const name of MCP_RELAY_FORWARDED_RESPONSE_HEADERS) {
+                    const val = upstreamRes.headers[name];
+                    if (typeof val === 'string') outHeaders[name] = val;
+                    else if (Array.isArray(val) && val.length > 0) outHeaders[name] = val.join(', ');
+                }
+                if (isSse) {
+                    if (!outHeaders['cache-control']) outHeaders['cache-control'] = 'no-cache';
+                    outHeaders['x-accel-buffering'] = 'no';
+                }
+
+                if (abortController.signal.aborted || reply.raw.destroyed) {
+                    upstreamRes.abort();
+                    req.raw.off('aborted', onClientAborted);
+                    reply.raw.off('close', onReplyClosed);
+                    return;
+                }
+
+                reply.hijack();
+                reply.raw.writeHead(upstreamRes.status, outHeaders);
+                if (typeof reply.raw.flushHeaders === 'function') {
+                    reply.raw.flushHeaders();
+                }
+
+                await new Promise<void>((resolveStream) => {
+                    let finished = false;
+                    let totalBytes = 0;
+                    const terminate = () => {
+                        upstreamRes.abort();
+                        if (!reply.raw.writableEnded) reply.raw.destroy();
+                        finish();
+                    };
+                    const hardTimer = setTimeout(
+                        terminate,
+                        isSse
+                            ? MCP_RELAY_SSE_HARD_MAX_MS
+                            : Math.max(100, MCP_RELAY_NON_SSE_DEADLINE_MS - (Date.now() - startedAt)),
+                    );
+                    let idleTimer: ReturnType<typeof setTimeout> | null = isSse
+                        ? setTimeout(terminate, MCP_RELAY_SSE_IDLE_MS)
+                        : null;
+                    const bumpIdle = () => {
+                        if (!isSse || finished) return;
+                        if (idleTimer) clearTimeout(idleTimer);
+                        idleTimer = setTimeout(terminate, MCP_RELAY_SSE_IDLE_MS);
+                    };
+
+                    const finish = () => {
+                        if (finished) return;
+                        finished = true;
+                        clearTimeout(hardTimer);
+                        if (idleTimer) clearTimeout(idleTimer);
+                        abortController.signal.removeEventListener('abort', onAbortMidStream);
+                        req.raw.off('aborted', onClientAborted);
+                        reply.raw.off('close', onReplyClosed);
+                        resolveStream();
+                    };
+
+                    const onAbortMidStream = () => {
+                        terminate();
+                    };
+                    if (abortController.signal.aborted) {
+                        onAbortMidStream();
+                        return;
+                    }
+                    abortController.signal.addEventListener('abort', onAbortMidStream, { once: true });
+
+                    upstreamRes.stream.on('data', (chunk: Buffer | string) => {
+                        if (finished) return;
+                        bumpIdle();
+                        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                        if (!isSse) {
+                            totalBytes += buf.length;
+                            if (totalBytes > MCP_RELAY_BODY_LIMIT) {
+                                upstreamRes.abort();
+                                if (!reply.raw.writableEnded) reply.raw.destroy();
+                                finish();
+                                return;
+                            }
+                        }
+                        if (!reply.raw.destroyed && !reply.raw.writableEnded) {
+                            const ok = reply.raw.write(buf);
+                            if (!ok) {
+                                upstreamRes.stream.pause();
+                                reply.raw.once('drain', () => {
+                                    if (!finished && !upstreamRes.stream.destroyed) {
+                                        upstreamRes.stream.resume();
+                                    }
+                                });
+                            }
+                        }
+                    });
+                    upstreamRes.stream.once('end', () => {
+                        if (!reply.raw.writableEnded && !reply.raw.destroyed) {
+                            reply.raw.end();
+                        }
+                        finish();
+                    });
+                    upstreamRes.stream.once('error', () => {
+                        if (!reply.raw.writableEnded && !reply.raw.destroyed) {
+                            reply.raw.destroy();
+                        }
+                        finish();
+                    });
+                    upstreamRes.stream.once('close', finish);
+                });
+                return;
+            } catch (err) {
+                req.raw.off('aborted', onClientAborted);
+                reply.raw.off('close', onReplyClosed);
+                if (abortController.signal.aborted || reply.raw.destroyed) {
+                    return;
+                }
+                if (err instanceof PinnedHttpError) {
+                    if (err.code === 'tls_pin_mismatch') {
+                        return reply.code(502).send({ error: 'tls_pin_mismatch', message: '上游内网证书指纹校验失败' });
+                    }
+                    if (err.code === 'tls_pin_requires_https') {
+                        return reply.code(502).send({ error: 'tls_pin_requires_https', message: '配置 TLS 证书指纹时必须使用 HTTPS 上游地址' });
+                    }
+                    if (err.code === 'timeout') {
+                        return reply.code(504).send({ error: 'upstream_mcp_timeout', message: '上游 MCP 响应超时' });
+                    }
+                    if (err.code === 'response_too_large') {
+                        return reply.code(502).send({ error: 'upstream_mcp_response_too_large', message: '上游 MCP 响应超过大小限制' });
+                    }
+                }
+                return reply.code(502).send({ error: 'upstream_mcp_unreachable', message: '无法连接上游 MCP 服务' });
+            }
+        };
+
+        scope.post('/v1/lmc/marketplace/mcp-relay/:id', { bodyLimit: MCP_RELAY_BODY_LIMIT }, handleMcpRelay);
+        scope.get('/v1/lmc/marketplace/mcp-relay/:id', handleMcpRelay);
+        scope.delete('/v1/lmc/marketplace/mcp-relay/:id', handleMcpRelay);
     });
 }

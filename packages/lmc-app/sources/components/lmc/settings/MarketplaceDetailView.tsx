@@ -25,6 +25,7 @@ import { isOutsideAudience } from './marketplaceAudience';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { describeMcp, editTarget, hasVersionHistory } from './marketplaceVersions';
 import { McpOAuthSection, type McpOAuthController } from './McpOAuth';
+import { PolicyRequiredHint } from './McpServerRelayFields';
 
 /** A preview shows this much before it asks to be opened up. */
 export const DETAIL_PREVIEW_HEIGHT = 280;
@@ -32,7 +33,7 @@ export const DETAIL_PREVIEW_HEIGHT = 280;
 const PREVIEW_SLACK = 40;
 const PAGE_WIDTH = 880;
 const POLICIES: ReadonlyArray<{ key: MarketplacePolicy; zh: string; en: string }> = [
-    { key: 'required', zh: '全员强制', en: 'Required' },
+    { key: 'required', zh: '全员必用', en: 'Required' },
     { key: 'default_on', zh: '默认开启', en: 'Default On' },
     { key: 'optional', zh: '成员可选', en: 'Optional' },
     { key: 'disabled', zh: '隐藏停用', en: 'Disabled' },
@@ -423,6 +424,7 @@ function GovernancePanel({ item, zh, compact, busy, card, audienceLabel, onPolic
                     })}
                 </View>
             ))}
+            {item.coreLocked ? null : <PolicyRequiredHint policy={item.policy} zh={zh} testID="marketplace-detail-policy-hint" />}
             {targetable ? row(zh ? '生效人群' : 'Audience', <DialogButton testID="marketplace-detail-audience" icon="people-outline" label={audienceLabel ?? (zh ? '设置人群' : 'Choose audience')} disabled={busy} onPress={() => onAudience(item)} />) : null}
             {item.scope === 'team' ? row(zh ? '移除' : 'Remove', <DialogButton testID="marketplace-detail-delete" icon="trash-outline" danger label={zh ? '删除团队能力' : 'Delete team capability'} disabled={busy} onPress={() => void onDelete(item)} />) : null}
         </View>

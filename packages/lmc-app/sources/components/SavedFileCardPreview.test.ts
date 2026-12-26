@@ -4,6 +4,7 @@ import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const env = vi.hoisted(() => ({
+    hub: vi.fn((_file: any): any => null),
     load: vi.fn(),
     lightbox: vi.fn(),
     open: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock('@/components/FileIcon', () => ({ FileIcon: 'FileIcon' }));
 vi.mock('@/components/lmc/elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
 vi.mock('@/components/lmc/PopoverPresence', () => ({ popoverMotionDataSet: () => ({}), usePopoverPresence: () => ({ mounted: false, phase: 'closed' }) }));
 vi.mock('@/text', () => ({ t: (key: string, params?: { name?: string }) => (params?.name ? `${key}:${params.name}` : key), isChineseLanguage: () => false }));
+vi.mock('@/components/lmc/resourceHub/useSavedFileHubAction', () => ({ useSavedFileHubAction: env.hub }));
 vi.mock('@/utils/markdownImage', () => ({ loadSavedFileImage: env.load }));
 vi.mock('@/components/ImagePreviewModal', () => ({ openImagePreview: env.lightbox }));
 
@@ -116,5 +118,31 @@ describe('SavedFileCard image preview', () => {
         env.size = null;
         await mount({ name: 'shot.png' });
         expect(picture().props.style.aspectRatio).toBe(16 / 9);
+    });
+});
+
+describe('SavedFileCard resource hub action', () => {
+    const button = () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'saved-file-resource-hub-f1');
+
+    it('shows nothing unless the page can be published from this chat', async () => {
+        await mount({ name: 'report.html', sessionId: 's1', messageId: 'm1' });
+        expect(env.hub).toHaveBeenCalledWith({ id: 'f1', name: 'report.html', size: 2048, sessionId: 's1', messageId: 'm1' });
+        expect(button()).toHaveLength(0);
+    });
+
+    it('publishes, or updates what is published, from a button beside the open pill', async () => {
+        const open = vi.fn();
+        env.hub.mockReturnValue({ published: false, label: 'publish', open });
+        await mount({ name: 'report.html', sessionId: 's1' });
+        expect(button()[0].props.accessibilityLabel).toBe('publish');
+        expect(button()[0].findAll((n: any) => n.type === 'Ionicons')[0].props.name).toBe('cloud-upload-outline');
+        act(() => button()[0].props.onPress());
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(env.open).not.toHaveBeenCalled();
+        act(() => tree.unmount());
+        env.hub.mockReturnValue({ published: true, label: 'update', open });
+        await mount({ name: 'report.html', sessionId: 's1' });
+        expect(button()[0].findAll((n: any) => n.type === 'Ionicons')[0].props.name).toBe('cloud-done-outline');
+        env.hub.mockReturnValue(null);
     });
 });

@@ -18,12 +18,13 @@ import { MarketplaceAudienceModal, useMarketplaceAudienceOptions } from './Marke
 import { FloatingBlurShell } from './MarketplaceDialogShell';
 import { DialogButton, Notice } from './MarketplaceEditOverlay';
 import { DEFAULT_MARKETPLACE_AUDIENCE, formatAudienceBadge } from './marketplaceAudience';
+import { PolicyRequiredHint } from './McpServerRelayFields';
 
 const POLICIES = ['optional', 'default_on', 'required'] as const;
 type PromotePolicy = (typeof POLICIES)[number];
 
 const policyLabel = (policy: PromotePolicy, zh: boolean): string =>
-    policy === 'required' ? (zh ? '全员强制' : 'Required') : policy === 'default_on' ? (zh ? '默认开启' : 'Default on') : (zh ? '成员可选' : 'Optional');
+    policy === 'required' ? (zh ? '全员必用' : 'Required') : policy === 'default_on' ? (zh ? '默认开启' : 'Default on') : (zh ? '成员可选' : 'Optional');
 
 /** Confirms turning a shared item into a team capability, with its policy and who it applies to. */
 export function MarketplacePromoteModal({ item, zh, onClose, onPromoted }: {
@@ -123,6 +124,7 @@ export function MarketplacePromoteModal({ item, zh, onClose, onPromoted }: {
                         );
                     })}
                 </View>
+                <PolicyRequiredHint policy={policy} zh={zh} />
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: uiSpace.sm }}>
                 <Text style={heading}>{zh ? '生效人群' : 'Audience'}</Text>

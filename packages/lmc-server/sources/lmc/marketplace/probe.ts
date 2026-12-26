@@ -4,6 +4,7 @@ import https from 'node:https';
 import net from 'node:net';
 import type { McpOAuthMode, McpTransport, RuntimeMcpServerSpec } from './types';
 import { discoverMcpOAuthMetadata, parseWwwAuthenticateBearer } from './oauth';
+import { connectPinnedTlsSocket } from '../resourceHub/tlsPin';
 
 export type MarketplaceMcpProbeStatus =
     | 'healthy'
@@ -93,6 +94,8 @@ export interface PinnedProbeHttpRequest {
     timeoutMs: number;
     maxBytes: number;
     readBody: boolean;
+    /** Optional 64-hex leaf certificate SHA-256 pin (strictly honored for admin-controlled team HTTPS MCPs). */
+    tlsPinSha256?: string | null;
 }
 
 export interface PinnedProbeHttpResponse {
@@ -378,17 +381,51 @@ export function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<P
         }
 
         let clientReq: http.ClientRequest;
+        let preVerifiedSocket: import('node:tls').TLSSocket | null = null;
+        const startedAt = Date.now();
+        if (req.tlsPinSha256 && !isHttps) {
+            settled = true;
+            rejectReq(new Error('TLS certificate pinning requires an https:// URL'));
+            return;
+        }
+        if (isHttps && req.tlsPinSha256) {
+            connectPinnedTlsSocket({
+                host: req.pinnedAddress,
+                port,
+                servername: net.isIP(rawHost) ? undefined : rawHost,
+                expectedPinHex: req.tlsPinSha256,
+                timeoutMs: req.timeoutMs,
+            }).then((tlsSock) => {
+                preVerifiedSocket = tlsSock;
+                issueHttpRequest(tlsSock);
+            }).catch((err) => {
+                settled = true;
+                rejectReq(err instanceof Error ? err : new Error(String(err)));
+            });
+            return;
+        }
+        issueHttpRequest(null);
+
+        function issueHttpRequest(verifiedSock: import('node:tls').TLSSocket | null) {
         try {
-            clientReq = mod.request(
+            const reqMod = verifiedSock ? http : mod;
+            const pinnedAgent = verifiedSock
+                ? Object.assign(new http.Agent({ keepAlive: false }), { createConnection: () => verifiedSock })
+                : undefined;
+            clientReq = reqMod.request(
             {
-                protocol: req.url.protocol,
+                protocol: verifiedSock ? 'http:' : req.url.protocol,
                 hostname: rawHost,
                 port,
                 path,
                 method: req.method,
                 headers,
-                lookup: pinnedLookup as any,
-                ...(isHttps ? { servername: net.isIP(rawHost) ? undefined : rawHost, rejectUnauthorized: true } : {}),
+                ...(pinnedAgent
+                    ? { agent: pinnedAgent }
+                    : {
+                        lookup: pinnedLookup as any,
+                        ...(isHttps ? { servername: net.isIP(rawHost) ? undefined : rawHost, rejectUnauthorized: true } : {}),
+                    }),
             },
             (res) => {
                 const status = res.statusCode ?? 0;
@@ -451,18 +488,21 @@ export function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<P
             return;
         }
 
+        const remainingTimeoutMs = Math.max(100, req.timeoutMs - (Date.now() - startedAt));
         const timer = setTimeout(() => {
             if (settled) return;
             settled = true;
             const timeoutErr = Object.assign(new Error('Probe request timed out'), { name: 'TimeoutError' });
             clientReq.destroy(timeoutErr);
+            if (preVerifiedSocket && !preVerifiedSocket.destroyed) preVerifiedSocket.destroy(timeoutErr);
             rejectReq(timeoutErr);
-        }, req.timeoutMs);
+        }, remainingTimeoutMs);
 
         clientReq.once('error', (err) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            if (preVerifiedSocket && !preVerifiedSocket.destroyed) preVerifiedSocket.destroy();
             rejectReq(err);
         });
 
@@ -470,6 +510,7 @@ export function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<P
             clientReq.write(req.body);
         }
         clientReq.end();
+        }
     });
 }
 
@@ -770,12 +811,14 @@ export async function probeMarketplaceMcpItem(
     const baseHeaders: Record<string, string> = {
         ...(spec.headers ?? {}),
     };
+    const tlsPinSha256 = target.isAdminControlled && spec.tlsPinSha256 ? spec.tlsPinSha256 : null;
 
     try {
         const initRes = await requestImpl({
             url: parsedUrl,
             pinnedAddress,
             pinnedFamily,
+            ...(tlsPinSha256 ? { tlsPinSha256 } : {}),
             method: 'POST',
             headers: {
                 ...baseHeaders,
@@ -901,6 +944,7 @@ export async function probeMarketplaceMcpItem(
                     url: parsedUrl,
                     pinnedAddress,
                     pinnedFamily,
+                    ...(tlsPinSha256 ? { tlsPinSha256 } : {}),
                     method: 'GET',
                     headers: {
                         ...baseHeaders,
@@ -1042,6 +1086,7 @@ export async function probeMarketplaceMcpItem(
                 url: parsedUrl,
                 pinnedAddress,
                 pinnedFamily,
+                ...(tlsPinSha256 ? { tlsPinSha256 } : {}),
                 method: 'POST',
                 headers: {
                     ...baseHeaders,

@@ -72,6 +72,7 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     if (pathname === '/v1/lmc/voice' || pathname.startsWith('/v1/lmc/voice/')) return true;
     if (pathname === '/v1/lmc/liaison' || pathname.startsWith('/v1/lmc/liaison/')) return true;
     if (pathname === '/v1/lmc/executive' || pathname.startsWith('/v1/lmc/executive/')) return true;
+    if (pathname === '/v1/lmc/resource-hub' || pathname.startsWith('/v1/lmc/resource-hub/')) return true;
     // Account-wide published files, cloud file uploads/shares, and shared machine directories are private to the hosting account.
     if (/^\/v1\/lmc\/runtime\/[^/]+\/published-files$/.test(pathname)) return true;
     if (pathname === '/v1/files' || pathname.startsWith('/v1/files/') || pathname.startsWith('/v1/file-shares/')) return true;
@@ -153,6 +154,8 @@ export async function allowsRuntimeHttp(
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/oauth\/(?:start|complete)$/.test(pathname)) return true;
     if (method === 'DELETE' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/oauth$/.test(pathname)) return true;
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/workflows\/[A-Za-z0-9._-]{1,64}\/render$/.test(pathname)) return true;
+    // Server-side relayed team MCPs (`serverRelay: true`; group bots already denied above).
+    if (['POST', 'GET', 'DELETE'].includes(method) && /^\/v1\/lmc\/marketplace\/mcp-relay\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
     // Usage counting for team-shared capabilities, and the read-only team contribution leaderboard.
     // Sharing, likes and reviews stay browser-only.
     if (method === 'POST' && /^\/v1\/lmc\/marketplace\/items\/[A-Za-z0-9._-]{1,64}\/invoke$/.test(pathname)) return true;
@@ -237,6 +240,13 @@ export async function allowsRuntimeHttp(
     }
     // Executive & Admin 5-source cross-team intelligence (route additionally enforces admin || executiveBriefing).
     if (method === 'GET' && pathname === '/v1/lmc/executive/intelligence') return true;
+    // Resource Hub session-scoped bindings inspection and opt-in finalized HTML auto-sync (first-time publish stays Web-only; group bots denied above).
+    if (method === 'GET' && pathname === '/v1/lmc/resource-hub/publications') {
+        return searchParams?.get('sessionId') === scope.sessionId;
+    }
+    if (method === 'POST' && pathname === '/v1/lmc/resource-hub/auto-sync-report') {
+        return body?.sessionId === scope.sessionId;
+    }
 
     if (method === 'GET' && (pathname === '/v1/lmc/feedback' || pathname === '/v1/lmc/feedback/summary' || /^\/v1\/lmc\/feedback\/attachments\/[A-Za-z0-9_-]{8,64}\.(png|jpg|webp)$/.test(pathname) || /^\/v1\/lmc\/honors\/assets\/[a-f0-9]{24,64}\.(png|webp|gif|jpg)$/.test(pathname))) return true;
     if (method === 'GET' && (pathname === '/v1/lmc/honors/workshop' || pathname === '/v1/lmc/honors/workshop/mine' || pathname === '/v1/lmc/honors/admin/workshop')) return true;

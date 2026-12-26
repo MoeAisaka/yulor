@@ -869,6 +869,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                         testID={`marketplace-policy-${item.id}-${p}`}
                                         interaction="none"
                                         accessibilityRole="radio"
+                                        accessibilityLabel={p === 'required' ? (zh ? '全员必用 · 不可关闭' : 'Required · always on') : undefined}
                                         accessibilityState={{ checked: active, disabled: busy }}
                                         disabled={busy}
                                         onPress={() => void handlePolicyChange(item, p)}
@@ -894,7 +895,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                             }}
                                         >
                                             {p === 'required'
-                                                ? (zh ? '全员强制' : 'Required')
+                                                ? (zh ? '全员必用' : 'Required')
                                                 : p === 'default_on'
                                                     ? (zh ? '默认开启' : 'Default On')
                                                     : p === 'optional'

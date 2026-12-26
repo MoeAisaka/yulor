@@ -2,7 +2,9 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import https from 'node:https';
 import net, { type AddressInfo } from 'node:net';
+import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
+import { buildServerRelayMcpUrl, connectPinnedTlsSocket, normalizeTlsPinSha256 } from './tlsPin';
 import {
     createPinnedLookup,
     isAllowedPersonalMcpIp,
@@ -26,7 +28,7 @@ import {
 } from './mcpProtocolCompat';
 
 export const IDENTITY_TOKEN_REFRESH_LEAD_SECONDS = 300;
-export const MAX_REFRESHABLE_MCP_BODY_BYTES = 4 * 1024 * 1024;
+export const MAX_REFRESHABLE_MCP_BODY_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MIN_FORCE_REFRESH_INTERVAL_MS = 3_000;
 const DEFAULT_PROACTIVE_FAILURE_BACKOFF_MS = 15_000;
 
@@ -138,6 +140,11 @@ export interface RefreshableUpstreamTarget {
     strippedHeaderNames: Set<string>;
     adminManaged: boolean;
     managedByMarketplace: boolean;
+    /** When true, requests forward to Yulor Server `/v1/lmc/marketplace/mcp-relay/:itemId` using the caller's live auth token. */
+    serverRelay?: boolean;
+    serverRelayItemId?: string;
+    /** Optional normalized 64-hex leaf certificate SHA-256 fingerprint for direct pinned HTTPS MCP endpoints. */
+    tlsPinSha256?: string | null;
     /** Canonical RFC1918 IPv4s of the member's own SSH-verified bound PCs (non-admin personal MCPs only). */
     allowedPrivateIps?: ReadonlySet<string>;
     oauthAuth?: boolean;
@@ -159,6 +166,7 @@ export function applyRefreshedBundleToTargets(
     bundle: MarketplaceRuntimeBundle,
     alwaysStrippedHeaders: ReadonlySet<string>,
     getBlockedPrivateTargets?: () => Iterable<string>,
+    relayServerUrl?: string,
 ): void {
     const byName = new Map<string, RuntimeMcpServerSpec>();
     for (const srv of bundle.mcpServers ?? []) {
@@ -178,6 +186,36 @@ export function applyRefreshedBundleToTargets(
             target.revoked = true;
             continue;
         }
+        if (target.serverRelay) {
+            if (fresh.serverRelay !== true || fresh.itemId !== target.serverRelayItemId) {
+                target.lockedHeaders = {};
+                target.allowedPrivateIps = undefined;
+                target.identityTokenExpiresAt = null;
+                target.revoked = true;
+                continue;
+            }
+            target.adminManaged = true;
+            target.revoked = false;
+            continue;
+        }
+        if (fresh.serverRelay === true && fresh.itemId && target.adminManaged) {
+            const relayUrl = buildServerRelayMcpUrl(relayServerUrl ?? configuration.serverUrl ?? '', fresh.itemId);
+            if (relayUrl) {
+                target.serverRelay = true;
+                target.serverRelayItemId = fresh.itemId;
+                target.url = relayUrl;
+                target.lockedHeaders = {};
+                target.tlsPinSha256 = null;
+                target.allowedPrivateIps = undefined;
+                target.oauthAuth = false;
+                target.identityTokenExpiresAt = null;
+                target.refreshable = false;
+                target.strippedHeaderNames = new Set(alwaysStrippedHeaders);
+                target.adminManaged = true;
+                target.revoked = false;
+                continue;
+            }
+        }
         const parsedFreshUrl = parseHttpUrl(fresh.url);
         if (!parsedFreshUrl || parsedFreshUrl.origin !== target.url.origin) {
             // Refuse silent cross-origin credential retargeting mid-session; revoke until clean reload.
@@ -191,9 +229,20 @@ export function applyRefreshedBundleToTargets(
         if (findInvalidHeaderName(nextHeaders)) {
             continue;
         }
+        const nextAdminManaged = fresh.adminManaged === true;
+        const nextRawTlsPin = nextAdminManaged ? (fresh.tlsPinSha256 ?? '').trim() : '';
+        const nextTlsPin = nextRawTlsPin ? normalizeTlsPinSha256(nextRawTlsPin) : null;
+        if (nextRawTlsPin && (!nextTlsPin || parsedFreshUrl.protocol !== 'https:')) {
+            target.lockedHeaders = {};
+            target.allowedPrivateIps = undefined;
+            target.identityTokenExpiresAt = null;
+            target.revoked = true;
+            continue;
+        }
         target.url = parsedFreshUrl;
         target.lockedHeaders = nextHeaders;
-        target.adminManaged = fresh.adminManaged === true;
+        target.adminManaged = nextAdminManaged;
+        target.tlsPinSha256 = nextTlsPin;
         target.allowedPrivateIps = target.adminManaged
             ? undefined
             : sanitizeAllowedPrivateIps(fresh.allowedPrivateIps, blockedPrivateTargets);
@@ -358,6 +407,7 @@ export interface OwnerMarketplaceBlindProxy {
 export async function startOwnerMarketplaceBlindProxy(opts: {
     servers: readonly RuntimeMcpServerSpec[] | undefined;
     engine?: 'claude' | 'codex' | 'agy';
+    serverUrl?: string;
     getAuthToken?: () => string | null | undefined;
     fetchBundle?: (authToken: string, fetchOpts?: { forceRefreshOAuth?: string }) => Promise<MarketplaceRuntimeBundle | null>;
     upstreamHostLookup?: HostLookup;
@@ -367,14 +417,35 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
 }): Promise<OwnerMarketplaceBlindProxy | null> {
     const inputServers = Array.isArray(opts.servers) ? opts.servers : [];
     const targets = new Map<string, RefreshableUpstreamTarget>();
+    const relayServerUrl = (opts.serverUrl ?? configuration.serverUrl ?? '').trim();
 
     for (const srv of inputServers) {
         if (!srv?.serverName || srv.serverName === 'lmc' || srv.serverName === 'yulor-browser' || srv.serverName === 'yulor-desktop') {
             continue;
         }
         if ((srv.transport !== 'http' && srv.transport !== 'sse') || !srv.url) continue;
-        if (srv.blindProxy !== true) continue;
+        if (srv.blindProxy !== true && srv.serverRelay !== true) continue;
         if (targets.has(srv.serverName)) continue;
+
+        if (srv.serverRelay === true && srv.itemId) {
+            const relayUrl = buildServerRelayMcpUrl(relayServerUrl, srv.itemId);
+            if (!relayUrl) continue;
+            targets.set(srv.serverName, {
+                serverName: srv.serverName,
+                url: relayUrl,
+                lockedHeaders: {},
+                strippedHeaderNames: new Set(OWNER_PROXY_STRIPPED_HEADERS),
+                adminManaged: true,
+                managedByMarketplace: true,
+                serverRelay: true,
+                serverRelayItemId: srv.itemId,
+                tlsPinSha256: null,
+                identityTokenExpiresAt: null,
+                refreshable: false,
+                revoked: false,
+            });
+            continue;
+        }
 
         const parsedUrl = parseHttpUrl(srv.url);
         if (!parsedUrl) continue;
@@ -392,6 +463,12 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
         const oauthAuth = srv.oauthAuth === true;
         const refreshable = oauthAuth || identityTokenExpiresAt !== null || headersContainIdentityToken(lockedHeaders);
         const adminManaged = srv.adminManaged === true;
+        const rawTlsPin = adminManaged ? (srv.tlsPinSha256 ?? '').trim() : '';
+        const tlsPinSha256 = rawTlsPin ? normalizeTlsPinSha256(rawTlsPin) : null;
+        if (rawTlsPin && (!tlsPinSha256 || parsedUrl.protocol !== 'https:')) {
+            logger.debug(`[blindMcpProxy] Skipping Owner blind MCP ${srv.serverName}: TLS pin requires https:// and valid 64-hex SHA-256`);
+            continue;
+        }
         targets.set(srv.serverName, {
             serverName: srv.serverName,
             url: parsedUrl,
@@ -399,6 +476,7 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
             strippedHeaderNames,
             adminManaged,
             managedByMarketplace: true,
+            tlsPinSha256,
             allowedPrivateIps: adminManaged ? undefined : sanitizeAllowedPrivateIps(srv.allowedPrivateIps, collectHostLocalIps()),
             oauthAuth,
             identityTokenExpiresAt,
@@ -421,6 +499,7 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
             bundle,
             OWNER_PROXY_STRIPPED_HEADERS,
             () => collectHostLocalIps(),
+            relayServerUrl,
         ),
     });
 
@@ -490,6 +569,14 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
             ? rewriteMcpInitializeProtocolVersion(bufferedBody, target.clampedProtocolVersion)
             : bufferedBody;
         const upstreamHeaders = buildUpstreamHeaders(req, target, outboundBody?.length);
+        if (target.serverRelay) {
+            const liveAuth = opts.getAuthToken?.()?.trim();
+            if (!liveAuth) {
+                sendJson(res, 401, { error: 'server_relay_auth_unavailable' });
+                return;
+            }
+            upstreamHeaders.Authorization = `Bearer ${liveAuth}`;
+        }
         const sentProtocolVersion = upstreamHeaders['mcp-protocol-version'];
         const badHeader = findInvalidHeaderName(upstreamHeaders);
         if (badHeader) {
@@ -498,18 +585,52 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
         }
 
         const bareHost = target.url.hostname.replace(/^\[|\]$/g, '');
-        const transport = target.url.protocol === 'https:' ? https : http;
-        const reqOpts: https.RequestOptions = {
-            protocol: target.url.protocol,
+        const isHttps = target.url.protocol === 'https:';
+        const port = Number(target.url.port || (isHttps ? 443 : 80));
+        if (target.tlsPinSha256 && !isHttps) {
+            sendJson(res, 502, { error: 'tls_pin_requires_https' });
+            return;
+        }
+        let verifiedPinnedSock: import('node:tls').TLSSocket | null = null;
+        if (isHttps && target.adminManaged && target.tlsPinSha256) {
+            try {
+                verifiedPinnedSock = await connectPinnedTlsSocket({
+                    host: pinned.pin?.address ?? bareHost,
+                    port,
+                    servername: net.isIP(bareHost) === 0 ? bareHost : undefined,
+                    expectedPinHex: target.tlsPinSha256,
+                    timeoutMs: 15_000,
+                });
+            } catch (err) {
+                const code = (err as { code?: string } | null)?.code === 'TLS_PIN_MISMATCH'
+                    ? 'tls_pin_mismatch'
+                    : 'upstream_mcp_unreachable';
+                sendJson(res, 502, { error: code });
+                return;
+            }
+            if (res.destroyed || req.aborted) {
+                verifiedPinnedSock.destroy();
+                return;
+            }
+        }
+        const pinnedAgent = verifiedPinnedSock
+            ? Object.assign(new http.Agent({ keepAlive: false }), { createConnection: () => verifiedPinnedSock! })
+            : null;
+        const transport = verifiedPinnedSock ? http : (isHttps ? https : http);
+        const reqOpts: http.RequestOptions = {
+            protocol: verifiedPinnedSock ? 'http:' : target.url.protocol,
             hostname: target.url.hostname,
-            port: target.url.port || (target.url.protocol === 'https:' ? 443 : 80),
+            port,
             path: `${target.url.pathname}${target.url.search}`,
             method,
-            headers: upstreamHeaders,
-            agent: false,
-            ...(pinned.pin ? {
+            headers: {
+                ...upstreamHeaders,
+                ...(verifiedPinnedSock ? { Host: target.url.host } : {}),
+            },
+            agent: pinnedAgent ?? false,
+            ...(!verifiedPinnedSock && pinned.pin ? {
                 lookup: createPinnedLookup(pinned.pin.address, pinned.pin.family) as unknown as https.RequestOptions['lookup'],
-                ...(target.url.protocol === 'https:' && net.isIP(bareHost) === 0 ? { servername: bareHost } : {}),
+                ...(isHttps && net.isIP(bareHost) === 0 ? { servername: bareHost } : {}),
             } : {}),
         };
 

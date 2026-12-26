@@ -3224,3 +3224,156 @@ export async function runExecutiveIntelSearch(
         return { isError: true, text: `executive_intel_search failed: ${extractHttpError(error, 'Unknown error')}` };
     }
 }
+
+const MAX_RESOURCE_HUB_HTML_BYTES = 10 * 1024 * 1024;
+const SAFE_HTML_EXT_RE = /\.html?$/i;
+
+export async function runResourceHubSync(
+    port: YulorToolPort,
+    args: {
+        action: 'list_bindings' | 'auto_sync_html';
+        publication_id?: string;
+        file_path?: string;
+        stage?: 'final' | 'draft' | 'preview';
+        name?: string;
+        description?: string;
+    },
+): Promise<YulorToolResponse> {
+    if (!port.marketplaceRequest) {
+        return { isError: true, text: 'resource_hub_sync is unavailable because server HTTP transport is not configured.' };
+    }
+    if (!port.sessionId) {
+        return { isError: true, text: 'resource_hub_sync requires an active session context.' };
+    }
+    try {
+        if (args.action === 'list_bindings') {
+            const res = await port.marketplaceRequest(
+                'GET',
+                `/v1/lmc/resource-hub/publications?sessionId=${encodeURIComponent(port.sessionId)}`,
+            );
+            return { isError: false, text: compactJson(res) };
+        }
+        if (args.action === 'auto_sync_html') {
+            if (args.stage !== 'final') {
+                return {
+                    isError: true,
+                    text: 'Auto-sync only runs for finalized reports (`stage="final"`). Drafts and previews are never auto-published.',
+                };
+            }
+            const pubId = args.publication_id?.trim();
+            const rawPath = args.file_path?.trim();
+            if (!pubId || !rawPath) {
+                return { isError: true, text: 'auto_sync_html requires both publication_id and file_path.' };
+            }
+            if (!isAbsolute(rawPath)) {
+                return { isError: true, text: 'file_path must be an absolute path to a local .html/.htm file.' };
+            }
+            const resolvedPath = resolvePath(rawPath);
+            const filename = resolvedPath.split(/[\\/]/).pop() ?? '';
+            if (!SAFE_HTML_EXT_RE.test(filename) || filename.length > 155) {
+                return { isError: true, text: 'Only single-file .html / .htm reports (filename <= 155 chars) are supported.' };
+            }
+            let sharedAllowedRoots: string[] | null = null;
+            if (port.isSharedRuntime) {
+                sharedAllowedRoots = resolveSharedWorkshopAllowedRoots();
+                if (sharedAllowedRoots.length === 0) {
+                    return {
+                        isError: true,
+                        text: 'Shared-runtime sessions require an isolated member workspace root to auto-sync HTML reports.',
+                    };
+                }
+                const rawRoots = [
+                    process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
+                    process.env.LMC_SHARED_USER_ROOT?.trim(),
+                ]
+                    .filter((v): v is string => Boolean(v))
+                    .map((p) => resolvePath(p));
+                const allLexicalRoots = [...new Set([...rawRoots, ...sharedAllowedRoots])];
+                if (!allLexicalRoots.some((root) => isPathInsideRoot(resolvedPath, root))) {
+                    return {
+                        isError: true,
+                        text: 'Shared-runtime sessions may only sync existing regular HTML files inside their isolated member workspace.',
+                    };
+                }
+            }
+            let realFilePath: string;
+            try {
+                const preStat = lstatSync(resolvedPath);
+                if (!preStat.isFile() && !preStat.isSymbolicLink()) {
+                    return {
+                        isError: true,
+                        text: port.isSharedRuntime
+                            ? 'Shared-runtime sessions may only sync existing regular HTML files inside their isolated member workspace.'
+                            : 'file_path must point to a regular HTML file (not a directory, FIFO, socket, or special device).',
+                    };
+                }
+                realFilePath = realpathSync(resolvedPath);
+                if (sharedAllowedRoots && !sharedAllowedRoots.some((root) => isPathInsideRoot(realFilePath, root))) {
+                    return {
+                        isError: true,
+                        text: 'Shared-runtime sessions may only sync existing regular HTML files inside their isolated member workspace.',
+                    };
+                }
+                const realStat = lstatSync(realFilePath);
+                if (!realStat.isFile()) {
+                    return {
+                        isError: true,
+                        text: 'file_path must point to a regular HTML file (not a directory, FIFO, socket, or special device).',
+                    };
+                }
+            } catch (fsErr) {
+                if (sharedAllowedRoots) {
+                    return {
+                        isError: true,
+                        text: 'Shared-runtime sessions may only sync existing regular HTML files inside their isolated member workspace.',
+                    };
+                }
+                return { isError: true, text: `Failed to inspect HTML file: ${fsErr instanceof Error ? fsErr.message : String(fsErr)}` };
+            }
+            let bytes: Buffer;
+            let fd: number | null = null;
+            try {
+                const flags = fsConstants.O_RDONLY
+                    | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+                    | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
+                fd = openSync(realFilePath, flags);
+                const st = fstatSync(fd);
+                if (!st.isFile()) {
+                    return { isError: true, text: 'file_path must point to a regular HTML file (not a directory, symlink, FIFO, or special device).' };
+                }
+                if (st.size <= 0) {
+                    return { isError: true, text: 'HTML report file is empty.' };
+                }
+                if (st.size > MAX_RESOURCE_HUB_HTML_BYTES) {
+                    return { isError: true, text: `HTML report exceeds the ${MAX_RESOURCE_HUB_HTML_BYTES / (1024 * 1024)} MiB limit.` };
+                }
+                bytes = readFileSync(fd);
+            } catch (fsErr) {
+                return { isError: true, text: `Failed to read HTML file: ${fsErr instanceof Error ? fsErr.message : String(fsErr)}` };
+            } finally {
+                if (fd !== null) {
+                    try { closeSync(fd); } catch { /* ignore */ }
+                }
+            }
+            try {
+                new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+            } catch {
+                return { isError: true, text: 'HTML file must be valid UTF-8.' };
+            }
+
+            const res = await port.marketplaceRequest('POST', '/v1/lmc/resource-hub/auto-sync-report', {
+                publicationId: pubId,
+                sessionId: port.sessionId,
+                stage: 'final',
+                filename,
+                htmlBase64: bytes.toString('base64'),
+                ...(args.name?.trim() ? { name: args.name.trim().slice(0, 60) } : {}),
+                ...(args.description !== undefined ? { description: args.description.trim().slice(0, 250) } : {}),
+            });
+            return { isError: false, text: compactJson(res) };
+        }
+        return { isError: true, text: `Unsupported resource_hub_sync action: ${String(args.action)}` };
+    } catch (error) {
+        return { isError: true, text: `resource_hub_sync failed: ${extractHttpError(error, 'Unknown error')}` };
+    }
+}

@@ -61,6 +61,9 @@ import {
     type CustomStarterTemplate,
     type ParsedMcpCandidate,
 } from '@/utils/lmc/customCapabilityParser';
+import { McpServerRelayFields, PolicyRequiredHint } from './McpServerRelayFields';
+import { relayConfigProblem, relaySpec } from './mcpServerRelay';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 
 export function ItemConfigOverlay({
     item,
@@ -502,6 +505,10 @@ function CreateExtensionOverlay({
     const [argsText, setArgsText] = React.useState('');
     const [envText, setEnvText] = React.useState('');
     const [oauthDraft, setOauthDraft] = React.useState(createOAuthDraft);
+    // `isAdmin` here includes co-admins, who may not decide how the server reaches out.
+    const fullAdmin = useCurrentLmcAccount().isAdmin;
+    const [relay, setRelay] = React.useState({ serverRelay: false, tlsPin: '' });
+    const canRelay = fullAdmin && isAdmin && publishScope === 'team' && transport !== 'stdio';
     const [mcpFields, setMcpFields] = React.useState<MarketplaceFieldSpec[]>([]);
     const [contextDraft, setContextDraft] = React.useState(() => createContextDraft());
     // Skill / Workflow fields
@@ -533,6 +540,7 @@ function CreateExtensionOverlay({
         setKind(defaultKind);
         setPublishScope('personal');
         setTeamPolicy('optional');
+        setRelay({ serverRelay: false, tlsPin: '' });
         setTeamAudience(DEFAULT_MARKETPLACE_AUDIENCE);
         setPickingAudience(false);
         setName('');
@@ -789,6 +797,17 @@ function CreateExtensionOverlay({
                 const fields = cleanMcpFields(mcpFields);
                 if (transport === 'http' || transport === 'sse') {
                     if (!url.trim() && !hasUrlField(fields)) throw new Error(zh ? '请填写远程 MCP 地址 (http/https)' : 'Remote MCP URL is required');
+                    const effectiveServerRelay = transport === 'http' && relay.serverRelay;
+                    const relayProblem = canRelay
+                        ? relayConfigProblem({
+                            serverRelay: effectiveServerRelay,
+                            tlsPin: relay.tlsPin,
+                            transport,
+                            url,
+                            hasUrlField: hasUrlField(fields),
+                        }, zh)
+                        : null;
+                    if (relayProblem) throw new Error(relayProblem);
                     const headers = parseKvLines(headersText, ':');
                     payload.mcp = {
                         serverName: srvName,
@@ -796,6 +815,7 @@ function CreateExtensionOverlay({
                         ...(url.trim() ? { url: url.trim() } : {}),
                         ...(Object.keys(headers).length > 0 ? { headers } : {}),
                         ...(buildOAuthConfig(oauthDraft) ? { oauth: buildOAuthConfig(oauthDraft) } : {}),
+                        ...(canRelay ? relaySpec(effectiveServerRelay, relay.tlsPin, transport) : {}),
                         fields,
                     };
                 } else {
@@ -915,13 +935,14 @@ function CreateExtensionOverlay({
                         <Pressable key={p} onPress={() => setTeamPolicy(p)} style={pillBtn(teamPolicy === p)}>
                             <Text style={{ fontSize: 12, lineHeight: 16, color: teamPolicy === p ? colors.brand : theme.colors.text }}>
                                 {p === 'required'
-                                    ? (zh ? '全员强制' : 'Required')
+                                    ? (zh ? '全员必用' : 'Required')
                                     : p === 'default_on'
                                         ? (zh ? '默认开启' : 'Default On')
                                         : (zh ? '成员可选' : 'Optional')}
                             </Text>
                         </Pressable>
                     ))}
+                    <PolicyRequiredHint policy={teamPolicy} zh={zh} testID="marketplace-custom-policy-hint" />
                 </View>
             ) : null}
 
@@ -1153,6 +1174,7 @@ function CreateExtensionOverlay({
                     )}
 
                     {transport !== 'stdio' ? <McpOAuthFields testID="marketplace-custom-oauth" zh={zh} value={oauthDraft} onChange={setOauthDraft} /> : null}
+                    {canRelay ? <McpServerRelayFields testID="marketplace-custom-relay" zh={zh} {...relay} allowServerRelay={transport === 'http'} onChange={(patch) => { setRelay((prev) => ({ ...prev, ...patch })); setError(null); }} /> : null}
 
                     <McpFieldsEditor testID="marketplace-custom-fields" zh={zh} transport={transport} fields={mcpFields} onChange={(next) => { setMcpFields(next); setError(null); }} />
 
@@ -1750,7 +1772,7 @@ export function ItemDetailOverlay({
                                 >
                                     <StableTabLabel
                                         label={p === 'required'
-                                            ? (zh ? '全员强制' : 'Required')
+                                            ? (zh ? '全员必用' : 'Required')
                                             : p === 'default_on'
                                                 ? (zh ? '默认开启' : 'Default On')
                                                 : p === 'optional'
@@ -1764,6 +1786,7 @@ export function ItemDetailOverlay({
                             );
                         })}
                     </View>
+                    <PolicyRequiredHint policy={item.policy} zh={zh} />
                 </View>
             ) : null}
 

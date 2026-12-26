@@ -60,6 +60,7 @@ import {
     type UnifiedNotifierDeps,
 } from './notifications/service';
 import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
+import { parseRuntimeScope } from './access/runtimeScope';
 import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
 import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
 import { registerHostNetworkRoutes } from './hostNetworkRoutes';
@@ -78,6 +79,8 @@ import { prismaDingtalkRepo } from './access/dingtalk/repo';
 import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
 import { registerDingtalkForwardRoutes } from './access/dingtalk/forwardRoutes';
+import { isResourceHubConfigured } from './resourceHub/config';
+import { registerResourceHubRoutes } from './resourceHub/routes';
 import { registerLiaisonAndExecutiveRoutes } from './liaison/routes';
 import { teamLiaisonStore } from './liaison/store';
 import { parseStoredRoutinesBuffer } from '@/app/api/routes/kvRoutes';
@@ -408,6 +411,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             ...(dingtalk.active() ? { dingtalkLogin: true as const } : {}),
             ...(multiAccountEnabled() && dingtalk.active() && resolveDingtalkRuntime().botActive ? { dingtalkForward: true as const } : {}),
             ...(multiAccountEnabled() ? { teamLiaison: true as const } : {}),
+            ...(isResourceHubConfigured() ? { resourceHub: true as const } : {}),
             ...(oidc.active() ? { oidcLogin: true as const } : {}),
         }),
     });
@@ -528,6 +532,54 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             };
         },
     });
+    const loadMarketplaceAccountIdentity = async (userId: string) => {
+        const [acct, dtBinding] = await Promise.all([
+            db.account.findUnique({ where: { id: userId }, select: { id: true, username: true, role: true } }),
+            db.lmcDingtalkBinding.findUnique({
+                where: { accountId: userId },
+                select: {
+                    corpId: true,
+                    unionId: true,
+                    userId: true,
+                    lastCheckedAt: true,
+                    offboardedAt: true,
+                    deptIds: true,
+                    primaryDeptId: true,
+                    topDeptId: true,
+                    topDeptName: true,
+                    deptPath: true,
+                    deptAncestorIds: true,
+                },
+            }),
+        ]);
+        if (!acct) return null;
+        const adminNote = memberPolicyStore.getAdminNote(userId);
+        const deptOverridden = Boolean(memberPolicyStore.listDepartmentOverrideIds([userId])[userId]);
+        const rawDeptIds = Array.isArray(dtBinding?.deptIds)
+            ? (dtBinding.deptIds as Array<string | number>)
+            : [];
+        const rawAncestorIds = Array.isArray(dtBinding?.deptAncestorIds)
+            ? (dtBinding.deptAncestorIds as Array<string | number>)
+            : [];
+        return {
+            accountId: acct.id,
+            username: acct.username ?? null,
+            displayName: adminNote?.trim() || acct.username?.trim() || null,
+            role: multiAccountEnabled() ? acct.role : 'admin',
+            corpId: dtBinding?.corpId ?? null,
+            unionId: dtBinding?.unionId ?? null,
+            dingtalkUserId: dtBinding?.userId ?? null,
+            dingtalkOffboarded: dtBinding ? dtBinding.offboardedAt !== null : false,
+            dingtalkCheckedAt: dtBinding?.lastCheckedAt ? Math.floor(dtBinding.lastCheckedAt.getTime() / 1000) : null,
+            deptIds: rawDeptIds,
+            primaryDeptId: dtBinding?.primaryDeptId ?? null,
+            topDeptId: dtBinding?.topDeptId ?? null,
+            topDeptName: dtBinding?.topDeptName ?? null,
+            deptPath: dtBinding?.deptPath ?? null,
+            deptAncestorIds: rawAncestorIds,
+            deptOverridden,
+        };
+    };
     registerMarketplaceRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
@@ -540,54 +592,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 enabled: acct.enabled,
             };
         },
-        loadAccountIdentity: async (userId: string) => {
-            const [acct, dtBinding] = await Promise.all([
-                db.account.findUnique({ where: { id: userId }, select: { id: true, username: true, role: true } }),
-                db.lmcDingtalkBinding.findUnique({
-                    where: { accountId: userId },
-                    select: {
-                        corpId: true,
-                        unionId: true,
-                        userId: true,
-                        lastCheckedAt: true,
-                        offboardedAt: true,
-                        deptIds: true,
-                        primaryDeptId: true,
-                        topDeptId: true,
-                        topDeptName: true,
-                        deptPath: true,
-                        deptAncestorIds: true,
-                    },
-                }),
-            ]);
-            if (!acct) return null;
-            const adminNote = memberPolicyStore.getAdminNote(userId);
-            const deptOverridden = Boolean(memberPolicyStore.listDepartmentOverrideIds([userId])[userId]);
-            const rawDeptIds = Array.isArray(dtBinding?.deptIds)
-                ? (dtBinding.deptIds as Array<string | number>)
-                : [];
-            const rawAncestorIds = Array.isArray(dtBinding?.deptAncestorIds)
-                ? (dtBinding.deptAncestorIds as Array<string | number>)
-                : [];
-            return {
-                accountId: acct.id,
-                username: acct.username ?? null,
-                displayName: adminNote?.trim() || acct.username?.trim() || null,
-                role: multiAccountEnabled() ? acct.role : 'admin',
-                corpId: dtBinding?.corpId ?? null,
-                unionId: dtBinding?.unionId ?? null,
-                dingtalkUserId: dtBinding?.userId ?? null,
-                dingtalkOffboarded: dtBinding ? dtBinding.offboardedAt !== null : false,
-                dingtalkCheckedAt: dtBinding?.lastCheckedAt ? Math.floor(dtBinding.lastCheckedAt.getTime() / 1000) : null,
-                deptIds: rawDeptIds,
-                primaryDeptId: dtBinding?.primaryDeptId ?? null,
-                topDeptId: dtBinding?.topDeptId ?? null,
-                topDeptName: dtBinding?.topDeptName ?? null,
-                deptPath: dtBinding?.deptPath ?? null,
-                deptAncestorIds: rawAncestorIds,
-                deptOverridden,
-            };
-        },
+        loadAccountIdentity: loadMarketplaceAccountIdentity,
         loadAuthorProfile: async (userId: string) => {
             const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, username: true } });
             if (!acct) return null;
@@ -1543,6 +1548,58 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             await db.lmcAccessAudit.create({ data: { actorId: entry.actorId, targetId: entry.targetId, kind: 'account', action: entry.action, ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}) } });
         },
         sessionCookie: (token: string) => cookie(token, 30 * 86400),
+    });
+    registerResourceHubRoutes(app, {
+        origin,
+        verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        loadActor: async (accountId: string, tokenKind: string, extras?: unknown) => {
+            const acct = await db.account.findUnique({
+                where: { id: accountId },
+                select: { id: true, role: true, enabled: true, username: true, firstName: true, lastName: true },
+            });
+            if (!acct) return null;
+            const role = (multiAccountEnabled() ? acct.role : 'admin') as AccountRole;
+            const approvalPending = role !== 'admin' && memberPolicyStore.isApprovalPending(acct.id);
+            const adminNote = memberPolicyStore.getAdminNote(acct.id)?.trim();
+            const fullName = [acct.firstName, acct.lastName]
+                .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                .join(' ')
+                .trim();
+            const scope = tokenKind === 'session' ? parseRuntimeScope(extras) : null;
+            const sessionId = scope?.sessionId
+                ?? (extras && typeof extras === 'object' && typeof (extras as { sessionId?: unknown }).sessionId === 'string'
+                    ? String((extras as { sessionId: string }).sessionId)
+                    : null);
+            return {
+                id: acct.id,
+                role,
+                enabled: acct.enabled,
+                approvalPending,
+                displayName: adminNote || fullName || acct.username?.trim() || acct.id.slice(0, 8),
+                tokenKind,
+                sessionId,
+                isGroupBot: scope?.botMode === 'group',
+            };
+        },
+        loadAccountIdentity: loadMarketplaceAccountIdentity,
+        verifySessionOwner: async (accountId: string, sessionId: string) => {
+            const row = await db.session.findFirst({
+                where: { id: sessionId, accountId },
+                select: { id: true },
+            });
+            return Boolean(row);
+        },
+        onAutoSyncConflict: async ({ accountId, sessionId, resourceName }) => {
+            notificationInboxStore.appendMany([{
+                accountId,
+                kind: 'resource_hub_conflict',
+                title: `资源中心自动更新已暂停：${resourceName}`,
+                body: '线上版本已被他人更新，为避免覆盖改动，本次定稿未自动替换，请返回会话核对后手动确认。',
+                statusBadge: '版本冲突',
+                target: { type: 'session', id: sessionId },
+            }]);
+            notifyInboxChanged([accountId]);
+        },
     });
     registerDingtalkForwardRoutes(app, {
         origin,

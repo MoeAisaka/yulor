@@ -43,6 +43,9 @@ import {
     toSkillIndex,
     type ContextDraft,
 } from './contextInjection';
+import { McpServerRelayFields } from './McpServerRelayFields';
+import { relayConfigProblem } from './mcpServerRelay';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 
 /** The server's limits; the longest text a pinned context may have is half of the others. */
 const contentLimit = (kind: MarketplaceItemView['kind']) => (kind === 'context' ? 32_768 : 65_536);
@@ -296,6 +299,8 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
     const set = (patch: Partial<EditDraft>) => { setDraft((prev) => ({ ...prev, ...patch })); setError(null); };
 
     const { kind, mcp } = item;
+    const fullAdmin = useCurrentLmcAccount().isAdmin;
+    const canRelay = fullAdmin && editTarget(item)?.scope === 'team';
     // Without the source item only the shared copy is known, and that one is incomplete.
     const connection = mcp && item.scope !== 'community' ? mcp : null;
     const remote = draft.transport !== 'stdio';
@@ -311,6 +316,17 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
         if (!draft.name.trim()) return zh ? '请填写名称' : 'Enter a name';
         if (connection) {
             if (remote && !draft.url.trim() && !askedUrl) return zh ? '请填写服务地址' : 'Enter the address';
+            if (remote && canRelay) {
+                const effectiveRelay = draft.transport === 'http' && draft.serverRelay;
+                const relayErr = relayConfigProblem({
+                    serverRelay: effectiveRelay,
+                    tlsPin: draft.tlsPin,
+                    transport: draft.transport,
+                    url: draft.url,
+                    hasUrlField: askedUrl,
+                }, zh);
+                if (relayErr) return relayErr;
+            }
             if (!remote && !draft.command.trim()) return zh ? '请填写启动命令' : 'Enter the command';
             // Stored fields that nobody touched must not block an unrelated change.
             const touched = draft.transport !== connection.transport
@@ -453,6 +469,7 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
                         );
                     })}
                     {remote ? <McpOAuthFields testID="marketplace-edit-oauth" zh={zh} value={draft.oauth} onChange={(oauth) => set({ oauth })} /> : null}
+                    {remote && canRelay ? <McpServerRelayFields testID="marketplace-edit-relay" zh={zh} serverRelay={draft.serverRelay} tlsPin={draft.tlsPin} allowServerRelay={draft.transport === 'http'} onChange={set} /> : null}
                     <FieldInput
                         {...plainText}
                         testID="marketplace-edit-added"

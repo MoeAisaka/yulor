@@ -223,7 +223,7 @@ describe('on a phone', () => {
     it('opens with what a phone is good for, and folds what needs a computer', () => {
         expect(layout('quickstart', true)).toEqual([
             ['push', 'review-queue', 'autopilot'],
-            ['new-session', 'projects', 'prompt-assistant', 'search-copy', 'dingtalk-forward', 'files-review'],
+            ['new-session', 'projects', 'prompt-assistant', 'search-copy', 'dingtalk-forward', 'resource-hub', 'files-review'],
             ['capability-tier', 'shortcuts'],
         ]);
         expect(layout('devices', true)).toEqual([['push'], ['marketplace', 'memory', 'notification-hub'], ['personal-computer']]);

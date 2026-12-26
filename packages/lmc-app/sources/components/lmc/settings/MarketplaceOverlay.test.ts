@@ -84,6 +84,9 @@ vi.mock('./MarketplaceSquircleIcon', () => ({
     MarketplaceSquircleIcon: (props: Record<string, unknown>) => React.createElement('MarketplaceSquircleIcon', props),
 }));
 
+vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
+const account = vi.hoisted(() => ({ isAdmin: true }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => account }));
 vi.mock('@/modal', () => ({ Modal: { alert: vi.fn(), confirm: vi.fn(), prompt: vi.fn() } }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '3m' }));
 vi.mock('@/sync/apiMarketplace', () => ({
@@ -363,6 +366,87 @@ describe('creating a team item', () => {
         expect(createAdminItemMock.mock.calls[0][0]).not.toHaveProperty('audience');
         await act(async () => tree.unmount());
         vi.unstubAllGlobals();
+    });
+});
+
+describe('how the server reaches a team MCP', () => {
+    const PIN = 'AB'.repeat(32);
+    const find = (tree: any, id: string) => tree.root.findAll((node: any) => typeof node.type === 'string' && node.props.testID === id)[0];
+    const textOf = (node: any): string => (typeof node === 'string' ? node : node.children.map(textOf).join(''));
+    const mount = async (props: object) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(CustomExtensionOverlay, { visible: true, isAdmin: true, defaultKind: 'mcp', audienceOptions: { status: 'idle', data: null }, onLoadAudienceOptions: vi.fn(), onClose: vi.fn(), onCreated: vi.fn(), ...props } as any)); });
+        return tree;
+    };
+    const pressLabel = (tree: any, label: string) => act(async () => { await tree.root.findAllByType('InteractionPressable').find((node: any) => textOf(node) === label).props.onPress(); });
+    const submit = (tree: any, id: string) => act(async () => { await find(tree, id).props.onPress(); });
+    const teamItem = (mcp: object = {}) => ({
+        ...makeDingTalkDocsItem(), id: 'tickets', scope: 'team', name: 'Tickets', nameEn: '', descriptionEn: '', fields: [], version: 2, canEdit: true, editableItemId: 'tickets', editableScope: 'team',
+        mcp: { serverName: 'tickets', transport: 'http', url: 'https://example.com/mcp', fields: [], ...mcp },
+    }) as unknown as MarketplaceItemView;
+    afterEach(() => { account.isAdmin = true; vi.unstubAllGlobals(); });
+
+    it('lets a full administrator relay a new team server and pin its certificate', async () => {
+        createAdminItemMock.mockClear();
+        const tree = await mount({});
+        expect(find(tree, 'marketplace-custom-relay')).toBeUndefined();
+        await pressLabel(tree, '发布到全员市场');
+        await act(async () => {
+            const inputs = tree.root.findAllByType('TextInput');
+            inputs.find((node: any) => String(node.props.placeholder).includes('周报整理助手')).props.onChangeText('Tickets');
+            inputs.find((node: any) => String(node.props.placeholder).includes('https://example.com/mcp')).props.onChangeText('https://example.com/mcp');
+        });
+        await act(async () => { find(tree, 'marketplace-custom-relay-relay').props.onValueChange(true); find(tree, 'marketplace-custom-relay-tls-pin').props.onChangeText('zz'); });
+        await submit(tree, 'marketplace-custom-submit');
+        expect(createAdminItemMock).not.toHaveBeenCalled();
+        await act(async () => { find(tree, 'marketplace-custom-relay-tls-pin').props.onChangeText(PIN.match(/../g)!.join(':')); });
+        await submit(tree, 'marketplace-custom-submit');
+        expect(createAdminItemMock.mock.calls[0][0].mcp).toMatchObject({ serverRelay: true, tlsPinSha256: PIN.toLowerCase() });
+        await act(async () => tree.unmount());
+    });
+
+    it('keeps both away from co-admins, local commands and personal items', async () => {
+        account.isAdmin = false;
+        let tree = await mount({});
+        await pressLabel(tree, '发布到全员市场');
+        expect(find(tree, 'marketplace-custom-relay')).toBeUndefined();
+        await act(async () => tree.unmount());
+        tree = await mount({ visible: false, editingItem: teamItem({ serverRelay: true }) });
+        expect(find(tree, 'marketplace-edit-relay')).toBeUndefined();
+        await act(async () => tree.unmount());
+        account.isAdmin = true;
+        tree = await mount({});
+        await pressLabel(tree, '发布到全员市场');
+        await pressLabel(tree, 'Local Stdio');
+        expect(find(tree, 'marketplace-custom-relay')).toBeUndefined();
+        await act(async () => tree.unmount());
+    });
+
+    it('edits what is stored, and carries it over when something else changes', async () => {
+        updateAdminMock.mockReset().mockResolvedValue({});
+        const item = teamItem({ serverRelay: true, tlsPinSha256: PIN });
+        let tree = await mount({ visible: false, editingItem: item });
+        expect(find(tree, 'marketplace-edit-relay-relay').props.value).toBe(true);
+        expect(find(tree, 'marketplace-edit-relay-tls-pin').props.value).toBe(PIN);
+        await act(async () => { find(tree, 'marketplace-edit-relay-relay').props.onValueChange(false); });
+        await submit(tree, 'marketplace-edit-submit');
+        expect(updateAdminMock.mock.calls[0][1].mcp).not.toHaveProperty('serverRelay');
+        expect(updateAdminMock.mock.calls[0][1].mcp.tlsPinSha256).toBe(PIN.toLowerCase());
+        await act(async () => tree.unmount());
+        tree = await mount({ visible: false, editingItem: item });
+        await submit(tree, 'marketplace-edit-submit');
+        expect(updateAdminMock).toHaveBeenCalledTimes(1);
+        await act(async () => tree.unmount());
+    });
+
+    it('says that a required item cannot be turned off', async () => {
+        const tree = await mount({});
+        await pressLabel(tree, '发布到全员市场');
+        expect(find(tree, 'marketplace-custom-policy-hint')).toBeUndefined();
+        await pressLabel(tree, '全员必用');
+        expect(textOf(find(tree, 'marketplace-custom-policy-hint'))).toContain('全员必用 · 不可关闭');
+        await act(async () => tree.unmount());
     });
 });
 

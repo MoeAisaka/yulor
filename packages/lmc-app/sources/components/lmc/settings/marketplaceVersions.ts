@@ -15,6 +15,7 @@ import { extractWorkflowPlaceholders, formatArgsText, tokenizeArgsLine } from '@
 import { buildOAuthConfig, createOAuthDraft, type OAuthDraft } from './marketplaceOAuth';
 import { buildContextMeta, createContextDraft, type ContextDraft } from './contextInjection';
 import { cleanMcpFields } from './mcpFields';
+import { cleanTlsPin, relaySpec } from './mcpServerRelay';
 
 /** Only these keep a history, and only on servers that number versions. */
 export function hasVersionHistory(item: MarketplaceItemView): item is MarketplaceItemView & { scope: 'personal' | 'community' | 'team'; version: number } {
@@ -59,6 +60,8 @@ export interface EditDraft extends ContextDraft {
     /** Further headers or variables, one per line. */
     addedText: string;
     oauth: OAuthDraft;
+    serverRelay: boolean;
+    tlsPin: string;
     /** What each subscriber fills in for themselves. */
     fields: MarketplaceFieldSpec[];
     content: string;
@@ -86,6 +89,8 @@ export function createEditDraft(item: MarketplaceItemView): EditDraft {
         removedHeaders: [],
         addedText: '',
         oauth: createOAuthDraft(item.mcp?.oauth),
+        serverRelay: item.mcp?.serverRelay === true,
+        tlsPin: item.mcp?.tlsPinSha256 ?? '',
         fields: (item.mcp?.fields ?? []).map((field) => ({ ...field })),
         content: contentOf(item),
         ...createContextDraft(item.context),
@@ -128,7 +133,7 @@ function mergeSecretRecord(stored: Record<string, string> | undefined, draft: Ed
 }
 
 function buildMcp(stored: MarketplaceMcpSpec, draft: EditDraft): MarketplaceMcpSpec {
-    const { url, headers, command, args, env, cwd, oauth, fields, ...rest } = stored;
+    const { url, headers, command, args, env, cwd, oauth, fields, serverRelay, tlsPinSha256, ...rest } = stored;
     // Untouched fields stay exactly as stored.
     const nextFields = stable(draft.fields) === stable(fields ?? []) ? fields : cleanMcpFields(draft.fields);
     const base = { ...rest, transport: draft.transport, ...(nextFields ? { fields: nextFields } : {}) } as Omit<MarketplaceMcpSpec, 'url' | 'headers' | 'command' | 'args' | 'env' | 'cwd' | 'oauth'>;
@@ -142,7 +147,13 @@ function buildMcp(stored: MarketplaceMcpSpec, draft: EditDraft): MarketplaceMcpS
     const nextHeaders = mergeSecretRecord(headers, draft, ':');
     // Untouched settings stay exactly as stored, including an explicit default.
     const nextOAuth = stable(draft.oauth) === stable(createOAuthDraft(oauth)) ? oauth : buildOAuthConfig(draft.oauth);
-    return { ...base, ...(nextOAuth ? { oauth: nextOAuth } : {}), ...(draft.url.trim() ? { url: draft.url.trim() } : {}), ...(nextHeaders ? { headers: nextHeaders } : {}) };
+    // Untouched, a stored "off" or blank stays a stored "off" or blank.
+    const effectiveServerRelay = draft.transport === 'http' && draft.serverRelay;
+    const sameRelay = effectiveServerRelay === (serverRelay === true) && cleanTlsPin(draft.tlsPin) === cleanTlsPin(tlsPinSha256 ?? '');
+    const relay = sameRelay
+        ? { ...(serverRelay !== undefined ? { serverRelay } : {}), ...(tlsPinSha256 !== undefined ? { tlsPinSha256 } : {}) }
+        : relaySpec(effectiveServerRelay, draft.tlsPin, draft.transport);
+    return { ...base, ...relay, ...(nextOAuth ? { oauth: nextOAuth } : {}), ...(draft.url.trim() ? { url: draft.url.trim() } : {}), ...(nextHeaders ? { headers: nextHeaders } : {}) };
 }
 
 /** Same JSON whatever the order of the keys. */
@@ -238,6 +249,8 @@ export function describeVersionChanges(older: MarketplaceVersionSnapshot, curren
         add(['环境变量', 'variables'], Object.keys(a?.env ?? {}).sort(), Object.keys(b?.env ?? {}).sort());
         add(['配置项', 'settings'], a?.fields ?? [], b?.fields ?? []);
         add(['OAuth', 'OAuth'], a?.oauth ?? null, b?.oauth ?? null);
+        add(['服务端转发', 'server relay'], a?.serverRelay === true, b?.serverRelay === true);
+        add(['TLS 指纹', 'TLS fingerprint'], a?.tlsPinSha256 ?? '', b?.tlsPinSha256 ?? '');
     }
     // Something this summary has no name for must not read as "no difference".
     if (out.length === 0 && stable(older) !== stable(current)) out.push(zh ? '其他设置' : 'other settings');

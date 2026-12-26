@@ -76,6 +76,7 @@ import {
     runManageShopWorkshop,
     runTeamLiaison,
     runExecutiveIntelSearch,
+    runResourceHubSync,
     runManageLanSsh,
     runLanCompanion,
     runManageMissions,
@@ -126,6 +127,7 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'manage_shop_workshop',
     'team_liaison',
     'executive_intel_search',
+    'resource_hub_sync',
     // Admin governance, extension management, outbound notification/sharing and review-queue writes:
     // a group-bot session may be hosted under an admin account, but it acts for the whole chat.
     'admin_manage_marketplace',
@@ -508,6 +510,12 @@ export function createMcpServer(
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot run cross-team executive intelligence search.' }], isError: true };
                 }
                 return wrapYulor(() => runExecutiveIntelSearch(yulor, args as any))();
+            });
+            if (offered('resource_hub_sync')) mcp.registerTool('resource_hub_sync', YULOR_PLATFORM_TOOL_DEFS.resource_hub_sync, async (args) => {
+                if (isCallerIsolated()) {
+                    return { content: [{ type: 'text', text: 'This session is privately isolated and cannot auto-sync reports to the Resource Hub.' }], isError: true };
+                }
+                return wrapYulor(() => runResourceHubSync(yulor, args as any))();
             });
         }
         if (includeAdmin) {

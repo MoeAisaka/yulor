@@ -33,6 +33,8 @@ export interface AdminSharingOverviewState {
     dingtalkForward: boolean;
     /** True when the server offers colleague AI liaison and no admin switched it off for this account. */
     canUseTeamLiaison: boolean;
+    /** True only on servers connected to a resource hub that replies can be published to. */
+    resourceHub: boolean;
     /** True only while an admin has OpenID Connect sign-in switched on. */
     oidcLogin: boolean;
     /** Signed in but waiting for an administrator to assign permissions (server refuses everything else). */
@@ -57,6 +59,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     dingtalkLogin: false,
     dingtalkForward: false,
     canUseTeamLiaison: false,
+    resourceHub: false,
     oidcLogin: false,
     approvalPending: false,
     hasOtherAccounts: false,
@@ -167,6 +170,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             dingtalkLogin: meRes.capabilities?.dingtalkLogin === true,
             dingtalkForward: meRes.capabilities?.dingtalkForward === true,
             canUseTeamLiaison: meRes.capabilities?.teamLiaison === true && normalizedPolicy?.teamLiaisonEnabled !== false,
+            resourceHub: meRes.capabilities?.resourceHub === true,
             oidcLogin: meRes.capabilities?.oidcLogin === true,
             approvalPending: me.role !== 'admin' && me.approvalPending === true,
             hasOtherAccounts,
@@ -305,6 +309,7 @@ export function useCurrentLmcAccount() {
         dingtalkLogin: overview.dingtalkLogin,
         dingtalkForward: overview.dingtalkForward,
         canUseTeamLiaison: overview.canUseTeamLiaison,
+        resourceHub: overview.resourceHub,
         oidcLogin: overview.oidcLogin,
         approvalPending: overview.approvalPending,
         showQuota,

@@ -23,6 +23,7 @@ import {
 import { lmcColors } from './lmcColors';
 import { UtilityDialog } from './UtilityDialog';
 import { SettingsSegmentedControl } from './settings/settingsPrimitives';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { showToast } from './Toast';
 
 type InboxFilter = 'all' | 'unread';
@@ -73,6 +74,7 @@ function inboxCopy(zh: boolean) {
                 liaison_request: '协同请求',
                 liaison_reply: '协同回复',
                 liaison_auto_reply: '自动回复',
+                resource_hub_conflict: '资源更新冲突',
             } as Record<InboxNotificationKind, string>,
         }
         : {
@@ -119,12 +121,13 @@ function inboxCopy(zh: boolean) {
                 liaison_request: 'Colleague request',
                 liaison_reply: 'Colleague reply',
                 liaison_auto_reply: 'Auto-reply',
+                resource_hub_conflict: 'Update conflict',
             } as Record<InboxNotificationKind, string>,
         };
 }
 
 function badgeToneFor(item: InboxNotificationItem): UiTone {
-    if (item.kind === 'liaison_request') return 'warning';
+    if (item.kind === 'liaison_request' || item.kind === 'resource_hub_conflict') return 'warning';
     if (item.kind === 'liaison_reply') return 'accent';
     const b = item.statusBadge ?? '';
     if (b === 'resolved' || b === 'approve' || b === 'restore' || b === 'promote_to_team' || b === 'royalty') return 'success';
@@ -155,10 +158,12 @@ function kindIconFor(kind: InboxNotificationKind): React.ComponentProps<typeof I
         case 'liaison_reply':
         case 'liaison_auto_reply':
             return 'people-outline';
+        case 'resource_hub_conflict':
+            return 'cloud-offline-outline';
     }
 }
 
-function openInboxTarget(item: InboxNotificationItem): void {
+function openInboxTarget(item: InboxNotificationItem, resourceHub: boolean): void {
     const target = item.target;
     if (!target) return;
     if (target.type === 'feedback') {
@@ -185,6 +190,20 @@ function openInboxTarget(item: InboxNotificationItem): void {
             .catch(() => {});
         return;
     }
+    if (target.type === 'session') {
+        const sessionId = target.id;
+        if (!sessionId) return;
+        void Promise.all([import('expo-router'), import('@/hooks/useNavigateToSession')])
+            .then(([{ router }, { navigateToSession }]) => navigateToSession(router, sessionId))
+            .catch(() => {});
+        // The receipt under the reply is where the conflict is settled, so it must not show an old state.
+        if (resourceHub && item.kind === 'resource_hub_conflict') {
+            void import('@/sync/apiResourceHub')
+                .then((m) => m.loadSessionResourceHubPublications(sessionId, { force: true }))
+                .catch(() => {});
+        }
+        return;
+    }
     if (target.type === 'workshop' || target.type === 'honors') {
         void import('./settings/LmcSettingsDialog')
             .then((m) => m.openLmcSettings('community'))
@@ -208,6 +227,7 @@ export const NotificationInboxDialog = React.memo(function NotificationInboxDial
     }, []);
     const copy = React.useMemo(() => inboxCopy(zh), [zh]);
     const inbox = useInboxStore(true);
+    const { resourceHub } = useCurrentLmcAccount();
     const [filter, setFilter] = React.useState<InboxFilter>('all');
     const [markingAll, setMarkingAll] = React.useState(false);
     const instanceRef = React.useRef(activeInboxInstance);
@@ -245,9 +265,9 @@ export const NotificationInboxDialog = React.memo(function NotificationInboxDial
         }
         if (item.target) {
             handleClose();
-            openInboxTarget(item);
+            openInboxTarget(item, resourceHub);
         }
-    }, [handleClose]);
+    }, [handleClose, resourceHub]);
 
     const handleDeleteItem = React.useCallback(async (id: string) => {
         const ok = await deleteInboxItemOptimistic(id);

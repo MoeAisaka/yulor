@@ -35,6 +35,7 @@ import { LongPressCopyable } from './LongPressCopyable';
 import { MessageCopyButton } from './MessageCopyButton';
 import { MessageRichTextCopyButton } from './MessageRichTextCopyButton';
 import { MessageDingtalkForwardButton, MessageDingtalkReceipts } from './MessageDingtalkForwardButton';
+import { MessageResourceHubButton, MessageResourceHubReceipts } from './MessageResourceHubButton';
 import { MessageImageCopyButton } from './MessageImageCopyButton';
 import { useMessageFlavor } from './MessageEngineContext';
 import { isHandoffDelivery } from '@/sync/engineHandoff';
@@ -694,7 +695,7 @@ function AgentTextBlock(props: {
         : {})}
       style={styles.agentMessageContainer}
     >
-      <MarkdownView markdown={props.message.text} inferOptions allowRecommendations onOptionPress={handleOptionPress} sessionId={props.sessionId} savedFiles={savedFiles} />
+      <MarkdownView markdown={props.message.text} inferOptions allowRecommendations onOptionPress={handleOptionPress} sessionId={props.sessionId} messageId={props.message.id} savedFiles={savedFiles} />
       {props.copyText ? <View
         testID="message-response-actions"
         {...(Platform.OS === 'web' ? { dataSet: { lmcCopyIgnore: 'true', imageExportIgnore: 'true' } } : {})}
@@ -704,9 +705,11 @@ function AgentTextBlock(props: {
         <MessageRichTextCopyButton text={props.copyText} />
         <MessageImageCopyButton text={props.copyText} sessionId={props.sessionId} />
         <MessageDingtalkForwardButton sessionId={props.sessionId} messageId={props.message.id} text={props.copyText} />
+        <MessageResourceHubButton sessionId={props.sessionId} messageId={props.message.id} text={props.copyText} />
         <MessageBranchButton sessionId={props.sessionId} messageId={props.message.id} />
         {timestampNode}
       </View> : null}
+      <MessageResourceHubReceipts sessionId={props.sessionId} messageId={props.message.id} />
       {/* Also under a reply in the middle of a turn: an excerpt can be sent from any of them. */}
       <MessageDingtalkReceipts sessionId={props.sessionId} messageId={props.message.id} />
     </View>

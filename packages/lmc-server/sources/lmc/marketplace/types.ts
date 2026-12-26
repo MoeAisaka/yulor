@@ -166,9 +166,67 @@ export const McpSpecSchema = z.object({
     requireDirectoryBinding: z.boolean().optional(),
     /** Optional per-MCP signed identity token lifetime in seconds (admin-only team MCPs; 60..604800). */
     identityTokenTtlSeconds: z.number().int().min(60).max(7 * 24 * 60 * 60).optional(),
+    /** When true (admin-only team HTTP/SSE MCPs), route MCP requests through Yulor Server (`/v1/lmc/marketplace/mcp-relay/:id`) with fresh server-side identity signing so off-LAN clients, mobile Web, and DingTalk DM work without personal PC LAN access. */
+    serverRelay: z.boolean().optional(),
+    /** Optional 64-hex (or colon-separated) leaf X.509 certificate SHA-256 fingerprint for self-signed internal HTTPS MCP endpoints (admin-only team MCPs). */
+    tlsPinSha256: z.string().trim().max(128).refine(
+        (v) => v === '' || /^[a-f0-9]{64}$/i.test(v.replace(/[:\s-]+/g, '')),
+        { message: 'TLS 证书指纹必须是有效的 64 位 SHA-256 十六进制串' },
+    ).optional(),
     /** Optional remote MCP OAuth 2.0 configuration (mode: none/auto/oauth2, optional scopes/clientId/authorizationServer). */
     oauth: McpOAuthConfigSchema.optional(),
-}).strict();
+}).strict().superRefine((val, ctx) => {
+    const trimmedUrl = (val.url ?? '').trim();
+    const hasTlsPin = typeof val.tlsPinSha256 === 'string' && val.tlsPinSha256.trim().length > 0;
+    if (val.serverRelay === true) {
+        if (val.transport !== 'http') {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['serverRelay'],
+                message: '服务端直连仅支持 Streamable HTTP (http) 远程 MCP',
+            });
+        }
+        if ((val.fields ?? []).some((f) => f.target === 'url')) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['fields'],
+                message: '开启服务端直连的团队 MCP 不允许声明可由成员覆盖的 URL 字段',
+            });
+        }
+        if (!trimmedUrl) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['url'],
+                message: '开启服务端直连的团队 MCP 必须配置固定的服务端地址',
+            });
+        } else {
+            const schemeHost = /^https?:\/\/([^/?#]+)/i.exec(trimmedUrl);
+            if (!schemeHost || schemeHost[1].includes('${') || schemeHost[1].includes('}') || schemeHost[1].includes('@')) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['url'],
+                    message: '开启服务端直连的团队 MCP 必须使用固定的协议与主机名，仅允许在路径或查询参数中使用密钥占位符',
+                });
+            }
+        }
+    }
+    if (hasTlsPin) {
+        if (val.transport !== 'http' && val.transport !== 'sse') {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['tlsPinSha256'],
+                message: 'TLS 证书指纹仅支持 HTTP / SSE 远程 MCP',
+            });
+        }
+        if (trimmedUrl && !trimmedUrl.startsWith('${') && !/^https:\/\//i.test(trimmedUrl)) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['tlsPinSha256'],
+                message: '配置 TLS 证书指纹时必须使用 https:// 地址',
+            });
+        }
+    }
+});
 export type McpSpec = z.infer<typeof McpSpecSchema>;
 
 export const SkillSpecSchema = z.object({
@@ -916,6 +974,10 @@ export interface RuntimeMcpServerSpec {
     adminManaged?: boolean;
     locked: boolean;
     blindProxy: boolean;
+    /** True when this team HTTP/SSE MCP must be relayed through Yulor Server `/v1/lmc/marketplace/mcp-relay/:itemId` (no upstream secrets leave the server). */
+    serverRelay?: boolean;
+    /** Normalized 64-hex leaf certificate SHA-256 fingerprint for pinned HTTPS MCP endpoints (admin-managed team MCPs only). */
+    tlsPinSha256?: string;
     /** True when this MCP server is authenticated with a server-managed OAuth 2.0 Bearer token. */
     oauthAuth?: boolean;
     /** Unix timestamp (seconds) when the embedded `${yulor:identityToken}` or OAuth access token expires; used by host blind proxies for proactive silent refresh. */

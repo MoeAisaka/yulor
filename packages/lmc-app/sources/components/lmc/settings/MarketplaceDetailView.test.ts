@@ -14,6 +14,7 @@ vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pre
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/markdown/MarkdownView', () => ({ MarkdownView: 'MarkdownView' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
+vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
 vi.mock('@/modal', () => ({ Modal: { confirm: confirmMock, alert: vi.fn() } }));
 vi.mock('@/text', () => ({ getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true, t: (key: string) => key }));
 vi.mock('@/sync/apiMarketplace', () => ({

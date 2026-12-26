@@ -180,6 +180,19 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         },
     },
     {
+        id: 'resource-hub', category: 'quickstart', audience: 'all', icon: 'library-outline',
+        title: { zh: '把报告和链接发布到资源中心', en: 'Publish reports and links to the resource hub' },
+        summary: { zh: '在回复下方或 HTML 文件卡片上一键发布，之后可在原链接上更新，不必重发地址。', en: 'Publish from under a reply or from an HTML file card, then update in place so the link never changes.' },
+        steps: {
+            zh: ['在已连接资源中心的服务器上，点回复下方的云朵按钮，或 HTML 文件卡片上的「发布到资源中心」。', '核对名称、简介、项目和类型。若提示已有相似条目，点「改为更新此条目」即可保留原链接、收藏和权限。', '需要持续更新的 HTML 报告可以打开「自动更新」：定稿后更新，草稿与预览不触发。', '发布后，回复下方会留下一行记录：点名称可免登录打开，也可以更新、开关自动更新或发到钉钉。'],
+            en: ['On a server connected to a resource hub, press the cloud button under a reply, or Publish to resource hub on an HTML file card.', 'Check the name, description, project and type. If similar entries exist, choose Update this one to keep its link, favorites and permissions.', 'For an HTML report that keeps changing, turn on Update automatically: final versions update it, drafts and previews do not.', 'A line stays under the reply afterwards. Press the name to open the entry signed in, or update it, switch automatic updates, or send it to DingTalk.'],
+        },
+        tips: {
+            zh: ['如果线上版本被别人改过，Yulor 会先停下并显示线上信息，由你决定是否覆盖；自动更新遇到这种情况会暂停，并在消息盒子提醒你。', 'HTML 文件会先在本机解密再上传，须为 UTF-8 编码，大小以资源中心的上限为准。', '看不到按钮时，可能是服务器未连接资源中心、回复里没有 HTML 或外部链接，或这是别人共享给你的会话。'],
+            en: ['If someone changed the entry online, Yulor stops and shows what is there so you can decide whether to overwrite it. Automatic updates pause in that case and tell you in the message box.', 'HTML files are decrypted on this device before upload. They must be UTF-8 and within the size the hub allows.', 'No button? The server may not be connected to a resource hub, the reply may have no HTML or outside link, or the chat was shared with you by someone else.'],
+        },
+    },
+    {
         id: 'files-review', category: 'quickstart', audience: 'all', icon: 'document-text-outline',
         title: { zh: '文件交付、代码阅读与改动审查', en: 'Files, code reading and reviewing changes' },
         summary: { zh: '生成的文件以卡片交付，改动可以逐个文件查看，不用离开会话。', en: 'Finished files arrive as cards and every change can be read without leaving the session.' },
@@ -449,7 +462,7 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         title: { zh: '能力策略与生效人群', en: 'Capability policy and audience' },
         summary: { zh: '决定每项能力是强制、默认开启、可选还是停用，以及对哪些部门和成员生效。', en: 'Decide whether each capability is required, on by default, optional or off, and for whom.' },
         steps: {
-            zh: ['在能力市场点「策略管理」。', '为每项能力选择全员强制、默认开启、成员可选或隐藏停用。', '点人群按钮，按部门或成员定向，也可以排除个别成员。', '保存前看一下预计命中人数，为 0 表示不会对任何人生效。', '成员共享的能力可由管理员（不含协管员）点「转为团队能力」，订阅者的开关和配置会一起迁移。'],
+            zh: ['在能力市场点「策略管理」。', '为每项能力选择全员必用、默认开启、成员可选或隐藏停用。', '点人群按钮，按部门或成员定向，也可以排除个别成员。', '保存前看一下预计命中人数，为 0 表示不会对任何人生效。', '成员共享的能力可由管理员（不含协管员）点「转为团队能力」，订阅者的开关和配置会一起迁移。'],
             en: ['Press Policy in the Marketplace.', 'Set each capability to required, default on, optional or disabled.', 'Press its audience button to aim it at departments or members, and to exclude people.', 'Check the number of matching members before saving. Zero means it applies to nobody.', 'An administrator (not a co-admin) can press Promote to Team on a shared item. Subscribers keep their switches and settings.'],
         },
         tips: { zh: ['选中上级部门会包含它的全部子部门。', '共用的密钥放在托管凭据里，成员看不到明文。'], en: ['Choosing a department includes everything below it.', 'Keep shared keys in managed credentials, where members never see them.'] },

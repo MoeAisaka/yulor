@@ -19,6 +19,7 @@ export const YULOR_COMMON_TOOL_NAMES = [
     'manage_shop_workshop',
     'team_liaison',
     'executive_intel_search',
+    'resource_hub_sync',
 ] as const;
 
 export const YULOR_ADMIN_TOOL_NAMES = [
@@ -50,6 +51,7 @@ export const YULOR_ACCOUNT_TOKEN_TOOL_NAMES = [
     'manage_shop_workshop',
     'team_liaison',
     'executive_intel_search',
+    'resource_hub_sync',
 ] as const;
 
 /**
@@ -566,6 +568,18 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
             sources: z.array(z.enum(['knowledge', 'briefings_routines', 'community_feedback', 'shared_sessions', 'open_work_digests'])).max(5).optional()
                 .describe('Optional subset of sources to query (defaults to all 5).'),
             limit: z.number().int().min(1).max(20).optional().describe('Maximum items returned per source (1–20, default 8).'),
+        },
+    },
+    resource_hub_sync: {
+        title: 'Resource Hub Single-Report Auto-Sync (Opt-In Finalized HTML Only)',
+        description: 'Inspect bound Resource Hub publications for the current session (`action="list_bindings"`) and perform an in-place update (`action="auto_sync_html"`) strictly for a single hosted HTML report whose owner explicitly enabled per-report auto-sync in Yulor Web. First-time publishing ALWAYS requires user confirmation via the Web "发布到资源中心" button; drafts/previews (`stage != "final"`) are rejected; online revision conflicts abort safely and alert the owner.',
+        inputSchema: {
+            action: z.enum(['list_bindings', 'auto_sync_html']).describe('Operation: list_bindings (inspect publications bound to this session and their autoSyncEnabled flags) or auto_sync_html (push a finalized HTML file to an opted-in bound publication).'),
+            publication_id: z.string().min(1).max(80).optional().describe('Bound publication ID from list_bindings (required for auto_sync_html).'),
+            file_path: z.string().min(1).max(1024).optional().describe('Absolute path to the finalized UTF-8 single-file .html/.htm report (<=10 MiB, required for auto_sync_html).'),
+            stage: z.enum(['final', 'draft', 'preview']).optional().describe('Report stage (must be "final" to sync; drafts and previews are rejected).'),
+            name: z.string().min(1).max(60).optional().describe('Optional updated report title.'),
+            description: z.string().max(250).optional().describe('Optional updated concise summary.'),
         },
     },
 };

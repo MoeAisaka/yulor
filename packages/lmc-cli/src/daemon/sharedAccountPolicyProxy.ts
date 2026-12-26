@@ -82,6 +82,7 @@ import {
     type MarketplaceIdentityRefresher,
     type RefreshableUpstreamTarget,
 } from '@/modules/marketplace/blindMcpProxy';
+import { buildServerRelayMcpUrl, connectPinnedTlsSocket, normalizeTlsPinSha256 } from '@/modules/marketplace/tlsPin';
 import {
     chooseLowerMcpProtocolVersion,
     handlePossibleProtocol400,
@@ -112,7 +113,7 @@ const SAFE_THREAD_ID = /^[a-zA-Z0-9._:@-]{1,191}$/;
 const SAFE_PLUGIN_NAME = /^[a-zA-Z0-9._-]{1,128}$/;
 const MAX_CAPTURE_BODY_BYTES = 10 * 1024 * 1024;
 const MAX_READ_ONLY_MCP_BODY_BYTES = 1024 * 1024;
-const MAX_MEMBER_MCP_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_MEMBER_MCP_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_BUFFERED_MCP_REPLY_BYTES = 8 * 1024 * 1024;
 /** How long a member's own search result may wait for the one from the shared Space. */
 const SHARED_LOOKUP_GRACE_MS = 4_000;
@@ -1218,6 +1219,8 @@ function defaultAppNameForEngine(engine: SharedAccountEngine): string {
 interface ResolvedUpstreamMcpTarget extends RefreshableUpstreamTarget {
     /** Marketplace item ID when mounted from a Marketplace bundle (used for community invocation attribution). */
     marketplaceItemId?: string;
+    /** Dynamic auth token provider for `serverRelay: true` team MCP forwarding. */
+    getRelayAuthToken?: () => string | null | undefined;
     /** When set, only read-only Nowledge Mem calls pass, each one pinned to this Space. */
     readOnlyNmemSpace?: string;
     /** When set, calls are confined to the member's own Space, plus reads of the shared one. */
@@ -1710,6 +1713,14 @@ async function forwardMcpRequest(
             ? rewriteMcpInitializeProtocolVersion(bufferedBody, target.clampedProtocolVersion)
             : bufferedBody;
         const upstreamHeaders = buildUpstreamMcpHeaders(req, target, engine, checked);
+        if (target.serverRelay) {
+            const liveAuth = target.getRelayAuthToken?.()?.trim();
+            if (!liveAuth) {
+                sendJson(res, 401, { error: 'server_relay_auth_unavailable' });
+                return;
+            }
+            upstreamHeaders.Authorization = `Bearer ${liveAuth}`;
+        }
         const sentProtocolVersion = upstreamHeaders['mcp-protocol-version'];
         if (outboundBody !== null && outboundBody.length > 0 && !checked) {
             upstreamHeaders['content-length'] = String(outboundBody.length);
@@ -1724,8 +1735,50 @@ async function forwardMcpRequest(
             return;
         }
 
+        const isHttps = target.url.protocol === 'https:';
+        const bareHost = target.url.hostname.replace(/^\[|\]$/g, '');
+        if (target.tlsPinSha256 && !isHttps) {
+            sendJson(res, 502, { error: 'tls_pin_requires_https' });
+            return;
+        }
+        let verifiedPinnedSock: import('node:tls').TLSSocket | null = null;
+        if (isHttps && target.adminManaged && target.tlsPinSha256) {
+            try {
+                verifiedPinnedSock = await connectPinnedTlsSocket({
+                    host: pinned.pin?.address ?? bareHost,
+                    port: Number(target.url.port || 443),
+                    servername: net.isIP(bareHost) === 0 ? bareHost : undefined,
+                    expectedPinHex: target.tlsPinSha256,
+                    timeoutMs: 15_000,
+                });
+            } catch (err) {
+                const code = (err as { code?: string } | null)?.code === 'TLS_PIN_MISMATCH'
+                    ? 'tls_pin_mismatch'
+                    : 'upstream_mcp_unreachable';
+                sendJson(res, 502, { error: code });
+                return;
+            }
+            if (res.destroyed || req.aborted) {
+                verifiedPinnedSock.destroy();
+                return;
+            }
+        }
+        const pinnedAgent = verifiedPinnedSock
+            ? Object.assign(new http.Agent({ keepAlive: false }), { createConnection: () => verifiedPinnedSock! })
+            : null;
         const prevHeadersSnapshot = allowRetryOn401 ? JSON.stringify(target.lockedHeaders) : '';
-        const transport = target.url.protocol === 'https:' ? https : http;
+        const transport = verifiedPinnedSock ? http : (isHttps ? https : http);
+        const reqOptions: http.RequestOptions = verifiedPinnedSock
+            ? {
+                protocol: 'http:',
+                hostname: target.url.hostname,
+                port: Number(target.url.port || 443),
+                path: `${target.url.pathname}${target.url.search}`,
+                method,
+                headers: { ...upstreamHeaders, Host: target.url.host },
+                agent: pinnedAgent!,
+            }
+            : upstreamMcpRequestOptions(target, method, upstreamHeaders, pinned.pin);
         await new Promise<void>((resolveAttempt) => {
             let settled = false;
             let onResClose: (() => void) | null = null;
@@ -1742,7 +1795,7 @@ async function forwardMcpRequest(
             let upstreamReq: http.ClientRequest;
             try {
                 upstreamReq = transport.request(
-                    upstreamMcpRequestOptions(target, method, upstreamHeaders, pinned.pin),
+                    reqOptions,
                     (upstreamRes) => {
                         const status = upstreamRes.statusCode ?? 502;
                         if (status === 401 && allowRetryOn401 && useBufferedRefresh && refreshCtx && !res.destroyed) {
@@ -2605,6 +2658,28 @@ export async function startSharedAccountPolicyRuntime(
                 }
             } else if ((srv.transport === 'http' || srv.transport === 'sse') && srv.url) {
                 if (upstreamMcpTargets.has(srv.serverName) || directSqlHandlers.has(srv.serverName)) continue;
+                if (srv.serverRelay === true && srv.itemId) {
+                    const relayUrl = buildServerRelayMcpUrl(configuration.serverUrl, srv.itemId);
+                    if (!relayUrl) continue;
+                    upstreamMcpTargets.set(srv.serverName, {
+                        serverName: srv.serverName,
+                        url: relayUrl,
+                        lockedHeaders: {},
+                        strippedHeaderNames: new Set(ALWAYS_STRIPPED_MCP_HEADERS),
+                        marketplaceItemId: srv.itemId,
+                        adminManaged: true,
+                        managedByMarketplace: true,
+                        serverRelay: true,
+                        serverRelayItemId: srv.itemId,
+                        getRelayAuthToken: opts.getAuthToken,
+                        tlsPinSha256: null,
+                        identityTokenExpiresAt: null,
+                        refreshable: false,
+                        revoked: false,
+                        ...(opts.upstreamHostLookup ? { hostLookup: opts.upstreamHostLookup } : {}),
+                    });
+                    continue;
+                }
                 const parsedUrl = parseHttpUrl(srv.url);
                 if (!parsedUrl) continue;
                 const lockedHeaders: Record<string, string> = { ...(srv.headers ?? {}) };
@@ -2621,6 +2696,12 @@ export async function startSharedAccountPolicyRuntime(
                 const oauthAuth = srv.oauthAuth === true;
                 const refreshable = oauthAuth || identityTokenExpiresAt !== null || headersContainIdentityToken(lockedHeaders);
                 const adminManaged = srv.adminManaged === true;
+                const rawTlsPin = adminManaged ? (srv.tlsPinSha256 ?? '').trim() : '';
+                const tlsPinSha256 = rawTlsPin ? normalizeTlsPinSha256(rawTlsPin) : null;
+                if (rawTlsPin && (!tlsPinSha256 || parsedUrl.protocol !== 'https:')) {
+                    logger.debug(`[sharedAccountPolicyProxy] Skipping Marketplace MCP ${srv.serverName}: TLS pin requires https:// and valid 64-hex SHA-256`);
+                    continue;
+                }
                 upstreamMcpTargets.set(srv.serverName, {
                     serverName: srv.serverName,
                     url: parsedUrl,
@@ -2629,6 +2710,8 @@ export async function startSharedAccountPolicyRuntime(
                     ...(srv.itemId ? { marketplaceItemId: srv.itemId } : {}),
                     adminManaged,
                     managedByMarketplace: true,
+                    getRelayAuthToken: opts.getAuthToken,
+                    tlsPinSha256,
                     allowedPrivateIps: adminManaged
                         ? undefined
                         : sanitizeAllowedPrivateIps(srv.allowedPrivateIps, getBlockedPrivateTargetIps()),
@@ -2663,6 +2746,7 @@ export async function startSharedAccountPolicyRuntime(
             bundle,
             ALWAYS_STRIPPED_MCP_HEADERS,
             getBlockedPrivateTargetIps,
+            configuration.serverUrl,
         ),
     });
     const prevSyncMarketplaceRules = syncMarketplaceRules;

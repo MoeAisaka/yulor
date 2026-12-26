@@ -29,6 +29,7 @@ import { isChineseLanguage, t } from '@/text';
 import { isImageAttachmentInput } from '@/utils/lmc/isImageAttachment';
 import { loadSavedFileImage } from '@/utils/markdownImage';
 import { openImagePreview } from '@/components/ImagePreviewModal';
+import { useSavedFileHubAction } from '@/components/lmc/resourceHub/useSavedFileHubAction';
 
 export { fileSize } from '@/utils/fileSize';
 
@@ -57,15 +58,19 @@ export function useSavedImagePreview(id: string, name: string): { uri: string; r
     return isImage && state.id === id && state.uri ? { uri: state.uri, ratio: state.ratio } : null;
 }
 
-export function SavedFileCard({ id, name, size, onOpen, inline = false }: {
+export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionId, messageId }: {
     id: string;
     name: string;
     size: number;
     onOpen?: (id: string) => void;
     /** Drawn inside a reply's text, where the picture is kept a little shorter. */
     inline?: boolean;
+    /** Where the card is drawn in a chat; without them it offers nothing that belongs to a chat. */
+    sessionId?: string;
+    messageId?: string;
 }) {
     const { theme } = useUnistyles();
+    const hubAction = useSavedFileHubAction({ id, name, size, sessionId, messageId });
     const preview = useSavedImagePreview(id, name);
     const [previewFailed, setPreviewFailed] = React.useState<string | null>(null);
     const shownPreview = preview && previewFailed !== preview.uri ? preview : null;
@@ -205,6 +210,15 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false }: {
                 void runAction(() => copySavedFileLink(id));
             },
         },
+        ...(hubAction ? [{
+            key: 'resource-hub',
+            icon: hubAction.published ? 'cloud-done-outline' as const : 'cloud-upload-outline' as const,
+            label: hubAction.label,
+            onPress: () => {
+                setMenuAnchor(null);
+                hubAction.open();
+            },
+        }] : []),
     ];
 
     const menuPos = shownAnchor
@@ -290,6 +304,21 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false }: {
                         </Text>
                     </View>
                 </Pressable>
+
+                {hubAction ? (
+                    <Pressable
+                        testID={`saved-file-resource-hub-${id}`}
+                        interaction="control"
+                        accessibilityRole="button"
+                        accessibilityLabel={hubAction.label}
+                        {...(Platform.OS === 'web' ? ({ title: hubAction.label } as object) : {})}
+                        hitSlop={7}
+                        onPress={hubAction.open}
+                        style={({ pressed }) => ({ width: 30, height: 30, marginRight: -4, borderRadius: 15, flexShrink: 0, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.6 : 1 })}
+                    >
+                        <Ionicons name={hubAction.published ? 'cloud-done-outline' : 'cloud-upload-outline'} size={18} color={theme.colors.textSecondary} />
+                    </Pressable>
+                ) : null}
 
                 {/* Split Open Pill: [ 打开 | ▾ ] */}
                 <View

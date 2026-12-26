@@ -311,6 +311,7 @@ vi.mock('react-native-unistyles', () => ({
 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock('@/components/markdown/MarkdownView', () => ({ MarkdownView: 'MarkdownView' }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ isAdmin: true }) }));
 vi.mock('@/modal', () => ({ Modal: { confirm: modalConfirmMock, alert: modalAlertMock } }));
 vi.mock('@/text', () => ({
     getCurrentLanguage: () => 'zh-Hans',

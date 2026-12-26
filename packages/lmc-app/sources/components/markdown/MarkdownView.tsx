@@ -97,6 +97,8 @@ export const MarkdownView = React.memo((props: {
     externalCopyHandler?: boolean;
     /** Set on the body of a quote or callout: only the outermost card offers the copy bar. */
     insideQuoteCard?: boolean;
+    /** The chat message this is the text of, if it is one. */
+    messageId?: string;
     /** Published files this message refers to: each is drawn once, as a card, where it is first named. */
     savedFiles?: ReadonlyMap<string, SavedFileMeta> | null;
     /** Allow sandboxed `lmc-ui` interactive HTML fences (defaults true; disable in community posts). */
@@ -122,10 +124,10 @@ export const MarkdownView = React.memo((props: {
     // A message owns one ledger of which file cards are drawn; nested bodies inherit their message's.
     const inheritedSavedFiles = React.useContext(TurnSavedFilesContext);
     const turnSavedFiles = React.useMemo(
-        () => (props.savedFiles ? createTurnSavedFiles(props.savedFiles) : inheritedSavedFiles),
+        () => (props.savedFiles ? createTurnSavedFiles(props.savedFiles, { sessionId: props.sessionId, messageId: props.messageId }) : inheritedSavedFiles),
         // A new parse may move the first mention, so the ledger starts over with the blocks.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [props.savedFiles, inheritedSavedFiles, blocks],
+        [props.savedFiles, props.sessionId, props.messageId, inheritedSavedFiles, blocks],
     );
 
     const markdownCopyV2 = useSetting('markdownCopyV2');
@@ -570,8 +572,9 @@ function RenderDetailsBlock({ block, children, forceExpanded, first, last, selec
 
 /** The cards for published files a block names for the first time in its message. */
 function PromotedSavedFiles({ files }: { files: SavedFileMeta[] }) {
+    const { source } = useTurnSavedFiles();
     if (files.length === 0) return null;
-    return <>{files.map((file) => <SavedFileCard key={file.id} inline id={file.id} name={file.name} size={file.size} />)}</>;
+    return <>{files.map((file) => <SavedFileCard key={file.id} inline id={file.id} name={file.name} size={file.size} {...source} />)}</>;
 }
 
 function RenderTextBlock(props: { spans: MarkdownSpan[], first: boolean, last: boolean, selectable: boolean, onLinkPress: (url: string) => void }) {
@@ -867,7 +870,7 @@ function RenderImageBlock(props: RenderImageBlockProps) {
     const savedId = saved.files ? currentSavedFileId(props.url) : null;
     const file = savedId ? saved.files?.get(savedId) : undefined;
     if (file) {
-        return saved.claim(file.id) ? <SavedFileCard inline id={file.id} name={file.name} size={file.size} /> : null;
+        return saved.claim(file.id) ? <SavedFileCard inline id={file.id} name={file.name} size={file.size} {...saved.source} /> : null;
     }
     return <RenderMarkdownImage {...props} />;
 }
