@@ -21,6 +21,7 @@ const state = vi.hoisted(() => {
     };
 });
 
+vi.mock('./SmoothCollapsible', () => ({ SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null), SmoothChevron: () => null }));
 vi.mock('react-native', () => ({
     Platform: { OS: 'web' },
     ScrollView: ({ children }: any) => React.createElement('div', {}, children),

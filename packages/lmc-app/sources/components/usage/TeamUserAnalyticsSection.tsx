@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { usePaneMotion } from '@/hooks/usePaneMotion';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -132,6 +133,7 @@ function formatTeamTrafficSummary(traffic: TeamUserUsageRow['traffic'], zh: bool
 }
 
 export type TeamUsageView = 'pool' | 'department' | 'member';
+const TEAM_VIEW_ORDER: readonly TeamUsageView[] = ['pool', 'department', 'member'];
 
 /** Column headings of both CSV exports, in the reader's language. */
 export function departmentCsvLabels(): DepartmentCsvLabels {
@@ -272,6 +274,7 @@ export function TeamUserAnalyticsSection({
     // Pools lead once there is more than the default one; a picked view the data no longer backs is ignored.
     const defaultView: TeamUsageView = poolRows.length > 1 ? 'pool' : departmentsAvailable ? 'department' : 'member';
     const view: TeamUsageView = pickedView && (pickedView !== 'pool' || poolRows.length > 0) ? pickedView : defaultView;
+    const paneMotion = usePaneMotion<TeamUsageView>(view, TEAM_VIEW_ORDER);
     const departmentRows = React.useMemo(
         () => resolveDepartmentRows(users, serverDepartments, t('orgAccess.department.unassigned')),
         [users, serverDepartments],
@@ -485,6 +488,7 @@ export function TeamUserAnalyticsSection({
                     ))}
                 </View>
             </View>
+            <View key={view} testID={`team-usage-pane-${view}`} {...paneMotion} style={{ gap: 10 }}>
             {view === 'pool' && (
                 <TeamComputePoolUsageView
                     rows={poolRows}
@@ -786,6 +790,7 @@ export function TeamUserAnalyticsSection({
                     </View>
                 );
             })}
+            </View>
         </View>
     );
 }

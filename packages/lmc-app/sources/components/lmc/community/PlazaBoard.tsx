@@ -31,7 +31,7 @@ import {
     type PlazaTopic,
 } from '@/sync/apiFeedback';
 import { AttachmentThumb, FEEDBACK_WIDE_BREAKPOINT, feedbackRelativeTime } from '../FeedbackPanel';
-import { COMMUNITY_LAYOUT, CommunityCard, CommunityHeader, CommunityPreviewImage as PreviewImage, CommunitySortControl, CommunityVotePill, type CommunitySortOption } from './CommunityChrome';
+import { COMMUNITY_LAYOUT, CommunityCard, CommunityHeader, CommunityPreviewImage as PreviewImage, CommunitySortControl, CommunityVotePill, MarkdownModeTabs, type CommunitySortOption } from './CommunityChrome';
 import { lmcColors } from '../lmcColors';
 import { useImagePaste } from '../useImagePaste';
 import { communityCopy, type CommunityCopy } from './communityCopy';
@@ -297,14 +297,7 @@ export function PlazaComposer({ editing, onDone, onCancel, copy }: { editing: Fe
             <TextInput testID="plaza-composer-title" value={title} onChangeText={(value) => setTitle(value.slice(0, FEEDBACK_TITLE_MAX))} placeholder={copy.titlePlaceholder} accessibilityLabel={copy.titlePlaceholder} placeholderTextColor={theme.colors.textSecondary} style={input} />
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <Text style={{ ...font(12), color: theme.colors.textSecondary }}>{copy.markdownHint}</Text>
-                <View style={{ flexDirection: 'row', gap: 4 }}>
-                    <Pressable testID="plaza-composer-tab-edit" accessibilityRole="tab" accessibilityState={{ selected: !previewing }} onPress={() => setPreviewing(false)} style={{ paddingHorizontal: 10, minHeight: 26, borderRadius: 8, justifyContent: 'center', backgroundColor: !previewing ? colors.rowSelected : 'transparent', borderWidth: 1, borderColor: !previewing ? colors.border : 'transparent' }}>
-                        <Text style={{ ...font(12, 'semiBold'), color: !previewing ? theme.colors.text : theme.colors.textSecondary }}>{copy.editTab}</Text>
-                    </Pressable>
-                    <Pressable testID="plaza-composer-tab-preview" accessibilityRole="tab" accessibilityState={{ selected: previewing }} onPress={() => setPreviewing(true)} style={{ paddingHorizontal: 10, minHeight: 26, borderRadius: 8, justifyContent: 'center', backgroundColor: previewing ? colors.rowSelected : 'transparent', borderWidth: 1, borderColor: previewing ? colors.border : 'transparent' }}>
-                        <Text style={{ ...font(12, 'semiBold'), color: previewing ? theme.colors.text : theme.colors.textSecondary }}>{copy.previewTab}</Text>
-                    </Pressable>
-                </View>
+                <MarkdownModeTabs testID="plaza-composer-tab" previewing={previewing} onChange={setPreviewing} editLabel={copy.editTab} previewLabel={copy.previewTab} />
             </View>
             {previewing ? (
                 <View testID="plaza-composer-preview" style={{ minHeight: 140, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>

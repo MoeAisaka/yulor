@@ -579,6 +579,8 @@ describe('LmcSettingsDialog single-window navigation', () => {
 
         expect(modalShow).not.toHaveBeenCalled();
         expect(tree.root.findByProps({ testID: 'resource-sharing-dialog' })).toBeDefined();
+        const enteredFrom = () => tree.root.findByProps({ testID: 'settings-active-subpage' }).props.dataSet?.dir;
+        expect(enteredFrom()).toBe('right');
 
         // Pop 1 level back to Machine Details
         await act(async () => {
@@ -586,6 +588,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         });
         expect(tree.root.findAllByProps({ testID: 'resource-sharing-dialog' })).toHaveLength(0);
         expect(tree.root.findByProps({ testID: 'machine-dialog' })).toBeDefined();
+        expect(enteredFrom()).toBe('left');
 
         // Clicking a session row closes the Settings dialog and navigates to that session
         const sessionRow = tree.root

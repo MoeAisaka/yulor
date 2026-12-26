@@ -64,6 +64,7 @@ import {
 import { McpServerRelayFields, PolicyRequiredHint } from './McpServerRelayFields';
 import { relayConfigProblem, relaySpec } from './mcpServerRelay';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 
 export function ItemConfigOverlay({
     item,
@@ -1197,11 +1198,11 @@ function CreateExtensionOverlay({
                                 ? `高级设置（标识：${effectiveSlug}${hasMcpAdvancedContent ? ' · 已填鉴权/环境变量' : ' · 鉴权头与环境变量可选'}）`
                                 : `Advanced (server: ${effectiveSlug}${hasMcpAdvancedContent ? ' · configured' : ' · optional auth/env'})`}
                         </Text>
-                        <Ionicons name={showAdvanced ? 'chevron-up' : 'chevron-down'} size={15} color={theme.colors.textSecondary} />
+                        <SmoothChevron expanded={showAdvanced} mode="down-up" size={15} color={theme.colors.textSecondary} />
                     </Pressable>
 
-                    {showAdvanced ? (
-                        <View style={{ gap: 10 }}>
+                    <SmoothCollapsible expanded={showAdvanced} unmountWhenCollapsed style={{ marginTop: -12 }}>
+                        <View style={{ gap: 10, paddingTop: 12 }}>
                             <View style={{ gap: 6 }}>
                                 <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default('semiBold') }}>
                                     {zh ? 'Server 标识（留空自动生成）' : 'Server Name (auto-generated if empty)'}
@@ -1220,7 +1221,7 @@ function CreateExtensionOverlay({
                                 </View>
                             )}
                         </View>
-                    ) : null}
+                    </SmoothCollapsible>
                 </>
             ) : (
                 <>
@@ -2073,6 +2074,9 @@ function DetailWithDiscussion({ item, zh, wide, initialSection, commentsEnabled,
     const [visited, setVisited] = React.useState(initialSection === 'comments');
     const count = commentCountForItem(item);
     const hairline = theme.colors.divider;
+    // Both stay mounted, so a pane plays its way in each time it is shown again; nothing plays before the first switch.
+    const switched = React.useRef(false);
+    const motion = (dir: 'left' | 'right') => (Platform.OS === 'web' && !wide && switched.current ? { dataSet: { yulorTabPanel: 'true', dir } } : {}) as object;
     const showDetails = wide || section === 'details';
     const showComments = wide || section === 'comments';
     return (
@@ -2083,7 +2087,7 @@ function DetailWithDiscussion({ item, zh, wide, initialSection, commentsEnabled,
                         role="tab"
                         testIDPrefix="marketplace-detail-section"
                         value={section}
-                        onChange={(next) => { setSection(next); if (next === 'comments') setVisited(true); }}
+                        onChange={(next) => { switched.current = true; setSection(next); if (next === 'comments') setVisited(true); }}
                         options={[
                             { value: 'details', label: zh ? '详情' : 'Details' },
                             { value: 'comments', label: zh ? `讨论 (${count})` : `Discussion (${count})` },
@@ -2091,7 +2095,7 @@ function DetailWithDiscussion({ item, zh, wide, initialSection, commentsEnabled,
                     />
                 </View>
             )}
-            <View testID="marketplace-detail-info" style={{ display: showDetails ? 'flex' : 'none', flex: wide ? 55 : 1, minWidth: 0, minHeight: 0 }}>
+            <View testID="marketplace-detail-info" {...motion('left')} style={{ display: showDetails ? 'flex' : 'none', flex: wide ? 55 : 1, minWidth: 0, minHeight: 0 }}>
                 <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ padding: wide ? 20 : 16, gap: 14 }} keyboardShouldPersistTaps="handled">
                     {details}
                 </ScrollView>
@@ -2100,6 +2104,7 @@ function DetailWithDiscussion({ item, zh, wide, initialSection, commentsEnabled,
             {wide || visited ? (
                 <View
                     testID="marketplace-detail-discussion"
+                    {...motion('right')}
                     style={{ display: showComments ? 'flex' : 'none', flex: wide ? 45 : 1, minWidth: 0, minHeight: 0, ...(wide ? { borderLeftWidth: 1, borderLeftColor: hairline } : null) }}
                 >
                     {wide ? (

@@ -27,6 +27,8 @@ import { refreshAdminSharingOverviewIfStale } from '@/sync/adminSharingOverview'
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { touchTarget } from '@/components/ui/tokens';
 import { t } from '@/text';
+import { currentMotion } from '@/hooks/usePaneMotion';
+import { motionDuration } from '@/sync/personalization';
 
 const DRAWER_MARGIN = 12;
 const DRAWER_MAX_WIDTH = 326;
@@ -138,9 +140,9 @@ export const FloatingSessionDrawer = React.memo(() => {
         if (open) {
             setMounted(true);
             refreshAdminSharingOverviewIfStale(15_000);
-            progress.value = withTiming(1, { duration: OPEN_MS, easing: Easing.out(Easing.cubic) });
+            progress.value = withTiming(1, { duration: motionDuration(currentMotion(), OPEN_MS), easing: Easing.out(Easing.cubic) });
         } else {
-            progress.value = withTiming(0, { duration: OPEN_MS - 40, easing: Easing.in(Easing.cubic) }, (finished) => {
+            progress.value = withTiming(0, { duration: motionDuration(currentMotion(), OPEN_MS - 40), easing: Easing.in(Easing.cubic) }, (finished) => {
                 if (finished) runOnJS(setMounted)(false);
             });
         }
@@ -158,10 +160,12 @@ export const FloatingSessionDrawer = React.memo(() => {
         .onEnd((event) => { if (event.translationX < -48 || event.velocityX < -600) runOnJS(close)(); }), [close]);
 
     const scrimStyle = useAnimatedStyle(() => ({ opacity: progress.value }));
+    // Gentle motion fades the card where it stands.
+    const travel = currentMotion() === 'full' ? panelWidth + DRAWER_MARGIN : 0;
     const panelStyle = useAnimatedStyle(() => ({
         opacity: progress.value,
-        transform: [{ translateX: (1 - progress.value) * -(panelWidth + DRAWER_MARGIN) }],
-    }));
+        transform: [{ translateX: (1 - progress.value) * -travel }],
+    }), [travel]);
 
     if (!mounted) return null;
     return (

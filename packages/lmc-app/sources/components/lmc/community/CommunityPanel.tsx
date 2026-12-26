@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
+import { usePaneMotion } from '@/hooks/usePaneMotion';
 import { Modal } from '@/modal';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { showToast } from '../Toast';
@@ -54,6 +55,9 @@ export function communityFeedQuery(segment: CommunitySegment, boards: readonly C
     if (segment === 'mine') return { ...base, board: every, mine: true };
     return { ...base, board: every };
 }
+
+/** How deep each view lies on a narrow screen: opening goes right, going back comes from the left. */
+const STACK = ['list', 'detail', 'compose', 'edit'] as const;
 
 const boardOf = (item: FeedbackItemView): CommunityBoard => (item.board === 'plaza' ? 'plaza' : 'feedback');
 const STATUS_CHIPS: ReadonlyArray<FeedbackStatus | null> = [null, 'open', 'confirmed', 'planned', 'resolved'];
@@ -344,13 +348,18 @@ export function CommunityPanel({
         : <FeedbackDetail key={selected.id} item={selected} viewerAccountId={data?.viewer.accountId ?? null} canManage={canManage} onVote={vote} onEdit={startEdit} onUpdated={replace} onDeleted={onDeleted} onStale={reload} />
     ) : null;
 
+    const stacked = side ? pane.view : 'list';
+    const stackMotion = usePaneMotion(stacked, STACK);
+    const splitKey = pane.view === 'compose' || pane.view === 'edit' ? pane.view : selected ? `item:${selected.id}` : 'empty';
+    const splitMotion = usePaneMotion(splitKey);
+
     if (wide) {
         return (
             <View testID="community-panel" style={{ flex: 1, minHeight: 0 }} onLayout={onLayout}>
                 {header}
                 <View style={{ flex: 1, minHeight: 0, flexDirection: 'row' }}>
                     <View style={[COMMUNITY_LAYOUT.listPane, { borderRightColor: theme.colors.divider }]}>{list}</View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
+                    <View key={splitKey} testID="community-split-panel" {...splitMotion} style={{ flex: 1, minWidth: 0 }}>
                         {side ?? (
                             <View style={COMMUNITY_LAYOUT.placeholder}>
                                 <Ionicons name="chatbubbles-outline" size={28} color={theme.colors.textSecondary} />
@@ -364,8 +373,8 @@ export function CommunityPanel({
     }
     return (
         <View testID="community-panel" style={{ flex: 1, minHeight: 0 }} onLayout={onLayout}>
-            {side && pane.view !== 'list' ? (
-                <>
+            {stacked !== 'list' ? (
+                <View key={stacked} testID="community-stack-panel" {...stackMotion} style={{ flex: 1, minHeight: 0 }}>
                     <View style={[COMMUNITY_LAYOUT.backBar, { borderBottomColor: theme.colors.divider }]}>
                         <Pressable testID="community-back" accessibilityRole="button" accessibilityLabel={copy.back} onPress={() => setPane({ view: 'list' })} style={[COMMUNITY_LAYOUT.backButton, { borderRadius: 8 }]}>
                             <Ionicons name="chevron-back" size={18} color={theme.colors.text} />
@@ -373,12 +382,12 @@ export function CommunityPanel({
                         </Pressable>
                     </View>
                     {side}
-                </>
+                </View>
             ) : (
-                <>
+                <View key="list" testID="community-stack-panel" {...stackMotion} style={{ flex: 1, minHeight: 0 }}>
                     {header}
                     {list}
-                </>
+                </View>
             )}
         </View>
     );

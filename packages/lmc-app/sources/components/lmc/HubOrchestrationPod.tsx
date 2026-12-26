@@ -43,6 +43,7 @@ import { MissionBadge, MissionButton, MissionNotice } from './missionUi';
 import { MISSION_STATUS_KEYS, missionControls, missionErrorKey, missionStatusTone } from './missionsViewModel';
 import { openMissionsDashboard } from './ScheduledRoutinesDialog';
 import { SessionStatusRing } from './SessionStatusRing';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { StopSquareGlyph } from './StopCircleSquareIcon';
 import { showToast } from './Toast';
 import { UtilityDialog } from './UtilityDialog';
@@ -75,6 +76,8 @@ function installPodMotion() {
 }
 [data-lmc-hub-row="open"]:focus-within{background-color:rgba(var(--yulor-feedback-ink),.05)}
 [data-lmc-hub-row]:focus-within [data-lmc-hub-row-reveal]{opacity:1}
+@keyframes lmc-hub-pod-fade{from{opacity:0}}
+html[data-lmc-motion="gentle"] [data-lmc-hub-pod-panel]{animation-name:lmc-hub-pod-fade;animation-duration:140ms;transform:none}
 html[data-lmc-motion="off"] :is([data-lmc-hub-pod-panel],[data-lmc-hub-row],[data-lmc-hub-row-reveal]){animation:none;transition:none;transform:none}
 @media(prefers-reduced-motion:reduce){[data-lmc-hub-pod-panel],[data-lmc-hub-row],[data-lmc-hub-row-reveal]{animation:none!important;transition:none!important;transform:none!important}}
 `;
@@ -521,10 +524,10 @@ function WorkersSection({ workers, onLeave, roomy }: { workers: HubOrchestration
                         onPress={() => setShowArchived((value) => !value)}
                         style={({ pressed }) => ({ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: roomy ? 40 : 28, paddingHorizontal: ROW_PAD, borderRadius: uiRadius.control, opacity: pressed ? 0.7 : 1 })}
                     >
-                        <Ionicons name={showArchived ? 'chevron-down' : 'chevron-forward'} size={13} color={theme.colors.textSecondary} />
+                        <SmoothChevron expanded={showArchived} size={13} color={theme.colors.textSecondary} />
                         <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>{zh ? `已归档，可唤醒 (${workers.archived.length})` : `Archived, can be woken (${workers.archived.length})`}</Text>
                     </Pressable>
-                    {showArchived ? <View testID="hub-pod-archived-list" style={{ gap: 2 }}>{workers.archived.map(row)}</View> : null}
+                    <SmoothCollapsible expanded={showArchived} unmountWhenCollapsed><View testID="hub-pod-archived-list" style={{ gap: 2 }}>{workers.archived.map(row)}</View></SmoothCollapsible>
                 </>
             ) : null}
         </>

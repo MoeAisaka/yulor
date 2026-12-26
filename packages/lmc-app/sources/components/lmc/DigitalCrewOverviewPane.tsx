@@ -6,15 +6,19 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { AutopilotMission } from 'lmc-wire';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { lmcColors, touchTarget, uiFont, uiRadius, uiStableGutter, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
+import { revealInStrip } from '@/hooks/usePaneMotion';
 import { useSpecialistsStore, type SpecialistRun } from '@/sync/apiSpecialists';
 import type { ScheduledRoutine } from '@/sync/settings';
 import { t } from '@/text';
+import { playListSwap } from '@/utils/lmc/sessionListMotion';
 import { CrewPresetChips, CrewTagEditor } from './CyberEmployeeTagPicker';
 import { crewDetailLine, crewGlyph, crewScheduleText, crewSourceLabel, crewStatusView } from './crewText';
 import { CREW_FILTERS, buildDigitalCrewRoster, crewFilterPill, matchesCrewFilter, matchesCrewQuery, partitionCrew, type CrewFilter, type CrewFilterPill, type CrewMember, type CrewPersona, type CrewPresetId, type CrewSummary } from './digitalCrew';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { openSpecialistDispatch } from './specialists/SpecialistDispatchDialog';
 
 /** From here the readout, the filters and the search share one line. */
@@ -171,6 +175,17 @@ export function DigitalCrewOverviewPane({ missions, routines, lockedSessionIds, 
     const [query, setQuery] = React.useState('');
     /** Null until the person opens or closes it. */
     const [idleOpen, setIdleOpen] = React.useState<boolean | null>(null);
+    const thumb = useSlidingThumb(filter, CREW_FILTERS.map(filterLabel).join('|'));
+    const strip = React.useRef<ScrollView>(null);
+    const rowsRef = React.useRef<View>(null);
+    const lastFilter = React.useRef(filter);
+    React.useLayoutEffect(() => {
+        if (lastFilter.current === filter) return;
+        lastFilter.current = filter;
+        revealInStrip(strip.current, `crew-filter-${filter}`);
+        // Replayed in place: a remount would close a role form that is being filled in.
+        if (isWeb) playListSwap(rowsRef.current as unknown as HTMLElement | null);
+    }, [filter]);
     const now = Date.now();
     const searching = query.trim().length > 0;
     const matching = members.filter((member) => matchesCrewFilter(member, filter) && matchesCrewQuery(member, query, `${crewSourceLabel(member.source)}\n${crewScheduleText(member, now)}`));
@@ -207,12 +222,13 @@ export function DigitalCrewOverviewPane({ missions, routines, lockedSessionIds, 
     }
 
     const pills = (
-        <View accessibilityRole="radiogroup" onLayout={(event) => setPillsWidth(Math.ceil(event.nativeEvent.layout.width))} style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+        <View accessibilityRole="radiogroup" onLayout={(event) => setPillsWidth(Math.ceil(event.nativeEvent.layout.width))} style={{ position: 'relative', flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+            <SlidingThumb testID="crew-filter-thumb" state={thumb} style={{ top: 0, height: 28, borderRadius: uiRadius.pill, backgroundColor: colors.rowSelected }} />
             {CREW_FILTERS.map((key) => {
                 const chosen = filter === key;
                 const label = filterLabel(key);
                 return (
-                    <Pressable key={key} testID={`crew-filter-${key}`} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked: chosen }} aria-checked={chosen} onPress={() => setFilter(key)} {...touchTarget(28, 2)} style={{ height: 28, paddingHorizontal: 10, borderRadius: uiRadius.pill, justifyContent: 'center', backgroundColor: chosen ? colors.rowSelected : 'transparent' }}>
+                    <Pressable key={key} {...thumb.segmentProps(key)} testID={`crew-filter-${key}`} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked: chosen }} aria-checked={chosen} onPress={() => setFilter(key)} {...touchTarget(28, 2)} style={{ height: 28, paddingHorizontal: 10, borderRadius: uiRadius.pill, justifyContent: 'center', backgroundColor: chosen && !thumb.box ? colors.rowSelected : 'transparent' }}>
                         <Text numberOfLines={1} style={{ ...uiFont.caption, color: chosen ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{label}</Text>
                     </Pressable>
                 );
@@ -251,35 +267,37 @@ export function DigitalCrewOverviewPane({ missions, routines, lockedSessionIds, 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                         {readout}
                         <View style={{ width: 1, height: 14, backgroundColor: theme.colors.divider }} />
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1, minWidth: 0 }}>{pills}</ScrollView>
+                        <ScrollView ref={strip} horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1, minWidth: 0 }}>{pills}</ScrollView>
                         {search}
                     </View>
                 ) : (
                     <>
                         {narrow ? search : <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>{readout}{search}</View>}
-                        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ alignItems: 'center', gap: 10 }}>
+                        <ScrollView ref={strip} horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ alignItems: 'center', gap: 10 }}>
                             {narrow ? <View style={{ paddingLeft: 4 }}><Readout summary={summary} /></View> : null}
                             {pills}
                         </ScrollView>
                     </>
                 )}
             </View>
-            <ScrollView testID="crew-list" style={[{ flex: 1 }, isWeb && uiStableGutter]} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: narrow ? 12 : 16, paddingTop: 4, paddingBottom: 20, gap: 12 }}>
+            <ScrollView testID="crew-list" style={[{ flex: 1 }, isWeb && uiStableGutter]} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: narrow ? 12 : 16, paddingTop: 4, paddingBottom: 20 }}>
+                <View ref={rowsRef} style={{ gap: 12 }}>
                 {matching.length === 0 ? <Text testID="crew-no-match" style={{ ...uiFont.bodySm, textAlign: 'center', paddingVertical: 40, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.crew.noMatch')}</Text> : null}
                 {attention.length > 0 ? <View testID="crew-section-attention" style={{ gap: 4 }}>{heading(t('lmc.crew.statusAttention'), attention.length, uiTones(theme).warning.fg)}{list(attention)}</View> : null}
                 {active.length > 0 ? <View testID="crew-section-active" style={{ gap: 4 }}>{heading(t('lmc.crew.sectionActive'), active.length, theme.colors.text)}{list(active)}</View> : null}
                 {idle.length > 0 ? (
-                    <View testID="crew-section-idle" style={{ gap: 4 }}>
+                    <View testID="crew-section-idle">
                         {searching ? heading(t('lmc.crew.sectionIdle'), idle.length, theme.colors.textSecondary) : (
                             <Pressable testID="crew-idle-toggle" accessibilityRole="button" accessibilityLabel={`${t('lmc.crew.sectionIdle')} (${idle.length})`} accessibilityState={{ expanded: showIdle }} aria-expanded={showIdle} onPress={() => setIdleOpen(!showIdle)} {...touchTarget(32, 8)} style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, height: 32, paddingLeft: 4, paddingRight: 10, borderRadius: uiRadius.control }}>
-                                <Ionicons name={showIdle ? 'chevron-down' : 'chevron-forward'} size={14} color={theme.colors.textSecondary} />
+                                <SmoothChevron expanded={showIdle} size={14} color={theme.colors.textSecondary} />
                                 <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{t('lmc.crew.sectionIdle')}</Text>
                                 <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'], ...Typography.default() }}>{idle.length}</Text>
                             </Pressable>
                         )}
-                        {showIdle ? <View {...(isWeb && !searching ? { dataSet: { yulorTabPanel: 'true' } } : {})}>{list(idle)}</View> : null}
+                        <SmoothCollapsible expanded={showIdle} unmountWhenCollapsed><View style={{ paddingTop: 4 }}>{list(idle)}</View></SmoothCollapsible>
                     </View>
                 ) : null}
+                </View>
             </ScrollView>
         </View>
     );

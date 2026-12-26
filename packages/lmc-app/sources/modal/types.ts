@@ -50,7 +50,10 @@ export interface CustomModalConfig extends BaseModalConfig {
     blurBackdrop?: boolean;
     /** Web custom dialogs use a stable backdrop by default. */
     staticWebPresentation?: boolean;
-    /** Keep this surface mounted until BaseModal's exit animation completes. */
+    /**
+     * Keep this surface mounted until BaseModal's exit animation completes. On by default on web;
+     * pass false for a surface that must go at once or that animates itself.
+     */
     animateExit?: boolean;
     /** Managed by ModalProvider, never supplied by callers. */
     exiting?: boolean;

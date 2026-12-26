@@ -23,6 +23,7 @@ import { UtilityDialog } from '../UtilityDialog';
 import { specialistIcon } from './specialistIcons';
 import { SpecialistPicker } from './SpecialistPicker';
 import { AGENT_NAMES, CRON_PRESETS, formFor, formProblem, inputFrom, localTimezone, pickMachine, specialistErrorText, type SpecialistForm } from './specialistsModel';
+import { smoothScroll } from '@/hooks/usePaneMotion';
 
 const TIMEZONES = ['Asia/Shanghai', 'Asia/Tokyo', 'Asia/Singapore', 'UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles'];
 
@@ -142,7 +143,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
     const members = React.useMemo(() => (options?.members ?? []).map((member) => ({ id: member.id, label: member.displayName, detail: member.department })), [options]);
     const timezones = React.useMemo(() => [...new Set([form.timezone, localTimezone(), ...TIMEZONES])].map((zone) => ({ id: zone, label: zone })), [form.timezone]);
     const storedWebhook = stored?.triggers.webhook ?? null;
-    const reveal = () => scrollRef.current?.scrollTo({ y: 0, animated: true });
+    const reveal = () => scrollRef.current?.scrollTo({ y: 0, animated: smoothScroll() });
 
     const save = async () => {
         if (busy) return;

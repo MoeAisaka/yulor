@@ -219,7 +219,7 @@ function StatusDot({ status }: { status: BriefingDigitalStaff['status'] }) {
     return <Dot color={status === 'active' ? c.live : status === 'scheduled' ? c.accent : c.mute} breathing={status === 'active'} />;
 }
 
-function Dot({ color, breathing }: { color: string; breathing: boolean }) {
+export function Dot({ color, breathing }: { color: string; breathing: boolean }) {
     return (
         <View style={{ width: 8, height: 8 }}>
             {breathing ? <View {...webData({ lmcLoungeBreathe: 'true' })} style={{ position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: color, opacity: 0 }} /> : null}

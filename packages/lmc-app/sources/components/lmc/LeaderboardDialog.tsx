@@ -22,14 +22,7 @@ const CommunityPane = LazyCommunityFeaturesPane as React.ComponentType<{ initial
 export function LeaderboardDialog({ onClose }: { onClose?: () => void }) {
     const { theme } = useUnistyles();
     const [view, setView] = React.useState<'leaderboard' | 'shop' | 'wardrobe'>('leaderboard');
-    const handleClose = React.useCallback(() => {
-        activeLeaderboardModalId = null;
-        onClose?.();
-    }, [onClose]);
-
-    React.useEffect(() => () => {
-        activeLeaderboardModalId = null;
-    }, []);
+    const handleClose = React.useCallback(() => { onClose?.(); }, [onClose]);
 
     // The balance on the ladder's shop entry must not go stale, so each switch reads it again.
     React.useEffect(() => { void refreshMyHonors(); }, [view]);
@@ -68,10 +61,8 @@ export function LeaderboardDialog({ onClose }: { onClose?: () => void }) {
 }
 
 export function openLeaderboard() {
-    if (activeLeaderboardModalId) {
-        Modal.hide(activeLeaderboardModalId);
-        activeLeaderboardModalId = null;
-    }
+    // Never cleared by the dialog itself: an old one unmounts after the new one has its id.
+    if (activeLeaderboardModalId) Modal.hide(activeLeaderboardModalId);
     activeLeaderboardModalId = Modal.show({
         component: LeaderboardDialog,
         props: {},

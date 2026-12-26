@@ -11,11 +11,13 @@ import {
     SPECIALIST_LIMITS, awaitsMe, cancelSpecialistRun, decideSpecialistRun, fetchSpecialistRun, isActiveRun, refreshSpecialists, runSpecialistScheduleNow, saveSpecialist, useSpecialistsStore,
     type DigitalSpecialist, type SpecialistApprovalRecord, type SpecialistRun, type SpecialistTriggerKind,
 } from '@/sync/apiSpecialists';
+import { usePaneMotion } from '@/hooks/usePaneMotion';
 import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { FoldedText } from '../LiaisonHubPane';
 import { MissionBadge, MissionButton, MissionField, MissionNotice } from '../missionUi';
 import { SettingsSegmentedControl } from '../settings/settingsPrimitives';
+import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 import { showToast } from '../Toast';
 import { deliverableIcon, openDeliverable, openRunSession } from './openDeliverable';
 import { openSpecialistDispatch } from './SpecialistDispatchDialog';
@@ -25,6 +27,7 @@ import { activeTriggers, arrangeRuns, matchesRunFilter, runStatusView, specialis
 
 type OpenSession = (sessionId: string) => void;
 type View_ = 'roster' | 'ledger';
+const VIEWS: readonly View_[] = ['roster', 'ledger'];
 
 function IconTile({ icon, muted }: { icon: DigitalSpecialist['icon']; muted?: boolean }) {
     const { theme } = useUnistyles();
@@ -37,12 +40,12 @@ function IconTile({ icon, muted }: { icon: DigitalSpecialist['icon']; muted?: bo
 }
 
 /** A quiet action in a card's foot: words and an icon, no frame. */
-function TextAction({ icon, label, onPress, busy, testID }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void; busy?: boolean; testID: string }) {
+function TextAction({ icon, expanded, label, onPress, busy, testID }: { icon?: keyof typeof Ionicons.glyphMap; /** For one that opens a fold: a chevron that turns with it. */ expanded?: boolean; label: string; onPress: () => void; busy?: boolean; testID: string }) {
     const { theme } = useUnistyles();
     return (
-        <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: busy, busy }} disabled={busy} onPress={onPress} hitSlop={{ top: 4, bottom: 4 }}
+        <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: busy, busy, expanded }} disabled={busy} onPress={onPress} hitSlop={{ top: 4, bottom: 4 }}
             style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 32, paddingHorizontal: 8, borderRadius: uiRadius.control, opacity: busy ? 0.45 : pressed ? 0.75 : 1 })}>
-            <Ionicons name={icon} size={14} color={theme.colors.textSecondary} />
+            {expanded === undefined ? <Ionicons name={icon} size={14} color={theme.colors.textSecondary} /> : <SmoothChevron expanded={expanded} mode="down-up" size={14} color={theme.colors.textSecondary} />}
             <Text numberOfLines={1} style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{label}</Text>
         </Pressable>
     );
@@ -231,7 +234,9 @@ function RunCard({ run, focused, onOpenSession }: { run: SpecialistRun; focused:
                     ))}
                 </View>
             ) : null}
-            {details ? (
+            {/* The card's gap moves inside the fold, so closing ends exactly where the closed card is. */}
+            <SmoothCollapsible expanded={details} unmountWhenCollapsed style={{ marginTop: -12 }}>
+                <View style={{ paddingTop: 12 }}>
                 <View testID={`specialist-details-${run.id}`} style={{ gap: 10, padding: 12, borderRadius: uiRadius.control, backgroundColor: colors.subtle }}>
                     <FoldedText lines={8} color={theme.colors.text}>{run.inputPrompt}</FoldedText>
                     {run.contextSummary ? <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{run.contextSummary}</Text> : null}
@@ -244,7 +249,8 @@ function RunCard({ run, focused, onOpenSession }: { run: SpecialistRun; focused:
                         </View>
                     ))}
                 </View>
-            ) : null}
+                </View>
+            </SmoothCollapsible>
             {asking ? (
                 <View style={{ gap: 8 }}>
                     <MissionNotice tone="warning" icon="warning-outline">{t('lmc.specialists.cancelWarning')}</MissionNotice>
@@ -255,7 +261,7 @@ function RunCard({ run, focused, onOpenSession }: { run: SpecialistRun; focused:
                 </View>
             ) : (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -8, marginVertical: -4 }}>
-                    <TextAction testID={`specialist-details-toggle-${run.id}`} icon={details ? 'chevron-up' : 'chevron-down'} label={details ? t('lmc.liaison.showLess') : t('lmc.specialists.details')} onPress={() => setDetails(!details)} />
+                    <TextAction testID={`specialist-details-toggle-${run.id}`} expanded={details} label={details ? t('lmc.liaison.showLess') : t('lmc.specialists.details')} onPress={() => setDetails(!details)} />
                     {run.sessionId ? <TextAction testID={`specialist-session-${run.id}`} icon="chatbubble-outline" label={t('lmc.specialists.openSession')} onPress={() => openRunSession(run.sessionId!, onOpenSession)} /> : null}
                     {run.canCancel ? <TextAction testID={`specialist-cancel-${run.id}`} icon="stop-circle-outline" label={t('lmc.specialists.cancelRun')} onPress={() => setAsking(true)} /> : null}
                 </View>
@@ -285,6 +291,7 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
     const view = chosen ?? (pendingApprovalsCount > 0 ? 'ledger' : 'roster');
     // Opens on what waits, and stays there: an approval given later does not turn the page.
     React.useEffect(() => { if (loaded && chosen === null) setView(view); }, [loaded, chosen, view]);
+    const paneMotion = usePaneMotion(view, VIEWS);
     const [filter, setFilter] = React.useState<RunFilter>('all');
     const [specialistId, setSpecialistId] = React.useState<string | null>(null);
     const [focusId, setFocusId] = React.useState<string | null>(focusRunId ?? null);
@@ -338,6 +345,7 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
                     />
                     {view === 'roster' && canManage && specialists.length > 0 ? create('specialist-create') : null}
                 </View>
+                <View key={view} testID={`specialists-pane-${view}`} {...paneMotion} style={{ gap: 14 }}>
                 {view === 'ledger' ? (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                         {([['all', t('lmc.specialists.filterAll')], ['mine', t('lmc.specialists.filterMine')], ['running', t('lmc.specialists.statusRunning')], ['done', t('lmc.specialists.statusDone')]] as const).map(([key, label]) => {
@@ -374,6 +382,7 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
                         )
                     ) : shown.length === 0 ? <Empty icon={filter === 'mine' ? 'checkmark-done-outline' : 'receipt-outline'} title={filter === 'mine' ? t('lmc.specialists.emptyMine') : filter === 'all' && specialistId === null ? t('lmc.specialists.emptyLedger') : t('lmc.specialists.emptyFilter')} />
                         : shown.map((run) => <RunCard key={run.id} run={run} focused={run.id === focusId} onOpenSession={onOpenSession} />)}
+                </View>
             </ScrollView>
         </View>
     );

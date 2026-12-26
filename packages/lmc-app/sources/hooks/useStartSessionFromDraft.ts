@@ -101,6 +101,13 @@ function resolveOption<T extends { key: string }>(
     return options[0] ?? null;
 }
 
+export type StartSessionOptions = {
+    /** The caller shows the new session itself, so the screen stays where it is. */
+    skipNavigate?: boolean;
+    /** Called once the session exists, right before its first message goes out. */
+    onSessionCreated?: (sessionId: string) => void;
+};
+
 export function useStartSessionFromDraft() {
     const machines = useAllMachines({ includeOffline: true });
     const sessions = useSessions();
@@ -112,7 +119,7 @@ export function useStartSessionFromDraft() {
     const [phase, setPhase] = React.useState<NewSessionStartPhase | null>(null);
     const activeRunRef = React.useRef<StartRun | null>(null);
     const isMountedRef = React.useRef(true);
-    const startSessionRef = React.useRef<() => Promise<boolean>>(async () => false);
+    const startSessionRef = React.useRef<(options?: StartSessionOptions) => Promise<boolean>>(async () => false);
     React.useEffect(() => {
         // Set on the way in as well as cleared on the way out. An effect that
         // only clears is wrong for any setup/cleanup/setup cycle — Strict Mode
@@ -144,7 +151,7 @@ export function useStartSessionFromDraft() {
         if (isMountedRef.current) setPhase(null);
     }, []);
 
-    const startSession = React.useCallback(async (): Promise<boolean> => {
+    const startSession = React.useCallback(async (options?: StartSessionOptions): Promise<boolean> => {
         if (activeRunRef.current) return false;
 
         const draft = useNewSessionDraft.getState();
@@ -501,7 +508,8 @@ export function useStartSessionFromDraft() {
 
             draft.setInput('');
             draft.setAttachments([]);
-            navigateToSession(sessionId);
+            options?.onSessionCreated?.(sessionId);
+            if (!options?.skipNavigate) navigateToSession(sessionId);
             if (prompt || attachments.length > 0) {
                 // The session is ready at this point. Open it immediately and
                 // let the first message enqueue without keeping the user on Home

@@ -87,6 +87,11 @@ export function intelGroups(response: ExecutiveIntelResponse, sessionTitle: (id:
     return INTEL_SOURCES.map((source) => ({ source, rows: rows[source] })).filter((group) => group.rows.length > 0);
 }
 
+function intelQuestion(query: string): string {
+    const topic = query.trim();
+    return topic ? t('lmc.intel.askAboutQuery', { query: topic }) : t('lmc.intel.askLatest');
+}
+
 /** The question for a new chat, with the results as reference material and cut to a sensible length. */
 export function composeIntelAsk(query: string, groups: readonly IntelGroup[]): string {
     const lines: string[] = [];
@@ -102,8 +107,7 @@ export function composeIntelAsk(query: string, groups: readonly IntelGroup[]): s
             lines.push(...next);
         }
     }
-    const topic = query.trim();
-    return `${topic ? t('lmc.intel.askAboutQuery', { query: topic }) : t('lmc.intel.askLatest')}\n${t('lmc.intel.askNote')}\n${lines.join('\n')}`;
+    return `${intelQuestion(query)}\n${t('lmc.intel.askNote')}\n${lines.join('\n')}`;
 }
 
 /** This device's own name for a shared chat; the server never knows it, and a locked one is not told. */
@@ -236,7 +240,7 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
                 <View testID="intel-results" {...webData({ busy: searching ? 'true' : 'false' })} style={{ gap: 28, opacity: searching ? 0.55 : 1 }}>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                         <Text accessibilityLiveRegion="polite" style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{t('lmc.intel.results', { count: total })}</Text>
-                        <LoungeButton testID="intel-ask" kind="outline" size={36} icon="sparkles-outline" label={t('lmc.intel.ask')} busy={pending === 'intel'} disabled={searching || (pending !== null && pending !== 'intel')} onPress={() => void ask(composeIntelAsk(result?.query ?? topic, shown), 'intel')} />
+                        <LoungeButton testID="intel-ask" kind="outline" size={36} icon="sparkles-outline" label={t('lmc.intel.ask')} busy={pending === 'intel'} disabled={searching || (pending !== null && pending !== 'intel')} onPress={() => void ask(composeIntelAsk(result?.query ?? topic, shown), 'intel', { displayQuestion: intelQuestion(result?.query ?? topic) })} />
                     </View>
                     {shown.map((group) => (
                         <View key={group.source} testID={`intel-group-${group.source}`} style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 32 : 6, borderTopWidth: 1, borderTopColor: c.line, paddingTop: 16 }}>

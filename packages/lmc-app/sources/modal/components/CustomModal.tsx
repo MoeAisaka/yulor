@@ -1,4 +1,5 @@
 import React from 'react';
+import { Platform } from 'react-native';
 import { BaseModal } from './BaseModal';
 import { CustomModalConfig } from '../types';
 import { CommandPaletteModal } from '@/components/CommandPalette/CommandPaletteModal';
@@ -22,7 +23,7 @@ export function CustomModal({ config, stacked = false, onClose, onExitComplete }
     return (
         <BaseModal
             visible={!config.exiting}
-            onExitComplete={config.animateExit ? onExitComplete : undefined}
+            onExitComplete={(config.animateExit ?? Platform.OS === 'web') ? onExitComplete : undefined}
             onClose={onClose}
             closeOnBackdrop={config.dismissible !== false}
             closeOnRequestClose={config.dismissible !== false}
@@ -38,15 +39,10 @@ export function CustomModal({ config, stacked = false, onClose, onExitComplete }
 // Helper component to manage CommandPalette animation state
 function CommandPaletteWithAnimation({ config, onClose }: CustomModalProps) {
     const [isClosing, setIsClosing] = React.useState(false);
-    
-    const handleClose = React.useCallback(() => {
-        setIsClosing(true);
-        // Wait for animation to complete before unmounting
-        setTimeout(onClose, 200);
-    }, [onClose]);
-    
+    const handleClose = React.useCallback(() => setIsClosing(true), []);
+
     return (
-        <CommandPaletteModal visible={!isClosing} onClose={onClose}>
+        <CommandPaletteModal visible={!isClosing} onClose={handleClose} onExited={onClose}>
             <CommandPalette {...config.props} onClose={handleClose} />
         </CommandPaletteModal>
     );

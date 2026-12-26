@@ -50,6 +50,7 @@ vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: host('div') }));
 vi.mock('../resourceHub/native/ExecutiveDeck', () => ({ ExecutiveDeck: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-deck', 'data-total': deck.totalVisibleCount, 'data-width': width }) }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: host('section') }));
+vi.mock('./LoungeQuickAskOverlay', () => ({ LoungeQuickAskOverlay: () => React.createElement('div', { 'data-testid': 'quick-ask-overlay' }) }));
 vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: vi.fn(async () => true), pending: null }) }));
 
 import { BriefingReaderModal } from './BriefingReaderModal';

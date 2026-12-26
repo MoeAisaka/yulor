@@ -18,6 +18,7 @@ import { isHubWorkerWorking } from '@/utils/lmc/hubWorkerActivity';
 import { isChineseLanguage } from '@/text';
 import { UtilityDialog } from './UtilityDialog';
 import { showToast } from './Toast';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { lmcColors } from './lmcColors';
 import { resolveStopButtonRed, StopSquareGlyph } from './StopCircleSquareIcon';
 
@@ -243,12 +244,7 @@ export const HubWorkersDialog = React.memo(function HubWorkersDialog({
                             ]}
                         >
                             <View style={styles.archivedToggleLeft}>
-                                <View
-                                    {...(Platform.OS === 'web' ? ({ dataSet: { yulorDisclosure: 'chevron' } } as any) : {})}
-                                    style={{ transform: [{ rotate: showArchived ? '90deg' : '0deg' }] }}
-                                >
-                                    <Ionicons name="chevron-forward" size={14} color={theme.colors.textSecondary} />
-                                </View>
+                                <SmoothChevron expanded={showArchived} size={14} color={theme.colors.textSecondary} />
                                 <Text style={[styles.archivedToggleText, { color: theme.colors.textSecondary }]}>
                                     {isZh
                                         ? `已归档 · 可唤醒 (${archivedWorkers.length})`
@@ -259,15 +255,13 @@ export const HubWorkersDialog = React.memo(function HubWorkersDialog({
                                 {isZh ? (showArchived ? '收起' : '展开') : (showArchived ? 'Hide' : 'Show')}
                             </Text>
                         </Pressable>
-                        {showArchived && (
-                            <View
-                                testID="hub-workers-archived-list"
-                                {...(Platform.OS === 'web' ? ({ dataSet: { yulorDisclosure: 'content' } } as any) : {})}
-                                style={[styles.workerList, { borderColor: theme.colors.divider }]}
-                            >
-                                {archivedWorkers.map(renderWorkerRow)}
+                        <SmoothCollapsible expanded={showArchived} unmountWhenCollapsed style={{ marginTop: -8 }}>
+                            <View style={{ paddingTop: 8 }}>
+                                <View testID="hub-workers-archived-list" style={[styles.workerList, { borderColor: theme.colors.divider }]}>
+                                    {archivedWorkers.map(renderWorkerRow)}
+                                </View>
                             </View>
-                        )}
+                        </SmoothCollapsible>
                     </View>
                 )}
             </ScrollView>

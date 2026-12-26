@@ -5,7 +5,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Typography } from '@/constants/Typography';
+import { usePaneMotion } from '@/hooks/usePaneMotion';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { loadHubLibrary, useNativeHubStore, type HubResource } from '@/sync/apiNativeHub';
 import { getDateLocale, t } from '@/text';
@@ -28,6 +30,7 @@ import { HubReader } from './HubReader';
 import { HubTopics } from './HubTopics';
 
 type HubView = 'list' | 'wall' | 'topics';
+const VIEWS: readonly HubView[] = ['list', 'wall', 'topics'];
 /** Kept while the app is open, so coming back finds the page as it was left. */
 let lastView: HubView = 'list';
 let lastStage = true;
@@ -42,12 +45,13 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const { width, desktop } = useDesktopPane();
     const { library, error } = useNativeHubStore();
     const [view, setViewNow] = React.useState<HubView>(lastView);
+    const viewMotion = usePaneMotion(view, VIEWS);
     const [stageOpen, setStageNow] = React.useState(lastStage);
     const [filter, setFilter] = React.useState<HubFilter>(EVERYTHING);
     const [chosen, setChosen] = React.useState<string | null>(null);
     const [sheet, setSheet] = React.useState<string | null>(null);
     const [reading, setReading] = React.useState<{ id: string; from: HubRect | null; list: string[] } | null>(null);
-    const { ask } = useExecutiveAsk();
+    const { ask } = useExecutiveAsk({ mode: 'navigate' });
     const { busy: asking, askAbout } = useHubAsk(ask);
     React.useLayoutEffect(() => { installLoungeStyle(); installHubStyle(); }, []);
     React.useEffect(() => { void loadHubLibrary(); }, []);
@@ -131,7 +135,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
                     ) : null}
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 32 }}>
-                    <View style={{ width: column, minWidth: 0, paddingTop: view === 'topics' ? 24 : 4 }}>
+                    <View key={view} testID={`hub-pane-${view}`} {...viewMotion} style={{ width: column, minWidth: 0, paddingTop: view === 'topics' ? 24 : 4 }}>
                         {view === 'topics' ? <HubTopics topics={library.topics} resources={resources} roomy={roomy} onOpen={(item, list) => read(item, null, list)} />
                             : shown.length === 0 ? (
                                 <View testID="hub-empty" style={{ alignItems: 'center', gap: 10, paddingVertical: 80 }}>
@@ -270,13 +274,16 @@ function Quiet({ icon, label, onPress, pressed, testID }: { icon: keyof typeof I
 
 function Segments<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (value: T) => void }) {
     const c = useLoungePalette();
+    const thumb = useSlidingThumb(value, options.map(([, label]) => label).join('|'));
+    const surface = [{ borderRadius: 16, backgroundColor: c.dark ? 'rgba(255,255,255,0.16)' : c.paper }, c.dark ? null : webStyle({ boxShadow: '0 1px 3px rgba(24,24,27,.12)' })];
     return (
-        <View accessibilityRole="tablist" style={{ flexDirection: 'row', gap: 2, padding: 3, borderRadius: 19, backgroundColor: c.soft }}>
+        <View accessibilityRole="tablist" style={{ position: 'relative', flexDirection: 'row', gap: 2, padding: 3, borderRadius: 19, backgroundColor: c.soft }}>
+            <SlidingThumb testID="hub-view-thumb" state={thumb} style={[{ top: 3, height: 32 }, surface]} />
             {options.map(([key, label]) => {
                 const active = key === value;
                 return (
-                    <Pressable key={key} testID={`hub-view-${key}`} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => onChange(key)}
-                        style={[{ minWidth: 68, height: 32, borderRadius: 16, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? (c.dark ? 'rgba(255,255,255,0.16)' : c.paper) : 'transparent' }, active && !c.dark ? webStyle({ boxShadow: '0 1px 3px rgba(24,24,27,.12)' }) : null]}>
+                    <Pressable key={key} {...thumb.segmentProps(key)} testID={`hub-view-${key}`} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => onChange(key)}
+                        style={[{ minWidth: 68, height: 32, borderRadius: 16, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' }, active && !thumb.box ? surface : null]}>
                         <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: active ? c.ink : c.sub }}>{label}</Text>
                     </Pressable>
                 );

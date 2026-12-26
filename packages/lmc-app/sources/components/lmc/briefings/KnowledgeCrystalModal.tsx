@@ -35,8 +35,8 @@ export const KnowledgeCrystalModal = React.memo(function KnowledgeCrystalModal({
     };
     const askAbout = async () => {
         setAsking(true);
-        // Either a chat opens or the question waits on the new-chat page; both are behind this dialog.
-        await ask(composeCrystalAsk(item), `crystal-${item.id}`);
+        // Either the Quick Ask card opens or the question waits on the new-chat page; both are behind this dialog.
+        await ask(composeCrystalAsk(item), `crystal-${item.id}`, { displayQuestion: t('lmc.crystals.askQuestion', { title: item.title }) });
         onClose?.();
     };
     return (

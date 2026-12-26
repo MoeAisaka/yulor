@@ -194,12 +194,24 @@ function useTitleIcon(url: string | null) {
 }
 
 const SHIMMER_STYLE_ID = 'yulor-title-shimmer';
-/** One slow pass, then a long rest. Under reduced motion the gleam is gone and the words are plain ink. */
+/**
+ * One slow pass, then a long rest, and only transforms move. On a plaque a bar of light crosses the box. On bare words
+ * the light must stay inside the letters: a window slides over them while the brighter copy in it slides back
+ * by the same distance, so the copy never leaves its place and nothing is painted again.
+ * Gentle motion makes both slower and fainter. With motion off the light is gone and the words keep their ink.
+ */
 const SHIMMER_CSS = `@keyframes yulorTitleGleam{0%,55%{transform:translateX(-160%) skewX(-20deg)}90%,100%{transform:translateX(420%) skewX(-20deg)}}
-@keyframes yulorTitleInk{0%,55%{background-position:100% 0}90%,100%{background-position:0 0}}
+@keyframes yulorTitleWindow{0%,55%{transform:translateX(-100%)}90%,100%{transform:translateX(400%)}}
+@keyframes yulorTitleCopy{0%,55%{transform:translateX(25%)}90%,100%{transform:translateX(-100%)}}
 [data-yulor-title-gleam]{animation:yulorTitleGleam 6.5s ease-in-out infinite}
-[data-yulor-title-ink]{background-size:300% 100%;background-position:100% 0;background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent;animation:yulorTitleInk 6.5s ease-in-out infinite}
-@media (prefers-reduced-motion: reduce){[data-yulor-title-gleam]{animation:none;display:none}[data-yulor-title-ink]{animation:none}}`;
+[data-yulor-title-window]{animation:yulorTitleWindow 6.5s ease-in-out infinite;-webkit-mask-image:linear-gradient(90deg,transparent,#000 35%,#000 65%,transparent);mask-image:linear-gradient(90deg,transparent,#000 35%,#000 65%,transparent)}
+[data-yulor-title-copy]{animation:yulorTitleCopy 6.5s ease-in-out infinite}
+[data-yulor-title-copy-text]::before{content:attr(data-yulor-title-copy-text)}
+html[data-lmc-motion="gentle"] :is([data-yulor-title-gleam],[data-yulor-title-window],[data-yulor-title-copy]){animation-duration:11s}
+html[data-lmc-motion="gentle"] :is([data-yulor-title-gleam],[data-yulor-title-window]){opacity:.55}
+html[data-lmc-motion="off"] :is([data-yulor-title-gleam],[data-yulor-title-window]){display:none}
+html[data-lmc-motion="off"] [data-yulor-title-copy]{animation:none}
+@media (prefers-reduced-motion: reduce){[data-yulor-title-gleam],[data-yulor-title-window]{animation:none;display:none}[data-yulor-title-copy]{animation:none}}`;
 
 /** Adds the shimmer's keyframes to the page the first time a shimmering title mounts. */
 function useShimmerStyles(on: boolean) {
@@ -290,16 +302,36 @@ export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, la
         const words = !web
             ? { textShadowColor: colors.accent, textShadowRadius: 8, textShadowOffset: { width: 0, height: 0 } }
             : shimmer
-                // Clipped to the letters, a text shadow would cover them; the glow goes on the element instead.
-                ? {
-                    backgroundImage: `linear-gradient(110deg, ${colors.ink} 42%, color-mix(in srgb, ${colors.ink} 35%, ${colors.accent}) 50%, ${colors.ink} 58%)`,
-                    filter: `drop-shadow(0 0 5px color-mix(in srgb, ${colors.accent} 45%, transparent))`,
-                }
+                ? { textShadow: `0 0 10px color-mix(in srgb, ${colors.accent} 45%, transparent)` }
                 : effect === 'metallic'
                     ? { textShadow: `0 -1px 0 ${sheen.shade}, 0 1px 0 ${sheen.rim}, 0 0 14px color-mix(in srgb, ${colors.accent} 35%, transparent)` }
                     : effect === 'soft_glow'
                         ? { textShadow: `${scheme === 'dark' ? glow(65, 50) : glow(42, 30)}, 0 0 26px color-mix(in srgb, ${colors.accent} ${scheme === 'dark' ? 42 : 24}%, transparent)` }
                         : { textShadow: glow(60, 45) };
+        const font = {
+            ...(large ? { fontSize: 18, lineHeight: 26 } : { fontSize: 15, lineHeight: 22 }),
+            textAlign: 'center',
+            letterSpacing: 0.5,
+            ...Typography.default('semiBold'),
+        } as const;
+        const title = (
+            <Text
+                testID={testID}
+                numberOfLines={2}
+                {...(shimmer ? ({ dataSet: { yulorTitleInk: '' } } as object) : null)}
+                style={{
+                    ...font,
+                    flexShrink: 1,
+                    color: colors.ink,
+                    ...(web ? { padding: GLOW_ROOM, margin: -GLOW_ROOM } : null),
+                    // Inside its wrapper the text is wider than its parent by that room.
+                    ...(shimmer ? { maxWidth: 'none' as unknown as number } : null),
+                    ...(words as object),
+                }}
+            >
+                {label}
+            </Text>
+        );
         return (
             <View
                 testID={testID ? `${testID}-laurel` : undefined}
@@ -308,23 +340,19 @@ export const HonorTitleBadge = React.memo(function HonorTitleBadge({ titleId, la
             >
                 {spray('left')}
                 {iconSlot('left', LAUREL_ICON)}
-                <Text
-                    testID={testID}
-                    numberOfLines={2}
-                    {...(shimmer ? ({ dataSet: { yulorTitleInk: '' } } as object) : null)}
-                    style={{
-                        ...(large ? { fontSize: 18, lineHeight: 26 } : { fontSize: 15, lineHeight: 22 }),
-                        flexShrink: 1,
-                        textAlign: 'center',
-                        letterSpacing: 0.5,
-                        color: colors.ink,
-                        ...(web ? { padding: GLOW_ROOM, margin: -GLOW_ROOM } : null),
-                        ...(words as object),
-                        ...Typography.default('semiBold'),
-                    }}
-                >
-                    {label}
-                </Text>
+                {shimmer ? (
+                    <View style={{ position: 'relative', flexShrink: 1, minWidth: 0 }}>
+                        {title}
+                        <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'hidden' }}>
+                            <View {...({ dataSet: { yulorTitleWindow: '' }, 'aria-hidden': true } as object)} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, width: '25%', overflow: 'hidden' }}>
+                                <View {...({ dataSet: { yulorTitleCopy: '' } } as object)} style={{ width: '400%' }}>
+                                    {/* A pixel of slack on each side: a width rounded down must not break the line elsewhere. */}
+                                    <Text numberOfLines={2} {...({ dataSet: { yulorTitleCopyText: label } } as object)} style={{ ...font, color: colors.accent, marginHorizontal: -1, maxWidth: 'none' as unknown as number }} />
+                                </View>
+                            </View>
+                        </View>
+                    </View>
+                ) : title}
                 {iconSlot('right', LAUREL_ICON)}
                 {spray('right')}
             </View>

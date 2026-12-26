@@ -153,7 +153,9 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
             component: CommandPalette,
             props: {
                 commands,
-            }
+            },
+            // The palette plays its own way out.
+            animateExit: false,
         } as any);
     }, [commands, commandPaletteEnabled, isAuthenticated]);
 

@@ -77,7 +77,7 @@ export function useHubAsk(ask: ExecutiveAsk['ask']): { busy: string | null; askA
         setBusy(item.id);
         try {
             const context = await getHubAiContext(item.id);
-            return await ask(composeHubAsk(context, isChineseLanguage(getCurrentLanguage()), hubAddress(item)), `hub-${item.id}`);
+            return await ask(composeHubAsk(context, isChineseLanguage(getCurrentLanguage()), hubAddress(item)), `hub-${item.id}`, { displayQuestion: t('lmc.quickAsk.aboutResource', { name: context.name }) });
         } catch (error) {
             showToast(hubActionFailure(error), 'error');
             return false;

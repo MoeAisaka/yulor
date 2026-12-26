@@ -7,7 +7,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { turnErrorCopy, type TurnErrorNotice } from '@/utils/lmc/parseTurnErrorNotice';
-import { SmoothChevron } from './SmoothCollapsible';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 
 /**
  * Quiet muted-grey inline turn-failure notice matching the transcript's
@@ -56,10 +56,14 @@ export const TurnErrorCallout = React.memo(function TurnErrorCallout(props: {
                 ) : null}
                 <MessageCopyButton compact text={notice.raw} style={styles.copy} />
             </View>
-            {notice.detail && expanded ? (
-                <Text testID="turn-error-detail" selectable style={styles.detail}>
-                    {notice.detail}
-                </Text>
+            {notice.detail ? (
+                <SmoothCollapsible expanded={expanded} unmountWhenCollapsed style={{ marginTop: -4 }}>
+                    <View style={{ paddingTop: 4 }}>
+                        <Text testID="turn-error-detail" selectable style={styles.detail}>
+                            {notice.detail}
+                        </Text>
+                    </View>
+                </SmoothCollapsible>
             ) : null}
         </View>
     );

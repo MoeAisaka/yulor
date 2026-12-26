@@ -38,7 +38,7 @@ vi.mock('./markdown/MarkdownView', () => ({ MarkdownView: ({ markdown, savedFile
 vi.mock('./tools/ToolView', () => ({ ToolView: 'ToolView' }));
 vi.mock('./tools/views/FileView', () => ({ BubbleAttachments: 'BubbleAttachments' }));
 vi.mock('./lmc/InlineBrowserPreviewCard', () => ({ InlineBrowserPreviewCard: 'BrowserCard', useBrowserRun: () => null }));
-vi.mock('./lmc/SmoothCollapsible', () => ({ SmoothChevron: 'Chevron', SmoothCollapsible: 'Collapsible' }));
+vi.mock('./lmc/SmoothCollapsible', () => ({ SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null), SmoothChevron: 'SmoothChevron' }));
 vi.mock('./lmc/settings/settingsPrimitives', () => ({
     useSettingsTokens: () => ({ tones: { warning: { fg: '#b45309', bg: '#fffbeb' }, danger: { fg: '#dc2626', bg: '#fef2f2' } } }),
 }));

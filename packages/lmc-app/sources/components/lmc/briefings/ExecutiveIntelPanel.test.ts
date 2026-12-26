@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-    can: true, fetch: vi.fn(), push: vi.fn(), feedback: vi.fn(), crystal: vi.fn(), ask: vi.fn(async (_question: string, _key: string) => true),
+    can: true, fetch: vi.fn(), push: vi.fn(), feedback: vi.fn(), crystal: vi.fn(), ask: vi.fn(async (_question: string, _key: string, _options?: { displayQuestion?: string }) => true),
     sessions: { s1: { name: 'Shared plan' }, s2: { name: 'Private title' } } as Record<string, any>,
 }));
 const el = vi.hoisted(() => (tag: string) => ({ children, testID, onPress, accessibilityLabel, accessibilityState, disabled }: any) => {
@@ -149,8 +149,8 @@ describe('ExecutiveIntelPanel', () => {
         await type('plan');
         await wait(500);
         await press('intel-ask');
-        const [question, key] = state.ask.mock.calls[0];
-        expect(key).toBe('intel');
+        const [question, key, options] = state.ask.mock.calls[0];
+        expect([key, options]).toEqual(['intel', { displayQuestion: 'askAboutQuery:plan' }]);
         expect(question).toMatch(/^askAboutQuery:plan\naskNote\n/);
         expect(question).toContain('- Night check — Disk full — Bo · Ops · routineFailed · 2m');
     });

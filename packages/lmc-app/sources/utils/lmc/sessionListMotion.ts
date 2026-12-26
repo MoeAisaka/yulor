@@ -6,7 +6,7 @@ const ROW = '[data-lmc-session-row]';
 
 export type RowPositions = Map<string, number>;
 
-function motionIsOff(): boolean {
+export function motionIsOff(): boolean {
     return document.documentElement.dataset.lmcMotion === 'off'
         || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 }

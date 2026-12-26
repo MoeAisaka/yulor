@@ -33,16 +33,10 @@ export function WikiDialog({ onClose, initialArticleId }: { onClose?: () => void
     React.useEffect(() => {
         mounted.current = true;
         if (!panelModule) load();
-        return () => {
-            mounted.current = false;
-            activeWikiModalId = null;
-        };
+        return () => { mounted.current = false; };
     }, [load]);
 
-    const close = React.useCallback(() => {
-        activeWikiModalId = null;
-        onClose?.();
-    }, [onClose]);
+    const close = React.useCallback(() => { onClose?.(); }, [onClose]);
 
     return (
         <UtilityDialog
@@ -70,10 +64,8 @@ export function WikiDialog({ onClose, initialArticleId }: { onClose?: () => void
 
 /** Opens the guide, optionally at one article. */
 export function openWiki(initialArticleId?: string) {
-    if (activeWikiModalId) {
-        Modal.hide(activeWikiModalId);
-        activeWikiModalId = null;
-    }
+    // Never cleared by the dialog itself: an old one unmounts after the new one has its id.
+    if (activeWikiModalId) Modal.hide(activeWikiModalId);
     activeWikiModalId = Modal.show({
         component: WikiDialog,
         props: { initialArticleId },

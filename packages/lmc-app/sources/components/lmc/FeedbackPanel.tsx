@@ -4,7 +4,7 @@ import { CommunityAuthorHero, CommunityCommentThread } from './community/Communi
 import { CommunityMarkdown } from './community/CommunityMarkdown';
 import { stripMarkdownExcerpt } from './community/communityMarkdownExcerpt';
 import { communityCopy } from './community/communityCopy';
-import { COMMUNITY_LAYOUT, CommunityCard, CommunityHeader, CommunitySortControl, CommunityVotePill, useFeedbackAttachmentUrl } from './community/CommunityChrome';
+import { COMMUNITY_LAYOUT, CommunityCard, CommunityHeader, CommunitySortControl, CommunityVotePill, MarkdownModeTabs, useFeedbackAttachmentUrl } from './community/CommunityChrome';
 
 export { useFeedbackAttachmentUrl };
 import { useMemberHonor } from '@/sync/useMemberHonors';
@@ -950,26 +950,7 @@ export function FeedbackComposer({ editing = null, onCreated, onSaved, onStale, 
                 />
                 <View style={styles.markdownToolbar}>
                     <Text style={styles.metaText}>{copy.markdownHint}</Text>
-                    <View style={styles.markdownTabs}>
-                        <Pressable
-                            testID="feedback-composer-tab-edit"
-                            accessibilityRole="tab"
-                            accessibilityState={{ selected: !previewing }}
-                            onPress={() => setPreviewing(false)}
-                            style={[styles.markdownTab, { backgroundColor: !previewing ? colors.rowSelected : 'transparent', borderColor: !previewing ? colors.border : 'transparent' }]}
-                        >
-                            <Text style={[styles.markdownTabText, { color: !previewing ? theme.colors.text : theme.colors.textSecondary }]}>{copy.editTab}</Text>
-                        </Pressable>
-                        <Pressable
-                            testID="feedback-composer-tab-preview"
-                            accessibilityRole="tab"
-                            accessibilityState={{ selected: previewing }}
-                            onPress={() => setPreviewing(true)}
-                            style={[styles.markdownTab, { backgroundColor: previewing ? colors.rowSelected : 'transparent', borderColor: previewing ? colors.border : 'transparent' }]}
-                        >
-                            <Text style={[styles.markdownTabText, { color: previewing ? theme.colors.text : theme.colors.textSecondary }]}>{copy.previewTab}</Text>
-                        </Pressable>
-                    </View>
+                    <MarkdownModeTabs testID="feedback-composer-tab" previewing={previewing} onChange={setPreviewing} editLabel={copy.editTab} previewLabel={copy.previewTab} />
                 </View>
                 {previewing ? (
                     <View testID="feedback-composer-preview" style={[styles.markdownPreview, { borderColor: colors.border, backgroundColor: colors.subtle }]}>
@@ -1122,9 +1103,6 @@ const styles = StyleSheet.create((theme) => ({
     commentInput: { minHeight: 64, textAlignVertical: 'top' },
     descriptionInput: { minHeight: 120, textAlignVertical: 'top' },
     markdownToolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    markdownTabs: { flexDirection: 'row', gap: 4 },
-    markdownTab: { paddingHorizontal: 10, minHeight: 26, borderRadius: 8, borderWidth: 1, justifyContent: 'center' },
-    markdownTabText: { fontSize: 12, fontWeight: '600' },
     markdownPreview: { minHeight: 120, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1 },
     deleteButton: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', minHeight: 32, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8 },
     itemActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 16 },

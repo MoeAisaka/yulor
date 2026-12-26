@@ -550,3 +550,39 @@ export function CommunityCard({ testID, pressTestID, selected, onPress, title, e
         </View>
     );
 }
+
+/** Writing or preview, above a Markdown field: two tabs on one shared thumb. */
+export function MarkdownModeTabs({ testID, previewing, onChange, editLabel, previewLabel }: {
+    testID: string;
+    previewing: boolean;
+    onChange: (previewing: boolean) => void;
+    editLabel: string;
+    previewLabel: string;
+}) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const value = previewing ? 'preview' : 'edit';
+    const thumb = useSlidingThumb(value, `${editLabel}|${previewLabel}`);
+    const surface = { backgroundColor: colors.rowSelected, borderColor: colors.border };
+    return (
+        <View accessibilityRole="tablist" style={{ position: 'relative', flexDirection: 'row', gap: 4 }}>
+            <SlidingThumb testID={`${testID}-thumb`} state={thumb} style={[{ top: 0, bottom: 0, borderRadius: 8, borderWidth: 1 }, surface]} />
+            {([['edit', editLabel], ['preview', previewLabel]] as const).map(([key, label]) => {
+                const active = key === value;
+                return (
+                    <Pressable
+                        key={key}
+                        {...thumb.segmentProps(key)}
+                        testID={`${testID}-${key}`}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected: active }}
+                        onPress={() => onChange(key === 'preview')}
+                        style={[{ paddingHorizontal: 10, minHeight: 26, borderRadius: 8, borderWidth: 1, borderColor: 'transparent', justifyContent: 'center' }, active && !thumb.box ? surface : null]}
+                    >
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: active ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{label}</Text>
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
+}

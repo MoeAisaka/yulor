@@ -20,6 +20,7 @@ import { lmcColors } from '../lmcColors';
 import { FloatingBlurShell } from './MarketplaceDialogShell';
 import { DialogButton, FieldInput, Notice, VersionPill } from './MarketplaceEditOverlay';
 import { describeCredentialEffect, describeMcp, describeVersionChanges, editNeedsReview, hasVersionHistory, isFunctionalChange } from './marketplaceVersions';
+import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 
 type HistoryState =
     | { status: 'loading' | 'missing' | 'error'; data: null }
@@ -139,7 +140,7 @@ function VersionRow({ entry, current, currentVersion, last, canRestore, review, 
                         style={{ flexDirection: 'row', alignItems: 'center', gap: 4, height: 28, paddingHorizontal: uiSpace.sm, marginLeft: -uiSpace.sm, borderRadius: uiRadius.tag }}
                     >
                         <Text style={{ ...uiFont.caption, color: colors.brandInk, ...Typography.default('semiBold') }}>{open ? (zh ? '收起内容' : 'Hide content') : (zh ? '查看内容' : 'Show content')}</Text>
-                        <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={13} color={colors.brandInk} />
+                        <SmoothChevron expanded={open} mode="down-up" size={13} color={colors.brandInk} />
                     </Pressable>
                     {canRestore && !isCurrent && !same && !confirming ? (
                         <Pressable
@@ -153,7 +154,9 @@ function VersionRow({ entry, current, currentVersion, last, canRestore, review, 
                         </Pressable>
                     ) : null}
                 </View>
-                {open ? <SnapshotPreview testID={`marketplace-version-content-${version}`} snapshot={entry.snapshot} zh={zh} /> : null}
+                <SmoothCollapsible expanded={open} unmountWhenCollapsed style={{ marginTop: -4 }}>
+                    <View style={{ paddingTop: 4 }}><SnapshotPreview testID={`marketplace-version-content-${version}`} snapshot={entry.snapshot} zh={zh} /></View>
+                </SmoothCollapsible>
                 {confirming ? (
                     <View ref={confirmRef} testID={`marketplace-version-confirm-${version}`} style={{ gap: 10, padding: uiSpace.md, borderRadius: uiRadius.control, borderWidth: 1, borderColor: theme.colors.divider }}>
                         <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default() }}>

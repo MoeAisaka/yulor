@@ -5,6 +5,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { uiSettingsFont, uiSpace, uiStableGutter } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
+import { usePaneMotion } from '@/hooks/usePaneMotion';
 import {
     isCustomAvatarFrameId,
     isIllustratedShopBubbleId,
@@ -25,6 +26,7 @@ import {
 } from '@/sync/apiHonors';
 import { purchasePointsShopItem, refreshMyHonors, saveMyHonorCosmetics, useHonorDirectory } from '@/sync/useMemberHonors';
 import { SEASONAL_SKIN_CATALOG, type SeasonalSkinPreference } from '@/utils/lmc/seasonalSkin';
+import { playListSwap } from '@/utils/lmc/sessionListMotion';
 import { HonorBadgePill, HonorBadgeTile } from '../honors/HonorBadgePill';
 import { honorCopy, honorZh, type HonorCopy } from '../honors/honorCopy';
 import { HonorTitleBadge } from '../honors/HonorTitleBadge';
@@ -83,6 +85,8 @@ export function CommunityFeaturesPane({ initialTab = 'wardrobe', showAdminTab = 
     ];
     const tab = tabs.some((item) => item.value === requested) ? requested : 'wardrobe';
 
+    const paneMotion = usePaneMotion(tab, tabs.map((item) => item.value));
+
     const run = React.useCallback(async (action: () => Promise<unknown>) => {
         setFailed(null);
         try {
@@ -113,6 +117,7 @@ export function CommunityFeaturesPane({ initialTab = 'wardrobe', showAdminTab = 
                 {tabs.length > 1 ? (
                     <SettingsSegmentedControl testID="community-tabs" testIDPrefix="community-tab" role="tab" scrollable value={tab} options={tabs} onChange={setTab} />
                 ) : null}
+                <View key={tab} testID={`community-pane-${tab}`} {...paneMotion} style={{ gap: uiSpace.lg }}>
                 {tab === 'wardrobe' ? (
                     <Wardrobe myHonors={myHonors} holiday={holiday} save={save} copy={copy} zh={zh} width={width} />
                 ) : null}
@@ -122,6 +127,7 @@ export function CommunityFeaturesPane({ initialTab = 'wardrobe', showAdminTab = 
                 {tab === 'badges' && myHonors ? <BadgeShowcase myHonors={myHonors} save={save} copy={copy} zh={zh} width={width} /> : null}
                 {tab === 'shop' && myHonors ? <PointsShop myHonors={myHonors} run={run} save={save} copy={copy} zh={zh} width={width} /> : null}
                 {tab === 'admin' ? <AdminSpecialMedalsSection><AdminCustomShopSection /></AdminSpecialMedalsSection> : null}
+                </View>
                 <View style={{ height: tokens.radius.card }} />
             </View>
         </ScrollView>
@@ -594,6 +600,14 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
     const [busy, setBusy] = React.useState<string | null>(null);
     const own = useOwnTierAvatar();
     const { wallet, cosmetics } = myHonors;
+    // Replayed in place: a remount would drop a personal card that is being filled in.
+    const goods = React.useRef<View>(null);
+    const lastFilter = React.useRef(filter);
+    React.useLayoutEffect(() => {
+        if (lastFilter.current === filter) return;
+        lastFilter.current = filter;
+        if (Platform.OS === 'web') playListSwap(goods.current as unknown as HTMLElement | null);
+    }, [filter]);
     // The workshop shelf is what members made: every kind, and none of the personal one-off cards.
     const workshop = filter === 'workshop';
     const personal = PERSONAL_KINDS.filter((kind) => filter === 'all' || filter === kind);
@@ -656,6 +670,7 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                     { value: 'workshop', label: copy.shopWorkshop },
                 ]}
             />
+            <View ref={goods} testID="community-shop-goods" style={{ gap: uiSpace.md }}>
             {workshop ? <MyWorkshopPanel myHonors={myHonors} copy={copy} zh={zh} run={run} avatar={{ name: own.fallbackInitial, avatarUrl: own.avatarUrl }} /> : null}
             <PersonalCustomShop kinds={personal} width={width} myHonors={myHonors} zh={zh} run={run} save={save} avatar={{ name: own.fallbackInitial, avatarUrl: own.avatarUrl }} />
             <View testID="community-shop-items" style={{ gap: uiSpace.lg }}>
@@ -681,6 +696,7 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                         </Grid>
                     </View>
                 ))}
+            </View>
             </View>
         </View>
     );

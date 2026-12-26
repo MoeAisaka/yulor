@@ -1,15 +1,17 @@
 import * as React from 'react';
-import { Image, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
+import { Image, Platform, ScrollView, TextInput, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { openImagePreview } from '@/components/ImagePreviewModal';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { SlidingRowThumb, SlidingThumb, useSlidingRowThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { lmcColors, uiFont, uiHeight, uiRadius, uiSpace, uiStableGutter, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { useNewSessionDraft } from '@/hooks/useNewSessionDraft';
+import { paneMotionAllowed, usePaneMotion } from '@/hooks/usePaneMotion';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useMarketplaceStore, type MarketplaceItemView } from '@/sync/apiMarketplace';
 import { storage } from '@/sync/storage';
@@ -665,6 +667,7 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
     const [open, setOpen] = React.useState<Record<string, boolean>>({});
     const scrollRef = React.useRef<ScrollView>(null);
     const jumped = React.useRef(false);
+    const spot = React.useRef<{ card?: number; fold?: number }>({});
     const chipsRef = React.useRef<ScrollView>(null);
 
     const activeSessionInfo = React.useMemo(() => {
@@ -701,7 +704,13 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
     const label = (text: WikiText) => (zh ? text.zh : text.en);
 
     const chipX = React.useRef<Partial<Record<Section, number>>>({});
-    const revealChip = (key: Section) => chipsRef.current?.scrollTo({ x: Math.max(0, (chipX.current[key] ?? 0) - 40), animated: chosen !== null });
+    const revealChip = (key: Section, animated = Platform.OS !== 'web' || paneMotionAllowed()) => chipsRef.current?.scrollTo({ x: Math.max(0, (chipX.current[key] ?? 0) - 40), animated });
+    const pane = searching ? 'search' : section;
+    const paneMotion = usePaneMotion<string>(pane, sections.map(({ key }) => key));
+    const activeTab = searching ? null : section;
+    const rowThumb = useSlidingRowThumb(wide ? activeTab : null);
+    const chipThumb = useSlidingThumb(wide ? null : activeTab, sections.map(({ key }) => key).join('|'));
+    const thumbed = wide ? rowThumb.spot !== null : chipThumb.box !== null;
 
     const choose = (next: Section) => {
         setChosen(next);
@@ -785,6 +794,13 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
             ) : null}
         </View>
     );
+    const chipProps = (key: Section, active: boolean) => {
+        const { ref, onLayout } = chipThumb.segmentProps(key);
+        return {
+            ref,
+            onLayout: (event: LayoutChangeEvent) => { onLayout(event); chipX.current[key] = event.nativeEvent.layout.x; if (active) revealChip(key, false); },
+        };
+    };
     const tabs = sections.map(({ key, label: text, count }) => {
         const active = !searching && key === section;
         const ink = active ? theme.colors.text : theme.colors.textSecondary;
@@ -796,9 +812,9 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
                 accessibilityLabel={label(text)}
                 accessibilityState={{ selected: active }}
                 aria-selected={active}
-                onLayout={wide ? undefined : (event) => { chipX.current[key] = event.nativeEvent.layout.x; if (active) revealChip(key); }}
+                {...(wide ? { ref: rowThumb.rowRef(key) } : chipProps(key, active))}
                 onPress={() => choose(key)}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, height: wide ? 36 : uiHeight.md, paddingHorizontal: wide ? 10 : uiSpace.md, borderRadius: uiRadius.control, backgroundColor: active ? colors.rowSelected : 'transparent' }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, height: wide ? 36 : uiHeight.md, paddingHorizontal: wide ? 10 : uiSpace.md, borderRadius: uiRadius.control, zIndex: 1, backgroundColor: active && !thumbed ? colors.rowSelected : 'transparent' }}
             >
                 {wide ? <Ionicons name={CATEGORY_ICONS[key]} size={16} color={active ? colors.brandInk : theme.colors.textSecondary} /> : null}
                 <StableTabLabel label={label(text)} active={active} color={ink} style={uiFont.bodySm} align={wide ? 'flex-start' : 'center'} />
@@ -808,6 +824,15 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
     });
 
     const current = sections.find(({ key }) => key === section)!;
+    const inset = wide ? uiSpace.xl : uiSpace.md;
+    // Goes once to the article the guide was opened for. One in the fold is measured from the fold's own top.
+    const land = (known: { card?: number; fold?: number }) => {
+        if (jumped.current) return;
+        const { card: y, fold } = Object.assign(spot.current, known);
+        if (y === undefined || fold === undefined) return;
+        jumped.current = true;
+        scrollRef.current?.scrollTo({ y: Math.max(0, inset + fold + y - uiSpace.md), animated: false });
+    };
     const card = (article: WikiArticle) => (
         <ArticleCard
             key={article.id}
@@ -818,11 +843,7 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
             expanded={wide || (open[article.id] ?? article.id === initial?.id)}
             onToggle={wide ? undefined : () => setOpen((state) => ({ ...state, [article.id]: !(state[article.id] ?? article.id === initial?.id) }))}
             onAction={jump}
-            onLayoutY={article.id === initial?.id ? (y) => {
-                if (jumped.current) return;
-                jumped.current = true;
-                scrollRef.current?.scrollTo({ y: Math.max(0, y - uiSpace.md), animated: false });
-            } : undefined}
+            onLayoutY={article.id === initial?.id ? (y) => land({ card: y, ...(folded.includes(article) ? {} : { fold: 0 }) }) : undefined}
         />
     );
     const groupLabel = (text: string) => <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{text}</Text>;
@@ -831,12 +852,18 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
             {wide ? (
                 <View style={{ width: 228, flexShrink: 0, padding: uiSpace.md, gap: uiSpace.md, borderRightWidth: 1, borderColor: theme.colors.divider }}>
                     {search}
-                    <View accessibilityRole="tablist" style={{ gap: 2 }}>{tabs}</View>
+                    <View accessibilityRole="tablist" style={{ position: 'relative', gap: 2 }}>
+                        <SlidingRowThumb testID="wiki-category-thumb" state={rowThumb} style={{ borderRadius: uiRadius.control, backgroundColor: colors.rowSelected }} />
+                        {tabs}
+                    </View>
                 </View>
             ) : (
                 <View style={{ flexShrink: 0, gap: uiSpace.sm, paddingTop: uiSpace.md, paddingBottom: uiSpace.sm, borderBottomWidth: 1, borderColor: theme.colors.divider }}>
                     <View style={{ paddingHorizontal: uiSpace.md }}>{search}</View>
-                    <ScrollView ref={chipsRef} horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" accessibilityRole="tablist" style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 4, paddingHorizontal: uiSpace.md }}>{tabs}</ScrollView>
+                    <ScrollView ref={chipsRef} horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" accessibilityRole="tablist" style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 4, paddingHorizontal: uiSpace.md }}>
+                        <SlidingThumb testID="wiki-category-thumb" state={chipThumb} style={{ top: 0, height: uiHeight.md, borderRadius: uiRadius.control, backgroundColor: colors.rowSelected }} />
+                        {tabs}
+                    </ScrollView>
                 </View>
             )}
             <ScrollView
@@ -844,8 +871,9 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
                 testID="wiki-content"
                 keyboardShouldPersistTaps="handled"
                 style={[{ flex: 1, minWidth: 0, minHeight: 0 }, Platform.OS === 'web' && uiStableGutter]}
-                contentContainerStyle={{ gap: uiSpace.md, padding: wide ? uiSpace.xl : uiSpace.md, paddingBottom: uiSpace.xl }}
+                contentContainerStyle={{ padding: inset, paddingBottom: uiSpace.xl }}
             >
+                <View key={pane} testID={`wiki-pane-${pane}`} {...paneMotion} style={{ gap: uiSpace.md }}>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: uiSpace.sm, minHeight: uiHeight.md }}>
                     <Text accessibilityRole="header" style={{ ...uiFont.title, color: theme.colors.text, ...Typography.default('semiBold') }}>
                         {searching ? (zh ? `找到 ${main.length} 篇` : `${main.length} ${main.length === 1 ? 'result' : 'results'}`) : label(current.label)}
@@ -890,7 +918,13 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
                         <SmoothChevron expanded={unfold} mode="forward-down" size={16} color={theme.colors.textSecondary} />
                     </Pressable>
                 ) : null}
-                {unfold ? folded.map(card) : null}
+                {folded.length > 0 ? (
+                    <View onLayout={(event) => land({ fold: event.nativeEvent.layout.y })} style={{ marginTop: -uiSpace.md }}>
+                        <SmoothCollapsible expanded={unfold} unmountWhenCollapsed>
+                            <View style={{ gap: uiSpace.md, paddingTop: uiSpace.md }}>{folded.map(card)}</View>
+                        </SmoothCollapsible>
+                    </View>
+                ) : null}
                 {searching && main.length > 0 ? (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: uiSpace.sm, padding: uiSpace.md, borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>
                         <Text style={{ flex: 1, minWidth: 180, ...uiFont.bodySm, color: theme.colors.textSecondary, ...Typography.default() }}>
@@ -915,6 +949,7 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
                         />
                     </View>
                 ) : null}
+                </View>
             </ScrollView>
         </View>
     );

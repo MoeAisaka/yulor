@@ -1,9 +1,14 @@
 /** Movement of the resource center: transforms and opacity only, and none of it when motion is off. */
+import * as React from 'react';
 import { motionAllowed } from '../../briefings/loungeMotion';
 import { morphStart } from './hubModel';
 
 const EASE = 'cubic-bezier(.22,.8,.24,1)';
 const on = (name: string) => `[data-lmc-hub-${name}]`;
+/** Set on whatever is on its way out, or on what holds it. */
+const LEAVING = on('leaving');
+export const HUB_EXIT_MS = 200;
+export const HUB_PANEL_EXIT_MS = 140;
 export const HUB_CSS = `
 ${on('board')}{transform:perspective(1500px) rotateY(-15deg) rotateX(2deg);transform-origin:50% 60%;transition:transform 560ms ${EASE}}
 ${on('shade')}{transition:opacity 420ms ease-out}
@@ -21,6 +26,16 @@ ${on('panel')}{animation:lmc-hub-panel 260ms ${EASE} backwards}
 ${on('sheet')}{animation:lmc-hub-sheet 360ms ${EASE} backwards}
 @keyframes lmc-hub-fade{from{opacity:0}}
 ${on('fade')}{animation:lmc-hub-fade 220ms ease-out backwards}
+@keyframes lmc-hub-sheet-out{to{transform:translate3d(0,100%,0)}}
+@keyframes lmc-hub-page-out{to{opacity:0;transform:translate3d(0,16px,0)}}
+@keyframes lmc-hub-panel-out{to{opacity:0;transform:translate3d(0,8px,0) scale(.98)}}
+@keyframes lmc-hub-fade-out{to{opacity:0}}
+${LEAVING}{pointer-events:none}
+${LEAVING} *{pointer-events:none!important}
+${LEAVING} ${on('sheet')}{animation:lmc-hub-sheet-out ${HUB_EXIT_MS}ms cubic-bezier(.4,0,1,1) forwards}
+${LEAVING} ${on('reader')}{animation:lmc-hub-page-out ${HUB_EXIT_MS}ms cubic-bezier(.4,0,1,1) forwards}
+${LEAVING} :is(${on('fade')},${on('dock')},${on('fold')}){animation:lmc-hub-fade-out ${HUB_EXIT_MS}ms ease-in forwards}
+${LEAVING} ${on('panel')},${on('panel')}${LEAVING}{animation:lmc-hub-panel-out ${HUB_PANEL_EXIT_MS}ms cubic-bezier(.4,0,1,1) forwards}
 @media(hover:hover){
 ${on('vitrine')}:hover ${on('board')}{transform:perspective(1500px) scale(1.05)}
 ${on('vitrine')}:hover ${on('shade')}{opacity:0}
@@ -29,8 +44,11 @@ ${on('vitrine')}:hover ${on('cue')}{opacity:1;transform:none}
 ${on('vitrine')}:focus-within ${on('cue')}{opacity:1;transform:none}
 @media(hover:none){${on('cue')}{opacity:1;transform:none}}
 html[data-lmc-motion="gentle"] ${on('vitrine')}:hover ${on('board')}{transform:perspective(1500px) rotateY(-9deg) scale(1.02)}
-html[data-lmc-motion="off"] :is(${['board', 'shade', 'cue', 'page', 'dock', 'fold', 'panel', 'sheet', 'fade'].map(on).join(',')}){transition:none!important;animation:none!important}
-@media(prefers-reduced-motion:reduce){:is(${['board', 'shade', 'cue', 'page', 'dock', 'fold', 'panel', 'sheet', 'fade'].map(on).join(',')}){transition:none!important;animation:none!important}}
+html[data-lmc-motion="gentle"] :is(${on('sheet')},${on('panel')}){animation-name:lmc-hub-fade;animation-duration:140ms}
+html[data-lmc-motion="gentle"] :is(${on('board')},${on('cue')},${on('dock')},${on('fold')}){transition-duration:140ms}
+html[data-lmc-motion="gentle"] ${LEAVING} :is(${on('sheet')},${on('reader')},${on('panel')}),html[data-lmc-motion="gentle"] ${on('panel')}${LEAVING}{animation-name:lmc-hub-fade-out}
+html[data-lmc-motion="off"] :is(${['board', 'shade', 'cue', 'page', 'dock', 'fold', 'drop', 'panel', 'sheet', 'fade', 'reader'].map(on).join(',')}){transition:none!important;animation:none!important}
+@media(prefers-reduced-motion:reduce){:is(${['board', 'shade', 'cue', 'page', 'dock', 'fold', 'drop', 'panel', 'sheet', 'fade', 'reader'].map(on).join(',')}){transition:none!important;animation:none!important}}
 `;
 
 export function installHubStyle(): void {
@@ -51,7 +69,27 @@ export function rectOf(node: unknown): HubRect | null {
 export function morphFrom(node: unknown, from: HubRect | null | undefined): void {
     const element = node as HTMLElement | null;
     if (!element?.animate || !motionAllowed()) return;
+    if (document.documentElement.dataset.lmcMotion === 'gentle') {
+        element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
+        return;
+    }
     const start = from ? morphStart(from, window.innerWidth, window.innerHeight) : null;
     if (start) element.animate([{ ...start, transformOrigin: '0 0' }, { transform: 'none', clipPath: 'inset(0 0 0 0 round 0)', transformOrigin: '0 0' }], { duration: 440, easing: EASE });
     else element.animate([{ opacity: 0, transform: 'translate3d(0,16px,0)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: EASE });
+}
+
+/** Lets a layer play its way out before whoever holds it takes it away. At once when nothing may move. */
+export function useHubExit(onClose: () => void): { leaving: boolean; leave: () => void } {
+    const [leaving, setLeaving] = React.useState(false);
+    const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const latest = React.useRef(onClose);
+    latest.current = onClose;
+    React.useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+    const leave = React.useCallback(() => {
+        if (timer.current) return;
+        if (!motionAllowed()) { latest.current(); return; }
+        setLeaving(true);
+        timer.current = setTimeout(() => latest.current(), HUB_EXIT_MS);
+    }, []);
+    return { leaving, leave };
 }

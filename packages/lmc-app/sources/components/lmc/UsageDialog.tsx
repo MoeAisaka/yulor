@@ -9,14 +9,7 @@ import { t } from '@/text';
 let activeUsageModalId: string | null = null;
 
 export function UsageDialog({ onClose }: { onClose?: () => void }) {
-    const handleClose = React.useCallback(() => {
-        activeUsageModalId = null;
-        onClose?.();
-    }, [onClose]);
-
-    React.useEffect(() => () => {
-        activeUsageModalId = null;
-    }, []);
+    const handleClose = React.useCallback(() => { onClose?.(); }, [onClose]);
 
     if (getAdminSharingOverviewSnapshot().accountRole === 'member') {
         return null;
@@ -33,10 +26,9 @@ export function openUsage() {
     if (getAdminSharingOverviewSnapshot().accountRole === 'member') {
         return;
     }
-    if (activeUsageModalId) {
-        Modal.hide(activeUsageModalId);
-        activeUsageModalId = null;
-    }
+    // Hiding one that is already closed does nothing. The id is never cleared by the dialog itself:
+    // the old one unmounts after the new one has its id.
+    if (activeUsageModalId) Modal.hide(activeUsageModalId);
     activeUsageModalId = Modal.show({
         component: UsageDialog,
         props: {},

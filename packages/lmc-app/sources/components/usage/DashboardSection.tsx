@@ -4,6 +4,7 @@ import { Platform, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 
 /** A short, always-visible summary with optional secondary detail. */
 export function DashboardSection({ title, summary, children, initiallyOpen = false, testID }: {
@@ -21,6 +22,6 @@ export function DashboardSection({ title, summary, children, initiallyOpen = fal
             </View>
             <DashboardChevron expanded={open} color={theme.colors.textSecondary} />
         </Pressable>
-        {open && <View nativeID={id} {...(Platform.OS === 'web' ? { dataSet: { 'yulor-disclosure': 'content' } } : {})} style={{ borderTopWidth: 1, borderColor: theme.colors.divider, padding: 12, gap: 12 }}>{children}</View>}
+        <SmoothCollapsible expanded={open} unmountWhenCollapsed><View nativeID={id} style={{ borderTopWidth: 1, borderColor: theme.colors.divider, padding: 12, gap: 12 }}>{children}</View></SmoothCollapsible>
     </DashboardCard>;
 }

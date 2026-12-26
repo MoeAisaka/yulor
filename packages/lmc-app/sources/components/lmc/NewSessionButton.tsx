@@ -6,6 +6,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { canOpenInNewTab, isNewTabGesture, NEW_SESSION_PATH, openInNewTab } from '@/utils/lmc/openInNewTab';
 import { lmcPopoverSurface } from './elevation';
+import { popoverMotionDataSet, usePopoverPresence } from './PopoverPresence';
 import { t } from '@/text';
 
 const MENU_WIDTH = 216;
@@ -19,6 +20,10 @@ export function NewSessionButton({ onPress, style, children }: {
     const { theme } = useUnistyles();
     const { width } = useWindowDimensions();
     const [menu, setMenu] = React.useState<{ x: number; y: number } | null>(null);
+    const { mounted, phase } = usePopoverPresence(menu !== null);
+    const lastPoint = React.useRef({ x: 0, y: 0 });
+    if (menu) lastPoint.current = menu;
+    const at = lastPoint.current;
     const tabs = canOpenInNewTab();
     const webProps = tabs ? {
         onContextMenu: (event: any) => {
@@ -53,7 +58,7 @@ export function NewSessionButton({ onPress, style, children }: {
             >
                 {children}
             </Pressable>
-            {menu ? (
+            {menu || mounted ? (
                 <RNModal visible transparent animationType="none" onRequestClose={() => setMenu(null)}>
                     <Pressable
                         testID="new-session-menu-backdrop"
@@ -65,8 +70,10 @@ export function NewSessionButton({ onPress, style, children }: {
                     />
                     <View
                         accessibilityRole="menu"
+                        {...popoverMotionDataSet(phase, 'top-left')}
+                        pointerEvents={menu ? 'auto' : 'none'}
                         style={[
-                            { position: 'absolute', top: menu.y, left: Math.max(8, Math.min(menu.x, width - MENU_WIDTH - 8)), width: MENU_WIDTH, padding: 4, borderRadius: 12 },
+                            { position: 'absolute', top: at.y, left: Math.max(8, Math.min(at.x, width - MENU_WIDTH - 8)), width: MENU_WIDTH, padding: 4, borderRadius: 12 },
                             lmcPopoverSurface(theme) as ViewStyle,
                         ]}
                     >

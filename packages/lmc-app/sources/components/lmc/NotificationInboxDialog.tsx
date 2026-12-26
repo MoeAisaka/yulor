@@ -25,6 +25,7 @@ import { UtilityDialog } from './UtilityDialog';
 import { SettingsSegmentedControl } from './settings/settingsPrimitives';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { showToast } from './Toast';
+import { playListSwap } from '@/utils/lmc/sessionListMotion';
 
 type InboxFilter = 'all' | 'unread';
 
@@ -264,6 +265,13 @@ export const NotificationInboxDialog = React.memo(function NotificationInboxDial
     const inbox = useInboxStore(true);
     const { resourceHub } = useCurrentLmcAccount();
     const [filter, setFilter] = React.useState<InboxFilter>('all');
+    const listRef = React.useRef<View>(null);
+    const lastFilter = React.useRef(filter);
+    React.useLayoutEffect(() => {
+        if (lastFilter.current === filter) return;
+        lastFilter.current = filter;
+        if (Platform.OS === 'web') playListSwap(listRef.current as unknown as HTMLElement | null);
+    }, [filter]);
     const [markingAll, setMarkingAll] = React.useState(false);
     const instanceRef = React.useRef(activeInboxInstance);
 
@@ -354,6 +362,7 @@ export const NotificationInboxDialog = React.memo(function NotificationInboxDial
                     />
                 </View>
 
+                <View ref={listRef} style={{ flex: 1, minHeight: 0 }}>
                 {inbox.loading && !inbox.loaded ? (
                     <View style={styles.center}>
                         <ActivityIndicator color={theme.colors.textSecondary} />
@@ -455,6 +464,7 @@ export const NotificationInboxDialog = React.memo(function NotificationInboxDial
                         })}
                     </ScrollView>
                 )}
+                </View>
             </View>
         </UtilityDialog>
     );

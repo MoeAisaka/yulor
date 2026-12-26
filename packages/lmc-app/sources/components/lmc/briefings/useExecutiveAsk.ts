@@ -10,8 +10,13 @@ import { useAllMachines, useSharedCluster } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { mergeDraftInput } from '@/utils/lmc/briefingsViewModel';
 import { isMachineOnline } from '@/utils/machineUtils';
+import { markLoungeQuickAskUnsent, openLoungeQuickAsk } from './loungeQuickAskStore';
 
 const CLUSTER_ENGINE_PREFERENCE = ['agy', 'claude', 'codex'] as const;
+export type AskOptions = {
+    /** The question as the person would put it, when `question` carries reference material as well. */
+    displayQuestion?: string;
+};
 type ClusterEngine = (typeof CLUSTER_ENGINE_PREFERENCE)[number];
 
 /**
@@ -19,8 +24,11 @@ type ClusterEngine = (typeof CLUSTER_ENGINE_PREFERENCE)[number];
  * otherwise any own computer that is on, otherwise the account's shared compute cluster (so
  * executives on cluster-backed workspaces launch in one tap). If none is reachable, the question
  * waits on `/new`.
+ *
+ * `floating` keeps the reader where they are and opens the Quick Ask card, so it needs
+ * `LoungeQuickAskOverlay` on the same screen; `navigate` goes to the chat itself.
  */
-export function useExecutiveAsk() {
+export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'navigate' } = {}) {
     const router = useRouter();
     const navigateToSession = useNavigateToSession();
     const machines = useAllMachines({ includeOffline: true });
@@ -30,9 +38,10 @@ export function useExecutiveAsk() {
     const [pending, setPending] = React.useState<string | null>(null);
     const busy = React.useRef(false);
 
-    const ask = React.useCallback(async (question: string, key: string): Promise<boolean> => {
+    const ask = React.useCallback(async (question: string, key: string, options?: AskOptions): Promise<boolean> => {
         const text = question.trim();
         if (!text || busy.current) return false;
+        const float = (sessionId: string) => openLoungeQuickAsk({ sessionId, displayQuestion: options?.displayQuestion?.trim() || text });
         busy.current = true;
         setPending(key);
         const draft = useNewSessionDraft.getState();
@@ -59,7 +68,7 @@ export function useExecutiveAsk() {
                 draft.setWorktreeKey(null);
                 draft.setAttachments([]);
                 draft.setInput(text);
-                if (!await startSession()) return fallback();
+                if (!await (mode === 'floating' ? startSession({ skipNavigate: true, onSessionCreated: float }) : startSession())) return fallback();
                 draft.setInput(before.input);
                 draft.setAttachments(before.attachments);
                 return true;
@@ -88,10 +97,16 @@ export function useExecutiveAsk() {
                         // Once the cluster session exists, open it directly and never fall back to /new
                         // (falling back would orphan the created session and risk duplicate sends).
                         await sync.refreshSessions().catch(() => {});
-                        navigateToSession(created.sessionId);
+                        if (mode === 'floating') float(created.sessionId);
+                        else navigateToSession(created.sessionId);
                         try {
                             await sync.sendMessage(created.sessionId, text);
                         } catch {
+                            // The card holds the question and offers to send it again.
+                            if (mode === 'floating') {
+                                markLoungeQuickAskUnsent(created.sessionId, text);
+                                return true;
+                            }
                             const { showToast } = await import('../Toast');
                             const { isZh } = await import('./loungeTheme');
                             showToast(isZh() ? '会话已创建，首条消息发送超时，请在会话内重试' : 'Chat opened, but the first message timed out. Send it again here.', 'error');
@@ -107,7 +122,7 @@ export function useExecutiveAsk() {
             busy.current = false;
             setPending(null);
         }
-    }, [currentAccount.effectivePolicy?.modelPolicy?.workerOnlyEngines, currentAccount.isAdmin, machines, navigateToSession, router, sharedCluster, startSession]);
+    }, [currentAccount.effectivePolicy?.modelPolicy?.workerOnlyEngines, currentAccount.isAdmin, machines, mode, navigateToSession, router, sharedCluster, startSession]);
 
     return { ask, pending: pending ?? (isStarting ? 'starting' : null) };
 }

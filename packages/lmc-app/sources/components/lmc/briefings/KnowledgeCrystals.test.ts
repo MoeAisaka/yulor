@@ -183,7 +183,7 @@ describe('crystal reader', () => {
         await press('crystal-copy');
         expect([state.copy.mock.calls, state.toast.mock.calls]).toEqual([[[`Rollback\n\n${entry.content}`]], [['copied', 'success']]]);
         await press('crystal-ask');
-        expect(ask).toHaveBeenCalledWith(composeCrystalAsk(entry), 'crystal-r');
+        expect(ask).toHaveBeenCalledWith(composeCrystalAsk(entry), 'crystal-r', { displayQuestion: `askQuestion:${entry.title}` });
         expect(close).toHaveBeenCalledTimes(1);
     });
 

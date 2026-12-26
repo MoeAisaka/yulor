@@ -46,6 +46,7 @@ import {
 import { McpServerRelayFields } from './McpServerRelayFields';
 import { relayConfigProblem } from './mcpServerRelay';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 
 /** The server's limits; the longest text a pinned context may have is half of the others. */
 const contentLimit = (kind: MarketplaceItemView['kind']) => (kind === 'context' ? 32_768 : 65_536);
@@ -171,16 +172,16 @@ export function McpOAuthFields({ value, onChange, zh, testID }: { value: OAuthDr
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', paddingVertical: 2, borderRadius: uiRadius.tag }}
                 >
                     <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{zh ? '高级选项（可选）' : 'Advanced (optional)'}</Text>
-                    <Ionicons name={advanced ? 'chevron-up' : 'chevron-down'} size={13} color={theme.colors.textSecondary} />
+                    <SmoothChevron expanded={advanced} mode="down-up" size={13} color={theme.colors.textSecondary} />
                 </Pressable>
             ) : null}
-            {value.mode !== 'none' && advanced ? (
-                <>
+            <SmoothCollapsible expanded={value.mode !== 'none' && advanced} unmountWhenCollapsed style={{ marginTop: -uiSpace.sm }}>
+                <View style={{ gap: uiSpace.sm, paddingTop: uiSpace.sm }}>
                     <FieldInput {...plainText} testID={`${testID}-scopes`} label={zh ? '授权范围 Scopes' : 'Scopes'} value={value.scopes} onChangeText={(scopes) => set({ scopes })} placeholder="read write" />
                     <FieldInput {...plainText} testID={`${testID}-client-id`} label="Client ID" value={value.clientId} onChangeText={(clientId) => set({ clientId })} placeholder={zh ? '授权服务器不支持自动注册时填写' : 'Only without automatic registration'} />
                     <FieldInput {...plainText} testID={`${testID}-server`} label={zh ? '授权服务器地址' : 'Authorization server'} value={value.authorizationServer} onChangeText={(authorizationServer) => set({ authorizationServer })} placeholder="https://auth.example.com" />
-                </>
-            ) : null}
+                </View>
+            </SmoothCollapsible>
         </View>
     );
 }

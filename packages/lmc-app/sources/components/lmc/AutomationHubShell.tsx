@@ -6,9 +6,12 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { SlidingRowThumb, SlidingThumb, useSlidingRowThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
+import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { lmcColors, lmcElevation, lmcSurfaceBorder, touchTarget, uiFont, uiRadius, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
+import { revealInStrip, usePaneMotion } from '@/hooks/usePaneMotion';
 import { t } from '@/text';
 import { AUTOMATION_HUB_SECTIONS, automationHubGroupLabel, automationHubTitle, formatNavCount, type AutomationHubGroup, type AutomationHubTab } from './automationHub';
 import { lmcPopoverSurface } from './elevation';
@@ -52,27 +55,13 @@ const navProps = (tab: AutomationHubTab, selected: boolean, mark?: HubCount) => 
 function HubRail({ groups, value, counts, onChange }: NavProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const nodes = React.useRef(new Map<AutomationHubTab, { offsetTop?: number; offsetHeight?: number } | null>());
-    const [spot, setSpot] = React.useState<{ y: number; height: number } | null>(null);
-    const [armed, setArmed] = React.useState(false);
-    // After every commit, because a group that turns up later moves the rows under it.
-    React.useLayoutEffect(() => {
-        const node = isWeb ? nodes.current.get(value) : null;
-        const next = node && typeof node.offsetTop === 'number' && node.offsetHeight ? { y: node.offsetTop, height: node.offsetHeight } : null;
-        setSpot((prev) => (prev?.y === next?.y && prev?.height === next?.height ? prev : next));
-    });
-    const placed = spot !== null;
-    React.useEffect(() => {
-        if (!placed || typeof requestAnimationFrame !== 'function') return;
-        const frame = requestAnimationFrame(() => setArmed(true));
-        return () => cancelAnimationFrame(frame);
-    }, [placed]);
+    const thumb = useSlidingRowThumb(value);
     return (
         <View style={{ width: 220, flexShrink: 0, paddingTop: 16, paddingBottom: 12, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: theme.colors.divider, backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.022)' : 'rgba(15, 23, 42, 0.018)' }}>
             <Text accessibilityRole="header" style={{ ...uiFont.title, color: theme.colors.text, paddingHorizontal: 20, paddingBottom: 6, ...Typography.default('semiBold') }}>{automationHubTitle()}</Text>
             <ScrollView showsVerticalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 10 }}>
                 <View testID="routines-scope" accessibilityRole="tablist" accessibilityLabel={automationHubTitle()} style={{ position: 'relative' }}>
-                    {spot ? <View testID="routines-scope-thumb" pointerEvents="none" {...({ dataSet: { yulorSegmentThumb: 'true', armed: String(armed) } } as object)} style={{ position: 'absolute', left: 0, right: 0, top: 0, height: spot.height, borderRadius: 9, backgroundColor: colors.rowSelected, transform: [{ translateY: spot.y }] }} /> : null}
+                    <SlidingRowThumb testID="routines-scope-thumb" state={thumb} style={{ borderRadius: 9, backgroundColor: colors.rowSelected }} />
                     {groups.map((group, index) => (
                         <React.Fragment key={group.key}>
                             {index > 0 ? <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginTop: 10, marginHorizontal: 10 }} /> : null}
@@ -83,10 +72,10 @@ function HubRail({ groups, value, counts, onChange }: NavProps) {
                                 return (
                                     <Pressable
                                         key={tab}
-                                        ref={(node: unknown) => { nodes.current.set(tab, node as { offsetTop?: number } | null); }}
+                                        ref={thumb.rowRef(tab)}
                                         {...navProps(tab, selected, counts[tab])}
                                         onPress={() => onChange(tab)}
-                                        style={{ flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 36, paddingHorizontal: 10, marginVertical: 1, borderRadius: 9, zIndex: 1, backgroundColor: selected && !spot ? colors.rowSelected : 'transparent' }}
+                                        style={{ flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 36, paddingHorizontal: 10, marginVertical: 1, borderRadius: 9, zIndex: 1, backgroundColor: selected && !thumb.spot ? colors.rowSelected : 'transparent' }}
                                     >
                                         <Ionicons name={AUTOMATION_HUB_SECTIONS[tab].icon} size={17} color={ink} />
                                         <Text numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, flex: 1, minWidth: 0, color: ink, ...Typography.default(selected ? 'semiBold' : undefined) }}>{t(AUTOMATION_HUB_SECTIONS[tab].label)}</Text>
@@ -106,16 +95,18 @@ function HubStrip({ groups, value, counts, onChange }: NavProps) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const strip = React.useRef<ScrollView>(null);
-    const spots = React.useRef<Partial<Record<AutomationHubTab, number>>>({});
+    const thumb = useSlidingThumb(value, groups.flatMap((group) => group.tabs).join('|'));
+    const shown = React.useRef(false);
+    const nativeX = isWeb ? undefined : thumb.box?.x;
     React.useEffect(() => {
-        if (isWeb) {
-            const root = (strip.current as unknown as { getScrollableNode?: () => HTMLElement } | null)?.getScrollableNode?.();
-            root?.querySelector?.(`[data-testid="routines-scope-${value}"]`)?.scrollIntoView({ block: 'nearest', inline: 'center' });
-        } else if (spots.current[value] !== undefined) strip.current?.scrollTo({ x: Math.max(0, spots.current[value]! - 60), animated: true });
-    }, [value, groups.length]);
+        revealInStrip(strip.current, `routines-scope-${value}`, !shown.current);
+        if (nativeX !== undefined) strip.current?.scrollTo({ x: Math.max(0, nativeX - 60), animated: shown.current });
+        shown.current = true;
+    }, [value, groups.length, nativeX]);
     return (
         <ScrollView ref={strip} horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider }} contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 10 }}>
-            <View testID="routines-scope" accessibilityRole="tablist" accessibilityLabel={automationHubTitle()} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            <View testID="routines-scope" accessibilityRole="tablist" accessibilityLabel={automationHubTitle()} style={{ position: 'relative', flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <SlidingThumb testID="routines-scope-thumb" state={thumb} style={{ top: 0, height: 34, borderRadius: 9, backgroundColor: colors.rowSelected }} />
                 {groups.map((group, index) => (
                     <React.Fragment key={group.key}>
                         {index > 0 ? <View style={{ width: 1, height: 16, marginHorizontal: 4, backgroundColor: theme.colors.divider }} /> : null}
@@ -126,13 +117,13 @@ function HubStrip({ groups, value, counts, onChange }: NavProps) {
                                 <Pressable
                                     key={tab}
                                     {...navProps(tab, selected, counts[tab])}
-                                    onLayout={(event) => { spots.current[tab] = event.nativeEvent.layout.x; }}
+                                    {...thumb.segmentProps(tab)}
                                     onPress={() => onChange(tab)}
                                     {...touchTarget(34, 4)}
-                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingHorizontal: 11, borderRadius: 9, backgroundColor: selected ? colors.rowSelected : 'transparent' }}
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingHorizontal: 11, borderRadius: 9, backgroundColor: selected && !thumb.box ? colors.rowSelected : 'transparent' }}
                                 >
                                     <Ionicons name={AUTOMATION_HUB_SECTIONS[tab].icon} size={15} color={ink} />
-                                    <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: ink, ...Typography.default(selected ? 'semiBold' : undefined) }}>{t(AUTOMATION_HUB_SECTIONS[tab].label)}</Text>
+                                    <StableTabLabel label={t(AUTOMATION_HUB_SECTIONS[tab].label)} active={selected} color={ink} style={uiFont.bodySm} />
                                     <CountMark mark={counts[tab]} />
                                 </Pressable>
                             );
@@ -220,10 +211,8 @@ export function AutomationHubShell({ groups, value, counts, onChange, action, no
     const [menuOpen, setMenuOpen] = React.useState(false);
     const closeMenu = React.useCallback(() => setMenuOpen(false), []);
     const actionRef = React.useRef<View>(null);
-    // The section the hub opens on is simply there; only a later switch moves.
-    const [first] = React.useState(value);
-    const switched = React.useRef(false);
-    if (value !== first) switched.current = true;
+    // Sideways only where the sections themselves sit side by side; next to the rail a pane settles upward.
+    const paneMotion = usePaneMotion(value, split ? [] : groups.flatMap((group) => group.tabs));
     React.useEffect(() => { setMenuOpen(false); }, [value]);
     const { label, hint } = AUTOMATION_HUB_SECTIONS[value];
     const headerHeight = split ? 60 : 62;
@@ -278,7 +267,7 @@ export function AutomationHubShell({ groups, value, counts, onChange, action, no
                     </Pressable>
                 </View>
                 {split ? null : <HubStrip {...nav} />}
-                <View key={value} testID={`hub-section-${value}`} {...(isWeb && switched.current ? { dataSet: { yulorTabPanel: 'true' } } : {})} style={{ flex: 1, minHeight: 0, paddingTop: value === 'specialists' || value === 'liaison' ? 8 : 0 }}>
+                <View key={value} testID={`hub-section-${value}`} {...paneMotion} style={{ flex: 1, minHeight: 0, paddingTop: value === 'specialists' || value === 'liaison' ? 8 : 0 }}>
                     {children}
                 </View>
                 {action?.kind === 'menu' ? <CreateMenu items={action.items} open={menuOpen} top={headerHeight - 4} onClose={closeMenu} anchorRef={actionRef} /> : null}

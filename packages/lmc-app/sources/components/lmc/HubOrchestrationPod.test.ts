@@ -41,6 +41,7 @@ function dom(tag: string) {
     }, children);
 }
 
+vi.mock('./SmoothCollapsible', () => ({ SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null), SmoothChevron: () => null }));
 vi.mock('react-native', () => ({
     Platform: { OS: 'web' }, View: dom('div'), ScrollView: dom('div'), Pressable: dom('button'),
     useWindowDimensions: () => ({ width: 1280, height: 800 }),

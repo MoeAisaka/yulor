@@ -1,6 +1,7 @@
 /** The executive lounge: ask a question, read this week's issue, and see who is on duty. */
 import * as React from 'react';
 import { ActivityIndicator, ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent, type TextInput } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -14,7 +15,6 @@ import type { BriefingIssue, SharedKnowledgeItem } from '@/sync/apiBriefings';
 import { t } from '@/text';
 import { composeBriefingAsk, formatIssueNumber, highlightAsk, holdsSection, loungeGreeting, shelfIssues, staffAsk, staffOnDuty } from '@/utils/lmc/briefingsViewModel';
 import { openSessionDrawer } from '../sessionDrawerStore';
-import { YulorLogo } from '../YulorLogo';
 import { BriefingPublisherDialog } from './BriefingPublisherDialog';
 import { loadBriefings, useBriefings } from './briefingsStore';
 import { ExecutiveDeck } from '../resourceHub/native/ExecutiveDeck';
@@ -28,7 +28,9 @@ import { ProgressLine, installLoungeStyle, motionAllowed, play, useScrollProgres
 import { isWeb, isZh, serif, useLoungePalette, useLoungeSerifFont, webData, webStyle } from './loungeTheme';
 import { useDesktopPane } from '../desktopShell';
 import { useLoungeExit } from './ExecutiveLoungeExit';
+import { LoungeQuickAskOverlay } from './LoungeQuickAskOverlay';
 import { useExecutiveAsk } from './useExecutiveAsk';
+import { smoothScroll } from '@/hooks/usePaneMotion';
 
 type SectionKey = 'overview' | 'shelf' | 'knowledge' | 'staff' | 'impact';
 const MASTHEAD = 68;
@@ -122,12 +124,12 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const latestAsk = React.useRef(ask);
     latestAsk.current = ask;
     const openCrystal = React.useCallback((item: SharedKnowledgeItem) => {
-        void import('./KnowledgeCrystalModal').then((m) => m.openKnowledgeCrystal(item, (question, key) => latestAsk.current(question, key))).catch(() => {});
+        void import('./KnowledgeCrystalModal').then((m) => m.openKnowledgeCrystal(item, (...args) => latestAsk.current(...args))).catch(() => {});
     }, []);
     const reload = React.useCallback(() => void loadBriefings(true), []);
     const askAboutIssue = () => {
         setAboutIssue(true);
-        scrollRef.current?.scrollTo({ y: 0, animated: true });
+        scrollRef.current?.scrollTo({ y: 0, animated: smoothScroll() });
         askRef.current?.focus();
     };
 
@@ -153,8 +155,12 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                 <ProgressLine ref={progress.bar} testID="lounge-progress" color={c.ink} />
                 <View style={{ width: windowWidth - (windowWidth >= 700 ? 64 : 28), height: MASTHEAD, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                     <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                        {/* The rail or the sidebar already shows it right beside this one. */}
-                        {desktop ? null : <YulorLogo size={30} borderRadius={8} />}
+                        {/* The same corner opens the sidebar in a chat and in the resource center; on a desktop the rail does. */}
+                        {desktop ? null : (
+                            <Pressable testID="lounge-history" accessibilityRole="button" accessibilityLabel={t('lmc.hub.menu')} onPress={openSessionDrawer} style={{ width: 40, height: 40, marginLeft: -8, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }}>
+                                <Ionicons name="menu-outline" size={22} color={c.ink} />
+                            </Pressable>
+                        )}
                         <View style={{ flexShrink: 1, minWidth: 0 }}>
                             <Text accessibilityRole="header" numberOfLines={1} style={{ fontSize: 19, lineHeight: 26, color: c.ink, ...serif }}>{zh ? 'Yulor 阅览室' : 'Yulor Reading Room'}</Text>
                             {latest ? <Text numberOfLines={1} testID="lounge-folio" style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{number} · {latest.periodLabel}</Text> : null}
@@ -178,7 +184,6 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     ) : null}
                     <View style={{ flex: wide ? 1 : undefined, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 6 }}>
                         {overview.canManage && wide ? <LoungeButton testID="lounge-manage" size={38} label={zh ? '发布与管理' : 'Publish'} onPress={openPublisher} /> : null}
-                        {desktop ? null : <LoungeButton testID="lounge-history" size={38} label={zh ? '历史对话' : 'History'} onPress={openSessionDrawer} />}
                         <LoungeButton testID="lounge-exit" kind="outline" size={38} label={zh ? (windowWidth >= 700 ? '退出阅览' : '退出') : (windowWidth >= 700 ? 'Exit reading' : 'Exit')} onPress={exit} style={{ paddingHorizontal: wide ? 18 : 13 }} />
                     </View>
                 </View>
@@ -193,11 +198,11 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 14 }}>
                         <View {...webData({ lmcLoungeEnter: '1' })}><AskCapsule ref={askRef} testID="lounge-ask" busy={pending === 'hero'} scope={aboutIssue && number ? number : null} onClearScope={() => setAboutIssue(false)}
                             placeholder={wide ? (zh ? '问一个问题，或交代一件事' : 'Ask a question or hand over a task') : (zh ? '问一个问题' : 'Ask a question')}
-                            onAsk={(question) => ask(composeBriefingAsk(question, aboutIssue ? latest : null, zh), 'hero')} /></View>
+                            onAsk={(question) => ask(composeBriefingAsk(question, aboutIssue ? latest : null, zh), 'hero', { displayQuestion: question })} /></View>
                         {latest && latest.askPrompts.length > 0 ? (
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                                 {latest.askPrompts.map((prompt, index) => (
-                                    <Pressable key={prompt} testID={`lounge-prompt-${index}`} {...webData({ lmcLoungeChip: 'true', lmcLoungeEnter: String(2 + Math.min(index, 3)) })} accessibilityRole="button" disabled={pending !== null} onPress={() => void ask(composeBriefingAsk(prompt, latest, zh), `prompt-${index}`)}
+                                    <Pressable key={prompt} testID={`lounge-prompt-${index}`} {...webData({ lmcLoungeChip: 'true', lmcLoungeEnter: String(2 + Math.min(index, 3)) })} accessibilityRole="button" disabled={pending !== null} onPress={() => void ask(composeBriefingAsk(prompt, latest, zh), `prompt-${index}`, { displayQuestion: prompt })}
                                         style={({ pressed }) => ({ maxWidth: '100%', minHeight: 36, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: c.line, opacity: pressed || (pending !== null && pending !== `prompt-${index}`) ? 0.6 : 1 })}>
                                         <BusySlot busy={pending === `prompt-${index}`} color={c.ink} style={{ flexShrink: 1, minWidth: 0 }}>
                                             <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 20, color: c.ink }}>{prompt}</Text>
@@ -230,7 +235,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                         {live.length > 0 ? <LiveSpecialistsLedger specialists={live} width={width} onOpenHub={openSpecialists} onOpenDeliverable={openSpecialistDeliverable} /> : null}
                         {latest && printedStaff ? <StaffWall staff={printedStaff} width={width} pending={pending} onAsk={(member) => {
                             const { question, about } = staffAsk(member, zh);
-                            void ask(composeBriefingAsk(question, latest, zh, about), `staff-${member.id}`);
+                            void ask(composeBriefingAsk(question, latest, zh, about), `staff-${member.id}`, { displayQuestion: question });
                         }} /> : null}
                     </View>
                 ) : null}
@@ -239,7 +244,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                         {latest.highlights.length > 0 ? (
                             <HighlightGrid highlights={latest.highlights} width={impactWidth} pending={pending} onAsk={(item) => {
                                 const { question, about } = highlightAsk(item, zh);
-                                void ask(composeBriefingAsk(question, latest, zh, about), `highlight-${item.id}`);
+                                void ask(composeBriefingAsk(question, latest, zh, about), `highlight-${item.id}`, { displayQuestion: question });
                             }} />
                         ) : null}
                         {latest.adoption ? <AdoptionPulse adoption={latest.adoption} width={impactWidth < width ? width - 64 - impactWidth : width} /> : null}
@@ -247,6 +252,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                 ) : null}
                 {overview.canManage && !wide && latest ? <LoungeButton testID="lounge-manage" kind="outline" label={zh ? '发布与管理' : 'Publish and manage'} onPress={openPublisher} style={{ alignSelf: 'center' }} /> : null}
             </ScrollView>
+            <LoungeQuickAskOverlay />
         </View>
     );
 });

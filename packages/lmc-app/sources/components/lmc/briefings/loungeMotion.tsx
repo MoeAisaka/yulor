@@ -22,14 +22,14 @@ export type LoungeMotion = keyof typeof LENGTH;
 
 const at = (name: string) => `[data-lmc-lounge-${name}]`;
 /** At rest without a transform, so with motion off they get none. */
-const MOVES = ['lift', 'tag', 'card', 'chip', 'press', 'zoom', 'nudge', 'enter', 'wait', 'play', 'grow'];
+const MOVES = ['lift', 'tag', 'card', 'chip', 'press', 'zoom', 'nudge', 'enter', 'wait', 'play', 'grow', 'quick'];
 /** Placed by a transform or an opacity that carries meaning: they keep it and only lose the travel. */
 const PLACED = ['slide', 'layer', 'glow', 'halo', 'edge'];
 
 const still = (scope: string) => {
     const all = (names: string[], suffix = '') => names.map((name) => `${scope}${at(name)}${suffix}`).join(',');
     return [
-        `${all(MOVES)},${MOVES.filter((name) => name !== 'wait' && name !== 'play' && name !== 'enter' && name !== 'grow').flatMap((name) => [`${scope}${at('stand')}:hover ${at(name)}`, `${scope}${at(name)}:hover`, `${scope}${at(name)}:active`]).join(',')}{animation:none!important;transition:none!important;transform:none!important}`,
+        `${all(MOVES)},${MOVES.filter((name) => name !== 'wait' && name !== 'play' && name !== 'enter' && name !== 'grow' && name !== 'quick').flatMap((name) => [`${scope}${at('stand')}:hover ${at(name)}`, `${scope}${at(name)}:hover`, `${scope}${at(name)}:active`]).join(',')}{animation:none!important;transition:none!important;transform:none!important}`,
         `${scope}${at('enter')},${scope}${at('wait')},${scope}${at('play')}{opacity:1!important}`,
         `${all(PLACED)}{animation:none!important;transition:none!important}`,
         `${scope}${at('sheen')}::after{display:none!important}`,
@@ -47,6 +47,11 @@ export const LOUNGE_CSS = `
 @keyframes lmc-lounge-pop{from{opacity:0;transform:scale(.86)}}
 @keyframes lmc-lounge-dock{from{opacity:0;transform:translate3d(0,20px,0) scale(.98)}}
 @keyframes lmc-lounge-fade{from{opacity:0}}
+@keyframes lmc-lounge-fade-out{to{opacity:0}}
+@keyframes lmc-lounge-quick-in{from{opacity:0;transform:translate3d(0,18px,0) scale(.97)}}
+@keyframes lmc-lounge-quick-out{to{opacity:0;transform:translate3d(0,12px,0) scale(.98)}}
+@keyframes lmc-lounge-sheet-in{from{transform:translate3d(0,100%,0)}}
+@keyframes lmc-lounge-sheet-out{to{transform:translate3d(0,100%,0)}}
 @keyframes lmc-lounge-grow{from{transform:scaleX(0)}}
 @keyframes lmc-lounge-breathe{0%,100%{opacity:.5;transform:scale(1)}50%{opacity:0;transform:scale(2.4)}}
 ${at('breathe')}{animation:lmc-lounge-breathe 2.6s ease-in-out infinite}
@@ -102,6 +107,15 @@ ${at('stand')}:focus-visible ${at('glow')}{opacity:1}
 ${at('stand')}:active ${at('lift')}{transform:translate3d(0,-2px,0) scale(.992);transition-duration:160ms}
 ${at('stand')}:active ${at('tag')}{transform:translate3d(0,-2px,0);transition-duration:160ms}
 ${at('press')}:active:not([aria-disabled="true"]),${at('chip')}:active:not([aria-disabled="true"]){transform:scale(.975);transition-duration:110ms}
+${at('quick')}{transform-origin:100% 100%}
+[data-lmc-lounge-quick="card"],[data-lmc-lounge-quick="pill"]{animation:lmc-lounge-quick-in 320ms ${SILK} backwards}
+[data-lmc-lounge-quick="card-leaving"],[data-lmc-lounge-quick="pill-leaving"]{animation:lmc-lounge-quick-out 180ms ease-in forwards}
+[data-lmc-lounge-quick="sheet"]{animation:lmc-lounge-sheet-in 360ms ${SILK} backwards}
+[data-lmc-lounge-quick="sheet-leaving"]{animation:lmc-lounge-sheet-out 200ms ease-in forwards}
+[data-lmc-lounge-quick="veil"]{animation:lmc-lounge-fade 240ms ease-out backwards}
+[data-lmc-lounge-quick="veil-leaving"]{animation:lmc-lounge-fade-out 200ms ease-in forwards}
+html[data-lmc-motion="gentle"] ${at('quick')}{animation:lmc-lounge-fade 140ms ease-out backwards}
+html[data-lmc-motion="gentle"] [data-lmc-lounge-quick$="-leaving"]{animation:lmc-lounge-fade-out 140ms ease-in forwards}
 html[data-lmc-motion="gentle"] ${at('stand')}:hover ${at('lift')},html[data-lmc-motion="gentle"] ${at('stand')}:hover ${at('tag')}{transform:translate3d(0,-3px,0)}
 html[data-lmc-motion="gentle"] ${at('sheen')}::after{display:none}
 ${still('html[data-lmc-motion="off"] ')}

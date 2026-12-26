@@ -148,7 +148,7 @@ html[data-lmc-motion="off"] [data-yulor-active-bar] { animation: none; }
 /* Content-width segmented control (SettingsSegmentedControl): same curve and
    duration as the `base` motion token, driven by transform only. */
 [data-yulor-segment-thumb="true"] {
-    transition: transform 200ms cubic-bezier(.16, 1, .3, 1), width 200ms cubic-bezier(.16, 1, .3, 1);
+    transition: transform 200ms cubic-bezier(.16, 1, .3, 1), width 200ms cubic-bezier(.16, 1, .3, 1), height 200ms cubic-bezier(.16, 1, .3, 1);
 }
 [data-yulor-segment-thumb="true"][data-armed="false"] { transition: none; }
 html[data-lmc-motion="gentle"] [data-yulor-segment-thumb="true"] { transition-duration: 140ms; }

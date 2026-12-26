@@ -40,6 +40,7 @@ import { honorCopy } from '../honors/honorCopy';
 import { UserMessageBubbleShell } from '../honors/UserMessageBubbleShell';
 import { runSidebarTransition } from '@/utils/sidebarMotion';
 import { getCurrentLanguage, t } from '@/text';
+import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 
 function PxFontSizeStepper({
     testID,
@@ -301,15 +302,11 @@ function SurfaceBackgroundSetting({
                         >
                             {triggerLabel}
                         </Text>
-                        <Ionicons
-                            name={open ? 'chevron-up' : 'chevron-down'}
-                            size={14}
-                            color={theme.colors.textSecondary}
-                        />
+                        <SmoothChevron expanded={open} mode="down-up" size={14} color={theme.colors.textSecondary} />
                     </Pressable>
                 }
             />
-            {open ? (
+            <SmoothCollapsible expanded={open} unmountWhenCollapsed>
                 <View
                     testID="personalization-background-tray"
                     style={{
@@ -524,7 +521,7 @@ function SurfaceBackgroundSetting({
                         </Text>
                     ) : null}
                 </View>
-            ) : null}
+            </SmoothCollapsible>
         </>
     );
 }

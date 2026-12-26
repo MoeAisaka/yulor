@@ -6,9 +6,15 @@ import { WebAlertModal } from './components/WebAlertModal';
 import { WebPromptModal } from './components/WebPromptModal';
 import { CustomModal } from './components/CustomModal';
 import { isModalDismissible } from './modalDismissal';
+import { motionIsOff } from '@/utils/lmc/sessionListMotion';
 import { ImagePreviewLayer, closeImagePreview, isImagePreviewOpen } from '@/components/ImagePreviewModal';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+/** Web dialogs leave with motion unless they opt out; native ones only when they ask to. */
+const leavesWithMotion = (modal: ModalConfig) => modal.type === 'custom'
+    && (Platform.OS === 'web' ? modal.animateExit !== false && !(typeof document !== 'undefined' && motionIsOff()) : modal.animateExit === true);
+const isLeaving = (modal: ModalConfig) => modal.type === 'custom' && modal.exiting === true;
 
 const ModalContext = createContext<ModalContextValue | undefined>(undefined);
 
@@ -36,7 +42,7 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
         setState(prev => ({
             // Drop any surface already playing its exit animation so a follow-up modal opens cleanly without lingering behind it.
             modals: [
-                ...prev.modals.filter(modal => !(modal.type === 'custom' && modal.exiting)),
+                ...prev.modals.filter(modal => !isLeaving(modal)),
                 modalConfig,
             ]
         }));
@@ -45,11 +51,19 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
     }, [generateId]);
 
     const hideModal = useCallback((id: string) => {
-        setState(prev => ({
-            modals: prev.modals.flatMap(modal => modal.id !== id ? [modal]
-                : modal.type === 'custom' && modal.animateExit && prev.modals.at(-1)?.id === id
-                    ? [{ ...modal, exiting: true }] : [])
-        }));
+        setState(prev => {
+            const index = prev.modals.findIndex(modal => modal.id === id);
+            const target = prev.modals[index];
+            // Hiding it twice, or after it is gone, must not restart or cut short what is already happening.
+            if (!target || isLeaving(target)) return prev;
+            // Only what can be seen leaves with motion: a dialog under one that stays open goes at once.
+            const seen = prev.modals.slice(index + 1).every(isLeaving);
+            return {
+                modals: seen && leavesWithMotion(target)
+                    ? prev.modals.map(modal => modal === target ? { ...modal, exiting: true } as ModalConfig : modal)
+                    : prev.modals.filter(modal => modal !== target)
+            };
+        });
     }, []);
 
     const removeModal = useCallback((id: string) => {
@@ -79,7 +93,7 @@ export function ModalProvider({ children }: { children: React.ReactNode }) {
         if (!currentModal) {
             return false;
         }
-        if (currentModal.type === 'custom' && currentModal.exiting) {
+        if (isLeaving(currentModal)) {
             return true;
         }
         if (!isModalDismissible(currentModal)) {

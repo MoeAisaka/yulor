@@ -29,6 +29,7 @@ import {
     type OpenWorkItem,
     type OpenWorkStatus,
 } from '@/sync/apiLiaison';
+import { usePaneMotion, useSmoothHeight } from '@/hooks/usePaneMotion';
 import { useAllSessions, useSetting } from '@/sync/storage';
 import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
@@ -38,6 +39,7 @@ import { SettingsSegmentedControl } from './settings/settingsPrimitives';
 import { showToast } from './Toast';
 
 export type LiaisonView = 'pending' | 'received' | 'sent' | 'directory';
+const VIEWS: readonly LiaisonView[] = ['pending', 'received', 'sent', 'directory'];
 type PickableSession = {
     id: string;
     active?: boolean;
@@ -147,12 +149,13 @@ function PersonMark({ name, avatarUrl, online }: { name: string; avatarUrl?: str
 export function FoldedText({ children, lines, color, testID }: { children: string; lines: number; color: string; testID?: string }) {
     const colors = lmcColors(useUnistyles().theme);
     const [open, setOpen] = React.useState(false);
+    const box = useSmoothHeight(open);
     const long = children.length > lines * 60 || children.split('\n').length > lines;
     return (
         <View style={{ gap: 2, alignItems: 'flex-start' }}>
-            <Text testID={testID} selectable numberOfLines={open || !long ? undefined : lines} style={{ ...uiFont.bodySm, lineHeight: 21, color, ...Typography.default() }}>{children}</Text>
+            <View ref={box.ref} style={{ maxWidth: '100%' }}><Text testID={testID} selectable numberOfLines={open || !long ? undefined : lines} style={{ ...uiFont.bodySm, lineHeight: 21, color, ...Typography.default() }}>{children}</Text></View>
             {long ? (
-                <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} hitSlop={8} style={{ borderRadius: uiRadius.tag }}>
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => { box.hold(); setOpen(!open); }} hitSlop={8} style={{ borderRadius: uiRadius.tag }}>
                     <Text style={{ ...uiFont.caption, color: colors.brandInk, ...Typography.default('semiBold') }}>{open ? t('lmc.liaison.showLess') : t('lmc.liaison.showMore')}</Text>
                 </Pressable>
             ) : null}
@@ -501,6 +504,7 @@ export const LiaisonHubPane = React.memo(function LiaisonHubPane({ focusRequestI
     const { prefs, incoming, outgoing, pendingApprovalCount, loaded, error, revision } = useLiaisonStore(canUseTeamLiaison);
     // The buttons keep this figure current, so the pane opens on the right list and never jumps to another.
     const [view, setView] = React.useState<LiaisonView>(() => (focusRequestId || pendingApprovalCount > 0 ? 'pending' : 'directory'));
+    const paneMotion = usePaneMotion(view, VIEWS);
     /** A linked request older than the lists the server sends. */
     const [linked, setLinked] = React.useState<LiaisonRequest | null>(null);
     const lists = React.useMemo(() => {
@@ -561,11 +565,13 @@ export const LiaisonHubPane = React.memo(function LiaisonHubPane({ focusRequestI
                         ]}
                     />
                 </View>
+                <View key={view} testID={`liaison-pane-${view}`} {...paneMotion} style={{ gap: 14 }}>
                 {error && view !== 'directory' ? <LoadFailed text={error} onRetry={() => void refreshLiaison({ force: true })} /> : null}
                 {view === 'directory' ? (off ? null : <Directory revision={revision} onSent={() => setView('sent')} />)
                     : !loaded ? (error ? null : <ActivityIndicator style={{ paddingVertical: 32 }} color={theme.colors.textSecondary} />)
                         : cards.length === 0 ? <Empty icon={view === 'pending' ? 'checkmark-done-outline' : 'chatbubbles-outline'} text={view === 'pending' ? t('lmc.liaison.emptyPending') : view === 'received' ? t('lmc.liaison.emptyReceived') : t('lmc.liaison.emptySent')} />
                             : cards.map((request) => <RequestCard key={request.id} request={request} outgoing={view === 'sent'} focused={request.id === focusRequestId} />)}
+                </View>
             </ScrollView>
         </View>
     );

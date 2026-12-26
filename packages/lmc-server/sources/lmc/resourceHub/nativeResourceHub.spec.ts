@@ -862,4 +862,71 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(goodLaunch.json().launchUrl).toBe(`/resources/${pub.resourceId}`);
         await app.close();
     });
+
+    it('hot-reloads externally replaced store files via stat validation without restarting', async () => {
+        const app = buildApp();
+        const before = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:admin1' },
+        });
+        expect(before.statusCode).toBe(200);
+        expect(before.json().resources).toHaveLength(0);
+
+        const storeFile = path.join(tmpDir, 'lmc-native-resource-hub.json');
+        const externalDoc = {
+            schemaVersion: 1,
+            settings: { projects: ['General', 'Synced'], types: ['Report'], accessGroups: [], defaultPolicies: [] },
+            resources: [{
+                id: 'corp_ext_sync_1',
+                kind: 'link',
+                name: 'External Synced Brief',
+                project: 'Synced',
+                type: 'Report',
+                description: 'Loaded without process restart',
+                ownerName: 'Sync',
+                audiences: [],
+                url: 'https://example.test/brief',
+                hosted: false,
+                source: 'imported',
+                createdBy: 'admin1',
+                createdByName: 'Admin',
+                createdAt: nowMs,
+                updatedAt: nowMs,
+                updatedBy: 'admin1',
+                editRevision: '1-extsync',
+                archived: false,
+                inheritPermissions: false,
+                permissions: { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+                submittedToExecutive: false,
+                pinnedGlobally: false,
+            }],
+            topics: [],
+            favoritesByAccount: {},
+            executivePinsByAccount: {},
+            likesByResource: {},
+            viewsByResource: {},
+        };
+        const tmpFile = `${storeFile}.ext.tmp`;
+        fs.writeFileSync(tmpFile, JSON.stringify(externalDoc, null, 2), { mode: 0o600 });
+        fs.renameSync(tmpFile, storeFile);
+
+        const afterAdmin = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:admin1' },
+        });
+        expect(afterAdmin.statusCode).toBe(200);
+        expect(afterAdmin.json().resources.map((r: { id: string }) => r.id)).toEqual(['corp_ext_sync_1']);
+
+        // Non-admin member cannot see owner-private synced resource
+        const afterMember = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:bob' },
+        });
+        expect(afterMember.statusCode).toBe(200);
+        expect(afterMember.json().resources).toHaveLength(0);
+        await app.close();
+    });
 });

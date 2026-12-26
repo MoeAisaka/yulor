@@ -6,7 +6,7 @@ const layers: object[] = [];
 const coverRoot = () => document.getElementById('root')?.toggleAttribute('inert', layers.length > 0);
 
 /** Covers the whole window, sidebar included, and stays under dialogs. The focus goes back where it was. */
-export function HubLayer({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+export function HubLayer({ children, onClose, leaving = false }: { children: React.ReactNode; onClose: () => void; /** Plays the way out of everything in it. */ leaving?: boolean }) {
     const ref = React.useRef<View>(null);
     const close = React.useRef(onClose);
     close.current = onClose;
@@ -34,7 +34,7 @@ export function HubLayer({ children, onClose }: { children: React.ReactNode; onC
         return () => window.removeEventListener('keydown', onKeyDown, true);
     }, []);
     return createPortal(
-        <View ref={ref} tabIndex={-1} style={{ position: 'fixed' as 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 5000, ...({ outlineStyle: 'none' } as object) }}>{children}</View>,
+        <View ref={ref} tabIndex={-1} {...(leaving ? { dataSet: { lmcHubLeaving: 'true' } } as object : {})} style={{ position: 'fixed' as 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 5000, ...({ outlineStyle: 'none' } as object) }}>{children}</View>,
         document.body,
     );
 }

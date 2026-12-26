@@ -7,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     push: vi.fn(),
     navigate: vi.fn(),
-    startSession: vi.fn(async () => false),
+    startSession: vi.fn(async (_options?: any) => false),
     createCluster: vi.fn(),
     refreshSessions: vi.fn(async () => {}),
     sendMessage: vi.fn(async () => {}),
     toast: vi.fn(),
+    machine: null as any,
     draft: {
         input: 'prior draft',
         attachments: [{ id: 'a1' }],
@@ -49,9 +50,9 @@ vi.mock('@/sync/adminSharingOverview', () => ({
 }));
 vi.mock('@/sync/apiCluster', () => ({ createClusterSession: mocks.createCluster }));
 vi.mock('@/sync/machineChoices', () => ({
-    collectMachineChoices: () => [],
+    collectMachineChoices: () => (mocks.machine ? [{ id: 'm1' }] : []),
     findMachineChoice: () => null,
-    resolveAgentMachine: () => null,
+    resolveAgentMachine: () => mocks.machine,
     resolveChoiceAgent: () => 'agy',
 }));
 vi.mock('@/sync/storage', () => ({
@@ -63,24 +64,29 @@ vi.mock('@/sync/sync', () => ({
 }));
 vi.mock('../Toast', () => ({ showToast: mocks.toast }));
 vi.mock('./loungeTheme', () => ({ isZh: () => true }));
+vi.mock('@/utils/machineUtils', () => ({ isMachineOnline: (machine: any) => machine.online }));
 
-import { useExecutiveAsk } from './useExecutiveAsk';
+import { closeLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
+import { useExecutiveAsk, type ExecutiveAsk } from './useExecutiveAsk';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe('useExecutiveAsk cluster path', () => {
+describe('useExecutiveAsk', () => {
     let host: HTMLDivElement;
     let root: Root;
-    let askFn: (q: string, k: string) => Promise<boolean>;
+    let askFn: ExecutiveAsk['ask'];
 
-    function Harness() {
-        const { ask } = useExecutiveAsk();
+    function Harness({ mode }: { mode?: 'floating' | 'navigate' }) {
+        const { ask } = useExecutiveAsk({ mode });
         askFn = ask;
         return null;
     }
 
     beforeEach(() => {
         vi.clearAllMocks();
+        closeLoungeQuickAsk();
+        mocks.machine = null;
+        mocks.cluster.enabled = true;
         host = document.body.appendChild(document.createElement('div'));
         root = createRoot(host);
         act(() => { root.render(React.createElement(Harness)); });
@@ -92,6 +98,7 @@ describe('useExecutiveAsk cluster path', () => {
     });
 
     it('opens the created cluster session and never falls back to /new if sendMessage throws', async () => {
+        act(() => { root.render(React.createElement(Harness, { mode: 'navigate' })); });
         mocks.createCluster.mockResolvedValue({ sessionId: 'sess-cluster-1' });
         mocks.sendMessage.mockRejectedValueOnce(new Error('timeout'));
 
@@ -105,5 +112,43 @@ describe('useExecutiveAsk cluster path', () => {
         expect(mocks.navigate).toHaveBeenCalledWith('sess-cluster-1');
         expect(mocks.push).not.toHaveBeenCalled();
         expect(mocks.toast).toHaveBeenCalledWith(expect.any(String), 'error');
+        expect(useLoungeQuickAskStore.getState().open).toBe(false);
+    });
+
+    it('stays in the Reading Room with a cluster chat, and keeps a first message that did not leave', async () => {
+        mocks.createCluster.mockResolvedValue({ sessionId: 'c1' });
+        await act(async () => { expect(await askFn('Why?\n\nContext: NO. 3', 'hero', { displayQuestion: 'Why?' })).toBe(true); });
+        expect(useLoungeQuickAskStore.getState()).toMatchObject({ sessionId: 'c1', open: true, minimized: false, displayQuestion: 'Why?', unsent: null });
+        expect(mocks.sendMessage).toHaveBeenCalledWith('c1', 'Why?\n\nContext: NO. 3');
+        mocks.createCluster.mockResolvedValue({ sessionId: 'c2' });
+        mocks.sendMessage.mockRejectedValueOnce(new Error('timeout'));
+        await act(async () => { expect(await askFn('Again?', 'hero')).toBe(true); });
+        expect(useLoungeQuickAskStore.getState()).toMatchObject({ sessionId: 'c2', displayQuestion: 'Again?', unsent: 'Again?' });
+        expect([mocks.navigate, mocks.push, mocks.toast].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
+    });
+
+    it('stays in the Reading Room with an own computer, and leaves other pages to the chat itself', async () => {
+        mocks.machine = { id: 'm1', online: true };
+        mocks.startSession.mockImplementation(async (options) => { options?.onSessionCreated?.('own-1'); return true; });
+        await act(async () => { expect(await askFn('Why?\n\nContext', 'hero', { displayQuestion: 'Why?' })).toBe(true); });
+        expect(mocks.startSession).toHaveBeenCalledWith({ skipNavigate: true, onSessionCreated: expect.any(Function) });
+        expect(useLoungeQuickAskStore.getState()).toMatchObject({ sessionId: 'own-1', open: true, displayQuestion: 'Why?' });
+        expect(mocks.createCluster).not.toHaveBeenCalled();
+        closeLoungeQuickAsk();
+        act(() => { root.render(React.createElement(Harness, { mode: 'navigate' })); });
+        await act(async () => { await askFn('Why?', 'hero'); });
+        expect(mocks.startSession.mock.lastCall).toEqual([]);
+        expect(useLoungeQuickAskStore.getState().open).toBe(false);
+    });
+
+    it('leaves the question on the new-chat page when nothing can take it', async () => {
+        mocks.cluster.enabled = false;
+        await act(async () => { expect(await askFn('Why?', 'hero')).toBe(false); });
+        mocks.machine = { id: 'm1', online: true };
+        mocks.startSession.mockImplementation(async () => false);
+        await act(async () => { expect(await askFn('Why?', 'hero')).toBe(false); });
+        expect(mocks.push.mock.calls).toEqual([['/new'], ['/new']]);
+        expect(mocks.draft.setInput.mock.lastCall![0]).toContain('Why?');
+        expect(useLoungeQuickAskStore.getState().open).toBe(false);
     });
 });

@@ -452,7 +452,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                 boxShadow: pillShadow,
                                 transform: `translateX(calc(${activeTabIdx * 100}% + ${activeTabIdx * 2}px))`,
                                 transition: tabMotionReady
-                                    ? 'transform 210ms cubic-bezier(.22, 1, .36, 1)'
+                                    ? 'transform var(--lmc-motion-duration, 210ms) cubic-bezier(.22, 1, .36, 1)'
                                     : 'none',
                                 willChange: 'transform',
                             }}
@@ -691,7 +691,7 @@ export const ComposerPromptAssistant = React.memo(function ComposerPromptAssista
                                         boxShadow: pillShadow,
                                         transform: `translateX(calc(${activeModeIdx * 100}% + ${activeModeIdx * 2}px))`,
                                         transition: tabMotionReady
-                                            ? 'transform 200ms cubic-bezier(.22, 1, .36, 1)'
+                                            ? 'transform var(--lmc-motion-duration, 200ms) cubic-bezier(.22, 1, .36, 1)'
                                             : 'none',
                                         willChange: 'transform',
                                     }}

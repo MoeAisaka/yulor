@@ -4,6 +4,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { Typography } from '@/constants/Typography';
 import { FileIcon } from '@/components/FileIcon';
@@ -40,6 +41,7 @@ export const FileReaderTabBar = React.memo(function FileReaderTabBar({
     onToggleSplit,
 }: FileReaderTabBarProps) {
     const { theme } = useUnistyles();
+    const thumb = useSlidingThumb(tabs.includes(activePath) ? activePath : null, tabs.join('|'));
 
     return (
         <View style={[styles.bar, { borderBottomColor: theme.colors.divider, backgroundColor: theme.colors.groupped.background }]}>
@@ -65,6 +67,7 @@ export const FileReaderTabBar = React.memo(function FileReaderTabBar({
             </View>
 
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabsScroll} contentContainerStyle={styles.tabsContent}>
+                <SlidingThumb testID="file-reader-tab-thumb" state={thumb} style={[styles.tabThumb, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]} />
                 {tabs.map((path) => {
                     const active = path === activePath;
                     const dirty = Boolean(dirtyPaths[path]);
@@ -72,12 +75,13 @@ export const FileReaderTabBar = React.memo(function FileReaderTabBar({
                     return (
                         <Pressable
                             key={path}
+                            {...thumb.segmentProps(path)}
                             accessibilityRole="tab"
                             accessibilityState={{ selected: active }}
                             onPress={() => onSelectTab(path)}
                             style={[
                                 styles.tab,
-                                active
+                                active && !thumb.box
                                     ? { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }
                                     : { backgroundColor: 'transparent', borderColor: 'transparent' },
                             ]}
@@ -248,6 +252,7 @@ const styles = StyleSheet.create((theme) => ({
         borderWidth: StyleSheet.hairlineWidth,
         maxWidth: 200,
     },
+    tabThumb: { height: 28, borderRadius: 7, borderWidth: StyleSheet.hairlineWidth },
     tabText: { fontSize: 12, flexShrink: 1, ...Typography.default() },
     tabTextActive: { ...Typography.default('semiBold') },
     dirtyDot: { width: 6, height: 6, borderRadius: 3 },

@@ -45,6 +45,9 @@ function installMotion() {
 [data-lmc-crew-card="bottom"]{transform-origin:top left;animation:lmc-crew-in-bottom 180ms ${EASING}}
 [data-lmc-crew-card="right"]{transform-origin:left top;animation:lmc-crew-in-right 180ms ${EASING}}
 [data-lmc-crew-card][data-lmc-crew-phase="closing"]{opacity:0;transform:scale(.985)}
+@keyframes lmc-crew-fade{from{opacity:0}}
+html[data-lmc-motion="gentle"] [data-lmc-crew-card]{animation-name:lmc-crew-fade;animation-duration:140ms}
+html[data-lmc-motion="gentle"] [data-lmc-crew-card][data-lmc-crew-phase="closing"]{transform:none}
 html[data-lmc-motion="off"] [data-lmc-crew-card]{animation:none;transition:none}
 @media(prefers-reduced-motion:reduce){[data-lmc-crew-card]{animation:none!important;transition:none!important}}
 `;

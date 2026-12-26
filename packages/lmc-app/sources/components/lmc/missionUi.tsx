@@ -5,17 +5,20 @@ import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { BusySlot } from '@/components/ui/BusySlot';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors, touchTarget, uiFont, uiRadius, uiTones, type UiTone } from '@/components/ui/tokens';
 
 export type MissionButtonKind = 'primary' | 'secondary' | 'danger' | 'cancel';
 
-export function MissionButton({ label, onPress, kind = 'secondary', icon, disabled, busy, testID }: {
+export function MissionButton({ label, onPress, kind = 'secondary', icon, glyph, disabled, busy, testID }: {
     label: string;
     onPress: () => void;
     kind?: MissionButtonKind;
     icon?: keyof typeof Ionicons.glyphMap;
+    /** Drawn in place of `icon`, for one that moves. */
+    glyph?: React.ReactNode;
     disabled?: boolean;
     busy?: boolean;
     testID?: string;
@@ -56,8 +59,8 @@ export function MissionButton({ label, onPress, kind = 'secondary', icon, disabl
                 opacity: blocked ? 0.45 : pressed ? 0.82 : 1,
             })}
         >
-            {icon ? <BusySlot busy={Boolean(busy)} color={ink}><Ionicons name={icon} size={15} color={ink} /></BusySlot> : null}
-            {icon ? text : <BusySlot busy={Boolean(busy)} color={ink}>{text}</BusySlot>}
+            {glyph || icon ? <BusySlot busy={Boolean(busy)} color={ink}>{glyph ?? <Ionicons name={icon!} size={15} color={ink} />}</BusySlot> : null}
+            {glyph || icon ? text : <BusySlot busy={Boolean(busy)} color={ink}>{text}</BusySlot>}
         </Pressable>
     );
 }
@@ -141,7 +144,10 @@ export function MissionField({ label, hint, style, ...input }: TextInputProps & 
     );
 }
 
-/** Equal-width segments, so switching never changes any button's size. */
+/** The label's ink follows the thumb. The variable is 0ms with motion off. */
+const INK_FADE = (Platform.OS === 'web' ? { transitionProperty: 'color', transitionDuration: 'var(--lmc-motion-duration, 0ms)' } : {}) as object;
+
+/** Equal-width segments with one shared thumb, so switching never changes any button's size. */
 export function MissionSegmented<T extends string>({ options, value, onChange, testID, fit }: {
     options: ReadonlyArray<{ value: T; label: string; disabled?: boolean; badge?: number }>;
     value: T;
@@ -152,14 +158,18 @@ export function MissionSegmented<T extends string>({ options, value, onChange, t
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    const thumb = useSlidingThumb(value, options.map((option) => `${option.value}:${option.label}`).join('|'));
     return (
-        <View testID={testID} style={{ flexDirection: 'row', gap: 2, padding: 2, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surfaceHigh }}>
+        <View testID={testID} accessibilityRole="tablist" style={{ position: 'relative', flexDirection: 'row', gap: 2, padding: 2, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surfaceHigh }}>
+            {/* Native measures segments from outside the border, and places the thumb inside it. */}
+            <SlidingThumb testID={testID ? `${testID}-thumb` : undefined} state={thumb} style={{ left: Platform.OS === 'web' ? 0 : -1, top: 2, bottom: 2, borderRadius: uiRadius.control, backgroundColor: colors.brand }} />
             {options.map((option) => {
                 const active = option.value === value;
                 const ink = active ? colors.onBrand : theme.colors.textSecondary;
                 return (
                     <Pressable
                         key={option.value}
+                        {...thumb.segmentProps(option.value)}
                         testID={testID ? `${testID}-${option.value}` : undefined}
                         accessibilityRole="tab"
                         accessibilityLabel={option.label}
@@ -176,11 +186,11 @@ export function MissionSegmented<T extends string>({ options, value, onChange, t
                             minHeight: 32,
                             paddingHorizontal: fit ? 4 : 8,
                             borderRadius: uiRadius.control,
-                            backgroundColor: active ? colors.brand : 'transparent',
+                            backgroundColor: active && !thumb.box ? colors.brand : 'transparent',
                             opacity: option.disabled ? 0.4 : 1,
                         }}
                     >
-                        <Text numberOfLines={1} style={{ flexShrink: 1, ...uiFont.caption, color: ink, ...Typography.default('semiBold') }}>{option.label}</Text>
+                        <Text numberOfLines={1} style={{ flexShrink: 1, ...uiFont.caption, color: ink, ...Typography.default('semiBold'), ...INK_FADE }}>{option.label}</Text>
                         {option.badge ? (
                             <View style={{ minWidth: 16, paddingHorizontal: 4, borderRadius: uiRadius.pill, backgroundColor: colors.attention }}>
                                 <Text style={{ ...uiFont.micro, color: '#FFFFFF', textAlign: 'center', ...Typography.default('semiBold') }}>{option.badge}</Text>

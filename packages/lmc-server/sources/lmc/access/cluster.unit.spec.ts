@@ -520,14 +520,14 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
     const NOW = Date.parse('2026-12-14T08:00:00Z');
     const DAY = 86_400_000;
 
-    it('prefers burning healthy weekly quota that resets sooner over slightly higher long-horizon quota', () => {
+    it('prefers burning healthy weekly quota that resets sooner over moderately higher long-horizon quota', () => {
         const soon = cand('soon', {
-            quota: { sevenDayRemainingPct: 60, fiveHourRemainingPct: 80, sevenDayResetsAt: NOW + DAY },
+            quota: { sevenDayRemainingPct: 60, fiveHourRemainingPct: 80, sevenDayResetsAt: NOW + 18 * 3600_000 },
         });
         const later = cand('later', {
-            quota: { sevenDayRemainingPct: 68, fiveHourRemainingPct: 80, sevenDayResetsAt: NOW + 6 * DAY },
+            quota: { sevenDayRemainingPct: 80, fiveHourRemainingPct: 80, sevenDayResetsAt: NOW + 6 * DAY },
         });
-        expect(resetUrgencyScoreOf(soon, NOW)).toBeGreaterThan(resetUrgencyScoreOf(later, NOW) + 25);
+        expect(resetUrgencyScoreOf(soon, NOW)).toBeGreaterThan(resetUrgencyScoreOf(later, NOW) + 30);
         const res = selectClusterHost({
             engine: 'agy',
             candidates: [later, soon],
@@ -536,7 +536,167 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
             now: NOW,
         });
         expect(res.best?.machineId).toBe('soon');
-        expect(res.best?.components.resetUrgency).toBeGreaterThan(75);
+        expect(res.best?.components.resetUrgency).toBeGreaterThan(80);
+    });
+
+    it('gives 20% reset-urgency weight enough pull to separate imminent vs fresh pools and incorporate 5h resets', () => {
+        const HOUR = 3_600_000;
+        const companySettings = { ...settings, rebalanceScoreDelta: 10 };
+        const expiring = cand('expiring', {
+            quota: {
+                sevenDayRemainingPct: 70,
+                sevenDayResetsAt: NOW + 12 * HOUR,
+                fiveHourRemainingPct: 85,
+                fiveHourResetsAt: NOW + 0.5 * HOUR,
+            },
+        });
+        const fresh = cand('fresh', {
+            quota: {
+                sevenDayRemainingPct: 70,
+                sevenDayResetsAt: NOW + 6.5 * DAY,
+                fiveHourRemainingPct: 75,
+                fiveHourResetsAt: NOW + 4.5 * HOUR,
+            },
+        });
+        const ranked = selectClusterHost({
+            engine: 'agy',
+            candidates: [fresh, expiring],
+            activeBreakers: new Set(),
+            settings: companySettings,
+            now: NOW,
+        }).ranked;
+        expect(ranked[0]?.machineId).toBe('expiring');
+        expect((ranked[0]?.score ?? 0) - (ranked[1]?.score ?? 0)).toBeGreaterThanOrEqual(10);
+
+        // Idle sessions on the fresh pool rebalance cleanly toward the expiring pool when delta >= 10,
+        // and once moved onto the expiring pool they stay put (no oscillation).
+        const move = shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [fresh, expiring],
+            activeBreakers: new Set(),
+            settings: companySettings,
+            currentMachineId: 'fresh',
+            now: NOW,
+        });
+        expect(move).toMatchObject({ rebalance: true, reason: 'score_delta', target: { machineId: 'expiring' } });
+        const stayAfterMove = shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [fresh, expiring],
+            activeBreakers: new Set(),
+            settings: companySettings,
+            currentMachineId: 'expiring',
+            now: NOW,
+        });
+        expect(stayAfterMove.rebalance).toBe(false);
+
+        // Reporting a fresh 5h window does not penalize urgency compared with omitting 5h reset timing,
+        // while an imminent healthy 5h window gives an upward boost.
+        const noFiveReset = cand('no-5h', { quota: { sevenDayRemainingPct: 70, sevenDayResetsAt: NOW + DAY, fiveHourRemainingPct: 80 } });
+        const freshFiveReset = cand('fresh-5h', { quota: { sevenDayRemainingPct: 70, sevenDayResetsAt: NOW + DAY, fiveHourRemainingPct: 80, fiveHourResetsAt: NOW + 4.9 * HOUR } });
+        const imminentFiveReset = cand('imminent-5h', { quota: { sevenDayRemainingPct: 70, sevenDayResetsAt: NOW + DAY, fiveHourRemainingPct: 85, fiveHourResetsAt: NOW + 0.5 * HOUR } });
+        expect(resetUrgencyScoreOf(freshFiveReset, NOW)).toBe(resetUrgencyScoreOf(noFiveReset, NOW));
+        expect(resetUrgencyScoreOf(imminentFiveReset, NOW)).toBeGreaterThan(resetUrgencyScoreOf(noFiveReset, NOW) + 5);
+
+        // Exhausted untimed pools taper down safely instead of keeping neutral 50 urgency.
+        const untimedEmpty = cand('untimed-empty', { quota: { sevenDayRemainingPct: 0, fiveHourRemainingPct: 100 } });
+        expect(resetUrgencyScoreOf(untimedEmpty, NOW)).toBe(0);
+
+        // 5-hour-only reset fallback boosts imminent healthy 5h quota gently and ignores stale/far (>12h) timestamps.
+        const fiveSoon = cand('five-soon', { quota: { fiveHourRemainingPct: 80, fiveHourResetsAt: NOW + 0.5 * HOUR } });
+        const fiveLater = cand('five-later', { quota: { fiveHourRemainingPct: 80, fiveHourResetsAt: NOW + 4.5 * HOUR } });
+        const fiveStale = cand('five-stale', { quota: { fiveHourRemainingPct: 80, fiveHourResetsAt: NOW + 24 * HOUR } });
+        expect(resetUrgencyScoreOf(fiveSoon, NOW)).toBeGreaterThan(resetUrgencyScoreOf(fiveLater, NOW) + 15);
+        expect(resetUrgencyScoreOf(fiveStale, NOW)).toBe(50);
+    });
+
+    it('never lets reset urgency block degraded-egress failover or bypass healthy quota-pressure rescue peers', () => {
+        const HOUR = 3_600_000;
+        // Degraded host with sooner 7d & 5h resets still fails over to healthy ok peer (900ms) and loses new sessions.
+        const degraded = cand('degraded', {
+            quota: { sevenDayRemainingPct: 70, sevenDayResetsAt: NOW + 96 * HOUR, fiveHourRemainingPct: 80, fiveHourResetsAt: NOW + 1.5 * HOUR },
+            egress: { status: 'degraded', latencyMs: 2500 },
+        });
+        const healthyPeer = cand('healthy-peer', {
+            quota: { sevenDayRemainingPct: 70, sevenDayResetsAt: NOW + 108 * HOUR, fiveHourRemainingPct: 80, fiveHourResetsAt: NOW + 3 * HOUR },
+            egress: { status: 'ok', latencyMs: 900 },
+        });
+        expect(selectClusterHost({
+            engine: 'claude',
+            candidates: [degraded, healthyPeer],
+            activeBreakers: new Set(),
+            settings,
+            now: NOW,
+        }).best?.machineId).toBe('healthy-peer');
+        expect(shouldRebalanceClusterSession({
+            engine: 'claude',
+            candidates: [degraded, healthyPeer],
+            activeBreakers: new Set(),
+            settings,
+            currentMachineId: 'degraded',
+            now: NOW,
+        })).toMatchObject({ rebalance: true, reason: 'egress_degraded', target: { machineId: 'healthy-peer' } });
+
+        // Quota-pressure rescue targets the healthy peer meeting rebalancePeerMinQuotaPct rather than a weak soon-resetting peer.
+        const starved = cand('starved', { quota: { sevenDayRemainingPct: 5, fiveHourRemainingPct: 20 } });
+        const weakSoon = cand('weak-soon', {
+            quota: { sevenDayRemainingPct: 35, sevenDayResetsAt: NOW + 6 * HOUR, fiveHourRemainingPct: 60, fiveHourResetsAt: NOW + 0.5 * HOUR },
+        });
+        const strongLater = cand('strong-later', {
+            quota: { sevenDayRemainingPct: 75, sevenDayResetsAt: NOW + 150 * HOUR, fiveHourRemainingPct: 80 },
+        });
+        expect(shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [starved, weakSoon, strongLater],
+            activeBreakers: new Set(),
+            settings,
+            currentMachineId: 'starved',
+            now: NOW,
+        })).toMatchObject({ rebalance: true, reason: 'quota_pressure', target: { machineId: 'strong-later' } });
+
+        // Anti-ping-pong between quota_pressure and score_delta at high floor settings (38/42/10):
+        // Host A below floor evacuates to Host B, and Host B never score-migrates back onto below-floor Host A.
+        const highFloorSettings = { ...settings, lowQuotaFloorPct: 38, rebalancePeerMinQuotaPct: 42, rebalanceScoreDelta: 10 };
+        const hostA = cand('host-a', {
+            quota: { sevenDayRemainingPct: 36, sevenDayResetsAt: NOW + 6 * HOUR, fiveHourRemainingPct: 40, fiveHourResetsAt: NOW + 0.5 * HOUR },
+            poolActiveSessions: 3,
+            machineActiveSessions: 3,
+            egress: { status: 'ok', latencyMs: 900 },
+        });
+        const hostB = cand('host-b', {
+            quota: { sevenDayRemainingPct: 46, sevenDayResetsAt: NOW + 150 * HOUR, fiveHourRemainingPct: 50, fiveHourResetsAt: NOW + 4.5 * HOUR },
+            poolActiveSessions: 3,
+            machineActiveSessions: 3,
+            egress: { status: 'ok', latencyMs: 900 },
+        });
+        expect(shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [hostA, hostB],
+            activeBreakers: new Set(),
+            settings: highFloorSettings,
+            currentMachineId: 'host-a',
+            now: NOW,
+        })).toMatchObject({ rebalance: true, reason: 'quota_pressure', target: { machineId: 'host-b' } });
+        expect(shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [hostA, hostB],
+            activeBreakers: new Set(),
+            settings: highFloorSettings,
+            currentMachineId: 'host-b',
+            now: NOW,
+        }).rebalance).toBe(false);
+
+        // When every host is below lowQuotaFloorPct, an idle session on a near-empty host (2%)
+        // can still score-migrate to a substantially healthier peer (37%).
+        const almostEmpty = cand('almost-empty', { quota: { sevenDayRemainingPct: 2, fiveHourRemainingPct: 2 } });
+        const underFloorBetter = cand('under-floor-better', { quota: { sevenDayRemainingPct: 37, fiveHourRemainingPct: 37 } });
+        expect(shouldRebalanceClusterSession({
+            engine: 'agy',
+            candidates: [almostEmpty, underFloorBetter],
+            activeBreakers: new Set(),
+            settings: highFloorSettings,
+            currentMachineId: 'almost-empty',
+            now: NOW,
+        })).toMatchObject({ rebalance: true, reason: 'score_delta', target: { machineId: 'under-floor-better' } });
     });
 
     it('protects near-empty weekly or 5h pools even when reset is imminent, and stays neutral without resetsAt', () => {
@@ -567,9 +727,11 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
         expect(res.best?.machineId).toBe('healthy');
     });
 
-    it('parses sevenDayResetsAt from numeric ms, seconds, and ISO strings in parseClusterPools', () => {
+    it('parses sevenDayResetsAt and fiveHourResetsAt from numeric ms, seconds, and ISO strings in parseClusterPools', () => {
         const iso = '2026-12-18T07:42:00.000Z';
         const expectedMs = Date.parse(iso);
+        const fiveIso = '2026-12-14T11:30:00.000Z';
+        const expectedFiveMs = Date.parse(fiveIso);
         const pools = parseClusterPools(
             {},
             {},
@@ -580,7 +742,7 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
                         poolId: 'claude-1',
                         windows: [
                             { id: 'seven_day', remaining: 70, resetsAt: iso, durationMins: 10080, pending: false },
-                            { id: 'five_hour', remaining: 85, resetsAt: null, durationMins: 300, pending: false },
+                            { id: 'five_hour', remaining: 85, resetsAt: fiveIso, durationMins: 300, pending: false },
                         ],
                     },
                     {
@@ -591,7 +753,7 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
                                 id: 'gemini',
                                 windows: [
                                     { id: 'seven_day', remaining: 84, resetsAt: expectedMs, durationMins: 10080, pending: false },
-                                    { id: 'five_hour', remaining: 80, resetsAt: null, durationMins: 300, pending: false },
+                                    { id: 'five_hour', remaining: 80, resetsAt: Math.floor(expectedFiveMs / 1000), durationMins: 300, pending: false },
                                 ],
                             },
                         ],
@@ -600,7 +762,9 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
             } as never,
         );
         expect(pools.claude?.sevenDayResetsAt).toBe(expectedMs);
+        expect(pools.claude?.fiveHourResetsAt).toBe(expectedFiveMs);
         expect(pools.agy?.sevenDayResetsAt).toBe(expectedMs);
+        expect(pools.agy?.fiveHourResetsAt).toBe(expectedFiveMs);
     });
 
     it('enforces requiredTags hard filtering and preferredTags soft affinity scoring in selectClusterHost', () => {

@@ -10,6 +10,8 @@ import { lmcColors } from '@/components/lmc/lmcColors';
 import { t } from '@/text';
 import { LEADERBOARD_AXES, type LeaderboardAxesMap, type LeaderboardAxisKey } from '@/sync/apiLeaderboard';
 import { leaderboardAxisColors, leaderboardAxisLabel } from './leaderboardTheme';
+import { currentMotion } from '@/hooks/usePaneMotion';
+import { motionDuration } from '@/sync/personalization';
 
 const AnimatedPolygon = Animated.createAnimatedComponent(Polygon);
 const RINGS = [0.25, 0.5, 0.75, 1];
@@ -48,7 +50,7 @@ export const RadarChart = React.memo(function RadarChart({ axes, compareAxes, si
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const axisColors = leaderboardAxisColors(theme);
-    const reducedMotion = useReducedMotion();
+    const reducedMotion = [useReducedMotion(), currentMotion() === 'off'].includes(true);
     const [activeAxis, setActiveAxis] = React.useState<LeaderboardAxisKey | null>(null);
     const stroke = accent ?? colors.brandInk;
     const pad = showLabels ? 50 : 10;
@@ -67,7 +69,7 @@ export const RadarChart = React.memo(function RadarChart({ axes, compareAxes, si
             progress.value = 1;
         } else {
             progress.value = 0;
-            progress.value = withTiming(1, MORPH);
+            progress.value = withTiming(1, { ...MORPH, duration: motionDuration(currentMotion(), MORPH.duration) });
         }
     }, [target, reducedMotion, from, to, progress]);
 

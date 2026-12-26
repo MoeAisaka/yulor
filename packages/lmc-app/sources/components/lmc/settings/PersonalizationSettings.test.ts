@@ -10,6 +10,7 @@ const { store, loadUIFont, clearUIFontRetryCooldown, themeState } = vi.hoisted((
     themeState: { dark: false },
 }));
 
+vi.mock('../SmoothCollapsible', () => ({ SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null), SmoothChevron: () => null }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('react-native-unistyles', () => ({

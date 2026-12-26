@@ -287,7 +287,12 @@ export interface ClusterCandidate {
     cliAvailability: Partial<Record<ClusterEngine, boolean>>;
     /** Subscription pool the engine on this host bills against, if known. */
     poolId?: string | null;
-    quota?: { sevenDayRemainingPct?: number | null; sevenDayResetsAt?: number | null; fiveHourRemainingPct?: number | null } | null;
+    quota?: {
+        sevenDayRemainingPct?: number | null;
+        sevenDayResetsAt?: number | null;
+        fiveHourRemainingPct?: number | null;
+        fiveHourResetsAt?: number | null;
+    } | null;
     poolActiveSessions?: number;
     poolBusyRequests?: number;
     machineActiveSessions?: number;
@@ -354,28 +359,63 @@ export function quotaScoreOf(c: ClusterCandidate): number {
     return 50;
 }
 
+const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const MAX_PLAUSIBLE_RESET_HORIZON_MS = 10 * DAY_MS;
+const MAX_PLAUSIBLE_FIVE_HOUR_HORIZON_MS = 12 * HOUR_MS;
 
 /**
- * Weekly-quota reset urgency score in [0, 100]: prioritizes burning healthy weekly quota
- * that is about to reset sooner (`remaining / daysLeft` vs steady 7-day pace), while tapering
- * safely down when 7d or 5h remaining headroom is tight (<25%) and staying neutral (50) when
- * reset timing is missing or stale.
+ * Quota reset-horizon urgency score in [0, 100]: prioritizes burning healthy weekly quota
+ * that resets sooner (`remaining / daysLeft` vs steady 7-day pace), with a lighter secondary
+ * pull when the 5-hour window also nears reset with healthy headroom. Tapers safely down when
+ * 7d or 5h remaining headroom is tight (<25%) and stays neutral (50) when reset timing is
+ * missing or stale.
  */
 export function resetUrgencyScoreOf(c: ClusterCandidate, now: number = Date.now()): number {
     const seven = finitePct(c.quota?.sevenDayRemainingPct);
-    const resetsAt = c.quota?.sevenDayResetsAt;
-    if (seven === null || typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) return 50;
-    const remainingMs = resetsAt - now;
-    if (remainingMs <= 0 || remainingMs > MAX_PLAUSIBLE_RESET_HORIZON_MS) return 50;
-    const daysLeft = clamp(remainingMs / DAY_MS, 0.25, 7);
-    const paceRatio = (seven / 100) * (7 / daysLeft);
-    const raw = 100 * (paceRatio / (paceRatio + 1));
-    const sevenSafety = clamp(seven / 25, 0, 1);
     const five = finitePct(c.quota?.fiveHourRemainingPct);
+    const sevenSafety = seven === null ? 1 : clamp(seven / 25, 0, 1);
     const fiveSafety = five === null ? 1 : clamp(five / 25, 0.1, 1);
-    return Math.round(clamp(raw * sevenSafety * fiveSafety, 0, 100) * 100) / 100;
+    const neutral = 50 * sevenSafety * fiveSafety;
+
+    let sevenScore: number | null = null;
+    const sevenResetsAt = c.quota?.sevenDayResetsAt;
+    if (seven !== null && typeof sevenResetsAt === 'number' && Number.isFinite(sevenResetsAt)) {
+        const remainingMs = sevenResetsAt - now;
+        if (remainingMs > 0 && remainingMs <= MAX_PLAUSIBLE_RESET_HORIZON_MS) {
+            const daysLeft = clamp(remainingMs / DAY_MS, 0.25, 7);
+            const paceRatio = (seven / 100) * (7 / daysLeft);
+            const raw = 100 * (paceRatio / (paceRatio + 1));
+            sevenScore = clamp(raw * sevenSafety * fiveSafety, 0, 100);
+        }
+    }
+
+    let fiveScore: number | null = null;
+    const fiveResetsAt = c.quota?.fiveHourResetsAt;
+    if (five !== null && typeof fiveResetsAt === 'number' && Number.isFinite(fiveResetsAt)) {
+        const remainingMs = fiveResetsAt - now;
+        if (remainingMs > 0 && remainingMs <= MAX_PLAUSIBLE_FIVE_HOUR_HORIZON_MS) {
+            const hoursLeft = clamp(remainingMs / HOUR_MS, 0.25, 5);
+            const paceRatio = (five / 100) * (5 / hoursLeft);
+            const raw = 100 * (paceRatio / (paceRatio + 1));
+            const fivePrimarySafety = clamp(five / 25, 0, 1);
+            const sevenSecondarySafety = seven === null ? 1 : clamp(seven / 25, 0.1, 1);
+            fiveScore = clamp(raw * fivePrimarySafety * sevenSecondarySafety, 0, 100);
+        }
+    }
+
+    let combined: number;
+    if (sevenScore !== null) {
+        // Imminent healthy 5h reset adds an upward urgency boost without penalizing hosts that report a fresh 5h window.
+        const fiveHealth = five === null ? 0 : clamp((five - 25) / 15, 0, 1);
+        const fiveBoost = fiveScore !== null ? 0.22 * Math.max(0, fiveScore - 50) * fiveHealth * sevenSafety : 0;
+        combined = sevenScore + fiveBoost;
+    } else if (fiveScore !== null) {
+        combined = 0.55 * neutral + 0.45 * fiveScore;
+    } else {
+        combined = neutral;
+    }
+    return Math.round(clamp(combined, 0, 100) * 100) / 100;
 }
 
 /**
@@ -468,18 +508,18 @@ function tagAffinityScoreOf(candidate: ClusterCandidate | undefined, preferredTa
 }
 
 function computeBaseScore(components: { quota: number; resetUrgency: number; load: number; egress: number; hardware: number }): number {
-    return 0.29 * components.quota
-        + 0.09 * components.resetUrgency
-        + 0.22 * components.load
+    return 0.23 * components.quota
+        + 0.20 * components.resetUrgency
+        + 0.20 * components.load
         + 0.14 * components.egress
-        + 0.16 * components.hardware;
+        + 0.13 * components.hardware;
 }
 
 const MIN_REBALANCE_SCORE_DELTA = 5;
 
 /**
  * Pure, deterministic cluster host selection.
- * Weights: quota 29% · weekly reset urgency 9% · concurrency 22% · egress 14% · hardware 16% · affinity/hysteresis up to 12 points.
+ * Weights: quota 23% · quota reset urgency 20% · concurrency 20% · egress 14% · hardware 13% · affinity/hysteresis up to 12 points.
  */
 export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectionResult {
     const now = typeof input.now === 'number' && Number.isFinite(input.now) ? input.now : Date.now();
@@ -535,7 +575,9 @@ export function selectClusterHost(input: ClusterSelectionInput): ClusterSelectio
 
     const scored = eligible.map((c) => {
         const quota = quotaScoreOf(c);
-        const resetUrgency = resetUrgencyScoreOf(c, now);
+        const rawResetUrgency = resetUrgencyScoreOf(c, now);
+        // Do not aggressively prioritize burning quota onto a degraded network path.
+        const resetUrgency = c.egress?.status === 'degraded' ? Math.min(rawResetUrgency, 50) : rawResetUrgency;
         const load = loadScoreOf(c);
         const egress = egressScoreOf(c);
         const memory = memScoreOf(c);
@@ -618,16 +660,30 @@ export function shouldRebalanceClusterSession(
         const peerLatency = bestPeerCandidate?.egress?.latencyMs;
         const peerFast = peerLatency == null || peerLatency <= 1_800;
         const delta = bestPeer.score - currentScored.score;
-        if (bestPeerCandidate?.egress?.status === 'ok' && peerFast && bestPeer.quotaPct >= input.settings.lowQuotaFloorPct && delta >= 8) {
+        const deltaWithoutUrgency = delta - 0.2 * (bestPeer.components.resetUrgency - currentScored.components.resetUrgency);
+        if (
+            bestPeerCandidate?.egress?.status === 'ok'
+            && peerFast
+            && bestPeer.quotaPct >= input.settings.lowQuotaFloorPct
+            && Math.max(delta, deltaWithoutUrgency) >= 8
+        ) {
             return { rebalance: true, reason: 'egress_degraded', target: bestPeer, currentScore: currentScored.score, currentFailure: null };
         }
     }
-    if (currentScored.quotaPct < input.settings.lowQuotaFloorPct && bestPeer.quotaPct >= input.settings.rebalancePeerMinQuotaPct) {
-        return { rebalance: true, reason: 'quota_pressure', target: bestPeer, currentScore: currentScored.score, currentFailure: null };
+    if (currentScored.quotaPct < input.settings.lowQuotaFloorPct) {
+        const qualifying = peers.filter((p) => p.quotaPct >= input.settings.rebalancePeerMinQuotaPct);
+        const rescuePeer = qualifying.find((p) => {
+            const candidate = input.candidates.find((c) => c.machineId === p.machineId);
+            return candidate?.egress?.status !== 'degraded';
+        }) ?? qualifying[0] ?? null;
+        if (rescuePeer) {
+            return { rebalance: true, reason: 'quota_pressure', target: rescuePeer, currentScore: currentScored.score, currentFailure: null };
+        }
     }
     // `rebalanceScoreDelta` IS the hysteresis threshold for idle migration; strip ONLY the
     // self-stay affinity added inside `selectClusterHost` while preserving `current`'s own
-    // tag affinity symmetrically against `bestPeer` so two equally tagged hosts never ping-pong.
+    // tag affinity symmetrically against the candidate target so equally tagged hosts never ping-pong,
+    // and never score-migrate onto a peer below `lowQuotaFloorPct` (which would bounce back via `quota_pressure`).
     const preferredTags = Array.isArray(input.preferredTags)
         ? Array.from(new Set(input.preferredTags.map((t) => t.trim().toLowerCase()).filter(Boolean)))
         : [];
@@ -638,8 +694,11 @@ export function shouldRebalanceClusterSession(
         MIN_REBALANCE_SCORE_DELTA,
         Number.isFinite(input.settings.rebalanceScoreDelta) ? input.settings.rebalanceScoreDelta : MIN_REBALANCE_SCORE_DELTA,
     );
-    if (bestPeer.score - currentComparableScore >= effectiveRebalanceDelta) {
-        return { rebalance: true, reason: 'score_delta', target: bestPeer, currentScore: currentScored.score, currentFailure: null };
+    const scoreTarget = (currentScored.quotaPct < input.settings.lowQuotaFloorPct
+        ? peers[0]
+        : peers.find((p) => p.quotaPct >= input.settings.lowQuotaFloorPct)) ?? null;
+    if (scoreTarget && scoreTarget.score - currentComparableScore >= effectiveRebalanceDelta) {
+        return { rebalance: true, reason: 'score_delta', target: scoreTarget, currentScore: currentScored.score, currentFailure: null };
     }
     return { rebalance: false, reason: null, target: null, currentScore: currentScored.score, currentFailure: null };
 }

@@ -22,6 +22,7 @@ import {
     type McpFieldPreset,
     type McpFieldTarget,
 } from './mcpFields';
+import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 
 const plainText = { autoCapitalize: 'none', autoCorrect: false, autoComplete: 'off' } as const;
 
@@ -123,10 +124,12 @@ export function McpFieldsEditor({ fields, onChange, transport, zh, testID }: {
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, ...small }}>
                     {fields.length > 0 ? (zh ? `${fields.length} 项` : `${fields.length}`) : (zh ? '每人填自己的值（可选）' : 'Each person fills their own (optional)')}
                 </Text>
-                <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={15} color={theme.colors.textSecondary} />
+                <SmoothChevron expanded={expanded} mode="down-up" size={15} color={theme.colors.textSecondary} />
             </Pressable>
 
-            {expanded ? fields.map((field, index) => {
+            <SmoothCollapsible expanded={expanded && fields.length > 0} unmountWhenCollapsed style={{ marginTop: -uiSpace.sm }}>
+            <View style={{ gap: uiSpace.sm, paddingTop: uiSpace.sm }}>
+            {fields.map((field, index) => {
                 const id = `${testID}-field-${index}`;
                 const targets = fieldTargetsFor(transport);
                 const options = targets.includes(field.target) ? targets : [...targets, field.target];
@@ -225,7 +228,9 @@ export function McpFieldsEditor({ fields, onChange, transport, zh, testID }: {
                         </View>
                     </View>
                 );
-            }) : null}
+            })}
+            </View>
+            </SmoothCollapsible>
 
             {expanded || fields.length === 0 ? quickAdd : null}
         </View>

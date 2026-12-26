@@ -11,6 +11,7 @@ import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { lmcColors } from './lmcColors';
 import { useWorkspaceBus } from './workspaceBusStore';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 
 /** Compact collapsible list of saved mini-apps; hidden while the list is empty. */
 export const PinnedMiniAppsShelf = React.memo(function PinnedMiniAppsShelf() {
@@ -42,9 +43,9 @@ export const PinnedMiniAppsShelf = React.memo(function PinnedMiniAppsShelf() {
                 <Ionicons name="apps-outline" size={14} color={theme.colors.textSecondary} />
                 <Text style={styles.headerText}>{copy.shelfTitle}</Text>
                 <Text style={styles.count}>{apps.length}</Text>
-                <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={14} color={theme.colors.textSecondary} />
+                <SmoothChevron expanded={open} mode="down-up" size={14} color={theme.colors.textSecondary} />
             </Pressable>
-            {open && apps.map(app => (
+            <SmoothCollapsible expanded={open} unmountWhenCollapsed>{apps.map(app => (
                 <View key={app.id} style={styles.row}>
                     <Pressable
                         accessibilityRole="button"
@@ -67,7 +68,7 @@ export const PinnedMiniAppsShelf = React.memo(function PinnedMiniAppsShelf() {
                         <Ionicons name="close" size={14} color={theme.colors.textSecondary} />
                     </Pressable>
                 </View>
-            ))}
+            ))}</SmoothCollapsible>
         </View>
     );
 });

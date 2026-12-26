@@ -9,6 +9,7 @@ import { storage } from '@/sync/storage';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/responsive';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { currentMotion } from '@/hooks/usePaneMotion';
 
 interface PermissionActionButtonProps {
     label: string;
@@ -48,18 +49,25 @@ const PermissionActionButton = React.memo(function PermissionActionButton({
             return;
         }
 
+        const motion = currentMotion();
+        if (motion === 'off') {
+            // The ring still says it is busy; it only stops breathing.
+            pulse.setValue(1);
+            return;
+        }
+        const beat = motion === 'gentle' ? 1200 : 720;
         pulse.setValue(0);
         const animation = Animated.loop(
             Animated.sequence([
                 Animated.timing(pulse, {
                     toValue: 1,
-                    duration: 720,
+                    duration: beat,
                     easing: Easing.inOut(Easing.quad),
                     useNativeDriver: true,
                 }),
                 Animated.timing(pulse, {
                     toValue: 0,
-                    duration: 720,
+                    duration: beat,
                     easing: Easing.inOut(Easing.quad),
                     useNativeDriver: true,
                 }),

@@ -26,7 +26,7 @@ vi.mock('@/sync/apiMarketplace', () => ({
     toggleCommunityMarketplaceLike: vi.fn(),
 }));
 vi.mock('../honors/MemberIdentityChip', () => ({ MemberIdentityChip: 'MemberIdentityChip' }));
-vi.mock('../SmoothCollapsible', () => ({ SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null) }));
+vi.mock('../SmoothCollapsible', () => ({ SmoothChevron: () => null, SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null) }));
 vi.mock('../YulorIcon', () => ({ YulorIcon: 'YulorIcon' }));
 vi.mock('./MarketplaceSquircleIcon', () => ({ MarketplaceSquircleIcon: 'MarketplaceSquircleIcon' }));
 vi.mock('./MarketplaceCommentsPanel', () => ({ MarketplaceCommentsPanel: 'MarketplaceCommentsPanel' }));

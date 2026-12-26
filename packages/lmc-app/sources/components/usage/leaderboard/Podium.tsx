@@ -14,6 +14,7 @@ import { leaderboardV3Palette, metalForPlace } from '@/utils/lmc/leaderboardV3To
 import { withAlpha } from '@/components/lmc/lmcColors';
 import { HonorMemberAvatar, HonorNameBadge } from '@/components/lmc/honors/LeaderboardHonors';
 import { formatBoardValue, leaderboardBoardLabel } from './leaderboardTheme';
+import { currentMotion } from '@/hooks/usePaneMotion';
 
 const ENTRANCE = { duration: 240, easing: Easing.bezier(0.16, 1, 0.3, 1) };
 /** Pedestal heights by place: champagne gold, brushed silver, warm bronze. */
@@ -29,14 +30,14 @@ function svgId(raw: string, prefix: string): string {
 /** Compositor-only staggered fade + 8px rise (never Reanimated layout `entering`, which leaves `position: absolute` on web). */
 function PodiumSlot({ place, reducedMotion, children }: { place: 1 | 2 | 3; reducedMotion: boolean; children: React.ReactNode }) {
     const opacity = useSharedValue(reducedMotion ? 1 : 0);
-    const translateY = useSharedValue(reducedMotion ? 0 : 8);
+    const translateY = useSharedValue(reducedMotion || currentMotion() === 'gentle' ? 0 : 8);
     React.useEffect(() => {
         if (reducedMotion) {
             opacity.value = 1;
             translateY.value = 0;
             return;
         }
-        const delayMs = (place - 1) * 60;
+        const delayMs = currentMotion() === 'gentle' ? 0 : (place - 1) * 60;
         opacity.value = withDelay(delayMs, withTiming(1, ENTRANCE));
         translateY.value = withDelay(delayMs, withTiming(0, ENTRANCE));
     }, [place, reducedMotion, opacity, translateY]);
@@ -87,7 +88,7 @@ export const Podium = React.memo(function Podium({ top, board, narrow, selectedI
 }) {
     const { theme } = useUnistyles();
     const palette = leaderboardV3Palette(theme);
-    const reducedMotion = useReducedMotion();
+    const reducedMotion = [useReducedMotion(), currentMotion() === 'off'].includes(true);
     const washId = svgId(React.useId(), 'wash');
     const firstHonor = useMemberHonor(top[0]?.entry.accountId ?? null);
     if (top.length === 0) return null;

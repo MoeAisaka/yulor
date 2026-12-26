@@ -9,85 +9,57 @@ import {
     Platform
 } from 'react-native';
 import { LocalBlurHalo } from '@/components/AnimatedOverlay';
+import { currentMotion } from '@/hooks/usePaneMotion';
+import { motionDuration } from '@/sync/personalization';
 
 interface CommandPaletteModalProps {
     visible: boolean;
-    onClose?: () => void;
+    /** Asks for the palette to close; whoever holds it turns `visible` off. */
+    onClose: () => void;
+    /** Runs once the way out has played. */
+    onExited: () => void;
     children: React.ReactNode;
 }
 
 export function CommandPaletteModal({
     visible,
     onClose,
+    onExited,
     children
 }: CommandPaletteModalProps) {
     const fadeAnim = useRef(new Animated.Value(0)).current;
-    const scaleAnim = useRef(new Animated.Value(0.95)).current;
-    const [isModalVisible, setIsModalVisible] = React.useState(true);
+    const scaleAnim = useRef(new Animated.Value(currentMotion() === 'full' ? 0.95 : 1)).current;
+    const exited = useRef(onExited);
+    exited.current = onExited;
 
     useEffect(() => {
-        if (visible) {
-            // Opening animation
-            Animated.parallel([
-                Animated.timing(fadeAnim, {
-                    toValue: 1,
-                    duration: 200,
-                    useNativeDriver: true
-                }),
-                Animated.spring(scaleAnim, {
-                    toValue: 1,
-                    friction: 10,
-                    tension: 60,
-                    useNativeDriver: true
-                })
-            ]).start();
-        }
+        const motion = currentMotion();
+        const small = motion === 'full' ? 0.95 : 1;
+        const run = Animated.parallel(visible ? [
+            Animated.timing(fadeAnim, { toValue: 1, duration: motionDuration(motion, 200), useNativeDriver: true }),
+            motion === 'full'
+                ? Animated.spring(scaleAnim, { toValue: 1, friction: 10, tension: 60, useNativeDriver: true })
+                : Animated.timing(scaleAnim, { toValue: 1, duration: 0, useNativeDriver: true }),
+        ] : [
+            Animated.timing(fadeAnim, { toValue: 0, duration: motionDuration(motion, 150), useNativeDriver: true }),
+            Animated.timing(scaleAnim, { toValue: small, duration: motionDuration(motion, 150), useNativeDriver: true }),
+        ]);
+        run.start(({ finished }) => { if (finished && !visible) exited.current(); });
+        return () => run.stop();
     }, [visible, fadeAnim, scaleAnim]);
-
-    const handleClose = React.useCallback(() => {
-        // Closing animation
-        Animated.parallel([
-            Animated.timing(fadeAnim, {
-                toValue: 0,
-                duration: 150,
-                useNativeDriver: true
-            }),
-            Animated.timing(scaleAnim, {
-                toValue: 0.95,
-                duration: 150,
-                useNativeDriver: true
-            })
-        ]).start(() => {
-            setIsModalVisible(false);
-            // Small delay to ensure modal is hidden before calling onClose
-            setTimeout(() => {
-                if (onClose) {
-                    onClose();
-                }
-            }, 50);
-        });
-    }, [fadeAnim, scaleAnim, onClose]);
-
-    const handleBackdropPress = () => {
-        handleClose();
-    };
-
-    if (!isModalVisible) {
-        return null;
-    }
 
     return (
         <Modal
-            visible={isModalVisible}
+            visible
             transparent={true}
             animationType="none"
-            onRequestClose={handleClose}
+            onRequestClose={onClose}
         >
             <KeyboardAvoidingView 
                 style={styles.container}
                 behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
             >
-                <TouchableWithoutFeedback onPress={handleBackdropPress}>
+                <TouchableWithoutFeedback onPress={onClose}>
                     <Animated.View 
                         style={[
                             Platform.OS === 'web' ? styles.backdrop : styles.nativeBackdrop,

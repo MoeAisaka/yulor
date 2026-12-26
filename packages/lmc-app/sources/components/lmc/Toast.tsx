@@ -9,6 +9,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcElevation } from './elevation';
+import { currentMotion } from '@/hooks/usePaneMotion';
+import { motionDuration } from '@/sync/personalization';
 
 /**
  * A line of text that comes and goes.
@@ -93,14 +95,15 @@ export const ToastLayer = React.memo(() => {
     const clear = useToastStore((state) => state.clear);
     const [shown, setShown] = React.useState<ToastMessage | null>(null);
     const progress = useSharedValue(0);
+    const rise = currentMotion() === 'full' ? 10 : 0;
 
     React.useEffect(() => {
         if (!current) return;
         setShown(current);
         progress.value = 0;
-        progress.value = withTiming(1, { duration: 180, easing: Easing.out(Easing.cubic) });
+        progress.value = withTiming(1, { duration: motionDuration(currentMotion(), 180), easing: Easing.out(Easing.cubic) });
         const timer = setTimeout(() => {
-            progress.value = withTiming(0, { duration: 200, easing: Easing.in(Easing.cubic) }, (done) => {
+            progress.value = withTiming(0, { duration: motionDuration(currentMotion(), 200), easing: Easing.in(Easing.cubic) }, (done) => {
                 if (done) runOnJS(setShown)(null);
             });
             clear(current.id);
@@ -111,15 +114,15 @@ export const ToastLayer = React.memo(() => {
     const dismiss = React.useCallback(() => {
         if (!shown) return;
         clear(shown.id);
-        progress.value = withTiming(0, { duration: 200, easing: Easing.in(Easing.cubic) }, (done) => {
+        progress.value = withTiming(0, { duration: motionDuration(currentMotion(), 200), easing: Easing.in(Easing.cubic) }, (done) => {
             if (done) runOnJS(setShown)(null);
         });
     }, [clear, progress, shown]);
 
     const style = useAnimatedStyle(() => ({
         opacity: progress.value,
-        transform: [{ translateY: (1 - progress.value) * 10 }],
-    }));
+        transform: [{ translateY: (1 - progress.value) * rise }],
+    }), [rise]);
 
     if (!shown) return null;
     const content = (

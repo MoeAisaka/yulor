@@ -10,11 +10,12 @@ import { loadHubPreview, recordHubView, type HubResource } from '@/sync/apiNativ
 import { t } from '@/text';
 import { LoungeButton } from '../../briefings/loungeControls';
 import { isWeb, serif, useLoungePalette, webData, webStyle } from '../../briefings/loungeTheme';
+import { usePopoverPresence } from '../../PopoverPresence';
 import { FollowUpPanel, PanelRow, ReceiptsPanel, DockPanel, glass } from './HubDockPanels';
 import { HubLayer } from './HubLayer';
 import { HubPage } from './HubPage';
 import { copyHubAddress, downloadOriginal, openHubLink, toggleFavorite, toggleLike } from './hubActions';
-import { installHubStyle, morphFrom, type HubRect } from './hubMotion';
+import { HUB_PANEL_EXIT_MS, installHubStyle, morphFrom, useHubExit, type HubRect } from './hubMotion';
 import { useReadingSlot } from './HubMiniature';
 import { neighbours } from './hubModel';
 
@@ -50,6 +51,12 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
     const [page, setPage] = React.useState<{ key: string; html: string } | 'failed' | null>(null);
     const [attempt, setAttempt] = React.useState(0);
     const sheet = React.useRef<View>(null);
+    const { leaving, leave } = useHubExit(onClose);
+    // A closed panel stays for its way out, unless the entry it was about is gone too.
+    const { mounted: lingering } = usePopoverPresence(panel !== null, HUB_PANEL_EXIT_MS);
+    const last = React.useRef<{ panel: Panel; id: string }>({ panel: null, id: '' });
+    if (panel) last.current = { panel, id: resource.id };
+    const drawn = panel ?? (lingering && last.current.id === resource.id ? last.current.panel : null);
     const key = `${resource.id} ${resource.editRevision}`;
     const { at, previous, next } = neighbours(list, resource.id);
 
@@ -73,7 +80,7 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
         return () => clearTimeout(timer);
     }, [folded, panel, stir, resource.id, resource.hosted]);
     const hold = isWeb ? { onPointerEnter: () => { held.current = true; }, onPointerLeave: () => { held.current = false; } } : {};
-    const back = () => { if (panel) setPanel(null); else onClose(); };
+    const back = () => { if (panel) setPanel(null); else leave(); };
     // Whoever scrolls the page is not on the pill. A half-written follow-up stays, as a phone's keyboard scrolls the page too.
     const scrolled = () => { if (panel === 'follow') return; held.current = false; setPanel(null); setFolded(true); };
     const toggle = (name: Exclude<Panel, null>) => setPanel((open) => (open === name ? null : name));
@@ -81,9 +88,9 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
     const dockWidth = Math.min(width - 24, 760);
 
     return (
-        <HubLayer onClose={back}>
+        <HubLayer onClose={back} leaving={leaving}>
             <View {...webData({ lmcHubFade: 'true' })} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: c.band, opacity: 0.6 }} />
-            <View ref={sheet} testID="hub-reader" role="dialog" aria-label={resource.name} style={[{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'hidden', backgroundColor: c.canvas, paddingTop: isWeb ? 0 : insets.top }, webStyle({ willChange: 'transform' })]}>
+            <View ref={sheet} {...webData({ lmcHubReader: 'true' })} testID="hub-reader" role="dialog" aria-label={resource.name} style={[{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'hidden', backgroundColor: c.canvas, paddingTop: isWeb ? 0 : insets.top }, webStyle({ willChange: 'transform' })]}>
                 {!resource.hosted ? <LinkSheet resource={resource} />
                     : page === 'failed' ? (
                         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 }}>
@@ -94,9 +101,10 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
                         : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={c.sub} /></View>}
             </View>
             <View pointerEvents="box-none" style={{ position: 'absolute', left: 12, right: 12, bottom: Math.max(16, insets.bottom + 8), alignItems: 'center', gap: 10 }}>
-                {panel === 'follow' ? <FollowUpPanel key={resource.id} resource={resource} onDone={() => setPanel(null)} /> : null}
-                {panel === 'receipts' ? <ReceiptsPanel key={resource.id} resource={resource} onLeave={onClose} /> : null}
-                {panel === 'more' ? (
+                {drawn ? <View key={drawn} pointerEvents="box-none" {...(panel ? {} : webData({ lmcHubLeaving: 'true' }))} style={{ width: '100%', alignItems: 'center' }}>
+                {drawn === 'follow' ? <FollowUpPanel key={resource.id} resource={resource} onDone={() => setPanel(null)} /> : null}
+                {drawn === 'receipts' ? <ReceiptsPanel key={resource.id} resource={resource} onLeave={leave} /> : null}
+                {drawn === 'more' ? (
                     <DockPanel testID="hub-reader-more-panel" title={resource.name} width={300}>
                         <View style={{ gap: 2 }}>
                             <PanelRow testID="hub-reader-like" icon={resource.likedByMe ? 'heart' : 'heart-outline'} label={resource.likedByMe ? t('lmc.hub.unlike') : t('lmc.hub.like')} onPress={() => void toggleLike(resource)} />
@@ -106,6 +114,7 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
                         </View>
                     </DockPanel>
                 ) : null}
+                </View> : null}
                 <View testID="hub-dock" {...hold} {...webData({ lmcHubDock: 'true', folded: String(folded) })} aria-hidden={folded} style={[{ maxWidth: dockWidth, borderRadius: 27, padding: 5, flexDirection: 'row', alignItems: 'center', gap: 2 }, glass.plate, !isWeb && folded ? { display: 'none' } : null]}>
                     {list.length > 1 && (roomy || !executive) ? (
                         <>
@@ -130,7 +139,7 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
                     )}
                     <Rule />
                     {roomy && resource.hosted ? <DockButton testID="hub-reader-fold" icon="chevron-down" label={t('lmc.hub.foldBar')} hidden={folded} onPress={() => { setPanel(null); held.current = false; setFolded(true); }} /> : null}
-                    <DockButton testID="hub-reader-close" icon="close" label={t('lmc.hub.closeReader')} hidden={folded} onPress={onClose} />
+                    <DockButton testID="hub-reader-close" icon="close" label={t('lmc.hub.closeReader')} hidden={folded} onPress={leave} />
                 </View>
             </View>
             {isWeb || folded ? (

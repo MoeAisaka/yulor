@@ -15,6 +15,8 @@ import { KpiGrid } from './LoungeSections';
 import { Appear, ProgressLine, installLoungeStyle, play, useScrollProgress, type LoungeMotion } from './loungeMotion';
 import { isWeb, isZh, serif, useBriefingImage, useLoungePalette, useLoungeSerifFont, webData, webStyle } from './loungeTheme';
 import { useDesktopPane } from '../desktopShell';
+import { LoungeQuickAskOverlay } from './LoungeQuickAskOverlay';
+import { quickAskExpanded } from './loungeQuickAskStore';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
 const BAR = 60;
@@ -63,6 +65,8 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
             if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
             const typing = event.target instanceof HTMLElement && (event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName));
             if (event.key === 'Escape') {
+                // The Quick Ask card lies on top and answers first.
+                if (quickAskExpanded()) return;
                 event.preventDefault();
                 event.stopPropagation();
                 if (asking) setAsking(false); else onClose();
@@ -161,11 +165,16 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
                 {asking ? (
                     <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: Math.max(24, insets.bottom + 12), alignItems: 'center', paddingHorizontal: 16 }}>
                         <Appear motion="dock" style={{ width: '100%', maxWidth: 680 }}>
-                            <AskCapsule testID="reader-ask-input" autoFocus busy={pending !== null} placeholder={zh ? `关于 ${number}，想了解什么？` : `What about ${number}?`} onAsk={(question) => ask(composeBriefingAsk(question, issue, zh), 'reader')} />
+                            <AskCapsule testID="reader-ask-input" autoFocus busy={pending !== null} placeholder={zh ? `关于 ${number}，想了解什么？` : `What about ${number}?`} onAsk={async (question) => {
+                                const started = await ask(composeBriefingAsk(question, issue, zh), 'reader', { displayQuestion: question });
+                                if (started) setAsking(false);
+                                return started;
+                            }} />
                         </Appear>
                     </View>
                 ) : null}
             </View>
+            <LoungeQuickAskOverlay lift={asking && !roomy ? 76 : 0} />
         </View>
     );
 });

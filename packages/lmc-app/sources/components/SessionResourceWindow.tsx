@@ -18,6 +18,7 @@ import { SettingsMenuHost, SettingsSelect } from '@/components/lmc/SettingsSelec
 import { t } from '@/text';
 import { openSavedFiles } from '@/components/SavedFilesDialog';
 import { lmcColors } from '@/components/lmc/lmcColors';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 
 type Change = { revision: number; path: string; destination?: string; kind: 'add' | 'update' | 'delete' | 'rename'; patch?: string };
 type Review = { cursor: number; paths: string[]; scopePaths?: string[]; entries: Change[]; olderCursor?: number };
@@ -42,6 +43,7 @@ export function SessionResourceWindow({ sessionId, onOpen, onBrowse, active = tr
     const session = useSession(sessionId);
     const [scope, setScope] = React.useState<ResourceSearchScope>('all');
     const [query, setQuery] = React.useState('');
+    const scopeThumb = useSlidingThumb(scope, 'all|turn|unseen');
     const [extension, setExtension] = React.useState<string | null>(null);
     const [review, setReview] = React.useState<Review | null>(null);
     const [reviewError, setReviewError] = React.useState('');
@@ -106,7 +108,7 @@ export function SessionResourceWindow({ sessionId, onOpen, onBrowse, active = tr
     const infoStyle = { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 17 };
     return <SettingsMenuHost><View style={{ flex: 1, minHeight: 0 }}>
         <Text style={{ ...infoStyle, paddingHorizontal: 16, paddingBottom: 10 }}>{supported ? t('lmc.resources.headerSupported') : t('lmc.resources.headerUnsupported')}{!supported && hasMoreOlder ? t('lmc.resources.headerScrollHint') : ''}</Text>
-        {supported && <View style={{ flexDirection: 'row', gap: 4, paddingHorizontal: 10, paddingBottom: 10 }}>{(['all', 'turn', 'unseen'] as const).map(value => <Pressable key={value} accessibilityRole="tab" accessibilityState={{ selected: scope === value }} onPress={() => { setScope(value); setSelectedChange(null); }} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: scope === value ? theme.colors.surfacePressed : 'transparent' }}><Text style={{ color: scope === value ? theme.colors.text : theme.colors.textSecondary, fontSize: 12 }}>{{ all: t('lmc.resources.tabAll'), turn: t('lmc.resources.tabTurn'), unseen: t('lmc.resources.tabUnseen') }[value]}</Text></Pressable>)}</View>}
+        {supported && <View style={{ flexDirection: 'row', gap: 4, paddingHorizontal: 10, paddingBottom: 10 }}><SlidingThumb testID="resource-scope-thumb" state={scopeThumb} style={{ top: 0, bottom: 10, borderRadius: 999, backgroundColor: theme.colors.surfacePressed }} />{(['all', 'turn', 'unseen'] as const).map(value => <Pressable key={value} {...scopeThumb.segmentProps(value)} accessibilityRole="tab" accessibilityState={{ selected: scope === value }} onPress={() => { setScope(value); setSelectedChange(null); }} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, zIndex: 1, backgroundColor: scope === value && !scopeThumb.box ? theme.colors.surfacePressed : 'transparent' }}><Text style={{ color: scope === value ? theme.colors.text : theme.colors.textSecondary, fontSize: 12 }}>{{ all: t('lmc.resources.tabAll'), turn: t('lmc.resources.tabTurn'), unseen: t('lmc.resources.tabUnseen') }[value]}</Text></Pressable>)}</View>}
         <View style={{ paddingHorizontal: 12, gap: 8, paddingBottom: 10 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: 10, backgroundColor: theme.colors.surfacePressed }}>
                 <Ionicons name="search" size={16} color={theme.colors.textSecondary} />

@@ -217,6 +217,8 @@ export function LmcSettingsDialog({
     const [query, setQuery] = React.useState('');
     const [mobileSearchOpen, setMobileSearchOpen] = React.useState(false);
     const [subpages, setSubpages] = React.useState<MountedSubpage[]>([]);
+    /** The page now on show was uncovered by going back, so it comes in from the left. */
+    const [wentBack, setWentBack] = React.useState(false);
     const [paneScrolled, setPaneScrolled] = React.useState(false);
     const [activeHorizontalTabRect, setActiveHorizontalTabRect] = React.useState<TabRect | null>(null);
     const [activeSidebarRect, setActiveSidebarRect] = React.useState<{ y: number; height: number } | null>(null);
@@ -300,6 +302,7 @@ export function LmcSettingsDialog({
     const close = React.useCallback(() => onClose?.(), [onClose]);
     const pushSubpage = React.useCallback((entry: SettingsSubpageInput) => {
         Keyboard.dismiss();
+        setWentBack(false);
         setSubpages((prev) => {
             if (prev[prev.length - 1]?.key === entry.key) {
                 return prev;
@@ -317,14 +320,17 @@ export function LmcSettingsDialog({
     }, []);
     const popSubpage = React.useCallback(() => {
         Keyboard.dismiss();
+        setWentBack(true);
         setSubpages((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev));
     }, []);
     const popToIndex = React.useCallback((index: number) => {
         Keyboard.dismiss();
+        setWentBack(true);
         setSubpages((prev) => (index < 0 ? [] : prev.slice(0, index + 1)));
     }, []);
     const resetSubpages = React.useCallback(() => {
         Keyboard.dismiss();
+        setWentBack(true);
         setSubpages([]);
     }, []);
     const selectRef = React.useRef<(next: LmcSettingsSection) => void>(() => {});
@@ -388,6 +394,7 @@ export function LmcSettingsDialog({
     const paneInset = isWide ? 20 : 16;
     const select = React.useCallback((next: LmcSettingsSection) => {
         Keyboard.dismiss();
+        setWentBack(false);
         setSubpages([]);
         setSection((prev) => {
             if (prev !== next) {
@@ -509,8 +516,8 @@ export function LmcSettingsDialog({
                 <View
                     key={section}
                     testID="settings-root-pane"
-                    {...(Platform.OS === 'web' && sectionSwitchDir
-                        ? ({ dataSet: { yulorTabPanel: 'true', dir: sectionSwitchDir } } as any)
+                    {...(Platform.OS === 'web' && (wentBack || sectionSwitchDir)
+                        ? ({ dataSet: { yulorTabPanel: 'true', dir: wentBack ? 'left' : sectionSwitchDir } } as any)
                         : {})}
                     pointerEvents={subpages.length === 0 ? 'auto' : 'none'}
                     style={[styles.pane, subpages.length > 0 && { display: 'none' }]}
@@ -524,7 +531,7 @@ export function LmcSettingsDialog({
                             key={entry.id}
                             testID={isTop ? 'settings-active-subpage' : `settings-hidden-subpage-${idx}`}
                             {...(Platform.OS === 'web' && isTop
-                                ? ({ dataSet: { yulorTabPanel: 'true', dir: 'right' } } as any)
+                                ? ({ dataSet: { yulorTabPanel: 'true', dir: wentBack ? 'left' : 'right' } } as any)
                                 : {})}
                             pointerEvents={isTop ? 'auto' : 'none'}
                             style={[styles.pane, !isTop && { display: 'none' }]}
@@ -601,7 +608,7 @@ export function LmcSettingsDialog({
                                             pointerEvents: 'none',
                                             transform: `translate3d(0, ${activeSidebarRect.y}px, 0)`,
                                             transition: tabIndicatorReady
-                                                ? 'transform 210ms cubic-bezier(.22, 1, .36, 1), height 180ms ease'
+                                                ? 'transform var(--lmc-motion-duration, 210ms) cubic-bezier(.22, 1, .36, 1), height var(--lmc-motion-duration, 180ms) ease'
                                                 : 'none',
                                             willChange: 'transform',
                                         }}
@@ -737,7 +744,7 @@ export function LmcSettingsDialog({
                             pointerEvents: 'none',
                             transform: `translate3d(${activeHorizontalTabRect.x}px, 0, 0)`,
                             transition: tabIndicatorReady
-                                ? `transform ${uiMotion.base.duration}ms ${uiMotion.base.easing}, width ${uiMotion.base.duration}ms ${uiMotion.base.easing}`
+                                ? `transform var(--lmc-motion-duration, ${uiMotion.base.duration}ms) ${uiMotion.base.easing}, width var(--lmc-motion-duration, ${uiMotion.base.duration}ms) ${uiMotion.base.easing}`
                                 : 'none',
                             willChange: 'transform, width',
                         }}
@@ -788,7 +795,7 @@ export function LmcSettingsDialog({
                             style={[
                                 Platform.OS === 'web'
                                     ? ({
-                                        transition: 'opacity 180ms ease, max-height 200ms ease, transform 200ms ease',
+                                        transition: 'opacity var(--lmc-motion-duration, 180ms) ease, max-height var(--lmc-motion-duration, 200ms) ease, transform var(--lmc-motion-duration, 200ms) ease',
                                         overflow: 'hidden',
                                         maxHeight: paneScrolled ? 0 : 48,
                                         opacity: paneScrolled ? 0 : 1,

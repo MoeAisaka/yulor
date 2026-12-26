@@ -97,3 +97,56 @@ export function SlidingThumb({ state, style, inset = 0, testID }: {
         />
     );
 }
+
+type RowSpot = { y: number; height: number };
+type RowNode = { offsetTop?: number; offsetHeight?: number } | null;
+
+export interface SlidingRowThumbState {
+    /** Null until the active row has been measured, and always on native: the list then paints the row itself. */
+    spot: RowSpot | null;
+    armed: boolean;
+    /** The `ref` of each row, with the same key that is passed as `activeKey`. */
+    rowRef: (key: string) => (node: unknown) => void;
+}
+
+/** `useSlidingThumb` for a column: one shared thumb behind the active row of a vertical list. */
+export function useSlidingRowThumb(activeKey: string | null): SlidingRowThumbState {
+    const nodes = React.useRef(new Map<string, RowNode>());
+    const refs = React.useRef(new Map<string, (node: unknown) => void>());
+    const [spot, setSpot] = React.useState<RowSpot | null>(null);
+    const [armed, setArmed] = React.useState(false);
+    // After every commit, because a row that turns up later moves the ones under it.
+    React.useLayoutEffect(() => {
+        const node = Platform.OS === 'web' && activeKey !== null ? nodes.current.get(activeKey) : null;
+        const next = node && typeof node.offsetTop === 'number' && node.offsetHeight ? { y: node.offsetTop, height: node.offsetHeight } : null;
+        setSpot((prev) => (prev?.y === next?.y && prev?.height === next?.height ? prev : next));
+    });
+    const placed = spot !== null;
+    React.useEffect(() => {
+        if (!placed) { setArmed(false); return; }
+        if (typeof requestAnimationFrame !== 'function') { setArmed(true); return; }
+        const frame = requestAnimationFrame(() => setArmed(true));
+        return () => cancelAnimationFrame(frame);
+    }, [placed]);
+    const rowRef = React.useCallback((key: string) => {
+        const known = refs.current.get(key);
+        if (known) return known;
+        const created = (node: unknown) => { nodes.current.set(key, node as RowNode); };
+        refs.current.set(key, created);
+        return created;
+    }, []);
+    return { spot, armed, rowRef };
+}
+
+/** The moving part of `useSlidingRowThumb`. Render it before the rows, which need `zIndex: 1`. */
+export function SlidingRowThumb({ state: { spot, armed }, style, testID }: { state: SlidingRowThumbState; style: StyleProp<ViewStyle>; testID?: string }) {
+    if (!spot) return null;
+    return (
+        <View
+            testID={testID}
+            pointerEvents="none"
+            {...({ dataSet: { yulorSegmentThumb: 'true', armed: String(armed) } } as object)}
+            style={[{ position: 'absolute', left: 0, right: 0, top: 0, height: spot.height, transform: [{ translateY: spot.y }] }, style]}
+        />
+    );
+}

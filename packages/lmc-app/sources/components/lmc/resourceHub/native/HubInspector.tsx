@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { BusySlot } from '@/components/ui/BusySlot';
+import { SmoothChevron, SmoothCollapsible } from '../../SmoothCollapsible';
 import { Typography } from '@/constants/Typography';
 import { fetchHubResource, useNativeHubStore, type HubAccessGroup, type HubResource } from '@/sync/apiNativeHub';
 import { getDateLocale, t } from '@/text';
@@ -13,7 +14,7 @@ import { isWeb, serif, useLoungePalette, webData, webStyle } from '../../briefin
 import { copyHubAddress, downloadOriginal, executiveAction, openHubLink, removeHubResource, toggleFavorite, toggleLike } from './hubActions';
 import { HubLayer } from './HubLayer';
 import { HubMiniature } from './HubMiniature';
-import { installHubStyle, rectOf, type HubRect } from './hubMotion';
+import { installHubStyle, rectOf, useHubExit, type HubRect } from './hubMotion';
 
 const BOARD_INK = 'rgba(250,250,250,0.96)';
 const BOARD_SUB = 'rgba(250,250,250,0.7)';
@@ -32,9 +33,9 @@ export const HubInspector = React.memo(function HubInspector({ resource, asking,
     const c = useLoungePalette();
     const board = React.useRef<View>(null);
     const [managing, setManaging] = React.useState(false);
-    // Its rows open below the edge of the case, so the case follows them.
+    // Its rows open below the edge of the case, so the case follows them while they do.
     const scroll = React.useRef<ScrollView>(null);
-    const opened = React.useRef(false);
+    const followUntil = React.useRef(0);
     const [busy, setBusy] = React.useState(false);
     React.useLayoutEffect(installHubStyle, []);
     // Likes and receipts by name come with the entry itself, not with the list.
@@ -64,7 +65,7 @@ export const HubInspector = React.memo(function HubInspector({ resource, asking,
                     <CaseButton testID="hub-inspector-close" icon="close" label={t('lmc.hub.hideDetails')} onPress={onClose} />
                 </View>
             </View>
-            <ScrollView ref={scroll} onContentSizeChange={() => { if (opened.current) { opened.current = false; scroll.current?.scrollToEnd({ animated: true }); } }} style={{ flex: sheet ? undefined : 1, flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ paddingHorizontal: 22, paddingTop: 4, paddingBottom: 26, gap: 18 }}>
+            <ScrollView ref={scroll} onContentSizeChange={() => { if (Date.now() < followUntil.current) scroll.current?.scrollToEnd({ animated: false }); }} style={{ flex: sheet ? undefined : 1, flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ paddingHorizontal: 22, paddingTop: 4, paddingBottom: 26, gap: 18 }}>
                 <View style={{ gap: 9 }}>
                     <Text accessibilityRole="header" testID="hub-inspector-name" style={{ fontSize: 21, lineHeight: 31, color: BOARD_INK, ...serif }}>{resource.name}</Text>
                     {resource.conclusion || resource.description ? <Text style={{ fontSize: 14, lineHeight: 23, color: resource.conclusion ? BOARD_INK : BOARD_SUB }}>{resource.conclusion || resource.description}</Text> : null}
@@ -81,8 +82,8 @@ export const HubInspector = React.memo(function HubInspector({ resource, asking,
                 <View style={{ marginHorizontal: -8 }}>
                     {isWeb && resource.hosted && resource.canDownload ? <CaseRow testID="hub-inspector-download" icon="download-outline" label={t('lmc.hub.download')} onPress={() => void downloadOriginal(resource)} /> : null}
                     <CaseRow testID="hub-inspector-copy" icon="copy-outline" label={t('lmc.hub.copyLink')} onPress={() => void copyHubAddress(resource)} />
-                    {canManage ? <CaseRow testID="hub-inspector-manage" icon={managing ? 'chevron-up' : 'options-outline'} label={t('lmc.hub.manage')} expanded={managing} onPress={() => { opened.current = !managing; setManaging(!managing); }} /> : null}
-                    {managing ? (
+                    {canManage ? <CaseRow testID="hub-inspector-manage" icon="options-outline" label={t('lmc.hub.manage')} expanded={managing} onPress={() => { followUntil.current = managing ? 0 : Date.now() + 400; setManaging(!managing); }} /> : null}
+                    <SmoothCollapsible expanded={managing} unmountWhenCollapsed>
                         <View style={{ marginLeft: 28, opacity: busy ? 0.5 : 1 }} pointerEvents={busy ? 'none' : 'auto'}>
                             {resource.canEdit && onEdit ? <CaseRow testID="hub-inspector-edit" icon="create-outline" label={t('lmc.hub.edit')} onPress={onEdit} /> : null}
                             {resource.canEdit && !resource.archived ? <CaseRow testID="hub-inspector-submit" icon="arrow-up-circle-outline" label={resource.submittedToExecutive ? t('lmc.hub.unsubmit') : t('lmc.hub.submit')} onPress={() => void manage(() => executiveAction(resource, resource.submittedToExecutive ? 'unsubmit' : 'submit'))} /> : null}
@@ -90,7 +91,7 @@ export const HubInspector = React.memo(function HubInspector({ resource, asking,
                             <CaseRow testID="hub-inspector-archive" icon="archive-outline" label={resource.archived ? t('lmc.hub.restore') : t('lmc.hub.archive')} onPress={() => void manage(() => executiveAction(resource, resource.archived ? 'unarchive' : 'archive'))} />
                             {resource.canDelete ? <CaseRow testID="hub-inspector-delete" icon="trash-outline" label={t('common.delete')} onPress={() => void manage(() => removeHubResource(resource))} /> : null}
                         </View>
-                    ) : null}
+                    </SmoothCollapsible>
                 </View>
             </ScrollView>
         </View>
@@ -194,18 +195,20 @@ function CaseRow({ icon, label, onPress, expanded, testID }: { icon: keyof typeo
         <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} {...(expanded === undefined ? {} : { accessibilityState: { expanded } })} onPress={onPress} style={{ minHeight: 38, borderRadius: 10, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 11 }}>
             <Ionicons name={icon} size={16} color={BOARD_SUB} />
             <Text style={{ fontSize: 13, lineHeight: 20, color: BOARD_INK }}>{label}</Text>
+            {expanded === undefined ? null : <SmoothChevron expanded={expanded} size={13} color={BOARD_SUB} style={{ marginLeft: 'auto' }} />}
         </Pressable>
     );
 }
 
 /** The same case where a window has no room beside the list. */
 export function HubDetailsSheet(props: Omit<React.ComponentProps<typeof HubInspector>, 'sheet'>) {
+    const { leaving, leave } = useHubExit(props.onClose);
     return (
-        <HubLayer onClose={props.onClose}>
-            <Pressable interaction="none" accessibilityLabel={t('lmc.hub.hideDetails')} onPress={props.onClose} {...webData({ lmcHubFade: 'true' })} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,0.5)' }} />
+        <HubLayer onClose={leave} leaving={leaving}>
+            <Pressable interaction="none" accessibilityLabel={t('lmc.hub.hideDetails')} onPress={leave} {...webData({ lmcHubFade: 'true' })} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,0.5)' }} />
             <View pointerEvents="box-none" style={{ flex: 1, justifyContent: 'flex-end', alignItems: 'center' }}>
                 <View {...webData({ lmcHubSheet: 'true' })} style={{ width: '100%', maxWidth: 520, maxHeight: '88%' }}>
-                    <HubInspector {...props} sheet />
+                    <HubInspector {...props} onClose={leave} sheet />
                 </View>
             </View>
         </HubLayer>

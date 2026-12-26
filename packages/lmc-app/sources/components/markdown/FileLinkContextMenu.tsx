@@ -11,6 +11,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { lmcElevation } from '@/components/lmc/elevation';
+import { popoverMotionDataSet, usePopoverPresence } from '@/components/lmc/PopoverPresence';
 import { Typography } from '@/constants/Typography';
 import { isChineseLanguage } from '@/text';
 
@@ -35,8 +36,8 @@ const MENU_PADDING = 6;
 const EDGE_MARGIN = 10;
 
 export function FileLinkContextMenu({
-    state,
-    actions,
+    state: current,
+    actions: currentActions,
     onClose,
 }: {
     state: FileLinkContextMenuState | null;
@@ -44,12 +45,17 @@ export function FileLinkContextMenu({
     onClose: () => void;
 }) {
     const { theme } = useUnistyles();
+    const { mounted, phase } = usePopoverPresence(current !== null);
+    // What was open is drawn until it has faded.
+    const last = React.useRef({ state: current, actions: currentActions });
+    if (current) last.current = { state: current, actions: currentActions };
+    const { state, actions } = last.current;
     const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
     const zh = isChineseLanguage();
 
     React.useEffect(() => {
-        if (!state || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        if (!current || Platform.OS !== 'web' || typeof window === 'undefined') return;
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault();
@@ -66,9 +72,9 @@ export function FileLinkContextMenu({
             window.removeEventListener('resize', dismiss);
             window.removeEventListener('scroll', dismiss, true);
         };
-    }, [state, onClose]);
+    }, [current, onClose]);
 
-    if (!state || Platform.OS !== 'web' || actions.length === 0) return null;
+    if (!state || !(current || mounted) || Platform.OS !== 'web' || actions.length === 0) return null;
 
     const estimatedHeight = actions.length * ITEM_HEIGHT + MENU_PADDING * 2 + 2;
     const left = Math.max(EDGE_MARGIN, Math.min(state.x, viewportW - MENU_WIDTH - EDGE_MARGIN));
@@ -77,6 +83,7 @@ export function FileLinkContextMenu({
     const overlay = (
         <View
             testID="file-link-context-menu-overlay"
+            pointerEvents={current ? 'auto' : 'none'}
             style={{
                 position: 'fixed' as any,
                 top: 0,
@@ -96,6 +103,7 @@ export function FileLinkContextMenu({
             />
             <View
                 testID="file-link-context-menu"
+                {...popoverMotionDataSet(phase, 'top-left')}
                 accessibilityRole="menu"
                 style={{
                     position: 'absolute',

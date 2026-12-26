@@ -63,6 +63,8 @@ function installStageMotion() {
 [data-lmc-stage-deck]{transform-origin:left center;transition:opacity 200ms ${EASING},transform 200ms ${EASING},visibility 0s}
 [data-lmc-stage-deck="closed"]{opacity:0;transform:translateX(-10px) scale(.98);visibility:hidden;transition-delay:0s,0s,200ms}
 [data-lmc-stage-deck="open"]{-webkit-backdrop-filter:blur(24px) saturate(1.4);backdrop-filter:blur(24px) saturate(1.4)}
+html[data-lmc-motion="gentle"] :is([data-lmc-stage-deck],[data-lmc-stage-thumb]){transition-duration:140ms}
+html[data-lmc-motion="gentle"] [data-lmc-stage-deck="closed"]{transform:none;transition-duration:140ms,140ms,0s;transition-delay:0s,0s,140ms}
 html[data-lmc-motion="off"] [data-lmc-stage-deck]{transition:none;transform:none}
 html[data-lmc-motion="off"] [data-lmc-stage-strip] [data-lmc-stage-thumb]{transition:none;transform:none}
 @media(prefers-reduced-motion:reduce){[data-lmc-stage-deck],[data-lmc-stage-thumb]{transition:none!important;transform:none!important}}

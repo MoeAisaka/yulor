@@ -44,6 +44,7 @@ import { useGitStatusFiles } from '@/hooks/useGitStatusFiles';
 import { fileName as nameFromPath } from '@/utils/lmc/fileKinds';
 import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { SessionViewLoaded } from '@/-session/SessionView';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 
 const styles = StyleSheet.create((theme) => ({
     pane: {
@@ -132,6 +133,7 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 0,
         borderRadius: 8,
     },
+    fileChipThumb: { top: 0, bottom: 0, borderRadius: 8 },
     fileChipPress: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -314,6 +316,7 @@ function StageFilesTab({ sessionId, filePath }: { sessionId: string; filePath: s
         showToast(t('codeReader.copiedPath'));
     }, [current]);
 
+    const chipThumb = useSlidingThumb(current, paths.join('|'));
     const target = jump && jump.path === current ? jump : null;
     const previewSeq = previewRequest && keyOf(previewRequest.path) === current ? previewRequest.seq : undefined;
 
@@ -327,11 +330,12 @@ function StageFilesTab({ sessionId, filePath }: { sessionId: string; filePath: s
                     style={{ flex: 1, minWidth: 0 }}
                     contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                 >
+                    <SlidingThumb testID="stage-file-thumb" state={chipThumb} style={[styles.fileChipThumb, { backgroundColor: theme.colors.surfaceHigh }]} />
                     {paths.map((path) => {
                         const active = path === current;
                         const name = nameFromPath(path.replace(/\\/g, '/'));
                         return (
-                            <View key={path} style={[styles.fileChip, active && { backgroundColor: theme.colors.surfaceHigh }]}>
+                            <View key={path} {...chipThumb.segmentProps(path)} style={[styles.fileChip, active && !chipThumb.box && { backgroundColor: theme.colors.surfaceHigh }]}>
                                 <Pressable
                                     testID={`stage-file-${path}`}
                                     accessibilityRole="tab"

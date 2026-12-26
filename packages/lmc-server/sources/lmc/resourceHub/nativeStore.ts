@@ -241,7 +241,14 @@ export interface ExecutiveResourceDeck {
     totalVisibleCount: number;
 }
 
-let cache: { filePath: string; state: PersistedNativeResourceHubState } | null = null;
+let cache: {
+    filePath: string;
+    exists: boolean;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    state: PersistedNativeResourceHubState;
+} | null = null;
 
 export function makeNativeRevision(ts: number): string {
     return `${ts}-${randomBytes(4).toString('hex')}`;
@@ -337,14 +344,42 @@ function canonicalizeStoredGroupRefs(
 
 function readState(): PersistedNativeResourceHubState {
     const filePath = storePath();
-    if (cache && cache.filePath === filePath) return cache.state;
-    let raw: string;
+    let stBefore: fs.BigIntStats;
     try {
-        raw = fs.readFileSync(filePath, 'utf8');
+        stBefore = fs.statSync(filePath, { bigint: true });
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+            if (cache && cache.filePath === filePath && !cache.exists) return cache.state;
+            const fresh = createEmptyState();
+            cache = { filePath, exists: false, ino: 0n, size: 0n, mtimeNs: 0n, state: fresh };
+            return fresh;
+        }
+        throw new Error(`Failed to read native Resource Hub store: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (
+        cache
+        && cache.filePath === filePath
+        && cache.exists
+        && cache.ino === stBefore.ino
+        && cache.size === stBefore.size
+        && cache.mtimeNs === stBefore.mtimeNs
+    ) {
+        return cache.state;
+    }
+    let raw: string;
+    let st: fs.BigIntStats;
+    try {
+        const fd = fs.openSync(filePath, 'r');
+        try {
+            st = fs.fstatSync(fd, { bigint: true });
+            raw = fs.readFileSync(fd, 'utf8');
+        } finally {
+            fs.closeSync(fd);
+        }
     } catch (err) {
         if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
             const fresh = createEmptyState();
-            cache = { filePath, state: fresh };
+            cache = { filePath, exists: false, ino: 0n, size: 0n, mtimeNs: 0n, state: fresh };
             return fresh;
         }
         throw new Error(`Failed to read native Resource Hub store: ${err instanceof Error ? err.message : String(err)}`);
@@ -452,7 +487,7 @@ function readState(): PersistedNativeResourceHubState {
         likesByResource,
         viewsByResource,
     };
-    cache = { filePath, state };
+    cache = { filePath, exists: true, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, state };
     return state;
 }
 
@@ -475,7 +510,8 @@ function commitState<T>(mutate: (draft: PersistedNativeResourceHubState) => T): 
         try { fs.unlinkSync(tmp); } catch { /* ignore */ }
         throw err;
     }
-    cache = { filePath, state: draft };
+    const st = fs.statSync(filePath, { bigint: true });
+    cache = { filePath, exists: true, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, state: draft };
     return { result, state: draft };
 }
 

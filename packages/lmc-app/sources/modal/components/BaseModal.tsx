@@ -1,6 +1,6 @@
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
     View,
     Modal,
@@ -40,6 +40,38 @@ function ModalTextScope({ children }: { children: React.ReactNode }) {
     );
 }
 
+/**
+ * A dialog on its way out must not hold the keyboard. React Native Web traps focus until the dialog is
+ * unmounted, then hands it back to whatever had it before, so without this a composer focused right
+ * after closing would lose the focus twice.
+ */
+function useReleasedFocus(leaving: boolean) {
+    const panel = useRef<View>(null);
+    const [opener] = useState(() => (Platform.OS === 'web' && typeof document !== 'undefined' ? document.activeElement as HTMLElement | null : null));
+    useLayoutEffect(() => {
+        const node = panel.current as unknown as HTMLElement | null;
+        if (!leaving || typeof document === 'undefined' || !node?.isConnected) return;
+        // The trap wraps the panel from outside, so its whole portal goes inert.
+        let layer = node;
+        while (layer.parentElement && layer.parentElement !== document.body) layer = layer.parentElement;
+        const held = document.activeElement;
+        layer.setAttribute('inert', '');
+        if (held && layer.contains(held)) {
+            if (opener?.isConnected && opener !== document.body) opener.focus({ preventScroll: true });
+            else (held as HTMLElement).blur?.();
+        }
+        return () => {
+            layer.removeAttribute('inert');
+            const current = document.activeElement as HTMLElement | null;
+            // Runs after the trap has handed the focus back.
+            setTimeout(() => {
+                if (current && current !== document.body && current.isConnected && !layer.contains(current) && document.activeElement !== current && (document.activeElement === opener || document.activeElement === document.body)) current.focus({ preventScroll: true });
+            }, 0);
+        };
+    }, [leaving, opener]);
+    return panel;
+}
+
 interface BaseModalProps {
     visible: boolean;
     onClose?: () => void;
@@ -75,6 +107,8 @@ export function BaseModal({
     exitCallback.current = onExitComplete;
     // A modal that was covered mid-exit comes back already closed: it must not flash again.
     const hasOpened = useRef(visible);
+
+    const panel = useReleasedFocus(staticWeb && !visible && !!onExitComplete && hasOpened.current);
 
     useLayoutEffect(() => {
         if (!staticWeb || !visible || typeof document === 'undefined') return;
@@ -140,6 +174,7 @@ export function BaseModal({
                         />
                     </TouchableWithoutFeedback>
                     <View
+                        ref={panel}
                         {...({ dataSet: { yulorModalPanel: 'true', state } } as object)}
                         pointerEvents={visible ? 'auto' : 'none'}
                         style={styles.content}

@@ -24,6 +24,8 @@ import {
     stackChannelSegments,
     type ChannelMetric,
 } from './channelUsageChart';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
+import { playListSwap } from '@/utils/lmc/sessionListMotion';
 
 export function channelLabel(channel: UsageChannel): string {
     return channel === 'dingtalk_dm'
@@ -73,6 +75,14 @@ export function ChannelUsageChartCard(props: ChannelUsageChartCardProps) {
         : props.period === 'today'
             ? t('lmc.usage.granularityHourly')
             : t('lmc.usage.granularityDaily');
+    const thumb = useSlidingThumb(metric, 'tokens|requests');
+    const chart = React.useRef<View>(null);
+    const lastMetric = React.useRef(metric);
+    React.useLayoutEffect(() => {
+        if (lastMetric.current === metric) return;
+        lastMetric.current = metric;
+        if (Platform.OS === 'web') playListSwap(chart.current as unknown as HTMLElement | null);
+    }, [metric]);
     const metrics: Array<{ id: ChannelMetric; label: string }> = [
         { id: 'tokens', label: t('lmc.usage.channelMetricTokens') },
         { id: 'requests', label: t('lmc.usage.channelMetricRequests') },
@@ -91,17 +101,19 @@ export function ChannelUsageChartCard(props: ChannelUsageChartCardProps) {
                     <Text style={styles.muted}>{granularity}</Text>
                 </View>
                 <View style={styles.segmented} accessibilityRole="tablist">
+                    <SlidingThumb testID="usage-channel-metric-thumb" state={thumb} style={{ top: 3, bottom: 3, borderRadius: uiSegmented.thumbRadius, backgroundColor: theme.colors.surface }} />
                     {metrics.map(m => {
                         const active = metric === m.id;
                         return (
                             <Pressable
                                 key={m.id}
+                                {...thumb.segmentProps(m.id)}
                                 testID={`usage-channel-metric-${m.id}`}
                                 accessibilityRole="tab"
                                 accessibilityState={{ selected: active }}
                                 accessibilityLabel={m.label}
                                 onPress={() => setMetric(m.id)}
-                                style={[styles.segment, active && { backgroundColor: theme.colors.surface }]}
+                                style={[styles.segment, { zIndex: 1 }, active && !thumb.box && { backgroundColor: theme.colors.surface }]}
                             >
                                 <StableTabLabel label={m.label} active={active} color={active ? theme.colors.text : theme.colors.textSecondary} style={styles.segmentText} inactiveWeight="medium" />
                             </Pressable>
@@ -143,6 +155,7 @@ export function ChannelUsageChartCard(props: ChannelUsageChartCardProps) {
                 })}
             </View>
 
+            <View ref={chart}>
             <StackedChannelBars
                 buckets={props.buckets}
                 metric={metric}
@@ -155,6 +168,7 @@ export function ChannelUsageChartCard(props: ChannelUsageChartCardProps) {
                     : new Date(at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })}
                 emptyLabel={props.emptyLabel}
             />
+            </View>
 
             {selectedBucket ? (
                 <View testID="usage-channel-slot-breakdown" style={styles.slotBox}>

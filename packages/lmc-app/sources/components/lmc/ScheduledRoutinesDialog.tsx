@@ -52,6 +52,7 @@ import {
     parseCronExpression,
     parseTimeOfDay,
 } from '@/utils/lmc/scheduledRoutines';
+import { SmoothCollapsible } from './SmoothCollapsible';
 
 type DraftRoutine = {
     id: string | null;
@@ -831,8 +832,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                 );
                             })}
                         </View>
-                        {draft.executionMode === 'isolated_worker' && (
-                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                        <SmoothCollapsible expanded={draft.executionMode === 'isolated_worker'} unmountWhenCollapsed style={{ marginTop: -10 }}>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingTop: 10 }}>
                                 {([
                                     { value: 'always', label: isChineseLanguage(getCurrentLanguage()) ? '每次回传一行结论' : 'Report every run' },
                                     { value: 'on_change_or_error', label: isChineseLanguage(getCurrentLanguage()) ? '仅异常/变化时回传' : 'On anomaly only' },
@@ -860,7 +861,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                     );
                                 })}
                             </View>
-                        )}
+                        </SmoothCollapsible>
 
                         <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                             {t('lmc.workspace.routinesPromptLabel')}
@@ -1069,6 +1070,7 @@ export function openAutomationHub() {
         component: ScheduledRoutinesDialog,
         props: { initialTab: 'auto' },
         blurBackdrop: true,
+        animateExit: true,
     });
 }
 
@@ -1078,6 +1080,7 @@ export function openCrewHub(filter?: CrewFilter) {
         component: ScheduledRoutinesDialog,
         props: { initialTab: 'crew', crewFilter: filter },
         blurBackdrop: true,
+        animateExit: true,
     });
 }
 
@@ -1087,6 +1090,7 @@ export function openCrewRecruit(preset: CrewPresetId = 'patrol') {
         component: ScheduledRoutinesDialog,
         props: { initialTab: 'mine', recruit: preset },
         blurBackdrop: true,
+        animateExit: true,
     });
 }
 
@@ -1095,6 +1099,7 @@ export function openScheduledRoutines() {
         component: ScheduledRoutinesDialog,
         props: {},
         blurBackdrop: true,
+        animateExit: true,
     });
 }
 
@@ -1109,6 +1114,7 @@ export function openLiaisonHub(requestId?: string) {
         component: ScheduledRoutinesDialog,
         props: { initialTab: 'liaison', focusLiaisonRequestId: requestId },
         blurBackdrop: true,
+        animateExit: true,
     });
 }
 
@@ -1118,6 +1124,7 @@ export function openSpecialistsHub(initialRunId?: string) {
         component: ScheduledRoutinesDialog,
         props: { initialTab: 'specialists', focusSpecialistRunId: initialRunId },
         blurBackdrop: true,
+        animateExit: true,
     });
 }
 
@@ -1127,5 +1134,6 @@ export function openMissionsDashboard(focusMissionId?: string) {
         component: ScheduledRoutinesDialog,
         props: { initialTab: 'missions', focusMissionId },
         blurBackdrop: true,
+        animateExit: true,
     });
 }

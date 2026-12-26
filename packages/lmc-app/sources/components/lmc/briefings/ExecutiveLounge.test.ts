@@ -9,7 +9,7 @@ const state = vi.hoisted(() => ({
     desktop: false,
     account: { loaded: true, canViewBriefings: true, displayName: 'Sam', username: 'sam' } as Record<string, unknown>,
     overview: null as any,
-    ask: vi.fn(async (_question: string, _key: string) => true),
+    ask: vi.fn(async (_question: string, _key: string, _options?: { displayQuestion?: string }) => true),
     push: vi.fn(),
     replace: vi.fn(),
     dismiss: vi.fn(),
@@ -76,12 +76,14 @@ vi.mock('./KnowledgeCrystalModal', () => ({ openKnowledgeCrystal: state.crystal 
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: dom('div') }));
 vi.mock('../resourceHub/native/ExecutiveDeck', () => ({ ExecutiveDeck: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-deck', 'data-total': deck.totalVisibleCount, 'data-width': width }) }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: ({ ask, pending, width }: any) => React.createElement('div', { 'data-testid': 'executive-intel', 'data-ready': String(ask === state.ask && pending === null && width > 0) }) }));
+vi.mock('./LoungeQuickAskOverlay', () => ({ LoungeQuickAskOverlay: () => React.createElement('div', { 'data-testid': 'quick-ask-overlay' }) }));
 vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
 vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont: state.loadUIFont }));
 
 import { BriefingReaderModal } from './BriefingReaderModal';
 import { useBriefingsStore } from './briefingsStore';
 import { ExecutiveLounge } from './ExecutiveLounge';
+import { closeLoungeQuickAsk, minimizeLoungeQuickAsk, openLoungeQuickAsk } from './loungeQuickAskStore';
 import { serif } from './loungeTheme';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -193,12 +195,12 @@ describe('ExecutiveLounge', () => {
         await lounge();
         await type('lounge-ask', 'How is it going?');
         await press('lounge-ask-send');
-        expect(state.ask).toHaveBeenLastCalledWith('How is it going?', 'hero');
+        expect(state.ask).toHaveBeenLastCalledWith('How is it going?', 'hero', { displayQuestion: 'How is it going?' });
         expect(($('lounge-ask') as HTMLInputElement).value).toBe('');
         await press('lounge-prompt-0');
         expect(state.ask.mock.lastCall![0]).toMatch(/^What changed\?\n\n参考：NO\. 3/);
         await press('lounge-staff-ask-ada');
-        expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('What failed?'), 'staff-ada']);
+        expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('What failed?'), 'staff-ada', { displayQuestion: 'What failed?' }]);
     });
     it('keeps the question when no chat was started', async () => {
         state.ask.mockResolvedValueOnce(false);
@@ -211,6 +213,20 @@ describe('ExecutiveLounge', () => {
         await lounge();
         await press('shelf-issue-two');
         expect(state.push).toHaveBeenLastCalledWith({ pathname: '/briefings/[id]', params: { id: 'two' } });
+        await press('lounge-history');
+        expect(state.drawer).toHaveBeenCalledOnce();
+    });
+    it('opens the sidebar from the top left on a phone, with nothing for it on the right', async () => {
+        state.width = 390;
+        await lounge();
+        const all = [...document.querySelectorAll('[data-testid="lounge-history"]')];
+        expect(all).toHaveLength(1);
+        const menu = all[0];
+        // It stands before the page's name, and is an icon rather than words.
+        expect(menu.compareDocumentPosition($('lounge-folio')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(menu.textContent).toBe('');
+        expect($('lounge-exit')!.parentElement!.contains(menu)).toBe(false);
+        expect($('executive-lounge')!.textContent).not.toContain('历史对话');
         await press('lounge-history');
         expect(state.drawer).toHaveBeenCalledOnce();
     });
@@ -314,6 +330,22 @@ describe('BriefingReaderModal', () => {
         await key('Escape', $('reader-ask-input')!);
         expect(onClose).not.toHaveBeenCalled();
         expect($('reader-ask-input')).toBeNull();
+    });
+    it('answers on the same page: the question field makes room, and Escape belongs to the card first', async () => {
+        await reader(middle);
+        expect($('quick-ask-overlay')).toBeTruthy();
+        await press('reader-ask');
+        await type('reader-ask-input', 'Why?');
+        await key('Enter', $('reader-ask-input')!);
+        expect(state.ask.mock.lastCall).toEqual([expect.stringMatching(/^Why\?\n\n/), 'reader', { displayQuestion: 'Why?' }]);
+        expect($('reader-ask-input')).toBeNull();
+        openLoungeQuickAsk({ sessionId: 's1', displayQuestion: 'Why?' });
+        await key('Escape');
+        expect(onClose).not.toHaveBeenCalled();
+        minimizeLoungeQuickAsk();
+        await key('Escape');
+        expect(onClose).toHaveBeenCalledOnce();
+        closeLoungeQuickAsk();
     });
     it('shows a text edition when there is no picture', async () => {
         await reader({ ...middle, fullImageUrl: undefined });

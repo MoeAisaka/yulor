@@ -6,6 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/StyledText';
+import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { touchTarget, uiRadius, uiSettingsCardRadius, uiSpace, uiStableGutter, uiTones, withAlpha } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
@@ -14,7 +15,7 @@ import { canonicalCommentItemId, canPromoteCommunityToTeam, canSubscribeCommunit
 import { extractWorkflowPlaceholders } from '@/utils/lmc/customCapabilityParser';
 import { MemberIdentityChip } from '../honors/MemberIdentityChip';
 import { lmcColors } from '../lmcColors';
-import { SmoothCollapsible } from '../SmoothCollapsible';
+import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 import { ContextOffloadSuggestion, ContextOffloadSummary } from './ContextOffload';
 import { isLongAlwaysOn, offloadStats } from './contextInjection';
 import { capabilityStatusRows, marketplaceKindLabel, MarketplaceSectionHead, scopeLabel, StoreTag } from './MarketplaceCapabilityCard';
@@ -26,6 +27,7 @@ import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { describeMcp, editTarget, hasVersionHistory } from './marketplaceVersions';
 import { McpOAuthSection, type McpOAuthController } from './McpOAuth';
 import { PolicyRequiredHint } from './McpServerRelayFields';
+import { smoothScroll, useSmoothHeight } from '@/hooks/usePaneMotion';
 
 /** A preview shows this much before it asks to be opened up. */
 export const DETAIL_PREVIEW_HEIGHT = 280;
@@ -126,7 +128,7 @@ export function MarketplaceDetailView({
             const scroller = (scrollRef.current as unknown as { getScrollableNode?: () => HTMLElement } | null)?.getScrollableNode?.();
             if (target?.getBoundingClientRect && scroller) y = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
         }
-        scrollRef.current?.scrollTo({ y: Math.max(0, y - uiSpace.md), animated: true });
+        scrollRef.current?.scrollTo({ y: Math.max(0, y - uiSpace.md), animated: smoothScroll() });
     }, []);
     const landed = React.useRef(false);
     const onDiscussionReady = React.useCallback(() => {
@@ -384,6 +386,7 @@ function GovernancePanel({ item, zh, compact, busy, card, audienceLabel, onPolic
     const { theme } = useUnistyles();
     const tones = uiTones(theme);
     const colors = lmcColors(theme);
+    const thumb = useSlidingThumb(item.policy ?? null, zh ? 'zh' : 'en');
     const meta = item.scope === 'community' ? item.community : undefined;
     const reviewable = meta && (reviewActionsFor(meta.status, meta.promoted).length > 0 || canPromoteCommunityToTeam(item));
     // The server keeps audiences for these three only.
@@ -402,12 +405,14 @@ function GovernancePanel({ item, zh, compact, busy, card, audienceLabel, onPolic
             {item.coreLocked ? (
                 <Text testID="marketplace-detail-policy-readonly" style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() }}>{zh ? '核心内置能力始终开启，策略不可更改。' : 'Core built-ins are always on, and their policy cannot change.'}</Text>
             ) : row(zh ? '全员策略' : 'Team policy', (
-                <View accessibilityRole="radiogroup" style={{ flexGrow: 1, maxWidth: 480, flexDirection: 'row', padding: 3, gap: 3, borderRadius: 10, backgroundColor: colors.subtle }}>
+                <View accessibilityRole="radiogroup" style={{ position: 'relative', flexGrow: 1, maxWidth: 480, flexDirection: 'row', padding: 3, gap: 3, borderRadius: 10, backgroundColor: colors.subtle }}>
+                    <SlidingThumb testID="marketplace-detail-policy-thumb" state={thumb} style={{ top: 3, bottom: 3, borderRadius: uiRadius.control, backgroundColor: theme.colors.surface }} />
                     {POLICIES.map((policy) => {
                         const active = item.policy === policy.key;
                         return (
                             <Pressable
                                 key={policy.key}
+                                {...thumb.segmentProps(policy.key)}
                                 testID={`marketplace-detail-policy-${policy.key}`}
                                 interaction="none"
                                 accessibilityRole="radio"
@@ -416,7 +421,7 @@ function GovernancePanel({ item, zh, compact, busy, card, audienceLabel, onPolic
                                 disabled={busy}
                                 {...touchTarget(32, 3)}
                                 onPress={() => void onPolicyChange(item, policy.key)}
-                                style={{ flex: 1, minHeight: 32, paddingHorizontal: 4, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? theme.colors.surface : 'transparent' }}
+                                style={{ flex: 1, minHeight: 32, paddingHorizontal: 4, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', backgroundColor: active && !thumb.box ? theme.colors.surface : 'transparent' }}
                             >
                                 <StableTabLabel label={zh ? policy.zh : policy.en} active={active} color={active ? theme.colors.text : theme.colors.textSecondary} style={{ fontSize: 12, lineHeight: 16 }} />
                             </Pressable>
@@ -499,6 +504,7 @@ function ContentCard({ item, zh, card, copied, onCopy, onPreview, onOffload }: {
     }, [content, item.workflow]);
     const long = height === null ? content.length > 600 || content.split('\n').length > 12 : height > DETAIL_PREVIEW_HEIGHT + PREVIEW_SLACK;
     const clipped = long && !expanded;
+    const preview = useSmoothHeight(expanded);
     const tokens = item.context ? (item.estimatedTokens ?? estimateContextTokens(content)) : 0;
     const pill = (key: string, label: string, mono = false) => (
         <View key={key} style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: uiRadius.tag, backgroundColor: colors.subtle }}>
@@ -539,7 +545,7 @@ function ContentCard({ item, zh, card, copied, onCopy, onPreview, onOffload }: {
             ) : null}
             {content ? (
                 <View style={{ borderRadius: uiRadius.card, borderWidth: 1, borderColor: theme.colors.divider, overflow: 'hidden' }}>
-                    <View testID="marketplace-detail-preview" style={{ position: 'relative', overflow: 'hidden', ...(clipped ? { maxHeight: DETAIL_PREVIEW_HEIGHT } : null) }}>
+                    <View ref={preview.ref} testID="marketplace-detail-preview" style={{ position: 'relative', overflow: 'hidden', ...(clipped ? { maxHeight: DETAIL_PREVIEW_HEIGHT } : null) }}>
                         <View onLayout={(event: LayoutChangeEvent) => setHeight(event.nativeEvent.layout.height)} style={{ flexShrink: 0, paddingHorizontal: uiSpace.lg, paddingVertical: uiSpace.sm }}>
                             <MarkdownView markdown={markdown} />
                         </View>
@@ -554,11 +560,11 @@ function ContentCard({ item, zh, card, copied, onCopy, onPreview, onOffload }: {
                             accessibilityState={{ expanded }}
                             aria-expanded={expanded}
                             {...({ dataSet: { yulorHover: 'inset' } } as object)}
-                            onPress={() => setExpanded((prev) => !prev)}
+                            onPress={() => { preview.hold(); setExpanded((prev) => !prev); }}
                             style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, height: 40, borderTopWidth: 1, borderTopColor: theme.colors.divider }}
                         >
                             <Text style={{ fontSize: 13, lineHeight: 18, color: colors.brandInk, ...Typography.default('semiBold') }}>{expanded ? (zh ? '收起' : 'Collapse') : (zh ? '展开全文' : 'Expand')}</Text>
-                            <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={14} color={colors.brandInk} />
+                            <SmoothChevron expanded={expanded} mode="down-up" size={14} color={colors.brandInk} />
                         </Pressable>
                     ) : null}
                 </View>

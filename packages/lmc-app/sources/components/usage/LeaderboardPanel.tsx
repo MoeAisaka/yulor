@@ -61,6 +61,7 @@ import { HonorMemberAvatar, HonorNameBadge } from '@/components/lmc/honors/Leade
 import { Podium } from './leaderboard/Podium';
 import { ProfileCard, type ProfileMode } from './leaderboard/ProfileCard';
 import { formatBoardValue, leaderboardArchetypeLabel, leaderboardAxisColors, leaderboardBoardColor } from './leaderboard/leaderboardTheme';
+import { smoothScroll } from '@/hooks/usePaneMotion';
 
 export { leaderboardTierName, TierBadge };
 
@@ -485,7 +486,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
         if (!entries.some((entry) => entry.accountId === accountId)) return;
         const y = rowYRef.current.get(accountId);
         if (y !== undefined && listScrollRef.current) {
-            listScrollRef.current.scrollTo({ y: Math.max(0, listTopRef.current + y - 80), animated: true });
+            listScrollRef.current.scrollTo({ y: Math.max(0, listTopRef.current + y - 80), animated: smoothScroll() });
         }
         setHighlightId(accountId);
         if (highlightTimer.current) clearTimeout(highlightTimer.current);

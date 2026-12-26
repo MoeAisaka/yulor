@@ -282,6 +282,22 @@ describe('useStartSessionFromDraft', () => {
             .toBeLessThan(mocks.sendMessage.mock.invocationCallOrder[0]);
     });
 
+    it('leaves the screen alone for a caller that shows the session itself', async () => {
+        const { startSession } = useStartSessionFromDraft();
+        const onSessionCreated = vi.fn();
+
+        await expect(startSession({ skipNavigate: true, onSessionCreated })).resolves.toBe(true);
+
+        expect(onSessionCreated.mock.calls).toEqual([['session-1']]);
+        expect(mocks.navigateToSession).not.toHaveBeenCalled();
+        expect(mocks.sessionSetAgentModes).toHaveBeenCalledWith('session-1', expect.objectContaining({ permissionMode: 'auto' }));
+        expect(onSessionCreated.mock.invocationCallOrder[0]).toBeLessThan(mocks.sendMessage.mock.invocationCallOrder[0]);
+
+        mocks.machineSpawnNewSession.mockResolvedValue({ type: 'error', errorMessage: 'No room' });
+        await expect(startSession({ skipNavigate: true, onSessionCreated })).resolves.toBe(false);
+        expect(onSessionCreated).toHaveBeenCalledOnce();
+    });
+
     it('uses Default as the code default when the selected CLI is too old for Auto', async () => {
         mocks.machines = [{
             id: 'machine-1',

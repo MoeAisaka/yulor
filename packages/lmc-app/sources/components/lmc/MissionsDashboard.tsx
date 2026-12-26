@@ -49,6 +49,7 @@ import { CrewTagRow, CyberEmployeeTagPicker } from './CyberEmployeeTagPicker';
 import { EMPTY_PERSONA, personaFields, personaPatch } from './digitalCrew';
 import { RedGateApprovalCard } from './RedGateApprovalCard';
 import { SettingsSegmentedControl } from './settings/settingsPrimitives';
+import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 
 const TIMELINE_LIMIT = 20;
 
@@ -371,7 +372,7 @@ function MissionCard({ mission, expanded, onToggle, onOpenSession, onError, canC
                 ) : null}
                 <MissionButton
                     testID={`mission-activity-${mission.id}`}
-                    icon={expanded ? 'chevron-up' : 'chevron-down'}
+                    glyph={<SmoothChevron expanded={expanded} mode="down-up" size={15} color={theme.colors.text} />}
                     label={t('lmc.missions.activity')}
                     onPress={onToggle}
                 />
@@ -380,7 +381,10 @@ function MissionCard({ mission, expanded, onToggle, onOpenSession, onError, canC
                 ) : null}
             </View>
 
-            {expanded ? <Timeline mission={mission} /> : null}
+            {/* The card's gap moves inside the fold, so closing ends exactly where the closed card is. */}
+            <SmoothCollapsible expanded={expanded} unmountWhenCollapsed style={{ marginTop: -10 }}>
+                <View style={{ paddingTop: 10 }}><Timeline mission={mission} /></View>
+            </SmoothCollapsible>
         </View>
     );
 }
@@ -411,8 +415,8 @@ function MorningBriefSection() {
     return (
         <View testID="mission-morning-brief" style={{ gap: 8, padding: 12, borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border }}>
             <MissionCheckbox testID="mission-morning-brief-toggle" checked={enabled} label={t('lmc.missions.briefToggle')} onToggle={() => setEnabled(!enabled)} />
-            {enabled ? (
-                <>
+            <SmoothCollapsible expanded={enabled} unmountWhenCollapsed style={{ marginTop: -8 }}>
+                <View style={{ paddingTop: 8 }}>
                     <Pressable
                         testID="mission-morning-brief-header"
                         accessibilityRole="button"
@@ -421,12 +425,13 @@ function MorningBriefSection() {
                         onPress={() => setOpen((value) => !value)}
                         style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 32, borderRadius: uiRadius.control }}
                     >
-                        <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={15} color={theme.colors.textSecondary} />
+                        <SmoothChevron expanded={open} size={15} color={theme.colors.textSecondary} />
                         <Text style={{ flex: 1, ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{t('lmc.missions.briefTitle')}</Text>
                     </Pressable>
-                    {open && !brief ? <Text style={secondary}>{t('lmc.missions.loading')}</Text> : null}
-                    {open && brief ? (
-                        <View style={{ gap: 6 }}>
+                    <SmoothCollapsible expanded={open} unmountWhenCollapsed>
+                        <View style={{ gap: 6, paddingTop: 8 }}>
+                            {brief ? (
+                                <>
                             <Text style={secondary}>
                                 {t('lmc.missions.briefSummary', { total: brief.summary.total, count: brief.summary.completed, active: brief.summary.awaitingApproval })}
                             </Text>
@@ -439,10 +444,12 @@ function MorningBriefSection() {
                                     {item.lastOutput ? <Text numberOfLines={3} style={secondary}>{item.lastOutput}</Text> : null}
                                 </View>
                             ))}
+                                </>
+                            ) : <Text style={secondary}>{t('lmc.missions.loading')}</Text>}
                         </View>
-                    ) : null}
-                </>
-            ) : null}
+                    </SmoothCollapsible>
+                </View>
+            </SmoothCollapsible>
         </View>
     );
 }
