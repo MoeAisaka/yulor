@@ -80,13 +80,61 @@ html[data-lmc-motion="off"] { --yulor-interaction-fast: 0ms; --yulor-interaction
     inset: 0;
     border-radius: inherit;
     pointer-events: none;
-    box-shadow: inset 0 0 0 1px rgba(var(--yulor-feedback-ink), .14);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--yulor-focus) 55%, transparent);
     opacity: 0;
     transition: opacity var(--yulor-interaction-fast) var(--yulor-interaction-ease);
 }
 [data-yulor-focus-within="composer"]:focus-within::before { opacity: 1; }
 [data-yulor-focus-within] :where(input, textarea):focus,
 [data-yulor-focus-within] :where(input, textarea):focus-visible { outline: none !important; box-shadow: none; }
+/* Secondary actions rest hidden on a mouse-driven desktop and come up with the
+   row they belong to. Only opacity moves: the space is always reserved, the
+   controls stay in the tab order, and touch screens always show them. */
+[data-yulor-action-reveal] { transition: opacity var(--yulor-interaction-fast) var(--yulor-interaction-ease); }
+@media (hover: hover) and (pointer: fine) {
+    [data-yulor-action-host] [data-yulor-action-reveal] { opacity: 0; }
+    [data-yulor-action-host]:hover [data-yulor-action-reveal],
+    [data-yulor-action-host]:focus-within [data-yulor-action-reveal] { opacity: 1; }
+    @supports selector(:has(*)) {
+        [data-yulor-action-reveal]:has([aria-expanded="true"]) { opacity: 1 !important; }
+    }
+}
+html[data-lmc-motion="gentle"] [data-yulor-action-reveal] { transition-duration: 100ms; }
+html[data-lmc-motion="off"] [data-yulor-action-reveal] { transition: none; }
+
+/* Scroll-to-latest pill: stays mounted so leaving is as smooth as arriving. */
+[data-yulor-scroll-pill] {
+    transition:
+        opacity 160ms var(--yulor-interaction-ease),
+        transform 220ms var(--yulor-interaction-ease),
+        visibility 0s;
+}
+[data-yulor-scroll-pill="hidden"] {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translate3d(0, 8px, 0) scale(.92);
+    transition-delay: 0s, 0s, 160ms;
+}
+html[data-lmc-motion="gentle"] [data-yulor-scroll-pill] { transition-duration: 120ms, 0s, 0s; }
+html[data-lmc-motion="gentle"] [data-yulor-scroll-pill="hidden"] { transform: none; }
+html[data-lmc-motion="off"] [data-yulor-scroll-pill] { transition: none; transform: none; }
+
+/* The bar on the open session's row grows in from its middle. */
+[data-yulor-active-bar] { animation: yulor-item-active-bar 200ms var(--yulor-interaction-ease) backwards; }
+@keyframes yulor-item-active-bar {
+    from { opacity: 0; transform: scaleY(.3); }
+    to { opacity: 1; transform: none; }
+}
+html[data-lmc-motion="gentle"] [data-yulor-active-bar] { animation-duration: 120ms; }
+html[data-lmc-motion="off"] [data-yulor-active-bar] { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+    [data-yulor-action-reveal],
+    [data-yulor-scroll-pill] { transition: none !important; }
+    [data-yulor-scroll-pill] { transform: none !important; }
+    [data-yulor-active-bar] { animation: none !important; }
+}
+
 /* A segmented control owns one sliding background. Hover/press only changes
    the label emphasis, never painting another stationary selection surface. */
 [data-yulor-tab][aria-selected="false"] > * {

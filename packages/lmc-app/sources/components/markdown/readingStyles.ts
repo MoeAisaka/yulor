@@ -10,14 +10,14 @@ export const readingStyles = `
  * Card labels, evidence and touch targets keep their existing metrics. */
 [data-lmc-mail] { --lmc-mail-text-scale: calc(var(--lmc-text-scale, 1) * 0.875); }
 [data-lmc-mail] [data-lmc-prose] { --lmc-text-scale: var(--lmc-mail-text-scale); }
-[data-lmc-heading] { text-wrap: balance; letter-spacing: -0.015em; }
+[data-lmc-heading] { text-wrap: balance; letter-spacing: -0.018em; }
 [data-lmc-prose] > :first-child { margin-top: 0 !important; }
 [data-lmc-prose] > :last-child { margin-bottom: 0 !important; }
 
 /* Inline code capsule & interactive links */
 [data-lmc-inline-code="true"] {
-  padding: 1.5px 6px;
-  margin: 0 1.5px;
+  padding: 1.5px 5px;
+  margin: 0 1px;
   border-radius: 5px;
   background: var(--lmc-prose-tint, rgba(127, 127, 127, 0.1));
   border: 1px solid var(--lmc-prose-divider, rgba(127, 127, 127, 0.18));
@@ -127,14 +127,17 @@ export const readingStyles = `
 [data-lmc-list-text="marker"] { font-variant-numeric: tabular-nums; user-select: none; }
 [data-lmc-prose] > [data-lmc-quote-wrap="quote"] { margin: 14px 0; }
 [data-lmc-prose] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] {
-  border-left: 3px solid color-mix(in srgb, var(--lmc-prose-accent, #666) 55%, var(--lmc-prose-divider));
-  background: color-mix(in srgb, var(--lmc-prose-tint, transparent) 55%, transparent);
-  border-radius: 0 8px 8px 0;
-  padding: 10px 16px;
+  border-left: 2px solid color-mix(in srgb, var(--lmc-prose-accent, #666) 45%, var(--lmc-prose-divider));
+  background: transparent;
+  border-radius: 0;
+  padding: 2px 0 2px 16px;
 }
 [data-lmc-prose] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] > [data-lmc-prose] > :first-child { margin-top: 0; }
 [data-lmc-prose] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] > [data-lmc-prose] > :last-child { margin-bottom: 0; }
-[data-lmc-table-row="odd"] { background: color-mix(in srgb, var(--lmc-prose-tint, transparent) 42%, transparent); }
+/* Hairlines carry the grid; the row under the pointer is the only one that fills. */
+@media (hover: hover) and (pointer: fine) {
+  [data-lmc-table-row="odd"]:hover, [data-lmc-table-row="even"]:hover { background: color-mix(in srgb, var(--lmc-prose-tint, transparent) 60%, transparent); }
+}
 [data-lmc-prose="prose"] > [data-lmc-heading="1"] {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--lmc-prose-divider);

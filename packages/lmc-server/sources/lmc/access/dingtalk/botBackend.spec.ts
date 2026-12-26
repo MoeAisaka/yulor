@@ -137,6 +137,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clusterStore } from '../clusterStore';
 import { memberPolicyStore } from '../memberPolicies';
+import { specialistStore } from '../../specialists/store';
+import { SpecialistCreateInputSchema } from '../../specialists/types';
 import { AccessError } from '../policy';
 import nacl from 'tweetnacl';
 import { decryptResourceJson, encryptResourceJson } from '../resourceCrypto';
@@ -622,6 +624,7 @@ describe('robot backend: continuing a native session (v2.10.53)', () => {
                 native({ dingtalkBot: { mode: 'group' } }, { active }),
                 native({ dingtalkBot: { mode: 'unknown' } }, { active }),
                 native({ orchestration: { role: 'worker' } }, { active }),
+                native({ specialist: { specialistId: 'sp_audit001', runId: 'sr_run0000001' } }, { active }),
                 native({ isSideChat: true }, { active }),
                 native({}, { active, metadata: 'unreadable' }),
                 native({}, { active, dataEncryptionKey: null }),
@@ -631,6 +634,59 @@ describe('robot backend: continuing a native session (v2.10.53)', () => {
             }
         }
         expect(h.order).toEqual([]);
+    });
+
+    it('excludes digital specialist sessions from listRecentSessions, attachOrResumeSession, and isSessionUsable (both metadata and store-bound)', async () => {
+        specialistStore.resetCacheForTests();
+        const { specialist } = specialistStore.createSpecialist(SpecialistCreateInputSchema.parse({
+            name: '巡检专员',
+            role: '每日巡检',
+            duty: '自动巡检关键指标',
+            description: '自动巡检关键指标',
+            ownerAccountId: 'acct-1',
+            execution: {
+                machineId: 'machine-1',
+                directory: '/tmp/specialist-work',
+                agent: 'claude',
+                permissionMode: 'read-only',
+            },
+        }), 'acct-1');
+        const createdRun = specialistStore.createRun({
+            specialistId: specialist.id,
+            triggerKind: 'manual',
+            triggeredByAccountId: 'acct-1',
+            triggeredByName: '管理员',
+            inputTitle: '巡检任务',
+            inputPrompt: '执行巡检',
+        });
+        specialistStore.markRunDispatched(createdRun.run.id, 'sess-spec-store');
+
+        const metaOf = (value: Record<string, unknown>) => encryptResourceJson(h.key, value);
+        h.account = { role: 'admin', enabled: true };
+        h.sessionRows = [
+            { id: 'sess-spec-meta', active: true, updatedAt: new Date(9_000), metadata: metaOf({ flavor: 'claude', customName: '专员元数据', specialist: { specialistId: specialist.id, runId: 'sr_oldrun0001' } }), dataEncryptionKey: new Uint8Array([1]) },
+            { id: 'sess-spec-store', active: true, updatedAt: new Date(8_000), metadata: metaOf({ flavor: 'claude', customName: '专员刚创建' }), dataEncryptionKey: new Uint8Array([1]) },
+            { id: 'sess-normal', active: true, updatedAt: new Date(7_000), metadata: metaOf({ flavor: 'claude', customName: '正常对话' }), dataEncryptionKey: new Uint8Array([1]) },
+        ];
+        h.runRows = [];
+        expect((await backend().listRecentSessions!('acct-1', 8)).map((entry) => entry.sessionId)).toEqual(['sess-normal']);
+
+        // Direct store-bound session refused even before runner posts metadata.specialist.
+        h.session = native({}, { id: 'sess-spec-store', active: true });
+        await expect(backend().attachOrResumeSession!({ accountId: 'acct-1', sessionId: 'sess-spec-store' }))
+            .rejects.toMatchObject({ status: 403, code: 'session_not_attachable' });
+        expect(await backend().isSessionUsable('acct-1', 'sess-spec-store', 'claude')).toBe(false);
+
+        // Metadata-marked specialist session also refused by isSessionUsable in BOTH direct and cluster-run branches,
+        // while a live cluster-backed group session remains usable.
+        h.session = native({ specialist: { specialistId: specialist.id, runId: 'sr_oldrun0001' } }, { active: true });
+        h.run = null;
+        expect(await backend().isSessionUsable('acct-1', 'sess-1', 'claude')).toBe(false);
+        h.run = { accountId: 'acct-1', engine: 'claude', machineId: 'node-1' };
+        expect(await backend().isSessionUsable('acct-1', 'sess-1', 'claude')).toBe(false);
+        h.session = native({ dingtalkBot: { mode: 'group', conversationId: 'cidGROUP0001' } }, { active: true });
+        expect(await backend().isSessionUsable('acct-1', 'sess-1', 'claude')).toBe(true);
+        specialistStore.resetCacheForTests();
     });
 
     it('checks the engine against the live policy and the live machine permission', async () => {

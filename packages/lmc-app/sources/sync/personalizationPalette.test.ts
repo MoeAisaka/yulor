@@ -85,7 +85,8 @@ describe('per-mode custom and eye-care surface backgrounds', () => {
         expect(clampedMidDark?.clamped).toBe(true);
         for (const rawDark of ['#FFFFFF', '#4B6978']) {
             const dark = personalizationPalette(darkTheme, { ...personalizationDefaults, darkBackground: rawDark });
-            expect(dark.text).toBe('#ffffff');
+            // The softened default ink is pushed brighter when the surface behind it is lifted.
+            expect(contrast(dark.text, '#000000')).toBeGreaterThan(contrast(darkTheme.colors.text, '#000000'));
             expect(dark.text).not.toBe(dark.textSecondary);
             for (const bg of [dark.surface, dark.surfaceHigh, dark.surfaceHighest, dark.surfacePressed, dark.surfaceSelected, dark.input.background, dark.groupped.background]) {
                 expect(contrast(dark.text, bg)).toBeGreaterThanOrEqual(4.5);

@@ -40,9 +40,9 @@ export const lightTheme = {
         // Main colors
         //
 
-        text: '#000000',
+        text: '#18181B',
         textDestructive: Platform.select({ ios: '#FF3B30', default: '#F44336' }),
-        textSecondary: Platform.select({ ios: '#8E8E93', default: '#49454F' }),
+        textSecondary: Platform.select({ ios: '#8E8E93', default: '#52525B' }),
         textLink: '#0060F0',
         deleteAction: '#FF6B6B', // Delete/remove button color
         warningCritical: '#FF3B30',
@@ -55,9 +55,9 @@ export const lightTheme = {
         surfacePressedOverlay: Platform.select({ ios: '#D1D1D6', default: 'transparent' }),
         processSurface: '#F9F9FA',
         processGroupBorder: '#E2E2E5',
-        surfaceHigh: '#F8F8F8',
-        surfaceHighest: '#f0f0f0',
-        divider: Platform.select({ ios: '#eaeaea', default: '#eaeaea' }),
+        surfaceHigh: '#F7F7F8',
+        surfaceHighest: '#F0F0F2',
+        divider: Platform.select({ ios: '#eaeaea', default: '#E7E7EA' }),
         shadow: {
             color: Platform.select({ default: '#000000', web: 'rgba(0, 0, 0, 0.1)' }),
             opacity: 0.1,
@@ -85,9 +85,9 @@ export const lightTheme = {
         //
 
         groupped: {
-            background: Platform.select({ ios: '#F2F2F7', default: '#F5F5F5' }),
-            chevron: Platform.select({ ios: '#C7C7CC', default: '#49454F' }),
-            sectionTitle: Platform.select({ ios: '#8E8E93', default: '#49454F' }),
+            background: Platform.select({ ios: '#F2F2F7', default: '#F6F6F7' }),
+            chevron: Platform.select({ ios: '#C7C7CC', default: '#52525B' }),
+            sectionTitle: Platform.select({ ios: '#8E8E93', default: '#52525B' }),
         },
         header: {
             background: '#ffffff',
@@ -130,7 +130,7 @@ export const lightTheme = {
         },
         input: {
             background: '#F5F5F5',
-            text: '#000000',
+            text: '#18181B',
             placeholder: '#999999',
         },
         box: {
@@ -252,22 +252,22 @@ export const lightTheme = {
 
         // Message View colors
         userMessageBackground: '#f0eee6',
-        userMessageText: '#000000',
-        agentMessageText: '#000000',
+        userMessageText: '#18181B',
+        agentMessageText: '#18181B',
         agentEventText: '#666666',
 
         // Code/Syntax colors
-        syntaxKeyword: '#1d4ed8',
-        syntaxString: '#059669',
-        syntaxComment: '#6b7280',
-        syntaxNumber: '#0891b2',
-        syntaxFunction: '#9333ea',
-        syntaxBracket1: '#ff6b6b',
-        syntaxBracket2: '#4ecdc4',
-        syntaxBracket3: '#45b7d1',
-        syntaxBracket4: '#f7b731',
-        syntaxBracket5: '#5f27cd',
-        syntaxDefault: '#374151',
+        syntaxKeyword: '#CF222E',
+        syntaxString: '#0A3069',
+        syntaxComment: '#656D76',
+        syntaxNumber: '#0550AE',
+        syntaxFunction: '#8250DF',
+        syntaxBracket1: '#57606A',
+        syntaxBracket2: '#57606A',
+        syntaxBracket3: '#57606A',
+        syntaxBracket4: '#57606A',
+        syntaxBracket5: '#57606A',
+        syntaxDefault: '#24292F',
 
         // Git status colors
         gitBranchText: '#6b7280',
@@ -299,9 +299,9 @@ export const darkTheme = {
         // Main colors
         //
 
-        text: '#ffffff',
+        text: '#ECECEE',
         textDestructive: Platform.select({ ios: '#FF453A', default: '#F48FB1' }),
-        textSecondary: Platform.select({ ios: '#8E8E93', default: '#CAC4D0' }),
+        textSecondary: Platform.select({ ios: '#8E8E93', default: '#B4B4BB' }),
         textLink: '#2B62CF',
         deleteAction: '#FF6B6B', // Delete/remove button color (same in both themes)
         warningCritical: '#FF453A',
@@ -316,9 +316,9 @@ export const darkTheme = {
         surfacePressedOverlay: Platform.select({ web: 'transparent', default: '#242424' }),
         processSurface: '#262626',
         processGroupBorder: '#414144',
-        surfaceHigh: Platform.select({ web: '#171717', default: '#1E1E1E' }),
-        surfaceHighest: Platform.select({ web: '#292929', default: '#282828' }),
-        divider: Platform.select({ web: '#292929', default: '#2A2A2A' }),
+        surfaceHigh: Platform.select({ web: '#282829', default: '#1E1E1E' }),
+        surfaceHighest: Platform.select({ web: '#303032', default: '#282828' }),
+        divider: Platform.select({ web: '#343437', default: '#2A2A2A' }),
         shadow: {
             color: Platform.select({ default: '#000000', web: 'rgba(0, 0, 0, 0.1)' }),
             opacity: 0.1,
@@ -360,9 +360,9 @@ export const darkTheme = {
             },
         },
         groupped: {
-            background: Platform.select({ web: '#1e1e1e', default: '#000000' }),
-            chevron: Platform.select({ ios: '#505050', default: '#CAC4D0' }),
-            sectionTitle: Platform.select({ ios: '#8E8E93', default: '#CAC4D0' }),
+            background: Platform.select({ web: '#191919', default: '#000000' }),
+            chevron: Platform.select({ ios: '#505050', default: '#B4B4BB' }),
+            sectionTitle: Platform.select({ ios: '#8E8E93', default: '#B4B4BB' }),
         },
         fab: {
             background: '#FFFFFF',
@@ -389,7 +389,7 @@ export const darkTheme = {
         },
         input: {
             background: Platform.select({ web: '#303030', default: '#1E1E1E' }),
-            text: '#FFFFFF',
+            text: '#ECECEE',
             placeholder: '#8E8E93',
         },
         box: {
@@ -510,22 +510,22 @@ export const darkTheme = {
 
         // Message View colors
         userMessageBackground: '#2C2C2E',
-        userMessageText: '#FFFFFF',
-        agentMessageText: '#FFFFFF',
+        userMessageText: '#ECECEE',
+        agentMessageText: '#ECECEE',
         agentEventText: '#8E8E93',
 
         // Code/Syntax colors (brighter for dark mode)
-        syntaxKeyword: '#569CD6',
-        syntaxString: '#CE9178',
-        syntaxComment: '#6A9955',
-        syntaxNumber: '#B5CEA8',
-        syntaxFunction: '#DCDCAA',
-        syntaxBracket1: '#FFD700',
-        syntaxBracket2: '#DA70D6',
-        syntaxBracket3: '#179FFF',
-        syntaxBracket4: '#FF8C00',
-        syntaxBracket5: '#00FF00',
-        syntaxDefault: '#D4D4D4',
+        syntaxKeyword: '#FF7B72',
+        syntaxString: '#A5D6FF',
+        syntaxComment: '#8B949E',
+        syntaxNumber: '#79C0FF',
+        syntaxFunction: '#D2A8FF',
+        syntaxBracket1: '#9DA7B3',
+        syntaxBracket2: '#9DA7B3',
+        syntaxBracket3: '#9DA7B3',
+        syntaxBracket4: '#9DA7B3',
+        syntaxBracket5: '#9DA7B3',
+        syntaxDefault: '#D6DAE0',
 
         // Git status colors
         gitBranchText: '#8E8E93',

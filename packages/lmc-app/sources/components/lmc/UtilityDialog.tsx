@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/components/StyledText';
-import { lmcElevation, uiDialog } from '@/components/ui/tokens';
+import { lmcElevation, touchTarget, uiDialog } from '@/components/ui/tokens';
 import { useSettingsNavigation } from './settings/settingsNavigation';
 import { t } from '@/text';
 
@@ -26,12 +26,12 @@ export function UtilityDialog({ title, onClose, headerRight, children, maxWidth 
         overflow: 'hidden', backgroundColor: theme.colors.surface, borderWidth: 1,
         borderColor: theme.colors.divider, ...lmcElevation(theme, 3) }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 20, paddingRight: 8,
-            minHeight: 56, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }}>
-            <Text accessibilityRole="header" numberOfLines={1} style={{ flex: 1, fontSize: 16, fontWeight: '600', color: theme.colors.text }}>{title}</Text>
+            minHeight: 52, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }}>
+            <Text accessibilityRole="header" numberOfLines={1} style={{ flex: 1, fontSize: 16, lineHeight: 24, fontWeight: '600', letterSpacing: -0.1, color: theme.colors.text }}>{title}</Text>
             {headerRight ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>{headerRight}</View> : null}
-            <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.dialogs.closeDialog', { title })} onPress={onClose}
-                style={({ pressed }) => ({ width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: pressed ? theme.colors.surfaceHigh : 'transparent' })}>
-                <Ionicons name="close" size={22} color={theme.colors.text} />
+            <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.dialogs.closeDialog', { title })} onPress={onClose} {...touchTarget(36)}
+                style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: pressed ? theme.colors.surfaceHigh : 'transparent' })}>
+                <Ionicons name="close" size={20} color={theme.colors.textSecondary} />
             </Pressable>
         </View>
         <View style={fitContent ? { flexShrink: 1, minHeight: 0 } : { flex: 1, minHeight: 0 }}>{children}</View>

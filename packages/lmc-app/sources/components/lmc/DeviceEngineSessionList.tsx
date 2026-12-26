@@ -225,6 +225,7 @@ const styles = StyleSheet.create((theme) => ({
     engineAvatar: { width: 22, height: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     engineName: { fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: 24, paddingHorizontal: 10, paddingVertical: conversationRowPadding(), borderRadius: 12, alignSelf: 'stretch', minHeight: 40 },
+    activeBar: { position: 'absolute', left: 2, top: 11, bottom: 11, width: 3, borderRadius: 2 },
     // The list's type scale: titles 14, meta 11, pills 10.5. Three steps and no others.
     rowLine: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
     metaText: { fontSize: 11, lineHeight: 15, ...Typography.default() },
@@ -314,7 +315,7 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
                     onPress={() => { onNavigate?.(); router.navigate('/new'); }}
                     style={({ pressed }) => [
                         styles.composePrimary,
-                        lmcElevation(theme, 2),
+                        lmcElevation(theme, 1),
                         { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
                     ]}
                 >
@@ -330,7 +331,7 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
                 onPress={() => { if (open) close(); else openSearch(); }}
                 style={({ pressed }) => [styles.searchToggle, { backgroundColor: open ? 'transparent' : colors.subtle, opacity: pressed ? 0.75 : 1 }]}
             >
-                <Ionicons name={open ? 'close' : 'search-outline'} size={18} color={theme.colors.text} />
+                <Ionicons name={open ? 'close' : 'search-outline'} size={18} color={theme.colors.textSecondary} />
             </Pressable>
 
             {mounted && (
@@ -515,10 +516,18 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                 {...menuProps}
             >
                 {contextHitOverlay}
+                {selected && (
+                    <View
+                        pointerEvents="none"
+                        testID="session-row-active-bar"
+                        {...(Platform.OS === 'web' ? { dataSet: { yulorActiveBar: 'true' } } : {})}
+                        style={[styles.activeBar, { backgroundColor: colors.brandInk }]}
+                    />
+                )}
                 <View pointerEvents={hasNestedToggle ? 'box-none' : undefined} style={[{ flex: 1, minWidth: 0, gap: 3 }, hasNestedToggle ? ({ zIndex: 2 } as any) : null]}>
                     <View pointerEvents={hasNestedToggle ? 'none' : undefined} style={styles.rowLine}>
                         {engineBadge && !meta && <EngineBadge session={session} />}
-                        <Text numberOfLines={1} style={[styles.title, { flexShrink: 1 }, bracketTrim(title), tone === 'attention' && styles.titleStrong, tone === 'offline' && { color: colors.placeholder }]}>{title}</Text>
+                        <Text numberOfLines={1} style={[styles.title, { flexShrink: 1 }, bracketTrim(title), (selected || tone === 'attention') && styles.titleStrong, tone === 'offline' && { color: colors.placeholder }]}>{title}</Text>
                         {isStarred && (
                             <View ref={(node: any) => { if (Platform.OS === 'web' && node) node.title = starredBadgeLabel; }} accessibilityLabel={starredBadgeLabel} testID="session-row-starred">
                                 <Ionicons name="star" size={12} color={tones.warning.fg} />

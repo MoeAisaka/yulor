@@ -1,6 +1,6 @@
 import { iconActionFrame } from '@/components/interactionGeometry';
 import * as React from 'react';
-import { type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
@@ -56,11 +56,14 @@ export function MessageCopyButton(props: {
                 (pressed || !props.text) && styles.dimmed,
             ]}
         >
-            <Ionicons
-                name={copied ? 'checkmark' : 'copy-outline'}
-                size={props.compact ? 15 : 16}
-                color={props.compact ? theme.colors.textSecondary : theme.colors.text}
-            />
+            {/* Remounted on each change, so the tick plays its entrance every time. */}
+            <View key={copied ? 'done' : 'copy'} {...(Platform.OS === 'web' && copied ? { dataSet: { yulorGlyphIn: 'check' } } : {})}>
+                <Ionicons
+                    name={copied ? 'checkmark' : 'copy-outline'}
+                    size={props.compact ? 15 : 16}
+                    color={copied ? theme.colors.success : theme.colors.textSecondary}
+                />
+            </View>
         </Pressable>
     );
 }

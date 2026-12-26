@@ -157,6 +157,10 @@ export function describePinnedProjectSubtitle(project: PinnedProject, machines: 
 /** Marks what a press may use without starting a folder drag. */
 const SORT_IGNORE = Platform.OS === 'web' ? { dataSet: { projectSortIgnore: 'true' } } : {};
 
+/** Quiet until the folder is hovered or focused on a desktop: see `[data-yulor-action-reveal]`. */
+const ACTION_HOST = Platform.OS === 'web' ? ({ dataSet: { yulorActionHost: 'true' } } as object) : {};
+const ACTION_REVEAL = Platform.OS === 'web' ? ({ dataSet: { yulorActionReveal: 'true' } } as object) : {};
+
 const ProjectHeader = React.memo(function ProjectHeader({ group, expanded, onToggle, onNewSession }: {
     group: PinnedProjectGroup<PinnedProjectSessionLike>;
     expanded: boolean;
@@ -168,7 +172,7 @@ const ProjectHeader = React.memo(function ProjectHeader({ group, expanded, onTog
     const { project, sessions, thinkingCount, unreadCount } = group;
     const subtitle = useProjectSubtitle(project);
     return (
-        <View style={styles.projectHeader} testID={`pinned-project-${project.id}`}>
+        <View {...ACTION_HOST} style={styles.projectHeader} testID={`pinned-project-${project.id}`}>
             <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ expanded }}
@@ -194,6 +198,7 @@ const ProjectHeader = React.memo(function ProjectHeader({ group, expanded, onTog
                 ) : null}
                 <Text numberOfLines={1} style={[styles.projectCount, { color: colors.tertiary }]}>{sessions.length}</Text>
             </Pressable>
+            <View {...ACTION_REVEAL} style={styles.projectActions}>
             <Pressable
                 testID={`pinned-project-new-session-${project.id}`}
                 {...SORT_IGNORE}
@@ -216,6 +221,7 @@ const ProjectHeader = React.memo(function ProjectHeader({ group, expanded, onTog
             >
                 <Ionicons name="ellipsis-horizontal" size={15} color={theme.colors.textSecondary} />
             </Pressable>
+            </View>
         </View>
     );
 });
@@ -457,6 +463,7 @@ const styles = StyleSheet.create(() => ({
     emptyGuideButtonText: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
     groups: { paddingTop: 2 },
     projectHeader: { flexDirection: 'row', alignItems: 'center', gap: 2, marginTop: 4, paddingRight: 2 },
+    projectActions: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
     projectToggle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 2, paddingRight: 6, paddingVertical: 5, borderRadius: 10 },
     chevronBox: { width: 16, height: 16, alignItems: 'center', justifyContent: 'center' },
     projectName: { fontSize: 14, lineHeight: 18, ...Typography.default('semiBold') },

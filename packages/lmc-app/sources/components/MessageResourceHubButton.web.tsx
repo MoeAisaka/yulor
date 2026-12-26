@@ -38,7 +38,7 @@ function HubButton({ sessionId, messageId, text }: { sessionId: string; messageI
         onPress={() => openResourceHubForMessage(sessionId, messageId, text)}
         style={({ pressed }) => ({ ...iconActionFrame, opacity: pressed ? 0.5 : 1 })}
       >
-        <Ionicons name={published ? 'cloud-done-outline' : 'cloud-upload-outline'} size={17} color={theme.colors.text} />
+        <Ionicons name={published ? 'cloud-done-outline' : 'cloud-upload-outline'} size={16} color={theme.colors.textSecondary} />
       </Pressable>
     </div>
   );

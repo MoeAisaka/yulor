@@ -2561,7 +2561,7 @@ function NewSessionScreen() {
         : t('newSession.askAgent', { name: selectedAgent === 'codex' ? 'Codex' : agent.label });
     const sendButtonIconColor = isNativeMobile
         ? theme.colors.text
-        : theme.colors.button.primary.tint;
+        : theme.dark ? (canSend || isSpawning ? '#111111' : theme.colors.textSecondary) : theme.colors.button.primary.tint;
     const sendButtonNode = (
         <MobileGlassSurface
             enabled={isNativeMobile}
@@ -3091,7 +3091,7 @@ const styles = StyleSheet.create((theme) => ({
     heroCluster: {
         width: '100%',
         maxWidth: 720,
-        gap: 20,
+        gap: 24,
     },
     targetArea: {
         gap: 10,
@@ -3245,8 +3245,9 @@ const styles = StyleSheet.create((theme) => ({
         transform: [{ translateY: -28 }],
     },
     desktopPromptTitle: {
-        fontSize: 28,
-        lineHeight: 36,
+        fontSize: 26,
+        lineHeight: 34,
+        letterSpacing: -0.4,
         textAlign: 'center',
         color: theme.colors.text,
         ...Typography.default('semiBold'),
@@ -3506,7 +3507,7 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
     },
     inputBox: {
-        backgroundColor: Platform.select({ web: theme.colors.surface, default: theme.colors.input.background }),
+        backgroundColor: Platform.select({ web: theme.dark ? theme.colors.surfaceHigh : theme.colors.surface, default: theme.colors.input.background }),
         borderRadius: Platform.select({ web: 20, default: 16, android: 20 }),
         overflow: 'hidden',
         paddingTop: Platform.select({ web: 6, default: 2 }),
@@ -3517,7 +3518,7 @@ const styles = StyleSheet.create((theme) => ({
             ? {
                 position: 'relative' as const,
                 borderWidth: 1,
-                borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : '#E5E5E5',
+                borderColor: theme.dark ? 'rgba(255,255,255,0.10)' : 'rgba(16,24,40,0.10)',
                 ...lmcElevation(theme, 2),
             }
             : {}),
@@ -3529,7 +3530,8 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
         borderWidth: 1,
-        borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : '#E5E5E5',
+        borderColor: 'transparent',
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(16,24,40,0.045)',
     },
     lmcChip: {
         flexDirection: 'row',
@@ -3540,7 +3542,8 @@ const styles = StyleSheet.create((theme) => ({
         paddingRight: 8,
         borderRadius: 999,
         borderWidth: 1,
-        borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : '#E5E5E5',
+        borderColor: 'transparent',
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(16,24,40,0.045)',
         maxWidth: 380,
         flexShrink: 1,
         minWidth: 0,
@@ -3635,6 +3638,7 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: Platform.select({ web: 8, default: 2 }),
+        marginRight: Platform.select({ web: 8, default: 0 }),
         flex: 1,
         minWidth: 0,
         overflow: 'hidden',
@@ -3655,11 +3659,12 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 0,
         marginLeft: 8,
     },
+    // Same light-on-dark pair as the in-session composer: black would vanish on the dark card.
     sendButtonActive: {
-        backgroundColor: theme.colors.button.primary.background,
+        backgroundColor: theme.dark ? '#F5F5F5' : theme.colors.button.primary.background,
     },
     sendButtonInactive: {
-        backgroundColor: theme.colors.button.primary.disabled,
+        backgroundColor: theme.dark ? '#3A3A3C' : theme.colors.button.primary.disabled,
     },
     mobileSendButton: {
         width: 38,

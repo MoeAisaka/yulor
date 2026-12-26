@@ -19,6 +19,7 @@ import {
     detectSensitiveForwardHints,
     formatMarkdownForDingtalk,
     packSingleFileAsZip,
+    sanitizeBotReplyMarkdownForDingtalk,
 } from './forwardFormat';
 import {
     registerDingtalkForwardRoutes,
@@ -785,5 +786,143 @@ describe('dingtalk forward routes end-to-end', () => {
             },
         });
         expect(revokedFail.statusCode).toBe(404);
+    });
+});
+
+describe('sanitizeBotReplyMarkdownForDingtalk', () => {
+    it('preserves plain markdown, tables, publish_file links, inline code, and regular code fences verbatim', () => {
+        const plain = [
+            '结论如下：',
+            '',
+            '| 指标 | 数值 |',
+            '| --- | --- |',
+            '| 转化率 | 12.4% |',
+            '',
+            '下载：[report.xlsx](https://yulor.example.test/saved-files/11111111-1111-4111-8111-111111111111)',
+            '',
+            '行内代码保持原样：`<span data-tone="accent">raw</span>`',
+            '',
+            '```html',
+            '<span data-tone="danger">inside-fence</span>',
+            '```',
+        ].join('\n');
+        expect(sanitizeBotReplyMarkdownForDingtalk(plain)).toBe(plain);
+    });
+
+    it('unwraps tone spans, details, options, yulor-recommend, and lmc-ui cleanly for DM and suppresses recommend in group', () => {
+        const input = [
+            '当前状态：<span data-tone="success">全部通过</span>，<span data-tone="muted">次要说明</span>，<span data-tone="accent">**无需重复加粗**</span>。',
+            '',
+            '```yulor-recommend',
+            '{"items":[{"id":"mcp-data","name":"数据查询","reason":"直接拉取指标"}]}',
+            '```',
+            '',
+            '```lmc-ui',
+            '<div class="chart"><h1>KPI</h1></div>',
+            '```',
+            '',
+            '<details><summary>详细步骤</summary>已完成回归。</details>',
+        ].join('\n');
+
+        const dm = sanitizeBotReplyMarkdownForDingtalk(input, { streaming: false, isGroup: false });
+        expect(dm).toContain('**全部通过**');
+        expect(dm).toContain('，次要说明，');
+        expect(dm).toContain('**无需重复加粗**');
+        expect(dm).not.toContain('****');
+        expect(dm).not.toContain('<span');
+        expect(dm).toContain('**推荐能力**\n- 数据查询：直接拉取指标');
+        expect(dm).toContain('> [交互式可视化面板已略，请在 Yulor 中查看]');
+        expect(dm).not.toContain('<div class="chart">');
+        expect(dm).toContain('**详细步骤**');
+        expect(dm).toContain('已完成回归。');
+
+        const grp = sanitizeBotReplyMarkdownForDingtalk(input, { streaming: false, isGroup: true });
+        expect(grp).not.toContain('推荐能力');
+        expect(grp).not.toContain('数据查询');
+        expect(grp).toContain('> [交互式可视化面板已略]');
+        expect(grp).not.toContain('请在 Yulor 中查看');
+    });
+
+    it('handles inline code inside tone spans, options, and summary tags plus bold-clash, blockquote fences, and CommonMark info strings', () => {
+        // P2-1: inline code inside web tags must keep tags paired and inline code verbatim.
+        expect(sanitizeBotReplyMarkdownForDingtalk('<span data-tone="accent">`v2.1`</span> 已发布'))
+            .toBe('**`v2.1`** 已发布');
+        expect(sanitizeBotReplyMarkdownForDingtalk('<options><option>执行 `npm test`</option><option>查看状态</option></options>'))
+            .toContain('- 执行 `npm test`\n- 查看状态');
+        const detailsWithCode = sanitizeBotReplyMarkdownForDingtalk('<details><summary>查看 `log`</summary>详情</details>');
+        expect(detailsWithCode).toContain('**查看 `log`**');
+        expect(detailsWithCode).not.toContain('<summary');
+
+        // P3-3: bold context and inner bold markers never clash.
+        expect(sanitizeBotReplyMarkdownForDingtalk('**结论：<span data-tone="success">通过</span>**'))
+            .toBe('**结论：通过**');
+        expect(sanitizeBotReplyMarkdownForDingtalk('<span data-tone="accent">共 **5** 项</span>'))
+            .toBe('共 **5** 项');
+
+        // P3-4: normal code block preserves 3+ blank lines even when lmc-ui is replaced.
+        const withCodeAndUi = '```ts\nconst a = 1;\n\n\n\nconst b = 2;\n```\n\n```lmc-ui\n<div>x</div>\n```';
+        const cleanedCodeAndUi = sanitizeBotReplyMarkdownForDingtalk(withCodeAndUi);
+        expect(cleanedCodeAndUi).toContain('const a = 1;\n\n\n\nconst b = 2;');
+        expect(cleanedCodeAndUi).toContain('> [交互式可视化面板已略，请在 Yulor 中查看]');
+
+        // P3-5: inline triple backticks on one line are NOT a fence opening; stray backticks don't span paragraphs; quoted lmc-ui is replaced.
+        const tricky = [
+            '```x``` 之后继续说明。',
+            '',
+            '```lmc-ui',
+            '<div>still-replaced</div>',
+            '```',
+            '',
+            '第一段有孤立反引号 `',
+            '',
+            '第二段 <span data-tone=warning>未加引号属性</span> 和孤立反引号 `',
+            '',
+            '> ```lmc-ui',
+            '> <div>quoted</div>',
+            '> ```',
+        ].join('\n');
+        const trickyOut = sanitizeBotReplyMarkdownForDingtalk(tricky);
+        expect(trickyOut).not.toContain('still-replaced');
+        expect(trickyOut).not.toContain('<div>quoted</div>');
+        expect(trickyOut).toContain('**未加引号属性**');
+    });
+
+    it('handles streaming unclosed blocks, partial tone tags, partial fences, and nested tone spans without leaking raw HTML/JSON', () => {
+        expect(sanitizeBotReplyMarkdownForDingtalk('结论：<span data-tone="acc', { streaming: true })).toBe('结论：');
+        expect(sanitizeBotReplyMarkdownForDingtalk('结论：<spa', { streaming: true })).toBe('结论：');
+        expect(sanitizeBotReplyMarkdownForDingtalk('结论：<span data-tone="accent">好</spa', { streaming: true })).toBe('结论：好');
+        expect(sanitizeBotReplyMarkdownForDingtalk('结论：<span data-tone="accent">进行中', { streaming: true })).toBe('结论：进行中');
+        expect(sanitizeBotReplyMarkdownForDingtalk('嵌套：<span data-tone="accent">外层 <span data-tone="warning">内层</span></span>', { streaming: false }))
+            .toBe('嵌套：外层 **内层**');
+        expect(sanitizeBotReplyMarkdownForDingtalk('先看结论。\n```lmc-u', { streaming: true }))
+            .toBe('先看结论。\n> 正在整理交互内容…');
+
+        const streamingUi = '先看结论。\n\n```lmc-ui\n<svg><rect';
+        expect(sanitizeBotReplyMarkdownForDingtalk(streamingUi, { streaming: true }))
+            .toBe('先看结论。\n\n> 正在整理交互内容…');
+
+        const streamingRec = '建议如下：\n\n```yulor-recommend\n{"items":[{"id":"x"';
+        expect(sanitizeBotReplyMarkdownForDingtalk(streamingRec, { streaming: true, isGroup: false }))
+            .toBe('建议如下：\n\n> 正在整理推荐能力…');
+        expect(sanitizeBotReplyMarkdownForDingtalk(streamingRec, { streaming: true, isGroup: true }))
+            .toBe('建议如下：');
+    });
+
+    it('stays strictly linear O(n) on adversarial unmatched spans, nested details/summary, labels, and varying backtick runs', () => {
+        const cases: Array<[string, string]> = [
+            ['unclosed tone spans', '<span data-tone="accent">x'.repeat(4_000)],
+            ['unclosed <span without >', '<span '.repeat(25_000)],
+            ['nested details/summary without close', '<details><summary>'.repeat(2_000) + '</details>'.repeat(2_000)],
+            ['repeated summary in details', '<details>' + '<summary>x'.repeat(4_000) + '</details>'],
+            ['many < in option label', '<options><option>' + '<'.repeat(20_000) + '</option></options>'],
+            ['many < in recommend label', '```yulor-recommend\n' + JSON.stringify({ items: [{ name: '<'.repeat(20_000), reason: '<'.repeat(20_000) }] }) + '\n```'],
+            ['varying backtick runs', Array.from({ length: 1_500 }, (_, i) => `${'`'.repeat((i % 7) + 1)}a`).join(' ') + ' <span data-tone="accent">ok</span>'],
+        ];
+        for (const [label, payload] of cases) {
+            const t0 = performance.now();
+            const out = sanitizeBotReplyMarkdownForDingtalk(payload, { streaming: false });
+            expect(performance.now() - t0, `${label} took too long`).toBeLessThan(120);
+            expect(out.length).toBeLessThanOrEqual(61_000);
+        }
     });
 });

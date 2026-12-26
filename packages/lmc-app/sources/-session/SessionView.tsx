@@ -958,7 +958,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     onPress={handleToggleInChatSearch}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
-                    <SidebarIcon name="search-outline" size={19} color={inChatSearchOpen ? theme.colors.radio.active : theme.colors.header.tint} />
+                    <SidebarIcon name="search-outline" size={19} color={inChatSearchOpen ? theme.colors.radio.active : theme.colors.textSecondary} />
                 </Pressable>
             )}
             {session && !isSharedRestricted && (
@@ -972,7 +972,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         onPress={handleOpenPreview}
                         style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                     >
-                        <SidebarIcon name="globe-outline" size={19} color={showPreviewInSplit || livePreview?.status === 'running' ? theme.colors.radio.active : theme.colors.header.tint} />
+                        <SidebarIcon name="globe-outline" size={19} color={showPreviewInSplit || livePreview?.status === 'running' ? theme.colors.radio.active : theme.colors.textSecondary} />
                     </Pressable>
                     <Pressable
                         testID="session-shared-terminal-button"
@@ -986,7 +986,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         <SidebarIcon
                             name="terminal-outline"
                             size={19}
-                            color={liveTerminal?.status === 'awaiting_handoff' ? '#D97706' : (showTerminalInSplit ? theme.colors.radio.active : theme.colors.header.tint)}
+                            color={liveTerminal?.status === 'awaiting_handoff' ? '#D97706' : (showTerminalInSplit ? theme.colors.radio.active : theme.colors.textSecondary)}
                         />
                     </Pressable>
                     <Pressable
@@ -1001,7 +1001,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         <SidebarIcon
                             name="browsers-outline"
                             size={19}
-                            color={liveBrowserHandoff?.status === 'awaiting_handoff' ? '#D97706' : (showBrowserInSplit ? theme.colors.radio.active : theme.colors.header.tint)}
+                            color={liveBrowserHandoff?.status === 'awaiting_handoff' ? '#D97706' : (showBrowserInSplit ? theme.colors.radio.active : theme.colors.textSecondary)}
                         />
                     </Pressable>
                 </>
@@ -1015,7 +1015,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     onPress={() => sync.applySettings({ chatWideMode: !chatWideMode })}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
-                    <SidebarIcon name={chatWideMode ? 'contract-outline' : 'expand-outline'} size={20} color={theme.colors.header.tint} />
+                    <SidebarIcon name={chatWideMode ? 'contract-outline' : 'expand-outline'} size={20} color={theme.colors.textSecondary} />
                 </Pressable>
             )}
             {canUseStage && (
@@ -1028,7 +1028,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     onPress={handleToggleStage}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
-                    <SidebarIcon name="albums-outline" size={19} color={stageOpen ? theme.colors.radio.active : theme.colors.header.tint} />
+                    <SidebarIcon name="albums-outline" size={19} color={stageOpen ? theme.colors.radio.active : theme.colors.textSecondary} />
                 </Pressable>
             )}
             {session && (
@@ -1041,7 +1041,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     onPress={handleToggleViewMode}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
-                    <SidebarIcon name={isConciseView ? 'sparkles-outline' : 'eye-outline'} size={18} color={isConciseView ? theme.colors.radio.active : theme.colors.header.tint} />
+                    <SidebarIcon name={isConciseView ? 'sparkles-outline' : 'eye-outline'} size={18} color={isConciseView ? theme.colors.radio.active : theme.colors.textSecondary} />
                 </Pressable>
             )}
             {canShowSidebar && (
@@ -1053,7 +1053,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     onPress={() => setSidebarExpanded(value => !value)}
                     style={({ pressed }) => ({ width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.55 : 1 })}
                 >
-                    <SidebarIcon name="folder-outline" size={20} color={showSidebar ? theme.colors.radio.active : theme.colors.header.tint} />
+                    <SidebarIcon name="folder-outline" size={20} color={showSidebar ? theme.colors.radio.active : theme.colors.textSecondary} />
                 </Pressable>
             )}
         </>

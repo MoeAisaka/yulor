@@ -58,7 +58,7 @@ export function MessageRichTextCopyButton(props: { text: string }) {
                 <Ionicons
                     name={copied ? 'checkmark' : 'document-text-outline'}
                     size={16}
-                    color={theme.colors.text}
+                    color={copied ? theme.colors.success : theme.colors.textSecondary}
                 />
             </Pressable>
         </div>

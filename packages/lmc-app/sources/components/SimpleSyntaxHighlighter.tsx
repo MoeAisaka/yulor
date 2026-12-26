@@ -320,7 +320,7 @@ export const SimpleSyntaxHighlighter: React.FC<SimpleSyntaxHighlighterProps> = (
             style={{
               color: getColorForType(token.type, token.nestLevel),
               fontFamily: Typography.mono().fontFamily,
-              fontWeight: ['keyword', 'controlFlow', 'type', 'function'].includes(token.type) ? '600' : '400',
+              fontWeight: '400',
             }}
           >
             {highlighted?.[index].some((part) => part.match)

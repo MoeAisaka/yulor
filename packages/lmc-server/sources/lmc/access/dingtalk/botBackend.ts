@@ -15,7 +15,8 @@ import { clusterPoolLoadOpts, isMachineInAccountPool, resolveAccountClusterPoolA
 import { clusterStore } from '../clusterStore';
 import { authorizeDeviceRun, resumeSessionForActor } from '../deviceRuns';
 import { requireCollaborationAgent } from '../execution';
-import { assertModelSelectionAllowed, isStoredSessionWorker, memberPolicyStore, resolveEffectiveMemberPolicy } from '../memberPolicies';
+import { assertModelSelectionAllowed, isStoredSessionSpecialist, isStoredSessionWorker, memberPolicyStore, resolveEffectiveMemberPolicy } from '../memberPolicies';
+import { specialistStore } from '../../specialists/store';
 import { enforceEncryptedUserMessageGovernance } from '../messageGovernance';
 import { AccessError, type AccountRole } from '../policy';
 import { decryptResourceJson, encryptResourceJson } from '../resourceCrypto';
@@ -53,9 +54,31 @@ function strictBotScope(meta: unknown): 'dm' | 'group' | null {
     return botScopeFromSessionMetadata(meta)?.botMode ?? 'group';
 }
 
-/** A member's own conversation: not a group session, not a delegated worker, not a hidden side chat. */
+/** A member's own conversation: not a group session, not a delegated worker, not a digital specialist run, not a hidden side chat. */
 function isContinuableMeta(meta: SessionMeta | null): meta is SessionMeta {
-    return meta !== null && strictBotScope(meta) !== 'group' && !isStoredSessionWorker(meta) && meta.isSideChat !== true;
+    return meta !== null
+        && strictBotScope(meta) !== 'group'
+        && !isStoredSessionWorker(meta)
+        && !isStoredSessionSpecialist(meta)
+        && meta.isSideChat !== true;
+}
+
+function safeSpecialistSessionIds(): Set<string> {
+    try {
+        return specialistStore.listBoundSessionIds();
+    } catch (error) {
+        console.warn('[dingtalk-bot] Failed to read specialists store for session listing; falling back to metadata check:', error instanceof Error ? error.message : String(error));
+        return new Set();
+    }
+}
+
+function safeIsSpecialistSession(sessionId: string): boolean {
+    try {
+        return specialistStore.isSpecialistSession(sessionId);
+    } catch (error) {
+        console.warn('[dingtalk-bot] Failed to read specialists store for session usability check:', error instanceof Error ? error.message : String(error));
+        return false;
+    }
 }
 
 /** The run row is authoritative; a directly owned session only has what its runner wrote. */
@@ -267,12 +290,17 @@ export function createDingtalkBotBackend(deps: {
                 db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true, machineId: true } }),
             ]);
             if (!session?.active || !session.dataEncryptionKey) return false;
+            if (safeIsSpecialistSession(sessionId)) return false;
             if (!run) {
                 // Runs directly on the member's own machine: there is no run row, only the runner's metadata.
                 const meta = await readMetadata(accountId, session);
                 return isContinuableMeta(meta) && sessionEngine(meta) === engine;
             }
             if (run.accountId !== accountId || run.engine !== engine) return false;
+            // Cluster-backed sessions include both DM and unified group sessions, so do NOT exclude group mode here —
+            // only block specialist runs and delegated workers (even if pruned from lmc-specialists.json).
+            const meta = await readMetadata(accountId, session);
+            if (meta && (isStoredSessionSpecialist(meta) || isStoredSessionWorker(meta))) return false;
             try {
                 await accessTransaction((tx) => authorizeDeviceRun(tx, sessionId));
             } catch (error) {
@@ -299,6 +327,7 @@ export function createDingtalkBotBackend(deps: {
             if (!session || (run && run.accountId !== accountId)) throw new AccessError(404, 'not_found', '这个会话不存在，或不属于你的账号。');
             const meta = await readMetadata(accountId, session);
             if (!isContinuableMeta(meta)) throw new AccessError(403, 'session_not_attachable', '这个会话不能在单聊中续接。');
+            if (specialistStore.isSpecialistSession(sessionId)) throw new AccessError(403, 'session_not_attachable', '数字专员任务会话不支持在单聊中续接。');
             const engine = sessionEngine(meta, run?.engine);
             if (!engine || !(await interactiveEngines(accountId)).includes(engine)) {
                 throw new AccessError(403, 'engine_forbidden', '你的账号当前不能使用这个会话的引擎。');
@@ -490,6 +519,7 @@ export function createDingtalkBotBackend(deps: {
             const engines = await interactiveEngines(accountId);
             const recent: BotRecentSession[] = [];
             if (engines.length === 0) return recent;
+            const specialistSessionIds = safeSpecialistSessionIds();
             for (let skip = 0; skip < RECENT_SCAN_MAX; skip += RECENT_SCAN_PAGE) {
                 const rows = await db.session.findMany({
                     where: { accountId },
@@ -504,6 +534,7 @@ export function createDingtalkBotBackend(deps: {
                 });
                 const runOf = new Map(runs.map((run) => [run.sessionId, run]));
                 for (const row of rows) {
+                    if (specialistSessionIds.has(row.id)) continue;
                     const run = runOf.get(row.id);
                     if (run && run.accountId !== accountId) continue;
                     const meta = await readMetadata(accountId, row);

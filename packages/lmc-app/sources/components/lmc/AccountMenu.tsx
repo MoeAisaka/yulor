@@ -94,7 +94,7 @@ const AccountMenuItem = React.memo(function AccountMenuItem({
             onPress={onPress}
             style={({ pressed }) => [styles.item, Platform.OS !== 'web' && pressed && { backgroundColor: theme.colors.surfacePressed }]}
         >
-            <Ionicons name={icon} size={18} color={destructive ? theme.colors.textDestructive : theme.colors.text} />
+            <Ionicons name={icon} size={18} color={destructive ? theme.colors.textDestructive : theme.colors.textSecondary} />
             <Text style={[styles.itemText, destructive && { color: theme.colors.textDestructive }, badgeCount ? { flex: 1 } : null]}>{label}</Text>
             {badgeCount && badgeCount > 0 ? (
                 <View

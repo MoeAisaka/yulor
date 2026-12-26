@@ -23,7 +23,7 @@ function dom(tag: string) {
 vi.mock('react-native', () => ({ Platform: { OS: 'web' }, View: dom('div') }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: ({ name }: any) => React.createElement('i', { 'data-icon': name }) }));
 vi.mock('expo-router', () => ({ usePathname: () => state.path, useRouter: () => ({ navigate: state.navigate }) }));
-vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: {}, personalization: { sidebarWidth: 360 } } }) }));
+vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: { groupped: { background: '#F6F6F7' } }, personalization: { sidebarWidth: 360 } } }) }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: dom('button') }));
 vi.mock('@/components/ui/tokens', () => ({ uiTones: () => ({ accent: { fg: 'blue', bg: 'sky' } }) }));
 vi.mock('@/hooks/useLayoutWindowDimensions', () => ({ useLayoutWindowDimensions: () => ({ width: 1440, height: 800 }) }));

@@ -61,6 +61,8 @@ const SCROLL_BUTTON_MOVE_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
 
 const ChatScrollToBottomButton = React.memo(function ChatScrollToBottomButton(props: {
     bottomOffset: number;
+    /** Web only: the pill fades in and out while mounted. */
+    visible: boolean;
     onPress: () => void;
 }) {
     const { theme } = useUnistyles();
@@ -124,6 +126,7 @@ const ChatScrollToBottomButton = React.memo(function ChatScrollToBottomButton(pr
                 Platform.OS === 'web' ? webPositionStyle : nativePositionStyle,
             ]}
         >
+            <View {...(Platform.OS === 'web' ? { dataSet: { yulorScrollPill: props.visible ? 'shown' : 'hidden' } } : {})}>
             <Pressable
                 testID="chat-scroll-to-bottom-button"
                 accessibilityRole="button"
@@ -135,8 +138,9 @@ const ChatScrollToBottomButton = React.memo(function ChatScrollToBottomButton(pr
                 ]}
                 onPress={props.onPress}
             >
-                <Octicons name="arrow-down" size={14} color={theme.colors.text} />
+                <Octicons name="arrow-down" size={14} color={theme.colors.textSecondary} />
             </Pressable>
+            </View>
         </Container>
     );
 });
@@ -894,13 +898,15 @@ const ChatListInternal = React.memo((props: {
                     onLoadOlder={loadOlderPrompts}
                 />
             )}
-            {showScrollButton && (
+            {/* The web keeps it mounted so it can also fade away; hidden means out of reach too. */}
+            {(showScrollButton || Platform.OS === 'web') && (
                 <ChatScrollToBottomButton
                     bottomOffset={
                         props.scrollButtonInset != null
                             ? SCROLL_BUTTON_COMPOSER_GAP + props.scrollButtonInset
                             : SCROLL_BUTTON_DOCK_GAP + (props.bottomContentInset ?? 0)
                     }
+                    visible={showScrollButton}
                     onPress={scrollToBottom}
                 />
             )}
@@ -937,10 +943,10 @@ const styles = StyleSheet.create((theme) => ({
         ...lmcElevation(theme, 2),
     },
     scrollButtonDefault: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.dark ? theme.colors.surfaceHighest : theme.colors.surface,
     },
     scrollButtonPressed: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.dark ? theme.colors.surfaceHighest : theme.colors.surface,
         opacity: 0.7,
     },
 }));

@@ -77,7 +77,7 @@ export function MessageImageCopyButton(props: { text: string; sessionId: string 
             <Pressable interaction="control" accessibilityRole="button" accessibilityLabel={job ? t('lmc.messageImage.generatingA11y') : t('lmc.messageImage.copyAsImageA11y')}
                 disabled={!!job} onPress={copy} hitSlop={10}
                 style={({ pressed }) => ({ ...iconActionFrame, opacity: pressed || job ? 0.5 : 1 })}>
-                <Ionicons name="image-outline" size={16} color={theme.colors.text} />
+                <Ionicons name="image-outline" size={16} color={theme.colors.textSecondary} />
             </Pressable>
         </div>
         {job && createPortal(<div aria-hidden="true" style={{ position: 'fixed', top: 0, left: -100000, pointerEvents: 'none' }}>

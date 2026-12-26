@@ -53,7 +53,7 @@ export function MessageDingtalkForwardButton(props: { sessionId: string; message
         }}
         style={({ pressed }) => ({ ...iconActionFrame, opacity: pressed ? 0.5 : 1 })}
       >
-        <Ionicons name="paper-plane-outline" size={16} color={theme.colors.text} />
+        <Ionicons name="paper-plane-outline" size={16} color={theme.colors.textSecondary} />
       </Pressable>
     </div>
   );

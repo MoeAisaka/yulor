@@ -288,6 +288,12 @@ export function isStoredSessionWorker(meta: Record<string, unknown> | null | und
     return orch?.role === 'worker';
 }
 
+export function isStoredSessionSpecialist(meta: Record<string, unknown> | null | undefined): boolean {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+    const specialist = meta.specialist;
+    return specialist !== undefined && specialist !== null && specialist !== false;
+}
+
 interface StoredMemberPolicies {
     schemaVersion: 1;
     accounts: Record<string, MemberGovernancePolicy>;

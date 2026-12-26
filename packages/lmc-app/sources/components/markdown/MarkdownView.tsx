@@ -829,12 +829,14 @@ function RenderCodeBlock(props: { content: string, language: string | null, firs
                         style={({ pressed }) => [style.copyButton, copied && style.copyButtonDone, pressed && { opacity: 0.72 }]}
                         onPress={copyCode}
                     >
-                        <Ionicons
-                            accessible={false}
-                            name={copied ? 'checkmark' : 'copy-outline'}
-                            size={13}
-                            color={copied ? theme.colors.success : theme.colors.textSecondary}
-                        />
+                        <View key={copied ? 'done' : 'copy'} {...(Platform.OS === 'web' && copied ? { dataSet: { yulorGlyphIn: 'check' } } : {})}>
+                            <Ionicons
+                                accessible={false}
+                                name={copied ? 'checkmark' : 'copy-outline'}
+                                size={13}
+                                color={copied ? theme.colors.success : theme.colors.textSecondary}
+                            />
+                        </View>
                         <Text selectable={false} style={[style.copyButtonText, copied && { color: theme.colors.success }]}>
                             {copied ? t('markdown.copiedMark') : t('common.copy')}
                         </Text>
@@ -1399,8 +1401,8 @@ const style = StyleSheet.create((theme) => ({
         ...Typography.default(),
         fontSize: conversationFontSize(16),
         lineHeight: conversationLineHeight(28),
-        marginTop: 9,
-        marginBottom: 12,
+        marginTop: 7,
+        marginBottom: 11,
         color: theme.colors.text,
         fontWeight: '400',
     },
@@ -1491,22 +1493,22 @@ const style = StyleSheet.create((theme) => ({
         fontSize: conversationFontSize(23),
         lineHeight: conversationLineHeight(34),
         fontWeight: '700',
-        marginTop: 22,
+        marginTop: 28,
         marginBottom: 10,
     },
     header2: {
-        fontSize: conversationFontSize(19.5),
+        fontSize: conversationFontSize(20),
         lineHeight: conversationLineHeight(30),
         fontWeight: '700',
-        marginTop: 20,
-        marginBottom: 8,
+        marginTop: 26,
+        marginBottom: 6,
     },
     header3: {
-        fontSize: conversationFontSize(17.5),
-        lineHeight: conversationLineHeight(28),
+        fontSize: conversationFontSize(17),
+        lineHeight: conversationLineHeight(27),
         fontWeight: '600',
-        marginTop: 16,
-        marginBottom: 6,
+        marginTop: 20,
+        marginBottom: 4,
     },
     header4: {
         fontSize: conversationFontSize(16),
@@ -1540,9 +1542,9 @@ const style = StyleSheet.create((theme) => ({
     },
     listContainer: {
         flexDirection: 'column',
-        marginTop: 8,
-        marginBottom: 14,
-        gap: 9,
+        marginTop: 6,
+        marginBottom: 12,
+        gap: 7,
     },
     listRow: {
         flexDirection: 'row',
@@ -1578,14 +1580,11 @@ const style = StyleSheet.create((theme) => ({
         maxWidth: '100%',
     },
     quote: {
-        borderLeftWidth: 3,
+        borderLeftWidth: 2,
         borderLeftColor: theme.colors.divider,
-        paddingHorizontal: 16,
-        paddingVertical: 8,
+        paddingLeft: 16,
+        paddingVertical: 2,
         marginVertical: 0,
-        borderTopRightRadius: 8,
-        borderBottomRightRadius: 8,
-        backgroundColor: theme.colors.surfaceHigh,
     },
     quoteMetaCaptionRow: {
         paddingBottom: 6,
@@ -1663,8 +1662,9 @@ const style = StyleSheet.create((theme) => ({
         padding: 14,
         backgroundColor: theme.colors.surface,
     },
+    // One calm surface, header included: the hairline alone splits it.
     codeBlock: {
-        backgroundColor: theme.colors.surfaceHighest,
+        backgroundColor: theme.colors.surfaceHigh,
         borderRadius: 10,
         borderWidth: 1,
         borderColor: theme.colors.divider,
@@ -1676,11 +1676,11 @@ const style = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingHorizontal: 14,
-        paddingVertical: 7,
+        paddingLeft: 16,
+        paddingRight: 8,
+        paddingVertical: 5,
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: theme.colors.divider,
-        backgroundColor: theme.colors.surfaceHigh,
     },
     codeTitle: {
         flexDirection: 'row',
@@ -1735,8 +1735,8 @@ const style = StyleSheet.create((theme) => ({
     horizontalRule: {
         height: 1,
         backgroundColor: theme.colors.divider,
-        marginTop: 18,
-        marginBottom: 18,
+        marginTop: 24,
+        marginBottom: 24,
     },
     imageBlock: {
         width: '100%',
@@ -1967,25 +1967,27 @@ const style = StyleSheet.create((theme) => ({
         borderBottomColor: theme.colors.divider,
     },
     tableHeaderRow: {
+        backgroundColor: theme.colors.surfaceHigh,
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.divider,
     },
     tableCell: {
         paddingHorizontal: 14,
-        paddingVertical: 10,
+        paddingVertical: 8,
         alignItems: 'flex-start',
         flexShrink: 0,
         overflow: 'hidden',
     },
     tableHeaderCell: {
-        backgroundColor: theme.colors.surfaceHigh,
+        paddingVertical: 7,
+        justifyContent: 'center',
     },
     tableHeaderText: {
         ...(Platform.OS === 'web' ? ({ wordBreak: 'break-word' } as object) : {}),
         ...Typography.default('semiBold'),
-        color: theme.colors.text,
-        fontSize: conversationFontSize(15),
-        lineHeight: conversationLineHeight(26.25),
+        color: theme.colors.textSecondary,
+        fontSize: conversationFontSize(13),
+        lineHeight: conversationLineHeight(20),
     },
     tableCellText: {
         ...(Platform.OS === 'web' ? ({ wordBreak: 'break-word' } as object) : {}),

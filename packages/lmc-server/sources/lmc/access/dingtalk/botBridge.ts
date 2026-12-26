@@ -33,6 +33,7 @@ import { sanitizeDingtalkDisplayName, type FetchLike, type MemberLookup } from '
 import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './config';
 import { missionStore } from '../../missions/store';
 import { createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmMarkdown, updateInteractiveCard, type BotReplyTimers } from './botReply';
+import { sanitizeBotReplyMarkdownForDingtalk } from './forwardFormat';
 import { describeBotMediaFailures, downloadBotInboundMedia, extractBotInboundMedia, type BotInboundMedia, type BotMediaFile } from './botMedia';
 import type { DingtalkBlockedGroupEntry, DingtalkBotControl, DingtalkBotStatus } from './routes';
 import { clearActiveBotTurnChannel, markBotTurnAttributionEnded, markBotTurnChannelEnded, setActiveBotTurnAttribution, setActiveBotTurnChannel } from './botTurnAttribution';
@@ -86,7 +87,7 @@ const MAX_TRACKED_KEYS = 5_000;
 /** Keeps a turn from ending on a transition sentence after tools ran. */
 export const BOT_COMPLETION_GUARD = '若调用了工具或子代理，完成后务必输出一句清晰的中文结果回复，切勿停留在过渡句或空回复。';
 /** Per-turn framing. It tells the agent where this one message came from and how to answer there. */
-export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：用户此刻不在电脑前，打不开 Yulor 网页端，也看不到本机文件。请把这件事端到端做完——需要的工具调用、命令、文件修改与验证都执行到位，不要停在计划、过渡句或等待确认上；随后在本次回复里完整交付：先给结论，再把关键结果、数据与必要步骤直接写全，排版适合手机阅读，不要让用户回网页端查看。产出文件时调用 publish_file，并把返回的下载链接写进回复。用户可以单独发送 /sessions 切换会话、/model 切换模型、/effort 调整思考深度，需要时请这样告诉用户，不要自行更改。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。' + BOT_COMPLETION_GUARD + '\n---\n';
+export const BOT_DM_PREFIX = '[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：用户此刻不在电脑前，打不开 Yulor 网页端，也看不到本机文件。请把这件事端到端做完——需要的工具调用、命令、文件修改与验证都执行到位，不要停在计划、过渡句或等待确认上；随后在本次回复里完整交付：先给结论，再把关键结果、数据与必要步骤直接写全，排版适合手机阅读，不要让用户回网页端查看。产出文件时调用 publish_file，并把返回的下载链接写进回复。禁止在钉钉回复中输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签，请改用纯文本与常规 Markdown 表达。若调用 propose_autopilot 或 manage_missions 创建了自主推进草稿，请明确告知用户草稿已就绪、回到 Yulor 网页端即可一键启动。用户可以单独发送 /sessions 切换会话、/model 切换模型、/effort 调整思考深度、/mission 创建自主推进草稿，需要时请这样告诉用户，不要自行更改。若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。' + BOT_COMPLETION_GUARD + '\n---\n';
 /** Single chat and groups alike start here unless the admin configured another effort. */
 export const BOT_DEFAULT_EFFORT = 'medium';
 /** What a member may ask for with `/effort`, as far as their policy and the model allow. */
@@ -102,7 +103,7 @@ export const BOT_SILENT_TURN_NOTE = '（工具已执行完毕，但这一轮没�
  * Group framing. Everything personal stays off limits; the one memory source a group turn may read
  * is the shared company knowledge space the runtime bundle names in `groupSafeSharedMemorySpace`.
  */
-export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题，但只限该共享空间：不得查询或引用任何个人空间，也不得新增或改动任何记忆；除此之外仅基于本条提问与公司公共只读能力作答。' + BOT_COMPLETION_GUARD + '\n---\n';
+export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题，但只限该共享空间：不得查询或引用任何个人空间，也不得新增或改动任何记忆；除此之外仅基于本条提问与公司公共只读能力作答。禁止输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签。' + BOT_COMPLETION_GUARD + '\n---\n';
 
 /** Fast, well-mannered models tried in order when the admin has not fixed one. */
 export const BOT_PREFERRED_MODELS: Record<DingtalkBotEngine, readonly string[]> = {
@@ -1078,8 +1079,8 @@ export function createDingtalkBotBridge(deps: {
         return sender;
     }
 
-    function agentText(texts: string[]): string {
-        return texts.join('\n\n');
+    function agentText(texts: string[], options?: { streaming?: boolean; isGroup?: boolean }): string {
+        return sanitizeBotReplyMarkdownForDingtalk(texts.join('\n\n'), options);
     }
 
     type BotAccess = Awaited<ReturnType<DingtalkBotBackend['resolveAccess']>>;
@@ -1572,7 +1573,9 @@ export function createDingtalkBotBridge(deps: {
                 settle('done');
                 return;
             }
-            reply.update(agentText(texts) + (toolHint ? `${texts.length ? '\n\n' : ''}> 正在处理：${toolHint}` : ''));
+            const streamed = agentText(texts, { streaming: true, isGroup: inbound.isGroup });
+            const progressText = streamed + (toolHint ? `${streamed ? '\n\n' : ''}> 正在处理：${toolHint}` : '');
+            if (progressText) reply.update(progressText);
         };
 
         // Listen first, then post: nothing the agent writes can slip through the gap.
@@ -1642,7 +1645,7 @@ export function createDingtalkBotBridge(deps: {
             for (const event of early.splice(0)) onEvent(event);
             let outcome = await finishedTurn;
             if (outcome === 'stopped') return;
-            let body = agentText(texts);
+            let body = agentText(texts, { streaming: false, isGroup: inbound.isGroup });
             let silentNote = '';
             // Tools ran and the turn ended without a word after the last one: keep the card open and
             // ask once, on the same session, for the answer. Never more than once per turn.
@@ -1677,7 +1680,7 @@ export function createDingtalkBotBridge(deps: {
                     outcome = await finishedTurn;
                     if (outcome === 'stopped') return;
                 }
-                const answer = agentText(texts.slice(answeredFrom));
+                const answer = agentText(texts.slice(answeredFrom), { streaming: false, isGroup: inbound.isGroup });
                 if (answer) body = answer;
                 else silentNote = BOT_SILENT_TURN_NOTE;
             }
@@ -1976,6 +1979,7 @@ export function createDingtalkBotBridge(deps: {
                 '- `/sessions` 查看最近的会话并切换，`/use 编号` 直接切换，`/use 0` 回到默认承接会话',
                 '- `/model` 查看可用模型，`/model 名称` 切换，`/model reset` 恢复默认',
                 '- `/effort low|medium|high|xhigh|reset` 调整思考深度',
+                '- `/mission 任务目标` 创建自主推进草稿（不会自动启动，需在网页端确认启动）',
                 '- 也可以单独发送「切换模型」「切到 模型名」「切换思考层级为 高」',
                 '- `/status` 查看当前会话、引擎、模型和思考深度',
             ]),

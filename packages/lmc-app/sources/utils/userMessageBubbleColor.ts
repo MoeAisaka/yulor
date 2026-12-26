@@ -46,27 +46,27 @@ export const DEFAULT_USER_MESSAGE_BUBBLE_COLOR: UserMessageBubbleColor = 'blue';
 const lightPalettes: Record<UserMessageBubbleColor, UserMessageBubblePalette> = {
     blue: {
         background: '#E8F2FF',
-        border: '#9CC9FF',
+        border: '#CBE0F9',
         indicator: '#0A84FF',
     },
     green: {
         background: '#E9F7EF',
-        border: '#96D6AE',
+        border: '#C4E5D0',
         indicator: '#34C759',
     },
     purple: {
         background: '#F0EBFF',
-        border: '#B7A2FF',
+        border: '#D8CEFA',
         indicator: '#7D68CF',
     },
     rose: {
         background: '#FFF0F5',
-        border: '#F3A4BF',
+        border: '#F6CFDC',
         indicator: '#D85D85',
     },
     sand: {
         background: '#F1E7D0',
-        border: '#D9C292',
+        border: '#E2D2AC',
         indicator: '#B28B3D',
     },
     // Neutral warm paper tint with a subtle edge so it separates cleanly from cards.
@@ -100,27 +100,27 @@ const lightPalettes: Record<UserMessageBubbleColor, UserMessageBubblePalette> = 
 const darkPalettes: Record<UserMessageBubbleColor, UserMessageBubblePalette> = {
     blue: {
         background: '#17324D',
-        border: '#2F6EA8',
+        border: '#274B70',
         indicator: '#64B5FF',
     },
     green: {
         background: '#173A27',
-        border: '#3D8B58',
+        border: '#28573A',
         indicator: '#65D385',
     },
     purple: {
         background: '#2B214A',
-        border: '#7D68CF',
+        border: '#46387A',
         indicator: '#B8A8FF',
     },
     rose: {
         background: '#462232',
-        border: '#C85E82',
+        border: '#6E364C',
         indicator: '#FF9DBB',
     },
     sand: {
         background: '#3A3326',
-        border: '#8D7A55',
+        border: '#5B503A',
         indicator: '#E8C878',
     },
     // Lifted cool-slate neutral with a visible 1px border so even gray never

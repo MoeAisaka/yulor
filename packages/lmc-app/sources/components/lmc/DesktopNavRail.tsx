@@ -136,7 +136,7 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
             ]}
         >
             {/* The hairline takes no width, so the middle of the rail is the middle of its icons. */}
-            <View pointerEvents="none" {...data({ lmcRailFade: 'true' })} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.surface }}>
+            <View pointerEvents="none" {...data({ lmcRailFade: 'true' })} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.groupped.background }}>
                 <View testID="rail-hairline" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: 1, backgroundColor: theme.colors.divider }} />
             </View>
             <View accessibilityRole="toolbar" style={{ gap: GAP, alignItems: 'center' }}>

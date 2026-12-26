@@ -126,7 +126,7 @@ export const SidebarNavigator = React.memo(() => {
             headerShown: false,
             drawerType: 'permanent' as const,
             drawerStyle: {
-                backgroundColor: theme.colors.surface,
+                backgroundColor: theme.colors.groupped.background,
                 borderRightWidth: 0,
                 overflow: 'hidden' as const,
                 ...webLockstepDrawerStyle,
@@ -137,7 +137,7 @@ export const SidebarNavigator = React.memo(() => {
             drawerItemStyle: { display: 'none' as const },
             drawerLabelStyle: { display: 'none' as const },
         };
-    }, [isDesktopLayout, fullDrawerWidth, drawerWidth, showSidebar, theme.colors.surface]);
+    }, [isDesktopLayout, fullDrawerWidth, drawerWidth, showSidebar, theme.colors.groupped.background]);
 
     const drawerContent = React.useCallback(
         () => <DesktopSidebarSlot width={fullDrawerWidth} />,

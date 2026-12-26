@@ -32,12 +32,12 @@ describe('user message bubble color', () => {
     it('resolves different palettes for light and dark themes', () => {
         expect(resolveUserMessageBubbleColor('blue', false)).toEqual({
             background: '#E8F2FF',
-            border: '#9CC9FF',
+            border: '#CBE0F9',
             indicator: '#0A84FF',
         });
         expect(resolveUserMessageBubbleColor('blue', true)).toEqual({
             background: '#17324D',
-            border: '#2F6EA8',
+            border: '#274B70',
             indicator: '#64B5FF',
         });
     });
@@ -45,12 +45,12 @@ describe('user message bubble color', () => {
     it('resolves translucent glass colors for every preset', () => {
         expect(resolveUserMessageBubbleGlassColor('green', true)).toEqual({
             background: 'rgba(23, 58, 39, 0.46)',
-            border: 'rgba(61, 139, 88, 0.56)',
+            border: 'rgba(40, 87, 58, 0.56)',
             tint: 'rgba(101, 211, 133, 0.18)',
         });
         expect(resolveUserMessageBubbleGlassColor('blue', false)).toEqual({
             background: 'rgba(232, 242, 255, 0.54)',
-            border: 'rgba(156, 201, 255, 0.7)',
+            border: 'rgba(203, 224, 249, 0.7)',
             tint: 'rgba(10, 132, 255, 0.14)',
         });
         expect(resolveUserMessageBubbleGlassColor('gray', true).border).toBe('rgba(255, 255, 255, 0.18)');

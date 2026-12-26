@@ -335,12 +335,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     // soft shadow; collapses to a 44pt pill beside a round "+" while idle on
     // a phone-width window.
     lmcPanel: {
-        backgroundColor: theme.colors.surface,
+        // Dark mode raises it one step off the transcript; light mode leaves that to the shadow.
+        backgroundColor: theme.dark ? theme.colors.surfaceHigh : theme.colors.surface,
         // Matches the cards in the transcript: a 28pt pill next to 16pt cards
         // reads as inset even when the edges line up exactly.
         borderRadius: 20,
         borderWidth: 1,
-        borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : '#E5E5E5',
+        borderColor: theme.dark ? 'rgba(255,255,255,0.10)' : 'rgba(16,24,40,0.10)',
         paddingTop: 6,
         paddingBottom: 8,
         paddingHorizontal: 10,
@@ -355,7 +356,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         justifyContent: 'center',
         borderWidth: 1,
-        borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : '#E5E5E5',
+        borderColor: 'transparent',
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(16,24,40,0.045)',
         flexShrink: 0,
     },
     lmcChip: {
@@ -367,7 +369,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingRight: 8,
         borderRadius: 999,
         borderWidth: 1,
-        borderColor: theme.dark ? 'rgba(255,255,255,0.12)' : '#E5E5E5',
+        borderColor: 'transparent',
+        backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(16,24,40,0.045)',
         maxWidth: 220,
         // The only shrinkable thing in the row. React Native flex items do not
         // shrink by default, so on a phone this chip took its full width and

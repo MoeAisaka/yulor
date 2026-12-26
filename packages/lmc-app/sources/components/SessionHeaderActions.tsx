@@ -33,7 +33,7 @@ export function SessionHeaderActions({ sessionId, toolboxItems, toolboxDotTone, 
             tooltip={t('localFeatures.sessionMenu')}
             style={{ borderRadius: compact ? 10 : 12, width: size, height: size, alignItems: 'center', justifyContent: 'center' }}
             onPress={() => button.current?.measureInWindow((x, y, width, height) => setAnchor({ type: 'rect', x, y, width, height }))}>
-            <YulorIcon name="ellipsis" size={20} color={theme.colors.text} strokeWidth={1.75} />
+            <YulorIcon name="ellipsis" size={20} color={theme.colors.textSecondary} strokeWidth={1.75} />
             {showDot && (
                 <View
                     testID="session-mobile-toolbox-dot"

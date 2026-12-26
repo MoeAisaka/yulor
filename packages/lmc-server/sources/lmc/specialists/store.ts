@@ -618,6 +618,19 @@ export const specialistStore = {
         return found ? cloneRun(found) : null;
     },
 
+    listBoundSessionIds(): Set<string> {
+        const out = new Set<string>();
+        for (const run of readFileState(false).runs) {
+            if (run.sessionId) out.add(run.sessionId);
+        }
+        return out;
+    },
+
+    isSpecialistSession(sessionId: string): boolean {
+        if (!sessionId) return false;
+        return readFileState(false).runs.some((run) => run.sessionId === sessionId);
+    },
+
     readSnapshot(): { specialists: DigitalSpecialist[]; runs: SpecialistRun[] } {
         const data = readFileState(false);
         return {

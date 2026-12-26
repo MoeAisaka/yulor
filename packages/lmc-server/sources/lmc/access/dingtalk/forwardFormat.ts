@@ -416,28 +416,31 @@ function unwrapDetailsProseLinear(input: string, state: { openDepth: number; rem
     let emitFrom = 0;
     let i = 0;
 
+    const backtickRuns = indexBacktickRuns(input);
+    const backtickCursors = new Map<number, number>();
+    let nextGtCache = -2;
+    let nextSumCloseCache = -2;
+    const findGt = (from: number): number => {
+        if (nextGtCache === -2 || (nextGtCache >= 0 && nextGtCache < from)) {
+            nextGtCache = input.indexOf('>', from);
+        }
+        return nextGtCache;
+    };
+    const findSumClose = (from: number): number => {
+        if (nextSumCloseCache === -2 || (nextSumCloseCache >= 0 && nextSumCloseCache < from)) {
+            nextSumCloseCache = indexOfAsciiIgnoreCase(input, '</summary>', from);
+        }
+        return nextSumCloseCache;
+    };
+
     while (i < input.length) {
         const ch = input.charCodeAt(i);
-        // Skip inline backtick code spans cleanly without mutating them.
+        // Skip inline backtick code spans in strict O(n) without mutating them.
         if (ch === 96 /* ` */) {
             let tickLen = 1;
             while (i + tickLen < input.length && input.charCodeAt(i + tickLen) === 96) tickLen += 1;
-            let j = i + tickLen;
-            let matchedEnd = -1;
-            while (j < input.length) {
-                if (input.charCodeAt(j) === 96) {
-                    let run = 1;
-                    while (j + run < input.length && input.charCodeAt(j + run) === 96) run += 1;
-                    if (run === tickLen) {
-                        matchedEnd = j + run;
-                        break;
-                    }
-                    j += run;
-                } else {
-                    j += 1;
-                }
-            }
-            i = matchedEnd >= 0 ? matchedEnd : i + tickLen;
+            const matchStart = findNextBacktickRun(backtickRuns, backtickCursors, tickLen, i);
+            i = matchStart >= 0 ? matchStart + tickLen : i + tickLen;
             continue;
         }
         if (ch !== 60 /* < */) {
@@ -448,7 +451,7 @@ function unwrapDetailsProseLinear(input: string, state: { openDepth: number; rem
         if (state.remainingCloses > 0 && startsWithAsciiIgnoreCase(input, i, '<details')) {
             const afterName = input.charCodeAt(i + 8);
             if (afterName === 62 /* > */ || afterName === 32 || afterName === 9 || afterName === 10 || afterName === 13 || afterName === 47) {
-                const tagEnd = input.indexOf('>', i + 8);
+                const tagEnd = findGt(i + 8);
                 if (tagEnd >= 0) {
                     out.push(input.slice(emitFrom, i));
                     state.openDepth += 1;
@@ -457,10 +460,10 @@ function unwrapDetailsProseLinear(input: string, state: { openDepth: number; rem
                     let ws = cursor;
                     while (ws < input.length && (input[ws] === ' ' || input[ws] === '\t' || input[ws] === '\n' || input[ws] === '\r')) ws += 1;
                     if (startsWithAsciiIgnoreCase(input, ws, '<summary')) {
-                        const sumEnd = input.indexOf('>', ws + 8);
-                        const sumClose = sumEnd >= 0 ? indexOfAsciiIgnoreCase(input, '</summary>', sumEnd + 1) : -1;
+                        const sumEnd = findGt(ws + 8);
+                        const sumClose = sumEnd >= 0 ? findSumClose(sumEnd + 1) : -1;
                         if (sumEnd >= 0 && sumClose >= 0) {
-                            const title = input.slice(sumEnd + 1, sumClose).replace(/<[^>]+>/g, '').trim();
+                            const title = input.slice(sumEnd + 1, sumClose).replace(/<[^<>]+>/g, '').trim();
                             out.push(title ? `\n**${title}**\n\n` : '\n');
                             emitFrom = sumClose + 10;
                             i = emitFrom;
@@ -483,11 +486,11 @@ function unwrapDetailsProseLinear(input: string, state: { openDepth: number; rem
         } else if (state.openDepth > 0 && startsWithAsciiIgnoreCase(input, i, '<summary')) {
             const afterName = input.charCodeAt(i + 8);
             if (afterName === 62 || afterName === 32 || afterName === 9 || afterName === 10 || afterName === 13) {
-                const sumEnd = input.indexOf('>', i + 8);
-                const sumClose = sumEnd >= 0 ? indexOfAsciiIgnoreCase(input, '</summary>', sumEnd + 1) : -1;
+                const sumEnd = findGt(i + 8);
+                const sumClose = sumEnd >= 0 ? findSumClose(sumEnd + 1) : -1;
                 if (sumEnd >= 0 && sumClose >= 0) {
                     out.push(input.slice(emitFrom, i));
-                    const title = input.slice(sumEnd + 1, sumClose).replace(/<[^>]+>/g, '').trim();
+                    const title = input.slice(sumEnd + 1, sumClose).replace(/<[^<>]+>/g, '').trim();
                     out.push(title ? `\n**${title}**\n\n` : '\n');
                     emitFrom = sumClose + 10;
                     i = emitFrom;
@@ -536,7 +539,7 @@ function formatOptionsBlocksLinear(input: string): string {
             if (optEnd < 0) break;
             const optClose = indexOfAsciiIgnoreCase(inner, '</option>', optEnd + 1);
             if (optClose < 0) break;
-            const label = inner.slice(optEnd + 1, optClose).replace(/<[^>]+>/g, '').trim();
+            const label = inner.slice(optEnd + 1, optClose).replace(/<[^<>]+>/g, '').trim();
             if (label) items.push(`- ${label}`);
             cursor = optClose + 9;
         }
@@ -553,8 +556,11 @@ function formatRecommendJsonBlock(inner: string): string {
         const parsed = JSON.parse(inner) as { items?: Array<{ name?: string; id?: string; reason?: string }> };
         if (Array.isArray(parsed.items) && parsed.items.length > 0) {
             const lines = parsed.items.slice(0, 6).map((item) => {
-                const label = (item.name || item.id || '推荐能力').trim();
-                const reason = typeof item.reason === 'string' && item.reason.trim() ? `：${item.reason.trim()}` : '';
+                const label = (item.name || item.id || '推荐能力').replace(/[\r\n]+/g, ' ').replace(/<[^<>]+>/g, '').trim() || '推荐能力';
+                const reasonText = typeof item.reason === 'string'
+                    ? item.reason.replace(/[\r\n]+/g, ' ').replace(/<[^<>]+>/g, '').trim()
+                    : '';
+                const reason = reasonText ? `：${reasonText}` : '';
                 return `- ${label}${reason}`;
             });
             return `**推荐能力**\n${lines.join('\n')}`;
@@ -568,15 +574,17 @@ function formatRecommendJsonBlock(inner: string): string {
 function countOutsideFenceDetailsCloses(lines: readonly string[]): number {
     let count = 0;
     let inFence = false;
+    let fenceQuotePrefix = '';
     let fenceChar = '';
     let fenceLen = 0;
     for (const line of lines) {
         if (!inFence) {
-            const open = /^\s*(`{3,}|~{3,})/.exec(line);
-            if (open) {
+            const open = parseOpeningFenceLine(line);
+            if (open && open.quotePrefix === '') {
                 inFence = true;
-                fenceChar = open[1][0];
-                fenceLen = open[1].length;
+                fenceQuotePrefix = open.quotePrefix;
+                fenceChar = open.fenceChar;
+                fenceLen = open.fenceLen;
                 continue;
             }
             let pos = 0;
@@ -586,13 +594,11 @@ function countOutsideFenceDetailsCloses(lines: readonly string[]): number {
                 count += 1;
                 pos = idx + 10;
             }
-        } else {
-            const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-            if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
-                inFence = false;
-                fenceChar = '';
-                fenceLen = 0;
-            }
+        } else if (isClosingFenceLine(line, fenceQuotePrefix, fenceChar, fenceLen)) {
+            inFence = false;
+            fenceQuotePrefix = '';
+            fenceChar = '';
+            fenceLen = 0;
         }
     }
     return count;
@@ -709,6 +715,444 @@ function sanitizeSpecialBlocksForDingtalk(
     }
 
     return segments.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+const BOT_SANITIZE_MAX_CHARS = 60_000;
+const BOT_TONE_ATTR_RE = /\bdata-tone\s*=\s*(?:"([a-z_-]+)"|'([a-z_-]+)'|([a-z_-]+)(?=[\s/>]|$))/i;
+const BOT_STREAM_PARTIAL_TONE_RE = /^<(?:\/?(?:s(?:p(?:a(?:n)?)?)?)?$|span(?:\s+(?:d(?:a(?:t(?:a(?:-?(?:t(?:o(?:n(?:e)?)?)?)?)?)?)?)?)?|\s+[^>]*data-tone[^>]*)?)$/i;
+const BOT_STREAM_PARTIAL_FENCE_RE = /^\s*((?:>\s*)*)(?:`{3,}|~{3,})\s*(lmc-u?|lmc-ui|yulor-r[a-z-]*|lmc-marketplace-r[a-z-]*)$/i;
+
+function indexBacktickRuns(input: string): Map<number, number[]> {
+    const runsByLen = new Map<number, number[]>();
+    for (let pos = 0; pos < input.length; ) {
+        if (input.charCodeAt(pos) !== 96 /* ` */) {
+            pos += 1;
+            continue;
+        }
+        let ticks = 1;
+        while (pos + ticks < input.length && input.charCodeAt(pos + ticks) === 96) ticks += 1;
+        let list = runsByLen.get(ticks);
+        if (!list) {
+            list = [];
+            runsByLen.set(ticks, list);
+        }
+        list.push(pos);
+        pos += ticks;
+    }
+    return runsByLen;
+}
+
+function findNextBacktickRun(
+    runsByLen: Map<number, number[]>,
+    cursors: Map<number, number>,
+    ticks: number,
+    afterPos: number,
+): number {
+    const list = runsByLen.get(ticks);
+    if (!list) return -1;
+    let cur = cursors.get(ticks) ?? 0;
+    while (cur < list.length && list[cur] <= afterPos) cur += 1;
+    cursors.set(ticks, cur);
+    return cur < list.length ? list[cur] : -1;
+}
+
+/**
+ * Masks matched inline backtick code spans within each paragraph using unique sentinel tokens
+ * in strict O(n) time. Running HTML/tag transforms on the masked paragraph ensures:
+ *   1. Code spans like `` `<span data-tone="accent">` `` remain 100% verbatim.
+ *   2. Web tags containing inline code like `<span data-tone="accent">`v2.1`</span>` or
+ *      `<summary>查看 `log`</summary>` keep their opening and closing tags in the same string.
+ *   3. Stray backticks across blank-line paragraphs never pair up across paragraphs.
+ */
+function maskInlineCodeInParagraph(
+    paragraph: string,
+    streamingLastPara: boolean,
+    sentinelPrefix: string,
+    maskedOut: string[],
+): string {
+    if (!paragraph.includes('`')) return paragraph;
+    const runsByLen = indexBacktickRuns(paragraph);
+    const cursors = new Map<number, number>();
+    const out: string[] = [];
+    let emitFrom = 0;
+    let i = 0;
+    while (i < paragraph.length) {
+        if (paragraph.charCodeAt(i) !== 96 /* ` */) {
+            i += 1;
+            continue;
+        }
+        let ticks = 1;
+        while (i + ticks < paragraph.length && paragraph.charCodeAt(i + ticks) === 96) ticks += 1;
+        const matchStart = findNextBacktickRun(runsByLen, cursors, ticks, i);
+        if (matchStart >= 0) {
+            const found = matchStart + ticks;
+            const cur = cursors.get(ticks) ?? 0;
+            cursors.set(ticks, cur + 1);
+            if (i > emitFrom) out.push(paragraph.slice(emitFrom, i));
+            const token = `${sentinelPrefix}${maskedOut.length}\u0000`;
+            maskedOut.push(paragraph.slice(i, found));
+            out.push(token);
+            emitFrom = found;
+            i = found;
+            continue;
+        }
+        // While streaming, only shield an unclosed backtick on the live trailing line so earlier lines stay cleaned.
+        if (streamingLastPara && !paragraph.includes('\n', i + ticks)) {
+            if (i > emitFrom) out.push(paragraph.slice(emitFrom, i));
+            const token = `${sentinelPrefix}${maskedOut.length}\u0000`;
+            maskedOut.push(paragraph.slice(i));
+            out.push(token);
+            return out.join('');
+        }
+        i += ticks;
+    }
+    if (emitFrom === 0) return paragraph;
+    out.push(paragraph.slice(emitFrom));
+    return out.join('');
+}
+
+function maskInlineCodeSpans(
+    prose: string,
+    streamingTail: boolean,
+): { masked: string; restore: (text: string) => string } {
+    if (!prose.includes('`')) {
+        return { masked: prose, restore: (text) => text };
+    }
+    let sentinelPrefix = '\u0000YC';
+    while (prose.includes(sentinelPrefix)) {
+        sentinelPrefix += '_';
+    }
+    const spans: string[] = [];
+    // Split on blank lines (`\n\n+`) while preserving exact separators so backticks never pair across paragraphs.
+    const parts = prose.split(/(\n[ \t]*\n+)/);
+    for (let idx = 0; idx < parts.length; idx += 2) {
+        const isLastPara = streamingTail && idx >= parts.length - 2;
+        parts[idx] = maskInlineCodeInParagraph(parts[idx], isLastPara, sentinelPrefix, spans);
+    }
+    if (spans.length === 0) {
+        return { masked: prose, restore: (text) => text };
+    }
+    const masked = parts.join('');
+    const restore = (text: string): string => {
+        if (!text.includes(sentinelPrefix)) return text;
+        const out: string[] = [];
+        let pos = 0;
+        while (pos < text.length) {
+            const idx = text.indexOf(sentinelPrefix, pos);
+            if (idx < 0) {
+                out.push(text.slice(pos));
+                break;
+            }
+            const end = text.indexOf('\u0000', idx + sentinelPrefix.length);
+            if (end < 0) {
+                out.push(text.slice(pos));
+                break;
+            }
+            const slot = Number(text.slice(idx + sentinelPrefix.length, end));
+            if (Number.isInteger(slot) && slot >= 0 && slot < spans.length) {
+                out.push(text.slice(pos, idx));
+                out.push(spans[slot]);
+                pos = end + 1;
+            } else {
+                out.push(text.slice(pos, idx + sentinelPrefix.length));
+                pos = idx + sentinelPrefix.length;
+            }
+        }
+        return out.join('');
+    };
+    return { masked, restore };
+}
+
+/**
+ * Strict O(n) unwrapper for Yulor web `<span data-tone="...">...</span>` spans.
+ * Converts emphasized tones to Markdown bold (leaving `muted`, multiline, or already-bold contexts plain),
+ * caches forward `>`, `</span>`, and `<span` indices so unmatched spans never go quadratic,
+ * and hides incomplete opening/closing `<span` tags at EOF while streaming.
+ */
+function unwrapToneSpansLinear(input: string, streaming: boolean, isTail: boolean): string {
+    const hasLowerSpan = indexOfAsciiIgnoreCase(input, '<span') >= 0;
+    const hasTailFragment = streaming && isTail && input.lastIndexOf('<') >= Math.max(0, input.length - 160);
+    if (!hasLowerSpan && !hasTailFragment) return input;
+
+    const out: string[] = [];
+    let emitFrom = 0;
+    let droppedOpenSpans = 0;
+    let nextGtCache = -2; // -2 = uncomputed, -1 = none remaining
+    let nextCloseCache = -2;
+    let nextSpanCache = -2;
+    let boldParity = 0;
+    let boldScanPos = 0;
+
+    const advanceBoldParityTo = (target: number) => {
+        while (boldScanPos < target) {
+            const ch = input.charCodeAt(boldScanPos);
+            if (ch === 10 /* \n */) {
+                boldParity = 0;
+                boldScanPos += 1;
+            } else if (ch === 42 /* * */ && boldScanPos + 1 < target && input.charCodeAt(boldScanPos + 1) === 42) {
+                boldParity ^= 1;
+                boldScanPos += 2;
+            } else {
+                boldScanPos += 1;
+            }
+        }
+    };
+
+    let i = 0;
+    while (i < input.length) {
+        if (input.charCodeAt(i) !== 60 /* < */) {
+            i += 1;
+            continue;
+        }
+        if (droppedOpenSpans > 0 && startsWithAsciiIgnoreCase(input, i, '</span>')) {
+            out.push(input.slice(emitFrom, i));
+            droppedOpenSpans -= 1;
+            emitFrom = i + 7;
+            i = emitFrom;
+            continue;
+        }
+        if (streaming && isTail && input.length - i <= 160) {
+            const gt = nextGtCache === -2 || (nextGtCache >= 0 && nextGtCache < i + 1)
+                ? (nextGtCache = input.indexOf('>', i + 1))
+                : nextGtCache;
+            if (gt < 0 && BOT_STREAM_PARTIAL_TONE_RE.test(input.slice(i))) {
+                out.push(input.slice(emitFrom, i));
+                return out.join('');
+            }
+        }
+        if (!startsWithAsciiIgnoreCase(input, i, '<span')) {
+            i += 1;
+            continue;
+        }
+        const afterName = input.charCodeAt(i + 5);
+        if (afterName !== 32 && afterName !== 9 && afterName !== 10 && afterName !== 13) {
+            i += 5;
+            continue;
+        }
+        if (nextGtCache === -2 || (nextGtCache >= 0 && nextGtCache < i + 5)) {
+            nextGtCache = input.indexOf('>', i + 5);
+        }
+        const tagEnd = nextGtCache;
+        if (tagEnd < 0 || tagEnd - i > 160) {
+            i += 5;
+            continue;
+        }
+        const attrs = input.slice(i + 5, tagEnd);
+        const toneMatch = BOT_TONE_ATTR_RE.exec(attrs);
+        if (!toneMatch) {
+            i = tagEnd + 1;
+            continue;
+        }
+        const tone = (toneMatch[1] || toneMatch[2] || toneMatch[3] || '').toLowerCase();
+        const searchFrom = tagEnd + 1;
+        if (nextCloseCache === -2 || (nextCloseCache >= 0 && nextCloseCache < searchFrom)) {
+            nextCloseCache = indexOfAsciiIgnoreCase(input, '</span>', searchFrom);
+        }
+        if (nextSpanCache === -2 || (nextSpanCache >= 0 && nextSpanCache < searchFrom)) {
+            nextSpanCache = indexOfAsciiIgnoreCase(input, '<span', searchFrom);
+        }
+        const closeIdx = nextCloseCache;
+        const nextSpanIdx = nextSpanCache;
+        advanceBoldParityTo(i);
+        out.push(input.slice(emitFrom, i));
+        if (closeIdx >= 0 && (nextSpanIdx < 0 || closeIdx < nextSpanIdx)) {
+            const rawInner = input.slice(searchFrom, closeIdx);
+            const trimmed = rawInner.trim();
+            if (trimmed) {
+                const lead = rawInner.slice(0, rawInner.indexOf(trimmed));
+                const trail = rawInner.slice(rawInner.indexOf(trimmed) + trimmed.length);
+                const keepPlain = tone === 'muted'
+                    || boldParity === 1
+                    || trimmed.includes('\n')
+                    || trimmed.includes('**');
+                out.push(keepPlain ? rawInner : `${lead}**${trimmed}**${trail}`);
+            }
+            emitFrom = closeIdx + 7;
+            boldScanPos = emitFrom;
+            i = emitFrom;
+            continue;
+        }
+        // Unclosed or nested `<span data-tone="...">`: drop opening tag and pair-strip a later `</span>`.
+        droppedOpenSpans += 1;
+        emitFrom = searchFrom;
+        boldScanPos = emitFrom;
+        i = emitFrom;
+    }
+    if (emitFrom === 0) return input;
+    out.push(input.slice(emitFrom));
+    return out.join('');
+}
+
+const BOT_SPECIAL_SYNTAX_RE = /```|~~~|<span|<details|<options|<\/?s(?:p(?:a)?)?$/i;
+
+/**
+ * Parses a CommonMark-compliant opening code fence line (optionally inside a blockquote prefix).
+ * Rejects backtick fences whose info string contains backticks (e.g. `` ```x``` text ``).
+ */
+function parseOpeningFenceLine(line: string): { quotePrefix: string; fenceChar: string; fenceLen: number; fenceLang: string } | null {
+    const match = /^\s*((?:>\s*)*)(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!match) return null;
+    const quotePrefix = match[1].replace(/\s+/g, '');
+    const fence = match[2];
+    const fenceChar = fence[0];
+    const info = match[3] || '';
+    if (fenceChar === '`' && info.includes('`')) return null;
+    const langMatch = /^\s*([^\s`~]*)/.exec(info);
+    return {
+        quotePrefix,
+        fenceChar,
+        fenceLen: fence.length,
+        fenceLang: (langMatch?.[1] || '').toLowerCase(),
+    };
+}
+
+function isClosingFenceLine(line: string, quotePrefix: string, fenceChar: string, fenceLen: number): boolean {
+    const match = /^\s*((?:>\s*)*)(`{3,}|~{3,})\s*$/.exec(line);
+    if (!match) return false;
+    return match[1].replace(/\s+/g, '') === quotePrefix
+        && match[2][0] === fenceChar
+        && match[2].length >= fenceLen;
+}
+
+/**
+ * Sanitizes Yulor Web-only syntax in DingTalk robot replies (DM and group) without altering
+ * regular Markdown tables, `publish_file` download links, normal code fences, or inline code spans.
+ * Strict O(n) with bounded input length; safe for both live streaming and final reply delivery.
+ */
+export function sanitizeBotReplyMarkdownForDingtalk(
+    markdown: string,
+    options?: { streaming?: boolean; isGroup?: boolean },
+): string {
+    if (!markdown) return markdown;
+    const bounded = markdown.length > BOT_SANITIZE_MAX_CHARS ? markdown.slice(0, BOT_SANITIZE_MAX_CHARS) : markdown;
+    if (!BOT_SPECIAL_SYNTAX_RE.test(bounded)) return bounded;
+    const streaming = options?.streaming === true;
+    const isGroup = options?.isGroup === true;
+    const uiPlaceholder = isGroup
+        ? '> [交互式可视化面板已略]'
+        : '> [交互式可视化面板已略，请在 Yulor 中查看]';
+
+    const lines = bounded.replace(/\r\n?/g, '\n').split('\n');
+    const segments: Array<{ kind: 'prose' | 'code' | 'replacement'; text: string }> = [];
+    let proseLines: string[] = [];
+    let fenceLines: string[] = [];
+    let inFence = false;
+    let fenceQuotePrefix = '';
+    let fenceChar = '';
+    let fenceLen = 0;
+    let fenceLang = '';
+
+    const detailsState = { openDepth: 0, remainingCloses: countOutsideFenceDetailsCloses(lines) };
+
+    const flushProse = (isFinalProse: boolean) => {
+        if (proseLines.length === 0) return;
+        const raw = proseLines.join('\n');
+        proseLines = [];
+        const { masked, restore } = maskInlineCodeSpans(raw, streaming && isFinalProse);
+        let next = unwrapDetailsProseLinear(masked, detailsState);
+        next = formatOptionsBlocksLinear(next);
+        next = unwrapToneSpansLinear(next, streaming && isFinalProse, true);
+        segments.push({ kind: 'prose', text: restore(next) });
+    };
+
+    for (let idx = 0; idx < lines.length; idx += 1) {
+        const line = lines[idx];
+        const isLastLine = idx === lines.length - 1;
+        if (!inFence) {
+            if (streaming && isLastLine) {
+                const partialFence = BOT_STREAM_PARTIAL_FENCE_RE.exec(line);
+                if (partialFence) {
+                    flushProse(false);
+                    const lang = partialFence[2].toLowerCase();
+                    if (lang.startsWith('lmc-u')) {
+                        segments.push({ kind: 'replacement', text: '> 正在整理交互内容…' });
+                    } else if (!isGroup) {
+                        segments.push({ kind: 'replacement', text: '> 正在整理推荐能力…' });
+                    }
+                    continue;
+                }
+            }
+            const open = parseOpeningFenceLine(line);
+            if (open) {
+                const isSpecial = open.fenceLang === 'yulor-recommend'
+                    || open.fenceLang === 'lmc-marketplace-recommend'
+                    || open.fenceLang === 'lmc-ui';
+                // Only treat blockquote-prefixed fences as fences for special blocks; normal quoted fences stay untouched.
+                if (open.quotePrefix === '' || isSpecial) {
+                    flushProse(false);
+                    inFence = true;
+                    fenceQuotePrefix = open.quotePrefix;
+                    fenceChar = open.fenceChar;
+                    fenceLen = open.fenceLen;
+                    fenceLang = open.fenceLang;
+                    fenceLines = [line];
+                    continue;
+                }
+            }
+            proseLines.push(line);
+        } else {
+            fenceLines.push(line);
+            if (isClosingFenceLine(line, fenceQuotePrefix, fenceChar, fenceLen)) {
+                const stripQuote = (l: string) => (fenceQuotePrefix ? l.replace(/^\s*(?:>\s*)+/, '') : l);
+                const inner = fenceLines.slice(1, -1).map(stripQuote).join('\n');
+                if (fenceLang === 'yulor-recommend' || fenceLang === 'lmc-marketplace-recommend') {
+                    if (!isGroup) {
+                        segments.push({ kind: 'replacement', text: formatRecommendJsonBlock(inner) });
+                    }
+                } else if (fenceLang === 'lmc-ui') {
+                    segments.push({ kind: 'replacement', text: uiPlaceholder });
+                } else {
+                    segments.push({ kind: 'code', text: fenceLines.join('\n') });
+                }
+                inFence = false;
+                fenceQuotePrefix = '';
+                fenceChar = '';
+                fenceLen = 0;
+                fenceLang = '';
+                fenceLines = [];
+            }
+        }
+    }
+
+    if (inFence && fenceLines.length > 0) {
+        if (fenceLang === 'yulor-recommend' || fenceLang === 'lmc-marketplace-recommend') {
+            if (!isGroup) {
+                segments.push({
+                    kind: 'replacement',
+                    text: streaming ? '> 正在整理推荐能力…' : '> [推荐能力卡片，请在 Yulor 中查看与启用]',
+                });
+            }
+        } else if (fenceLang === 'lmc-ui') {
+            segments.push({
+                kind: 'replacement',
+                text: streaming ? '> 正在整理交互内容…' : uiPlaceholder,
+            });
+        } else {
+            segments.push({ kind: 'code', text: fenceLines.join('\n') });
+        }
+    } else {
+        flushProse(true);
+    }
+
+    // Reassemble without collapsing blank lines inside normal `code` blocks.
+    const hasReplacementOrDrop = segments.some((seg) => seg.kind === 'replacement')
+        || (isGroup && /yulor-recommend|lmc-marketplace-recommend/i.test(bounded));
+    const merged: Array<{ kind: 'prose' | 'code' | 'replacement'; text: string }> = [];
+    for (const seg of segments) {
+        const text = seg.kind === 'prose' && hasReplacementOrDrop
+            ? seg.text.replace(/\n{3,}/g, '\n\n')
+            : seg.text;
+        const prev = merged[merged.length - 1];
+        if (hasReplacementOrDrop && prev && prev.kind === 'prose' && seg.kind === 'prose') {
+            const left = prev.text.replace(/\n+$/, '');
+            const right = text.replace(/^\n+/, '');
+            prev.text = left && right ? `${left}\n\n${right}` : (left || right);
+        } else {
+            merged.push({ kind: seg.kind, text });
+        }
+    }
+    const joined = merged.map((seg) => seg.text).join('\n');
+    return hasReplacementOrDrop ? joined.replace(/^\n+|\n+$/g, '') : joined;
 }
 
 /**

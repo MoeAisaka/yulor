@@ -2255,9 +2255,72 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         const picked = await w.ask('/status');
         for (const part of ['续接', 'Claude', '会话自带设置（claude-opus-5-5）', '会话自带设置（high）']) expect(picked).toContain(part);
         const help = await w.ask('/help');
-        for (const command of ['/sessions', '/use', '/model', '/effort', '/new', '/status']) expect(help).toContain(command);
-        for (const command of ['/sessions', '/model', '/effort']) expect(BOT_DM_PREFIX).toContain(command);
+        for (const command of ['/sessions', '/use', '/model', '/effort', '/mission', '/new', '/status']) expect(help).toContain(command);
+        for (const command of ['/sessions', '/model', '/effort', '/mission', 'propose_autopilot', 'yulor-recommend']) expect(BOT_DM_PREFIX).toContain(command);
+        expect(BOT_GROUP_PREFIX).toContain('yulor-recommend');
         expect(BOT_GROUP_PREFIX).not.toContain('/model');
+    });
+
+    it('sanitizes web-only tone spans, yulor-recommend, and lmc-ui in DM and group replies while preserving publish_file links', async () => {
+        const w = world({
+            runtime: {
+                botAllowGroup: true,
+                botAllowedGroups: ['cidGROUP0001'],
+                botUserCooldownSec: 0,
+                botCardTemplateId: 'tpl-ai',
+            },
+        });
+        w.member('staff001');
+
+        await w.turn(dm('给我总结一下'), (sessionId) => {
+            w.emit(sessionId, {
+                role: 'session',
+                content: {
+                    id: 'm-1',
+                    time: 1,
+                    role: 'agent',
+                    ev: {
+                        t: 'text',
+                        text: '结论：<span data-tone="accent">已对齐</span>\n\n```yulor-recommend\n{"items":[{"id":"mcp-a","name":"能力A","reason":"提速"}]}\n```\n\n```lmc-ui\n<div>chart</div>\n```\n\n[报告](https://yulor.example.test/saved-files/11111111-1111-4111-8111-111111111111)',
+                    },
+                },
+            });
+            w.emit(sessionId, turnEnd);
+        });
+
+        const dmFinish = w.http.filter((call) => call.url === 'https://api.dingtalk.com/v1.0/card/streaming' && call.body.isFinalize === true).at(-1);
+        expect(dmFinish).toBeDefined();
+        const dmContent = String(dmFinish?.body.content ?? '');
+        expect(dmContent).toContain('**已对齐**');
+        expect(dmContent).not.toContain('<span');
+        expect(dmContent).toContain('**推荐能力**\n- 能力A：提速');
+        expect(dmContent).toContain('> [交互式可视化面板已略，请在 Yulor 中查看]');
+        expect(dmContent).not.toContain('<div>chart</div>');
+        expect(dmContent).toContain('/saved-files/11111111-1111-4111-8111-111111111111');
+
+        // Group chat must omit yulor-recommend completely and never push an empty streaming update.
+        await w.turn(group('查一下'), (sessionId) => {
+            w.emit(sessionId, {
+                role: 'session',
+                content: {
+                    id: 'g-1',
+                    time: 2,
+                    role: 'agent',
+                    ev: { t: 'text', text: '```yulor-recommend\n{"items":[{"id":"mcp-a","name":"能力A"}]}\n```' },
+                },
+            });
+            w.emit(sessionId, {
+                role: 'session',
+                content: { id: 'g-2', time: 3, role: 'agent', ev: { t: 'text', text: '公开结论：<span data-tone="success">正常</span>' } },
+            });
+            w.emit(sessionId, turnEnd);
+        });
+
+        const groupStreams = w.http.filter((call) => call.url === 'https://api.dingtalk.com/v1.0/card/streaming').slice(1);
+        expect(groupStreams.some((call) => String(call.body.content ?? '').trim() === '')).toBe(false);
+        const groupFinish = groupStreams.filter((call) => call.body.isFinalize === true).at(-1);
+        expect(String(groupFinish?.body.content ?? '')).toContain('**正常**');
+        expect(String(groupFinish?.body.content ?? '')).not.toContain('能力A');
     });
 
     it('leaves plain words alone in a group', async () => {

@@ -328,7 +328,7 @@ function UserTextBlockBody(props: {
             <Text style={styles.goalSentText}>{t('message.sentAsGoal')}</Text>
           </View>
         </LongPressCopyable>
-        <MessageCopyButton text={parsed.goal} style={styles.userCopyAction} />
+        <View {...ACTION_REVEAL} style={styles.userCopyAction}><MessageCopyButton text={parsed.goal} /></View>
       </UserMessageFrame>
     );
   }
@@ -347,7 +347,7 @@ function UserTextBlockBody(props: {
             <Text style={styles.commandChipText}>/{parsed.commandName}</Text>
           </UserMessageBubbleShell>
         </LongPressCopyable>
-        <MessageCopyButton text={commandText} style={styles.userCopyAction} />
+        <View {...ACTION_REVEAL} style={styles.userCopyAction}><MessageCopyButton text={commandText} /></View>
       </UserMessageFrame>
     );
   }
@@ -372,7 +372,7 @@ function UserTextBlockBody(props: {
       {hasText
         ? <LongPressCopyable style={styles.userCopyTarget} text={parsed.text}>{bubble}</LongPressCopyable>
         : <View style={styles.userCopyTarget}>{bubble}</View>}
-      {hasText ? <MessageCopyButton text={parsed.text} style={styles.userCopyAction} /> : null}
+      {hasText ? <View {...ACTION_REVEAL} style={styles.userCopyAction}><MessageCopyButton text={parsed.text} /></View> : null}
     </UserMessageFrame>
   );
 }
@@ -428,6 +428,10 @@ const SelfOuterMessageAvatar = React.memo(function SelfOuterMessageAvatar(props:
     />
   );
 });
+
+/** Secondary message actions: see `[data-yulor-action-reveal]` in interaction.css. */
+const ACTION_REVEAL = Platform.OS === 'web' ? ({ dataSet: { yulorActionReveal: 'true' } } as object) : {};
+const ACTION_HOST = Platform.OS === 'web' ? ({ dataSet: { yulorActionHost: 'true' } } as object) : {};
 
 const UserMessageFrame = React.memo(function UserMessageFrame(props: {
   senderAccountId: string | null;
@@ -501,7 +505,7 @@ const UserMessageFrame = React.memo(function UserMessageFrame(props: {
     )
   ) : null;
   return (
-    <View style={[styles.userMessageContainer, safe]}>
+    <View {...ACTION_HOST} style={[styles.userMessageContainer, safe]}>
       {name ? (
         canOpenProfile ? (
           <Pressable
@@ -687,6 +691,7 @@ function AgentTextBlock(props: {
             dataSet: {
               lmcAgentMessage: 'true',
               lmcSelectableMessage: 'true',
+              yulorActionHost: 'true',
               lmcSessionId: props.sessionId,
               lmcMessageId: props.message.id,
               ...(isStreaming ? { lmcAgentStream: 'true' } : {}),
@@ -699,15 +704,18 @@ function AgentTextBlock(props: {
       {props.copyText ? <View
         testID="message-response-actions"
         {...(Platform.OS === 'web' ? { dataSet: { lmcCopyIgnore: 'true', imageExportIgnore: 'true' } } : {})}
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+        style={styles.agentMessageActions}
       >
         <MessageCopyButton text={props.copyText} />
-        <MessageRichTextCopyButton text={props.copyText} />
-        <MessageImageCopyButton text={props.copyText} sessionId={props.sessionId} />
-        <MessageDingtalkForwardButton sessionId={props.sessionId} messageId={props.message.id} text={props.copyText} />
-        <MessageResourceHubButton sessionId={props.sessionId} messageId={props.message.id} text={props.copyText} />
-        <MessageBranchButton sessionId={props.sessionId} messageId={props.message.id} />
         {timestampNode}
+        {/* Quiet until the reply is hovered or focused on a desktop; the space is always reserved. */}
+        <View {...ACTION_REVEAL} style={styles.agentMessageMoreActions}>
+          <MessageRichTextCopyButton text={props.copyText} />
+          <MessageImageCopyButton text={props.copyText} sessionId={props.sessionId} />
+          <MessageDingtalkForwardButton sessionId={props.sessionId} messageId={props.message.id} text={props.copyText} />
+          <MessageResourceHubButton sessionId={props.sessionId} messageId={props.message.id} text={props.copyText} />
+          <MessageBranchButton sessionId={props.sessionId} messageId={props.message.id} />
+        </View>
       </View> : null}
       <MessageResourceHubReceipts sessionId={props.sessionId} messageId={props.message.id} />
       {/* Also under a reply in the middle of a turn: an excerpt can be sent from any of them. */}
@@ -987,12 +995,28 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 20,
     maxWidth: '100%',
   },
+  // Pulled left by the icon's own inset, so the first glyph sits on the text edge.
+  agentMessageActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    marginTop: 2,
+    marginLeft: -6,
+  },
+  agentMessageMoreActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    flexShrink: 1,
+    minWidth: 0,
+  },
   agentMessageTime: {
     color: theme.colors.textSecondary,
     fontSize: 11,
     lineHeight: 16,
     fontVariant: ['tabular-nums'],
     marginLeft: 2,
+    marginRight: 4,
     flexShrink: 1,
   },
   userCopyAction: {
