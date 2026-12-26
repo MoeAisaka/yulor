@@ -3,7 +3,7 @@
  * the words sent to a chat, and the publisher form. No React, storage or network here.
  */
 import type {
-    BriefingAdoption, BriefingDigitalStaff, BriefingHighlight, BriefingIssue, BriefingIssueStatus, BriefingIssueUpsertInput, BriefingKpi, BriefingProductionLine,
+    BriefingAdoption, BriefingAudience, BriefingDigitalStaff, BriefingHighlight, BriefingIssue, BriefingIssueStatus, BriefingIssueUpsertInput, BriefingKpi, BriefingProductionLine,
 } from '@/sync/apiBriefings';
 import { isSessionArchived } from '@/sync/sessionArchive';
 import type { Session } from '@/sync/storageTypes';
@@ -150,18 +150,61 @@ export function briefingDownloadName(issue: Pick<BriefingIssue, 'issueNumber' | 
 
 /**
  * The question first, then the facts the issue states, because the assistant cannot see the page
- * the reader is looking at.
+ * the reader is looking at. The reports behind the issue are named so it can look them up, and the
+ * team's shared knowledge is pointed to where there is some (`sharedKnowledge`) or where reports are named.
  */
-export function composeBriefingAsk(question: string, issue: BriefingIssue | null, zh: boolean, about?: string): string {
+export function composeBriefingAsk(question: string, issue: BriefingIssue | null, zh: boolean, about?: string, sharedKnowledge = false): string {
     const text = question.trim();
     if (!issue) return text;
+    const linked = (issue.linkedResources ?? []).slice(0, 12).map((item) => item.name.replace(/\s+/g, ' ').trim()).filter(Boolean);
     const metric = (item: BriefingKpi) => `- ${item.label}${zh ? '：' : ': '}${item.value}${item.unit ? ` ${item.unit}` : ''}${item.sub ? ` (${item.sub})` : ''}`;
     return [
         text,
         '',
         zh ? `参考：${formatIssueNumber(issue.issueNumber)}《${issue.title}》，${issue.periodLabel}` : `Context: ${formatIssueNumber(issue.issueNumber)} "${issue.title}", ${issue.periodLabel}`,
         ...(about ? [`- ${about}`] : issue.kpis.map(metric)),
+        ...(linked.length > 0 ? [zh ? `关联原件（资源中心）：${linked.map((name) => `《${name}》`).join('')}` : `Source documents (resource center): ${linked.map((name) => `"${name}"`).join(', ')}`] : []),
+        ...(linked.length > 0 || sharedKnowledge ? [zh ? '如能检索团队共享知识（nmem），可一并参考相关条目。' : 'If you can search the team\'s shared knowledge (nmem), take related entries into account.'] : []),
     ].join('\n').trim();
+}
+
+export const LOUNGE_PROMPTS = 4;
+export type LoungePromptKind = 'pending' | 'issue' | 'knowledge' | 'staff' | 'week' | 'followUp' | 'risks' | 'meeting';
+/** `printed` is the publisher's own; the others are filled in from what the Reading Room has today. */
+export interface LoungePrompt { kind: LoungePromptKind | 'printed'; text: string }
+
+const samePrompt = (text: string) => text.toLocaleLowerCase().replace(/[\s?？!！。.,，、]+/g, '');
+
+/** The issue's own questions first, then whatever today's room can answer, so there are always at least four. */
+export function resolveLoungeAskPrompts({ latest, pendingReviewCount, hasSharedKnowledge, hasDigitalStaff, words }: {
+    latest: Pick<BriefingIssue, 'askPrompts'> | null;
+    pendingReviewCount: number;
+    hasSharedKnowledge: boolean;
+    hasDigitalStaff: boolean;
+    words: Record<LoungePromptKind, string>;
+}): LoungePrompt[] {
+    const prompts: LoungePrompt[] = [];
+    const seen = new Set<string>();
+    const add = (kind: LoungePrompt['kind'], raw: string) => {
+        const text = raw.trim();
+        const same = samePrompt(text);
+        if (!same || seen.has(same)) return;
+        seen.add(same);
+        prompts.push({ kind, text });
+    };
+    for (const prompt of latest?.askPrompts ?? []) add('printed', prompt);
+    const fitting: Array<[LoungePromptKind, boolean]> = [
+        ['pending', pendingReviewCount > 0], ['issue', latest !== null], ['knowledge', hasSharedKnowledge], ['staff', hasDigitalStaff],
+        ['week', true], ['followUp', true], ['risks', true], ['meeting', true],
+    ];
+    for (const [kind, fits] of fitting) if (fits && prompts.length < LOUNGE_PROMPTS) add(kind, words[kind]);
+    return prompts;
+}
+
+/** Puts what is on the page behind a question, so the answer starts from it instead of asking back. */
+export function withLoungeFacts(question: string, title: string, facts: readonly string[]): string {
+    const lines = facts.map((fact) => fact.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 8);
+    return lines.length > 0 ? `${question}\n\n${title}\n${lines.map((line) => `- ${line.slice(0, 240)}`).join('\n')}` : question;
 }
 
 export function staffAsk(member: BriefingDigitalStaff, zh: boolean): { question: string; about: string } {
@@ -185,6 +228,9 @@ export function mergeDraftInput(question: string, existing: string): string {
     return !kept || question.includes(kept) ? question : `${question}\n\n${kept}`;
 }
 
+/** Where an issue opens for whoever is sent the link. */
+export const briefingAddress = (origin: string, id: string): string => `${origin.replace(/\/+$/, '')}/briefings/${encodeURIComponent(id)}`;
+
 // ---- Publisher --------------------------------------------------------------------------------
 
 export function briefingImageProblem(file: { type: string; size: number }): 'type' | 'size' | null {
@@ -205,6 +251,8 @@ export interface BriefingForm {
     kpis: BriefingKpi[];
     /** One prompt per line. */
     askPrompts: string;
+    audience: BriefingAudience;
+    linkedResourceIds: string[];
     /** Production line, staff, highlights and adoption, edited as JSON. */
     sections: string;
 }
@@ -238,6 +286,8 @@ export function briefingForm(issue: BriefingIssue | null): BriefingForm {
         fullImageFile: issue?.fullImageFile ?? null,
         kpis: issue?.kpis ?? [],
         askPrompts: (issue?.askPrompts ?? []).join('\n'),
+        audience: issue?.audience ?? 'all',
+        linkedResourceIds: issue?.linkedResourceIds ?? [],
         sections: JSON.stringify(sections, null, 2),
     };
 }
@@ -273,6 +323,8 @@ export function briefingFormInput(form: BriefingForm, status: BriefingIssueStatu
             fullImageFile: form.fullImageFile,
             kpis,
             askPrompts: form.askPrompts.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 6),
+            audience: form.audience,
+            linkedResourceIds: [...new Set(form.linkedResourceIds)].slice(0, 12),
             ...sections,
         },
     };

@@ -1,9 +1,10 @@
 import React from 'react';
 import { ActivityIndicator, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, type Href } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAuth } from '@/auth/AuthContext';
+import { takeReturnPath } from '@/auth/returnPath';
 import { LmcLogin } from '@/components/LmcLogin';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useIsDataReady } from '@/sync/storage';
@@ -18,6 +19,7 @@ const ACCOUNT_WAIT_MS = 5000;
  * to, once workspace data and the account have loaded. Existing sessions
  * remain immediately reachable in the sidebar (desktop) or floating drawer
  * (mobile) and direct `/session/<id>` URLs stay on their target session.
+ * A page that was asked for before signing in comes first, once.
  */
 function LmcHome() {
     const router = useRouter();
@@ -35,7 +37,14 @@ function LmcHome() {
     const redirected = React.useRef(false);
     React.useEffect(() => {
         if (!focused) { redirected.current = false; return; }
-        if (!target || redirected.current) return;
+        if (redirected.current) return;
+        const asked = takeReturnPath();
+        if (asked) {
+            redirected.current = true;
+            router.replace(asked as Href);
+            return;
+        }
+        if (!target) return;
         redirected.current = true;
         router.replace(target);
     }, [focused, target, router]);

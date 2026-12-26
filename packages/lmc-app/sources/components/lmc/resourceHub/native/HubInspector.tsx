@@ -28,7 +28,7 @@ const BOARD_SUB = stage.sub;
 const COVER = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } as const;
 
 /** The obsidian stage: one entry in the light. A page leans on its board, anything else is its model, which turns after the pointer. */
-export const HubInspector = React.memo(function HubInspector({ resource, list, asking, onAsk, onRead, onTurn, onEdit, onClose, sheet = false, layer = sheet }: {
+export const HubInspector = React.memo(function HubInspector({ resource, list, asking, onAsk, onRead, onTurn, onEdit, onClose, sheet = false, layer = sheet, active = true }: {
     resource: HubResource;
     /** What the arrows walk through. */
     list: readonly HubResource[];
@@ -42,6 +42,8 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
     sheet?: boolean;
     /** Lies over the page rather than beside the list. */
     layer?: boolean;
+    /** False while another screen covers this one, so it leaves the keyboard alone. */
+    active?: boolean;
 }) {
     const board = React.useRef<View>(null);
     const [managing, setManaging] = React.useState(false);
@@ -60,7 +62,7 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
     const at = list.findIndex((item) => item.id === resource.id);
     const [previous, next] = [list[at - 1] ?? null, at >= 0 ? list[at + 1] ?? null : null];
     const read = () => (resource.hosted ? onRead(rectOf(board.current)) : void openHubLink(resource));
-    useStageKeys({ layer, previous: () => { if (previous) onTurn(previous); }, next: () => { if (next) onTurn(next); }, open: read, copy: () => void copyHubAddress(resource), close: onClose });
+    useStageKeys({ active, layer, previous: () => { if (previous) onTurn(previous); }, next: () => { if (next) onTurn(next); }, open: read, copy: () => void copyHubAddress(resource), close: onClose });
     const manage = async (call: () => Promise<boolean>) => { setBusy(true); await call(); setBusy(false); setManaging(false); };
     const canManage = resource.canEdit || resource.canDelete || resource.canExecutiveControl;
     // Pages are published and arranged on the web; the phone app only reads.

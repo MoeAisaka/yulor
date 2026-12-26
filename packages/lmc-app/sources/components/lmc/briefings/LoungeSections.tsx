@@ -41,15 +41,15 @@ export function CardGlow() {
     );
 }
 
-export function KpiGrid({ kpis, columns }: { kpis: BriefingKpi[]; columns: number }) {
+export function KpiGrid({ kpis, columns, size = 36 }: { kpis: BriefingKpi[]; columns: number; size?: number }) {
     const c = useLoungePalette();
     return (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', borderTopWidth: 1, borderTopColor: c.line }}>
             {kpis.map((kpi, index) => {
                 const first = index % columns === 0;
                 return (
-                    <View key={`${kpi.label}-${index}`} {...webData({ lmcLoungeEnter: String(5 + Math.min(index, 3)) })} style={{ width: `${100 / columns}%`, paddingVertical: 14, paddingLeft: first ? 0 : 20, paddingRight: 12, borderBottomWidth: 1, borderBottomColor: c.line, borderLeftWidth: first ? 0 : 1, borderLeftColor: c.line, gap: 2 }}>
-                        <Figure value={kpi.value} unit={kpi.unit} size={36} color={kpiInk(c, kpi.accent)} unitColor={c.sub} />
+                    <View key={`${kpi.label}-${index}`} {...webData({ lmcLoungeEnter: String(5 + Math.min(index, 3)) })} style={{ width: `${100 / columns}%`, paddingVertical: size < 36 ? 10 : 14, paddingLeft: first ? 0 : size < 36 ? 16 : 20, paddingRight: 12, borderBottomWidth: 1, borderBottomColor: c.line, borderLeftWidth: first ? 0 : 1, borderLeftColor: c.line, gap: 2 }}>
+                        <Figure value={kpi.value} unit={kpi.unit} size={size} color={kpiInk(c, kpi.accent)} unitColor={c.sub} />
                         <Text style={{ fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{kpi.label}</Text>
                         {kpi.sub || kpi.trend ? <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{[kpi.sub, kpi.trend].filter(Boolean).join(' · ')}</Text> : null}
                     </View>
@@ -59,9 +59,11 @@ export function KpiGrid({ kpis, columns }: { kpis: BriefingKpi[]; columns: numbe
     );
 }
 
-export function IssueShowcase({ issue, width, onRead, onDownload, onAsk }: { issue: BriefingIssue; width: number; onRead: () => void; onDownload: (() => void) | null; onAsk: () => void }) {
+/** The latest issue: its cover, headline and key figures. `compact` stands it beside something else, or on a phone. */
+export function IssueShowcase({ issue, width, compact = false, onRead, onDownload, onAsk }: { issue: BriefingIssue; width: number; compact?: boolean; onRead: () => void; onDownload: (() => void) | null; onAsk: () => void }) {
     const c = useLoungePalette();
     const zh = isZh();
+    if (compact) return <CompactShowcase issue={issue} width={width} onRead={onRead} onDownload={onDownload} onAsk={onAsk} />;
     const side = width >= 760;
     const coverWidth = side ? Math.min(372, Math.round(width * 0.34)) : Math.min(260, width - 48);
     const number = formatIssueNumber(issue.issueNumber);
@@ -85,6 +87,38 @@ export function IssueShowcase({ issue, width, onRead, onDownload, onAsk }: { iss
                     <LoungeButton testID="lounge-ask-issue" kind="outline" size={44} label={zh ? '就本期提问' : 'Ask about it'} onPress={onAsk} />
                     {onDownload ? <LoungeButton testID="lounge-download" size={44} icon="download-outline" label={zh ? '下载原图' : 'Download'} onPress={onDownload} /> : null}
                 </View>
+            </View>
+        </View>
+    );
+}
+
+function CompactShowcase({ issue, width, onRead, onDownload, onAsk }: { issue: BriefingIssue; width: number; onRead: () => void; onDownload: (() => void) | null; onAsk: () => void }) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const roomy = width >= 460;
+    const coverWidth = roomy ? 168 : 116;
+    const number = formatIssueNumber(issue.issueNumber);
+    const kpis = issue.kpis.slice(0, 4);
+    return (
+        <View testID="lounge-showcase" style={{ gap: 22 }}>
+            <View style={{ flexDirection: 'row', gap: roomy ? 32 : 20 }}>
+                <View {...webData({ lmcLoungeEnter: '3' })} style={{ width: coverWidth + 6 }}>
+                    <Pressable interaction="none" testID="lounge-showcase-cover" accessibilityRole="button" accessibilityLabel={zh ? `翻阅 ${number}` : `Read ${number}`} onPress={onRead} {...webData({ lmcLoungeStand: 'true' })} style={{ borderRadius: 3 }}>
+                        <View {...webData({ lmcLoungeLift: 'true' })}><IssueCover issue={issue} width={coverWidth} raised /></View>
+                        {issue.isRead ? null : <UnreadTag />}
+                    </Pressable>
+                </View>
+                <View {...webData({ lmcLoungeEnter: '4' })} style={{ flex: 1, minWidth: 0, gap: 6, justifyContent: 'center' }}>
+                    <Text style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{[number, issue.periodLabel, issue.editionTag].filter(Boolean).join('  ·  ')}</Text>
+                    <Text accessibilityRole="header" numberOfLines={4} style={{ fontSize: roomy ? 30 : 23, lineHeight: roomy ? 41 : 32, color: c.ink, ...serif }}>{issue.title}</Text>
+                    {issue.subtitle ? <Text numberOfLines={3} style={{ fontSize: roomy ? 15 : 14, lineHeight: roomy ? 25 : 22, color: c.sub }}>{issue.subtitle}</Text> : null}
+                </View>
+            </View>
+            {kpis.length > 0 ? <KpiGrid kpis={kpis} columns={roomy ? kpis.length : Math.min(2, kpis.length)} size={28} /> : null}
+            <View {...webData({ lmcLoungeEnter: '9' })} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                <LoungeButton testID="lounge-read" kind="primary" size={40} icon="book-outline" label={zh ? '沉浸翻阅全刊' : 'Read the issue'} onPress={onRead} />
+                <LoungeButton testID="lounge-ask-issue" kind="outline" size={40} label={zh ? '就本期提问' : 'Ask about it'} onPress={onAsk} />
+                {onDownload ? <LoungeButton testID="lounge-download" size={40} icon="download-outline" label={zh ? '下载原图' : 'Download'} onPress={onDownload} /> : null}
             </View>
         </View>
     );

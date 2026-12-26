@@ -1,4 +1,4 @@
-import type { ExecutiveResourceDeck } from './apiNativeHub';
+import type { ExecutiveResourceDeck, HubResource } from './apiNativeHub';
 import * as React from 'react';
 import { accountRequest } from './apiAccounts';
 import { getServerUrl } from './serverConfig';
@@ -71,6 +71,12 @@ export interface BriefingReader {
     openCount: number;
 }
 
+/** `all` is every active member; `executives` is those who may open the Reading Room. */
+export type BriefingAudience = 'all' | 'executives';
+
+/** Limits the server enforces. */
+export const BRIEFING_LIMITS = { linkedResources: 12, dmRecipients: 30, dmNote: 300 } as const;
+
 export interface BriefingIssue {
     id: string;
     issueNumber: string;
@@ -90,6 +96,11 @@ export interface BriefingIssue {
     highlights: BriefingHighlight[];
     adoption?: BriefingAdoption | null;
     askPrompts: string[];
+    audience?: BriefingAudience;
+    /** Resource center entries the issue is based on. */
+    linkedResourceIds?: string[];
+    /** Those of them this account may read. Only where one issue was asked for, not in the overview. */
+    linkedResources?: HubResource[];
     publishedAt: number | null;
     createdAt: number;
     updatedAt: number;
@@ -138,6 +149,17 @@ export interface SharedKnowledgeQueryResult extends Omit<SharedKnowledgeOverview
 /** Limits the server enforces. */
 export const SHARED_KNOWLEDGE_LIMITS = { query: 120, items: 100 } as const;
 
+/** The picture behind the upper right of the Reading Room. */
+export interface BriefingBackdrop {
+    imageFile: string;
+    imageUrl: string;
+    /** 0.04 to 0.28. */
+    opacity: number;
+    /** 0 to 64. */
+    blurPx: number;
+}
+export type BriefingBackdropInput = Pick<BriefingBackdrop, 'imageFile' | 'opacity' | 'blurPx'>;
+
 export interface BriefingsOverviewResponse {
     canView: boolean;
     canManage: boolean;
@@ -151,6 +173,8 @@ export interface BriefingsOverviewResponse {
     sharedKnowledge?: SharedKnowledgeOverview;
     /** Reports handed in and dashboards kept at hand. Only where the server has its own resource hub. */
     resourceDeck?: ExecutiveResourceDeck;
+    /** Absent on older servers, null where no administrator chose one. */
+    backdrop?: BriefingBackdrop | null;
 }
 
 export interface BriefingIssueUpsertInput {
@@ -170,10 +194,44 @@ export interface BriefingIssueUpsertInput {
     highlights?: BriefingHighlight[];
     adoption?: BriefingAdoption | null;
     askPrompts?: string[];
+    audience?: BriefingAudience;
+    linkedResourceIds?: string[];
     publishedAt?: number | null;
 }
 
 export type BriefingIssuePatchInput = Partial<Omit<BriefingIssueUpsertInput, 'id'>>;
+
+export interface BriefingIssueResponse {
+    /** Whether the Reading Room itself is open to this account, or only issues for everyone. */
+    canViewLounge: boolean;
+    canManage: boolean;
+    issue: BriefingIssue;
+}
+
+export interface BriefingDmTarget {
+    accountId: string;
+    displayName: string;
+    department: string | null;
+    isSelf: boolean;
+    isExecutive: boolean;
+}
+
+export interface BriefingDmResult {
+    accountId: string;
+    displayName: string;
+    status: 'sent' | 'failed';
+    errorCode?: string;
+    errorMessage?: string;
+}
+
+export interface BriefingDmResponse {
+    ok: true;
+    issueId: string;
+    coverEmbedded: boolean;
+    sentCount: number;
+    failedCount: number;
+    results: BriefingDmResult[];
+}
 
 const BRIEFINGS_BASE = '/v1/lmc/briefings';
 const BRIEFING_ASSET_PREFIX = '/v1/lmc/briefings/assets/';
@@ -185,8 +243,12 @@ export function isBriefingAssetUrl(url: string | null | undefined): url is strin
 export const fetchBriefingsOverview = (signal?: AbortSignal) =>
     accountRequest<BriefingsOverviewResponse>(`${BRIEFINGS_BASE}/overview`, signal ? { signal } : undefined);
 
+/** Published issues for everyone, for any signed-in member. The Reading Room itself stays closed to them. */
+export const fetchPublicBriefingIssues = (signal?: AbortSignal) =>
+    accountRequest<{ canViewLounge: boolean; issues: BriefingIssue[] }>(`${BRIEFINGS_BASE}/public-issues`, signal ? { signal } : undefined);
+
 export const fetchBriefingIssue = (id: string, signal?: AbortSignal) =>
-    accountRequest<{ issue: BriefingIssue }>(`${BRIEFINGS_BASE}/issues/${encodeURIComponent(id)}`, signal ? { signal } : undefined);
+    accountRequest<BriefingIssueResponse>(`${BRIEFINGS_BASE}/issues/${encodeURIComponent(id)}`, signal ? { signal } : undefined);
 
 /** `refresh` skips the server's cache and only counts for those who manage the Reading Room. */
 export function fetchBriefingKnowledge(query: { q?: string; unitType?: SharedKnowledgeUnitType; limit?: number; refresh?: boolean } = {}, signal?: AbortSignal) {
@@ -213,6 +275,13 @@ export const uploadBriefingAsset = (dataUrl: string) =>
         { method: 'POST', body: JSON.stringify({ dataUrl }), signal: AbortSignal.timeout(120_000) },
     );
 
+/** `null` takes the picture away again. */
+export const updateBriefingSettings = (settings: { backdrop: BriefingBackdropInput | null }) =>
+    accountRequest<{ ok: true; backdrop: BriefingBackdrop | null }>(
+        `${BRIEFINGS_BASE}/admin/settings`,
+        { method: 'PUT', body: JSON.stringify(settings) },
+    );
+
 export const upsertBriefingIssue = (input: BriefingIssueUpsertInput) =>
     accountRequest<{ ok: true; created: boolean; issue: BriefingIssue }>(
         `${BRIEFINGS_BASE}/admin/issues`,
@@ -229,6 +298,17 @@ export const deleteBriefingIssue = (id: string) =>
     accountRequest<{ deleted: boolean }>(
         `${BRIEFINGS_BASE}/admin/issues/${encodeURIComponent(id)}`,
         { method: 'DELETE' },
+    );
+
+/** Colleagues the company robot can write to one by one. Groups are never among them. */
+export const fetchBriefingDmTargets = (signal?: AbortSignal) =>
+    accountRequest<{ available: boolean; colleagues: BriefingDmTarget[] }>(`${BRIEFINGS_BASE}/admin/dm-targets`, signal ? { signal } : undefined);
+
+export const sendBriefingDm = (id: string, input: { recipientAccountIds: string[]; note?: string; includeCover?: boolean }) =>
+    accountRequest<BriefingDmResponse>(
+        `${BRIEFINGS_BASE}/admin/issues/${encodeURIComponent(id)}/send-dm`,
+        // The cover goes up first and each colleague is written to in turn.
+        { method: 'POST', body: JSON.stringify(input), signal: AbortSignal.timeout(120_000) },
     );
 
 // Authenticated Blob URL cache for private executive briefing assets (tokens stay in Authorization header, never in URLs).

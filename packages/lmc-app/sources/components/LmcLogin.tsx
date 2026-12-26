@@ -24,6 +24,7 @@ import {
 import { storage } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { currentInvitation, clearInvitation } from '@/auth/invitation';
+import { rememberReturnPath } from '@/auth/returnPath';
 import { getServerUrl } from '@/sync/serverConfig';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 
@@ -179,6 +180,8 @@ export function LmcLogin() {
         // The OpenID Connect callback uses its own marker.
         const oidcCode = consumeOidcResult();
         if (oidcCode && oidcCode !== 'signed_in' && oidcCode !== 'bound') setError(oidcMessage(oidcCode));
+        // Whatever page was asked for opens once the person is in.
+        rememberReturnPath();
     }, []);
 
     const signInWithOidc = async () => {

@@ -820,6 +820,8 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                         name: u.fileName,
                         originalName: u.originalName,
                         zipped: u.zipped,
+                        msgKind: u.msgKind,
+                        mediaId: u.mediaId,
                     }));
 
                 const companyFormatted = needsCompany
@@ -871,7 +873,8 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                             };
                         }
 
-                        let chunksSent = 0;
+                        const embeddedSet = new Set(formatted.embeddedMediaIds);
+                        const deliveredChunks: string[] = [];
                         for (const chunk of formatted.chunks) {
                             const res = await sendProactiveDmMessage(
                                 { fetch: deps.fetch, getAppToken: company.getAppToken },
@@ -880,10 +883,15 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                                     userId: staffId,
                                     msgKey: 'sampleMarkdown',
                                     msgParam: { title: formatted.title, text: chunk },
+                                    // Already wrapped (or intentionally kept raw to prevent truncation) by formatMarkdownForDingtalk.
+                                    wrapLinks: false,
                                 },
                             );
                             if (!res.ok) {
                                 const fail = describeDeliveryFailure(res);
+                                const deliveredEmbeddedCount = channelUploads.filter(
+                                    (f) => f.msgKind === 'image' && embeddedSet.has(f.mediaId) && deliveredChunks.some((c) => c.includes(`(${f.mediaId})`)),
+                                ).length;
                                 return {
                                     kind: 'user',
                                     id: rec.id,
@@ -892,19 +900,25 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                                     ...(isSelf ? { isSelf: true } : {}),
                                     status: 'failed',
                                     errorCode: fail.code,
-                                    errorMessage: chunksSent > 0 ? `部分正文已发送，后续分段失败（${fail.message}）` : fail.message,
-                                    textSent: chunksSent > 0,
-                                    filesSentCount: 0,
-                                    filesFailedCount: channelUploads.length,
+                                    errorMessage: deliveredChunks.length > 0 ? `部分正文已发送，后续分段失败（${fail.message}）` : fail.message,
+                                    textSent: deliveredChunks.length > 0,
+                                    filesSentCount: deliveredEmbeddedCount,
+                                    filesFailedCount: channelUploads.length - deliveredEmbeddedCount,
                                 };
                             }
-                            chunksSent += 1;
+                            deliveredChunks.push(chunk);
                         }
 
                         let filesSentCount = 0;
                         let filesFailedCount = 0;
                         let lastFileError: { code: string; message: string } | null = null;
                         for (const file of channelUploads) {
+                            // Images already embedded via `![alt](media_id)` in `sampleMarkdown` are
+                            // delivered as a single combined rich-media message without a second bubble.
+                            if (file.msgKind === 'image' && embeddedSet.has(file.mediaId)) {
+                                filesSentCount += 1;
+                                continue;
+                            }
                             const res = await sendProactiveDmMessage(
                                 { fetch: deps.fetch, getAppToken: company.getAppToken },
                                 file.msgKind === 'image'
@@ -977,7 +991,8 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                         };
                     }
 
-                    let chunksSent = 0;
+                    const embeddedSet = new Set(formatted.embeddedMediaIds);
+                    const deliveredChunks: string[] = [];
                     for (const chunk of formatted.chunks) {
                         const res = await sendProactiveGroupMessage(
                             { fetch: deps.fetch, getAppToken: runtime.getAppToken },
@@ -986,10 +1001,14 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                                 openConversationId: allowedGroup.conversationId,
                                 msgKey: 'sampleMarkdown',
                                 msgParam: { title: formatted.title, text: chunk },
+                                wrapLinks: false,
                             },
                         );
                         if (!res.ok) {
                             const fail = describeDeliveryFailure(res);
+                            const deliveredEmbeddedCount = channelUploads.filter(
+                                (f) => f.msgKind === 'image' && embeddedSet.has(f.mediaId) && deliveredChunks.some((c) => c.includes(`(${f.mediaId})`)),
+                            ).length;
                             return {
                                 kind: 'group',
                                 id: rec.id,
@@ -997,19 +1016,23 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                                 label: allowedGroup.label.slice(0, 128),
                                 status: 'failed',
                                 errorCode: fail.code,
-                                errorMessage: chunksSent > 0 ? `部分正文已发送，后续分段失败（${fail.message}）` : fail.message,
-                                textSent: chunksSent > 0,
-                                filesSentCount: 0,
-                                filesFailedCount: channelUploads.length,
+                                errorMessage: deliveredChunks.length > 0 ? `部分正文已发送，后续分段失败（${fail.message}）` : fail.message,
+                                textSent: deliveredChunks.length > 0,
+                                filesSentCount: deliveredEmbeddedCount,
+                                filesFailedCount: channelUploads.length - deliveredEmbeddedCount,
                             };
                         }
-                        chunksSent += 1;
+                        deliveredChunks.push(chunk);
                     }
 
                     let filesSentCount = 0;
                     let filesFailedCount = 0;
                     let lastFileError: { code: string; message: string } | null = null;
                     for (const file of channelUploads) {
+                        if (file.msgKind === 'image' && embeddedSet.has(file.mediaId)) {
+                            filesSentCount += 1;
+                            continue;
+                        }
                         const res = await sendProactiveGroupMessage(
                             { fetch: deps.fetch, getAppToken: runtime.getAppToken },
                             file.msgKind === 'image'

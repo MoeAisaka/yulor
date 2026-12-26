@@ -1,19 +1,26 @@
 /** For administrators: write, publish, withdraw or delete issues, and see who has read them. */
 import * as React from 'react';
-import { Image, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
+import { Image, ScrollView, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { BusySlot } from '@/components/ui/BusySlot';
 import { uiDangerSolid, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
-import { deleteBriefingIssue, patchBriefingIssue, uploadBriefingAsset, upsertBriefingIssue, type BriefingIssue, type BriefingIssueStatus, type BriefingKpi } from '@/sync/apiBriefings';
-import { BRIEFING_IMAGE_MIMES, briefingForm, briefingFormInput, briefingImageProblem, formatIssueNumber, type BriefingForm, type BriefingFormProblem } from '@/utils/lmc/briefingsViewModel';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { t } from '@/text';
+import { deleteBriefingIssue, patchBriefingIssue, upsertBriefingIssue, type BriefingIssue, type BriefingIssueStatus, type BriefingKpi } from '@/sync/apiBriefings';
+import { briefingForm, briefingFormInput, formatIssueNumber, type BriefingForm, type BriefingFormProblem } from '@/utils/lmc/briefingsViewModel';
 import { showToast } from '../Toast';
 import { UtilityDialog } from '../UtilityDialog';
-import { loadBriefings, useBriefings } from './briefingsStore';
+import { loadBriefings, loadPublicBriefings, useBriefings } from './briefingsStore';
 import { LoungeButton } from './loungeControls';
-import { isWeb, isZh, useBriefingImage, useLoungePalette, webStyle } from './loungeTheme';
+import { BriefingSharePanel } from './BriefingSharePanel';
+import { AudienceField } from './AudienceField';
+import { LinkedResourcesField } from './LinkedResourcesField';
+import { BackdropField } from './BackdropField';
+import { Field, Input, Label, useImageUpload } from './publisherFields';
+import { isZh, useBriefingImage, useLoungePalette } from './loungeTheme';
 
 const MAX_KPIS = 6;
 
@@ -34,17 +41,20 @@ export const BriefingPublisherDialog = React.memo(function BriefingPublisherDial
     const { width } = useWindowDimensions();
     const wide = width >= 860;
     const { overview } = useBriefings();
+    const { resourceHub, nativeResourceHub } = useCurrentLmcAccount();
     const issues = overview?.issues ?? [];
     const [form, setForm] = React.useState<BriefingForm>(() => briefingForm(issues[0] ?? null));
     const [busy, setBusy] = React.useState<string | null>(null);
     const [error, setError] = React.useState('');
     const [confirmingDelete, setConfirmingDelete] = React.useState(false);
+    // Of the room, not of an issue: it takes the form's place, and what was typed there stays.
+    const [dressing, setDressing] = React.useState(false);
     const current = issues.find((issue) => issue.id === form.id) ?? null;
     const saved = React.useMemo(() => JSON.stringify(briefingForm(current)), [current]);
     const dirty = JSON.stringify(form) !== saved;
 
     const patch = (next: Partial<BriefingForm>) => { setForm((value) => ({ ...value, ...next })); setError(''); setConfirmingDelete(false); };
-    const select = (issue: BriefingIssue | null) => { setForm(briefingForm(issue)); setError(''); setConfirmingDelete(false); };
+    const select = (issue: BriefingIssue | null) => { setDressing(false); setForm(briefingForm(issue)); setError(''); setConfirmingDelete(false); };
     const run = async (key: string, action: () => Promise<void>) => {
         if (busy) return;
         setBusy(key);
@@ -58,6 +68,7 @@ export const BriefingPublisherDialog = React.memo(function BriefingPublisherDial
             const { id, ...fields } = result.input;
             const { issue } = id ? await patchBriefingIssue(id, fields) : await upsertBriefingIssue(result.input);
             await loadBriefings(true);
+            void loadPublicBriefings(true);
             setForm(briefingForm(issue));
             showToast(status === 'published' ? (zh ? '已发布' : 'Published') : (zh ? '草稿已保存' : 'Draft saved'), 'success');
         });
@@ -69,6 +80,7 @@ export const BriefingPublisherDialog = React.memo(function BriefingPublisherDial
         void run('delete', async () => {
             await deleteBriefingIssue(id);
             await loadBriefings(true);
+            void loadPublicBriefings(true);
             select(null);
             showToast(zh ? '已删除' : 'Deleted', 'info');
         });
@@ -79,8 +91,9 @@ export const BriefingPublisherDialog = React.memo(function BriefingPublisherDial
         <View style={{ width: wide ? 264 : undefined, borderRightWidth: wide ? 1 : 0, borderBottomWidth: wide ? 0 : 1, borderColor: c.line }}>
             <ScrollView horizontal={!wide} contentContainerStyle={{ padding: 14, gap: 6 }}>
                 <LoungeButton testID="publisher-new" kind="outline" size={38} icon="add" label={zh ? '新建一期' : 'New issue'} onPress={() => select(null)} />
+                <LoungeButton testID="publisher-backdrop" kind={dressing ? 'primary' : 'quiet'} size={38} icon="color-filter-outline" label={t('lmc.lounge.backdrop')} onPress={() => setDressing((value) => !value)} />
                 {issues.map((issue) => {
-                    const active = issue.id === form.id;
+                    const active = !dressing && issue.id === form.id;
                     return (
                         <Pressable key={issue.id} testID={`publisher-issue-${issue.id}`} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => select(issue)}
                             style={{ borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9, gap: 2, maxWidth: wide ? undefined : 220, backgroundColor: active ? c.soft : 'transparent' }}>
@@ -89,7 +102,7 @@ export const BriefingPublisherDialog = React.memo(function BriefingPublisherDial
                         </Pressable>
                     );
                 })}
-                {wide && current ? <Readers issue={current} /> : null}
+                {!dressing && wide && current ? <Readers issue={current} /> : null}
             </ScrollView>
         </View>
     );
@@ -98,7 +111,7 @@ export const BriefingPublisherDialog = React.memo(function BriefingPublisherDial
         <UtilityDialog testID="briefing-publisher" title={zh ? '发布与管理' : 'Publish and manage'} onClose={onClose} maxWidth={1080}>
             <View style={{ flex: 1, minHeight: 0, flexDirection: wide ? 'row' : 'column' }}>
                 {list}
-                <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+                {dressing ? <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: wide ? 24 : 16 }}><BackdropField /></ScrollView> : <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
                     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: wide ? 24 : 16, gap: 22 }}>
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 22 }}>
                             <ImageField testID="publisher-cover" label={zh ? '封面' : 'Cover'} hint={zh ? '可不传，默认取整刊顶部' : 'Optional. The top of the page is used otherwise.'} file={form.coverImageFile} disabled={busy !== null} onChange={(file) => patch({ coverImageFile: file })} onError={setError} />
@@ -116,6 +129,9 @@ export const BriefingPublisherDialog = React.memo(function BriefingPublisherDial
                                 </View>
                             </View>
                         </View>
+                        <AudienceField value={form.audience} disabled={busy !== null} onChange={(audience) => patch({ audience })} />
+                        {resourceHub && nativeResourceHub ? <LinkedResourcesField ids={form.linkedResourceIds} disabled={busy !== null} onChange={(linkedResourceIds) => patch({ linkedResourceIds })} /> : null}
+                        {form.id && current ? <BriefingSharePanel key={current.id} issue={current} dirty={dirty} /> : null}
                         <View style={{ gap: 10 }}>
                             <Label text={zh ? '关键数据' : 'Key figures'} />
                             {form.kpis.map((kpi, index) => (
@@ -147,7 +163,7 @@ export const BriefingPublisherDialog = React.memo(function BriefingPublisherDial
                         <LoungeButton testID="publisher-draft" kind="outline" label={current?.status === 'published' ? (zh ? '撤回为草稿' : 'Withdraw to draft') : (zh ? '存为草稿' : 'Save draft')} busy={busy === 'draft'} disabled={busy !== null && busy !== 'draft'} onPress={() => save('draft')} />
                         <LoungeButton testID="publisher-publish" kind="primary" label={current?.status === 'published' ? (zh ? '保存修改' : 'Save changes') : (zh ? '发布' : 'Publish')} busy={busy === 'published'} disabled={busy !== null && busy !== 'published'} onPress={() => save('published')} />
                     </View>
-                </View>
+                </View>}
             </View>
         </UtilityDialog>
     );
@@ -184,47 +200,11 @@ function Readers({ issue }: { issue: BriefingIssue }) {
     );
 }
 
-function Label({ text }: { text: string }) {
-    const c = useLoungePalette();
-    return <Text style={{ fontSize: 13, lineHeight: 20, color: c.sub, ...Typography.default('semiBold') }}>{text}</Text>;
-}
-
-function Input({ label, value, onChange, max, flex, lines, mono, testID, placeholder }: { label: string; value: string; onChange: (value: string) => void; max: number; flex?: number; lines?: number; mono?: boolean; testID?: string; placeholder?: string }) {
-    const c = useLoungePalette();
-    return (
-        <TextInput testID={testID} accessibilityLabel={label} placeholder={placeholder ?? (flex ? label : undefined)} placeholderTextColor={c.mute} value={value} onChangeText={onChange} maxLength={max} multiline={Boolean(lines)} numberOfLines={lines}
-            style={[{ flex, minWidth: 0, width: flex ? undefined : '100%', minHeight: lines ? lines * 22 + 20 : 40, borderRadius: 10, borderWidth: 1, borderColor: c.line, paddingHorizontal: 12, paddingVertical: lines ? 10 : 0, fontSize: mono ? 12 : 14, lineHeight: lines ? (mono ? 18 : 22) : undefined, color: c.ink, backgroundColor: c.paper, textAlignVertical: lines ? 'top' : 'center', ...(mono ? Typography.mono() : Typography.default()) }, webStyle({ outlineColor: c.sub })]} />
-    );
-}
-
-function Field({ label, ...input }: { label: string; value: string; onChange: (value: string) => void; max: number; testID: string; placeholder?: string }) {
-    return <View style={{ flex: 1, minWidth: 0, gap: 6 }}><Label text={label} /><Input label={label} {...input} /></View>;
-}
-
 function ImageField({ label, hint, file, disabled, onChange, onError, testID }: { label: string; hint: string; file: string | null; disabled: boolean; onChange: (file: string | null) => void; onError: (message: string) => void; testID: string }) {
     const c = useLoungePalette();
     const zh = isZh();
-    const [uploading, setUploading] = React.useState(false);
     const image = useBriefingImage(file ? `/v1/lmc/briefings/assets/${file}` : null);
-    const pick = () => {
-        if (!isWeb) { onError(zh ? '请在网页版上传图片' : 'Upload pictures from the web app'); return; }
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.accept = BRIEFING_IMAGE_MIMES.join(',');
-        input.onchange = () => {
-            const picked = input.files?.[0];
-            if (!picked) return;
-            const problem = briefingImageProblem(picked);
-            if (problem) { onError(problem === 'type' ? (zh ? '仅支持 PNG、JPG 或 WebP' : 'Use a PNG, JPG or WebP') : (zh ? '图片不能超过 12 MB' : 'Pictures can be up to 12 MB')); return; }
-            setUploading(true);
-            const reader = new FileReader();
-            const fail = (failure?: unknown) => onError(failure instanceof Error ? failure.message : zh ? '上传失败，请重试' : 'Upload failed. Try again.');
-            reader.onerror = () => { setUploading(false); fail(); };
-            reader.onload = () => { void uploadBriefingAsset(String(reader.result)).then(({ filename }) => onChange(filename), fail).finally(() => setUploading(false)); };
-            reader.readAsDataURL(picked);
-        };
-        input.click();
-    };
+    const { uploading, pick } = useImageUpload({ onDone: ({ filename }) => onChange(filename), onError });
     const boxWidth = 126;
     return (
         <View style={{ width: boxWidth, gap: 6 }}>

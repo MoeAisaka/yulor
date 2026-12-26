@@ -11,6 +11,7 @@ import {
 } from './assets';
 import {
     BRIEFING_ISSUE_ID_RE,
+    BriefingBackdropSchema,
     BriefingIssuePatchInputSchema,
     BriefingIssueUpsertInputSchema,
     briefingStore,
@@ -18,13 +19,37 @@ import {
 } from './store';
 
 import type { LiveReadingRoomSpecialist } from '../specialists/types';
-import type { ExecutiveResourceDeck } from '../resourceHub/nativeStore';
+import type { ClientNativeResource, ExecutiveResourceDeck } from '../resourceHub/nativeStore';
+import type { DingtalkSendResult } from '../access/dingtalk/botReply';
 import {
     SHARED_KNOWLEDGE_UNIT_TYPES,
     type SharedKnowledgeOverview,
     type SharedKnowledgeQueryResult,
     type SharedKnowledgeUnitType,
 } from './sharedKnowledge';
+
+export interface BriefingDmTarget {
+    accountId: string;
+    displayName: string;
+    department: string | null;
+    dingtalkUserId: string;
+    isExecutive: boolean;
+}
+
+export interface BriefingDingtalkDmDeps {
+    isAvailable: () => boolean;
+    listTargets: () => Promise<BriefingDmTarget[]>;
+    uploadImage: (input: {
+        fileName: string;
+        mimeType: string;
+        bytes: Uint8Array;
+    }) => Promise<{ ok: true; mediaId: string } | { ok: false; code?: string }>;
+    sendMarkdown: (input: {
+        userId: string;
+        title: string;
+        text: string;
+    }) => Promise<DingtalkSendResult>;
+}
 
 export interface BriefingRouteDeps {
     origin?: string;
@@ -41,6 +66,12 @@ export interface BriefingRouteDeps {
         forceRefresh?: boolean;
     }) => Promise<SharedKnowledgeQueryResult>;
     getExecutiveResourceDeck?: (viewer: { accountId: string; role: AccountRole; isExecutive: boolean }) => Promise<ExecutiveResourceDeck>;
+    resolveLinkedResources?: (
+        resourceIds: readonly string[],
+        viewer: { accountId: string; role: AccountRole; isExecutive: boolean },
+    ) => Promise<ClientNativeResource[]>;
+    dingtalkDm?: BriefingDingtalkDmDeps;
+    audit?: (entry: { actorId: string; targetId: string; action: string; after?: Record<string, unknown> }) => Promise<void>;
 }
 
 interface BriefingActor {
@@ -85,6 +116,113 @@ function bearer(req: FastifyRequest): string | null {
 const UploadAssetBodySchema = z.object({
     dataUrl: z.string().min(16).max(MAX_BRIEFING_ASSET_BASE64_LEN),
 }).strict();
+
+const UpdateBriefingSettingsBodySchema = z.object({
+    backdrop: BriefingBackdropSchema.nullable(),
+}).strict();
+
+const SendBriefingDmBodySchema = z.object({
+    recipientAccountIds: z.array(z.string().trim().min(1).max(191).regex(/^[A-Za-z0-9._:@/-]+$/)).min(1).max(30),
+    note: z.string().trim().max(300).optional(),
+    includeCover: z.boolean().optional(),
+}).strict();
+
+const DM_SEND_CONCURRENCY = 3;
+
+function cleanBriefingMdInline(raw: string, maxChars: number): string {
+    const clean = raw
+        .replace(/[\r\n\u0000-\u001f\u007f-\u009f]/g, ' ')
+        .replace(/[\[\]()<>`*_~|\\]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return Array.from(clean).slice(0, maxChars).join('').trim();
+}
+
+function buildBriefingDmMarkdown(input: {
+    issueNumber: string;
+    periodLabel: string;
+    title: string;
+    subtitle?: string;
+    kpis: ReadonlyArray<{ label: string; value: string; unit?: string; sub?: string }>;
+    note?: string;
+    coverMediaId: string | null;
+    issueUrl: string | null;
+}): { title: string; text: string } {
+    const num = /^\d+$/.test(input.issueNumber.trim()) ? `NO. ${input.issueNumber.trim()}` : cleanBriefingMdInline(input.issueNumber, 24);
+    const safeTitle = cleanBriefingMdInline(input.title, 80) || 'Yulor 周报';
+    const cardTitle = Array.from(`${num} · ${safeTitle}`).slice(0, 64).join('').trim();
+    const blocks: string[] = [];
+    if (input.coverMediaId) {
+        blocks.push(`![${safeTitle}](${input.coverMediaId})`);
+    }
+    blocks.push(`### ${num} · ${safeTitle}\n${cleanBriefingMdInline(input.periodLabel, 40)}${input.subtitle ? `\n\n${cleanBriefingMdInline(input.subtitle, 160)}` : ''}`);
+    if (input.note) {
+        const quoted = input.note.replace(/\r\n?/g, '\n').trim().split('\n').map((l) => `> ${l.trim()}`).join('\n');
+        if (quoted) blocks.push(quoted);
+    }
+    if (input.kpis.length > 0) {
+        const lines = input.kpis.slice(0, 4).map((k) => {
+            const label = cleanBriefingMdInline(k.label, 40) || '指标';
+            const value = cleanBriefingMdInline(k.value, 24);
+            const unit = k.unit ? cleanBriefingMdInline(k.unit, 16) : '';
+            const sub = k.sub ? cleanBriefingMdInline(k.sub, 64) : '';
+            const val = `${value}${unit ? ` ${unit}` : ''}`.trim();
+            const extra = sub ? ` · ${sub}` : '';
+            return `- **${label}**：${val}${extra}`;
+        });
+        blocks.push(lines.join('\n'));
+    }
+    if (input.issueUrl) {
+        blocks.push(`[点击打开完整周报](${input.issueUrl})`);
+    }
+    return { title: cardTitle, text: blocks.join('\n\n') };
+}
+
+async function prepareDingtalkCoverImage(filename: string): Promise<{ fileName: string; mimeType: string; bytes: Uint8Array } | null> {
+    const asset = readBriefingAssetFile(filename);
+    if (!asset) return null;
+    if (asset.mimeType === 'image/png' || asset.mimeType === 'image/jpeg') {
+        return { fileName: filename, mimeType: asset.mimeType, bytes: asset.buffer };
+    }
+    if (asset.mimeType === 'image/webp') {
+        try {
+            const { default: sharp } = await import('sharp');
+            const jpegBuf = await sharp(asset.buffer, { limitInputPixels: 40_000_000 })
+                .resize({ width: 1600, withoutEnlargement: true })
+                .jpeg({ quality: 88 })
+                .toBuffer();
+            const jpgName = filename.replace(/\.webp$/i, '.jpg');
+            return { fileName: jpgName, mimeType: 'image/jpeg', bytes: jpegBuf };
+        } catch {
+            return null;
+        }
+    }
+    return null;
+}
+
+function describeBriefingDmFailure(result: DingtalkSendResult): { code: string; message: string } {
+    if (result.ok) return { code: '', message: '' };
+    if (result.stage === 'token') return { code: 'dingtalk_token_failed', message: '钉钉凭证获取失败，请稍后重试' };
+    if (result.stage === 'network') return { code: 'dingtalk_network_error', message: '连接钉钉服务超时，请稍后重试' };
+    if (result.code === 'invalid_staff') return { code: 'dingtalk_invalid_staff', message: '收件人钉钉账号无效或不在通讯录内' };
+    if (result.code === 'flow_controlled') return { code: 'dingtalk_flow_controlled', message: '触发钉钉发送频控，请稍后重试' };
+    return { code: result.code ? `dingtalk_${result.code}`.slice(0, 64) : 'dingtalk_delivery_failed', message: '钉钉私发投递失败，请稍后重试' };
+}
+
+async function runWithConcurrency<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let cursor = 0;
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (true) {
+            const idx = cursor;
+            cursor += 1;
+            if (idx >= items.length) return;
+            results[idx] = await worker(items[idx]);
+        }
+    });
+    await Promise.all(runners);
+    return results;
+}
 
 const KnowledgeQuerySchema = z.object({
     q: z.string().max(120).optional(),
@@ -225,6 +363,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 issues,
                 liveSpecialists,
                 sharedKnowledge,
+                backdrop: briefingStore.getBackdrop(),
                 ...(resourceDeck ? { resourceDeck } : {}),
             };
         });
@@ -249,36 +388,74 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             });
         });
 
+        // All active members: list published issues marked `audience === 'all'` so the team-wide
+        // Resource Center can surface weekly reports without opening executive Reading Room data.
+        scope.get('/v1/lmc/briefings/public-issues', async (req, reply) => {
+            const actor = await loadActor(req);
+            reply.header('Cache-Control', 'no-store');
+            const rawIssues = briefingStore.listIssues({ includeDrafts: false })
+                .filter((it) => (it.audience ?? 'executives') === 'all');
+            const issues = rawIssues.map((it) => toClientBriefingIssue(it, {
+                viewerId: actor.id,
+                canManage: false,
+            }));
+            return {
+                canViewLounge: actor.canView,
+                issues,
+            };
+        });
+
         scope.get('/v1/lmc/briefings/issues/:id', async (req, reply) => {
-            const actor = await requireViewer(req);
+            const actor = await loadActor(req);
             reply.header('Cache-Control', 'no-store');
             const id = String((req.params as { id?: string })?.id ?? '');
             if (!BRIEFING_ISSUE_ID_RE.test(id)) {
                 throw new AccessError(400, 'invalid_issue_id', '期号 ID 格式无效');
             }
             const issue = briefingStore.getIssue(id);
-            if (!issue || (issue.status !== 'published' && !actor.canManage)) {
+            const visible = issue
+                ? briefingStore.isIssueVisibleToViewer(issue, {
+                    canManage: actor.canManage,
+                    canViewAllBriefings: actor.canView,
+                })
+                : false;
+            if (!issue || !visible) {
                 throw new AccessError(404, 'briefing_not_found', '找不到该期简报');
             }
-            const memberNames = actor.canManage && deps.listMemberNames
-                ? await deps.listMemberNames().catch(() => ({}))
-                : undefined;
+            const [memberNames, linkedResources] = await Promise.all([
+                actor.canManage && deps.listMemberNames
+                    ? deps.listMemberNames().catch(() => ({}))
+                    : Promise.resolve(undefined),
+                deps.resolveLinkedResources && (issue.linkedResourceIds?.length ?? 0) > 0
+                    ? deps.resolveLinkedResources(issue.linkedResourceIds, {
+                        accountId: actor.id,
+                        role: actor.role,
+                        isExecutive: actor.canView,
+                    }).catch(() => [])
+                    : Promise.resolve([]),
+            ]);
             return {
+                canViewLounge: actor.canView,
+                canManage: actor.canManage,
                 issue: toClientBriefingIssue(issue, {
                     viewerId: actor.id,
                     canManage: actor.canManage,
                     memberNames,
+                    linkedResources,
                 }),
             };
         });
 
         scope.post('/v1/lmc/briefings/issues/:id/read', async (req, reply) => {
-            const actor = await requireViewer(req);
+            const actor = await loadActor(req);
             checkRateLimit(`read:${actor.id}`, 120);
             reply.header('Cache-Control', 'no-store');
             const id = String((req.params as { id?: string })?.id ?? '');
-            const receipt = briefingStore.markIssueRead(id, actor.id, actor.canManage);
-            const unreadCount = briefingStore.countUnread(actor.id, actor.canManage);
+            const receipt = briefingStore.markIssueRead(id, actor.id, {
+                canManage: actor.canManage,
+                canViewAllBriefings: actor.canView,
+            });
+            const unreadCount = actor.canView ? briefingStore.countUnread(actor.id, actor.canManage) : 0;
             return {
                 ok: true,
                 readAt: receipt.readAt,
@@ -288,12 +465,15 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
         });
 
         scope.get('/v1/lmc/briefings/assets/:filename', async (req, reply) => {
-            const actor = await requireViewer(req);
+            const actor = await loadActor(req);
             const filename = String((req.params as { filename?: string })?.filename ?? '');
             if (!SAFE_BRIEFING_ASSET_NAME_RE.test(filename)) {
                 throw new AccessError(400, 'invalid_briefing_asset', '图片资源文件名无效');
             }
-            if (!briefingStore.isAssetAccessibleToViewer(filename, actor.canManage)) {
+            if (!briefingStore.isAssetAccessibleToViewer(filename, {
+                canManage: actor.canManage,
+                canViewAllBriefings: actor.canView,
+            })) {
                 throw new AccessError(404, 'briefing_asset_not_found', '找不到该图片资源');
             }
             const asset = readBriefingAssetFile(filename);
@@ -306,6 +486,157 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             return reply.send(asset.buffer);
         });
 
+        scope.get('/v1/lmc/briefings/admin/dm-targets', async (req, reply) => {
+            const actor = await requireAdmin(req);
+            reply.header('Cache-Control', 'no-store');
+            if (!deps.dingtalkDm || !deps.dingtalkDm.isAvailable()) {
+                return { available: false, colleagues: [] };
+            }
+            const targets = await deps.dingtalkDm.listTargets();
+            return {
+                available: true,
+                colleagues: targets.map((t) => ({
+                    accountId: t.accountId,
+                    displayName: t.displayName,
+                    department: t.department,
+                    isSelf: t.accountId === actor.id,
+                    isExecutive: t.isExecutive,
+                })),
+            };
+        });
+
+        scope.post('/v1/lmc/briefings/admin/issues/:id/send-dm', { bodyLimit: 32 * 1024 }, async (req, reply) => {
+            const actor = await requireAdmin(req);
+            checkRateLimit(`send-dm:${actor.id}`, 15);
+            reply.header('Cache-Control', 'no-store');
+            const id = String((req.params as { id?: string })?.id ?? '');
+            if (!BRIEFING_ISSUE_ID_RE.test(id)) {
+                throw new AccessError(400, 'invalid_issue_id', '期号 ID 格式无效');
+            }
+            const body = SendBriefingDmBodySchema.parse(req.body);
+            const issue = briefingStore.getIssue(id);
+            if (!issue) {
+                throw new AccessError(404, 'briefing_not_found', '找不到该期简报');
+            }
+            if (issue.status !== 'published') {
+                throw new AccessError(400, 'briefing_draft_cannot_send', '草稿状态的简报无法私发，请先发布');
+            }
+            if (!deps.dingtalkDm || !deps.dingtalkDm.isAvailable()) {
+                throw new AccessError(409, 'dingtalk_dm_unavailable', '当前未启用企业钉钉机器人，无法私发简报');
+            }
+            const uniqueIds = Array.from(new Set(body.recipientAccountIds));
+            const targets = await deps.dingtalkDm.listTargets();
+            const targetById = new Map(targets.map((t) => [t.accountId, t]));
+            const effectiveAudience = issue.audience ?? 'executives';
+            const hasEligibleRecipient = uniqueIds.some((accountId) => {
+                const target = targetById.get(accountId);
+                return Boolean(target && (effectiveAudience !== 'executives' || target.isExecutive));
+            });
+
+            let coverMediaId: string | null = null;
+            if (body.includeCover !== false && hasEligibleRecipient) {
+                const coverFile = issue.coverImageFile ?? issue.fullImageFile ?? null;
+                if (coverFile) {
+                    const prepared = await prepareDingtalkCoverImage(coverFile);
+                    if (prepared) {
+                        const uploaded = await deps.dingtalkDm.uploadImage(prepared).catch(() => ({ ok: false as const }));
+                        if (uploaded.ok) {
+                            coverMediaId = uploaded.mediaId;
+                        }
+                    }
+                }
+            }
+
+            const baseOrigin = deps.origin?.trim().replace(/\/+$/, '') || '';
+            const issueUrl = baseOrigin ? `${baseOrigin}/briefings/${encodeURIComponent(issue.id)}` : null;
+            const message = buildBriefingDmMarkdown({
+                issueNumber: issue.issueNumber,
+                periodLabel: issue.periodLabel,
+                title: issue.title,
+                subtitle: issue.subtitle,
+                kpis: issue.kpis,
+                note: body.note,
+                coverMediaId,
+                issueUrl,
+            });
+
+            const results = await runWithConcurrency(uniqueIds, DM_SEND_CONCURRENCY, async (accountId) => {
+                const target = targetById.get(accountId);
+                if (!target) {
+                    return {
+                        accountId,
+                        displayName: accountId.slice(0, 12),
+                        status: 'failed' as const,
+                        errorCode: 'recipient_unavailable',
+                        errorMessage: '该成员未绑定钉钉或账号不可用',
+                    };
+                }
+                if (effectiveAudience === 'executives' && !target.isExecutive) {
+                    return {
+                        accountId,
+                        displayName: target.displayName,
+                        status: 'failed' as const,
+                        errorCode: 'recipient_not_executive',
+                        errorMessage: '该期周报设为仅高管与管理员可见，目标成员暂无阅读权限',
+                    };
+                }
+                let sendRes: DingtalkSendResult;
+                try {
+                    sendRes = await deps.dingtalkDm!.sendMarkdown({
+                        userId: target.dingtalkUserId,
+                        title: message.title,
+                        text: message.text,
+                    });
+                } catch {
+                    sendRes = { ok: false, stage: 'network' };
+                }
+                if (!sendRes.ok) {
+                    const fail = describeBriefingDmFailure(sendRes);
+                    return {
+                        accountId,
+                        displayName: target.displayName,
+                        status: 'failed' as const,
+                        errorCode: fail.code,
+                        errorMessage: fail.message,
+                    };
+                }
+                return {
+                    accountId,
+                    displayName: target.displayName,
+                    status: 'sent' as const,
+                };
+            });
+
+            const sentCount = results.filter((r) => r.status === 'sent').length;
+            const failedCount = results.length - sentCount;
+            if (deps.audit) {
+                try {
+                    await deps.audit({
+                        actorId: actor.id,
+                        targetId: issue.id,
+                        action: 'briefing.send_dm',
+                        after: {
+                            recipientCount: results.length,
+                            sentCount,
+                            failedCount,
+                            coverEmbedded: Boolean(coverMediaId),
+                            audience: effectiveAudience,
+                        },
+                    });
+                } catch {
+                    // Best-effort audit after delivery.
+                }
+            }
+            return {
+                ok: true,
+                issueId: issue.id,
+                coverEmbedded: Boolean(coverMediaId),
+                sentCount,
+                failedCount,
+                results,
+            };
+        });
+
         scope.post('/v1/lmc/briefings/admin/assets', { bodyLimit: 18 * 1024 * 1024 }, async (req, reply) => {
             const actor = await requireAdmin(req);
             checkRateLimit(`upload:${actor.id}`, 40);
@@ -313,6 +644,15 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             const body = UploadAssetBodySchema.parse(req.body);
             const saved = saveBriefingAssetFromBase64(body.dataUrl);
             return { ok: true, ...saved };
+        });
+
+        scope.put('/v1/lmc/briefings/admin/settings', { bodyLimit: 16 * 1024 }, async (req, reply) => {
+            const actor = await requireAdmin(req);
+            checkRateLimit(`settings:${actor.id}`, 30);
+            reply.header('Cache-Control', 'no-store');
+            const body = UpdateBriefingSettingsBodySchema.parse(req.body);
+            const backdrop = briefingStore.setBackdrop(body.backdrop);
+            return { ok: true, backdrop };
         });
 
         scope.post('/v1/lmc/briefings/admin/issues', { bodyLimit: 256 * 1024 }, async (req, reply) => {

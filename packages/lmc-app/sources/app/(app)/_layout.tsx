@@ -2,6 +2,7 @@ import { Text } from '@/components/StyledText';
 import { useAuth } from '@/auth/AuthContext';
 import { LmcLogin } from '@/components/LmcLogin';
 import { currentInvitation } from '@/auth/invitation';
+import { settleReturnPath } from '@/auth/returnPath';
 import { Stack } from 'expo-router';
 import 'react-native-reanimated';
 import * as React from 'react';
@@ -47,6 +48,8 @@ export default function RootLayout() {
     // Signed in through DingTalk but no permissions yet: the server refuses everything else,
     // so show only the waiting screen and keep every workspace relay unmounted.
     const pendingApproval = auth.isAuthenticated && currentAccount.loaded && currentAccount.approvalPending;
+    // Signed in on the page that was asked for: nothing is left to go back to.
+    React.useEffect(() => { if (auth.isAuthenticated) settleReturnPath(); }, [auth.isAuthenticated]);
     const isTablet = useIsTablet();
     // Phone web has no list page to go back to: the new-session screen opens
     // the floating drawer from its header instead.

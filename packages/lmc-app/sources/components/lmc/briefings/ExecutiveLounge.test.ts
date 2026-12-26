@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
     drawer: vi.fn(),
     show: vi.fn(),
     fetch: vi.fn(),
+    library: vi.fn(async () => {}),
     hub: vi.fn(),
     knowledge: vi.fn(),
     crystal: vi.fn(),
@@ -74,10 +75,22 @@ vi.mock('../YulorLogo', () => ({ YulorLogo: dom('i') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./KnowledgeCrystalModal', () => ({ openKnowledgeCrystal: state.crystal }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: dom('div') }));
-vi.mock('../resourceHub/native/ExecutiveDeck', () => ({ ExecutiveDeck: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-deck', 'data-total': deck.totalVisibleCount, 'data-width': width }) }));
+vi.mock('../resourceHub/native/ExecutiveDeck', () => ({
+    deckHasReports: (deck: any) => deck.pendingReview.length > 0,
+    ExecutiveDeck: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-deck', 'data-total': deck.totalVisibleCount, 'data-width': width }),
+    ExecutiveSpotlight: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-spotlight', 'data-total': deck.totalVisibleCount, 'data-width': width }),
+}));
+vi.mock('@/sync/apiNativeHub', async () => {
+    const { create } = await import('zustand');
+    return { useNativeHubStore: create(() => ({ library: null, deck: null })), loadHubLibrary: state.library, findHubResource: (store: any, id: string) => store.library?.resources.find((item: any) => item.id === id) ?? null };
+});
+vi.mock('../resourceHub/native/hubActions', () => ({ useHubAsk: (ask: any) => ({ busy: null, askAbout: (item: any) => ask(`About ${item.name}`, `hub-${item.id}`) }) }));
+vi.mock('../resourceHub/native/HubReader', () => ({ HubReader: ({ resource, list, onTurn, onAsk, onClose, children }: any) => React.createElement('div', { 'data-testid': 'hub-reader', 'data-id': resource.id, 'data-star': String(resource.favorite), 'data-count': list.length },
+    React.createElement('button', { 'data-testid': 'hub-close', onClick: onClose }), React.createElement('button', { 'data-testid': 'hub-next', onClick: () => onTurn(list[1]) }), React.createElement('button', { 'data-testid': 'hub-ask', onClick: onAsk }), children) }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: ({ ask, pending, width }: any) => React.createElement('div', { 'data-testid': 'executive-intel', 'data-ready': String(ask === state.ask && pending === null && width > 0) }) }));
 vi.mock('./LoungeQuickAskOverlay', () => ({ LoungeQuickAskOverlay: () => React.createElement('div', { 'data-testid': 'quick-ask-overlay' }) }));
 vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
 vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont: state.loadUIFont }));
 
 import { BriefingReaderModal } from './BriefingReaderModal';
@@ -124,9 +137,15 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
 describe('ExecutiveLounge', () => {
-    it('shows the latest issue, the shelf, staff, highlights and adoption', async () => {
+    it('shows the latest issue first, then the shelf, and the staff, highlights and adoption under their own tab', async () => {
         await lounge();
-        for (const id of ['lounge-showcase', 'lounge-production', 'lounge-staff-ada', 'shelf-issue-one', 'lounge-highlights', 'lounge-adoption']) expect($(id), id).toBeTruthy();
+        for (const id of ['lounge-showcase', 'executive-intel', 'shelf-issue-one']) expect($(id), id).toBeTruthy();
+        const team = ['lounge-production', 'lounge-staff-ada', 'lounge-highlights', 'lounge-adoption'];
+        for (const id of team) expect($(id), id).toBeNull();
+        expect(host.querySelectorAll('button button')).toHaveLength(0);
+        await press('lounge-library-team');
+        for (const id of team) expect($(id), id).toBeTruthy();
+        expect([$('lounge-shelf'), $('lounge-showcase') !== null]).toEqual([null, true]);
         expect($('lounge-greeting')!.textContent).toContain('Sam');
         expect($('lounge-folio')!.textContent).toBe('NO. 3 · Week 3');
         expect(host.querySelectorAll('[data-testid="lounge-showcase"] [data-testid="issue-unread"]')).toHaveLength(1);
@@ -136,6 +155,7 @@ describe('ExecutiveLounge', () => {
     it('shows specialists on duty beside the printed staff, and without an issue', async () => {
         const live = { id: 'sp_a', name: 'Checker', role: 'QA', duty: 'Checks', icon: 'shield', status: 'needs_approval', runs7d: 4, completed7d: 3, lastRunAt: 1, lastSummary: null, latestDeliverable: { label: 'Report', url: 'https://example.com', kind: 'link' } };
         await lounge();
+        await press('lounge-library-team');
         expect($('lounge-live-specialists')).toBeNull();
         await act(async () => { useBriefingsStore.setState({ overview: overview({ liveSpecialists: [live] }) as any }); });
         expect($('lounge-staff-ada')).toBeTruthy();
@@ -148,16 +168,27 @@ describe('ExecutiveLounge', () => {
         expect([$('lounge-live-specialists') !== null, $('lounge-staff')]).toEqual([true, null]);
     });
 
-    it('puts dashboards and what waits right above the search, and only when the server sends them', async () => {
-        const deck = { enabled: true, pendingReview: [], pinnedDashboards: [], globalPinned: [], recentHighlights: [], unreadSubmittedCount: 0, totalVisibleCount: 3 };
+    it('sets the resource center beside the issue and above the search, and only when the server sends it', async () => {
+        const deck = { enabled: true, pendingReview: [] as object[], pinnedDashboards: [], globalPinned: [], recentHighlights: [], unreadSubmittedCount: 0, totalVisibleCount: 3 };
         await lounge();
         for (const resourceDeck of [undefined, { ...deck, enabled: false }]) {
             await act(async () => { useBriefingsStore.setState({ overview: overview({ resourceDeck }) as any }); });
-            expect($('executive-deck')).toBeNull();
+            expect($('executive-spotlight')).toBeNull();
         }
         await act(async () => { useBriefingsStore.setState({ overview: overview({ resourceDeck: deck }) as any }); });
-        expect($('executive-deck')!.dataset.total).toBe('3');
-        expect($('executive-deck')!.compareDocumentPosition($('executive-intel')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        const spotlight = $('executive-spotlight')!;
+        // Two equal columns of the page's 1200, with a gap between them.
+        expect([spotlight.dataset.total, spotlight.dataset.width]).toEqual(['3', '568']);
+        expect($('lounge-showcase')!.compareDocumentPosition(spotlight) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(spotlight.compareDocumentPosition($('executive-intel')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        // Nothing in it: no tab either.
+        expect($('lounge-library-reports')).toBeNull();
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ resourceDeck: { ...deck, pendingReview: [{}] } }) as any }); });
+        await press('lounge-library-reports');
+        expect($('executive-deck')!.dataset.width).toBe('1200');
+        // The tab goes with its content, and the first one takes over.
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ resourceDeck: deck }) as any }); });
+        expect([$('executive-deck'), $('lounge-shelf') !== null]).toEqual([null, true]);
     });
 
     it('has no trace of shared knowledge, and asks for none, unless the server has it', async () => {
@@ -165,18 +196,19 @@ describe('ExecutiveLounge', () => {
         await lounge();
         for (const sharedKnowledge of [undefined, off]) {
             await act(async () => { useBriefingsStore.setState({ overview: overview({ sharedKnowledge }) as any }); });
-            expect([$('lounge-knowledge'), $('lounge-tab-knowledge')]).toEqual([null, null]);
+            expect([$('lounge-knowledge'), $('lounge-library-knowledge')]).toEqual([null, null]);
         }
         expect(state.knowledge).not.toHaveBeenCalled();
     });
 
-    it('gives shared knowledge a tab and a band, with or without an issue, and opens an entry with the way to ask', async () => {
+    it('gives shared knowledge a tab, with or without an issue, and opens an entry with the way to ask', async () => {
         const item = { id: 'k1', title: 'Rollback plan', summary: 'Before a release', content: 'Text', unitType: 'procedure', importance: 0.9, createdAt: 1, updatedAt: 2 };
         const sharedKnowledge = { enabled: true, degraded: false, totalCount: 1, updatedAt: 2, unitTypes: [{ id: 'procedure', count: 1 }], featured: [item] };
         state.overview = overview({ sharedKnowledge });
         await lounge();
-        const order = [...host.querySelectorAll('[role="tab"],[data-testid^="lounge-tab-"]')].map((node) => (node as HTMLElement).dataset.testid).filter((id) => id !== 'lounge-tab-ink');
-        expect(order).toEqual(['lounge-tab-overview', 'lounge-tab-shelf', 'lounge-tab-knowledge', 'lounge-tab-staff', 'lounge-tab-impact']);
+        const order = [...host.querySelectorAll('button[data-testid^="lounge-tab-"],button[data-testid^="lounge-library-"]')].map((node) => (node as HTMLElement).dataset.testid);
+        expect(order).toEqual(['lounge-tab-focus', 'lounge-tab-library', 'lounge-library-shelf', 'lounge-library-knowledge', 'lounge-library-team']);
+        await press('lounge-library-knowledge');
         await press('knowledge-card-k1');
         await vi.waitFor(() => expect(state.crystal).toHaveBeenCalledWith(item, expect.any(Function)));
         await state.crystal.mock.calls[0][1]('Why?', 'crystal-k1');
@@ -199,8 +231,35 @@ describe('ExecutiveLounge', () => {
         expect(($('lounge-ask') as HTMLInputElement).value).toBe('');
         await press('lounge-prompt-0');
         expect(state.ask.mock.lastCall![0]).toMatch(/^What changed\?\n\n参考：NO\. 3/);
+        await press('lounge-library-team');
         await press('lounge-staff-ask-ada');
         expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('What failed?'), 'staff-ada', { displayQuestion: 'What failed?' }]);
+    });
+    it('always offers at least four questions, the publisher\'s first, and sends what the room knows with them', async () => {
+        const chips = () => [...host.querySelectorAll('[data-testid^="lounge-prompt-"]')].map((chip) => chip.textContent);
+        await lounge();
+        expect(chips()).toEqual(['What changed?', 'promptIssue', 'promptStaff', 'promptWeek']);
+        await press('lounge-prompt-2');
+        expect(state.ask.mock.lastCall).toEqual([expect.stringMatching(/^promptStaff\n\n参考：在岗数字员工\n- Ada（Tester）/), 'prompt-2', { displayQuestion: 'promptStaff' }]);
+        act(() => root.unmount());
+        root = createRoot(host);
+        useBriefingsStore.setState({ token: null, overview: null, error: null, fetchedAt: 0 });
+        state.overview = overview({ latestIssue: null, issues: [], unreadCount: 0 });
+        await lounge();
+        expect(chips()).toEqual(['promptWeek', 'promptFollowUp', 'promptRisks', 'promptMeeting']);
+        await press('lounge-prompt-0');
+        expect(state.ask.mock.lastCall).toEqual(['promptWeek', 'prompt-0', { displayQuestion: 'promptWeek' }]);
+    });
+    it('lays the chosen picture behind the page, out of reach, and nothing when there is none', async () => {
+        await lounge();
+        expect($('lounge-backdrop')).toBeNull();
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ backdrop: { imageFile: 'a.png', imageUrl: 'data:image/png;base64,a', opacity: 0.12, blurPx: 18 } }) as any }); });
+        const wash = $('lounge-backdrop')!;
+        expect(wash).toBeTruthy();
+        expect(wash.querySelector('button')).toBeNull();
+        expect($('executive-lounge')!.firstElementChild).toBe(wash);
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ backdrop: null }) as any }); });
+        expect($('lounge-backdrop')).toBeNull();
     });
     it('keeps the question when no chat was started', async () => {
         state.ask.mockResolvedValueOnce(false);
@@ -253,7 +312,7 @@ describe('ExecutiveLounge', () => {
         state.width = 680;
         await lounge();
         expect($('lounge-exit')!.textContent).toBe('退出');
-        expect($('lounge-tab-overview')).toBeNull();
+        expect($('lounge-tab-focus')).toBeNull();
     });
     it('shortens the way out on a phone', async () => {
         state.width = 390;
@@ -346,6 +405,48 @@ describe('BriefingReaderModal', () => {
         await key('Escape');
         expect(onClose).toHaveBeenCalledOnce();
         closeLoungeQuickAsk();
+    });
+    it('opens the documents behind the issue in place, and Escape puts them away one at a time', async () => {
+        const linkedResources = [{ id: 'r1', name: 'Audit', project: 'Shop', type: 'Report', hosted: true }, { id: 'r2', name: 'Plan', project: 'Shop', type: 'Report', hosted: true }];
+        await reader(middle);
+        expect($('reader-evidence')).toBeNull();
+        expect(state.library).not.toHaveBeenCalled();
+        await reader({ ...middle, linkedResources });
+        expect($('reader-evidence')!.textContent).toBe('originalsCount:2');
+        expect($('reader-evidence-drawer')).toBeNull();
+        await press('reader-evidence');
+        expect($('reader-evidence-drawer')).toBeTruthy();
+        // The arrows belong to the list while it is up.
+        await key('ArrowLeft');
+        expect(onTurn).not.toHaveBeenCalled();
+        await press('evidence-r1');
+        expect([$('hub-reader')!.dataset.id, $('hub-reader')!.dataset.count]).toEqual(['r1', '2']);
+        // One answer card, whichever is on top.
+        expect(host.querySelectorAll('[data-testid="quick-ask-overlay"]')).toHaveLength(1);
+        expect($('hub-reader')!.contains($('quick-ask-overlay'))).toBe(true);
+        await press('hub-next');
+        expect($('hub-reader')!.dataset.id).toBe('r2');
+        await press('hub-ask');
+        expect(state.ask).toHaveBeenLastCalledWith('About Plan', 'hub-r2');
+        // The document has its own Escape: the issue under it stays, and so do its arrows.
+        await key('Escape');
+        await key('ArrowLeft');
+        expect([onClose.mock.calls.length, onTurn.mock.calls.length, $('reader-evidence-drawer') !== null]).toEqual([0, 0, true]);
+        await press('hub-close');
+        expect($('hub-reader')).toBeNull();
+        await key('Escape');
+        expect(onClose).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect($('reader-evidence-drawer')).toBeNull());
+        await key('Escape');
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(host.querySelectorAll('button button')).toHaveLength(0);
+    });
+    it('names the documents in a question', async () => {
+        await reader({ ...middle, linkedResources: [{ id: 'r1', name: 'Audit', hosted: true }] });
+        await press('reader-ask');
+        await type('reader-ask-input', 'Why?');
+        await key('Enter', $('reader-ask-input')!);
+        expect(state.ask.mock.lastCall![0]).toContain('《Audit》');
     });
     it('shows a text edition when there is no picture', async () => {
         await reader({ ...middle, fullImageUrl: undefined });

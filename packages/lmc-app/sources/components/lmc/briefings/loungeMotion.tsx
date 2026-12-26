@@ -24,7 +24,7 @@ const at = (name: string) => `[data-lmc-lounge-${name}]`;
 /** At rest without a transform, so with motion off they get none. */
 const MOVES = ['lift', 'tag', 'card', 'chip', 'press', 'zoom', 'nudge', 'enter', 'wait', 'play', 'grow', 'quick'];
 /** Placed by a transform or an opacity that carries meaning: they keep it and only lose the travel. */
-const PLACED = ['slide', 'layer', 'glow', 'halo', 'edge'];
+const PLACED = ['slide', 'layer', 'glow', 'halo', 'edge', 'wash'];
 
 const still = (scope: string) => {
     const all = (names: string[], suffix = '') => names.map((name) => `${scope}${at(name)}${suffix}`).join(',');
@@ -87,6 +87,8 @@ ${at('halo')}{opacity:0;transition:opacity 260ms ease-out}
 ${at('capsule')}:focus-within>${at('halo')}{opacity:1}
 ${at('edge')}{opacity:0;transition:opacity 240ms ease-out}
 [${SCROLLED}]>${at('edge')}{opacity:1}
+${at('wash')}{animation:lmc-lounge-fade 900ms ease-out backwards;transition:opacity 420ms ease-out}
+[data-lmc-lounge-wash="false"]{opacity:0}
 ${at('progress')}{transform:scaleX(0);transform-origin:0 50%}
 @media(hover:hover){
 ${at('stand')}:hover ${at('lift')}{transform:perspective(900px) translate3d(0,-8px,0) rotateY(-3.5deg) rotateX(1.5deg) scale(1.015);will-change:transform}
@@ -191,11 +193,15 @@ export function revealOnScroll(target: unknown, order = 0): () => void {
     return () => { release(); stop(); };
 }
 
+/** Set by a pane that makes its own entrance: what is in it comes in with it, not after it. */
+export const Settled = React.createContext(false);
+
 /** Rises into place the first time it is scrolled to. `still` puts it there at once. */
 export function Reveal({ order = 0, still: placed = false, style, testID, children }: { order?: number; still?: boolean; style?: StyleProp<ViewStyle>; testID?: string; children: React.ReactNode }) {
     const ref = React.useRef<View>(null);
+    const settled = React.useContext(Settled);
     // Once per mount: later data must not hide what is already on screen.
-    React.useLayoutEffect(() => (placed ? undefined : revealOnScroll(ref.current, order)), []);
+    React.useLayoutEffect(() => (placed || settled ? undefined : revealOnScroll(ref.current, order)), []);
     return <View ref={ref} testID={testID} style={style}>{children}</View>;
 }
 

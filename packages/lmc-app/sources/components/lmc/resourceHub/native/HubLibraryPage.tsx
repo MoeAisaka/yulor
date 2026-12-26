@@ -18,6 +18,7 @@ import { useDesktopPane } from '../../desktopShell';
 import { openSessionDrawer } from '../../sessionDrawerStore';
 import { openHubLink, toggleFavorite, useHubAsk } from './hubActions';
 import { HubBatchBar, HubUndoBanner } from './HubBatchBar';
+import { HubBriefings } from './HubBriefings';
 import { openHubEditor, openHubSettings } from './hubDialogs';
 import { HubDetailsSheet, HubInspector } from './HubInspector';
 import { HubMenu } from './HubMenu';
@@ -181,6 +182,8 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
                         </>
                     ) : null}
                 </View>
+                {/* A search or a filter is about the entries below, so the shelf steps aside. */}
+                {view === 'overview' || browsing && !narrowed ? <HubBriefings width={page} active={focused} /> : null}
                 {browsing ? <View style={{ marginTop: 14 }}><HubTypeShelf types={shelf} value={filter.type} onChange={(type) => set({ type })} /></View> : null}
                 {browsing && filter.only ? (
                     <Pressable testID="hub-only-clear" accessibilityRole="button" accessibilityLabel={`${filter.only.title} · ${t('lmc.hub.showAll')}`} onPress={() => set({ only: null })} style={{ alignSelf: 'flex-start', marginTop: 12, height: 32, borderRadius: 16, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: c.ink }}>
@@ -205,7 +208,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
                     </View>
                     {stage ? (
                         <View style={[{ width: STAGE_WIDTH }, webStyle({ position: 'sticky', top: 12, height: 'min(900px, calc(100dvh - 24px))' })]}>
-                            <HubInspector resource={stage} list={ordered} asking={asking === stage.id} onAsk={() => askFrom(stage)} onRead={(from) => read(stage, from)} onTurn={turn} onEdit={edit(stage)} onClose={() => setStage(false)} />
+                            <HubInspector active={focused} resource={stage} list={ordered} asking={asking === stage.id} onAsk={() => askFrom(stage)} onRead={(from) => read(stage, from)} onTurn={turn} onEdit={edit(stage)} onClose={() => setStage(false)} />
                         </View>
                     ) : null}
                 </View>

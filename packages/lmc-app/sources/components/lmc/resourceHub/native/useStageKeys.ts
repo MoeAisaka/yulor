@@ -3,7 +3,7 @@ import * as React from 'react';
 import { isWeb } from '../../briefings/loungeTheme';
 import { quickAskExpanded } from '../../briefings/loungeQuickAskStore';
 
-interface StageKeys { /** Lies over the page. */ layer: boolean; previous: () => void; next: () => void; open: () => void; copy: () => void; close: () => void }
+interface StageKeys { /** False while another screen covers the page, which stays there underneath. */ active?: boolean; /** Lies over the page. */ layer: boolean; previous: () => void; next: () => void; open: () => void; copy: () => void; close: () => void }
 
 export function useStageKeys(keys: StageKeys): void {
     const latest = React.useRef(keys);
@@ -11,7 +11,8 @@ export function useStageKeys(keys: StageKeys): void {
     React.useEffect(() => {
         if (!isWeb) return;
         const onKeyDown = (event: KeyboardEvent) => {
-            const { layer, previous, next, open, copy, close } = latest.current;
+            const { active = true, layer, previous, next, open, copy, close } = latest.current;
+            if (!active) return;
             const at = document.activeElement;
             if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
             // Whatever lies on top answers for itself: a dialog, a menu, the reader over a stage beside the list, or the bar of ticked entries.

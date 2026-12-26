@@ -1,5 +1,6 @@
 import { accountRequest } from './apiAccounts';
 import { getServerUrl } from './serverConfig';
+import { currentReturnPath, loginReturnPath } from '@/auth/returnPath';
 import { getCurrentLanguage } from '@/text';
 import { getOidcCopy, isKnownOidcCode, oidcMessageFor } from '@/utils/lmc/oidcCopy';
 
@@ -130,12 +131,6 @@ async function oidcRequest<T>(path: string, init?: RequestInit): Promise<T> {
     }
 }
 
-function currentReturnPath(): string {
-    if (typeof window === 'undefined') return '/';
-    const { pathname, search, hash } = window.location;
-    return `${pathname}${search}${hash}`.slice(0, 500) || '/';
-}
-
 function parseUrl(raw: unknown): URL | null {
     if (typeof raw !== 'string' || !raw || raw.length > 2048) return null;
     try {
@@ -184,7 +179,7 @@ export async function startOidcLogin(): Promise<void> {
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ returnPath: currentReturnPath() }),
+        body: JSON.stringify({ returnPath: loginReturnPath() }),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || !isNavigableAuthorizeUrl(body?.authorizeUrl)) {
@@ -204,6 +199,9 @@ export const oidcBindings = () => oidcRequest<{ bindings: OidcBindingRow[] }>('/
 export const oidcAdminUnbind = (accountId: string) =>
     oidcRequest<{ accountId: string; bound: false }>(`/v1/lmc/auth/oidc/bindings/${encodeURIComponent(accountId)}`, { method: 'DELETE' });
 
+/** Read in this page load. The router still has it and writes it back into the address when it moves on. */
+let told: string | null = null;
+
 /**
  * Reads and removes the `?oidc=<result>` marker the callback appends, once.
  * Returns null when absent. Never touches anything else in the URL.
@@ -216,6 +214,8 @@ export function consumeOidcResult(): string | null {
         if (!value) return null;
         url.searchParams.delete('oidc');
         window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+        if (value === told) return null;
+        told = value;
         return /^[a-z_]{1,32}$/.test(value) ? value : null;
     } catch {
         return null;

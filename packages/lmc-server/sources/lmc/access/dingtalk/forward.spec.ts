@@ -20,6 +20,8 @@ import {
     formatMarkdownForDingtalk,
     packSingleFileAsZip,
     sanitizeBotReplyMarkdownForDingtalk,
+    toDingtalkExternalLinkUrl,
+    wrapDingtalkExternalLinks,
 } from './forwardFormat';
 import {
     registerDingtalkForwardRoutes,
@@ -923,6 +925,315 @@ describe('sanitizeBotReplyMarkdownForDingtalk', () => {
             const out = sanitizeBotReplyMarkdownForDingtalk(payload, { streaming: false });
             expect(performance.now() - t0, `${label} took too long`).toBeLessThan(120);
             expect(out.length).toBeLessThanOrEqual(61_000);
+        }
+    });
+});
+
+describe('v2.10.172 combined image+text forwarding & pc_slide=false external browser links', () => {
+    it('wraps Markdown HTTP(S) links and bare URLs with pc_slide=false while keeping images, dtmd, dingtalk, and code verbatim', () => {
+        const targetUrl = 'https://yulor.example.test/briefings/issue-52?tab=1';
+        const wrapped = toDingtalkExternalLinkUrl(targetUrl);
+        expect(wrapped).toBe(`dingtalk://dingtalkclient/page/link?url=${encodeURIComponent(targetUrl)}&pc_slide=false`);
+        expect(toDingtalkExternalLinkUrl(wrapped)).toBe(wrapped);
+        expect(toDingtalkExternalLinkUrl('dtmd://dingtalkclient/sendMessage?content=%2Fmenu')).toBe('dtmd://dingtalkclient/sendMessage?content=%2Fmenu');
+        expect(toDingtalkExternalLinkUrl('javascript:alert(1)')).toBe('javascript:alert(1)');
+        expect(toDingtalkExternalLinkUrl('https://user:pass@example.com/a')).toBe('https://user:pass@example.com/a');
+
+        const input = [
+            `请看[完整周报](${targetUrl})，或者直接打开 https://docs.example.test/page_(v2)。`,
+            '![封面图](@lALP_COVER_01)',
+            '![外链图](https://cdn.example.test/cover.png)',
+            '[切会话](dtmd://dingtalkclient/sendMessage?content=%2Fsessions)',
+            '行内代码 `[忽略](https://inline.example.test)` 与 `https://bare-inline.example.test`',
+            '```md',
+            '[代码块](https://fence.example.test)',
+            'https://bare-fence.example.test',
+            '```',
+        ].join('\n');
+
+        const out = wrapDingtalkExternalLinks(input);
+        expect(out).toContain(`[完整周报](${wrapped})`);
+        expect(out).toContain(`[https://docs.example.test/page_(v2)](${toDingtalkExternalLinkUrl('https://docs.example.test/page_(v2)')})。`);
+        expect(out).toContain('![封面图](@lALP_COVER_01)');
+        expect(out).toContain('![外链图](https://cdn.example.test/cover.png)');
+        expect(out).toContain('[切会话](dtmd://dingtalkclient/sendMessage?content=%2Fsessions)');
+        expect(out).toContain('`[忽略](https://inline.example.test)`');
+        expect(out).toContain('`https://bare-inline.example.test`');
+        expect(out).toContain('[代码块](https://fence.example.test)');
+        expect(out).toContain('https://bare-fence.example.test');
+        // Idempotent on second pass
+        expect(wrapDingtalkExternalLinks(out)).toBe(out);
+
+        // Streaming skips an incomplete trailing bare URL at EOF
+        expect(wrapDingtalkExternalLinks('访问 https://partial.ex', { streaming: true })).toBe('访问 https://partial.ex');
+        expect(wrapDingtalkExternalLinks('访问 https://complete.example.test 完毕', { streaming: true }))
+            .toContain(`(${toDingtalkExternalLinkUrl('https://complete.example.test')})`);
+
+        // Adversarial O(n) checks across bracket floods, unclosed parens, spaced titles, and many-URL payloads (P1-1)
+        for (const evil of [
+            '['.repeat(40_000) + ']('.repeat(10_000) + 'https://a.example.test',
+            '[a]('.repeat(20_000) + ') https://a.example.test',
+            '[a](https://x.example.test' + ' '.repeat(40_000) + ')',
+            'https://a.example.test '.repeat(3_000),
+            'http://a.example.test '.repeat(3_000),
+        ]) {
+            const t0 = performance.now();
+            wrapDingtalkExternalLinks(evil);
+            expect(performance.now() - t0).toBeLessThan(100);
+        }
+
+        // P1-2: Bare URLs next to Markdown bold/italic/strikethrough/tables and Chinese quotes/dashes
+        const punctCases = [
+            '**https://example.test/a**',
+            '~~https://example.test/b~~',
+            '“https://example.test/c”即可',
+            '见——https://example.test/d…',
+            '|col1|https://example.test/e|col2|',
+        ].join('\n');
+        const punctOut = wrapDingtalkExternalLinks(punctCases);
+        expect(punctOut).toContain(`**[https://example.test/a](${toDingtalkExternalLinkUrl('https://example.test/a')})**`);
+        expect(punctOut).toContain(`~~[https://example.test/b](${toDingtalkExternalLinkUrl('https://example.test/b')})~~`);
+        expect(punctOut).toContain(`“[https://example.test/c](${toDingtalkExternalLinkUrl('https://example.test/c')})”即可`);
+        expect(punctOut).toContain(`见——[https://example.test/d](${toDingtalkExternalLinkUrl('https://example.test/d')})…`);
+        expect(punctOut).toContain(`|col1|[https://example.test/e](${toDingtalkExternalLinkUrl('https://example.test/e')})|col2|`);
+
+        // P2-3: Lone UTF-16 surrogate never throws URIError
+        const loneSurrogateUrl = `https://example.test/s/\uD83D`;
+        expect(() => toDingtalkExternalLinkUrl(loneSurrogateUrl)).not.toThrow();
+        expect(toDingtalkExternalLinkUrl(loneSurrogateUrl)).toBe(loneSurrogateUrl);
+        expect(() => wrapDingtalkExternalLinks(`看 ${loneSurrogateUrl} 结束`)).not.toThrow();
+
+        // P2-4: Linked images & autolinks; P3-6 idempotency on unmatched parens in URL
+        const linkedImg = '[![图](https://img.example.test/a.png)](https://example.test/target)';
+        const linkedImgOut = wrapDingtalkExternalLinks(linkedImg);
+        expect(linkedImgOut).toBe(`[![图](https://img.example.test/a.png)](${toDingtalkExternalLinkUrl('https://example.test/target')})`);
+        expect(wrapDingtalkExternalLinks(linkedImgOut)).toBe(linkedImgOut);
+
+        expect(wrapDingtalkExternalLinks('打开 <https://example.test/auto> 即可'))
+            .toBe(`打开 [https://example.test/auto](${toDingtalkExternalLinkUrl('https://example.test/auto')}) 即可`);
+
+        const parenUrl = 'https://example.test/a(b';
+        const parenOut = wrapDingtalkExternalLinks(`见 ${parenUrl} 完`);
+        expect(wrapDingtalkExternalLinks(parenOut)).toBe(parenOut);
+
+        // P2-6: Overlong >2048-char bare URL and Markdown link stay untouched without slicing
+        const overlongUrl = `https://example.test/${'a'.repeat(2500)}`;
+        expect(wrapDingtalkExternalLinks(`前 ${overlongUrl} 后`)).toBe(`前 ${overlongUrl} 后`);
+        expect(wrapDingtalkExternalLinks(`[长链](${overlongUrl})`)).toBe(`[长链](${overlongUrl})`);
+    });
+
+    it('handles P2-5 (table-cell image + image-only title), P2-7 (120 Chinese links non-truncating), and P2-8 (partial chunk image count)', async () => {
+        // P2-5a: image link inside table cell does not break GFM table conversion
+        const tbl = formatMarkdownForDingtalk({
+            markdown: `| 项 | 图 |\n| --- | --- |\n| A | ![图](https://yulor.internal/saved-files/${ASSET_UUID_1}) |\n| B | 正常 |`,
+            senderName: '张敏',
+            attachedFiles: [{ assetId: ASSET_UUID_1, name: 'cell.png', originalName: 'cell.png', msgKind: 'image', mediaId: '@lALP_CELL' }],
+        });
+        expect(tbl.chunks[0]).toContain('- **A**：图：🖼 图片《cell.png》');
+        expect(tbl.chunks[0]).toContain('- **B**：图：正常');
+        expect(tbl.chunks[0]).toContain('![cell.png](@lALP_CELL)');
+        expect(tbl.embeddedMediaIds).toEqual(['@lALP_CELL']);
+
+        // P2-5b: image-only message title falls back to clean file name, never raw ![...](@media)
+        const imgFirst = formatMarkdownForDingtalk({
+            markdown: `![图](https://yulor.internal/saved-files/${ASSET_UUID_1})`,
+            senderName: '张敏',
+            attachedFiles: [{ assetId: ASSET_UUID_1, name: 'cover.png', originalName: '周报封面.png', msgKind: 'image', mediaId: '@lALP_ONLY' }],
+        });
+        expect(imgFirst.title).toBe('周报封面.png');
+        expect(imgFirst.title).not.toContain('![');
+
+        // P2-7: 120 Chinese-path links do not suffer truncation solely due to link-wrapper expansion
+        const manyLinks = Array.from({ length: 120 }, (_, i) => `- [报告${i}](https://yulor.example.test/项目/周报/${i})`).join('\n');
+        const manyFormatted = formatMarkdownForDingtalk({ markdown: manyLinks, senderName: '张敏' });
+        expect(manyFormatted.truncated).toBe(false);
+        expect(manyFormatted.skipLinkWrap).toBe(true);
+        expect(manyFormatted.chunks.join('\n')).toContain('报告119');
+
+        // P2-8: Partial chunk failure counts embedded image already delivered in chunk 1
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-dt-partial-img-'));
+        const prevData = process.env.DATA_DIR;
+        process.env.DATA_DIR = dir;
+        resetDingtalkForwardStoreForTests();
+        try {
+            const app = Fastify();
+            let dmCalls = 0;
+            const fetchMock: DingtalkMediaFetchLike = async (url) => {
+                if (url.startsWith(DINGTALK_MEDIA_UPLOAD_URL)) {
+                    return { status: 200, ok: true, json: async () => ({ errcode: 0, media_id: '@lALP_P28' }) };
+                }
+                dmCalls += 1;
+                if (dmCalls === 2) return { status: 500, ok: false, json: async () => ({ code: 'UpstreamError' }) };
+                return { status: 200, ok: true, json: async () => ({ processQueryKey: 'ok' }) };
+            };
+            registerDingtalkForwardRoutes(app, {
+                origin: ORIGIN,
+                verifyToken: async () => ({ userId: 'acct-alice', kind: 'web' }),
+                multiAccountEnabled: () => true,
+                fetch: fetchMock,
+                companyChannel: () => ({ robotCode: 'dingCOMP01', corpId: 'corp-1', getAppToken: async () => 'tok', allowGroup: false, allowedGroups: [] }),
+                loadActor: async () => ({
+                    id: 'acct-alice', role: 'member', enabled: true, approvalPending: false,
+                    displayName: '张敏', department: null, companyBotAllowed: true, personalBotAllowed: false,
+                    dingtalkUserId: 'staff-alice', dingtalkCorpId: 'corp-1',
+                }),
+                listColleagues: async () => [{ accountId: 'acct-alice', username: 'alice', displayName: '张敏', department: null, avatarUrl: null, dingtalkUserId: 'staff-alice' }],
+                canReadSession: async () => true,
+                canReadFile: async () => true,
+                audit: async () => {},
+            });
+            await app.ready();
+            const up = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/dingtalk/forward/upload?sessionId=s1&name=a.png&assetId=${ASSET_UUID_1}`,
+                headers: { authorization: 'Bearer web:alice', 'content-type': 'application/octet-stream', origin: ORIGIN },
+                payload: Buffer.from(PNG_BYTES),
+            });
+            const bigMd = `![首图](https://yulor.internal/saved-files/${ASSET_UUID_1})\n\n` + '正文段落。'.repeat(1200);
+            const res = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/dingtalk/forward',
+                headers: { authorization: 'Bearer web:alice', origin: ORIGIN },
+                payload: {
+                    sessionId: 's1', messageId: 'm-p28', contentMode: 'full', markdown: bigMd,
+                    recipients: [{ kind: 'user', id: 'acct-alice' }],
+                    uploads: [{ uploadToken: up.json().uploadToken, assetId: ASSET_UUID_1 }],
+                },
+            });
+            expect(res.statusCode).toBe(200);
+            expect(res.json().receipt.recipients[0]).toMatchObject({ status: 'failed', textSent: true, filesSentCount: 1, filesFailedCount: 0 });
+        } finally {
+            resetDingtalkForwardStoreForTests();
+            if (prevData === undefined) delete process.env.DATA_DIR;
+            else process.env.DATA_DIR = prevData;
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('embeds forwarded images inline into one combined sampleMarkdown message without sending sampleImageMsg', async () => {
+        const inlineRes = formatMarkdownForDingtalk({
+            markdown: `结论如下：\n\n![趋势图](https://yulor.internal/saved-files/${ASSET_UUID_1})\n\n详见 [说明](https://yulor.example.test/resources/r1)`,
+            senderName: '张敏',
+            attachedFiles: [
+                { assetId: ASSET_UUID_1, name: 'trend.png', originalName: '趋势图.png', msgKind: 'image', mediaId: '@lALP_IMG_01' },
+                { name: 'bonus.png', originalName: '附表.png', msgKind: 'image', mediaId: '@lALP_IMG_02' },
+            ],
+        });
+        expect(inlineRes.chunks).toHaveLength(1);
+        expect(inlineRes.embeddedMediaIds).toEqual(['@lALP_IMG_01', '@lALP_IMG_02']);
+        expect(inlineRes.chunks[0]).toContain('![趋势图.png](@lALP_IMG_01)');
+        expect(inlineRes.chunks[0]).toContain('![附表.png](@lALP_IMG_02)');
+        expect(inlineRes.chunks[0]).toContain(toDingtalkExternalLinkUrl('https://yulor.example.test/resources/r1'));
+        expect(inlineRes.chunks[0]).not.toContain('随消息发送的文件');
+
+        // Full HTTP route test: text + PNG + PDF -> 1 sampleMarkdown (carrying PNG) + 1 sampleFile (PDF), ZERO sampleImageMsg!
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-dt-img-combine-'));
+        const prevData = process.env.DATA_DIR;
+        process.env.DATA_DIR = dir;
+        resetDingtalkForwardStoreForTests();
+        try {
+            const app = Fastify();
+            const sentCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+            let mediaSeq = 0;
+            const fetchMock: DingtalkMediaFetchLike = async (url, init) => {
+                if (url.startsWith(DINGTALK_MEDIA_UPLOAD_URL)) {
+                    mediaSeq += 1;
+                    return { status: 200, ok: true, json: async () => ({ errcode: 0, media_id: `@lALP_COMB_${mediaSeq}` }) };
+                }
+                sentCalls.push({ url, body: JSON.parse(String(init?.body ?? '{}')) });
+                return { status: 200, ok: true, json: async () => ({ processQueryKey: 'ok' }) };
+            };
+            const actor: DingtalkForwardActor = {
+                id: 'acct-alice', role: 'member', enabled: true, approvalPending: false,
+                displayName: '张敏', department: '产品部', companyBotAllowed: true, personalBotAllowed: false,
+                dingtalkUserId: 'staff-alice', dingtalkCorpId: 'corp-1',
+            };
+            registerDingtalkForwardRoutes(app, {
+                origin: ORIGIN,
+                verifyToken: async (token) => (token === 'web:alice' ? { userId: 'acct-alice', kind: 'web' } : null),
+                multiAccountEnabled: () => true,
+                fetch: fetchMock,
+                companyChannel: () => ({
+                    robotCode: 'dingCOMP01',
+                    corpId: 'corp-1',
+                    getAppToken: async () => 'tok',
+                    allowGroup: false,
+                    allowedGroups: [],
+                }),
+                loadActor: async () => actor,
+                listColleagues: async () => [{ accountId: 'acct-alice', username: 'alice', displayName: '张敏', department: '产品部', avatarUrl: null, dingtalkUserId: 'staff-alice' }],
+                canReadSession: async () => true,
+                canReadFile: async () => true,
+                audit: async () => {},
+            });
+            await app.ready();
+
+            const upImg = await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/dingtalk/forward/upload?sessionId=s1&name=chart.png&assetId=${ASSET_UUID_1}`,
+                headers: { authorization: 'Bearer web:alice', 'content-type': 'application/octet-stream', origin: ORIGIN },
+                payload: Buffer.from(PNG_BYTES),
+            });
+            expect(upImg.statusCode).toBe(200);
+            const imgToken = upImg.json().uploadToken as string;
+
+            const upPdf = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/dingtalk/forward/upload?sessionId=s1&name=doc.pdf',
+                headers: { authorization: 'Bearer web:alice', 'content-type': 'application/octet-stream', origin: ORIGIN },
+                payload: Buffer.from(PDF_BYTES),
+            });
+            expect(upPdf.statusCode).toBe(200);
+            const pdfToken = upPdf.json().uploadToken as string;
+
+            // 1. Text + image only -> EXACTLY 1 DM call (`sampleMarkdown`), ZERO `sampleImageMsg`!
+            const imgOnlySend = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/dingtalk/forward',
+                headers: { authorization: 'Bearer web:alice', origin: ORIGIN },
+                payload: {
+                    sessionId: 's1',
+                    messageId: 'm-img',
+                    contentMode: 'full',
+                    markdown: `图表结论见下方 [链接](https://yulor.example.test/briefings/b1)`,
+                    recipients: [{ kind: 'user', id: 'acct-alice' }],
+                    uploads: [{ uploadToken: imgToken, assetId: ASSET_UUID_1 }],
+                },
+            });
+            expect(imgOnlySend.statusCode).toBe(200);
+            expect(imgOnlySend.json().receipt.recipients[0]).toMatchObject({ status: 'sent', textSent: true, filesSentCount: 1, filesFailedCount: 0 });
+            expect(sentCalls).toHaveLength(1);
+            expect(sentCalls[0].body.msgKey).toBe('sampleMarkdown');
+            const mdParam = JSON.parse(String(sentCalls[0].body.msgParam));
+            expect(mdParam.text).toContain('![chart.png](@lALP_COMB_1)');
+            expect(mdParam.text).toContain(toDingtalkExternalLinkUrl('https://yulor.example.test/briefings/b1'));
+
+            // 2. Text + image + PDF -> 1 sampleMarkdown (with inline image) + 1 sampleFile (PDF), ZERO sampleImageMsg!
+            sentCalls.length = 0;
+            const mixedSend = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/dingtalk/forward',
+                headers: { authorization: 'Bearer web:alice', origin: ORIGIN },
+                payload: {
+                    sessionId: 's1',
+                    messageId: 'm-mix',
+                    contentMode: 'full',
+                    markdown: '带图与 PDF',
+                    recipients: [{ kind: 'user', id: 'acct-alice' }],
+                    uploads: [
+                        { uploadToken: imgToken, assetId: ASSET_UUID_1 },
+                        { uploadToken: pdfToken },
+                    ],
+                },
+            });
+            expect(mixedSend.statusCode).toBe(200);
+            expect(mixedSend.json().receipt.recipients[0]).toMatchObject({ status: 'sent', filesSentCount: 2, filesFailedCount: 0 });
+            expect(sentCalls.map((c) => c.body.msgKey)).toEqual(['sampleMarkdown', 'sampleFile']);
+        } finally {
+            resetDingtalkForwardStoreForTests();
+            if (prevData === undefined) delete process.env.DATA_DIR;
+            else process.env.DATA_DIR = prevData;
+            rmSync(dir, { recursive: true, force: true });
         }
     });
 });

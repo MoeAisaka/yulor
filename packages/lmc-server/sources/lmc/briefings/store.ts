@@ -10,10 +10,16 @@ import {
     unlinkBriefingAssetFile,
 } from './assets';
 
+import type { ClientNativeResource } from '../resourceHub/nativeStore';
+
 export const BRIEFING_ISSUE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,79}$/;
 export const BRIEFING_MAX_ISSUES = 120;
 export const BRIEFING_STATUSES = ['draft', 'published'] as const;
 export type BriefingIssueStatus = (typeof BRIEFING_STATUSES)[number];
+export const BRIEFING_AUDIENCES = ['all', 'executives'] as const;
+export type BriefingAudience = (typeof BRIEFING_AUDIENCES)[number];
+export const BRIEFING_MAX_LINKED_RESOURCES = 12;
+export const SAFE_LINKED_RESOURCE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 const SafeAssetFileSchema = z.string().regex(SAFE_BRIEFING_ASSET_NAME_RE, '图片资源文件名无效');
 
@@ -87,6 +93,10 @@ export const BriefingIssueSchema = z.object({
     kicker: z.string().trim().max(48).optional(),
     editionTag: z.string().trim().max(32).optional(),
     status: z.enum(BRIEFING_STATUSES),
+    // Legacy stored issues created prior to v2.10.172 (without an `audience` field) remain
+    // executive-only by default on upgrade; newly created issues default to `'all'` in upsertIssue.
+    audience: z.enum(BRIEFING_AUDIENCES).default('executives'),
+    linkedResourceIds: z.array(z.string().trim().regex(SAFE_LINKED_RESOURCE_ID_RE)).max(BRIEFING_MAX_LINKED_RESOURCES).default([]),
     coverImageFile: SafeAssetFileSchema.nullable().optional(),
     fullImageFile: SafeAssetFileSchema.nullable().optional(),
     kpis: z.array(BriefingKpiSchema).max(6).default([]),
@@ -102,9 +112,22 @@ export const BriefingIssueSchema = z.object({
     readBy: z.record(z.string().min(1).max(191), ReadReceiptSchema).default({}),
 }).strict();
 
+export const BriefingBackdropSchema = z.object({
+    imageFile: SafeAssetFileSchema,
+    opacity: z.number().min(0.04).max(0.28).default(0.12),
+    blurPx: z.number().int().min(0).max(64).default(18),
+}).strict();
+
+export type BriefingBackdrop = z.infer<typeof BriefingBackdropSchema>;
+
+export interface ClientBriefingBackdrop extends BriefingBackdrop {
+    imageUrl: string;
+}
+
 const BriefingStoreStateSchema = z.object({
     version: z.literal(1),
     issues: z.array(BriefingIssueSchema).max(BRIEFING_MAX_ISSUES),
+    backdrop: BriefingBackdropSchema.nullable().optional(),
 }).strict();
 
 export type BriefingKpi = z.infer<typeof BriefingKpiSchema>;
@@ -124,6 +147,8 @@ const BriefingIssueBaseFieldsSchema = z.object({
     kicker: z.string().trim().max(48).optional(),
     editionTag: z.string().trim().max(32).optional(),
     status: z.enum(BRIEFING_STATUSES).optional(),
+    audience: z.enum(BRIEFING_AUDIENCES).optional(),
+    linkedResourceIds: z.array(z.string().trim().regex(SAFE_LINKED_RESOURCE_ID_RE, '关联资源 ID 格式无效')).max(BRIEFING_MAX_LINKED_RESOURCES).optional(),
     coverImageFile: SafeAssetFileSchema.nullable().optional(),
     fullImageFile: SafeAssetFileSchema.nullable().optional(),
     kpis: z.array(BriefingKpiSchema).max(6).optional(),
@@ -171,6 +196,9 @@ export interface ClientBriefingIssue {
     kicker?: string;
     editionTag?: string;
     status: BriefingIssueStatus;
+    audience: BriefingAudience;
+    linkedResourceIds: string[];
+    linkedResources?: ClientNativeResource[];
     coverImageFile?: string | null;
     coverImageUrl?: string | null;
     fullImageFile?: string | null;
@@ -253,11 +281,16 @@ function validateReferencedAssetsExist(files: Iterable<string>): void {
     }
 }
 
-function gcUnreferencedAssets(candidates: Iterable<string>, remainingIssues: readonly BriefingIssue[]): void {
+function gcUnreferencedAssets(
+    candidates: Iterable<string>,
+    remainingIssues: readonly BriefingIssue[],
+    backdrop?: BriefingBackdrop | null,
+): void {
     const stillUsed = new Set<string>();
     for (const issue of remainingIssues) {
         for (const f of issueAssetFiles(issue)) stillUsed.add(f);
     }
+    if (backdrop?.imageFile) stillUsed.add(backdrop.imageFile);
     for (const f of candidates) {
         if (!stillUsed.has(f)) {
             unlinkBriefingAssetFile(f);
@@ -267,7 +300,12 @@ function gcUnreferencedAssets(candidates: Iterable<string>, remainingIssues: rea
 
 export function toClientBriefingIssue(
     issue: BriefingIssue,
-    opts: { viewerId: string; canManage: boolean; memberNames?: Record<string, string> },
+    opts: {
+        viewerId: string;
+        canManage: boolean;
+        memberNames?: Record<string, string>;
+        linkedResources?: ClientNativeResource[];
+    },
 ): ClientBriefingIssue {
     const receipt = issue.readBy?.[opts.viewerId];
     const effectiveCover = issue.coverImageFile ?? issue.fullImageFile ?? null;
@@ -280,6 +318,12 @@ export function toClientBriefingIssue(
         ...(issue.kicker ? { kicker: issue.kicker } : {}),
         ...(issue.editionTag ? { editionTag: issue.editionTag } : {}),
         status: issue.status,
+        audience: issue.audience ?? 'executives',
+        // Non-managers only see IDs of linked resources they are actually permitted to read.
+        linkedResourceIds: opts.canManage
+            ? (issue.linkedResourceIds ?? [])
+            : (opts.linkedResources !== undefined ? opts.linkedResources.map((r) => r.id) : []),
+        ...(opts.linkedResources !== undefined ? { linkedResources: opts.linkedResources } : {}),
         coverImageFile: issue.coverImageFile ?? null,
         coverImageUrl: effectiveCover ? briefingAssetUrl(effectiveCover) : null,
         fullImageFile: issue.fullImageFile ?? null,
@@ -329,17 +373,61 @@ export const briefingStore = {
         return readState(false).issues.find((it) => it.id === id) ?? null;
     },
 
-    isAssetAccessibleToViewer(filename: string, includeDrafts: boolean): boolean {
+    isIssueVisibleToViewer(
+        issue: Pick<BriefingIssue, 'status' | 'audience'>,
+        viewer: { canManage: boolean; canViewAllBriefings: boolean },
+    ): boolean {
+        if (viewer.canManage) return true;
+        if (issue.status !== 'published') return false;
+        if (viewer.canViewAllBriefings) return true;
+        return (issue.audience ?? 'executives') === 'all';
+    },
+
+    getBackdrop(): ClientBriefingBackdrop | null {
+        const b = readState(false).backdrop ?? null;
+        return b ? { ...b, imageUrl: briefingAssetUrl(b.imageFile) } : null;
+    },
+
+    setBackdrop(rawBackdrop: BriefingBackdrop | null): ClientBriefingBackdrop | null {
+        const state = readState(true);
+        const parsed = rawBackdrop === null ? null : BriefingBackdropSchema.parse(rawBackdrop);
+        if (parsed) {
+            validateReferencedAssetsExist([parsed.imageFile]);
+        }
+        const prevFile = state.backdrop?.imageFile ?? null;
+        const nextState: BriefingStoreState = {
+            version: 1,
+            issues: state.issues,
+            ...(parsed ? { backdrop: parsed } : {}),
+        };
+        writeState(nextState);
+        if (prevFile && prevFile !== parsed?.imageFile) {
+            gcUnreferencedAssets([prevFile], state.issues, parsed);
+        }
+        return parsed ? { ...parsed, imageUrl: briefingAssetUrl(parsed.imageFile) } : null;
+    },
+
+    isAssetAccessibleToViewer(
+        filename: string,
+        viewer: boolean | { canManage: boolean; canViewAllBriefings: boolean },
+    ): boolean {
+        const opts = typeof viewer === 'boolean'
+            ? { canManage: viewer, canViewAllBriefings: true }
+            : viewer;
         const state = readState(false);
         let foundAnywhere = false;
+        if (state.backdrop?.imageFile === filename) {
+            foundAnywhere = true;
+            if (opts.canManage || opts.canViewAllBriefings) return true;
+        }
         for (const issue of state.issues) {
             const assets = issueAssetFiles(issue);
             if (!assets.has(filename)) continue;
             foundAnywhere = true;
-            if (includeDrafts || issue.status === 'published') return true;
+            if (this.isIssueVisibleToViewer(issue, opts)) return true;
         }
         // Admin may preview freshly uploaded assets before attaching them to an issue.
-        return includeDrafts && !foundAnywhere;
+        return opts.canManage && !foundAnywhere;
     },
 
     countUnread(viewerId: string, includeDrafts: boolean): number {
@@ -364,6 +452,10 @@ export const briefingStore = {
         }
 
         const resolvedStatus: BriefingIssueStatus = input.status ?? existing?.status ?? 'published';
+        const resolvedAudience: BriefingAudience = input.audience ?? existing?.audience ?? 'all';
+        const resolvedLinkedResourceIds = Array.from(
+            new Set(input.linkedResourceIds ?? existing?.linkedResourceIds ?? []),
+        ).slice(0, BRIEFING_MAX_LINKED_RESOURCES);
         const nextIssue: BriefingIssue = BriefingIssueSchema.parse({
             id,
             issueNumber: input.issueNumber,
@@ -373,6 +465,8 @@ export const briefingStore = {
             ...(input.kicker !== undefined ? { kicker: input.kicker } : {}),
             ...(input.editionTag !== undefined ? { editionTag: input.editionTag } : {}),
             status: resolvedStatus,
+            audience: resolvedAudience,
+            linkedResourceIds: resolvedLinkedResourceIds,
             coverImageFile: input.coverImageFile ?? null,
             fullImageFile: input.fullImageFile ?? null,
             kpis: input.kpis ?? [],
@@ -396,8 +490,12 @@ export const briefingStore = {
         if (existingIdx >= 0) nextIssues[existingIdx] = nextIssue;
         else nextIssues.push(nextIssue);
 
-        writeState({ version: 1, issues: sortIssues(nextIssues) });
-        if (prevAssets.size > 0) gcUnreferencedAssets(prevAssets, nextIssues);
+        writeState({
+            version: 1,
+            issues: sortIssues(nextIssues),
+            ...(state.backdrop ? { backdrop: state.backdrop } : {}),
+        });
+        if (prevAssets.size > 0) gcUnreferencedAssets(prevAssets, nextIssues, state.backdrop);
         return { issue: nextIssue, created: !existing };
     },
 
@@ -421,6 +519,10 @@ export const briefingStore = {
             ...(patch.kicker !== undefined ? { kicker: patch.kicker } : {}),
             ...(patch.editionTag !== undefined ? { editionTag: patch.editionTag } : {}),
             status: nextStatus,
+            ...(patch.audience !== undefined ? { audience: patch.audience } : {}),
+            ...(patch.linkedResourceIds !== undefined
+                ? { linkedResourceIds: Array.from(new Set(patch.linkedResourceIds)).slice(0, BRIEFING_MAX_LINKED_RESOURCES) }
+                : {}),
             ...(patch.coverImageFile !== undefined ? { coverImageFile: patch.coverImageFile } : {}),
             ...(patch.fullImageFile !== undefined ? { fullImageFile: patch.fullImageFile } : {}),
             ...(patch.kpis !== undefined ? { kpis: patch.kpis } : {}),
@@ -439,8 +541,12 @@ export const briefingStore = {
         const prevAssets = issueAssetFiles(prev);
         const nextIssues = [...state.issues];
         nextIssues[idx] = merged;
-        writeState({ version: 1, issues: sortIssues(nextIssues) });
-        gcUnreferencedAssets(prevAssets, nextIssues);
+        writeState({
+            version: 1,
+            issues: sortIssues(nextIssues),
+            ...(state.backdrop ? { backdrop: state.backdrop } : {}),
+        });
+        gcUnreferencedAssets(prevAssets, nextIssues, state.backdrop);
         return merged;
     },
 
@@ -453,12 +559,23 @@ export const briefingStore = {
         if (idx < 0) throw new AccessError(404, 'briefing_not_found', '找不到该期简报');
         const removed = state.issues[idx];
         const remaining = state.issues.filter((_, i) => i !== idx);
-        writeState({ version: 1, issues: remaining });
-        gcUnreferencedAssets(issueAssetFiles(removed), remaining);
+        writeState({
+            version: 1,
+            issues: remaining,
+            ...(state.backdrop ? { backdrop: state.backdrop } : {}),
+        });
+        gcUnreferencedAssets(issueAssetFiles(removed), remaining, state.backdrop);
         return { deleted: true };
     },
 
-    markIssueRead(id: string, viewerId: string, allowDraft: boolean): { readAt: number; openCount: number } {
+    markIssueRead(
+        id: string,
+        viewerId: string,
+        viewer: boolean | { canManage: boolean; canViewAllBriefings: boolean },
+    ): { readAt: number; openCount: number } {
+        const opts = typeof viewer === 'boolean'
+            ? { canManage: viewer, canViewAllBriefings: true }
+            : viewer;
         if (!BRIEFING_ISSUE_ID_RE.test(id)) {
             throw new AccessError(400, 'invalid_issue_id', '期号 ID 格式无效');
         }
@@ -466,7 +583,7 @@ export const briefingStore = {
         const idx = state.issues.findIndex((it) => it.id === id);
         if (idx < 0) throw new AccessError(404, 'briefing_not_found', '找不到该期简报');
         const issue = state.issues[idx];
-        if (issue.status !== 'published' && !allowDraft) {
+        if (!this.isIssueVisibleToViewer(issue, opts)) {
             throw new AccessError(404, 'briefing_not_found', '找不到该期简报');
         }
         const now = Date.now();
@@ -484,7 +601,11 @@ export const briefingStore = {
         };
         const nextIssues = [...state.issues];
         nextIssues[idx] = updated;
-        writeState({ version: 1, issues: nextIssues });
+        writeState({
+            version: 1,
+            issues: nextIssues,
+            ...(state.backdrop ? { backdrop: state.backdrop } : {}),
+        });
         return nextReceipt;
     },
 };

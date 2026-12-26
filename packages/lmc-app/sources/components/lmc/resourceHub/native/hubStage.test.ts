@@ -222,7 +222,7 @@ describe('the light gallery beside the light sidebar', () => {
 
 describe('the keys of the stage', () => {
     const keys = { previous: vi.fn(), next: vi.fn(), open: vi.fn(), copy: vi.fn(), close: vi.fn() };
-    const Stage = ({ layer = false }: { layer?: boolean }) => { useStageKeys({ layer, ...keys }); return React.createElement('div', null, React.createElement('input', { 'data-testid': 'field' }), React.createElement('button', { 'data-testid': 'button' }), React.createElement('button', { 'data-testid': 'row', 'data-lmc-hub-row': 'a' })); };
+    const Stage = ({ layer = false, active }: { layer?: boolean; active?: boolean }) => { useStageKeys({ active, layer, ...keys }); return React.createElement('div', null, React.createElement('input', { 'data-testid': 'field' }), React.createElement('button', { 'data-testid': 'button' }), React.createElement('button', { 'data-testid': 'row', 'data-lmc-hub-row': 'a' })); };
     const counts = () => Object.values(keys).map((mock) => mock.mock.calls.length);
     beforeEach(() => Object.values(keys).forEach((mock) => mock.mockReset()));
 
@@ -230,6 +230,12 @@ describe('the keys of the stage', () => {
         show(React.createElement(Stage));
         for (const name of ['ArrowUp', 'ArrowDown', ' ', 'c', 'Escape']) await key(name);
         expect(counts()).toEqual([1, 1, 1, 1, 1]);
+    });
+
+    it('is silent while another screen covers the page', async () => {
+        show(React.createElement(Stage, { active: false }));
+        for (const name of ['ArrowUp', 'ArrowDown', ' ', 'c', 'Escape']) await key(name);
+        expect(counts()).toEqual([0, 0, 0, 0, 0]);
     });
 
     it('leaves typing, shortcuts, a focused button and whatever lies on top alone', async () => {

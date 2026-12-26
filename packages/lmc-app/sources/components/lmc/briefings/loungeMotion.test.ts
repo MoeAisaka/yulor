@@ -27,6 +27,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: {} } }) }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('./ExecutiveLoungeExit', () => ({ useLoungeExit: () => vi.fn() }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: host('i') }));
@@ -48,7 +49,12 @@ vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: 1440, deskto
 vi.mock('../YulorLogo', () => ({ YulorLogo: host('i') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: host('div') }));
-vi.mock('../resourceHub/native/ExecutiveDeck', () => ({ ExecutiveDeck: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-deck', 'data-total': deck.totalVisibleCount, 'data-width': width }) }));
+vi.mock('../resourceHub/native/ExecutiveDeck', () => ({
+    deckHasReports: (deck: any) => deck.pendingReview.length > 0,
+    ExecutiveDeck: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-deck', 'data-total': deck.totalVisibleCount, 'data-width': width }),
+    ExecutiveSpotlight: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-spotlight', 'data-total': deck.totalVisibleCount, 'data-width': width }),
+}));
+vi.mock('./BriefingEvidence', () => ({ useEvidence: (linked: any) => linked ?? [], EvidenceDrawer: () => null, EvidenceReader: () => null }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: host('section') }));
 vi.mock('./LoungeQuickAskOverlay', () => ({ LoungeQuickAskOverlay: () => React.createElement('div', { 'data-testid': 'quick-ask-overlay' }) }));
 vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: vi.fn(async () => true), pending: null }) }));
@@ -219,17 +225,26 @@ describe('indicators and turning', () => {
     const reader = (current: unknown) => render(React.createElement(BriefingReaderModal, { issue: current as any, issues: overview.issues as any, active: true, onTurn: vi.fn(), onClose: vi.fn() }));
 
     it('slides one underline to the chosen tab', async () => {
-        const left = vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(function (this: HTMLElement) { return ({ 'lounge-tab-shelf': 90, 'lounge-tab-impact': 190 } as Record<string, number>)[this.dataset.testid ?? ''] ?? 0; });
+        const left = vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(function (this: HTMLElement) { return ({ 'lounge-tab-library': 190 } as Record<string, number>)[this.dataset.testid ?? ''] ?? 0; });
         const wide = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(84);
         await render(React.createElement(ExecutiveLounge));
         const ink = $('lounge-tab-ink')!;
         expect(JSON.parse(ink.dataset.transform!)).toEqual([{ translateX: 14 }, { scaleX: 56 }]);
-        await act(async () => { $('lounge-tab-impact')!.click(); });
+        await act(async () => { $('lounge-tab-library')!.click(); });
         expect($('lounge-tab-ink')).toBe(ink);
         expect(JSON.parse(ink.dataset.transform!)).toEqual([{ translateX: 204 }, { scaleX: 56 }]);
         expect(HTMLElement.prototype.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ animated: true }));
         left.mockRestore();
         wide.mockRestore();
+    });
+    it('changes panes from the side they stand on, without a second entrance for what is in them', async () => {
+        await render(React.createElement(ExecutiveLounge));
+        const pane = () => container.querySelector<HTMLElement>('[data-testid^="lounge-pane-"]')!;
+        expect([pane().dataset.testid, pane().dataset.yulorTabPanel, pane().querySelectorAll(`[${WAIT}]`).length > 0]).toEqual(['lounge-pane-shelf', undefined, true]);
+        await act(async () => { $('lounge-library-team')!.click(); });
+        expect([pane().dataset.testid, pane().dataset.dir, pane().querySelectorAll(`[${WAIT}]`)]).toMatchObject(['lounge-pane-team', 'right', { length: 0 }]);
+        await act(async () => { $('lounge-library-shelf')!.click(); });
+        expect([pane().dataset.testid, pane().dataset.dir]).toEqual(['lounge-pane-shelf', 'left']);
     });
     it('rises when it opens, then brings each issue in from its own side', async () => {
         await reader(two);

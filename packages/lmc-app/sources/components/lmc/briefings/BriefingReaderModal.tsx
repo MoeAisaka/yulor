@@ -6,9 +6,11 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import type { BriefingIssue } from '@/sync/apiBriefings';
+import { t } from '@/text';
 import { composeBriefingAsk, formatIssueNumber, neighbourIssue, readerImageWidth, segmentOffset, turnDirection, zoomSettleScale, type ReaderZoom } from '@/utils/lmc/briefingsViewModel';
 import { markRead } from './briefingsStore';
 import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
+import { EvidenceDrawer, EvidenceReader, useEvidence } from './BriefingEvidence';
 import { IssueCover } from './IssueCover';
 import { AskCapsule, LoungeButton } from './loungeControls';
 import { KpiGrid } from './LoungeSections';
@@ -22,13 +24,18 @@ import { useExecutiveAsk } from './useExecutiveAsk';
 const BAR = 60;
 const ZOOM_GAP = 2;
 
-/** One issue, full screen. Left and right turn to the neighbouring issues, Escape closes. */
-export const BriefingReaderModal = React.memo(function BriefingReaderModal({ issue, issues, active, onTurn, onClose }: {
+/**
+ * One issue, full screen. Left and right turn to the neighbouring issues. Escape puts away what lies
+ * on top, one thing at a time: the answer card, a document, the list of documents, the question, the issue.
+ */
+export const BriefingReaderModal = React.memo(function BriefingReaderModal({ issue, issues, active, sharedKnowledge = false, onTurn, onClose }: {
     issue: BriefingIssue;
     /** Shelf order, newest first. */
     issues: BriefingIssue[];
     /** False while another screen covers this one, so it stops listening to the keyboard. */
     active: boolean;
+    /** The team has shared knowledge a question may draw on. */
+    sharedKnowledge?: boolean;
     onTurn: (issue: BriefingIssue) => void;
     onClose: () => void;
 }) {
@@ -42,6 +49,13 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
     const [zoom, setZoom] = React.useState<ReaderZoom>('fit');
     const [asking, setAsking] = React.useState(false);
     const { ask, pending } = useExecutiveAsk();
+    const evidence = useEvidence(issue.linkedResources);
+    const [listing, setListing] = React.useState(false);
+    const [documentId, setDocumentId] = React.useState<string | null>(null);
+    // Another screen on top must not find a document still covering the window.
+    const openDocument = active ? evidence.find((item) => item.id === documentId) ?? null : null;
+    const covered = openDocument !== null;
+    const closeList = React.useCallback(() => setListing(false), []);
     const image = useBriefingImage(issue.fullImageUrl ?? issue.coverImageUrl);
     const newer = neighbourIssue(issues, issue.id, -1);
     const older = neighbourIssue(issues, issue.id, 1);
@@ -55,12 +69,15 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
     React.useEffect(() => { if (active) void markRead(issue); }, [issue.id, active]);
     React.useEffect(() => {
         setAsking(false);
+        setListing(false);
+        setDocumentId(null);
         const stage = stageRef.current as unknown as HTMLElement | null;
         if (isWeb && stage) stage.scrollTop = 0;
     }, [issue.id]);
 
     React.useEffect(() => {
-        if (!isWeb || !active) return;
+        // A document covers the window and answers for itself.
+        if (!isWeb || !active || covered) return;
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
             const typing = event.target instanceof HTMLElement && (event.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName));
@@ -69,8 +86,8 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
                 if (quickAskExpanded()) return;
                 event.preventDefault();
                 event.stopPropagation();
-                if (asking) setAsking(false); else onClose();
-            } else if (!typing && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+                if (listing) setListing(false); else if (asking) setAsking(false); else onClose();
+            } else if (!typing && !listing && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
                 const next = event.key === 'ArrowLeft' ? newer : older;
                 if (!next) return;
                 event.preventDefault();
@@ -79,7 +96,7 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
         };
         window.addEventListener('keydown', onKeyDown, true);
         return () => window.removeEventListener('keydown', onKeyDown, true);
-    }, [active, asking, newer, older, onClose, onTurn]);
+    }, [active, asking, covered, listing, newer, older, onClose, onTurn]);
 
     const gutter = roomy ? 88 : 12;
     const imageWidth = readerImageWidth(zoom, width - gutter * 2, image.width);
@@ -143,6 +160,7 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
                     <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{number} · {issue.periodLabel}</Text>
                 </View>
                 {roomy ? zoomControl : null}
+                {roomy && evidence.length > 0 ? <LoungeButton testID="reader-evidence" kind="outline" size={38} icon="documents-outline" label={t('lmc.lounge.originalsCount', { count: evidence.length })} onPress={() => setListing((value) => !value)} /> : null}
                 {roomy && canDownloadBriefing(issue) ? <LoungeButton testID="reader-download" icon="download-outline" label={zh ? '下载原图' : 'Download'} onPress={() => void downloadBriefing(issue)} /> : null}
                 <LoungeButton testID="reader-ask" kind="primary" size={38} label={zh ? (roomy ? '就本期追问' : '追问') : 'Ask'} onPress={() => setAsking((value) => !value)} />
             </View>
@@ -153,6 +171,14 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
                     {canDownloadBriefing(issue) ? <RoundButton testID="reader-download" icon="download-outline" label={zh ? '下载原图' : 'Download'} onPress={() => void downloadBriefing(issue)} /> : null}
                     {older ? <TurnButton issue={older} onTurn={onTurn} /> : null}
                 </View>
+            )}
+            {roomy || evidence.length === 0 ? null : (
+                <Pressable testID="reader-evidence" accessibilityRole="button" accessibilityState={{ expanded: listing }} onPress={() => setListing((value) => !value)}
+                    style={{ height: 46, borderRadius: 0, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', gap: 9, borderBottomWidth: 1, borderBottomColor: c.line }}>
+                    <Ionicons name="documents-outline" size={16} color={c.sub} />
+                    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: c.ink }}>{t('lmc.lounge.originalsCount', { count: evidence.length })}</Text>
+                    <Ionicons name="chevron-forward" size={15} color={c.mute} />
+                </Pressable>
             )}
             <View style={{ flex: 1, minHeight: 0 }}>
                 {isWeb ? (
@@ -166,7 +192,7 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
                     <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: Math.max(24, insets.bottom + 12), alignItems: 'center', paddingHorizontal: 16 }}>
                         <Appear motion="dock" style={{ width: '100%', maxWidth: 680 }}>
                             <AskCapsule testID="reader-ask-input" autoFocus busy={pending !== null} placeholder={zh ? `关于 ${number}，想了解什么？` : `What about ${number}?`} onAsk={async (question) => {
-                                const started = await ask(composeBriefingAsk(question, issue, zh), 'reader', { displayQuestion: question });
+                                const started = await ask(composeBriefingAsk(question, issue, zh, undefined, sharedKnowledge), 'reader', { displayQuestion: question });
                                 if (started) setAsking(false);
                                 return started;
                             }} />
@@ -174,7 +200,9 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
                     </View>
                 ) : null}
             </View>
-            <LoungeQuickAskOverlay lift={asking && !roomy ? 76 : 0} />
+            <EvidenceDrawer open={listing && evidence.length > 0} items={evidence} roomy={roomy} onRead={(item) => setDocumentId(item.id)} onClose={closeList} />
+            {/* One card at a time: over a document it floats with the document. */}
+            {openDocument ? <EvidenceReader item={openDocument} items={evidence} ask={ask} onTurn={(next) => setDocumentId(next.id)} onClose={() => setDocumentId(null)} /> : <LoungeQuickAskOverlay lift={asking && !roomy ? 76 : 0} />}
         </View>
     );
 });

@@ -49,11 +49,11 @@ export function LoungeButton({ label, onPress, kind = 'quiet', icon, busy, disab
     );
 }
 
-export function SectionHeading({ title, aside }: { title: string; aside?: React.ReactNode }) {
+export function SectionHeading({ title, aside, small = false }: { title: string; aside?: React.ReactNode; /** For one of two columns, or a part within a section. */ small?: boolean }) {
     const c = useLoungePalette();
     return (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: c.line }}>
-            <Text accessibilityRole="header" style={{ fontSize: 26, lineHeight: 34, color: c.ink, ...serif }}>{title}</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: small ? 'center' : 'flex-end', alignContent: 'center', justifyContent: 'space-between', gap: 12, minHeight: small ? 45 : undefined, paddingBottom: small ? 10 : 14, borderBottomWidth: 1, borderBottomColor: c.line }}>
+            <Text accessibilityRole="header" style={{ fontSize: small ? 20 : 26, lineHeight: small ? 28 : 34, color: c.ink, ...serif }}>{title}</Text>
             {typeof aside === 'string' ? <Text style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{aside}</Text> : aside}
         </View>
     );

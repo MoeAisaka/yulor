@@ -17,6 +17,7 @@ import {
     streamAiCard,
     validateDingtalkWebhookUrl,
 } from './botReply';
+import { toDingtalkExternalLinkUrl } from './forwardFormat';
 
 const WEBHOOK = 'https://oapi.dingtalk.com/robot/sendBySession?session=abc123';
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -190,8 +191,9 @@ describe('reply session', () => {
         expect(clock.live().map((entry) => entry.ms)).toEqual([350]);
         clock.fire();
         await flush();
-        // Only the newest text went out.
-        expect(dingtalk.of(DINGTALK_CARD_STREAM_URL).map((call) => call.body.content)).toEqual(['abc\n\n[link](https://yulor.example.test/session/s1)']);
+        // Only the newest text went out, with external-browser pc_slide=false link wrapping.
+        const wrappedLink = `[link](${toDingtalkExternalLinkUrl('https://yulor.example.test/session/s1')})`;
+        expect(dingtalk.of(DINGTALK_CARD_STREAM_URL).map((call) => call.body.content)).toEqual([`abc\n\n${wrappedLink}`]);
         expect(dingtalk.of(DINGTALK_CARD_STREAM_URL)[0].body.isFinalize).toBe(false);
 
         // After the window an update goes out at once.
@@ -205,7 +207,7 @@ describe('reply session', () => {
         expect(await reply.finish('final answer')).toBe('card');
         const streamed = dingtalk.of(DINGTALK_CARD_STREAM_URL);
         expect(streamed).toHaveLength(3);
-        expect(streamed[2].body).toMatchObject({ content: 'final answer\n\n[link](https://yulor.example.test/session/s1)', isFinalize: true, isError: false });
+        expect(streamed[2].body).toMatchObject({ content: `final answer\n\n${wrappedLink}`, isFinalize: true, isError: false });
         expect(clock.live()).toHaveLength(0);
         expect(dingtalk.webhooks()).toHaveLength(0);
         // Finished: nothing more is sent.
@@ -266,6 +268,7 @@ describe('reply session', () => {
 
     it('bounds a long reply and keeps the web link', () => {
         const link = '[在 Yulor 中查看](https://yulor.example.test/session/s1)';
+    const wrappedLink = `[在 Yulor 中查看](${toDingtalkExternalLinkUrl('https://yulor.example.test/session/s1')})`;
         expect(boundBotReplyText('  short  ', link)).toBe(`short\n\n${link}`);
         expect(boundBotReplyText('plain')).toBe('plain');
         const bounded = boundBotReplyText('字'.repeat(30_000), link);
@@ -278,6 +281,7 @@ describe('reply session', () => {
 
 describe('long answers and robot-sent single-chat messages (v2.10.51)', () => {
     const link = '[在 Yulor 中查看](https://yulor.example.test/session/s1)';
+    const wrappedLink = `[在 Yulor 中查看](${toDingtalkExternalLinkUrl('https://yulor.example.test/session/s1')})`;
     const paragraphs = (count: number, size = 990) => Array.from({ length: count }, (_, index) => `P${index + 1} ` + 'y'.repeat(size)).join('\n\n');
     const session = (fake: ReturnType<typeof fakeDingtalk>, over: Record<string, unknown> = {}) => createBotReplySession(
         { fetch: fake.fetch, getAppToken: async () => 'TEST-app-token' },
@@ -334,10 +338,10 @@ describe('long answers and robot-sent single-chat messages (v2.10.51)', () => {
         const fake = fakeDingtalk();
         expect(await session(fake).finish(paragraphs(30))).toBe('markdown');
         expect(fake.webhooks()).toHaveLength(1);
-        expect(fake.webhooks()[0].body.markdown.text).not.toContain(link);
+        expect(fake.webhooks()[0].body.markdown.text).not.toContain(wrappedLink);
         expect(proactiveTexts(fake)).toHaveLength(2);
-        expect(proactiveTexts(fake)[1].endsWith(link)).toBe(true);
-        expect([fake.webhooks()[0].body.markdown.text, ...proactiveTexts(fake)].join('\n\n')).toBe(`${paragraphs(30)}\n\n${link}`);
+        expect(proactiveTexts(fake)[1].endsWith(wrappedLink)).toBe(true);
+        expect([fake.webhooks()[0].body.markdown.text, ...proactiveTexts(fake)].join('\n\n')).toBe(`${paragraphs(30)}\n\n${wrappedLink}`);
 
         // On a healthy card the first message finalises the card.
         const carded = fakeDingtalk();
@@ -359,7 +363,7 @@ describe('long answers and robot-sent single-chat messages (v2.10.51)', () => {
         const reply = session(fake, { cardTemplateId: 'tpl-1' });
         await reply.start('正在思考…');
         expect(await reply.finish('the answer')).toBe('proactive');
-        expect(proactiveTexts(fake)).toEqual([`the answer\n\n${link}`]);
+        expect(proactiveTexts(fake)).toEqual([`the answer\n\n${wrappedLink}`]);
 
         const rejected = fakeDingtalk({ webhook: { status: 200, body: { errcode: 310000, errmsg: 'expired' } } });
         expect(await session(rejected).finish('late answer')).toBe('proactive');
@@ -382,6 +386,15 @@ describe('long answers and robot-sent single-chat messages (v2.10.51)', () => {
         await reply.start('正在思考…');
         expect(await reply.finish('answer')).toBeNull();
         expect(failing.of(DINGTALK_PROACTIVE_DM_URL)).toHaveLength(0);
+
+        // P2-B: Group answer with 90 URLs that fits raw (<12k) but would exceed 12k when wrapped stays intact without truncation
+        const manyLinks = Array.from({ length: 90 }, (_, i) => `- [报告${i}](https://yulor.example.test/项目/周报/${i})`).join('\n');
+        const grpMany = fakeDingtalk();
+        expect(await session(grpMany, { isGroup: true, conversationId: 'cidGROUP0001' }).finish(manyLinks)).toBe('markdown');
+        const grpText = grpMany.webhooks()[0].body.markdown.text as string;
+        expect(grpText).not.toContain('已截断');
+        expect(grpText).toContain('报告89');
+        expect(grpText.endsWith(wrappedLink)).toBe(true);
     });
 });
 

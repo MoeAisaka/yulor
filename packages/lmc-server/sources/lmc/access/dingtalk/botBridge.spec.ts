@@ -57,6 +57,7 @@ import {
 import { BOT_TURN_ATTRIBUTION_GRACE_MS, clearActiveBotTurnChannel, clearBotTurnAttributionForTest, getActiveBotTurnAttribution, getActiveBotTurnChannel } from './botTurnAttribution';
 import type { AccountDepartmentInfo } from './departments';
 import { DINGTALK_CARD_CREATE_URL, DINGTALK_CARD_STREAM_URL, DINGTALK_PROACTIVE_DM_URL } from './botReply';
+import { toDingtalkExternalLinkUrl } from './forwardFormat';
 import { BOT_MEDIA_MAX_FILE_BYTES, DINGTALK_MESSAGE_FILE_DOWNLOAD_URL, type BotMediaFile } from './botMedia';
 import type { FetchLike, MemberLookup } from './client';
 import type { DingtalkBotEngine, DingtalkRuntime } from './config';
@@ -648,7 +649,7 @@ describe('session memory and commands', () => {
         await w.turn(dm('hello'));
         w.advance(1_500);
         await w.turn(dm('/STATUS'));
-        expect(w.replies().pop()).toContain(`${ORIGIN}/session/sess-1`);
+        expect(w.replies().pop()).toContain(toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`));
         w.advance(1_500);
         await w.turn(dm('/new'));
         expect(w.replies().pop()).toContain('新的会话上下文');
@@ -719,7 +720,7 @@ describe('reading the answer', () => {
             w.emit(sessionId, turnEnd);
         });
         expect(order).toEqual(['subscribe', 'post']);
-        expect(w.replies()).toEqual([`Part one.\n\nPart two.\n\n[在 Yulor 中查看](${ORIGIN}/session/sess-1)`]);
+        expect(w.replies()).toEqual([`Part one.\n\nPart two.\n\n[在 Yulor 中查看](${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`)})`]);
         expect(w.observers.size).toBe(0);
         expect(w.calls.readersClosed).toBe(1);
         expect(w.live()).toHaveLength(0);
@@ -729,7 +730,7 @@ describe('reading the answer', () => {
             w.emit(sessionId, { role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'Codex says hi.' } } });
             w.emit(sessionId, { role: 'agent', content: { type: 'event', data: { type: 'ready' } } });
         });
-        expect(w.replies()[1]).toBe(`Codex says hi.\n\n[在 Yulor 中查看](${ORIGIN}/session/sess-1)`);
+        expect(w.replies()[1]).toBe(`Codex says hi.\n\n[在 Yulor 中查看](${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`)})`);
     });
 
     it('ends 1.2 s after the engine stops thinking, unless it resumes', async () => {
@@ -748,7 +749,7 @@ describe('reading the answer', () => {
             w.activity(sessionId, false);
             w.fireTimer(1_200);
         });
-        expect(w.replies()).toEqual([`Working on it.\n\nDone.\n\n[在 Yulor 中查看](${ORIGIN}/session/sess-1)`]);
+        expect(w.replies()).toEqual([`Working on it.\n\nDone.\n\n[在 Yulor 中查看](${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`)})`]);
         expect(w.live()).toHaveLength(0);
     });
 
@@ -761,7 +762,7 @@ describe('reading the answer', () => {
         });
         expect(w.replies()[0]).toContain('Started.');
         expect(w.replies()[0]).toContain('还在处理中');
-        expect(w.replies()[0]).toContain(`${ORIGIN}/session/sess-1`);
+        expect(w.replies()[0]).toContain(toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`));
         expect(w.bridge.activeTurns()).toBe(0);
 
         const silent = world();
@@ -795,7 +796,7 @@ describe('reading the answer', () => {
         expect(create[0].body).toMatchObject({ cardTemplateId: 'tpl-0001.schema', openSpaceId: 'dtv1.card//IM_ROBOT.staff001', cardData: { cardParamMap: { answer: '正在思考…' } } });
         const final = w.http.filter((call) => call.url === DINGTALK_CARD_STREAM_URL).pop()!;
         expect(final.method).toBe('PUT');
-        expect(final.body).toMatchObject({ key: 'answer', isFinalize: true, content: `Card answer.\n\n[在 Yulor 中查看](${ORIGIN}/session/sess-1)` });
+        expect(final.body).toMatchObject({ key: 'answer', isFinalize: true, content: `Card answer.\n\n[在 Yulor 中查看](${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`)})` });
         expect(w.replies()).toEqual([]);
 
         const refused = world({ runtime: { botCardTemplateId: 'tpl-0001.schema' }, dingtalk: { createStatus: 403 } });
@@ -804,7 +805,7 @@ describe('reading the answer', () => {
             refused.emit(sessionId, agentText('Markdown answer.'));
             refused.emit(sessionId, turnEnd);
         });
-        expect(refused.replies()).toEqual([`Markdown answer.\n\n[在 Yulor 中查看](${ORIGIN}/session/sess-1)`]);
+        expect(refused.replies()).toEqual([`Markdown answer.\n\n[在 Yulor 中查看](${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`)})`]);
     });
 });
 
@@ -1313,8 +1314,8 @@ describe('single chat: continuation framing, effort and its own commands', () =>
         await w.turn(dm('/switch'));
         const list = w.replies().pop() ?? '';
         expect(asked).toEqual([[sender.accountId, 9], [sender.accountId, 9]]);
-        expect(list).toContain(`(${ORIGIN}/session/sess-live) · 进行中 · Claude · 5 分钟前`);
-        expect(list).toContain(`[未命名会话](${ORIGIN}/session/sess-done) · 已休眠 · Antigravity · 3 小时前`);
+        expect(list).toContain(`(${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-live`)}) · 进行中 · Claude · 5 分钟前`);
+        expect(list).toContain(`[未命名会话](${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-done`)}) · 已休眠 · Antigravity · 3 小时前`);
         expect(list).toContain('- **0** 进入默认承接会话');
         expect(list).not.toContain('evil.example.test)');
         expect(list).not.toContain('sess-other');
@@ -1424,7 +1425,7 @@ describe('delivery: proactive single-chat messages and long answers', () => {
         const param = JSON.parse(w.proactive()[0].msgParam);
         expect(param.title).toBe('Yulor');
         expect(param.text).toContain('答案在此');
-        expect(param.text).toContain(`[在 Yulor 中查看](${ORIGIN}/session/sess-1)`);
+        expect(param.text).toContain(`[在 Yulor 中查看](${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`)})`);
     });
 
     it('does not use the robot message while the webhook works', async () => {
@@ -1446,8 +1447,9 @@ describe('delivery: proactive single-chat messages and long answers', () => {
         expect(all).toHaveLength(3);
         expect(all.every((chunk) => Array.from(chunk).length <= 12_000)).toBe(true);
         expect(all.slice(0, -1).every((chunk) => !chunk.includes('[在 Yulor 中查看]') && /x{990}$/.test(chunk))).toBe(true);
-        expect(all[2].endsWith(`[在 Yulor 中查看](${ORIGIN}/session/sess-1)`)).toBe(true);
-        expect(all.join('\n\n').replace(`\n\n[在 Yulor 中查看](${ORIGIN}/session/sess-1)`, '')).toBe(long);
+        const wrappedSessLink = `[在 Yulor 中查看](${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`)})`;
+        expect(all[2].endsWith(wrappedSessLink)).toBe(true);
+        expect(all.join('\n\n').replace(`\n\n${wrappedSessLink}`, '')).toBe(long);
         expect(w.proactive().every((call) => call.userIds.length === 1 && call.userIds[0] === 'staff001')).toBe(true);
 
         const huge = world();
@@ -1456,7 +1458,7 @@ describe('delivery: proactive single-chat messages and long answers', () => {
         expect(huge.replies().length + huge.proactive().length).toBe(4);
         const last = JSON.parse(huge.proactive()[2].msgParam).text as string;
         expect(last).toContain('已截断');
-        expect(last.endsWith(`[在 Yulor 中查看](${ORIGIN}/session/sess-1)`)).toBe(true);
+        expect(last.endsWith(wrappedSessLink)).toBe(true);
     });
 
     it('keeps a group at one message and never sends a robot message there, even when the reply fails', async () => {
@@ -1681,7 +1683,7 @@ describe('single chat: continuing a native session (v2.10.53)', () => {
         const w = chat();
         await w.turn(dm('/use 1'));
         expect(w.last()).toContain('已切换到「周报整理」（Claude）');
-        expect(w.last()).toContain(`${ORIGIN}/session/native-a`);
+        expect(w.last()).toContain(toDingtalkExternalLinkUrl(`${ORIGIN}/session/native-a`));
         expect(w.posted).toHaveLength(0);
         await w.turn(dm('继续'));
         expect(w.posted[0].sessionId).toBe('native-a');
@@ -1916,8 +1918,8 @@ describe('default landing session of a single chat (v2.10.53)', () => {
         w.advance(6_000);
         await w.turn(dm('/sessions'));
         // One line for the landing session, never a number as well.
-        expect(w.last()).toContain(`- **0** [继续默认承接会话](${ORIGIN}/session/sess-1) · 进行中 · Antigravity`);
-        expect(w.last().match(/session\/sess-1/g)).toHaveLength(1);
+        expect(w.last()).toContain(`- **0** [继续默认承接会话](${toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`)}) · 进行中 · Antigravity`);
+        expect(w.last().match(/session%2Fsess-1/g)).toHaveLength(1);
         await w.turn(dm('0'));
         expect(w.last()).toContain('已回到默认承接会话');
         await w.turn(dm('又回来了'));
@@ -2250,7 +2252,7 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         await w.turn(dm('问题'));
         await w.ask('/model carbon');
         const own = await w.ask('/status');
-        for (const part of [`${ORIGIN}/session/sess-1`, '默认承接', 'Antigravity', 'gemini-4-carbon（本会话指定）', 'medium（默认）']) expect(own).toContain(part);
+        for (const part of [toDingtalkExternalLinkUrl(`${ORIGIN}/session/sess-1`), '默认承接', 'Antigravity', 'gemini-4-carbon（本会话指定）', 'medium（默认）']) expect(own).toContain(part);
         await w.attachNative();
         const picked = await w.ask('/status');
         for (const part of ['续接', 'Claude', '会话自带设置（claude-opus-5-5）', '会话自带设置（high）']) expect(picked).toContain(part);
@@ -2297,7 +2299,7 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         expect(dmContent).toContain('**推荐能力**\n- 能力A：提速');
         expect(dmContent).toContain('> [交互式可视化面板已略，请在 Yulor 中查看]');
         expect(dmContent).not.toContain('<div>chart</div>');
-        expect(dmContent).toContain('/saved-files/11111111-1111-4111-8111-111111111111');
+        expect(dmContent).toContain(`[报告](${toDingtalkExternalLinkUrl('https://yulor.example.test/saved-files/11111111-1111-4111-8111-111111111111')})`);
 
         // Group chat must omit yulor-recommend completely and never push an empty streaming update.
         await w.turn(group('查一下'), (sessionId) => {

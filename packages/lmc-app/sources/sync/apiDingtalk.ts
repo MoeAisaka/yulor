@@ -1,5 +1,6 @@
 import { accountRequest } from './apiAccounts';
 import { getServerUrl } from './serverConfig';
+import { currentReturnPath, loginReturnPath } from '@/auth/returnPath';
 import { t } from '@/text';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
 
@@ -211,12 +212,6 @@ async function dingtalkRequest<T>(path: string, init?: RequestInit): Promise<T> 
     }
 }
 
-function currentReturnPath(): string {
-    if (typeof window === 'undefined') return '/';
-    const { pathname, search, hash } = window.location;
-    return `${pathname}${search}${hash}`.slice(0, 500) || '/';
-}
-
 /** DingTalk OAuth authorize endpoints are always HTTPS without embedded credentials. */
 export function isSafeDingtalkAuthorizeUrl(raw: unknown): raw is string {
     if (typeof raw !== 'string') return false;
@@ -250,7 +245,7 @@ export async function startDingtalkLogin(): Promise<void> {
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ returnPath: currentReturnPath() }),
+        body: JSON.stringify({ returnPath: loginReturnPath() }),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || !isSafeDingtalkAuthorizeUrl(body?.authorizeUrl)) {
@@ -341,6 +336,9 @@ export const dingtalkAdminRestore = (accountId: string) =>
     dingtalkRequest<{ accountId: string; enabled: true }>(`/v1/lmc/dingtalk/bindings/${encodeURIComponent(accountId)}/restore`, { method: 'POST' });
 export const dingtalkRunSync = () => dingtalkRequest<{ report: DingtalkSyncReport }>('/v1/lmc/dingtalk/sync', { method: 'POST' });
 
+/** Read in this page load. The router still has it and writes it back into the address when it moves on. */
+let told: string | null = null;
+
 /**
  * Reads and removes the `?dingtalk=<result>` marker the callback appends, once.
  * Returns null when absent. Never touches anything else in the URL.
@@ -353,6 +351,8 @@ export function consumeDingtalkResult(): string | null {
         if (!value) return null;
         url.searchParams.delete('dingtalk');
         window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+        if (value === told) return null;
+        told = value;
         return /^[a-z_]{1,32}$/.test(value) ? value : null;
     } catch {
         return null;

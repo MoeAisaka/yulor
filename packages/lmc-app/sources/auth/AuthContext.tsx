@@ -9,6 +9,7 @@ import { trackLogout } from '@/track';
 import { apiSocket } from '@/sync/apiSocket';
 import { broadcastAccountChange, watchAccountChanges } from './accountBroadcast';
 import { currentInvitation } from './invitation';
+import { forgetReturnPath } from './returnPath';
 import { isSafeExternalLogoutUrl } from '@/sync/apiOidc';
 
 interface AuthContextType {
@@ -25,6 +26,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     const [credentials, setCredentials] = useState<AuthCredentials | null>(initialCredentials);
     useEffect(() => watchAccountChanges(() => {
         apiSocket.disconnect();
+        forgetReturnPath();
         setCredentials(null); setIsAuthenticated(false); setCurrentAuth(null);
         window.location.replace('/');
     }), []);
@@ -53,6 +55,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         broadcastAccountChange();
         trackLogout();
         clearPersistence();
+        forgetReturnPath();
         await TokenStorage.removeCredentials();
         
         // Update React state to ensure UI consistency

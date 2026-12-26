@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BriefingIssue } from '@/sync/apiBriefings';
 import {
-    BRIEFING_IMAGE_MAX_BYTES, adoptionRate, briefingDownloadName, briefingForm, briefingFormInput, briefingImageProblem, clampPercent, composeBriefingAsk, filterIssues,
-    formatIssueNumber, highlightAsk, holdsSection, isBriefingsPath, isResourcesPath, issueMonths, loungeGreeting, mergeDraftInput, neighbourIssue, readerImageWidth, resolveLandingRoute, resolveLoungeExit, scrollProgress, segmentOffset, shelfIssues, staffAsk, staffOnDuty, turnDirection, wallColumns, zoomSettleScale,
+    adoptionRate, BRIEFING_IMAGE_MAX_BYTES, briefingAddress, briefingDownloadName, briefingForm, briefingFormInput, briefingImageProblem, clampPercent, composeBriefingAsk, filterIssues, formatIssueNumber, highlightAsk, holdsSection, isBriefingsPath, isResourcesPath, issueMonths, loungeGreeting, mergeDraftInput, neighbourIssue, readerImageWidth, resolveLandingRoute, resolveLoungeAskPrompts, resolveLoungeExit, scrollProgress, segmentOffset, shelfIssues, staffAsk, staffOnDuty, turnDirection, wallColumns, withLoungeFacts, zoomSettleScale,
 } from './briefingsViewModel';
 
 function issue(over: Partial<BriefingIssue> = {}): BriefingIssue {
@@ -80,6 +79,17 @@ describe('asking', () => {
         expect(composeBriefingAsk('Why?', about, false, 'Ada')).toBe('Why?\n\nContext: NO. 3 "Third issue", Week 3\n- Ada');
         expect(composeBriefingAsk(' Why? ', null, false)).toBe('Why?');
     });
+    it('names the documents behind the issue, and points to shared knowledge only where it can help', () => {
+        const about = issue({ linkedResources: [{ name: 'Audit \n of  May' }, { name: 'Plan' }] as any });
+        expect(composeBriefingAsk('Why?', about, false)).toBe('Why?\n\nContext: NO. 3 "Third issue", Week 3\nSource documents (resource center): "Audit of May", "Plan"\nIf you can search the team\'s shared knowledge (nmem), take related entries into account.');
+        expect(composeBriefingAsk('Why?', about, true)).toContain('关联原件（资源中心）：《Audit of May》《Plan》\n如能检索团队共享知识（nmem）');
+        expect(composeBriefingAsk('Why?', issue(), false, undefined, true)).toMatch(/Week 3\nIf you can search/);
+        expect(composeBriefingAsk('Why?', issue({ linkedResources: [] }), false)).not.toMatch(/nmem|Source/);
+        expect(composeBriefingAsk('Why?', null, false, undefined, true)).toBe('Why?');
+    });
+    it('has an address to send', () => {
+        expect(briefingAddress('https://example.com/', 'a b')).toBe('https://example.com/briefings/a%20b');
+    });
     it('uses the editor\'s own question when there is one', () => {
         expect(staffAsk({ ...member, askPrompt: 'What failed?' }, false).question).toBe('What failed?');
         expect(staffAsk(member, false)).toEqual({ question: 'What has Ada been working on, and what needs my attention?', about: 'Ada (Tester): Checks pages, 10 runs' });
@@ -99,7 +109,7 @@ describe('publisher', () => {
         const result = briefingFormInput(briefingForm(source), 'published');
         expect(result).toEqual({ input: {
             id: 'issue-3', issueNumber: '3', periodLabel: 'Week 3', title: 'Third issue', subtitle: '', kicker: '', editionTag: '', status: 'published', coverImageFile: 'c.png', fullImageFile: null,
-            kpis: [{ label: 'Runs', value: '1' }], askPrompts: ['One', 'Two'], productionLine: null, digitalStaff: [staff], highlights: [], adoption: null,
+            kpis: [{ label: 'Runs', value: '1' }], askPrompts: ['One', 'Two'], audience: 'all', linkedResourceIds: [], productionLine: null, digitalStaff: [staff], highlights: [], adoption: null,
         } });
     });
     it('says what is missing', () => {
@@ -112,6 +122,14 @@ describe('publisher', () => {
     it('drops empty rows and lines', () => {
         const result = briefingFormInput({ ...briefingForm(issue()), kpis: [{ label: '', value: '' }], askPrompts: '\n One \n\n' }, 'draft');
         expect('input' in result && [result.input.kpis, result.input.askPrompts, result.input.status]).toEqual([[], ['One'], 'draft']);
+    });
+    it('keeps who may read it and what it is based on, each document once and twelve at most', () => {
+        const linked = Array.from({ length: 14 }, (_, index) => `r${index}`);
+        const form = briefingForm(issue({ audience: 'executives', linkedResourceIds: ['a', 'b'] }));
+        expect([form.audience, form.linkedResourceIds]).toEqual(['executives', ['a', 'b']]);
+        const result = briefingFormInput({ ...form, linkedResourceIds: ['r0', ...linked] }, 'draft');
+        expect('input' in result && [result.input.audience, result.input.linkedResourceIds]).toEqual(['executives', linked.slice(0, 12)]);
+        expect(briefingForm(null).audience).toBe('all');
     });
     it('takes the pictures the server takes', () => {
         expect(briefingImageProblem({ type: 'image/webp', size: BRIEFING_IMAGE_MAX_BYTES })).toBeNull();
@@ -175,5 +193,30 @@ describe('leaving the lounge', () => {
         expect(leave(['briefings/index'], shut, locks)).toEqual({ kind: 'new' });
         expect(leave(['briefings/index'], shut, { ...locks, lockedUnlocked: true })).toEqual({ kind: 'session', sessionId: 'locked' });
         expect(leave(['new/index', ['session/[id]', 'locked'], ['session/[id]', 'gone'], 'briefings/index'], shut, locks)).toEqual({ kind: 'back', count: 3 });
+    });
+});
+
+describe('the questions under the ask box', () => {
+    const words = { pending: 'Pending?', issue: 'Issue?', knowledge: 'Knowledge?', staff: 'Staff?', week: 'Week?', followUp: 'Follow up?', risks: 'Risks?', meeting: 'Meeting?' };
+    const ask = (askPrompts: string[] | null, over: object = {}) => resolveLoungeAskPrompts({ latest: askPrompts && { askPrompts }, pendingReviewCount: 0, hasSharedKnowledge: false, hasDigitalStaff: false, words, ...over });
+    const texts = (prompts: ReturnType<typeof ask>) => prompts.map((prompt) => prompt.text);
+
+    it('are never fewer than four, even in an empty room', () => {
+        expect(texts(ask(null))).toEqual(['Week?', 'Follow up?', 'Risks?', 'Meeting?']);
+        expect(texts(ask([]))).toEqual(['Issue?', 'Week?', 'Follow up?', 'Risks?']);
+    });
+    it('begin with the issue\'s own, each once', () => {
+        expect(ask([' One? ', 'one？', '', 'Two?'])).toEqual([{ kind: 'printed', text: 'One?' }, { kind: 'printed', text: 'Two?' }, { kind: 'issue', text: 'Issue?' }, { kind: 'week', text: 'Week?' }]);
+        expect(texts(ask(['1', '2', '3', '4', '5', '6'], { pendingReviewCount: 3 }))).toEqual(['1', '2', '3', '4', '5', '6']);
+        expect(texts(ask(['week']))).toEqual(['week', 'Issue?', 'Follow up?', 'Risks?']);
+    });
+    it('are about what the room has today', () => {
+        expect(texts(ask([], { pendingReviewCount: 2, hasSharedKnowledge: true, hasDigitalStaff: true }))).toEqual(['Pending?', 'Issue?', 'Knowledge?', 'Staff?']);
+        expect(texts(ask(null, { hasDigitalStaff: true }))).toEqual(['Staff?', 'Week?', 'Follow up?', 'Risks?']);
+    });
+    it('take the facts along, within bounds', () => {
+        expect(withLoungeFacts('Q', 'Facts', [' a\n b ', ''])).toBe('Q\n\nFacts\n- a b');
+        expect(withLoungeFacts('Q', 'Facts', [])).toBe('Q');
+        expect(withLoungeFacts('Q', 'Facts', Array(20).fill('x')).split('\n')).toHaveLength(11);
     });
 });

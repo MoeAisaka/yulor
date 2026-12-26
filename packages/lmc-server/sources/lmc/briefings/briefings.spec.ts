@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { memberPolicyStore, resolveEffectiveMemberPolicy } from '../access/memberPolicies';
 import { resolveBriefingAssetPath, resolveBriefingAssetsDir } from './assets';
-import { registerBriefingRoutes } from './routes';
+import { registerBriefingRoutes, type BriefingDmTarget } from './routes';
+import { toDingtalkExternalLinkUrl } from '../access/dingtalk/forwardFormat';
+import type { ClientNativeResource } from '../resourceHub/nativeStore';
 
 const PNG_1X1_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const PNG_ALT_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAQAAAD415+qAAAAEklEQVR42mP8z8AARAwMjDAGAAtWAQEXY/2sAAAAAElFTkSuQmCC';
@@ -280,5 +282,363 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
         });
         expect(res.statusCode).toBe(500);
         expect(res.json().code).toBe('briefing_store_corrupt');
+    });
+
+    it('supports all-member issue landing pages, executive-only audience isolation, ACL-filtered linkedResources, and DM-only briefing push', async () => {
+        const sentDms: Array<{ userId: string; title: string; text: string }> = [];
+        const uploadedImages: Array<{ fileName: string; mimeType: string; byteLength: number }> = [];
+        const audits: Array<{ actorId: string; targetId: string; action: string; after?: Record<string, unknown> }> = [];
+        const targets: BriefingDmTarget[] = [
+            { accountId: 'admin1', displayName: '管理员', department: '产研', dingtalkUserId: 'staff-admin1', isExecutive: true },
+            { accountId: 'exec1', displayName: '高管一号', department: '管理层', dingtalkUserId: 'staff-exec1', isExecutive: true },
+            { accountId: 'member1', displayName: '普通成员', department: '运营部', dingtalkUserId: 'staff-member1', isExecutive: false },
+        ];
+        const fakeResource = (id: string, name: string): ClientNativeResource => ({
+            id,
+            kind: 'hosted_html',
+            name,
+            project: '周报',
+            type: '分析报告',
+            description: '原件摘要',
+            background: '',
+            conclusion: '核心结论一句话',
+            provenance: '',
+            ownerName: '管理员',
+            audiences: [],
+            url: `/resources/${id}`,
+            previewPath: `/v1/lmc/resource-hub/native/resources/${id}/preview`,
+            hosted: true,
+            filename: `${id}.html`,
+            size: 1024,
+            source: 'native',
+            createdBy: 'admin1',
+            createdByName: '管理员',
+            createdAt: 1,
+            updatedAt: 2,
+            editRevision: 'rev-1',
+            archived: false,
+            submittedToExecutive: false,
+            pinnedGlobally: false,
+            restricted: false,
+            canDownload: true,
+            canEdit: false,
+            canDelete: false,
+            canExecutiveControl: false,
+            favorite: false,
+            executivePinned: false,
+            likedByMe: false,
+            likeCount: 0,
+            readByMe: false,
+            lastReadAt: null,
+            viewCount: 0,
+            topicIds: [],
+        });
+
+        const app = Fastify({ logger: false });
+        registerBriefingRoutes(app, {
+            origin: 'https://yulor.example.test',
+            verifyToken: async (token) => {
+                if (token.startsWith('session:')) return { userId: token.slice(8), kind: 'session', extras: { runtimeScope: 'session' } };
+                if (accounts[token]) return { userId: token, kind: 'web' };
+                return null;
+            },
+            loadAccountRole: async (userId) => accounts[userId] ?? null,
+            isExecutiveBriefingEnabled: (accountId) => memberPolicyStore.getExecutiveBriefing(accountId),
+            listMemberNames: async () => Object.fromEntries(Object.values(accounts).map((a) => [a.id, a.name])),
+            resolveLinkedResources: async (ids, viewer) => {
+                const out: ClientNativeResource[] = [];
+                for (const rid of ids) {
+                    if (rid === 'res-public') out.push(fakeResource('res-public', '全员原件'));
+                    if (rid === 'res-exec-secret' && viewer.isExecutive) out.push(fakeResource('res-exec-secret', '高管密件'));
+                }
+                return out;
+            },
+            dingtalkDm: {
+                isAvailable: () => true,
+                listTargets: async () => targets,
+                uploadImage: async (img) => {
+                    uploadedImages.push({ fileName: img.fileName, mimeType: img.mimeType, byteLength: img.bytes.byteLength });
+                    return { ok: true, mediaId: '@lALP_BRF_COVER' };
+                },
+                sendMarkdown: async (msg) => {
+                    // Simulate sendProactiveDmMessage wrapping links with pc_slide=false
+                    const wrappedText = msg.text.replace(
+                        /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
+                        (_m, label: string, url: string) => `[${label}](${toDingtalkExternalLinkUrl(url)})`,
+                    );
+                    sentDms.push({ ...msg, text: wrappedText });
+                    return { ok: true };
+                },
+            },
+            audit: async (entry) => { audits.push(entry); },
+        });
+
+        const upAll = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/assets',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { dataUrl: `data:image/png;base64,${PNG_1X1_BASE64}` },
+        });
+        const fileAll = upAll.json().filename as string;
+
+        const upExec = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/assets',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { dataUrl: `data:image/png;base64,${PNG_ALT_BASE64}` },
+        });
+        const fileExec = upExec.json().filename as string;
+
+        // 1. Create an all-member issue (default audience='all') with linkedResourceIds
+        const cAll = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/issues',
+            headers: { authorization: 'Bearer admin1' },
+            payload: {
+                id: 'issue-all-1',
+                issueNumber: 'NO. 60',
+                periodLabel: '2026.12.26',
+                title: '全员周报测试',
+                status: 'published',
+                fullImageFile: fileAll,
+                kpis: [{ label: '效率提升', value: '35', unit: '%' }],
+                linkedResourceIds: ['res-public', 'res-exec-secret', 'res-public'],
+            },
+        });
+        expect(cAll.statusCode).toBe(201);
+        expect(cAll.json().issue.audience).toBe('all');
+        expect(cAll.json().issue.linkedResourceIds).toEqual(['res-public', 'res-exec-secret']);
+
+        // 2. Create an executive-only published issue
+        const cExec = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/issues',
+            headers: { authorization: 'Bearer admin1' },
+            payload: {
+                id: 'issue-exec-1',
+                issueNumber: 'NO. 61',
+                periodLabel: '2026.12.26',
+                title: '高管内参',
+                status: 'published',
+                audience: 'executives',
+                fullImageFile: fileExec,
+            },
+        });
+        expect(cExec.statusCode).toBe(201);
+        expect(cExec.json().issue.audience).toBe('executives');
+
+        // PATCH title without audience preserves audience='executives'
+        const pExec = await app.inject({
+            method: 'PATCH',
+            url: '/v1/lmc/briefings/admin/issues/issue-exec-1',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { title: '高管内参修订' },
+        });
+        expect(pExec.statusCode).toBe(200);
+        expect(pExec.json().issue.audience).toBe('executives');
+
+        // 3. Regular member CAN open /issues/issue-all-1, fetch its asset, mark read, and ONLY sees res-public (P2-2: linkedResourceIds filtered too!)
+        const memberReadAll = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/briefings/issues/issue-all-1',
+            headers: { authorization: 'Bearer member1' },
+        });
+        expect(memberReadAll.statusCode).toBe(200);
+        expect(memberReadAll.json().canViewLounge).toBe(false);
+        expect(memberReadAll.json().issue.readers).toBeUndefined();
+        expect(memberReadAll.json().issue.linkedResourceIds).toEqual(['res-public']);
+        expect(memberReadAll.json().issue.linkedResources.map((r: ClientNativeResource) => r.id)).toEqual(['res-public']);
+
+        // P2-1: Legacy pre-v2.10.172 stored issue without `audience` stays executive-only on upgrade
+        writeFileSync(
+            join(tempDir, 'lmc-briefings.json'),
+            JSON.stringify({
+                version: 1,
+                issues: [
+                    {
+                        id: 'issue-legacy-52',
+                        issueNumber: 'NO. 52',
+                        periodLabel: '2026.12.25',
+                        title: '历史高管简报',
+                        status: 'published',
+                        fullImageFile: fileExec,
+                        kpis: [],
+                        digitalStaff: [],
+                        highlights: [],
+                        askPrompts: [],
+                        publishedAt: 1000,
+                        createdAt: 1000,
+                        updatedAt: 1000,
+                        createdBy: 'admin1',
+                        readBy: {},
+                    },
+                ],
+            }),
+            'utf8',
+        );
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/briefings/issues/issue-legacy-52', headers: { authorization: 'Bearer member1' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: `/v1/lmc/briefings/assets/${fileExec}`, headers: { authorization: 'Bearer member1' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/briefings/issues/issue-legacy-52', headers: { authorization: 'Bearer exec1' } })).statusCode).toBe(200);
+
+        // Restore issue-all-1 & issue-exec-1 for remaining assertions
+        await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/issues',
+            headers: { authorization: 'Bearer admin1' },
+            payload: {
+                id: 'issue-all-1',
+                issueNumber: 'NO. 60',
+                periodLabel: '2026.12.26',
+                title: '全员周报测试',
+                status: 'published',
+                fullImageFile: fileAll,
+                kpis: [{ label: '效率**提升', value: '35', unit: '%' }],
+                linkedResourceIds: ['res-public', 'res-exec-secret'],
+            },
+        });
+        await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/issues',
+            headers: { authorization: 'Bearer admin1' },
+            payload: {
+                id: 'issue-exec-1',
+                issueNumber: 'NO. 61',
+                periodLabel: '2026.12.26',
+                title: '高管内参修订',
+                status: 'published',
+                audience: 'executives',
+                fullImageFile: fileExec,
+            },
+        });
+
+        expect((await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/briefings/assets/${fileAll}`,
+            headers: { authorization: 'Bearer member1' },
+        })).statusCode).toBe(200);
+
+        const memberMarkRead = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/issues/issue-all-1/read',
+            headers: { authorization: 'Bearer member1' },
+        });
+        expect(memberMarkRead.statusCode).toBe(200);
+        expect(memberMarkRead.json().unreadCount).toBe(0);
+
+        // 4. Regular member CANNOT access /overview, /issues/issue-exec-1, or exec-only asset; session token rejected 403
+        //    Regular member CAN list published `audience === 'all'` issues via /public-issues for Resource Center
+        const publicList = await app.inject({ method: 'GET', url: '/v1/lmc/briefings/public-issues', headers: { authorization: 'Bearer member1' } });
+        expect(publicList.statusCode).toBe(200);
+        expect(publicList.json().canViewLounge).toBe(false);
+        expect(publicList.json().issues.map((x: { id: string }) => x.id)).toEqual(['issue-all-1']);
+        expect(publicList.json().issues[0].readers).toBeUndefined();
+        expect(publicList.json().issues[0].linkedResourceIds).toEqual([]);
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/briefings/public-issues', headers: { authorization: 'Bearer session:member1' } })).statusCode).toBe(403);
+
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/briefings/overview', headers: { authorization: 'Bearer member1' } })).statusCode).toBe(403);
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/briefings/issues/issue-exec-1', headers: { authorization: 'Bearer member1' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: `/v1/lmc/briefings/assets/${fileExec}`, headers: { authorization: 'Bearer member1' } })).statusCode).toBe(404);
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/briefings/issues/issue-all-1', headers: { authorization: 'Bearer session:member1' } })).statusCode).toBe(403);
+
+        // Executive sees BOTH linkedResources on issue-all-1 and can read issue-exec-1
+        const execReadAll = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/briefings/issues/issue-all-1',
+            headers: { authorization: 'Bearer exec1' },
+        });
+        expect(execReadAll.json().issue.linkedResources.map((r: ClientNativeResource) => r.id)).toEqual(['res-public', 'res-exec-secret']);
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/briefings/issues/issue-exec-1', headers: { authorization: 'Bearer exec1' } })).statusCode).toBe(200);
+
+        // 5. Admin DM targets never leak raw dingtalkUserId; non-admin gets 403
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/briefings/admin/dm-targets', headers: { authorization: 'Bearer exec1' } })).statusCode).toBe(403);
+        const dmTargetsRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/briefings/admin/dm-targets',
+            headers: { authorization: 'Bearer admin1' },
+        });
+        expect(dmTargetsRes.statusCode).toBe(200);
+        expect(JSON.stringify(dmTargetsRes.json())).not.toContain('staff-');
+        expect(dmTargetsRes.json().colleagues).toHaveLength(3);
+
+        // 6. Send all-member issue via private DM -> uploads cover ONCE, delivers 1 single combined图文 card per recipient with pc_slide=false link
+        const dmAllRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/issues/issue-all-1/send-dm',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { recipientAccountIds: ['exec1', 'member1', 'member1'], note: '本周周报请查收' },
+        });
+        expect(dmAllRes.statusCode).toBe(200);
+        expect(dmAllRes.json()).toMatchObject({ ok: true, coverEmbedded: true, sentCount: 2, failedCount: 0 });
+        expect(uploadedImages).toHaveLength(1);
+        expect(sentDms).toHaveLength(2);
+        expect(sentDms[0].text).toContain('![全员周报测试](@lALP_BRF_COVER)');
+        expect(sentDms[0].text).toContain('本周周报请查收');
+        expect(sentDms[0].text).toContain(toDingtalkExternalLinkUrl('https://yulor.example.test/briefings/issue-all-1'));
+        expect(audits.at(-1)).toMatchObject({ action: 'briefing.send_dm', targetId: 'issue-all-1' });
+
+        // 7. Sending executive-only issue blocks non-executive recipient while delivering to executive
+        const dmExecRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/issues/issue-exec-1/send-dm',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { recipientAccountIds: ['exec1', 'member1'], includeCover: false },
+        });
+        expect(dmExecRes.statusCode).toBe(200);
+        expect(dmExecRes.json()).toMatchObject({ sentCount: 1, failedCount: 1, coverEmbedded: false });
+        const failedRow = dmExecRes.json().results.find((r: { accountId: string }) => r.accountId === 'member1');
+        expect(failedRow.errorCode).toBe('recipient_not_executive');
+
+        // P3-4: When all recipients are ineligible, do NOT waste a DingTalk cover upload
+        const uploadsBeforeBlocked = uploadedImages.length;
+        const allBlockedRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/issues/issue-exec-1/send-dm',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { recipientAccountIds: ['member1'], includeCover: true },
+        });
+        expect(allBlockedRes.statusCode).toBe(200);
+        expect(allBlockedRes.json()).toMatchObject({ sentCount: 0, failedCount: 1, coverEmbedded: false });
+        expect(uploadedImages.length).toBe(uploadsBeforeBlocked);
+
+        // 8. Admin ambient backdrop setting: executive & admin can load, regular member gets 404, GC cleans old unused file
+        const upBackdrop = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/assets',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { dataUrl: `data:image/png;base64,${Buffer.concat([Buffer.from(PNG_1X1_BASE64, 'base64'), Buffer.from('bg1')]).toString('base64')}` },
+        });
+        expect(upBackdrop.statusCode).toBe(200);
+        const bgFile = upBackdrop.json().filename as string;
+
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/briefings/admin/settings',
+            headers: { authorization: 'Bearer exec1' },
+            payload: { backdrop: { imageFile: bgFile, opacity: 0.14, blurPx: 20 } },
+        })).statusCode).toBe(403);
+
+        const setBg = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/briefings/admin/settings',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { backdrop: { imageFile: bgFile, opacity: 0.14, blurPx: 20 } },
+        });
+        expect(setBg.statusCode).toBe(200);
+        expect(setBg.json().backdrop).toMatchObject({ imageFile: bgFile, opacity: 0.14, blurPx: 20 });
+
+        const execOvWithBg = await app.inject({ method: 'GET', url: '/v1/lmc/briefings/overview', headers: { authorization: 'Bearer exec1' } });
+        expect(execOvWithBg.json().backdrop?.imageFile).toBe(bgFile);
+        expect((await app.inject({ method: 'GET', url: `/v1/lmc/briefings/assets/${bgFile}`, headers: { authorization: 'Bearer exec1' } })).statusCode).toBe(200);
+        expect((await app.inject({ method: 'GET', url: `/v1/lmc/briefings/assets/${bgFile}`, headers: { authorization: 'Bearer member1' } })).statusCode).toBe(404);
+
+        const clearBg = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/briefings/admin/settings',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { backdrop: null },
+        });
+        expect(clearBg.statusCode).toBe(200);
+        expect(clearBg.json().backdrop).toBeNull();
+        expect(existsSync(resolveBriefingAssetPath(bgFile)!)).toBe(false);
     });
 });

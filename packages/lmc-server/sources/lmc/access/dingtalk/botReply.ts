@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { DINGTALK_API_BASE, DINGTALK_OAPI_BASE, type FetchLike } from './client';
+import { wrapDingtalkExternalLinks } from './forwardFormat';
 
 export const DINGTALK_CARD_CREATE_URL = `${DINGTALK_API_BASE}/v1.0/card/instances/createAndDeliver`;
 export const DINGTALK_CARD_STREAM_URL = `${DINGTALK_API_BASE}/v1.0/card/streaming`;
@@ -74,7 +75,15 @@ export function splitBotReplyChunks(text: string, suffix = '', maxChars = BOT_RE
         const floor = Math.floor(window.length / 2);
         const paragraph = window.lastIndexOf('\n\n');
         const line = window.lastIndexOf('\n');
-        const cutAt = paragraph >= floor ? paragraph : line >= floor ? line : -1;
+        let cutAt = paragraph >= floor ? paragraph : line >= floor ? line : -1;
+        // Never slice through the middle of a `[label](url)` link or between `!` and `[` on a mid-line fallback cut.
+        if (cutAt < 0) {
+            const lastOpen = window.lastIndexOf('[');
+            const lastClose = window.lastIndexOf(')');
+            if (lastOpen >= Math.floor(floor / 2) && lastOpen > lastClose) {
+                cutAt = lastOpen > 0 && window[lastOpen - 1] === '!' ? lastOpen - 1 : lastOpen;
+            }
+        }
         const head = cutAt >= 0 ? window.slice(0, cutAt) : window;
         chunks.push(head.trimEnd());
         rest = Array.from(rest.join('').slice(head.length).trimStart());
@@ -118,12 +127,14 @@ export async function replyViaSessionWebhook(deps: { fetch: FetchLike; timeoutMs
     text: string;
     isGroup: boolean;
     senderStaffId?: string | null;
+    wrapLinks?: boolean;
 }): Promise<boolean> {
     const url = validateDingtalkWebhookUrl(input.sessionWebhook);
     if (!url) return false;
+    const finalText = input.wrapLinks === false ? input.text : wrapDingtalkExternalLinks(input.text);
     const result = await postJson(deps.fetch, url, 'POST', {
         msgtype: 'markdown',
-        markdown: { title: input.title, text: input.text },
+        markdown: { title: input.title, text: finalText },
         ...(input.isGroup && input.senderStaffId ? { at: { atUserIds: [input.senderStaffId] } } : {}),
     }, {}, deps.timeoutMs ?? 8_000);
     if (!result || result.status !== 200) return false;
@@ -266,6 +277,7 @@ export async function sendProactiveDmMessage(
         userId: string;
         msgKey: DingtalkSendMsgKey;
         msgParam: Record<string, string>;
+        wrapLinks?: boolean;
     },
 ): Promise<DingtalkSendResult> {
     if (!input.robotCode || !input.userId) return { ok: false, stage: 'invalid', code: 'missing_target' };
@@ -276,11 +288,14 @@ export async function sendProactiveDmMessage(
         deps.onFailure?.({ stage: 'token' });
         return { ok: false, stage: 'token' };
     }
+    const msgParam = input.wrapLinks !== false && input.msgKey === 'sampleMarkdown' && typeof input.msgParam.text === 'string'
+        ? { ...input.msgParam, text: wrapDingtalkExternalLinks(input.msgParam.text) }
+        : input.msgParam;
     const result = await postJson(deps.fetch, DINGTALK_PROACTIVE_DM_URL, 'POST', {
         robotCode: input.robotCode,
         userIds: [input.userId],
         msgKey: input.msgKey,
-        msgParam: JSON.stringify(input.msgParam),
+        msgParam: JSON.stringify(msgParam),
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
     const parsed = parseDingtalkSendResponse(result, { checkDmStaffLists: true });
     if (!parsed.ok && parsed.stage !== 'invalid') {
@@ -306,6 +321,7 @@ export async function sendProactiveGroupMessage(
         openConversationId: string;
         msgKey: DingtalkSendMsgKey;
         msgParam: Record<string, string>;
+        wrapLinks?: boolean;
     },
 ): Promise<DingtalkSendResult> {
     if (!input.robotCode || !input.openConversationId) return { ok: false, stage: 'invalid', code: 'missing_target' };
@@ -316,11 +332,14 @@ export async function sendProactiveGroupMessage(
         deps.onFailure?.({ stage: 'token' });
         return { ok: false, stage: 'token' };
     }
+    const msgParam = input.wrapLinks !== false && input.msgKey === 'sampleMarkdown' && typeof input.msgParam.text === 'string'
+        ? { ...input.msgParam, text: wrapDingtalkExternalLinks(input.msgParam.text) }
+        : input.msgParam;
     const result = await postJson(deps.fetch, DINGTALK_GROUP_SEND_URL, 'POST', {
         robotCode: input.robotCode,
         openConversationId: input.openConversationId,
         msgKey: input.msgKey,
-        msgParam: JSON.stringify(input.msgParam),
+        msgParam: JSON.stringify(msgParam),
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
     const parsed = parseDingtalkSendResponse(result, { checkDmStaffLists: true });
     if (!parsed.ok && parsed.stage !== 'invalid') {
@@ -350,6 +369,7 @@ export async function sendProactiveDmMarkdown(
         userId: string;
         title: string;
         text: string;
+        wrapLinks?: boolean;
     },
 ): Promise<boolean> {
     const result = await sendProactiveDmMessage(deps, {
@@ -357,6 +377,7 @@ export async function sendProactiveDmMarkdown(
         userId: input.userId,
         msgKey: 'sampleMarkdown',
         msgParam: { title: input.title, text: input.text },
+        wrapLinks: input.wrapLinks,
     });
     return result.ok;
 }
@@ -390,7 +411,7 @@ export async function createAndDeliverAiCard(deps: { fetch: FetchLike; getAppTok
             cardParamMap: {
                 ...(input.extraParams ?? {}),
                 ...(input.target.isGroup ? { dmBar: '0' } : {}),
-                [input.contentKey]: input.initialText,
+                [input.contentKey]: wrapDingtalkExternalLinks(input.initialText, { streaming: true }),
             },
         },
         callbackType: 'STREAM',
@@ -428,10 +449,13 @@ export async function createAndDeliverInteractiveCard(deps: { fetch: FetchLike; 
         return null;
     }
     const outTrackId = input.outTrackId ?? randomUUID();
+    const cardParamMap = typeof input.cardParamMap.body === 'string'
+        ? { ...input.cardParamMap, body: wrapDingtalkExternalLinks(input.cardParamMap.body) }
+        : input.cardParamMap;
     const result = await postJson(deps.fetch, DINGTALK_CARD_CREATE_URL, 'POST', {
         cardTemplateId: input.cardTemplateId,
         outTrackId,
-        cardData: { cardParamMap: input.cardParamMap },
+        cardData: { cardParamMap },
         callbackType: 'STREAM',
         userIdType: 1,
         openSpaceId: `dtv1.card//IM_ROBOT.${input.target.senderStaffId}`,
@@ -452,10 +476,13 @@ export async function updateInteractiveCard(deps: { fetch: FetchLike; getAppToke
     } catch {
         return false;
     }
+    const cardParamMap = typeof input.cardParamMap.body === 'string'
+        ? { ...input.cardParamMap, body: wrapDingtalkExternalLinks(input.cardParamMap.body) }
+        : input.cardParamMap;
     const result = await postJson(deps.fetch, DINGTALK_CARD_UPDATE_URL, 'PUT', {
         outTrackId: input.outTrackId,
         userIdType: 1,
-        cardData: { cardParamMap: input.cardParamMap },
+        cardData: { cardParamMap },
         cardUpdateOptions: { updateCardDataByKey: true },
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
     return Boolean(result && result.status === 200);
@@ -468,6 +495,7 @@ export async function streamAiCard(deps: { fetch: FetchLike; getAppToken: () => 
     content: string;
     isFinalize: boolean;
     isError?: boolean;
+    wrapLinks?: boolean;
 }): Promise<boolean> {
     let token: string;
     try {
@@ -475,11 +503,14 @@ export async function streamAiCard(deps: { fetch: FetchLike; getAppToken: () => 
     } catch {
         return false;
     }
+    const content = input.wrapLinks === false
+        ? input.content
+        : wrapDingtalkExternalLinks(input.content, { streaming: !input.isFinalize });
     const result = await postJson(deps.fetch, DINGTALK_CARD_STREAM_URL, 'PUT', {
         outTrackId: input.outTrackId,
         guid: randomUUID(),
         key: input.contentKey,
-        content: input.content,
+        content,
         isFull: true,
         isFinalize: input.isFinalize,
         isError: input.isError === true,
@@ -539,7 +570,20 @@ export function createBotReplySession(deps: {
     /** Card writes run one after another so an older text can never overwrite a newer one. */
     let chain: Promise<void> = Promise.resolve();
 
-    const bound = (text: string) => boundBotReplyText(text, input.suffix ?? '');
+    const wrappedSuffix = input.suffix ? wrapDingtalkExternalLinks(input.suffix) : '';
+    const suffixReserve = wrappedSuffix ? Array.from(wrappedSuffix).length + 2 : 0;
+    const boundOneMessage = (rawText: string, streaming: boolean): string => {
+        const wrapped = wrapDingtalkExternalLinks(rawText, { streaming });
+        // If wrapping links would force truncation while raw text fits intact, keep raw text (suffix stays wrapped).
+        if (
+            Array.from(wrapped.trim()).length + suffixReserve > BOT_REPLY_MAX_CHARS
+            && Array.from(rawText.trim()).length + suffixReserve <= BOT_REPLY_MAX_CHARS
+        ) {
+            return boundBotReplyText(rawText, wrappedSuffix);
+        }
+        return boundBotReplyText(wrapped, wrappedSuffix);
+    };
+    const boundStream = (rawText: string) => boundOneMessage(rawText, true);
 
     function degradeToMarkdown(): void {
         mode = 'markdown';
@@ -551,15 +595,17 @@ export function createBotReplySession(deps: {
     function pushPending(): void {
         timer = null;
         if (finished || mode !== 'card' || pendingText === null || !outTrackId) return;
-        const text = pendingText;
+        const raw = pendingText;
         pendingText = null;
+        // Wrap links AFTER throttling so intermediate progress events dropped by the throttle cost zero CPU.
+        const text = boundStream(raw);
         if (text === lastSentText) return;
         lastSentText = text;
         lastSentAt = now();
         const trackId = outTrackId;
         chain = chain.then(async () => {
             if (finished || mode !== 'card') return;
-            const ok = await streamAiCard(card, { outTrackId: trackId, contentKey: input.cardContentKey, content: text, isFinalize: false });
+            const ok = await streamAiCard(card, { outTrackId: trackId, contentKey: input.cardContentKey, content: text, isFinalize: false, wrapLinks: false });
             if (!ok) degradeToMarkdown();
         });
     }
@@ -586,7 +632,7 @@ export function createBotReplySession(deps: {
         /** Text so far. Card mode only; the Markdown channel cannot edit a sent message. */
         update(text: string): void {
             if (finished || closing || mode !== 'card') return;
-            pendingText = bound(text);
+            pendingText = text;
             if (timer !== null) return;
             const wait = Math.max(0, throttleMs - (now() - lastSentAt));
             if (wait === 0) pushPending();
@@ -608,21 +654,35 @@ export function createBotReplySession(deps: {
             pendingText = null;
             await chain.catch(() => {});
             finished = true;
-            const chunks = input.isGroup ? [bound(finalText)] : splitBotReplyChunks(finalText, input.suffix ?? '');
-            const text = chunks[0] ?? bound(finalText);
+            const wrappedFinal = wrapDingtalkExternalLinks(finalText, { streaming: false });
+            let chunks: string[];
+            if (input.isGroup) {
+                chunks = [boundOneMessage(finalText, false)];
+            } else {
+                const wrappedChunks = splitBotReplyChunks(wrappedFinal, wrappedSuffix);
+                const wrappedTruncated = wrappedChunks.some((c) => c.includes(TRUNCATION_NOTE));
+                if (wrappedTruncated) {
+                    const rawChunks = splitBotReplyChunks(finalText, wrappedSuffix);
+                    chunks = rawChunks.some((c) => c.includes(TRUNCATION_NOTE)) ? wrappedChunks : rawChunks;
+                } else {
+                    chunks = wrappedChunks;
+                }
+            }
+            const text = chunks[0] ?? boundOneMessage(finalText, false);
             const proactive = (chunk: string) => input.isGroup
                 ? Promise.resolve(false)
-                : sendProactiveDmMarkdown(card, { robotCode: input.robotCode, userId: input.senderStaffId, title: input.title, text: chunk });
+                : sendProactiveDmMarkdown(card, { robotCode: input.robotCode, userId: input.senderStaffId, title: input.title, text: chunk, wrapLinks: false });
             const viaWebhook = (chunk: string) => replyViaSessionWebhook({ fetch: deps.fetch, timeoutMs: deps.timeoutMs }, {
                 sessionWebhook: input.sessionWebhook,
                 title: input.title,
                 text: chunk,
                 isGroup: input.isGroup,
                 senderStaffId: input.senderStaffId,
+                wrapLinks: false,
             });
             let channel: 'card' | 'markdown' | 'proactive' | null = null;
             if (mode === 'card' && outTrackId) {
-                const ok = await streamAiCard(card, { outTrackId, contentKey: input.cardContentKey, content: text, isFinalize: true, isError: options?.isError === true });
+                const ok = await streamAiCard(card, { outTrackId, contentKey: input.cardContentKey, content: text, isFinalize: true, isError: options?.isError === true, wrapLinks: false });
                 if (ok) channel = 'card';
             }
             if (!channel && await viaWebhook(text)) channel = 'markdown';

@@ -45,6 +45,14 @@ describe('DingTalk client helpers', () => {
         expect(w.replaced).toEqual(['/settings/account?tab=2#x']);
     });
 
+    it('does not tell the same result again when the router writes the marker back', () => {
+        fakeWindow('http://127.0.0.1:4193/?dingtalk=state_invalid');
+        expect(consumeDingtalkResult()).toBe('state_invalid');
+        const w = fakeWindow('http://127.0.0.1:4193/briefings/a?dingtalk=state_invalid');
+        expect(consumeDingtalkResult()).toBeNull();
+        expect(w.replaced).toEqual(['/briefings/a']);
+    });
+
     it('ignores pages without a marker and rejects malformed markers', () => {
         fakeWindow('http://127.0.0.1:4193/');
         expect(consumeDingtalkResult()).toBeNull();

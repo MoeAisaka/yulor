@@ -100,7 +100,7 @@ import type { DingtalkMediaFetchLike } from './access/dingtalk/botReply';
 import { readableFile } from './access/resources';
 import { readableSession } from './access/sessions';
 import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
-import { sendProactiveDmMarkdown } from './access/dingtalk/botReply';
+import { sendProactiveDmMarkdown, sendProactiveDmMessage, uploadDingtalkRobotMedia } from './access/dingtalk/botReply';
 import { getActiveBotTurnChannel } from './access/dingtalk/botTurnAttribution';
 import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
 import { onBeforeShutdown, onShutdown } from '@/utils/shutdown';
@@ -865,6 +865,113 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 memberNames[row.id] = memberPolicyStore.getAdminNote(row.id)?.trim() || full || row.username?.trim() || row.id.slice(0, 8);
             }
             return nativeResourceHubStore.buildExecutiveResourceDeck(viewer, memberNames);
+        },
+        resolveLinkedResources: async (resourceIds, viewer) => {
+            if (!isNativeResourceHubEnabled() || resourceIds.length === 0) return [];
+            const rows = await db.account.findMany({ where: { enabled: true }, select: { id: true, username: true, firstName: true, lastName: true } });
+            const memberNames: Record<string, string> = {};
+            for (const row of rows) {
+                const full = [row.firstName, row.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+                memberNames[row.id] = memberPolicyStore.getAdminNote(row.id)?.trim() || full || row.username?.trim() || row.id.slice(0, 8);
+            }
+            const visible: import('./resourceHub/nativeStore').ClientNativeResource[] = [];
+            for (const rid of resourceIds) {
+                const found = nativeResourceHubStore.getResourceForViewer(rid, viewer, {
+                    memberNames,
+                    includeDetailLists: false,
+                });
+                if (found) visible.push(found.client);
+            }
+            return visible;
+        },
+        dingtalkDm: {
+            isAvailable: () => {
+                const runtime = resolveDingtalkRuntime();
+                return Boolean(multiAccountEnabled() && dingtalk.active() && runtime.botActive && runtime.credentials);
+            },
+            listTargets: async () => {
+                const runtime = resolveDingtalkRuntime();
+                const creds = runtime.botActive ? runtime.credentials : null;
+                if (!creds?.corpId) return [];
+                const bindings = await db.lmcDingtalkBinding.findMany({
+                    where: { corpId: creds.corpId, offboardedAt: null },
+                    orderBy: { createdAt: 'asc' },
+                    select: {
+                        userId: true,
+                        account: {
+                            select: { id: true, role: true, enabled: true, username: true, firstName: true, lastName: true },
+                        },
+                    },
+                    take: 1000,
+                });
+                const activeRows = bindings.filter((b) => {
+                    const acct = b.account;
+                    if (!acct || !acct.enabled || !b.userId) return false;
+                    const role = (multiAccountEnabled() ? acct.role : 'admin') as AccountRole;
+                    return role === 'admin' || !memberPolicyStore.isApprovalPending(acct.id);
+                });
+                const depts = await resolveAccountDepartments(activeRows.map((r) => r.account.id)).catch(() => null);
+                return activeRows.map((row) => {
+                    const acct = row.account;
+                    const role = (multiAccountEnabled() ? acct.role : 'admin') as AccountRole;
+                    const full = [acct.firstName, acct.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+                    const displayName = memberPolicyStore.getAdminNote(acct.id)?.trim() || full || acct.username?.trim() || acct.id.slice(0, 8);
+                    return {
+                        accountId: acct.id,
+                        displayName,
+                        department: depts?.get(acct.id)?.topDeptName ?? null,
+                        dingtalkUserId: row.userId,
+                        isExecutive: role === 'admin' || memberPolicyStore.getExecutiveBriefing(acct.id),
+                    };
+                });
+            },
+            uploadImage: async (input) => {
+                const runtime = resolveDingtalkRuntime();
+                const creds = runtime.botActive ? runtime.credentials : null;
+                if (!creds) return { ok: false, code: 'bot_unavailable' };
+                const res = await uploadDingtalkRobotMedia(
+                    {
+                        fetch: fetch as unknown as DingtalkMediaFetchLike,
+                        getAppToken: () => dingtalkClientFor(creds).getAppToken(),
+                    },
+                    {
+                        type: 'image',
+                        fileName: input.fileName,
+                        mimeType: input.mimeType,
+                        bytes: input.bytes,
+                    },
+                );
+                return res.ok ? { ok: true, mediaId: res.mediaId } : { ok: false, code: res.code };
+            },
+            sendMarkdown: async (input) => {
+                const runtime = resolveDingtalkRuntime();
+                const creds = runtime.botActive ? runtime.credentials : null;
+                if (!creds) return { ok: false, stage: 'invalid', code: 'bot_unavailable' };
+                return sendProactiveDmMessage(
+                    {
+                        fetch: fetch as unknown as FetchLike,
+                        getAppToken: () => dingtalkClientFor(creds).getAppToken(),
+                        onFailure: (detail) => logDingtalkDmFailure('briefing-dm', detail),
+                    },
+                    {
+                        robotCode: creds.appKey,
+                        userId: input.userId,
+                        msgKey: 'sampleMarkdown',
+                        msgParam: { title: input.title, text: input.text },
+                    },
+                );
+            },
+        },
+        audit: async (entry) => {
+            await db.lmcAccessAudit.create({
+                data: {
+                    actorId: entry.actorId,
+                    targetId: entry.targetId,
+                    kind: 'briefing',
+                    action: entry.action,
+                    ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}),
+                },
+            });
         },
     });
     const callMachineHostNetworkRpc = async (

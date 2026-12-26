@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { create } from 'zustand';
-import { fetchBriefingsOverview, markBriefingIssueRead, type BriefingIssue, type BriefingsOverviewResponse } from '@/sync/apiBriefings';
+import { fetchBriefingsOverview, fetchPublicBriefingIssues, markBriefingIssueRead, type BriefingIssue, type BriefingsOverviewResponse } from '@/sync/apiBriefings';
 import { sync } from '@/sync/sync';
 
 const STALE_MS = 60_000;
@@ -48,6 +48,23 @@ export function useBriefings(enabled = true) {
     return { overview, error };
 }
 
+/** Issues for everyone, which every member finds in the resource center. */
+export const usePublicBriefingsStore = create<{ token: string | null; issues: BriefingIssue[]; fetchedAt: number }>(() => ({ token: null, issues: [], fetchedAt: 0 }));
+let publicAsk = 0;
+
+export async function loadPublicBriefings(force = false): Promise<void> {
+    const token = sync.getCredentials()?.token ?? null;
+    if (usePublicBriefingsStore.getState().token !== token) usePublicBriefingsStore.setState({ token, issues: [], fetchedAt: 0 });
+    if (!token || (!force && Date.now() - usePublicBriefingsStore.getState().fetchedAt < STALE_MS)) return;
+    const mine = ++publicAsk;
+    try {
+        const { issues } = await fetchPublicBriefingIssues();
+        if (mine === publicAsk && usePublicBriefingsStore.getState().token === token) usePublicBriefingsStore.setState({ issues, fetchedAt: Date.now() });
+    } catch {
+        // An older server, or no connection: the shelf stays as it was and the next visit asks again.
+    }
+}
+
 /** Clears the unread mark at once; the server keeps the count of who opened what. */
 export async function markRead(issue: BriefingIssue): Promise<void> {
     const apply = (patch: (overview: BriefingsOverviewResponse) => BriefingsOverviewResponse) => useBriefingsStore.setState((state) => (state.overview ? { overview: patch(state.overview) } : {}));
@@ -55,6 +72,7 @@ export async function markRead(issue: BriefingIssue): Promise<void> {
     if (wasUnread) {
         const readAt = Date.now();
         const read = (item: BriefingIssue) => (item.id === issue.id ? { ...item, isRead: true, readAt } : item);
+        usePublicBriefingsStore.setState((state) => ({ issues: state.issues.map(read) }));
         apply((overview) => ({
             ...overview,
             unreadCount: Math.max(0, overview.unreadCount - 1),
@@ -66,6 +84,6 @@ export async function markRead(issue: BriefingIssue): Promise<void> {
     await markBriefingIssueRead(issue.id).then(
         ({ unreadCount }) => { if (useBriefingsStore.getState().token === token) apply((overview) => ({ ...overview, unreadCount })); },
         // Not recorded: the next visit shows it as unread again.
-        () => { useBriefingsStore.setState({ fetchedAt: 0 }); },
+        () => { useBriefingsStore.setState({ fetchedAt: 0 }); usePublicBriefingsStore.setState({ fetchedAt: 0 }); },
     );
 }

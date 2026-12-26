@@ -370,7 +370,469 @@ export type ForwardAttachedFileMeta = {
     name: string;
     originalName?: string;
     zipped?: boolean;
+    msgKind?: 'image' | 'file';
+    mediaId?: string;
 };
+
+const DINGTALK_EXTERNAL_LINK_PREFIX = 'dingtalk://dingtalkclient/page/link?url=';
+const DINGTALK_EXTERNAL_LINK_MAX_URL_LEN = 2048;
+
+/**
+ * Wraps an outbound HTTP(S) URL in DingTalk's official `pc_slide=false` jump scheme so PC
+ * DingTalk opens the page in the system default external browser instead of its ultra-narrow
+ * built-in side panel, while Mobile DingTalk continues opening cleanly.
+ * Strictly validates protocol/credentials and returns non-HTTP(S) or already-wrapped URLs as-is.
+ */
+export function toDingtalkExternalLinkUrl(rawUrl: string): string {
+    if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > DINGTALK_EXTERNAL_LINK_MAX_URL_LEN) {
+        return rawUrl;
+    }
+    if (/[\u0000-\u001f\u007f\s]/.test(rawUrl)) return rawUrl;
+    if (!/^https?:\/\//i.test(rawUrl)) return rawUrl;
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        return rawUrl;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return rawUrl;
+    if (!parsed.hostname || parsed.username || parsed.password) return rawUrl;
+    try {
+        // Also percent-encode `(`, `)`, `'`, `*` so wrapped URLs stay safe inside Markdown
+        // link destinations and remain strictly idempotent on repeated passes.
+        const encoded = encodeURIComponent(rawUrl).replace(/[()*']/g, (ch) =>
+            `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+        );
+        return `${DINGTALK_EXTERNAL_LINK_PREFIX}${encoded}&pc_slide=false`;
+    } catch {
+        // Lone UTF-16 surrogates throw URIError in encodeURIComponent; leave raw URL intact.
+        return rawUrl;
+    }
+}
+
+function isEscapedAt(text: string, index: number): boolean {
+    let slashes = 0;
+    for (let k = index - 1; k >= 0 && text.charCodeAt(k) === 92 /* \ */; k -= 1) {
+        slashes += 1;
+    }
+    return (slashes & 1) === 1;
+}
+
+function isUrlPrefixBoundary(prevChar: string): boolean {
+    if (!prevChar) return true;
+    const code = prevChar.charCodeAt(0);
+    // Reject ASCII letters, digits, and URL-structural tokens so query values or schemes are never matched.
+    if (
+        (code >= 48 && code <= 57) // 0-9
+        || (code >= 65 && code <= 90) // A-Z
+        || (code >= 97 && code <= 122) // a-z
+        || prevChar === '_' || prevChar === '=' || prevChar === '&' || prevChar === '%'
+        || prevChar === '?' || prevChar === '#' || prevChar === '/' || prevChar === '@'
+        || prevChar === ':'
+    ) {
+        return false;
+    }
+    return true;
+}
+
+function isBareUrlStopChar(code: number): boolean {
+    if (code <= 32 || code === 127) return true; // whitespace & control
+    // < > " ' ` * | (Markdown emphasis & table cell delimiters)
+    if (code === 60 || code === 62 || code === 34 || code === 39 || code === 96 || code === 42 || code === 124) return true;
+    // General Punctuation: dashes, curly quotes, ellipsis, bullets (– — ‘ ’ “ ” … •)
+    if (code >= 0x2010 && code <= 0x2027) return true;
+    // CJK punctuation & full-width forms (，。；：！？、（）【】《》「」)
+    if ((code >= 0x3000 && code <= 0x303f) || (code >= 0xff00 && code <= 0xffef)) return true;
+    return false;
+}
+
+function trimBareUrlTrailingPunct(raw: string): string {
+    let end = raw.length;
+    while (end > 0) {
+        const ch = raw[end - 1];
+        if (
+            ch === '.' || ch === ',' || ch === ';' || ch === ':' || ch === '!' || ch === '?'
+            || ch === ']' || ch === '}' || ch === '_' || ch === '~'
+        ) {
+            end -= 1;
+            continue;
+        }
+        if (ch === ')') {
+            let opens = 0;
+            let closes = 0;
+            for (let i = 0; i < end; i += 1) {
+                if (raw.charCodeAt(i) === 40) opens += 1;
+                else if (raw.charCodeAt(i) === 41) closes += 1;
+            }
+            if (closes > opens) {
+                end -= 1;
+                continue;
+            }
+        }
+        break;
+    }
+    return raw.slice(0, end);
+}
+
+function wrapBareUrlsInPlainSlice(slice: string, streamingTail: boolean): string {
+    if (!slice) return slice;
+    let httpIdx = indexOfAsciiIgnoreCase(slice, 'http://', 0);
+    let httpsIdx = indexOfAsciiIgnoreCase(slice, 'https://', 0);
+    if (httpIdx < 0 && httpsIdx < 0) return slice;
+
+    const out: string[] = [];
+    let emitFrom = 0;
+    let pos = 0;
+    while (pos < slice.length) {
+        if (httpIdx >= 0 && httpIdx < pos) httpIdx = indexOfAsciiIgnoreCase(slice, 'http://', pos);
+        if (httpsIdx >= 0 && httpsIdx < pos) httpsIdx = indexOfAsciiIgnoreCase(slice, 'https://', pos);
+        const idx = httpIdx >= 0 && httpsIdx >= 0 ? Math.min(httpIdx, httpsIdx) : (httpIdx >= 0 ? httpIdx : httpsIdx);
+        if (idx < 0) break;
+
+        const prev = idx > 0 ? slice[idx - 1] : '';
+        if (!isUrlPrefixBoundary(prev)) {
+            pos = idx + 7;
+            continue;
+        }
+        const schemeLen = startsWithAsciiIgnoreCase(slice, idx, 'https://') ? 8 : 7;
+        let end = idx + schemeLen;
+        const cap = Math.min(slice.length, idx + DINGTALK_EXTERNAL_LINK_MAX_URL_LEN);
+        while (end < cap && !isBareUrlStopChar(slice.charCodeAt(end))) {
+            end += 1;
+        }
+        // If the URL exceeds the max length cap before hitting a stop char, skip the entire URL untouched.
+        if (end === cap && end < slice.length && !isBareUrlStopChar(slice.charCodeAt(end))) {
+            while (end < slice.length && !isBareUrlStopChar(slice.charCodeAt(end))) end += 1;
+            pos = end;
+            continue;
+        }
+        // While live-streaming the tail, skip an unfinished bare URL touching EOF.
+        if (streamingTail && end === slice.length) {
+            break;
+        }
+        const rawCandidate = slice.slice(idx, end);
+        const isAutolink = prev === '<' && end < slice.length && slice[end] === '>';
+        const cleanUrl = isAutolink ? rawCandidate : trimBareUrlTrailingPunct(rawCandidate);
+        const wrapped = cleanUrl ? toDingtalkExternalLinkUrl(cleanUrl) : cleanUrl;
+        if (cleanUrl && wrapped !== cleanUrl) {
+            if (isAutolink) {
+                out.push(slice.slice(emitFrom, idx - 1));
+                out.push(`[${cleanUrl}](${wrapped})`);
+                emitFrom = end + 1;
+                pos = emitFrom;
+            } else {
+                out.push(slice.slice(emitFrom, idx));
+                out.push(`[${cleanUrl}](${wrapped})`);
+                emitFrom = idx + cleanUrl.length;
+                pos = emitFrom;
+            }
+        } else {
+            pos = Math.max(idx + schemeLen, end);
+        }
+    }
+    if (emitFrom === 0) return slice;
+    out.push(slice.slice(emitFrom));
+    return out.join('');
+}
+
+function emitPlainWithShields(
+    prose: string,
+    from: number,
+    to: number,
+    shields: ReadonlyArray<readonly [number, number]>,
+    shieldCursor: { idx: number },
+    wrapBareUrls: boolean,
+    streamingTail: boolean,
+    out: string[],
+): void {
+    if (from >= to) return;
+    if (!wrapBareUrls) {
+        out.push(prose.slice(from, to));
+        return;
+    }
+    let cur = from;
+    while (shieldCursor.idx < shields.length && shields[shieldCursor.idx][1] <= cur) {
+        shieldCursor.idx += 1;
+    }
+    while (shieldCursor.idx < shields.length && shields[shieldCursor.idx][0] < to) {
+        const [sStart, sEnd] = shields[shieldCursor.idx];
+        const clampedStart = Math.max(cur, sStart);
+        const clampedEnd = Math.min(to, sEnd);
+        if (clampedStart > cur) {
+            out.push(wrapBareUrlsInPlainSlice(prose.slice(cur, clampedStart), false));
+        }
+        if (clampedEnd > clampedStart) {
+            out.push(prose.slice(clampedStart, clampedEnd));
+        }
+        cur = clampedEnd;
+        if (sEnd <= to) shieldCursor.idx += 1;
+        else break;
+    }
+    if (cur < to) {
+        out.push(wrapBareUrlsInPlainSlice(prose.slice(cur, to), streamingTail));
+    }
+}
+
+function parseLinkDestination(prose: string, afterOpenParen: number): {
+    urlStart: number;
+    urlEnd: number;
+    closeParen: number;
+} | null {
+    const limit = Math.min(prose.length, afterOpenParen + DINGTALK_EXTERNAL_LINK_MAX_URL_LEN + 256);
+    let i = afterOpenParen;
+    while (i < limit && (prose[i] === ' ' || prose[i] === '\t')) i += 1;
+    if (i >= limit) return null;
+
+    let urlStart = i;
+    let urlEnd = i;
+    if (prose[i] === '<') {
+        urlStart = i + 1;
+        const gt = prose.indexOf('>', urlStart);
+        if (gt < 0 || gt > limit) return null;
+        for (let k = urlStart; k < gt; k += 1) {
+            const c = prose.charCodeAt(k);
+            if (c === 10 || c === 13 || c === 60) return null;
+        }
+        urlEnd = gt;
+        i = gt + 1;
+    } else {
+        let depth = 0;
+        while (i < limit) {
+            const ch = prose[i];
+            const code = prose.charCodeAt(i);
+            if (code === 10 || code === 13) return null;
+            if (ch === ' ' || ch === '\t') break;
+            if (ch === '(') {
+                depth += 1;
+            } else if (ch === ')') {
+                if (depth === 0) break;
+                depth -= 1;
+            }
+            i += 1;
+        }
+        urlEnd = i;
+    }
+
+    // Consume optional title (`"..."` or `'...'`) and whitespace up to closing `)`.
+    let quote: string | null = null;
+    while (i < limit) {
+        const ch = prose[i];
+        const code = prose.charCodeAt(i);
+        if (code === 10 || code === 13) return null;
+        if (quote) {
+            if (ch === '\\' && i + 1 < limit) {
+                i += 2;
+                continue;
+            }
+            if (ch === quote) quote = null;
+            i += 1;
+            continue;
+        }
+        if (ch === ')') {
+            return { urlStart, urlEnd, closeParen: i };
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            i += 1;
+            continue;
+        }
+        if (ch === ' ' || ch === '\t') {
+            i += 1;
+            continue;
+        }
+        return null;
+    }
+    return null;
+}
+
+function wrapLinksInProseSegment(prose: string, streamingTail: boolean, wrapBareUrls: boolean): string {
+    if (!prose) return prose;
+    const hasHttp = indexOfAsciiIgnoreCase(prose, 'http://') >= 0 || indexOfAsciiIgnoreCase(prose, 'https://') >= 0;
+    if (!hasHttp) return prose;
+
+    const out: string[] = [];
+    let emitFrom = 0;
+    const bracketStack: number[] = [];
+    const shields: Array<readonly [number, number]> = [];
+    const shieldCursor = { idx: 0 };
+    let nextParenCache = -2; // -2 = uncomputed, -1 = none remaining
+    let nextNewlineCache = -2;
+
+    const findNextParen = (from: number): number => {
+        if (nextParenCache === -2 || (nextParenCache >= 0 && nextParenCache < from)) {
+            nextParenCache = prose.indexOf(')', from);
+        }
+        return nextParenCache;
+    };
+    const findNextNewline = (from: number): number => {
+        if (nextNewlineCache === -2 || (nextNewlineCache >= 0 && nextNewlineCache < from)) {
+            nextNewlineCache = prose.indexOf('\n', from);
+        }
+        return nextNewlineCache;
+    };
+
+    for (let i = 0; i < prose.length; ) {
+        const ch = prose.charCodeAt(i);
+        if (ch === 10 /* \n */ || ch === 13 /* \r */) {
+            bracketStack.length = 0;
+            i += 1;
+            continue;
+        }
+        if (ch === 92 /* \ */) {
+            i += 2;
+            continue;
+        }
+        if (ch === 91 /* [ */) {
+            bracketStack.push(i);
+            i += 1;
+            continue;
+        }
+        if (ch === 93 /* ] */) {
+            if (bracketStack.length === 0) {
+                i += 1;
+                continue;
+            }
+            const openBracket = bracketStack.pop()!;
+            if (i + 1 < prose.length && prose.charCodeAt(i + 1) === 40 /* ( */) {
+                const afterOpen = i + 2;
+                const nextParen = findNextParen(afterOpen);
+                const nextNl = findNextNewline(afterOpen);
+                const sameLineParen = nextParen >= 0 && (nextNl < 0 || nextParen < nextNl);
+                const maxDestEnd = afterOpen + DINGTALK_EXTERNAL_LINK_MAX_URL_LEN + 256;
+                if (sameLineParen && nextParen > maxDestEnd) {
+                    // Overlong link destination (> 2048 chars): shield whole token so bare-URL scan won't cut it.
+                    const isImage = openBracket > 0 && prose.charCodeAt(openBracket - 1) === 33 && !isEscapedAt(prose, openBracket - 1);
+                    const tokenStart = isImage ? openBracket - 1 : openBracket;
+                    shields.push([tokenStart, nextParen + 1]);
+                    i = nextParen + 1;
+                    continue;
+                }
+                // Only invoke destination parser if a closing `)` actually exists on the same line within bounds.
+                const dest = sameLineParen ? parseLinkDestination(prose, afterOpen) : null;
+                if (dest) {
+                    const isImage = openBracket > 0 && prose.charCodeAt(openBracket - 1) === 33 /* ! */ && !isEscapedAt(prose, openBracket - 1);
+                    const tokenStart = isImage ? openBracket - 1 : openBracket;
+                    // Linked image (`[![alt](img)](target)`): shield the inner image and keep the outer `[` on the stack!
+                    if (isImage && bracketStack.length > 0) {
+                        shields.push([tokenStart, dest.closeParen + 1]);
+                        i = dest.closeParen + 1;
+                        continue;
+                    }
+                    if (tokenStart >= emitFrom) {
+                        emitPlainWithShields(prose, emitFrom, tokenStart, shields, shieldCursor, wrapBareUrls, false, out);
+                        if (isImage) {
+                            // Preserve Markdown image syntax `![alt](url-or-mediaId)` verbatim.
+                            out.push(prose.slice(tokenStart, dest.closeParen + 1));
+                        } else {
+                            const rawDest = prose.slice(dest.urlStart, dest.urlEnd);
+                            const wrapped = toDingtalkExternalLinkUrl(rawDest);
+                            if (wrapped !== rawDest) {
+                                out.push(prose.slice(tokenStart, dest.urlStart));
+                                out.push(wrapped);
+                                out.push(prose.slice(dest.urlEnd, dest.closeParen + 1));
+                            } else {
+                                out.push(prose.slice(tokenStart, dest.closeParen + 1));
+                            }
+                        }
+                        emitFrom = dest.closeParen + 1;
+                        bracketStack.length = 0;
+                        i = emitFrom;
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+
+    emitPlainWithShields(prose, emitFrom, prose.length, shields, shieldCursor, wrapBareUrls, streamingTail, out);
+    return out.join('');
+}
+
+/**
+ * Rewrites outbound HTTP(S) Markdown links (and optionally bare HTTP(S) URLs) outside fenced
+ * code blocks and inline code spans into `dingtalk://dingtalkclient/page/link?url=...&pc_slide=false`
+ * so PC DingTalk opens them in the system default external browser instead of its narrow sidebar.
+ *
+ * Guarantees:
+ *   - Strict O(n) linear time; safe on streaming cards and large inputs.
+ *   - Strictly idempotent (already-wrapped `dingtalk://` and `dtmd://` links stay untouched).
+ *   - Never touches Markdown images `![alt](...)`, inline code, or fenced code blocks.
+ */
+export function wrapDingtalkExternalLinks(
+    markdown: string,
+    options?: { streaming?: boolean; wrapBareUrls?: boolean },
+): string {
+    if (!markdown) return markdown;
+    if (indexOfAsciiIgnoreCase(markdown, 'http://') < 0 && indexOfAsciiIgnoreCase(markdown, 'https://') < 0) {
+        return markdown;
+    }
+    const streaming = options?.streaming === true;
+    const wrapBareUrls = options?.wrapBareUrls !== false;
+
+    const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+    const segments: string[] = [];
+    let proseLines: string[] = [];
+    let fenceLines: string[] = [];
+    let inFence = false;
+    let fenceQuotePrefix = '';
+    let fenceChar = '';
+    let fenceLen = 0;
+
+    const flushProse = (isFinalProse: boolean) => {
+        if (proseLines.length === 0) return;
+        const raw = proseLines.join('\n');
+        proseLines = [];
+        const isStreamingTail = streaming && isFinalProse;
+        const { masked, restore } = maskInlineCodeSpans(raw, isStreamingTail);
+        const rewritten = wrapLinksInProseSegment(masked, isStreamingTail, wrapBareUrls);
+        segments.push(restore(rewritten));
+    };
+
+    for (const line of lines) {
+        if (!inFence) {
+            const open = parseOpeningFenceLine(line);
+            if (open && open.quotePrefix === '') {
+                flushProse(false);
+                inFence = true;
+                fenceQuotePrefix = open.quotePrefix;
+                fenceChar = open.fenceChar;
+                fenceLen = open.fenceLen;
+                fenceLines = [line];
+                continue;
+            }
+            proseLines.push(line);
+        } else {
+            fenceLines.push(line);
+            if (isClosingFenceLine(line, fenceQuotePrefix, fenceChar, fenceLen)) {
+                segments.push(fenceLines.join('\n'));
+                inFence = false;
+                fenceQuotePrefix = '';
+                fenceChar = '';
+                fenceLen = 0;
+                fenceLines = [];
+            }
+        }
+    }
+
+    if (inFence && fenceLines.length > 0) {
+        segments.push(fenceLines.join('\n'));
+    } else {
+        flushProse(true);
+    }
+
+    return segments.join('\n');
+}
+
+function sanitizeMarkdownImageAlt(raw: string): string {
+    const clean = raw
+        .replace(/[\[\]()<>`*_~|\\\r\n\u0000-\u001f\u007f-\u009f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return Array.from(clean).slice(0, 60).join('').trim() || '图片';
+}
 
 function startsWithAsciiIgnoreCase(haystack: string, at: number, lowerAsciiNeedle: string): boolean {
     if (at < 0 || at + lowerAsciiNeedle.length > haystack.length) return false;
@@ -608,6 +1070,7 @@ function transformPlainProseSegment(
     segment: string,
     byAssetId: ReadonlyMap<string, ForwardAttachedFileMeta>,
     detailsState: { openDepth: number; remainingCloses: number },
+    inlinedMediaIds: Set<string>,
 ): string {
     let text = unwrapDetailsProseLinear(segment, detailsState);
     text = formatOptionsBlocksLinear(text);
@@ -616,26 +1079,39 @@ function transformPlainProseSegment(
         const clean = inner.trim();
         return clean ? `**${clean}**` : '';
     });
-    // Rewrite internal /saved-files/<uuid> links so external DingTalk readers never hit dead intranet URLs.
-    text = text.replace(SAVED_FILE_LINK_RE, (_m, _bang: string, label: string, _url: string, uuid: string) => {
-        const attached = byAssetId.get(uuid.toLowerCase());
-        if (attached) {
-            const display = attached.originalName || attached.name;
-            return attached.zipped
-                ? `📎 附件《${display}》（已打包为 ${attached.name} 随消息发送）`
-                : `📎 附件《${display}》（已随消息以钉钉文件发送）`;
+    const isInsideTableRow = (src: string, offset: number): boolean => {
+        const lineStart = src.lastIndexOf('\n', offset) + 1;
+        const nl = src.indexOf('\n', offset);
+        const lineEnd = nl < 0 ? src.length : nl;
+        return src.slice(lineStart, lineEnd).includes('|');
+    };
+    const formatAttachedSavedFile = (attached: ForwardAttachedFileMeta, inTable: boolean): string => {
+        const display = attached.originalName || attached.name;
+        if (attached.msgKind === 'image' && attached.mediaId) {
+            if (inTable) {
+                // Keep pipe table intact; uninlined image will be appended right after the table.
+                return `🖼 图片《${display}》`;
+            }
+            if (!inlinedMediaIds.has(attached.mediaId)) {
+                inlinedMediaIds.add(attached.mediaId);
+                return `\n\n![${sanitizeMarkdownImageAlt(display)}](${attached.mediaId})\n\n`;
+            }
+            return `🖼 图片《${display}》（见上方）`;
         }
+        return attached.zipped
+            ? `📎 附件《${display}》（已打包为 ${attached.name} 随消息发送）`
+            : `📎 附件《${display}》（已随消息以钉钉文件发送）`;
+    };
+    // Rewrite internal /saved-files/<uuid> links so external DingTalk readers never hit dead intranet URLs.
+    text = text.replace(SAVED_FILE_LINK_RE, (_m, _bang: string, label: string, _url: string, uuid: string, offset: number, src: string) => {
+        const attached = byAssetId.get(uuid.toLowerCase());
+        if (attached) return formatAttachedSavedFile(attached, isInsideTableRow(src, offset));
         const cleanLabel = label.trim() || '文件';
         return `📎 《${cleanLabel}》（未随本次转发附带，可在 Yulor 内查看）`;
     });
-    text = text.replace(BARE_SAVED_FILE_URL_RE, (_m, uuid: string) => {
+    text = text.replace(BARE_SAVED_FILE_URL_RE, (_m, uuid: string, offset: number, src: string) => {
         const attached = byAssetId.get(uuid.toLowerCase());
-        if (attached) {
-            const display = attached.originalName || attached.name;
-            return attached.zipped
-                ? `📎 附件《${display}》（已打包为 ${attached.name} 随消息发送）`
-                : `📎 附件《${display}》（已随消息以钉钉文件发送）`;
-        }
+        if (attached) return formatAttachedSavedFile(attached, isInsideTableRow(src, offset));
         return '📎 附件（可在 Yulor 内查看）';
     });
     return convertMarkdownTablesForDingtalk(text);
@@ -650,6 +1126,7 @@ function transformPlainProseSegment(
 function sanitizeSpecialBlocksForDingtalk(
     markdown: string,
     attachedFiles: ReadonlyArray<ForwardAttachedFileMeta>,
+    inlinedMediaIds: Set<string>,
 ): string {
     const byAssetId = new Map<string, ForwardAttachedFileMeta>();
     for (const file of attachedFiles) {
@@ -669,7 +1146,7 @@ function sanitizeSpecialBlocksForDingtalk(
 
     const flushProse = () => {
         if (proseLines.length === 0) return;
-        segments.push(transformPlainProseSegment(proseLines.join('\n'), byAssetId, detailsState));
+        segments.push(transformPlainProseSegment(proseLines.join('\n'), byAssetId, detailsState, inlinedMediaIds));
         proseLines = [];
     };
 
@@ -1218,7 +1695,15 @@ function splitFenceAwareChunks(
         const floor = Math.floor(bodyWindow.length / 2);
         const para = bodyWindow.lastIndexOf('\n\n');
         const line = bodyWindow.lastIndexOf('\n');
-        const cutAt = para >= floor ? para : line >= floor ? line : bodyWindow.length;
+        let cutAt = para >= floor ? para : line >= floor ? line : bodyWindow.length;
+        // Avoid slicing directly inside a `[label](url)` link or between `!` and `[` on a mid-line cut.
+        if (cutAt === bodyWindow.length) {
+            const lastOpen = bodyWindow.lastIndexOf('[');
+            const lastClose = bodyWindow.lastIndexOf(')');
+            if (lastOpen >= Math.floor(floor / 2) && lastOpen > lastClose) {
+                cutAt = lastOpen > 0 && bodyWindow[lastOpen - 1] === '!' ? lastOpen - 1 : lastOpen;
+            }
+        }
         const headBody = bodyWindow.slice(0, cutAt).trimEnd();
         const combined = `${prefix}${headBody}`;
         const endFence = scanFenceState(combined, null);
@@ -1240,11 +1725,18 @@ function cleanSingleLine(raw: string | null | undefined, maxChars: number): stri
     return chars.length > maxChars ? chars.slice(0, maxChars).join('').trim() : cleaned;
 }
 
-function deriveTitle(markdown: string, senderName: string, overrideTitle?: string | null): string {
+function deriveTitle(
+    markdown: string,
+    senderName: string,
+    overrideTitle?: string | null,
+    fallbackFileName?: string | null,
+): string {
     const manual = cleanSingleLine(overrideTitle, 64);
     if (manual) return manual;
     for (const rawLine of markdown.split('\n')) {
-        const stripped = rawLine
+        const trimmedLine = rawLine.trim();
+        if (!trimmedLine || /^!\[[^\]]*\]\([^)]+\)$/.test(trimmedLine)) continue;
+        const stripped = trimmedLine
             .replace(/^\s{0,3}#{1,6}\s+/, '')
             .replace(/^\s*>\s*/, '')
             .replace(/^\s*[-*+]\s+/, '')
@@ -1254,6 +1746,8 @@ function deriveTitle(markdown: string, senderName: string, overrideTitle?: strin
             return cleanSingleLine(stripped, 48);
         }
     }
+    const fileFallback = cleanSingleLine(fallbackFileName, 48);
+    if (fileFallback) return fileFallback;
     return cleanSingleLine(`来自 ${senderName} 的 Yulor 转发`, 48) || 'Yulor 转发';
 }
 
@@ -1267,11 +1761,18 @@ export function formatMarkdownForDingtalk(input: {
     contentMode?: 'full' | 'excerpt' | 'files_only';
     maxChars?: number;
     maxChunks?: number;
-}): { title: string; chunks: string[]; truncated: boolean } {
+}): { title: string; chunks: string[]; truncated: boolean; embeddedMediaIds: string[]; skipLinkWrap: boolean } {
     const senderName = cleanSingleLine(input.senderName, 40) || '同事';
     const senderDept = cleanSingleLine(input.senderDepartment, 40);
     const note = input.note ? input.note.replace(/\r\n?/g, '\n').trim().slice(0, 500) : '';
     const attachedFiles = input.attachedFiles ?? [];
+    const inlineImageFiles = attachedFiles.filter(
+        (f): f is ForwardAttachedFileMeta & { msgKind: 'image'; mediaId: string } =>
+            f.msgKind === 'image' && typeof f.mediaId === 'string' && f.mediaId.trim().length > 0,
+    );
+    const nonImageFiles = attachedFiles.filter((f) => !(f.msgKind === 'image' && typeof f.mediaId === 'string' && f.mediaId.trim().length > 0));
+    const inlinedMediaIds = new Set<string>();
+
     const headerLines = [
         `> **${senderName}${senderDept ? ` · ${senderDept}` : ''}** 通过 Yulor 转发`,
     ];
@@ -1282,17 +1783,36 @@ export function formatMarkdownForDingtalk(input: {
 
     let body = '';
     if (input.contentMode === 'files_only') {
-        const fileLines = attachedFiles.map((f) => {
-            const display = f.originalName || f.name;
-            return f.zipped ? `- ${display}（已打包为 ${f.name}）` : `- ${display}`;
-        });
-        body = fileLines.length > 0
-            ? `已转发 ${fileLines.length} 个文件：\n${fileLines.join('\n')}`
-            : '已转发文件';
+        const parts: string[] = [];
+        if (inlineImageFiles.length > 0) {
+            const imgLines = inlineImageFiles.map((f) => {
+                inlinedMediaIds.add(f.mediaId);
+                return `![${sanitizeMarkdownImageAlt(f.originalName || f.name)}](${f.mediaId})`;
+            });
+            parts.push(imgLines.join('\n\n'));
+        }
+        if (nonImageFiles.length > 0) {
+            const fileLines = nonImageFiles.map((f) => {
+                const display = f.originalName || f.name;
+                return f.zipped ? `- ${display}（已打包为 ${f.name}）` : `- ${display}`;
+            });
+            parts.push(`已转发 ${nonImageFiles.length} 个文件：\n${fileLines.join('\n')}`);
+        }
+        body = parts.length > 0 ? parts.join('\n\n') : '已转发文件';
     } else {
-        body = sanitizeSpecialBlocksForDingtalk(input.markdown, attachedFiles);
-        if (attachedFiles.length > 0 && !body.includes('📎 附件《')) {
-            const fileSummary = attachedFiles
+        body = sanitizeSpecialBlocksForDingtalk(input.markdown, attachedFiles, inlinedMediaIds);
+        const remainingImages = inlineImageFiles.filter((f) => !inlinedMediaIds.has(f.mediaId));
+        if (remainingImages.length > 0) {
+            const imgBlock = remainingImages
+                .map((f) => {
+                    inlinedMediaIds.add(f.mediaId);
+                    return `![${sanitizeMarkdownImageAlt(f.originalName || f.name)}](${f.mediaId})`;
+                })
+                .join('\n\n');
+            body = body ? `${body}\n\n${imgBlock}` : imgBlock;
+        }
+        if (nonImageFiles.length > 0 && !body.includes('📎 附件《')) {
+            const fileSummary = nonImageFiles
                 .map((f) => {
                     const display = f.originalName || f.name;
                     return f.zipped ? `- ${display}（已打包为 ${f.name}）` : `- ${display}`;
@@ -1302,18 +1822,44 @@ export function formatMarkdownForDingtalk(input: {
         }
     }
 
-    const full = body ? `${header}\n\n---\n\n${body}` : header;
+    const fullRaw = body ? `${header}\n\n---\n\n${body}` : header;
+    const fullWrapped = wrapDingtalkExternalLinks(fullRaw, { streaming: false });
+    const firstFileName = attachedFiles[0]?.originalName || attachedFiles[0]?.name || null;
     const title = deriveTitle(
         input.contentMode === 'files_only'
-            ? (note || (attachedFiles[0]?.originalName || attachedFiles[0]?.name || `来自 ${senderName} 的文件`))
+            ? (note || (firstFileName || `来自 ${senderName} 的文件`))
             : body,
         senderName,
         input.title,
+        firstFileName,
     );
     const maxChars = input.maxChars ?? DINGTALK_FORWARD_CHUNK_MAX_CHARS;
     const maxChunks = input.maxChunks ?? DINGTALK_FORWARD_MAX_CHUNKS;
-    const { chunks, truncated } = splitFenceAwareChunks(full, maxChars, maxChunks);
-    return { title, chunks: chunks.length > 0 ? chunks : [header], truncated };
+    const wrappedSplit = splitFenceAwareChunks(fullWrapped, maxChars, maxChunks);
+    let selected = wrappedSplit;
+    let skipLinkWrap = false;
+    // If wrapping many URLs would push an otherwise non-truncating message past the chunk cap,
+    // keep the full content unwrapped so links and trailing paragraphs are never dropped.
+    if (wrappedSplit.truncated) {
+        const unwrappedSplit = splitFenceAwareChunks(fullRaw, maxChars, maxChunks);
+        if (!unwrappedSplit.truncated) {
+            selected = unwrappedSplit;
+            skipLinkWrap = true;
+        }
+    }
+    const chunks = selected.chunks.length > 0 ? [...selected.chunks] : [header];
+    const truncated = selected.truncated;
+
+    // Report only mediaIds that actually made it into a delivered chunk; any image dropped by
+    // extreme truncation stays unembedded so forwardRoutes safely falls back to sampleImageMsg.
+    const embeddedMediaIds = Array.from(
+        new Set(
+            inlineImageFiles
+                .map((f) => f.mediaId)
+                .filter((mediaId) => chunks.some((chunk) => chunk.includes(`(${mediaId})`))),
+        ),
+    );
+    return { title, chunks, truncated, embeddedMediaIds, skipLinkWrap };
 }
 
 const SENSITIVE_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
