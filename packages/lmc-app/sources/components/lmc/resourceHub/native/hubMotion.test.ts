@@ -46,5 +46,8 @@ it('moves only transforms and opacity on the way out, and only fades when motion
     const frames = [...HUB_CSS.matchAll(/@keyframes lmc-hub-[\w-]+-out\{to\{([^}]*)\}\}/g)].map((match) => match[1]);
     expect(frames).toHaveLength(4);
     for (const frame of frames) expect(frame.split(';').every((rule) => /^(opacity|transform):/.test(rule)), frame).toBe(true);
+    // The board leans only when everything may move.
+    expect(HUB_CSS).toMatch(/html:is\(\[data-lmc-motion="gentle"\],\[data-lmc-motion="off"\]\) :is\(\[data-lmc-hub-board\][^}]*\{transform:none\}/);
+    expect(HUB_CSS).toMatch(/prefers-reduced-motion:reduce\)[^\n]*data-lmc-hub-board\][^\n]*transform:none!important/);
     expect(HUB_CSS).toMatch(/data-lmc-motion="gentle"\] \[data-lmc-hub-leaving\][^\n]*animation-name:lmc-hub-fade-out/);
 });

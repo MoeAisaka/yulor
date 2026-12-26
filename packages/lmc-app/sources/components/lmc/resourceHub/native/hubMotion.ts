@@ -9,8 +9,9 @@ const on = (name: string) => `[data-lmc-hub-${name}]`;
 const LEAVING = on('leaving');
 export const HUB_EXIT_MS = 200;
 export const HUB_PANEL_EXIT_MS = 140;
+const PARTS = ['board', 'shade', 'cue', 'page', 'dock', 'fold', 'drop', 'panel', 'sheet', 'fade', 'reader', 'lift', 'arrow', 'place', 'light'];
 export const HUB_CSS = `
-${on('board')}{transform:perspective(1500px) rotateY(-15deg) rotateX(2deg);transform-origin:50% 60%;transition:transform 560ms ${EASE}}
+${on('board')}{transform:perspective(1500px) rotateY(-17deg) rotateX(2deg);transform-origin:50% 60%;transition:transform 560ms ${EASE}}
 ${on('shade')}{transition:opacity 420ms ease-out}
 ${on('cue')}{opacity:0;transform:translate3d(0,8px,0);transition:opacity 200ms ease-out,transform 300ms ${EASE}}
 ${on('page')}{opacity:0;transition:opacity 360ms ease-out}
@@ -36,19 +37,28 @@ ${LEAVING} ${on('sheet')}{animation:lmc-hub-sheet-out ${HUB_EXIT_MS}ms cubic-bez
 ${LEAVING} ${on('reader')}{animation:lmc-hub-page-out ${HUB_EXIT_MS}ms cubic-bezier(.4,0,1,1) forwards}
 ${LEAVING} :is(${on('fade')},${on('dock')},${on('fold')}){animation:lmc-hub-fade-out ${HUB_EXIT_MS}ms ease-in forwards}
 ${LEAVING} ${on('panel')},${on('panel')}${LEAVING}{animation:lmc-hub-panel-out ${HUB_PANEL_EXIT_MS}ms cubic-bezier(.4,0,1,1) forwards}
+${on('lift')}{transition:transform 420ms ${EASE}}
+${on('arrow')}{transition:transform 350ms ${EASE}}
+@keyframes lmc-hub-place{from{opacity:0;transform:translate3d(0,12px,0) scale(.96)}}
+${on('place')}{animation:lmc-hub-place 520ms ${EASE} backwards}
+@keyframes lmc-hub-light{from{opacity:0}}
+${on('light')}{animation:lmc-hub-light 620ms ease-out backwards}
 @media(hover:hover){
+${on('lifts')}:hover ${on('lift')}{transform:translate3d(0,-5px,0) scale(1.05)}
+${on('go')}:hover ${on('arrow')}{transform:rotate(45deg)}
 ${on('vitrine')}:hover ${on('board')}{transform:perspective(1500px) scale(1.05)}
 ${on('vitrine')}:hover ${on('shade')}{opacity:0}
 ${on('vitrine')}:hover ${on('cue')}{opacity:1;transform:none}
 }
 ${on('vitrine')}:focus-within ${on('cue')}{opacity:1;transform:none}
 @media(hover:none){${on('cue')}{opacity:1;transform:none}}
-html[data-lmc-motion="gentle"] ${on('vitrine')}:hover ${on('board')}{transform:perspective(1500px) rotateY(-9deg) scale(1.02)}
+html:is([data-lmc-motion="gentle"],[data-lmc-motion="off"]) :is(${on('board')},${on('vitrine')}:hover ${on('board')},${on('lifts')}:hover ${on('lift')},${on('go')}:hover ${on('arrow')}){transform:none}
+html[data-lmc-motion="gentle"] :is(${on('place')},${on('light')}){animation-name:lmc-hub-fade;animation-duration:140ms;animation-delay:0ms!important}
 html[data-lmc-motion="gentle"] :is(${on('sheet')},${on('panel')}){animation-name:lmc-hub-fade;animation-duration:140ms}
 html[data-lmc-motion="gentle"] :is(${on('board')},${on('cue')},${on('dock')},${on('fold')}){transition-duration:140ms}
 html[data-lmc-motion="gentle"] ${LEAVING} :is(${on('sheet')},${on('reader')},${on('panel')}),html[data-lmc-motion="gentle"] ${on('panel')}${LEAVING}{animation-name:lmc-hub-fade-out}
-html[data-lmc-motion="off"] :is(${['board', 'shade', 'cue', 'page', 'dock', 'fold', 'drop', 'panel', 'sheet', 'fade', 'reader'].map(on).join(',')}){transition:none!important;animation:none!important}
-@media(prefers-reduced-motion:reduce){:is(${['board', 'shade', 'cue', 'page', 'dock', 'fold', 'drop', 'panel', 'sheet', 'fade', 'reader'].map(on).join(',')}){transition:none!important;animation:none!important}}
+html[data-lmc-motion="off"] :is(${PARTS.map(on).join(',')}){transition:none!important;animation:none!important}
+@media(prefers-reduced-motion:reduce){:is(${PARTS.map(on).join(',')}){transition:none!important;animation:none!important}:is(${on('board')},${on('vitrine')}:hover ${on('board')},${on('lift')},${on('arrow')}){transform:none!important}}
 `;
 
 export function installHubStyle(): void {

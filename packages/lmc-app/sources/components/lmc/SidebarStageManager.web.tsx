@@ -618,7 +618,6 @@ const StageCard = React.memo(function StageCard({ item, now, menuOpen, onOpen, o
             ]}
         >
             {contextHitOverlay}
-            {active ? <View testID="stage-card-active" style={{ position: 'absolute', left: 0, width: 3, height: 20, borderRadius: 2, backgroundColor: colors.brandInk }} /> : null}
             <View style={{ width: 24, alignItems: 'center' }}><ProviderIcon kind={engineKeyForSession(session)} size={18} /></View>
             <View style={{ flex: 1, minWidth: 0 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>

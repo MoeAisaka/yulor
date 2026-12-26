@@ -1144,9 +1144,6 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
         borderRadius: tokens.radius.control,
         borderWidth: 1,
         borderColor: tokens.border,
-        // A terminal's left rule, so a command reads as a command and not as another card.
-        borderLeftWidth: 2,
-        borderLeftColor: tokens.tones.accent.border,
         paddingVertical: 10,
         paddingHorizontal: 12,
         fontFamily: monoFont,

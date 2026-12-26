@@ -12,6 +12,7 @@ import { LoungeButton } from '../../briefings/loungeControls';
 import { isWeb, serif, useLoungePalette, webData, webStyle } from '../../briefings/loungeTheme';
 import { usePopoverPresence } from '../../PopoverPresence';
 import { FollowUpPanel, PanelRow, ReceiptsPanel, DockPanel, glass } from './HubDockPanels';
+import { minimizeLoungeQuickAsk, quickAskExpanded } from '../../briefings/loungeQuickAskStore';
 import { HubLayer } from './HubLayer';
 import { HubPage } from './HubPage';
 import { copyHubAddress, downloadOriginal, openHubLink, toggleFavorite, toggleLike } from './hubActions';
@@ -26,7 +27,7 @@ const IDLE_MS = 4500;
  * An entry over the whole window. The page is on top of nothing else; one pill floats above it and
  * steps aside as soon as reading starts. Escape closes what is open, one thing at a time.
  */
-export const HubReader = React.memo(function HubReader({ resource, list, from, executive = false, start = null, asking, onAsk, onTurn, onDetails, onClose }: {
+export const HubReader = React.memo(function HubReader({ resource, list, from, executive = false, start = null, asking, onAsk, onTurn, onDetails, onClose, children }: {
     resource: HubResource;
     /** What the arrows walk through. */
     list: readonly HubResource[];
@@ -37,6 +38,8 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
     /** Opens with this panel up. */
     start?: 'follow' | null;
     asking: boolean;
+    /** Floats over the page: the answer to a question asked from here. */
+    children?: React.ReactNode;
     onAsk: () => void;
     onTurn: (next: HubResource) => void;
     onDetails?: () => void;
@@ -97,7 +100,7 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
                             <Text style={{ fontSize: 22, lineHeight: 32, color: c.ink, textAlign: 'center', ...serif }}>{t('lmc.hub.pageFailed')}</Text>
                             <LoungeButton testID="hub-reader-retry" kind="outline" label={t('common.retry')} onPress={() => setAttempt((count) => count + 1)} />
                         </View>
-                    ) : page?.key === key ? <HubPage key={key} html={page.html} title={resource.name} onScroll={scrolled} onEscape={back} />
+                    ) : page?.key === key ? <HubPage key={key} html={page.html} title={resource.name} onScroll={scrolled} onEscape={() => { if (quickAskExpanded()) minimizeLoungeQuickAsk(); else back(); }} />
                         : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={c.sub} /></View>}
             </View>
             <View pointerEvents="box-none" style={{ position: 'absolute', left: 12, right: 12, bottom: Math.max(16, insets.bottom + 8), alignItems: 'center', gap: 10 }}>
@@ -152,6 +155,7 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
                     </View>
                 </View>
             ) : null}
+            {children}
         </HubLayer>
     );
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { HubResource, HubTopic } from '@/sync/apiNativeHub';
-import { EVERYTHING, composeHubAsk, filterHubResources, hubDays, hubResourceIdOf, linesOf, morphStart, neighbours, pickLiveSlots, topicTimeline } from './hubModel';
+import { EVERYTHING, audienceLabels, composeHubAsk, filterHubResources, hubDays, hubOverview, hubResourceIdOf, lineOf, linesOf, markPieces, morphStart, neighbours, pickLiveSlots, searchWords, tick, topicTimeline, typeShelf } from './hubModel';
 
 const DAY = 86_400_000;
 const NOON = new Date(2026, 0, 20, 12).getTime();
@@ -68,4 +68,50 @@ describe('resource center rules', () => {
     });
 
     it('reads a list from lines', () => { expect(linesOf(' a \n\nb\na\nc', 2)).toEqual(['a', 'b']); });
+});
+
+describe('overview, shelf and selection', () => {
+    const ids = (items: readonly HubResource[]) => items.map((item) => item.id);
+
+    it('counts the period by when an entry changed, and what is missing whenever that was', () => {
+        const all = [
+            entry('new', { conclusion: 'Up', viewCount: 2, topicIds: ['t'], audiences: ['Product'] }), entry('week', { updatedAt: NOON - 10 * DAY, viewCount: 9, likeCount: 1, audiences: ['Sales'] }),
+            entry('link', { updatedAt: NOON - 90 * DAY, hosted: false, audiences: ['Product'] }), entry('gone', { archived: true }),
+        ];
+        const month = hubOverview(all, ['Product'], '30', NOON);
+        expect([ids(month.all), ids(month.updated), ids(month.read), ids(month.liked), ids(month.highlights), ids(month.followed)]).toEqual([['new', 'week', 'link'], ['new', 'week'], ['week', 'new'], ['week'], ['new'], ['new']]);
+        expect(Object.fromEntries(month.needs.map(({ key, items }) => [key, ids(items)]))).toEqual({ needRead: ['link'], needConclusion: ['week'], needTopic: ['week'], needAudience: [] });
+        expect(ids(hubOverview(all, [], '7', NOON).updated)).toEqual(['new']);
+        expect(ids(hubOverview(all, ['Product'], 'all', NOON).followed)).toEqual(['new', 'link']);
+    });
+
+    it('opens exactly the entries behind a number', () => {
+        expect(ids(filterHubResources([entry('a'), entry('b')], { ...EVERYTHING, only: { title: 'Needs', ids: ['b'] } }, 'me'))).toEqual(['b']);
+    });
+
+    it('keeps every type on the shelf, also one that is still in use after it left the list', () => {
+        expect(typeShelf(['Report', 'Tool'], [entry('a'), entry('b', { type: 'Old' })])).toEqual([{ name: 'Report', count: 1 }, { name: 'Tool', count: 0 }, { name: 'Old', count: 1 }]);
+        expect(audienceLabels([entry('a', { audiences: ['Sales', 'Product'] }), entry('b', { audiences: ['Product'] })], ['Design'])).toEqual(['Product', 'Sales', 'Design']);
+    });
+
+    it('marks every place a search found, and shows the text that has it', () => {
+        expect(searchWords(' Up up  Sales ')).toEqual(['up', 'sales']);
+        expect(markPieces('Sales up, UP', ['up', 'sales'])).toEqual([{ text: 'Sales', found: true }, { text: ' ', found: false }, { text: 'up', found: true }, { text: ', ', found: false }, { text: 'UP', found: true }]);
+        expect(markPieces('Sales', [])).toEqual([{ text: 'Sales', found: false }]);
+        // Lower case makes this letter longer.
+        expect(markPieces('\u0130 up', ['up'])).toEqual([{ text: '\u0130 up', found: false }]);
+        const item = entry('a', { conclusion: 'Down', background: 'Asked by sales' });
+        expect(lineOf(item, [])).toEqual({ field: null, text: 'Down' });
+        expect(lineOf(item, ['sales'])).toEqual({ field: 'background', text: 'Asked by sales' });
+    });
+
+    it('ticks one, unticks it, and ticks a range in either direction', () => {
+        const order = ['a', 'b', 'c', 'd'];
+        const one = tick(new Set(), order, 'c', null, false);
+        expect([...one]).toEqual(['c']);
+        expect([...tick(one, order, 'a', 'c', true)].sort()).toEqual(['a', 'b', 'c']);
+        expect([...tick(one, order, 'c', 'c', false)]).toEqual([]);
+        // What the last tick was on may have been filtered away.
+        expect([...tick(one, order, 'd', 'zz', true)].sort()).toEqual(['c', 'd']);
+    });
 });

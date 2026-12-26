@@ -127,7 +127,7 @@ export const readingStyles = `
 [data-lmc-list-text="marker"] { font-variant-numeric: tabular-nums; user-select: none; }
 [data-lmc-prose] > [data-lmc-quote-wrap="quote"] { margin: 14px 0; }
 [data-lmc-prose] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] {
-  border-left: 2px solid color-mix(in srgb, var(--lmc-prose-accent, #666) 45%, var(--lmc-prose-divider));
+  border-left: 2px solid var(--lmc-prose-divider);
   background: transparent;
   border-radius: 0;
   padding: 2px 0 2px 16px;
@@ -168,7 +168,7 @@ html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-he
 html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-heading="2"] { font-size: calc(22px * var(--lmc-text-scale, 1)); line-height: calc(31px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1)); }
 html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-heading="3"] { font-size: calc(18.5px * var(--lmc-text-scale, 1)); line-height: calc(27px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1)); }
 html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-quote-wrap="quote"] { margin: 18px 0; }
-html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] { border-color: var(--lmc-prose-accent); background: var(--lmc-prose-tint); border-radius: 0 10px 10px 0; padding: 14px 18px; }
+html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-quote-wrap] > [data-lmc-block="quote"] { border-left-color: var(--lmc-prose-divider); background: var(--lmc-prose-tint); border-radius: 0 10px 10px 0; padding: 14px 18px; }
 html[data-lmc-reading-style="editorial"] [data-lmc-prose="prose"] > [data-lmc-block="rule"] { width: 56px; height: 2px; border-radius: 2px; background: var(--lmc-prose-accent); margin: 22px 0; opacity: 0.75; }
 html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-heading] { margin-top: 24px; margin-bottom: 10px; }
 html[data-lmc-reading-style="academic"] [data-lmc-prose="prose"] > [data-lmc-heading="1"] { font-size: calc(25px * var(--lmc-text-scale, 1)); line-height: calc(35px * var(--lmc-text-scale, 1) * var(--lmc-line-scale, 1)); font-weight: 700; padding-bottom: 10px; border-bottom: 1px solid var(--lmc-prose-divider); }

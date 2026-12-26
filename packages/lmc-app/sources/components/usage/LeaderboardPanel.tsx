@@ -255,7 +255,6 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
     const colors = lmcColors(theme);
     const palette = leaderboardV3Palette(theme);
     const { entry, rank, points } = row;
-    const accent = leaderboardBoardColor(theme, board, colors.brandInk);
     // Keeps the last profile on screen while its drawer folds shut.
     const lastDrawer = React.useRef<React.ReactNode>(null);
     if (drawer) lastDrawer.current = drawer;
@@ -268,11 +267,10 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
                 styles.row,
                 {
                     borderColor: theme.colors.divider,
-                    backgroundColor: entry.isMe ? palette.champagneSoft : selected ? colors.subtle : 'transparent',
+                    backgroundColor: entry.isMe ? palette.champagneSoft : highlighted || selected ? colors.subtle : 'transparent',
                 },
             ]}
         >
-            <View style={[styles.rowAccent, { backgroundColor: highlighted || selected ? accent : 'transparent' }]} />
             <Pressable
                 testID={`leaderboard-row-${entry.accountId}`}
                 interaction="none"
@@ -800,7 +798,6 @@ const styles = StyleSheet.create(() => ({
     legendText: { fontSize: 11, lineHeight: 15, ...Typography.default() },
     list: { borderWidth: 1, borderRadius: 16, overflow: 'hidden' },
     row: { borderBottomWidth: StyleSheet.hairlineWidth, position: 'relative' },
-    rowAccent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, zIndex: 1 },
     rowHead: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingVertical: 12, paddingHorizontal: 16 },
     rankCol: { width: 48, alignItems: 'center', gap: 2, flexShrink: 0 },
     rowRank: { fontSize: 16, lineHeight: 20, textAlign: 'center', fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },

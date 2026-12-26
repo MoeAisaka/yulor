@@ -12,6 +12,11 @@ export const NATIVE_MAX_GROUPS = 64;
 export const NATIVE_MAX_DEFAULT_POLICIES = 128;
 export const NATIVE_MAX_EXECUTIVE_PINS = 12;
 export const NATIVE_MAX_FAVORITES_PER_ACCOUNT = 500;
+export const NATIVE_MAX_FOLLOWED_AUDIENCES = 32;
+export const NATIVE_MAX_BATCH_IDS = 200;
+export const NATIVE_BATCH_UNDO_TTL_MS = 10 * 60 * 1000;
+export const NATIVE_BATCH_UNDO_MAX_PER_ADMIN = 16;
+export const NATIVE_BATCH_UNDO_MAX_ENTRIES = 64;
 export const NATIVE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,79}$/;
 
 export const DEFAULT_NATIVE_PROJECTS = ['General'] as const;
@@ -143,6 +148,7 @@ interface PersistedNativeResourceHubState {
     resources: NativeResourceRecord[];
     topics: NativeTopicRecord[];
     favoritesByAccount: Record<string, string[]>;
+    followedAudiencesByAccount: Record<string, string[]>;
     executivePinsByAccount: Record<string, string[]>;
     likesByResource: Record<string, Record<string, number>>;
     viewsByResource: Record<string, Record<string, NativeViewReceipt>>;
@@ -241,6 +247,91 @@ export interface ExecutiveResourceDeck {
     totalVisibleCount: number;
 }
 
+export interface BatchUpdateSkip {
+    id: string;
+    reason: 'not_found' | 'forbidden' | 'no_change';
+}
+
+export type BatchGroupAccessMode = 'read' | 'read_download' | 'revoke';
+
+export type BatchGroupAccessSkipReason =
+    | 'not_found'
+    | 'archived'
+    | 'not_hosted'
+    | 'no_audience_match'
+    | 'already_open_to_all'
+    | 'download_follows_readers'
+    | 'open_to_all_not_group_scoped'
+    | 'no_change';
+
+export interface BatchGroupAccessSkip {
+    id: string;
+    name: string;
+    reason: BatchGroupAccessSkipReason;
+}
+
+export interface BatchGroupAccessPlanItem {
+    id: string;
+    name: string;
+    matchedGroupIds: string[];
+    matchedGroupNames: string[];
+    beforePermissions: ResourcePermissions | null;
+    afterPermissions: ResourcePermissions;
+}
+
+export interface BatchGroupAccessUndoConflict {
+    id: string;
+    name?: string;
+    reason: 'deleted' | 'modified_since_batch' | 'policy_changed_since_batch';
+}
+
+interface BatchGroupAccessUndoEntry {
+    resourceId: string;
+    appliedRevision: string;
+    appliedArchived: boolean;
+    appliedPermissions: ResourcePermissions;
+    prevInheritPermissions: boolean;
+    prevPermissions?: ResourcePermissions;
+    prevMatchedDefaultPolicyId: string | null;
+    prevMatchedPolicyPermissions?: ResourcePermissions;
+}
+
+interface BatchGroupAccessUndoRecord {
+    batchId: string;
+    actorAccountId: string;
+    storeFilePath: string;
+    createdAt: number;
+    expiresAt: number;
+    entries: BatchGroupAccessUndoEntry[];
+}
+
+const batchGroupAccessUndoStore = new Map<string, BatchGroupAccessUndoRecord>();
+
+function pruneExpiredUndoBatches(nowMs: number): void {
+    for (const [key, rec] of batchGroupAccessUndoStore.entries()) {
+        if (rec.expiresAt <= nowMs) batchGroupAccessUndoStore.delete(key);
+    }
+}
+
+function makeBatchGroupAccessId(): string {
+    return `bga_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+}
+
+function permissionsEqual(a: ResourcePermissions | null | undefined, b: ResourcePermissions | null | undefined): boolean {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    if (a.read !== b.read || a.download !== b.download) return false;
+    const sameSet = (x: readonly string[], y: readonly string[]) => {
+        if (x.length !== y.length) return false;
+        const ys = new Set(y);
+        return x.every((v) => ys.has(v));
+    };
+    return sameSet(a.readers, b.readers)
+        && sameSet(a.downloaders, b.downloaders)
+        && sameSet(a.readGroups, b.readGroups)
+        && sameSet(a.downloadGroups, b.downloadGroups);
+}
+
 let cache: {
     filePath: string;
     exists: boolean;
@@ -289,6 +380,7 @@ function createEmptyState(): PersistedNativeResourceHubState {
         resources: [],
         topics: [],
         favoritesByAccount: {},
+        followedAudiencesByAccount: {},
         executivePinsByAccount: {},
         likesByResource: {},
         viewsByResource: {},
@@ -448,6 +540,16 @@ function readState(): PersistedNativeResourceHubState {
         }
         return out;
     };
+    const normalizeStringListMap = (obj: unknown, maxPerKey: number, maxLen: number): Record<string, string[]> => {
+        const out: Record<string, string[]> = {};
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+        for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+            if (!Array.isArray(v)) continue;
+            const clean = normalizeStringList(v, maxPerKey, maxLen, []);
+            if (clean.length > 0) out[k] = clean;
+        }
+        return out;
+    };
     const likesByResource: Record<string, Record<string, number>> = {};
     if (parsed.likesByResource && typeof parsed.likesByResource === 'object' && !Array.isArray(parsed.likesByResource)) {
         for (const [resId, inner] of Object.entries(parsed.likesByResource)) {
@@ -483,6 +585,7 @@ function readState(): PersistedNativeResourceHubState {
         resources: resources.slice(0, NATIVE_MAX_RESOURCES),
         topics: topics.slice(0, NATIVE_MAX_TOPICS),
         favoritesByAccount: normalizeIdMap(parsed.favoritesByAccount, NATIVE_MAX_FAVORITES_PER_ACCOUNT),
+        followedAudiencesByAccount: normalizeStringListMap(parsed.followedAudiencesByAccount, NATIVE_MAX_FOLLOWED_AUDIENCES, 40),
         executivePinsByAccount: normalizeIdMap(parsed.executivePinsByAccount, NATIVE_MAX_EXECUTIVE_PINS),
         likesByResource,
         viewsByResource,
@@ -885,6 +988,7 @@ function assertValidResourceRecord(record: NativeResourceRecord): NativeResource
 export const nativeResourceHubStore = {
     resetCacheForTests(): void {
         cache = null;
+        batchGroupAccessUndoStore.clear();
     },
 
     assertReadable(): void {
@@ -1103,6 +1207,7 @@ export const nativeResourceHubStore = {
         resources: ClientNativeResource[];
         topics: ClientNativeTopic[];
         favorites: string[];
+        following: string[];
         executivePins: string[];
         accessGroups: Array<{ id: string; name: string; memberCount: number; memberIds?: string[]; updatedAt: number }>;
         defaultPolicies?: NativeDefaultPolicy[];
@@ -1148,6 +1253,7 @@ export const nativeResourceHubStore = {
             resources: allVisible,
             topics,
             favorites: rawFavs.filter((id) => visibleIds.has(id)),
+            following: [...(state.followedAudiencesByAccount[viewer.accountId] ?? [])],
             executivePins: viewer.isExecutive ? rawPins.filter((id) => visibleNonArchivedIds.has(id)) : [],
             accessGroups: this.listAccessGroups(isAdmin),
             ...(isAdmin ? { defaultPolicies: this.listDefaultPolicies() } : {}),
@@ -1991,6 +2097,491 @@ export const nativeResourceHubStore = {
                 canManage: actor.role === 'admin' || topic.createdBy === actor.accountId,
             };
         });
+        return result;
+    },
+
+    setFollowedAudiences(viewer: NativeViewerContext, audiences: string[]): string[] {
+        const { result } = commitState((draft) => {
+            const cleaned = normalizeStringList(audiences, NATIVE_MAX_FOLLOWED_AUDIENCES, 40, []);
+            if (cleaned.length > 0) {
+                draft.followedAudiencesByAccount[viewer.accountId] = cleaned;
+            } else {
+                delete draft.followedAudiencesByAccount[viewer.accountId];
+            }
+            return cleaned;
+        });
+        return result;
+    },
+
+    batchUpdateResources(
+        input: {
+            ids: string[];
+            project?: string;
+            type?: string;
+            audiences?: string[];
+            archived?: boolean;
+        },
+        actor: NativeViewerContext & { displayName: string },
+        nowMs: number,
+        opts?: { memberNames?: Readonly<Record<string, string>> },
+    ): { updatedIds: string[]; skipped: BatchUpdateSkip[]; resources: ClientNativeResource[] } {
+        const uniqueIds = [...new Set(input.ids)].slice(0, NATIVE_MAX_BATCH_IDS);
+        const touchesMetadata = input.project !== undefined || input.type !== undefined || input.audiences !== undefined;
+        if (!touchesMetadata && input.archived === undefined) {
+            throw new AccessError(400, 'invalid_batch_update', '批量修改至少需指定一个目标字段');
+        }
+        const nextProject = input.project !== undefined ? input.project.trim() : undefined;
+        const nextType = input.type !== undefined ? input.type.trim() : undefined;
+        const nextAudiences = input.audiences !== undefined
+            ? normalizeStringList(input.audiences, 12, 40, [])
+            : undefined;
+
+        const { result } = commitState((draft) => {
+            if (nextProject !== undefined && !draft.settings.projects.includes(nextProject)) {
+                throw new AccessError(400, 'invalid_category', '所选项目不在允许列表中');
+            }
+            if (nextType !== undefined && !draft.settings.types.includes(nextType)) {
+                throw new AccessError(400, 'invalid_category', '所选类型不在允许列表中');
+            }
+            const isAdmin = actor.role === 'admin';
+            const isExecControl = isAdmin || actor.isExecutive;
+            const gIds = viewerGroupIds(draft, actor.accountId);
+            const updatedIds: string[] = [];
+            const skipped: BatchUpdateSkip[] = [];
+
+            for (const id of uniqueIds) {
+                const idx = draft.resources.findIndex((r) => r.id === id);
+                if (idx < 0) {
+                    skipped.push({ id, reason: 'not_found' });
+                    continue;
+                }
+                const current = draft.resources[idx];
+                if (!evaluateNativeResourceAccess(draft, current, actor, gIds).canRead) {
+                    skipped.push({ id, reason: 'not_found' });
+                    continue;
+                }
+                const canEdit = isAdmin || current.createdBy === actor.accountId;
+                if (touchesMetadata && !canEdit) {
+                    skipped.push({ id, reason: 'forbidden' });
+                    continue;
+                }
+                if (!touchesMetadata && input.archived !== undefined && !canEdit && !isExecControl) {
+                    skipped.push({ id, reason: 'forbidden' });
+                    continue;
+                }
+
+                const projectChanged = nextProject !== undefined && nextProject !== current.project;
+                const typeChanged = nextType !== undefined && nextType !== current.type;
+                const audiencesChanged = nextAudiences !== undefined && (
+                    nextAudiences.length !== current.audiences.length
+                    || nextAudiences.some((val, i) => val !== current.audiences[i])
+                );
+                const archiveChanged = input.archived !== undefined && input.archived !== current.archived;
+                if (!projectChanged && !typeChanged && !audiencesChanged && !archiveChanged) {
+                    skipped.push({ id, reason: 'no_change' });
+                    continue;
+                }
+
+                const metadataChanged = projectChanged || typeChanged || audiencesChanged;
+                const prevPolicy = (projectChanged || typeChanged) && current.inheritPermissions
+                    ? resolveMatchedDefaultPolicy(draft, current)
+                    : null;
+                const candidate: NativeResourceRecord = {
+                    ...current,
+                    ...(projectChanged && nextProject ? { project: nextProject.slice(0, 60) } : {}),
+                    ...(typeChanged && nextType ? { type: nextType.slice(0, 60) } : {}),
+                    ...(audiencesChanged && nextAudiences ? { audiences: nextAudiences } : {}),
+                    updatedAt: metadataChanged ? nowMs : current.updatedAt,
+                    updatedBy: metadataChanged ? actor.accountId : current.updatedBy,
+                    editRevision: metadataChanged ? makeNativeRevision(nowMs) : current.editRevision,
+                };
+                // Fail-closed: if moving project/type would detach a resource from a restrictive default policy,
+                // snapshot the prior policy as explicit permissions so a batch move never silently widens access.
+                if (prevPolicy) {
+                    const prevRestrictive = prevPolicy.permissions.read !== 'all' || prevPolicy.permissions.download !== 'readers';
+                    const nextPolicy = resolveMatchedDefaultPolicy(draft, candidate);
+                    if (prevRestrictive && nextPolicy?.id !== prevPolicy.id) {
+                        candidate.inheritPermissions = false;
+                        candidate.permissions = clonePermissions(prevPolicy.permissions);
+                    }
+                }
+                if (archiveChanged && input.archived !== undefined) {
+                    candidate.archived = input.archived;
+                    if (input.archived) {
+                        candidate.archivedAt = nowMs;
+                        candidate.archivedBy = actor.accountId;
+                        candidate.archivedByName = actor.displayName.slice(0, 80);
+                        candidate.pinnedGlobally = false;
+                        delete candidate.pinnedGloballyAt;
+                        delete candidate.pinnedGloballyBy;
+                    } else {
+                        delete candidate.archivedAt;
+                        delete candidate.archivedBy;
+                        delete candidate.archivedByName;
+                    }
+                }
+                draft.resources[idx] = assertValidResourceRecord(candidate);
+                updatedIds.push(id);
+            }
+            return { updatedIds, skipped };
+        });
+
+        const resources: ClientNativeResource[] = [];
+        for (const id of result.updatedIds) {
+            const found = this.getResourceForViewer(id, actor, { memberNames: opts?.memberNames });
+            if (found) resources.push(found.client);
+        }
+        return {
+            updatedIds: result.updatedIds,
+            skipped: result.skipped,
+            resources,
+        };
+    },
+
+    batchGroupAccess(
+        input: {
+            ids: string[];
+            groupIds: string[];
+            mode: BatchGroupAccessMode;
+            matchAudienceTags?: boolean;
+            dryRun?: boolean;
+        },
+        actor: NativeViewerContext,
+        nowMs: number,
+    ): {
+        dryRun: boolean;
+        batchId?: string;
+        undoExpiresAt?: number;
+        planned: BatchGroupAccessPlanItem[];
+        updatedIds: string[];
+        skipped: BatchGroupAccessSkip[];
+    } {
+        if (actor.role !== 'admin') {
+            throw new AccessError(403, 'admin_only', '仅管理员可执行批量按组授权');
+        }
+        const uniqueIds = [...new Set(input.ids)].slice(0, NATIVE_MAX_BATCH_IDS);
+        const uniqueGroupIds = [...new Set(input.groupIds)].slice(0, NATIVE_MAX_GROUPS);
+        // Grant modes match audience tags by default; revoke defaults to direct removal across all selected items.
+        const matchAudienceTags = input.matchAudienceTags ?? (input.mode !== 'revoke');
+        const dryRun = input.dryRun === true;
+
+        const computePlan = (state: PersistedNativeResourceHubState) => {
+            const groupById = new Map(state.settings.accessGroups.map((g) => [g.id, g]));
+            for (const gid of uniqueGroupIds) {
+                if (!groupById.has(gid)) {
+                    throw new AccessError(400, 'invalid_access_group', '所选权限组不存在，请刷新后重试');
+                }
+            }
+            const planned: Array<{
+                idx: number;
+                item: BatchGroupAccessPlanItem;
+                prevInherit: boolean;
+                prevPermissions?: ResourcePermissions;
+                prevMatchedPolicy: NativeDefaultPolicy | null;
+            }> = [];
+            const skipped: BatchGroupAccessSkip[] = [];
+
+            for (const id of uniqueIds) {
+                const idx = state.resources.findIndex((r) => r.id === id);
+                if (idx < 0) {
+                    skipped.push({ id, name: '', reason: 'not_found' });
+                    continue;
+                }
+                const rec = state.resources[idx];
+                if (rec.archived && input.mode !== 'revoke') {
+                    skipped.push({ id, name: rec.name, reason: 'archived' });
+                    continue;
+                }
+                if (input.mode === 'read_download' && !rec.hosted) {
+                    skipped.push({ id, name: rec.name, reason: 'not_hosted' });
+                    continue;
+                }
+                const audienceSet = new Set(rec.audiences.map((a) => a.trim().toLowerCase()).filter(Boolean));
+                const matchedGroupIds = matchAudienceTags
+                    ? uniqueGroupIds.filter((gid) => audienceSet.has(groupById.get(gid)!.name.trim().toLowerCase()))
+                    : [...uniqueGroupIds];
+                if (matchedGroupIds.length === 0) {
+                    skipped.push({ id, name: rec.name, reason: 'no_audience_match' });
+                    continue;
+                }
+
+                const prevMatchedPolicy = resolveMatchedDefaultPolicy(state, rec);
+                const effective = resolveEffectivePermissions(state, rec);
+                const baseline: ResourcePermissions = effective
+                    ? clonePermissions(effective)
+                    : { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] };
+                const next = clonePermissions(baseline);
+                const targetSet = new Set(matchedGroupIds);
+
+                if (input.mode === 'read') {
+                    if (next.read === 'all') {
+                        skipped.push({ id, name: rec.name, reason: 'already_open_to_all' });
+                        continue;
+                    }
+                    if (next.read === 'private') {
+                        next.read = 'selected';
+                        next.readGroups = [...matchedGroupIds];
+                        next.download = 'private';
+                        next.downloaders = [];
+                        next.downloadGroups = [];
+                    } else {
+                        const missingRead = matchedGroupIds.filter((g) => !next.readGroups.includes(g));
+                        if (missingRead.length === 0) {
+                            skipped.push({ id, name: rec.name, reason: 'no_change' });
+                            continue;
+                        }
+                        if (next.download === 'readers') {
+                            skipped.push({ id, name: rec.name, reason: 'download_follows_readers' });
+                            continue;
+                        }
+                        next.readGroups = [...next.readGroups, ...missingRead];
+                    }
+                } else if (input.mode === 'read_download') {
+                    if (next.read === 'all' && next.download === 'readers') {
+                        skipped.push({ id, name: rec.name, reason: 'already_open_to_all' });
+                        continue;
+                    }
+                    if (next.read === 'all') {
+                        const missingDl = matchedGroupIds.filter((g) => !next.downloadGroups.includes(g));
+                        if (next.download === 'selected' && missingDl.length === 0) {
+                            skipped.push({ id, name: rec.name, reason: 'no_change' });
+                            continue;
+                        }
+                        next.download = 'selected';
+                        next.downloadGroups = [...next.downloadGroups, ...missingDl];
+                    } else if (next.read === 'private') {
+                        next.read = 'selected';
+                        next.readGroups = [...matchedGroupIds];
+                        next.download = 'selected';
+                        next.downloadGroups = [...matchedGroupIds];
+                    } else {
+                        const missingRead = matchedGroupIds.filter((g) => !next.readGroups.includes(g));
+                        next.readGroups = [...next.readGroups, ...missingRead];
+                        if (next.download === 'readers') {
+                            if (missingRead.length === 0) {
+                                skipped.push({ id, name: rec.name, reason: 'no_change' });
+                                continue;
+                            }
+                        } else {
+                            const missingDl = matchedGroupIds.filter((g) => !next.downloadGroups.includes(g));
+                            if (missingRead.length === 0 && next.download === 'selected' && missingDl.length === 0) {
+                                skipped.push({ id, name: rec.name, reason: 'no_change' });
+                                continue;
+                            }
+                            next.download = 'selected';
+                            next.downloadGroups = [...next.downloadGroups, ...missingDl];
+                        }
+                    }
+                } else {
+                    if (rec.source === 'catalog' && !rec.permissions) {
+                        skipped.push({ id, name: rec.name, reason: 'no_change' });
+                        continue;
+                    }
+                    if (next.read === 'all' && next.download !== 'selected') {
+                        skipped.push({ id, name: rec.name, reason: 'open_to_all_not_group_scoped' });
+                        continue;
+                    }
+                    const hadRead = next.readGroups.some((g) => targetSet.has(g));
+                    const hadDl = next.downloadGroups.some((g) => targetSet.has(g));
+                    if (!hadRead && !hadDl) {
+                        skipped.push({ id, name: rec.name, reason: 'no_change' });
+                        continue;
+                    }
+                    next.readGroups = next.readGroups.filter((g) => !targetSet.has(g));
+                    next.downloadGroups = next.downloadGroups.filter((g) => !targetSet.has(g));
+                    if (next.read === 'selected' && next.readers.length === 0 && next.readGroups.length === 0) {
+                        next.read = 'private';
+                        next.download = 'private';
+                        next.downloaders = [];
+                        next.downloadGroups = [];
+                    } else if (next.download === 'selected' && next.downloaders.length === 0 && next.downloadGroups.length === 0) {
+                        next.download = 'private';
+                    }
+                }
+
+                const validated = validateResourcePermissions(next, state.settings.accessGroups);
+                if (effective && permissionsEqual(effective, validated)) {
+                    skipped.push({ id, name: rec.name, reason: 'no_change' });
+                    continue;
+                }
+                planned.push({
+                    idx,
+                    prevInherit: rec.inheritPermissions,
+                    prevPermissions: rec.permissions ? clonePermissions(rec.permissions) : undefined,
+                    prevMatchedPolicy,
+                    item: {
+                        id: rec.id,
+                        name: rec.name,
+                        matchedGroupIds,
+                        matchedGroupNames: matchedGroupIds.map((gid) => groupById.get(gid)!.name),
+                        beforePermissions: effective ? clonePermissions(effective) : null,
+                        afterPermissions: validated,
+                    },
+                });
+            }
+            return { planned, skipped };
+        };
+
+        if (dryRun) {
+            const state = readState();
+            const { planned, skipped } = computePlan(state);
+            return {
+                dryRun: true,
+                planned: planned.map((p) => p.item),
+                updatedIds: [],
+                skipped,
+            };
+        }
+
+        const { result } = commitState((draft) => {
+            const { planned, skipped } = computePlan(draft);
+            const undoEntries: BatchGroupAccessUndoEntry[] = [];
+            const updatedIds: string[] = [];
+
+            for (const entry of planned) {
+                const current = draft.resources[entry.idx];
+                const appliedRevision = makeNativeRevision(nowMs);
+                const updated = assertValidResourceRecord({
+                    ...current,
+                    inheritPermissions: false,
+                    permissions: clonePermissions(entry.item.afterPermissions),
+                    updatedAt: nowMs,
+                    updatedBy: actor.accountId,
+                    editRevision: appliedRevision,
+                });
+                draft.resources[entry.idx] = updated;
+                updatedIds.push(updated.id);
+                undoEntries.push({
+                    resourceId: updated.id,
+                    appliedRevision,
+                    appliedArchived: updated.archived,
+                    appliedPermissions: clonePermissions(entry.item.afterPermissions),
+                    prevInheritPermissions: entry.prevInherit,
+                    ...(entry.prevPermissions ? { prevPermissions: clonePermissions(entry.prevPermissions) } : {}),
+                    prevMatchedDefaultPolicyId: entry.prevMatchedPolicy?.id ?? null,
+                    ...(entry.prevMatchedPolicy
+                        ? { prevMatchedPolicyPermissions: clonePermissions(entry.prevMatchedPolicy.permissions) }
+                        : {}),
+                });
+            }
+            return { planned: planned.map((p) => p.item), updatedIds, skipped, undoEntries };
+        });
+
+        let batchId: string | undefined;
+        let undoExpiresAt: number | undefined;
+        if (result.undoEntries.length > 0) {
+            pruneExpiredUndoBatches(nowMs);
+            // Enforce per-admin cap first so one admin's bulk work cannot evict another admin's active undo token.
+            const mineKeys = [...batchGroupAccessUndoStore.entries()]
+                .filter(([, rec]) => rec.actorAccountId === actor.accountId)
+                .map(([key]) => key);
+            while (mineKeys.length >= NATIVE_BATCH_UNDO_MAX_PER_ADMIN) {
+                const evictKey = mineKeys.shift();
+                if (evictKey) batchGroupAccessUndoStore.delete(evictKey);
+            }
+            while (batchGroupAccessUndoStore.size >= NATIVE_BATCH_UNDO_MAX_ENTRIES) {
+                const oldestKey = batchGroupAccessUndoStore.keys().next().value;
+                if (oldestKey === undefined) break;
+                batchGroupAccessUndoStore.delete(oldestKey);
+            }
+            batchId = makeBatchGroupAccessId();
+            undoExpiresAt = nowMs + NATIVE_BATCH_UNDO_TTL_MS;
+            batchGroupAccessUndoStore.set(batchId, {
+                batchId,
+                actorAccountId: actor.accountId,
+                storeFilePath: storePath(),
+                createdAt: nowMs,
+                expiresAt: undoExpiresAt,
+                entries: result.undoEntries,
+            });
+        }
+
+        return {
+            dryRun: false,
+            ...(batchId ? { batchId, undoExpiresAt } : {}),
+            planned: result.planned,
+            updatedIds: result.updatedIds,
+            skipped: result.skipped,
+        };
+    },
+
+    undoBatchGroupAccess(
+        batchId: string,
+        actor: NativeViewerContext,
+        nowMs: number,
+    ): { restoredIds: string[]; conflicts: BatchGroupAccessUndoConflict[] } {
+        if (actor.role !== 'admin') {
+            throw new AccessError(403, 'admin_only', '仅管理员可撤销批量授权');
+        }
+        pruneExpiredUndoBatches(nowMs);
+        const batch = batchGroupAccessUndoStore.get(batchId);
+        if (!batch || batch.storeFilePath !== storePath() || batch.actorAccountId !== actor.accountId || batch.expiresAt <= nowMs) {
+            throw new AccessError(404, 'undo_batch_expired', '撤销凭证不存在或已超过 10 分钟有效期');
+        }
+
+        const { result } = commitState((draft) => {
+            const restoredIds: string[] = [];
+            const conflicts: BatchGroupAccessUndoConflict[] = [];
+
+            for (const entry of batch.entries) {
+                const idx = draft.resources.findIndex((r) => r.id === entry.resourceId);
+                if (idx < 0) {
+                    conflicts.push({ id: entry.resourceId, reason: 'deleted' });
+                    continue;
+                }
+                const current = draft.resources[idx];
+                if (
+                    current.editRevision !== entry.appliedRevision
+                    || current.archived !== entry.appliedArchived
+                    || current.inheritPermissions !== false
+                    || !permissionsEqual(current.permissions, entry.appliedPermissions)
+                ) {
+                    conflicts.push({ id: current.id, name: current.name, reason: 'modified_since_batch' });
+                    continue;
+                }
+                if (entry.prevInheritPermissions) {
+                    const candidateInherit: NativeResourceRecord = {
+                        ...current,
+                        inheritPermissions: true,
+                    };
+                    delete candidateInherit.permissions;
+                    const nowPolicy = resolveMatchedDefaultPolicy(draft, candidateInherit);
+                    const policyChanged = (nowPolicy?.id ?? null) !== entry.prevMatchedDefaultPolicyId
+                        || (entry.prevMatchedPolicyPermissions !== undefined
+                            && !permissionsEqual(nowPolicy?.permissions, entry.prevMatchedPolicyPermissions));
+                    if (policyChanged) {
+                        conflicts.push({ id: current.id, name: current.name, reason: 'policy_changed_since_batch' });
+                        continue;
+                    }
+                    draft.resources[idx] = assertValidResourceRecord({
+                        ...candidateInherit,
+                        updatedAt: nowMs,
+                        updatedBy: actor.accountId,
+                        editRevision: makeNativeRevision(nowMs),
+                    });
+                    restoredIds.push(current.id);
+                } else {
+                    const restoredPerm = entry.prevPermissions ? clonePermissions(entry.prevPermissions) : undefined;
+                    if (restoredPerm) {
+                        canonicalizeStoredGroupRefs(restoredPerm, draft.settings.accessGroups);
+                    }
+                    const nextRec: NativeResourceRecord = {
+                        ...current,
+                        inheritPermissions: false,
+                        updatedAt: nowMs,
+                        updatedBy: actor.accountId,
+                        editRevision: makeNativeRevision(nowMs),
+                    };
+                    if (restoredPerm) nextRec.permissions = restoredPerm;
+                    else delete nextRec.permissions;
+                    draft.resources[idx] = assertValidResourceRecord(nextRec);
+                    restoredIds.push(current.id);
+                }
+            }
+            return { restoredIds, conflicts };
+        });
+
+        batchGroupAccessUndoStore.delete(batchId);
         return result;
     },
 };

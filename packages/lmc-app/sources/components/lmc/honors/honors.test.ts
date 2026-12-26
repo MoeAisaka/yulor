@@ -829,13 +829,16 @@ describe('UserMessageBubbleShell', () => {
         state.shop = {};
     });
 
-    it('draws all ten free base themes, with a stripe for terminal and blur for glass', () => {
+    it('draws all ten free base themes, with even borders and blur for glass', () => {
         for (const id of ['gray', 'blue', 'green', 'purple', 'rose', 'sand', 'accent', 'glass', 'terminal', 'paper']) {
             const tree = shell({ baseTheme: id, accent: 'green' });
             expect(byId(tree, 'b')[0].props.dataSet.yulorBubble, id).toBe(id);
             expect(flat(tree).backgroundColor, id).toBeTruthy();
         }
-        expect(flat(shell({ baseTheme: 'terminal' }))).toMatchObject({ borderLeftWidth: 3, borderRadius: 10 });
+        const terminal = flat(shell({ baseTheme: 'terminal' }));
+        expect(terminal.borderRadius).toBe(10);
+        expect(terminal).not.toHaveProperty('borderLeftWidth');
+        expect(terminal).not.toHaveProperty('borderLeftColor');
         expect(flat(shell({ baseTheme: 'glass' })).backdropFilter).toBe('blur(14px)');
         expect(bubbleMode(null)).toBe('base');
         expect(bubbleMode({ bubbleId: 'bubble:shop_sakura_ink' })).toBe('skin');

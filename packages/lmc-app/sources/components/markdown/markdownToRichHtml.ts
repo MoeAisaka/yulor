@@ -149,14 +149,14 @@ function blocksToRichHtml(blocks: readonly MarkdownBlock[]): string {
                 break;
             case 'quote': {
                 const inner = blocksToRichHtml(parseMarkdown(block.content));
-                out.push(`<blockquote style="margin:8px 0;padding:4px 12px;border-left:3px solid #cbd5e1;color:#475569;">${inner}</blockquote>`);
+                out.push(`<blockquote style="margin:8px 0;padding:4px 12px;border-left:2px solid #cbd5e1;color:#475569;">${inner}</blockquote>`);
                 break;
             }
             case 'callout': {
                 const spec = CALLOUT_STYLE[block.kind];
                 const title = escapeHtml(block.title || spec.label);
                 const inner = block.content ? blocksToRichHtml(parseMarkdown(block.content)) : '';
-                out.push(`<blockquote style="margin:8px 0;padding:8px 12px;border-left:3px solid ${spec.border};background:${spec.bg};border-radius:4px;"><p style="margin:0 0 4px;font-weight:600;color:${spec.border};">${title}</p>${inner}</blockquote>`);
+                out.push(`<blockquote style="margin:8px 0;padding:8px 12px;border:1px solid #e5e7eb;background:${spec.bg};border-radius:8px;"><p style="margin:0 0 4px;font-weight:600;color:${spec.border};">${title}</p>${inner}</blockquote>`);
                 break;
             }
             case 'list':

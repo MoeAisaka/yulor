@@ -131,6 +131,30 @@ const UpsertDefaultPolicyBodySchema = z.object({
     permissions: ResourcePermissionsSchema,
 }).strict();
 
+const FollowingBodySchema = z.object({
+    audiences: z.array(z.string().trim().min(1).max(40)).max(32),
+}).strict();
+
+const BatchUpdateBodySchema = z.object({
+    ids: z.array(z.string().regex(NATIVE_ID_RE)).min(1).max(200),
+    project: z.string().trim().min(1).max(60).optional(),
+    type: z.string().trim().min(1).max(60).optional(),
+    audiences: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
+    archived: z.boolean().optional(),
+}).strict();
+
+const BatchGroupAccessBodySchema = z.object({
+    ids: z.array(z.string().regex(NATIVE_ID_RE)).min(1).max(200),
+    groupIds: z.array(z.string().regex(NATIVE_ID_RE)).min(1).max(64),
+    mode: z.enum(['read', 'read_download', 'revoke']),
+    matchAudienceTags: z.boolean().optional(),
+    dryRun: z.boolean().optional().default(false),
+}).strict();
+
+const BatchGroupAccessUndoBodySchema = z.object({
+    batchId: z.string().regex(NATIVE_ID_RE),
+}).strict();
+
 export interface NativeActiveMember {
     id: string;
     displayName: string;
@@ -823,6 +847,94 @@ export function registerNativeResourceHubRoutes(
         try {
             const favorites = store.setFavorite(id, toViewerContext(actor), false);
             return reply.send({ ok: true, favorites });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    app.put('/v1/lmc/resource-hub/following', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const parsed = FollowingBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_following', message: '关注对象标签格式无效' });
+        }
+        try {
+            const following = store.setFollowedAudiences(toViewerContext(actor), parsed.data.audiences);
+            return reply.send({ ok: true, following });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    // 13b. Batch metadata/archive update (Web/Device; per-resource edit/executive ACL enforced)
+    app.post('/v1/lmc/resource-hub/batch-update', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const parsed = BatchUpdateBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_batch_update', message: '请检查批量修改的资源编号与目标字段' });
+        }
+        try {
+            const { memberNames } = await loadMembersSnapshot();
+            const res = store.batchUpdateResources(
+                parsed.data,
+                { ...toViewerContext(actor), displayName: actor.displayName },
+                now(),
+                { memberNames },
+            );
+            return reply.send({
+                ok: true,
+                updatedCount: res.updatedIds.length,
+                updatedIds: res.updatedIds,
+                skipped: res.skipped,
+                resources: res.resources,
+            });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    // 13c. Admin batch group access grant/revoke (preview + 10-minute conflict-checked undo)
+    app.post('/v1/lmc/resource-hub/batch-group-access', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor || !assertAdmin(actor, reply)) return;
+        const parsed = BatchGroupAccessBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_batch_group_access', message: '请检查批量按组授权的资源、权限组与模式参数' });
+        }
+        try {
+            const res = store.batchGroupAccess(parsed.data, toViewerContext(actor), now());
+            return reply.send({
+                ok: true,
+                dryRun: res.dryRun,
+                ...(res.batchId ? { batchId: res.batchId, undoExpiresAt: res.undoExpiresAt } : {}),
+                plannedCount: res.planned.length,
+                planned: res.planned,
+                updatedCount: res.updatedIds.length,
+                updatedIds: res.updatedIds,
+                skipped: res.skipped,
+            });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    app.post('/v1/lmc/resource-hub/batch-group-access/undo', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor || !assertAdmin(actor, reply)) return;
+        const parsed = BatchGroupAccessUndoBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_batch_id', message: '撤销凭证格式无效' });
+        }
+        try {
+            const res = store.undoBatchGroupAccess(parsed.data.batchId, toViewerContext(actor), now());
+            return reply.send({
+                ok: true,
+                restoredCount: res.restoredIds.length,
+                restoredIds: res.restoredIds,
+                conflicts: res.conflicts,
+            });
         } catch (err) {
             return sendNativeError(reply, err);
         }

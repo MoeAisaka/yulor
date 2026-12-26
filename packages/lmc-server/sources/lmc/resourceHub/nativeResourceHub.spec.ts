@@ -929,4 +929,393 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(afterMember.json().resources).toHaveLength(0);
         await app.close();
     });
+
+    it('persists followed audiences per account and enforces batch-update & batch-group-access with preview and 10-min conflict-checked undo', async () => {
+        const app = buildApp();
+
+        // Setup taxonomy + groups
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/taxonomy',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { projects: ['General', 'Growth', 'Ops'], types: ['Report', 'Dashboard', 'Link'] },
+        })).statusCode).toBe(200);
+
+        const grpOps = (await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/groups',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { name: '运营', memberIds: ['bob'] },
+        })).json().group;
+        const grpRd = (await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/groups',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { name: '研发', memberIds: ['alice'] },
+        })).json().group;
+
+        // 1. Followed audiences (per-account persistence, dedupe, session token denied)
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/following',
+            headers: { authorization: 'Bearer sess:bob:s1' },
+            payload: { audiences: ['运营'] },
+        })).statusCode).toBe(403);
+
+        const followBob = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/following',
+            headers: { authorization: 'Bearer web:bob' },
+            payload: { audiences: ['运营', '运营', '管理层'] },
+        });
+        expect(followBob.statusCode).toBe(200);
+        expect(followBob.json().following).toEqual(['运营', '管理层']);
+
+        const libBob = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:bob' },
+        });
+        expect(libBob.json().following).toEqual(['运营', '管理层']);
+        const libAlice = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:alice' },
+        });
+        expect(libAlice.json().following).toEqual([]);
+
+        // 2. Seed resources for batch operations
+        const htmlB64 = Buffer.from('<!doctype html><html><body><h1>Weekly</h1></body></html>', 'utf8').toString('base64');
+        const makeHosted = async (auth: string, payload: Record<string, unknown>) => {
+            const res = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/resource-hub/resources',
+                headers: { authorization: auth },
+                payload: {
+                    kind: 'hosted_html',
+                    project: 'General',
+                    type: 'Report',
+                    filename: 'r.html',
+                    htmlBase64: htmlB64,
+                    ...payload,
+                },
+            });
+            expect(res.statusCode).toBe(201);
+            return res.json().resource;
+        };
+
+        const rPrivateOps = await makeHosted('Bearer web:alice', {
+            name: 'Private Ops Report',
+            audiences: ['运营'],
+            inheritPermissions: false,
+            permissions: { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+        });
+        const rSelectedReadersDl = await makeHosted('Bearer web:alice', {
+            name: 'Selected Readers Download Report',
+            audiences: ['运营'],
+            inheritPermissions: false,
+            permissions: { read: 'selected', download: 'readers', readers: [], downloaders: [], readGroups: [grpRd.id], downloadGroups: [] },
+        });
+        const rOpenAll = await makeHosted('Bearer web:admin1', {
+            name: 'Open Report',
+            audiences: ['运营'],
+            inheritPermissions: false,
+            permissions: { read: 'all', download: 'readers', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+        });
+        const rLinkOnly = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'link',
+                name: 'Ops Link',
+                project: 'General',
+                type: 'Link',
+                url: 'https://ops.example.test',
+                audiences: ['运营'],
+                inheritPermissions: false,
+                permissions: { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+            },
+        })).json().resource;
+
+        // 3. Batch-update ACLs: Alice can edit her own, cannot edit Admin's; Executive can archive-only but not edit metadata
+        const aliceBatch = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-update',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { ids: [rPrivateOps.id, rOpenAll.id, 'res_missing_123'], project: 'Growth' },
+        });
+        expect(aliceBatch.statusCode).toBe(200);
+        expect(aliceBatch.json().updatedIds).toEqual([rPrivateOps.id]);
+        expect(aliceBatch.json().skipped).toEqual([
+            { id: rOpenAll.id, reason: 'forbidden' },
+            { id: 'res_missing_123', reason: 'not_found' },
+        ]);
+
+        // Executive metadata edit on Alice's resource -> forbidden; archive-only -> allowed & preserves editRevision
+        const execMeta = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-update',
+            headers: { authorization: 'Bearer web:exec1' },
+            payload: { ids: [rPrivateOps.id], project: 'Ops' },
+        });
+        expect(execMeta.statusCode).toBe(200);
+        expect(execMeta.json().updatedIds).toEqual([]);
+        expect(execMeta.json().skipped).toEqual([{ id: rPrivateOps.id, reason: 'forbidden' }]);
+
+        const revBeforeArchive = aliceBatch.json().resources[0].editRevision;
+        const execArchive = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-update',
+            headers: { authorization: 'Bearer web:exec1' },
+            payload: { ids: [rPrivateOps.id], archived: true },
+        });
+        expect(execArchive.statusCode).toBe(200);
+        expect(execArchive.json().updatedIds).toEqual([rPrivateOps.id]);
+        expect(execArchive.json().resources[0].editRevision).toBe(revBeforeArchive);
+        // Unarchive so it participates in batch-group-access tests
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-update',
+            headers: { authorization: 'Bearer web:exec1' },
+            payload: { ids: [rPrivateOps.id], archived: false },
+        })).statusCode).toBe(200);
+
+        // 4. Batch-group-access: non-admin rejected
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { ids: [rPrivateOps.id], groupIds: [grpOps.id], mode: 'read' },
+        })).statusCode).toBe(403);
+
+        // Dry-run preview for mode='read' with matchAudienceTags=true
+        const dryRun = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: {
+                ids: [rPrivateOps.id, rSelectedReadersDl.id, rOpenAll.id, rLinkOnly.id],
+                groupIds: [grpOps.id, grpRd.id],
+                mode: 'read',
+                matchAudienceTags: true,
+                dryRun: true,
+            },
+        });
+        expect(dryRun.statusCode).toBe(200);
+        expect(dryRun.json().dryRun).toBe(true);
+        expect(dryRun.json().batchId).toBeUndefined();
+        expect(dryRun.json().planned.map((p: { id: string }) => p.id)).toEqual([rPrivateOps.id, rLinkOnly.id]);
+        expect(dryRun.json().planned[0].matchedGroupIds).toEqual([grpOps.id]);
+        expect(dryRun.json().skipped).toEqual([
+            { id: rSelectedReadersDl.id, name: rSelectedReadersDl.name, reason: 'download_follows_readers' },
+            { id: rOpenAll.id, name: rOpenAll.name, reason: 'already_open_to_all' },
+        ]);
+        // Bob still cannot read after dryRun
+        expect((await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${rPrivateOps.id}`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).statusCode).toBe(404);
+
+        // Apply mode='read_download' -> skips rLinkOnly (not_hosted) & rOpenAll (already_open_to_all), grants rPrivateOps & rSelectedReadersDl
+        const applied = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: {
+                ids: [rPrivateOps.id, rSelectedReadersDl.id, rOpenAll.id, rLinkOnly.id],
+                groupIds: [grpOps.id],
+                mode: 'read_download',
+                matchAudienceTags: true,
+            },
+        });
+        expect(applied.statusCode).toBe(200);
+        expect(applied.json().updatedIds).toEqual([rPrivateOps.id, rSelectedReadersDl.id]);
+        expect(applied.json().batchId).toMatch(/^bga_/);
+        expect(applied.json().skipped).toEqual([
+            { id: rOpenAll.id, name: rOpenAll.name, reason: 'already_open_to_all' },
+            { id: rLinkOnly.id, name: rLinkOnly.name, reason: 'not_hosted' },
+        ]);
+        const bobRead = await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${rPrivateOps.id}`,
+            headers: { authorization: 'Bearer web:bob' },
+        });
+        expect(bobRead.statusCode).toBe(200);
+        expect(bobRead.json().resource.canDownload).toBe(true);
+
+        // Modify rSelectedReadersDl after batch so undo detects conflict on it while restoring rPrivateOps
+        const currentSelected = (await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${rSelectedReadersDl.id}`,
+            headers: { authorization: 'Bearer web:admin1' },
+        })).json().resource;
+        expect((await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/resource-hub/resources/${rSelectedReadersDl.id}`,
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { expectedRevision: currentSelected.editRevision, description: 'Edited after batch' },
+        })).statusCode).toBe(200);
+
+        const undone = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access/undo',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { batchId: applied.json().batchId },
+        });
+        expect(undone.statusCode).toBe(200);
+        expect(undone.json().restoredIds).toEqual([rPrivateOps.id]);
+        expect(undone.json().conflicts).toEqual([
+            { id: rSelectedReadersDl.id, name: rSelectedReadersDl.name, reason: 'modified_since_batch' },
+        ]);
+        // Bob loses access again on restored rPrivateOps
+        expect((await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${rPrivateOps.id}`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).statusCode).toBe(404);
+        // Single-use undo rejects replay
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access/undo',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { batchId: applied.json().batchId },
+        })).statusCode).toBe(404);
+
+        // Revoke last group fails closed back to private; TTL expiry after 10 min rejects undo
+        const grantAgain = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { ids: [rPrivateOps.id], groupIds: [grpOps.id], mode: 'read', matchAudienceTags: false },
+        });
+        expect(grantAgain.statusCode).toBe(200);
+        const revokeRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { ids: [rPrivateOps.id], groupIds: [grpOps.id], mode: 'revoke', matchAudienceTags: false },
+        });
+        expect(revokeRes.statusCode).toBe(200);
+        expect(revokeRes.json().updatedIds).toEqual([rPrivateOps.id]);
+        const afterRevoke = (await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${rPrivateOps.id}`,
+            headers: { authorization: 'Bearer web:admin1' },
+        })).json().resource;
+        expect(afterRevoke.permissions.read).toBe('private');
+        expect(afterRevoke.permissions.download).toBe('private');
+
+        // Advance time beyond 10 minutes -> undo expires
+        nowMs += 10 * 60 * 1000 + 1;
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access/undo',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { batchId: revokeRes.json().batchId },
+        })).statusCode).toBe(404);
+
+        // CR P2-1 & P3-1: archived resources still allow revoke, and revoke defaults matchAudienceTags=false
+        const rArchivedOps = await makeHosted('Bearer web:admin1', {
+            name: 'Archived Ops Report',
+            audiences: [],
+            inheritPermissions: false,
+            permissions: { read: 'selected', download: 'private', readers: [], downloaders: [], readGroups: [grpOps.id], downloadGroups: [] },
+        });
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${rArchivedOps.id}/executive-action`,
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { action: 'archive' },
+        })).statusCode).toBe(200);
+        // Bob still has read on archived item before revoke
+        expect((await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${rArchivedOps.id}`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).statusCode).toBe(200);
+        // Revoke without matchAudienceTags succeeds on archived untagged resource
+        const revokeArchived = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { ids: [rArchivedOps.id], groupIds: [grpOps.id], mode: 'revoke' },
+        });
+        expect(revokeArchived.statusCode).toBe(200);
+        expect(revokeArchived.json().updatedIds).toEqual([rArchivedOps.id]);
+        expect((await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${rArchivedOps.id}`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).statusCode).toBe(404);
+
+        // CR P2-2: batch-update moving a resource out of a restrictive default policy snapshots permissions (fail-closed)
+        const polOps = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/default-policies',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: {
+                project: 'Ops',
+                permissions: { read: 'selected', download: 'private', readers: [], downloaders: [], readGroups: [grpRd.id], downloadGroups: [] },
+            },
+        });
+        expect(polOps.statusCode).toBe(200);
+        const rRestrictedOps = await makeHosted('Bearer web:admin1', {
+            name: 'Inherited Ops Restricted',
+            project: 'Ops',
+        });
+        expect((await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${rRestrictedOps.id}`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).statusCode).toBe(404);
+        const moveToGeneral = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-update',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { ids: [rRestrictedOps.id], project: 'General' },
+        });
+        expect(moveToGeneral.statusCode).toBe(200);
+        expect(moveToGeneral.json().updatedIds).toEqual([rRestrictedOps.id]);
+        expect(moveToGeneral.json().resources[0].inheritPermissions).toBe(false);
+        expect(moveToGeneral.json().resources[0].permissions.read).toBe('selected');
+        // Bob STILL cannot read after moving to General!
+        expect((await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${rRestrictedOps.id}`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).statusCode).toBe(404);
+
+        // CR P3-7: policy deletion before undo yields policy_changed_since_batch conflict and does not widen access
+        const rPolUndo = await makeHosted('Bearer web:admin1', {
+            name: 'Policy Undo Guard',
+            project: 'Ops',
+            audiences: ['运营'],
+        });
+        const grantPolUndo = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { ids: [rPolUndo.id], groupIds: [grpOps.id], mode: 'read' },
+        });
+        expect(grantPolUndo.statusCode).toBe(200);
+        expect((await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/resource-hub/admin/default-policies/${polOps.json().policy.id}`,
+            headers: { authorization: 'Bearer web:admin1' },
+        })).statusCode).toBe(200);
+        const undoAfterPolicyDelete = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access/undo',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { batchId: grantPolUndo.json().batchId },
+        });
+        expect(undoAfterPolicyDelete.statusCode).toBe(200);
+        expect(undoAfterPolicyDelete.json().restoredIds).toEqual([]);
+        expect(undoAfterPolicyDelete.json().conflicts).toEqual([
+            { id: rPolUndo.id, name: rPolUndo.name, reason: 'policy_changed_since_batch' },
+        ]);
+        await app.close();
+    });
 });

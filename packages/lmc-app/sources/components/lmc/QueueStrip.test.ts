@@ -272,7 +272,7 @@ describe('QueueStrip instant feedback & anti-double-click', () => {
         const root = () => renderer!.root;
         const steer = () => root().findByProps({ testID: 'queue-steer-button-k1' });
 
-        // Idle: visible label, no overlay, no accent bar.
+        // Idle: visible label, no overlay.
         expect(flat(labelOf(steer()).props.style).opacity).toBeUndefined();
         expect(root().findAllByProps({ testID: 'queue-steer-overlay-k1' })).toHaveLength(0);
         expect(root().findAllByProps({ testID: 'queue-accent-k1' })).toHaveLength(0);
@@ -296,8 +296,7 @@ describe('QueueStrip instant feedback & anti-double-click', () => {
             expect(hostStyle(sibling).opacity).toBe(0.3);
         }
 
-        // The quiet accent is an absolute 2px bar, so it cannot move row content.
-        expect(flat(root().findByProps({ testID: 'queue-accent-k1' }).props.style)).toMatchObject({ position: 'absolute', left: 0, top: 5, bottom: 5, width: 2 });
+        expect(root().findAllByProps({ testID: 'queue-accent-k1' })).toHaveLength(0);
 
         await act(async () => { resolveSteer(true); await Promise.resolve(); });
         const settled = root().findByProps({ testID: 'queue-steer-overlay-k1' });

@@ -10,8 +10,8 @@ import { Typography } from '@/constants/Typography';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal } from '@/modal';
 import {
-    OPEN_PERMISSIONS, createHubResource, createHubTopic, deleteHubGroup, deleteHubPolicy, putHubTopicItem, saveHubGroup, saveHubPolicy, saveHubTaxonomy, updateHubResource, updateHubTopic, useNativeHubStore,
-    type HubDownloadScope, type HubLibrary, type HubMember, type HubPermissions, type HubReadScope, type HubResource, type HubResourceInput, type HubTopic,
+    HUB_BATCH_LIMIT, OPEN_PERMISSIONS, applyHubGroupAccess, createHubResource, createHubTopic, deleteHubGroup, deleteHubPolicy, previewHubGroupAccess, putHubTopicItem, saveHubGroup, saveHubPolicy, saveHubTaxonomy, updateHubResource, updateHubTopic, useNativeHubStore,
+    type HubDownloadScope, type HubGroupAccessAnswer, type HubGroupMode, type HubGroupSkip, type HubLibrary, type HubMember, type HubPermissions, type HubReadScope, type HubResource, type HubResourceInput, type HubTopic,
 } from '@/sync/apiNativeHub';
 import { isRevisionConflict, loadResourceHubConfig, type ResourceHubError } from '@/sync/apiResourceHub';
 import { t } from '@/text';
@@ -22,10 +22,12 @@ import { showToast } from '../../Toast';
 import { UtilityDialog } from '../../UtilityDialog';
 import { safeHtmlFilename } from '../resourceHubModel';
 import { hubActionFailure } from './hubActions';
-import { linesOf } from './hubModel';
+import { HubLabelPicker } from './HubLabels';
+import { audienceLabels, linesOf } from './hubModel';
 
 const show = (component: React.ComponentType<any>, props: object) => { Modal.show({ component, props, blurBackdrop: true, animateExit: true }); };
 export function openHubEditor(resource?: HubResource): void { show(HubEditorDialog, { resource }); }
+export function openHubGroupAccess(ids: readonly string[], onDone: () => void): void { show(HubGroupAccessDialog, { ids, onDone }); }
 export function openHubSettings(): void { show(HubSettingsDialog, {}); }
 export function openHubTopicDialog(topic?: HubTopic): void { show(HubTopicDialog, { topic }); }
 export function openHubTopicItemDialog(topic: HubTopic): void { show(HubTopicItemDialog, { topic }); }
@@ -188,6 +190,7 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
         provenance: resource?.provenance ?? '', description: resource?.description ?? '', ownerName: resource?.ownerName ?? '',
     });
     const [topicIds, setTopicIds] = React.useState<string[]>([]);
+    const [audiences, setAudiences] = React.useState<string[]>(resource?.audiences ?? []);
     const [submitted, setSubmitted] = React.useState(resource?.submittedToExecutive ?? false);
     const [inherit, setInherit] = React.useState(resource?.inheritPermissions ?? true);
     const [permissions, setPermissions] = React.useState<HubPermissions>(resource?.permissions ?? OPEN_PERMISSIONS);
@@ -226,7 +229,7 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
         setProblem(null);
         const text = (value: string) => value.trim();
         const body: HubResourceInput = {
-            name: text(form.name), project: form.project, type: form.type, description: text(form.description),
+            name: text(form.name), project: form.project, type: form.type, description: text(form.description), audiences,
             ...(text(form.ownerName) ? { ownerName: text(form.ownerName) } : {}),
             ...(kind === 'link' ? { url: text(url) } : page ? { filename: page.filename, htmlBase64: page.htmlBase64 } : {}),
             inheritPermissions: inherit, ...(inherit ? {} : { permissions: normalizedPerms }), submittedToExecutive: submitted,
@@ -304,6 +307,10 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
             <MissionField testID="hub-background" label={t('lmc.hub.background')} value={form.background} maxLength={600} multiline numberOfLines={2} onChangeText={(background) => set({ background })} />
             <MissionField testID="hub-provenance" label={t('lmc.hub.provenance')} value={form.provenance} maxLength={240} onChangeText={(provenance) => set({ provenance })} />
             <MissionField testID="hub-owner" label={t('lmc.hub.owner')} placeholder={t('lmc.hub.ownerHint')} value={form.ownerName} maxLength={80} onChangeText={(ownerName) => set({ ownerName })} />
+            <View style={{ gap: 6 }}>
+                <Label>{t('lmc.hub.audiences')}</Label>
+                <HubLabelPicker testID="hub-audiences" known={audienceLabels(library.resources)} value={audiences} onChange={setAudiences} />
+            </View>
             {topics.length ? (
                 <View style={{ gap: 6 }}>
                     <Label>{t('lmc.hub.joinTopics')}</Label>
@@ -487,5 +494,83 @@ function Defaults({ library }: { library: HubLibrary }) {
             {problem}
             <View style={{ alignSelf: 'flex-start' }}><MissionButton testID="hub-policy-new" icon="add" label={t('lmc.hub.defaultNew')} onPress={() => setEditing({ project: '', type: '', permissions: OPEN_PERMISSIONS })} /></View>
         </>
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Access for many entries at once
+// ---------------------------------------------------------------------------
+
+const SKIPPED: Record<HubGroupSkip, () => string> = {
+    not_found: () => t('lmc.hub.skipGone'), archived: () => t('lmc.hub.skipArchived'), not_hosted: () => t('lmc.hub.skipLink'), no_audience_match: () => t('lmc.hub.skipNoMatch'),
+    already_open_to_all: () => t('lmc.hub.skipOpen'), download_follows_readers: () => t('lmc.hub.skipFollows'), open_to_all_not_group_scoped: () => t('lmc.hub.skipNotScoped'), no_change: () => t('lmc.hub.skipSame'),
+};
+
+/** Nothing is changed before it has been shown, and for ten minutes it can be taken back. */
+export function HubGroupAccessDialog({ ids, onDone, onClose }: { ids: readonly string[]; onDone: () => void; onClose?: () => void }) {
+    const { theme, colors } = useLook();
+    const groups = useNativeHubStore((state) => state.library?.accessGroups) ?? [];
+    const [groupIds, setGroupIds] = React.useState<string[]>([]);
+    const [mode, setMode] = React.useState<HubGroupMode>('read');
+    const [matchAudienceTags, setMatch] = React.useState(true);
+    const [matchTouched, setMatchTouched] = React.useState(false);
+    const [plan, setPlan] = React.useState<HubGroupAccessAnswer | null>(null);
+    const [busy, setBusy] = React.useState(false);
+    const [problem, setProblem] = React.useState<string | null>(null);
+    // A plan belongs to exactly these choices.
+    const change = (apply: () => void) => { apply(); setPlan(null); setProblem(null); };
+    const run = async () => {
+        if (busy || groupIds.length === 0) return;
+        setBusy(true);
+        setProblem(null);
+        const input = { ids: [...ids], groupIds, mode, matchAudienceTags };
+        try {
+            if (!plan) { setPlan(await previewHubGroupAccess(input)); return; }
+            const { updatedIds } = await applyHubGroupAccess(input);
+            showToast(t('lmc.hub.groupDone', { count: updatedIds.length }), 'success');
+            onDone();
+            onClose?.();
+        } catch (error) {
+            setProblem(hubActionFailure(error));
+        } finally {
+            setBusy(false);
+        }
+    };
+    const skipped = [...(plan?.skipped ?? []).reduce((known, item) => known.set(item.reason, [...(known.get(item.reason) ?? []), item.name]), new Map<HubGroupSkip, string[]>())];
+    const tooMany = ids.length > HUB_BATCH_LIMIT;
+    return (
+        <Shell testID="hub-group-access" title={t('lmc.hub.groupAccessTitle', { count: ids.length })} onClose={onClose} footer={(
+            <>
+                <MissionButton testID="hub-group-cancel" label={t('common.cancel')} onPress={() => onClose?.()} />
+                <MissionButton testID="hub-group-run" kind="primary" busy={busy} disabled={tooMany || groupIds.length === 0 || (plan !== null && plan.planned.length === 0)} label={plan ? t('lmc.hub.groupApply', { count: plan.planned.length }) : t('lmc.hub.groupPreview')} onPress={() => void run()} />
+            </>
+        )}>
+            {tooMany ? <MissionNotice tone="warning">{t('lmc.hub.groupLimit', { count: HUB_BATCH_LIMIT })}</MissionNotice> : null}
+            <MissionSegmented<HubGroupMode> testID="hub-group-mode" value={mode} onChange={(next) => change(() => { setMode(next); if (!matchTouched) setMatch(next !== 'revoke'); })} options={[{ value: 'read', label: t('lmc.hub.groupRead') }, { value: 'read_download', label: t('lmc.hub.groupReadDownload') }, { value: 'revoke', label: t('lmc.hub.groupRevoke') }]} />
+            <View style={{ gap: 6 }}>
+                <Label>{t('lmc.hub.setGroups')}</Label>
+                {groups.length ? <People testID="hub-group" members={[]} groups={groups} chosen={[]} chosenGroups={groupIds} onToggle={() => {}} onToggleGroup={(id) => change(() => setGroupIds(flip(groupIds, id)))} /> : <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary }}>{t('lmc.hub.groupsEmpty')}</Text>}
+            </View>
+            <Line testID="hub-group-match" label={t('lmc.hub.groupMatch')} hint={t('lmc.hub.groupMatchHint')} value={matchAudienceTags} onChange={(next) => change(() => { setMatchTouched(true); setMatch(next); })} />
+            {problem ? <MissionNotice tone="danger" testID="hub-group-problem">{problem}</MissionNotice> : null}
+            {plan ? (
+                <View testID="hub-group-plan" style={{ borderRadius: uiRadius.control, borderWidth: 1, borderColor: colors.border, padding: 14, gap: 10 }}>
+                    <Label>{plan.planned.length ? t('lmc.hub.groupPlan', { count: plan.planned.length }) : t('lmc.hub.groupPlanNone')}</Label>
+                    {plan.planned.slice(0, 50).map((item) => (
+                        <View key={item.id} testID={`hub-group-plan-${item.id}`} style={{ flexDirection: 'row', gap: 12 }}>
+                            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, ...uiFont.bodySm, color: theme.colors.text }}>{item.name}</Text>
+                            <Text numberOfLines={1} style={{ maxWidth: '45%', ...uiFont.caption, lineHeight: uiFont.bodySm.lineHeight, color: theme.colors.textSecondary }}>{item.matchedGroupNames.join(', ')}</Text>
+                        </View>
+                    ))}
+                    {plan.planned.length > 50 ? <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary }}>{t('lmc.hub.andMore', { count: plan.planned.length - 50 })}</Text> : null}
+                    {skipped.map(([reason, names]) => (
+                        <View key={reason} testID={`hub-group-skip-${reason}`} style={{ gap: 1 }}>
+                            <Text style={{ ...uiFont.caption, color: theme.colors.text }}>{SKIPPED[reason]?.() ?? reason} ({names.length})</Text>
+                            <Text numberOfLines={2} style={{ ...uiFont.caption, color: theme.colors.textSecondary }}>{names.join(', ')}</Text>
+                        </View>
+                    ))}
+                </View>
+            ) : null}
+        </Shell>
     );
 }

@@ -238,15 +238,12 @@ function buildYulorTheme(darkMode: boolean, fontFamily: string): Extension {
             },
             '.yulor-cm-diag-error': {
                 backgroundColor: darkMode ? 'rgba(239, 68, 68, 0.16)' : 'rgba(220, 38, 38, 0.09)',
-                boxShadow: darkMode ? 'inset 3px 0 0 #F87171' : 'inset 3px 0 0 #DC2626',
             },
             '.yulor-cm-diag-warning': {
                 backgroundColor: darkMode ? 'rgba(245, 158, 11, 0.14)' : 'rgba(217, 119, 6, 0.09)',
-                boxShadow: darkMode ? 'inset 3px 0 0 #FBBF24' : 'inset 3px 0 0 #D97706',
             },
             '.yulor-cm-diag-info': {
                 backgroundColor: darkMode ? 'rgba(56, 139, 253, 0.10)' : 'rgba(37, 99, 235, 0.07)',
-                boxShadow: darkMode ? 'inset 3px 0 0 #60A5FA' : 'inset 3px 0 0 #2563EB',
             },
             '.cm-selectionBackground, ::selection': {
                 backgroundColor: darkMode ? 'rgba(56, 139, 253, 0.30) !important' : 'rgba(37, 99, 235, 0.18) !important',

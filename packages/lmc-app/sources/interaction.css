@@ -120,19 +120,10 @@ html[data-lmc-motion="gentle"] [data-yulor-scroll-pill] { transition-duration: 1
 html[data-lmc-motion="gentle"] [data-yulor-scroll-pill="hidden"] { transform: none; }
 html[data-lmc-motion="off"] [data-yulor-scroll-pill] { transition: none; transform: none; }
 
-/* The bar on the open session's row grows in from its middle. */
-[data-yulor-active-bar] { animation: yulor-item-active-bar 200ms var(--yulor-interaction-ease) backwards; }
-@keyframes yulor-item-active-bar {
-    from { opacity: 0; transform: scaleY(.3); }
-    to { opacity: 1; transform: none; }
-}
-html[data-lmc-motion="gentle"] [data-yulor-active-bar] { animation-duration: 120ms; }
-html[data-lmc-motion="off"] [data-yulor-active-bar] { animation: none; }
 @media (prefers-reduced-motion: reduce) {
     [data-yulor-action-reveal],
     [data-yulor-scroll-pill] { transition: none !important; }
     [data-yulor-scroll-pill] { transform: none !important; }
-    [data-yulor-active-bar] { animation: none !important; }
 }
 
 /* A segmented control owns one sliding background. Hover/press only changes

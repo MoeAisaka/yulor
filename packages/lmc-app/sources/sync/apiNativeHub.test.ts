@@ -4,7 +4,10 @@ const state = vi.hoisted(() => ({ token: 'token-a' as string | null, fetch: vi.f
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => (state.token ? { token: state.token } : null) } }));
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.test' }));
 
-import { findHubResource, loadHubLibrary, loadHubPreview, recordHubView, seedExecutiveDeck, sendHubFollowUp, setHubLike, useNativeHubStore } from './apiNativeHub';
+import {
+    HUB_BATCH_LIMIT, applyHubGroupAccess, batchUpdateHub, findHubResource, loadHubLibrary, loadHubPreview, previewHubGroupAccess, recordHubView, seedExecutiveDeck, sendHubFollowUp, setHubFollowing, setHubLike,
+    undoHubGroupAccess, useNativeHubStore,
+} from './apiNativeHub';
 
 const entry = (over: object = {}): any => ({ id: 'r/1', name: 'Review', editRevision: 'v1', likedByMe: false, likeCount: 2, readByMe: false, viewCount: 0, ...over });
 const library = (over: object = {}): any => ({ resources: [entry()], topics: [], members: [{ id: 'm1', displayName: 'Ann', department: null }], ...over });
@@ -75,5 +78,56 @@ describe('the pages', () => {
         state.fetch.mockResolvedValueOnce(json({ error: 'gone' }, 404)).mockResolvedValueOnce(new Response('ok'));
         await expect(loadHubPreview(entry({ id: 'x' }))).rejects.toMatchObject({ status: 404 });
         expect(await loadHubPreview(entry({ id: 'x' }))).toBe('ok');
+    });
+});
+
+describe('many entries at once', () => {
+    const sent = (call = 0) => { const [url, init] = state.fetch.mock.calls[call]; return [init.method, url.replace('https://yulor.test/v1/lmc/resource-hub', ''), JSON.parse(init.body)]; };
+    const resources = () => useNativeHubStore.getState().library!.resources;
+
+    it('follows an audience at once, keeps what the server kept, and takes a refusal back', async () => {
+        state.fetch.mockResolvedValueOnce(json({ ok: true, following: ['Product'] }));
+        const asked = setHubFollowing(['Product', ' ']);
+        expect(useNativeHubStore.getState().library!.following).toEqual(['Product', ' ']);
+        await asked;
+        expect(sent()).toEqual(['PUT', '/following', { audiences: ['Product', ' '] }]);
+        expect(useNativeHubStore.getState().library!.following).toEqual(['Product']);
+        state.fetch.mockResolvedValueOnce(json({ error: 'forbidden' }, 403));
+        await expect(setHubFollowing([])).rejects.toMatchObject({ status: 403 });
+        expect(useNativeHubStore.getState().library!.following).toEqual(['Product']);
+    });
+
+    it('changes many entries in parts the server takes, and says which were left', async () => {
+        const ids = ['r/1', ...Array.from({ length: HUB_BATCH_LIMIT }, (_, index) => `x${index}`)];
+        state.fetch.mockResolvedValueOnce(json({ updatedIds: ['r/1'], skipped: [], resources: [entry({ project: 'App', editRevision: 'v2' })] }))
+            .mockResolvedValueOnce(json({ updatedIds: [], skipped: [{ id: 'x199', reason: 'forbidden' }], resources: [] }));
+        const answer = await batchUpdateHub(ids, { project: 'App' });
+        expect(sent(0)).toEqual(['POST', '/batch-update', { ids: ids.slice(0, HUB_BATCH_LIMIT), project: 'App' }]);
+        expect(sent(1)[2].ids).toEqual(['x199']);
+        expect(answer).toEqual({ updatedIds: ['r/1'], skipped: [{ id: 'x199', reason: 'forbidden' }] });
+        expect(resources()).toEqual([entry({ project: 'App', editRevision: 'v2' })]);
+    });
+
+    it('previews group access without changing it, and holds on to the way back until it is used or gone', async () => {
+        const input = { ids: ['r/1'], groupIds: ['g1'], mode: 'read' as const, matchAudienceTags: true };
+        state.fetch.mockResolvedValueOnce(json({ dryRun: true, planned: [], updatedIds: [], skipped: [] }));
+        await previewHubGroupAccess(input);
+        expect(sent()).toEqual(['POST', '/batch-group-access', { ...input, dryRun: true }]);
+        expect(useNativeHubStore.getState().accessUndo).toBeNull();
+        state.fetch.mockReset().mockResolvedValueOnce(json({ dryRun: false, batchId: 'b1', undoExpiresAt: 99, planned: [], updatedIds: ['r/1'], skipped: [] })).mockResolvedValue(json(library()));
+        await applyHubGroupAccess(input);
+        expect(sent()[2].dryRun).toBe(false);
+        expect(useNativeHubStore.getState().accessUndo).toEqual({ batchId: 'b1', expiresAt: 99, count: 1 });
+        // A failure on the way leaves it to be pressed again; past its time there is nothing to press.
+        state.fetch.mockReset().mockResolvedValueOnce(json({ error: 'unavailable' }, 503));
+        await expect(undoHubGroupAccess('b1')).rejects.toMatchObject({ status: 503 });
+        expect(useNativeHubStore.getState().accessUndo).not.toBeNull();
+        state.fetch.mockResolvedValueOnce(json({ error: 'undo_batch_expired' }, 404));
+        await expect(undoHubGroupAccess('b1')).rejects.toMatchObject({ code: 'undo_batch_expired' });
+        expect(useNativeHubStore.getState().accessUndo).toBeNull();
+        useNativeHubStore.setState({ accessUndo: { batchId: 'b2', expiresAt: 99, count: 1 } });
+        state.fetch.mockReset().mockResolvedValueOnce(json({ restoredIds: ['r/1'], conflicts: [] })).mockResolvedValue(json(library()));
+        await expect(undoHubGroupAccess('b2')).resolves.toMatchObject({ restoredIds: ['r/1'] });
+        expect([sent().slice(0, 3), useNativeHubStore.getState().accessUndo]).toEqual([['POST', '/batch-group-access/undo', { batchId: 'b2' }], null]);
     });
 });

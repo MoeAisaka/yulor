@@ -68,7 +68,7 @@ const VIRTUAL_WIDTH = 1280;
  * An entry as a picture: the page itself drawn small where there is room to run it, and otherwise a
  * cover set in type. The cover is paper in both themes, like the page it stands for.
  */
-export const HubMiniature = React.memo(function HubMiniature({ resource, rank = 0, delay = 0, large = false }: { resource: HubResource; rank?: number; delay?: number; large?: boolean }) {
+export const HubMiniature = React.memo(function HubMiniature({ resource, rank = 0, delay = 0, large = false, cover }: { resource: HubResource; rank?: number; delay?: number; large?: boolean; /** Stands where no page runs, in place of the printed cover. */ cover?: React.ReactNode }) {
     const ref = React.useRef<View>(null);
     const [box, setBox] = React.useState({ width: 0, height: 0 });
     const live = useLiveSlot(ref, resource.hosted, rank);
@@ -84,10 +84,10 @@ export const HubMiniature = React.memo(function HubMiniature({ resource, rank = 
     const scale = box.width / VIRTUAL_WIDTH;
     return (
         <View ref={ref} pointerEvents="none" onLayout={({ nativeEvent: { layout } }) => setBox((known) => (known.width === layout.width && known.height === layout.height ? known : { width: layout.width, height: layout.height }))}
-            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'hidden', backgroundColor: print.paper }}>
-            <TypeCover resource={resource} large={large} />
+            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'hidden', backgroundColor: cover ? 'transparent' : print.paper }}>
+            {cover ?? <TypeCover resource={resource} large={large} />}
             {isWeb && html?.key === key && scale > 0 ? (
-                <View testID={`hub-live-${resource.id}`} style={[{ position: 'absolute', top: 0, left: 0, width: VIRTUAL_WIDTH, height: Math.ceil(box.height / scale), transform: [{ scale }] }, webStyle({ transformOrigin: '0 0' })]}>
+                <View testID={`hub-live-${resource.id}`} style={[{ position: 'absolute', top: 0, left: 0, backgroundColor: print.paper, width: VIRTUAL_WIDTH, height: Math.ceil(box.height / scale), transform: [{ scale }] }, webStyle({ transformOrigin: '0 0' })]}>
                     <HubPage key={key} still html={html.text} title={resource.name} />
                 </View>
             ) : null}

@@ -288,7 +288,7 @@ describe('text gleam and spinners stay on the compositor, in one rhythm', () => 
         for (const attribute of [
             'modal-panel', 'item-enter', 'queue-strip', 'queue-edit', 'queue-rail', 'mermaid-in', 'mermaid-zoom',
             'tactile-pop', 'cheer-pop', 'progress-arc', 'progress-fill', 'segment-thumb',
-            'action-reveal', 'scroll-pill', 'active-bar',
+            'action-reveal', 'scroll-pill',
         ]) {
             expect(css, attribute).toContain(`html[data-lmc-motion="gentle"] [data-yulor-${attribute}`);
             expect(css, attribute).toContain(`html[data-lmc-motion="off"] [data-yulor-${attribute}`);

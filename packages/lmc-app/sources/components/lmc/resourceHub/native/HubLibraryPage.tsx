@@ -1,44 +1,51 @@
 import * as React from 'react';
-import { ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, ScrollView, TextInput, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
-import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
-import { Typography } from '@/constants/Typography';
 import { usePaneMotion } from '@/hooks/usePaneMotion';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import { loadHubLibrary, useNativeHubStore, type HubResource } from '@/sync/apiNativeHub';
-import { getDateLocale, t } from '@/text';
-import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
-import { LoungeButton } from '../../briefings/loungeControls';
+import { loadHubLibrary, useNativeHubStore, type HubResource, type HubTopic } from '@/sync/apiNativeHub';
+import { t } from '@/text';
+import { LoungeQuickAskOverlay } from '../../briefings/LoungeQuickAskOverlay';
+import { quickAskExpanded } from '../../briefings/loungeQuickAskStore';
 import { installLoungeStyle } from '../../briefings/loungeMotion';
-import { CardGlow } from '../../briefings/LoungeSections';
-import { figures, isWeb, serif, useLoungePalette, useLoungeSerifFont, webData, webStyle } from '../../briefings/loungeTheme';
+import { isWeb, webData, webStyle } from '../../briefings/loungeTheme';
 import { useExecutiveAsk } from '../../briefings/useExecutiveAsk';
 import { useDesktopPane } from '../../desktopShell';
 import { openSessionDrawer } from '../../sessionDrawerStore';
-import { toggleFavorite, useHubAsk } from './hubActions';
+import { openHubLink, toggleFavorite, useHubAsk } from './hubActions';
+import { HubBatchBar, HubUndoBanner } from './HubBatchBar';
 import { openHubEditor, openHubSettings } from './hubDialogs';
 import { HubDetailsSheet, HubInspector } from './HubInspector';
 import { HubMenu } from './HubMenu';
 import { HubMiniature } from './HubMiniature';
-import { EVERYTHING, filterHubResources, hubDays, type HubDay, type HubFilter, type HubScope } from './hubModel';
+import { EVERYTHING, filterHubResources, hubDays, lineOf, searchWords, tick, typeShelf, type HubFilter, type HubScope } from './hubModel';
 import { installHubStyle, rectOf, type HubRect } from './hubMotion';
+import { HubButton, HubOpening, HubTool, Marked, Tick } from './HubOpening';
+import { HubOverviewView } from './HubOverviewView';
 import { HubReader } from './HubReader';
+import { Segments } from './HubSegments';
+import { medium, plain, useHubPalette } from './hubTheme';
 import { HubTopics } from './HubTopics';
+import { HubTypeShelf } from './HubTypeShelf';
+import { HubWhen } from './HubWhen';
+import { HUB_PLINTH, modelArt } from './hubWhiteModels';
 
-type HubView = 'list' | 'wall' | 'topics';
-const VIEWS: readonly HubView[] = ['list', 'wall', 'topics'];
+type HubView = 'overview' | 'list' | 'wall' | 'topics';
+const VIEWS: readonly HubView[] = ['overview', 'list', 'wall', 'topics'];
 /** Kept while the app is open, so coming back finds the page as it was left. */
 let lastView: HubView = 'list';
 let lastStage = true;
-const STAGE_WIDTH = 384;
+const PAGE_WIDTH = 1440;
+const STAGE_WIDTH = 416;
+/** Entries drawn at first; the rest come with a press or with the arrows. */
+const FIRST = 120;
 
 export const HubLibraryPage = React.memo(function HubLibraryPage() {
-    const c = useLoungePalette();
-    useLoungeSerifFont();
+    const c = useHubPalette();
     const insets = useSafeAreaInsets();
     const account = useCurrentLmcAccount();
     const focused = useIsFocused();
@@ -49,9 +56,12 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const [stageOpen, setStageNow] = React.useState(lastStage);
     const [filter, setFilter] = React.useState<HubFilter>(EVERYTHING);
     const [chosen, setChosen] = React.useState<string | null>(null);
-    const [sheet, setSheet] = React.useState<string | null>(null);
+    const [sheet, setSheet] = React.useState<{ id: string; list: string[] } | null>(null);
     const [reading, setReading] = React.useState<{ id: string; from: HubRect | null; list: string[] } | null>(null);
-    const { ask } = useExecutiveAsk({ mode: 'navigate' });
+    const [ticked, setTicked] = React.useState<ReadonlySet<string>>(() => new Set());
+    const lastTick = React.useRef<string | null>(null);
+    const [more, setMore] = React.useState(FIRST);
+    const { ask } = useExecutiveAsk({ mode: 'floating' });
     const { busy: asking, askAbout } = useHubAsk(ask);
     React.useLayoutEffect(() => { installLoungeStyle(); installHubStyle(); }, []);
     React.useEffect(() => { void loadHubLibrary(); }, []);
@@ -65,241 +75,289 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
 
     const resources = library?.resources ?? [];
     const query = React.useDeferredValue(filter.query);
-    const shown = React.useMemo(() => filterHubResources(resources, { ...filter, query }, account.accountId), [resources, filter, query, account.accountId]);
-    const days = React.useMemo(() => hubDays(shown), [shown]);
-    const ordered = React.useMemo(() => days.flatMap((day) => day.items), [days]);
+    const words = React.useMemo(() => searchWords(query), [query]);
+    // The shelf counts what the other filters leave, so choosing a type never empties the rest of it.
+    const reach = React.useMemo(() => filterHubResources(resources, { ...filter, query, type: '' }, account.accountId), [resources, filter, query, account.accountId]);
+    const shelf = React.useMemo(() => typeShelf(library?.types ?? [], reach), [library?.types, reach]);
+    const ordered = React.useMemo(() => {
+        const shown = filter.type ? reach.filter((item) => item.type === filter.type) : reach;
+        // A list from the overview keeps its own order: most read first, for example.
+        if (filter.only) { const place = new Map(filter.only.ids.map((id, index) => [id, index])); return [...shown].sort((a, b) => place.get(a.id)! - place.get(b.id)!); }
+        return hubDays(shown).flatMap((day) => day.items);
+    }, [reach, filter.type, filter.only]);
     const byId = (id: string | null | undefined) => (id ? resources.find((item) => item.id === id) ?? null : null);
+    const all = (ids: readonly string[]) => ids.map(byId).filter((item): item is HubResource => item !== null);
 
-    // The case needs room beside a list that still reads well.
+    const browsing = view === 'list' || view === 'wall';
+    // The stage needs room beside a list that still reads well.
     const roomForStage = isWeb && desktop && width >= 1000;
-    const stage = roomForStage && stageOpen && view !== 'topics' ? byId(chosen) ?? ordered[0] ?? null : null;
+    const stage = roomForStage && stageOpen && browsing ? ordered.find((item) => item.id === chosen) ?? ordered[0] ?? null : null;
     const roomy = width >= 700;
-    const gutter = roomy ? 40 : 18;
-    const column = Math.min(1240, width - gutter * 2) - (stage ? STAGE_WIDTH + 32 : 0);
+    const gutter = roomy ? 32 : 16;
+    const page = Math.min(PAGE_WIDTH, width - gutter * 2);
+    const column = page - (stage ? STAGE_WIDTH + 20 : 0);
     const reader = byId(reading?.id);
-    const details = byId(sheet);
+    const details = byId(sheet?.id);
+    const picked = React.useMemo(() => resources.filter((item) => ticked.has(item.id)), [resources, ticked]);
+    const limit = Math.max(more, ordered.findIndex((item) => item.id === chosen) + 1);
+    const visible = ordered.slice(0, limit);
 
-    const read = (item: HubResource, from: HubRect | null = null, list: readonly HubResource[] = ordered) => setReading({ id: item.id, from, list: list.map((entry) => entry.id) });
-    const press = (item: HubResource, node: unknown) => {
-        if (stage && stage.id !== item.id) setChosen(item.id);
-        else if (item.hosted || !roomForStage) read(item, rectOf(node));
-        else setChosen(item.id);
+    const read = (item: HubResource, from: HubRect | null = null, list: readonly HubResource[] = ordered) => {
+        if (item.hosted) setReading({ id: item.id, from, list: list.map((entry) => entry.id) });
+        else void openHubLink(item);
     };
-    const askFrom = (item: HubResource) => { void askAbout(item).then((started) => { if (started) { setReading(null); setSheet(null); } }); };
+    const show = (item: HubResource, list: readonly HubResource[] = ordered) => {
+        if (roomForStage && browsing) { setChosen(item.id); setStage(true); } else setSheet({ id: item.id, list: list.map((entry) => entry.id) });
+    };
+    const askFrom = (item: HubResource) => { void askAbout(item).then((started) => { if (started) setSheet(null); }); };
     const edit = (item: HubResource) => (isWeb && item.canEdit ? () => openHubEditor(item) : null);
-    const set = (patch: Partial<HubFilter>) => setFilter((known) => ({ ...known, ...patch }));
-    const narrowed = filter.query !== '' || filter.project !== '' || filter.type !== '' || filter.scope !== 'all';
+    const set = (patch: Partial<HubFilter>) => { setMore(FIRST); setFilter((known) => ({ ...known, ...patch })); };
+    const narrowed = filter.query !== '' || filter.project !== '' || filter.type !== '' || filter.scope !== 'all' || Boolean(filter.only);
+    const clearTicks = React.useCallback(() => { setTicked(new Set()); lastTick.current = null; }, []);
+    const toggle = (id: string, range: boolean) => { const from = lastTick.current; lastTick.current = id; setTicked((known) => tick(known, ordered.map((item) => item.id), id, from, range)); };
+    const everyTicked = ordered.length > 0 && ordered.every((item) => ticked.has(item.id));
+    const tickAll = () => setTicked(everyTicked ? new Set() : new Set([...ticked, ...ordered.map((item) => item.id)]));
+    const turn = (next: HubResource) => {
+        setChosen(next.id);
+        if (isWeb) requestAnimationFrame(() => document.querySelector(`[data-lmc-hub-row="${CSS.escape(next.id)}"]`)?.scrollIntoView({ block: 'nearest' }));
+    };
+    const ticking = picked.length > 0;
+    React.useEffect(() => {
+        if (!isWeb || !ticking || !focused) return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.isComposing || quickAskExpanded() || document.getElementById('root')?.hasAttribute('inert') || document.querySelector('[data-lmc-dialog],[aria-modal="true"],[data-lmc-hub-menu],[data-lmc-hub-editing]')) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            clearTicks();
+        };
+        window.addEventListener('keydown', onKeyDown, true);
+        return () => window.removeEventListener('keydown', onKeyDown, true);
+    }, [ticking, focused, clearTicks]);
+    const actions = { asking, onAsk: askFrom, onOpen: read, onShow: show, onTick: toggle };
 
     const title = (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             {desktop ? null : <Pressable testID="hub-history" accessibilityRole="button" accessibilityLabel={t('lmc.hub.menu')} onPress={openSessionDrawer} style={{ width: 40, height: 40, marginLeft: -8, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="menu-outline" size={22} color={c.ink} /></Pressable>}
-            <Text accessibilityRole="header" numberOfLines={1} style={{ flexShrink: 1, fontSize: roomy ? 30 : 24, lineHeight: roomy ? 42 : 34, color: c.ink, ...serif }}>{t('lmc.hub.title')}</Text>
+            <Text accessibilityRole="header" numberOfLines={1} style={{ flexShrink: 1, fontSize: roomy ? 26 : 21, lineHeight: roomy ? 38 : 32, color: c.ink, ...medium }}>{t('lmc.hub.title')}</Text>
             <View style={{ flex: 1 }} />
-            {library?.canManage && isWeb ? <Quiet testID="hub-settings" icon="settings-outline" label={t('lmc.hub.settings')} onPress={openHubSettings} /> : null}
-            {roomForStage && view !== 'topics' ? <Quiet testID="hub-stage-toggle" icon="albums-outline" label={stageOpen ? t('lmc.hub.hideDetails') : t('lmc.hub.showDetails')} pressed={stageOpen} onPress={() => setStage(!stageOpen)} /> : null}
-            {isWeb && library ? <LoungeButton testID="hub-new" kind="primary" size={38} icon="add" label={roomy ? t('lmc.hub.publish') : t('lmc.hub.publishShort')} onPress={() => openHubEditor()} style={{ paddingHorizontal: 16 }} /> : null}
+            {library?.canManage && isWeb ? <HubTool testID="hub-settings" icon="settings-outline" label={t('lmc.hub.settings')} onPress={openHubSettings} /> : null}
+            {roomForStage && browsing ? <HubTool testID="hub-stage-toggle" icon="albums-outline" label={stageOpen ? t('lmc.hub.hideDetails') : t('lmc.hub.showDetails')} pressed={stageOpen} onPress={() => setStage(!stageOpen)} /> : null}
+            {isWeb && library ? <HubButton testID="hub-new" kind="ink" size={38} icon="add" label={roomy ? t('lmc.hub.publish') : t('lmc.hub.publishShort')} onPress={() => openHubEditor()} /> : null}
         </View>
     );
 
     if (!library) return (
-        <View testID="hub-page" style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top + (roomy ? 34 : 14), paddingHorizontal: gutter }}>
+        <View testID="hub-page" style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top + (roomy ? 26 : 12), paddingHorizontal: gutter }}>
             {title}
-            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14 }}>
+            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 }}>
                 {error ? (
                     <>
-                        <Text style={{ fontSize: 22, lineHeight: 32, color: c.ink, textAlign: 'center', ...serif }}>{error === 'off' ? t('lmc.hub.off') : t('lmc.hub.unreachable')}</Text>
-                        <Text style={{ fontSize: 14, lineHeight: 23, color: c.sub, textAlign: 'center' }}>{error === 'off' ? t('lmc.hub.offBody') : t('lmc.hub.unreachableBody')}</Text>
-                        <LoungeButton testID="hub-retry" kind="outline" label={t('common.retry')} onPress={() => void loadHubLibrary(true)} />
+                        <Image source={HUB_PLINTH.shelf} resizeMode="contain" accessibilityIgnoresInvertColors style={{ width: 150, height: 120 }} />
+                        <Text style={{ fontSize: 19, lineHeight: 29, color: c.ink, textAlign: 'center', ...medium }}>{error === 'off' ? t('lmc.hub.off') : t('lmc.hub.unreachable')}</Text>
+                        <Text style={{ fontSize: 14, lineHeight: 23, color: c.sub, textAlign: 'center', ...plain }}>{error === 'off' ? t('lmc.hub.offBody') : t('lmc.hub.unreachableBody')}</Text>
+                        <HubButton onCanvas testID="hub-retry" label={t('common.retry')} onPress={() => void loadHubLibrary(true)} />
                     </>
                 ) : <ActivityIndicator color={c.sub} />}
             </View>
         </View>
     );
 
+    // One question floats over the page, or over the reader when that is on top.
+    const answer = <LoungeQuickAskOverlay lift={reader ? 60 : ticking ? 66 : 0} />;
     return (
         <View testID="hub-page" style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}>
-            <ScrollView testID="hub-scroll" keyboardShouldPersistTaps="handled" style={{ flex: 1 }} contentContainerStyle={{ width: Math.min(1240, width - gutter * 2), alignSelf: 'center', paddingTop: roomy ? 34 : 14, paddingBottom: insets.bottom + 96 }}>
+            <ScrollView testID="hub-scroll" keyboardShouldPersistTaps="handled" style={{ flex: 1 }} contentContainerStyle={{ width: page, alignSelf: 'center', paddingTop: roomy ? 26 : 12, paddingBottom: insets.bottom + 110 }}>
                 {title}
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginTop: roomy ? 20 : 12, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: c.line }}>
-                    <Segments value={view} onChange={setView} options={[['list', t('lmc.hub.viewList')], ['wall', t('lmc.hub.viewWall')], ['topics', t('lmc.hub.topics')]]} />
-                    {view !== 'topics' ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginTop: roomy ? 16 : 12 }}>
+                    <Segments onCanvas name="view" value={view} onChange={setView} options={[['overview', t('lmc.hub.viewOverview')], ['list', t('lmc.hub.viewList')], ['wall', t('lmc.hub.viewWall')], ['topics', t('lmc.hub.topics')]]} />
+                    {browsing ? (
                         <>
                             <SearchLine value={filter.query} onChange={(value) => set({ query: value })} grow={!roomy} />
                             {roomy ? <View style={{ flex: 1 }} /> : null}
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 2, marginHorizontal: roomy ? 0 : -8 }}>
                                 <HubMenu testID="hub-scope" label={t(`lmc.hub.scope_${filter.scope}`)} active={filter.scope !== 'all'} value={filter.scope} options={(['all', 'favorites', 'mine', 'archived'] as HubScope[]).map((value) => ({ value, label: t(`lmc.hub.scope_${value}`) }))} onChange={(scope) => set({ scope: scope as HubScope })} />
-                                <HubMenu testID="hub-project" label={filter.project || t('lmc.hub.project')} active={filter.project !== ''} value={filter.project} options={[{ value: '', label: t('lmc.hub.anyProject') }, ...library.projects.map((value) => ({ value, label: value }))]} onChange={(project) => set({ project })} />
-                                <HubMenu testID="hub-type" label={filter.type || t('lmc.hub.type')} active={filter.type !== ''} value={filter.type} options={[{ value: '', label: t('lmc.hub.anyType') }, ...library.types.map((value) => ({ value, label: value }))]} onChange={(type) => set({ type })} align="right" />
+                                <HubMenu testID="hub-project" label={filter.project || t('lmc.hub.project')} active={filter.project !== ''} value={filter.project} options={[{ value: '', label: t('lmc.hub.anyProject') }, ...library.projects.map((value) => ({ value, label: value }))]} onChange={(project) => set({ project })} align="right" />
                             </View>
                         </>
                     ) : null}
                 </View>
-                <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 32 }}>
-                    <View key={view} testID={`hub-pane-${view}`} {...viewMotion} style={{ width: column, minWidth: 0, paddingTop: view === 'topics' ? 24 : 4 }}>
-                        {view === 'topics' ? <HubTopics topics={library.topics} resources={resources} roomy={roomy} onOpen={(item, list) => read(item, null, list)} />
-                            : shown.length === 0 ? (
-                                <View testID="hub-empty" style={{ alignItems: 'center', gap: 10, paddingVertical: 80 }}>
-                                    <Text style={{ fontSize: 22, lineHeight: 32, color: c.ink, ...serif }}>{narrowed ? t('lmc.hub.noMatch') : t('lmc.hub.empty')}</Text>
-                                    <Text style={{ maxWidth: 420, textAlign: 'center', fontSize: 14, lineHeight: 23, color: c.sub }}>{narrowed ? t('lmc.hub.noMatchBody') : t('lmc.hub.emptyBody')}</Text>
-                                    {narrowed ? <LoungeButton testID="hub-clear" kind="outline" label={t('lmc.hub.showAll')} onPress={() => setFilter(EVERYTHING)} style={{ marginTop: 8 }} /> : null}
-                                </View>
-                            ) : days.map((day) => (
-                                <Day key={day.key} day={day} side={view === 'list' && column >= 640} first={day === days[0]}>
-                                    {view === 'list'
-                                        ? day.items.map((item) => <Row key={item.id} item={item} roomy={column >= 640} current={stage?.id === item.id} onPress={press} onRead={read} />)
-                                        : <Wall items={day.items} width={column} current={stage?.id ?? null} onPress={press} />}
-                                </Day>
-                            ))}
+                {browsing ? <View style={{ marginTop: 14 }}><HubTypeShelf types={shelf} value={filter.type} onChange={(type) => set({ type })} /></View> : null}
+                {browsing && filter.only ? (
+                    <Pressable testID="hub-only-clear" accessibilityRole="button" accessibilityLabel={`${filter.only.title} · ${t('lmc.hub.showAll')}`} onPress={() => set({ only: null })} style={{ alignSelf: 'flex-start', marginTop: 12, height: 32, borderRadius: 16, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: c.ink }}>
+                        <Text style={{ fontSize: 13, lineHeight: 18, color: c.onInk, ...plain }}>{filter.only.title}</Text>
+                        <Ionicons name="close" size={14} color={c.onInk} />
+                    </Pressable>
+                ) : null}
+                <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 20, marginTop: 14 }}>
+                    <View key={view} testID={`hub-pane-${view}`} {...viewMotion} style={{ width: column, minWidth: 0 }}>
+                        {view === 'overview' ? <HubOverviewView library={library} width={column} asking={asking} onAsk={askFrom} onOpen={(item, list) => read(item, null, list)} onShow={show} onList={(name, items) => { setFilter({ ...EVERYTHING, only: { title: name, ids: items.map((item) => item.id) } }); setMore(FIRST); setView('list'); }} />
+                            : view === 'topics' ? <HubTopics topics={library.topics} resources={resources} roomy={roomy} asking={asking} onAsk={askFrom} onOpen={(item, list) => read(item, null, list)} onShow={show} />
+                                : ordered.length === 0 ? (
+                                    <View testID="hub-empty" style={{ alignItems: 'center', gap: 8, paddingVertical: 60 }}>
+                                        <Image source={HUB_PLINTH.shelf} resizeMode="contain" accessibilityIgnoresInvertColors style={{ width: 150, height: 120 }} />
+                                        <Text style={{ fontSize: 19, lineHeight: 29, color: c.ink, ...medium }}>{narrowed ? t('lmc.hub.noMatch') : t('lmc.hub.empty')}</Text>
+                                        <Text style={{ maxWidth: 420, textAlign: 'center', fontSize: 14, lineHeight: 23, color: c.sub, ...plain }}>{narrowed ? t('lmc.hub.noMatchBody') : t('lmc.hub.emptyBody')}</Text>
+                                        {narrowed ? <HubButton onCanvas testID="hub-clear" label={t('lmc.hub.showAll')} onPress={() => setFilter(EVERYTHING)} /> : null}
+                                    </View>
+                                ) : view === 'list' ? <List items={visible} topics={library.topics} width={column} words={words} current={stage?.id ?? null} ticked={ticked} everyTicked={everyTicked} onTickAll={tickAll} total={ordered.length} {...actions} />
+                                    : <Wall items={visible} width={column} words={words} current={stage?.id ?? null} ticked={ticked} {...actions} />}
+                        {browsing && ordered.length > visible.length ? <View style={{ alignItems: 'center', paddingTop: 16 }}><HubButton onCanvas testID="hub-more" label={t('lmc.hub.showRest', { count: ordered.length - visible.length })} onPress={() => setMore(Infinity)} /></View> : null}
                     </View>
                     {stage ? (
-                        <View style={[{ width: STAGE_WIDTH, paddingTop: 20 }, webStyle({ position: 'sticky', top: 0, height: 'min(780px, calc(100dvh - 24px))' })]}>
-                            <HubInspector resource={stage} asking={asking === stage.id} onAsk={() => askFrom(stage)} onRead={(from) => read(stage, from)} onEdit={edit(stage)} onClose={() => setStage(false)} />
+                        <View style={[{ width: STAGE_WIDTH }, webStyle({ position: 'sticky', top: 12, height: 'min(900px, calc(100dvh - 24px))' })]}>
+                            <HubInspector resource={stage} list={ordered} asking={asking === stage.id} onAsk={() => askFrom(stage)} onRead={(from) => read(stage, from)} onTurn={turn} onEdit={edit(stage)} onClose={() => setStage(false)} />
                         </View>
                     ) : null}
                 </View>
             </ScrollView>
+            <HubUndoBanner bottom={Math.max(20, insets.bottom + 8) + (ticking ? 62 : 0)} />
+            {ticking ? <HubBatchBar chosen={picked} total={ordered.length} library={library} bottom={Math.max(20, insets.bottom + 8)} onAll={tickAll} onClear={clearTicks} /> : null}
             {/* A chat opened from here must not find the reader still covering the window. */}
             {reader && reading && focused ? (
-                <HubReader resource={reader} list={reading.list.map(byId).filter((item): item is HubResource => item !== null)} from={reading.from} asking={asking === reader.id} onAsk={() => askFrom(reader)}
-                    onTurn={(next) => { setReading({ ...reading, id: next.id }); setChosen(next.id); }} onDetails={() => setSheet(reader.id)} onClose={() => setReading(null)} />
-            ) : null}
-            {details && focused ? <HubDetailsSheet resource={details} asking={asking === details.id} onAsk={() => askFrom(details)} onRead={() => { setSheet(null); read(details); }} onEdit={edit(details)} onClose={() => setSheet(null)} /> : null}
+                <HubReader resource={reader} list={all(reading.list)} from={reading.from} asking={asking === reader.id} onAsk={() => askFrom(reader)}
+                    onTurn={(next) => { setReading({ ...reading, id: next.id }); setChosen(next.id); }} onDetails={() => setSheet({ id: reader.id, list: reading.list })} onClose={() => setReading(null)}>{answer}</HubReader>
+            ) : answer}
+            {details && sheet && focused ? <HubDetailsSheet resource={details} list={all(sheet.list)} asking={asking === details.id} onAsk={() => askFrom(details)} onRead={() => { setSheet(null); read(details, null, all(sheet.list)); }} onTurn={(next) => setSheet({ ...sheet, id: next.id })} onEdit={edit(details)} onClose={() => setSheet(null)} /> : null}
         </View>
     );
 });
 
-/** The date stays in sight while its entries pass. */
-function Day({ day, side, first, children }: { day: HubDay; side: boolean; first: boolean; children: React.ReactNode }) {
-    const c = useLoungePalette();
-    const date = new Date(day.at);
-    const locale = getDateLocale();
-    const today = new Date().toDateString() === date.toDateString();
-    const month = date.toLocaleDateString(locale, { month: 'short', ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
-    const weekday = today ? t('lmc.hub.today') : date.toLocaleDateString(locale, { weekday: 'short' });
+interface Actions {
+    asking: string | null;
+    words: readonly string[];
+    ticked: ReadonlySet<string>;
+    onAsk: (item: HubResource) => void;
+    onOpen: (item: HubResource, from?: HubRect | null) => void;
+    onShow: (item: HubResource) => void;
+    onTick: (id: string, range: boolean) => void;
+}
+type EntryProps = Omit<Actions, 'asking' | 'ticked'> & { item: HubResource; current: boolean; asking: boolean; ticked: boolean };
+/** The handlers are new on every draw but do the same, so an entry only draws again when what it shows has changed. */
+const sameEntry = (a: EntryProps & object, b: EntryProps & object) => (Object.keys(a) as (keyof EntryProps)[]).every((key) => key.startsWith('on') || a[key] === b[key]);
+/** For the newest handlers behind an entry that did not draw again. */
+function useLatestActions({ onAsk, onOpen, onShow, onTick }: Actions) {
+    const latest = React.useRef({ onAsk, onOpen, onShow, onTick });
+    latest.current = { onAsk, onOpen, onShow, onTick };
+    return React.useMemo(() => ({
+        onAsk: (item: HubResource) => latest.current.onAsk(item), onOpen: (item: HubResource, from?: HubRect | null) => latest.current.onOpen(item, from),
+        onShow: (item: HubResource) => latest.current.onShow(item), onTick: (id: string, range: boolean) => latest.current.onTick(id, range),
+    }), []);
+}
+
+const COLUMNS = { project: 92, audiences: 132, owner: 84, when: 70 };
+
+function List({ items, topics, width, current, everyTicked, onTickAll, total, ...actions }: Actions & { items: readonly HubResource[]; topics: readonly HubTopic[]; width: number; current: string | null; everyTicked: boolean; onTickAll: () => void; total: number }) {
+    const c = useHubPalette();
+    const latest = useLatestActions(actions);
+    const names = React.useMemo(() => new Map(topics.map((topic) => [topic.id, topic.name])), [topics]);
+    const shape = width >= 1040 ? 'table' : width >= 760 ? 'full' : width >= 560 ? 'short' : 'card';
+    const label = (text: string, size?: number) => <Text numberOfLines={1} style={{ ...(size ? { width: size } : { flex: 1 }), fontSize: 12, lineHeight: 18, color: c.mute, ...plain }}>{text}</Text>;
+    const card = shape === 'card';
     return (
-        <View testID={`hub-day-${day.key}`} style={{ flexDirection: side ? 'row' : 'column', borderTopWidth: first ? 0 : 1, borderTopColor: c.line, paddingTop: side ? 12 : 0, paddingBottom: 14 }}>
-            <View style={[side ? { width: 92, paddingTop: 12, alignSelf: 'flex-start' } : { flexDirection: 'row', alignItems: 'baseline', gap: 8, paddingTop: 14, paddingBottom: 8, backgroundColor: c.canvas, zIndex: 2 }, webStyle({ position: 'sticky', top: side ? 8 : 0 })]}>
-                {day.pinned ? <Text style={{ fontSize: side ? 15 : 17, lineHeight: 26, color: c.ink, ...serif }}>{t('lmc.hub.pinnedDay')}</Text> : (
+        <View testID="hub-list" style={card ? { gap: 10 } : { borderRadius: 20, backgroundColor: c.paper, overflow: 'hidden' }}>
+            <View style={{ minHeight: 40, paddingLeft: card ? 0 : 10, paddingRight: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: card ? 0 : 1, borderBottomColor: c.line }}>
+                <Tick testID="hub-tick-all" checked={everyTicked} label={t('lmc.hub.selectAll', { count: total })} onToggle={onTickAll} />
+                {shape === 'table' ? (
                     <>
-                        <Text style={{ fontSize: side ? 30 : 22, lineHeight: side ? 34 : 28, color: c.ink, ...figures }}>{date.getDate()}</Text>
-                        <Text style={{ fontSize: 12, lineHeight: 18, color: today ? c.ink : c.mute }}>{month} · {weekday}</Text>
+                        <View style={{ width: 60 }} />{label(t('lmc.hub.project'), COLUMNS.project)}{label(`${t('lmc.hub.entry')} · ${total}`)}{label(t('lmc.hub.audiences'), COLUMNS.audiences)}{label(t('lmc.hub.owner'), COLUMNS.owner)}{label(t('lmc.hub.updated'), COLUMNS.when)}<View style={{ width: 256 }} />
                     </>
-                )}
+                ) : label(`${t('lmc.hub.entry')} · ${total}`)}
             </View>
-            <View style={{ flex: side ? 1 : undefined, minWidth: 0 }}>{children}</View>
+            {items.map((item, index) => <Row key={item.id} item={item} shape={shape} first={index === 0} topic={item.topicIds.map((id) => names.get(id)).filter(Boolean).slice(0, 2).join(' · ')} words={actions.words} current={current === item.id} asking={actions.asking === item.id} ticked={actions.ticked.has(item.id)} {...latest} />)}
         </View>
     );
 }
 
-const MEDIUM = { fontWeight: '500' as const };
-
-const Row = React.memo(function Row({ item, roomy, current, onPress, onRead }: { item: HubResource; roomy: boolean; current: boolean; onPress: (item: HubResource, node: unknown) => void; onRead: (item: HubResource) => void }) {
-    const c = useLoungePalette();
-    const line = item.conclusion || item.description;
+const Row = React.memo(function Row({ item, shape, first, topic, words, current, asking, ticked, onAsk, onOpen, onShow, onTick }: EntryProps & { shape: 'table' | 'full' | 'short' | 'card'; first: boolean; topic: string }) {
+    const c = useHubPalette();
+    const { field, text } = lineOf(item, words);
+    const card = shape === 'card';
+    const table = shape === 'table';
+    const cell = (value: string, width: number, ink = c.sub) => <Text numberOfLines={2} style={{ width, fontSize: 13, lineHeight: 20, color: ink, ...plain }}><Marked text={value} words={words} /></Text>;
+    const quiet = [table ? null : item.project, card ? item.type : null, topic || null, table ? null : item.ownerName].filter(Boolean).join(' · ');
+    const star = <HubTool testID={`hub-row-favorite-${item.id}`} icon={item.favorite ? 'star' : 'star-outline'} label={item.favorite ? t('lmc.hub.unfavorite') : t('lmc.hub.favorite')} pressed={item.favorite} onPress={() => void toggleFavorite(item)} />;
+    const opening = <HubOpening id={item.id} name={item.name} short={shape === 'short'} fill={card} asking={asking} onAsk={() => onAsk(item)} onOpen={() => onOpen(item)} />;
     return (
-        <View {...webData({ yulorActionHost: 'true' })} style={{ marginHorizontal: roomy ? 0 : -10 }}>
-            <Pressable testID={`hub-row-${item.id}`} accessibilityRole="button" accessibilityLabel={item.name} accessibilityState={{ selected: current }} onPress={() => onPress(item, null)}
-                style={{ borderRadius: 14, paddingVertical: 12, paddingLeft: roomy ? 14 : 10, paddingRight: roomy ? 88 : 48, flexDirection: 'row', alignItems: 'center', gap: 18, backgroundColor: current ? c.soft : 'transparent' }}>
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        {item.readByMe ? null : <View testID={`hub-unread-${item.id}`} accessibilityLabel={t('lmc.hub.unread')} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.brand }} />}
-                        <Text numberOfLines={roomy ? 1 : 2} style={{ flexShrink: 1, fontSize: 15, lineHeight: 23, color: c.ink, ...Typography.default(), ...MEDIUM }}>{item.name}</Text>
-                        {item.hosted ? null : <Ionicons name="open-outline" size={13} color={c.mute} />}
+        <View {...webData({ yulorActionHost: 'true' })} style={[card ? { borderRadius: 18, padding: 12, gap: 10, backgroundColor: current || ticked ? c.fill : c.paper } : { paddingLeft: 10, paddingRight: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: first ? 0 : 1, borderTopColor: c.line, backgroundColor: current || ticked ? c.fill : 'transparent' }, webStyle({ contentVisibility: 'auto', containIntrinsicSize: `auto ${card ? 130 : 76}px` })]}>
+            <View style={card ? { flexDirection: 'row', alignItems: 'center', gap: 6 } : { display: 'contents' as 'flex' }}>
+                <Tick testID={`hub-tick-${item.id}`} checked={ticked} label={t('lmc.hub.selectItem', { name: item.name })} onToggle={(range) => onTick(item.id, range)} />
+                <Pressable testID={`hub-row-${item.id}`} accessibilityRole="button" accessibilityLabel={item.name} accessibilityState={{ selected: current }} onPress={() => onShow(item)} {...webData({ lmcHubRow: item.id, lmcHubLifts: 'true' })}
+                    style={{ flex: 1, minWidth: 0, minHeight: card ? 56 : 74, borderRadius: 12, paddingVertical: card ? 0 : 9, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <View {...webData({ lmcHubLift: 'true' })}><Image source={modelArt(item.type).thumb} resizeMode="contain" accessibilityLabel={item.type} accessibilityIgnoresInvertColors style={{ width: 60, height: 50 }} /></View>
+                    {table ? cell(item.project, COLUMNS.project) : null}
+                    <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                            {item.pinnedGlobally ? <Ionicons name="pin" size={12} color={c.sub} accessibilityLabel={t('lmc.hub.pinnedDay')} /> : null}
+                            {item.restricted ? <Ionicons name="lock-closed-outline" size={12} color={c.mute} accessibilityLabel={t('lmc.hub.readSelected')} /> : null}
+                            {item.readByMe ? null : <View testID={`hub-unread-${item.id}`} accessibilityLabel={t('lmc.hub.unread')} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.ink }} />}
+                            <Text numberOfLines={card ? 2 : 1} style={{ flexShrink: 1, fontSize: 15, lineHeight: 23, color: c.ink, ...medium }}><Marked text={item.name} words={words} /></Text>
+                        </View>
+                        {text && !card ? <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 20, color: c.sub, ...plain }}>{field ? `${t(`lmc.hub.${field}`)}: ` : ''}<Marked text={text} words={words} /></Text> : null}
+                        {quiet ? <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.mute, ...plain }}><Marked text={quiet} words={words} /></Text> : null}
                     </View>
-                    {line ? <Text numberOfLines={roomy ? 1 : 2} style={{ fontSize: 13, lineHeight: 21, color: c.sub }}>{line}</Text> : null}
-                    {roomy ? null : <Text numberOfLines={1} style={{ marginTop: 2, fontSize: 12, lineHeight: 18, color: c.mute }}>{item.project} · {item.type} · {item.ownerName}</Text>}
-                </View>
-                {roomy ? (
-                    <View style={{ width: 128, alignItems: 'flex-end' }}>
-                        <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 23, color: c.sub }}>{item.type}</Text>
-                        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 21, color: c.mute }}>{item.project} · {item.ownerName}</Text>
-                    </View>
-                ) : null}
-            </Pressable>
-            <View pointerEvents="box-none" style={{ position: 'absolute', right: 8, top: 0, bottom: 0, flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-                <View {...webData(item.favorite || !roomy ? {} : { yulorActionReveal: 'true' })}><Quiet testID={`hub-row-favorite-${item.id}`} icon={item.favorite ? 'star' : 'star-outline'} label={item.favorite ? t('lmc.hub.unfavorite') : t('lmc.hub.favorite')} pressed={item.favorite} onPress={() => void toggleFavorite(item)} /></View>
-                {roomy ? <View {...webData({ yulorActionReveal: 'true' })}><Quiet testID={`hub-row-read-${item.id}`} icon="expand-outline" label={t('lmc.hub.readFull')} onPress={() => onRead(item)} /></View> : null}
+                    {table ? cell(item.audiences.join(', ') || '—', COLUMNS.audiences) : null}
+                    {table ? cell(item.ownerName, COLUMNS.owner) : null}
+                    <View style={{ width: card ? undefined : COLUMNS.when, alignItems: card ? 'flex-end' : 'flex-start' }}><HubWhen at={item.updatedAt} /></View>
+                </Pressable>
+                {card ? star : <View {...webData(item.favorite ? {} : { yulorActionReveal: 'true' })}>{star}</View>}
             </View>
+            {card && text ? <Text numberOfLines={2} style={{ paddingHorizontal: 4, fontSize: 13, lineHeight: 21, color: c.sub, ...plain }}>{field ? `${t(`lmc.hub.${field}`)}: ` : ''}<Marked text={text} words={words} /></Text> : null}
+            {table ? <View style={{ width: 212, alignItems: 'flex-end' }}>{opening}</View> : opening}
         </View>
     );
-});
+}, sameEntry as never);
 
-function Wall({ items, width, current, onPress }: { items: readonly HubResource[]; width: number; current: string | null; onPress: (item: HubResource, node: unknown) => void }) {
-    const gap = width >= 640 ? 28 : 20;
-    const columns = width >= 1080 ? 4 : width >= 760 ? 3 : width >= 480 ? 2 : 1;
+function Wall({ items, width, current, ...actions }: Actions & { items: readonly HubResource[]; width: number; current: string | null }) {
+    const latest = useLatestActions(actions);
+    const gap = 16;
+    const columns = width >= 1200 ? 4 : width >= 840 ? 3 : width >= 540 ? 2 : 1;
     const card = Math.floor((width - gap * (columns - 1)) / columns);
     return (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: gap, rowGap: 30, paddingTop: 4, paddingBottom: 14 }}>
-            {items.map((item) => <Cover key={item.id} item={item} width={card} current={current === item.id} onPress={onPress} />)}
+        <View testID="hub-wall" style={{ flexDirection: 'row', flexWrap: 'wrap', gap }}>
+            {items.map((item) => <Cover key={item.id} item={item} width={card} words={actions.words} current={current === item.id} asking={actions.asking === item.id} ticked={actions.ticked.has(item.id)} {...latest} />)}
         </View>
     );
 }
 
-const Cover = React.memo(function Cover({ item, width, current, onPress }: { item: HubResource; width: number; current: boolean; onPress: (item: HubResource, node: unknown) => void }) {
-    const c = useLoungePalette();
+const Cover = React.memo(function Cover({ item, width, words, current, asking, ticked, onAsk, onOpen, onShow, onTick }: EntryProps & { width: number }) {
+    const c = useHubPalette();
     const frame = React.useRef<View>(null);
     const [pointed, setPointed] = React.useState(false);
-    const line = item.conclusion || item.description;
+    const { text } = lineOf(item, words);
+    const art = width - 20;
     return (
-        <View style={{ width }}>
-            <Pressable interaction="none" testID={`hub-cover-${item.id}`} accessibilityRole="button" accessibilityLabel={item.name} accessibilityState={{ selected: current }} onPress={() => onPress(item, frame.current)} onHoverIn={() => setPointed(true)} onHoverOut={() => setPointed(false)} style={{ gap: 12 }}>
-                <View {...webData({ lmcLoungeCard: 'true' })} style={{ width, height: Math.round((width * 11) / 16) }}>
-                    <CardGlow />
-                    <View ref={frame} style={{ flex: 1, borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: current ? c.ink : c.line }}>
-                        <HubMiniature resource={item} rank={pointed ? 1 : 0} delay={pointed ? 120 : 0} />
-                    </View>
+        <View {...webData({ yulorActionHost: 'true' })} style={{ width, borderRadius: 20, padding: 10, gap: 10, backgroundColor: c.paper, borderWidth: 1.5, borderColor: current ? c.ink : 'transparent' }}>
+            <Pressable interaction="none" testID={`hub-cover-${item.id}`} accessibilityRole="button" accessibilityLabel={item.name} accessibilityState={{ selected: current }} onPress={() => onShow(item)} onHoverIn={() => setPointed(true)} onHoverOut={() => setPointed(false)} {...webData({ lmcHubRow: item.id, lmcHubLifts: 'true' })} style={{ gap: 10 }}>
+                <View ref={frame} style={{ width: '100%', height: Math.round((art * 11) / 16), borderRadius: 14, overflow: 'hidden', backgroundColor: c.fill }}>
+                    <HubMiniature resource={item} rank={pointed ? 1 : 0} delay={pointed ? 120 : 0} cover={(
+                        <View {...webData({ lmcHubLift: 'true' })} style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><Image source={modelArt(item.type).tile} resizeMode="contain" accessibilityIgnoresInvertColors style={{ width: '92%', height: '100%' }} /></View>
+                    )} />
                 </View>
-                <View style={{ paddingRight: 34, gap: 2 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        {item.readByMe ? null : <View accessibilityLabel={t('lmc.hub.unread')} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.brand }} />}
-                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 15, lineHeight: 23, color: c.ink, ...Typography.default(), ...MEDIUM }}>{item.name}</Text>
+                <View style={{ paddingHorizontal: 4, gap: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                        {item.readByMe ? null : <View accessibilityLabel={t('lmc.hub.unread')} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.ink }} />}
+                        <Text numberOfLines={1} style={{ flex: 1, fontSize: 15, lineHeight: 23, color: c.ink, ...medium }}><Marked text={item.name} words={words} /></Text>
+                        <HubWhen at={item.updatedAt} />
                     </View>
-                    {line ? <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 21, color: c.sub }}>{line}</Text> : null}
-                    <Text numberOfLines={1} style={{ marginTop: 2, fontSize: 12, lineHeight: 18, color: c.mute, fontVariant: ['tabular-nums'] }}>{item.type} · {item.ownerName} · {formatRelativeShort(item.updatedAt, Date.now())}</Text>
+                    <Text numberOfLines={2} style={{ minHeight: 42, fontSize: 13, lineHeight: 21, color: c.sub, ...plain }}><Marked text={text} words={words} /></Text>
+                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.mute, ...plain }}><Marked text={`${item.project} · ${item.type} · ${item.ownerName}`} words={words} /></Text>
                 </View>
             </Pressable>
-            <View style={{ position: 'absolute', right: -8, top: Math.round((width * 11) / 16) + 6 }}><Quiet testID={`hub-cover-favorite-${item.id}`} icon={item.favorite ? 'star' : 'star-outline'} label={item.favorite ? t('lmc.hub.unfavorite') : t('lmc.hub.favorite')} pressed={item.favorite} onPress={() => void toggleFavorite(item)} /></View>
+            <HubOpening id={item.id} name={item.name} fill asking={asking} onAsk={() => onAsk(item)} onOpen={() => onOpen(item, rectOf(frame.current))} />
+            <View {...webData(ticked ? {} : { yulorActionReveal: 'true' })} style={{ position: 'absolute', top: 14, left: 14 }}><Tick testID={`hub-tick-${item.id}`} size={20} resting={c.paper} checked={ticked} label={t('lmc.hub.selectItem', { name: item.name })} onToggle={(range) => onTick(item.id, range)} /></View>
+            <View {...webData(item.favorite ? {} : { yulorActionReveal: 'true' })} style={{ position: 'absolute', top: 16, right: 16, borderRadius: 17, backgroundColor: c.paper }}><HubTool testID={`hub-cover-favorite-${item.id}`} size={32} icon={item.favorite ? 'star' : 'star-outline'} label={item.favorite ? t('lmc.hub.unfavorite') : t('lmc.hub.favorite')} pressed={item.favorite} onPress={() => void toggleFavorite(item)} /></View>
         </View>
     );
-});
-
-function Quiet({ icon, label, onPress, pressed, testID }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void; pressed?: boolean; testID: string }) {
-    const c = useLoungePalette();
-    return (
-        <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} tooltip={label} {...(pressed === undefined ? {} : { 'aria-pressed': pressed })} onPress={onPress} style={{ width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' }}>
-            <Ionicons name={icon} size={17} color={pressed ? c.ink : c.sub} />
-        </Pressable>
-    );
-}
-
-function Segments<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (value: T) => void }) {
-    const c = useLoungePalette();
-    const thumb = useSlidingThumb(value, options.map(([, label]) => label).join('|'));
-    const surface = [{ borderRadius: 16, backgroundColor: c.dark ? 'rgba(255,255,255,0.16)' : c.paper }, c.dark ? null : webStyle({ boxShadow: '0 1px 3px rgba(24,24,27,.12)' })];
-    return (
-        <View accessibilityRole="tablist" style={{ position: 'relative', flexDirection: 'row', gap: 2, padding: 3, borderRadius: 19, backgroundColor: c.soft }}>
-            <SlidingThumb testID="hub-view-thumb" state={thumb} style={[{ top: 3, height: 32 }, surface]} />
-            {options.map(([key, label]) => {
-                const active = key === value;
-                return (
-                    <Pressable key={key} {...thumb.segmentProps(key)} testID={`hub-view-${key}`} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => onChange(key)}
-                        style={[{ minWidth: 68, height: 32, borderRadius: 16, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' }, active && !thumb.box ? surface : null]}>
-                        <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: active ? c.ink : c.sub }}>{label}</Text>
-                    </Pressable>
-                );
-            })}
-        </View>
-    );
-}
+}, sameEntry as never);
 
 function SearchLine({ value, onChange, grow }: { value: string; onChange: (value: string) => void; grow: boolean }) {
-    const c = useLoungePalette();
+    const c = useHubPalette();
     const [focused, setFocused] = React.useState(false);
     return (
-        <View style={{ flexGrow: grow ? 1 : 0, flexShrink: 1, flexBasis: grow ? 120 : 260, minWidth: 0, height: 38, borderRadius: 19, borderWidth: 1, borderColor: focused ? c.sub : c.line, paddingLeft: 13, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <View style={{ flexGrow: grow ? 1 : 0, flexShrink: 1, flexBasis: grow ? 120 : 260, minWidth: 0, height: 38, borderRadius: 19, borderWidth: 1, borderColor: focused ? c.sub : 'transparent', backgroundColor: c.paper, paddingLeft: 13, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Ionicons name="search-outline" size={15} color={c.sub} />
             <TextInput testID="hub-search" value={value} onChangeText={onChange} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} maxLength={120} accessibilityLabel={t('lmc.hub.search')} placeholder={grow ? t('lmc.hub.searchShort') : t('lmc.hub.search')} placeholderTextColor={c.mute}
-                style={[{ flex: 1, minWidth: 0, height: 34, fontSize: 14, color: c.ink, ...Typography.default() }, webStyle({ outlineStyle: 'none' })]} />
+                style={[{ flex: 1, minWidth: 0, height: 34, fontSize: 14, color: c.ink, ...plain }, webStyle({ outlineStyle: 'none' })]} />
             {value ? <Pressable testID="hub-search-clear" accessibilityRole="button" accessibilityLabel={t('lmc.intel.clear')} onPress={() => onChange('')} style={{ width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="close" size={14} color={c.sub} /></Pressable> : null}
         </View>
     );

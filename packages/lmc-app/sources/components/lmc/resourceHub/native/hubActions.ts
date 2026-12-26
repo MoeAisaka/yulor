@@ -20,6 +20,7 @@ export function hubActionFailure(error: unknown): string {
         if (error.code === 'recipient_cannot_read') return t('lmc.hub.cannotRead');
         if (error.code === 'recipient_not_found') return t('lmc.hub.recipientGone');
         if (error.code === 'download_forbidden') return t('lmc.hub.downloadClosed');
+        if (error.code === 'undo_batch_expired') return t('lmc.hub.undoExpired');
         if (error.status === 404) return t('lmc.hub.gone');
         if (error.status === 403) return t('lmc.hub.notAllowed');
     }

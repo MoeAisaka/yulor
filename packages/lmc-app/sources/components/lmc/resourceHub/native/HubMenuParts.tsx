@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
-import { useLoungePalette } from '../../briefings/loungeTheme';
+import { useHubPalette } from './hubTheme';
 
 export interface HubMenuProps {
     testID: string;
@@ -17,11 +17,11 @@ export interface HubMenuProps {
 }
 
 export const HubMenuButton = React.forwardRef<View, Pick<HubMenuProps, 'testID' | 'label' | 'active'> & { open: boolean; onPress: () => void }>(function HubMenuButton({ testID, label, active, open, onPress }, ref) {
-    const c = useLoungePalette();
+    const c = useHubPalette();
     return (
         <View ref={ref}>
             <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded: open }} onPress={onPress}
-                style={{ height: 36, maxWidth: 190, borderRadius: 18, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: active || open ? c.soft : 'transparent' }}>
+                style={{ height: 36, maxWidth: 190, borderRadius: 18, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: active || open ? c.fill2 : 'transparent' }}>
                 <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 13, lineHeight: 18, color: active ? c.ink : c.sub }}>{label}</Text>
                 <Ionicons name="chevron-down" size={12} color={c.mute} />
             </Pressable>
@@ -30,7 +30,7 @@ export const HubMenuButton = React.forwardRef<View, Pick<HubMenuProps, 'testID' 
 });
 
 export function HubMenuItems({ testID, value, options, onPick }: Pick<HubMenuProps, 'testID' | 'value' | 'options'> & { onPick: (value: string) => void }) {
-    const c = useLoungePalette();
+    const c = useHubPalette();
     return (
         <>
             {options.map((option) => {

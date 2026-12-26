@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { Modal, ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { useLoungePalette } from '../../briefings/loungeTheme';
+import { useHubPalette } from './hubTheme';
 import { HubMenuButton, HubMenuItems, type HubMenuProps } from './HubMenuParts';
 
 export function HubMenu({ testID, label, active, value, options, onChange }: HubMenuProps) {
-    const c = useLoungePalette();
+    const c = useHubPalette();
     const [open, setOpen] = React.useState(false);
     return (
         <>

@@ -515,7 +515,7 @@ function CalloutCard(props: { kind: CalloutKind; label: string; children: React.
             {...{ dataSet: { lmcBlock: 'callout', lmcCallout: props.kind } }}
             style={[
                 style.callout,
-                { borderLeftColor: accent, backgroundColor: bg },
+                { borderColor: `${accent}33`, backgroundColor: bg },
             ]}
         >
             <View style={style.calloutHeader}>
@@ -1601,7 +1601,7 @@ const style = StyleSheet.create((theme) => ({
         ...(Platform.OS === 'web' ? ({ userSelect: 'none' } as any) : null),
     },
     callout: {
-        borderLeftWidth: 3.5,
+        borderWidth: 1,
         borderRadius: 10,
         paddingHorizontal: 16,
         paddingVertical: 12,

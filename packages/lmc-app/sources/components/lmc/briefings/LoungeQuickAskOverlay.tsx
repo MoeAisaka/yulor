@@ -67,7 +67,7 @@ export const LoungeQuickAskOverlay = React.memo(function LoungeQuickAskOverlay({
     const focused = useIsFocused();
     const pathname = usePathname();
     const { sessionId, open, minimized } = useLoungeQuickAskStore();
-    useViewedSession(open && !minimized && /^\/briefings(\/|$)/.test(pathname) ? sessionId : null, pathname);
+    useViewedSession(open && !minimized && /^\/(?:briefings|resources)(?:\/|$)/.test(pathname) ? sessionId : null, pathname);
     React.useLayoutEffect(installLoungeStyle, []);
     // What is on its way out still needs its chat.
     const last = React.useRef(sessionId);

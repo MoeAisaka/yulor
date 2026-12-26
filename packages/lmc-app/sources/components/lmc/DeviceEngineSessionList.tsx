@@ -225,7 +225,6 @@ const styles = StyleSheet.create((theme) => ({
     engineAvatar: { width: 22, height: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     engineName: { fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: 24, paddingHorizontal: 10, paddingVertical: conversationRowPadding(), borderRadius: 12, alignSelf: 'stretch', minHeight: 40 },
-    activeBar: { position: 'absolute', left: 2, top: 11, bottom: 11, width: 3, borderRadius: 2 },
     // The list's type scale: titles 14, meta 11, pills 10.5. Three steps and no others.
     rowLine: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
     metaText: { fontSize: 11, lineHeight: 15, ...Typography.default() },
@@ -469,7 +468,7 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
     // row that re-renders for that message asks the clock itself. Dormant (offline) sessions stay
     // in active lists and pinned projects until archived, so only archived rows are excluded.
     const recency = isArchived || isSessionArchived(session) ? null : resolveSessionRecency(getSessionActivityAt(session), Math.max(now, Date.now()));
-    const background = tone === 'attention' ? colors.attentionSoft : selected ? colors.rowSelected : undefined;
+    const background = selected ? colors.rowSelected : tone === 'attention' ? colors.attentionSoft : undefined;
     // The status mark is the row's only trailing element now, so it stays put
     // instead of stepping aside for a hover button.
     const showRing = tone === 'working' || tone === 'attention' || tone === 'done';
@@ -516,14 +515,6 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                 {...menuProps}
             >
                 {contextHitOverlay}
-                {selected && (
-                    <View
-                        pointerEvents="none"
-                        testID="session-row-active-bar"
-                        {...(Platform.OS === 'web' ? { dataSet: { yulorActiveBar: 'true' } } : {})}
-                        style={[styles.activeBar, { backgroundColor: colors.brandInk }]}
-                    />
-                )}
                 <View pointerEvents={hasNestedToggle ? 'box-none' : undefined} style={[{ flex: 1, minWidth: 0, gap: 3 }, hasNestedToggle ? ({ zIndex: 2 } as any) : null]}>
                     <View pointerEvents={hasNestedToggle ? 'none' : undefined} style={styles.rowLine}>
                         {engineBadge && !meta && <EngineBadge session={session} />}

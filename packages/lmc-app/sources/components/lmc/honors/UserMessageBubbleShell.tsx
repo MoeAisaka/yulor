@@ -253,8 +253,8 @@ export const UserMessageBubbleShell = React.memo(function UserMessageBubbleShell
         surface = {
             backgroundColor: base.background,
             borderColor: base.border,
+            ...(base.kind === 'terminal' ? { borderWidth: 1 } : null),
             ...(base.borderRadius !== null ? { borderRadius: base.borderRadius } : null),
-            ...(base.kind === 'terminal' && base.accentBarColor ? { borderLeftWidth: 3, borderLeftColor: base.accentBarColor } : null),
             ...(web ? {
                 ...(base.gradient ? { backgroundImage: base.gradient } : null),
                 ...(base.webShadow && !compact ? { boxShadow: base.webShadow } : null),

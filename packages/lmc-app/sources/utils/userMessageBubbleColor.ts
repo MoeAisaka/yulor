@@ -253,7 +253,7 @@ export function resolveUserMessageBubbleBaseTheme(
                 : 'linear-gradient(180deg, #F3F8F5 0%, #E7F1EC 100%)',
             border: palette.border,
             indicator: palette.indicator,
-            accentBarColor: isDark ? '#34D399' : '#167047',
+            accentBarColor: null,
             borderRadius: 10,
             backdropBlurPx: null,
             webShadow: isDark ? '0 2px 10px rgba(0, 0, 0, 0.28)' : '0 1px 4px rgba(15, 45, 30, 0.06)',

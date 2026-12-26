@@ -2,13 +2,52 @@
 import type { HubAiContext, HubResource, HubTopic } from '@/sync/apiNativeHub';
 
 export type HubScope = 'all' | 'favorites' | 'mine' | 'archived';
-export interface HubFilter { query: string; project: string; type: string; scope: HubScope }
+export interface HubFilter {
+    query: string;
+    project: string;
+    type: string;
+    scope: HubScope;
+    /** A list opened from the overview: just these entries, under this name. */
+    only?: { title: string; ids: readonly string[] } | null;
+}
 export const EVERYTHING: HubFilter = { query: '', project: '', type: '', scope: 'all' };
 
+export const searchWords = (query: string): string[] => [...new Set(query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean))];
+
+/** The text in pieces, each marked when a search found it. */
+export function markPieces(text: string, words: readonly string[]): { text: string; found: boolean }[] {
+    const lower = text.toLocaleLowerCase();
+    // A few letters change length in lower case; then the places would not match, so nothing is marked.
+    if (words.length === 0 || lower.length !== text.length) return [{ text, found: false }];
+    const hit = new Array<boolean>(text.length).fill(false);
+    for (const word of words) for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + word.length)) hit.fill(true, at, at + word.length);
+    const pieces: { text: string; found: boolean }[] = [];
+    for (let at = 0; at < text.length; at += 1) {
+        const last = pieces[pieces.length - 1];
+        if (last && last.found === hit[at]) last.text += text[at];
+        else pieces.push({ text: text[at], found: hit[at] });
+    }
+    return pieces;
+}
+
+/** The line under a title: the conclusion, or whichever text the search found when the conclusion says nothing of it. */
+export function lineOf(item: HubResource, words: readonly string[]): { field: 'background' | 'provenance' | null; text: string } {
+    const first = item.conclusion || item.description;
+    const has = (text: string | undefined) => Boolean(text) && words.some((word) => text!.toLocaleLowerCase().includes(word));
+    if (words.length && !has(item.name) && !has(first)) {
+        if (has(item.description)) return { field: null, text: item.description };
+        if (has(item.background)) return { field: 'background', text: item.background! };
+        if (has(item.provenance)) return { field: 'provenance', text: item.provenance! };
+    }
+    return { field: null, text: first };
+}
+
 export function filterHubResources(resources: readonly HubResource[], filter: HubFilter, accountId: string | null): HubResource[] {
-    const words = filter.query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const words = searchWords(filter.query);
+    const only = filter.only ? new Set(filter.only.ids) : null;
     return resources.filter((item) => {
         if (item.archived !== (filter.scope === 'archived')) return false;
+        if (only && !only.has(item.id)) return false;
         if (filter.scope === 'favorites' && !item.favorite) return false;
         if (filter.scope === 'mine' && item.createdBy !== accountId) return false;
         if (filter.project && item.project !== filter.project) return false;
@@ -88,6 +127,62 @@ export function composeHubAsk(context: HubAiContext, zh: boolean, address: strin
         ...(text ? ['', '```text', quote(text), '```'] : []),
         ...(context.truncated ? [zh ? '（正文较长，以上为节选。）' : '(The text is long; this is an excerpt.)'] : []),
     ].join('\n');
+}
+
+/** Types in the library's own order, with how many entries of each are in reach now. One that was taken off the list still shows while it is in use. */
+export function typeShelf(types: readonly string[], resources: readonly HubResource[]): { name: string; count: number }[] {
+    const counts = new Map<string, number>(types.map((type) => [type, 0]));
+    for (const item of resources) counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
+    return [...counts].map(([name, count]) => ({ name, count }));
+}
+
+export type HubPeriod = '7' | '30' | 'all';
+export interface HubOverview {
+    /** Changed in the period, newest first. */
+    updated: HubResource[];
+    all: HubResource[];
+    read: HubResource[];
+    liked: HubResource[];
+    highlights: HubResource[];
+    followed: HubResource[];
+    needs: { key: 'needRead' | 'needConclusion' | 'needTopic' | 'needAudience'; items: HubResource[] }[];
+}
+
+/** Everything on the overview comes from what this account can see. Reads and likes are totals; the period is about when an entry changed. */
+export function hubOverview(resources: readonly HubResource[], following: readonly string[], period: HubPeriod, now: number): HubOverview {
+    const all = resources.filter((item) => !item.archived).sort((a, b) => b.updatedAt - a.updatedAt);
+    const since = period === 'all' ? -Infinity : now - Number(period) * 86_400_000;
+    const updated = all.filter((item) => item.updatedAt >= since);
+    const most = (field: 'viewCount' | 'likeCount') => updated.filter((item) => item[field] > 0).sort((a, b) => b[field] - a[field] || b.updatedAt - a.updatedAt);
+    const followed = new Set(following);
+    return {
+        updated, all, read: most('viewCount'), liked: most('likeCount'),
+        highlights: updated.filter((item) => item.conclusion?.trim()),
+        followed: updated.filter((item) => item.audiences.some((label) => followed.has(label))),
+        // What is missing is missing whenever the entry was last changed.
+        needs: [
+            { key: 'needRead', items: all.filter((item) => item.viewCount === 0) },
+            { key: 'needConclusion', items: all.filter((item) => item.hosted && !item.conclusion?.trim()) },
+            { key: 'needTopic', items: all.filter((item) => item.hosted && item.topicIds.length === 0) },
+            { key: 'needAudience', items: all.filter((item) => item.audiences.length === 0) },
+        ],
+    };
+}
+
+/** Labels in use, and those that only a group or a follower knows, by how often they appear. */
+export function audienceLabels(resources: readonly HubResource[], others: readonly string[] = []): string[] {
+    const counts = new Map<string, number>(others.map((label) => [label, 0]));
+    for (const item of resources) if (!item.archived) for (const label of item.audiences) counts.set(label, (counts.get(label) ?? 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([label]) => label);
+}
+
+/** Ticks one entry, or everything between the last one and this one. */
+export function tick(known: ReadonlySet<string>, order: readonly string[], id: string, from: string | null, range: boolean): Set<string> {
+    const next = new Set(known);
+    const [a, b] = [from === null ? -1 : order.indexOf(from), order.indexOf(id)];
+    if (range && a >= 0 && b >= 0) for (const each of order.slice(Math.min(a, b), Math.max(a, b) + 1)) next.add(each);
+    else if (!next.delete(id)) next.add(id);
+    return next;
 }
 
 export interface TopicEntry { resource: HubResource; day: string; stage: string; lead: boolean; canRemove: boolean }

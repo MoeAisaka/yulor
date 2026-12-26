@@ -97,6 +97,8 @@ export interface HubLibrary {
     resources: HubResource[];
     topics: HubTopic[];
     favorites: string[];
+    /** Labels this account follows. A server that is not updated yet does not send them. */
+    following?: string[];
     executivePins: string[];
     accessGroups: HubAccessGroup[];
     defaultPolicies?: HubDefaultPolicy[];
@@ -123,6 +125,7 @@ export interface HubResourceInput {
     conclusion?: string | null;
     provenance?: string | null;
     ownerName?: string;
+    audiences?: string[];
     url?: string;
     filename?: string;
     htmlBase64?: string;
@@ -149,6 +152,22 @@ export interface HubAiContext {
     referenceNotice: string;
 }
 
+export interface HubBatchPatch { project?: string; type?: string; audiences?: string[]; archived?: boolean }
+export interface HubBatchAnswer { updatedIds: string[]; skipped: { id: string; reason: 'not_found' | 'forbidden' | 'no_change' }[] }
+export type HubGroupMode = 'read' | 'read_download' | 'revoke';
+export type HubGroupSkip = 'not_found' | 'archived' | 'not_hosted' | 'no_audience_match' | 'already_open_to_all' | 'download_follows_readers' | 'open_to_all_not_group_scoped' | 'no_change';
+export interface HubGroupAccessInput { ids: string[]; groupIds: string[]; mode: HubGroupMode; matchAudienceTags: boolean }
+export interface HubGroupAccessAnswer {
+    dryRun: boolean;
+    batchId?: string;
+    undoExpiresAt?: number;
+    planned: { id: string; name: string; matchedGroupIds: string[]; matchedGroupNames: string[]; beforePermissions: HubPermissions | null; afterPermissions: HubPermissions }[];
+    updatedIds: string[];
+    skipped: { id: string; name: string; reason: HubGroupSkip }[];
+}
+/** The server takes this many at a time. */
+export const HUB_BATCH_LIMIT = 200;
+
 export type ExecutiveAction = 'submit' | 'unsubmit' | 'pin_global' | 'unpin_global' | 'archive' | 'unarchive';
 
 const WRITE_TIMEOUT_MS = 120_000;
@@ -166,8 +185,10 @@ interface NativeHubState {
     members: HubMember[];
     error: 'off' | 'network' | null;
     fetchedAt: number;
+    /** The last change of group access, for as long as it can be taken back. */
+    accessUndo: { batchId: string; expiresAt: number; count: number } | null;
 }
-const EMPTY: NativeHubState = { token: null, library: null, deck: null, members: [], error: null, fetchedAt: 0 };
+const EMPTY: NativeHubState = { token: null, library: null, deck: null, members: [], error: null, fetchedAt: 0, accessUndo: null };
 export const useNativeHubStore = create<NativeHubState>(() => EMPTY);
 
 const STALE_MS = 45_000;
@@ -263,6 +284,55 @@ export const deleteHubResource = async (id: string) => {
     await hubRequest(`/resources/${at(id)}`, { method: 'DELETE' });
     previews.delete(id);
     useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, resources: library.resources.filter((item) => item.id !== id) } }));
+};
+
+const patchingLibrary = (patch: (library: HubLibrary) => Partial<HubLibrary>) => useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, ...patch(library) } }));
+
+/** What this account follows. Shown at once, and taken back when the server says no. */
+export const setHubFollowing = async (audiences: string[]) => {
+    const before = useNativeHubStore.getState().library?.following ?? [];
+    patchingLibrary(() => ({ following: audiences }));
+    try {
+        const { following } = await hubRequest<{ following: string[] }>('/following', { method: 'PUT', body: { audiences } });
+        patchingLibrary(() => ({ following }));
+    } catch (error) {
+        patchingLibrary(() => ({ following: before }));
+        throw error;
+    }
+};
+
+/** One change for many entries. What the server skipped is said, not hidden. */
+export const batchUpdateHub = async (ids: readonly string[], patch: HubBatchPatch): Promise<HubBatchAnswer> => {
+    const answer: HubBatchAnswer = { updatedIds: [], skipped: [] };
+    for (let start = 0; start < ids.length; start += HUB_BATCH_LIMIT) {
+        const part = await hubRequest<HubBatchAnswer & { resources: HubResource[] }>('/batch-update', { method: 'POST', body: { ids: ids.slice(start, start + HUB_BATCH_LIMIT), ...patch }, timeoutMs: WRITE_TIMEOUT_MS });
+        answer.updatedIds.push(...part.updatedIds);
+        answer.skipped.push(...part.skipped);
+        const changed = new Map(part.resources.map((resource) => [resource.id, resource]));
+        patchingLibrary((library) => ({ resources: library.resources.map((item) => ({ ...item, ...changed.get(item.id) })) }));
+    }
+    return answer;
+};
+
+export const previewHubGroupAccess = (input: HubGroupAccessInput) => hubRequest<HubGroupAccessAnswer>('/batch-group-access', { method: 'POST', body: { ...input, dryRun: true } });
+export const applyHubGroupAccess = async (input: HubGroupAccessInput) => {
+    const answer = await hubRequest<HubGroupAccessAnswer>('/batch-group-access', { method: 'POST', body: { ...input, dryRun: false }, timeoutMs: WRITE_TIMEOUT_MS });
+    if (answer.batchId && answer.undoExpiresAt) useNativeHubStore.setState({ accessUndo: { batchId: answer.batchId, expiresAt: answer.undoExpiresAt, count: answer.updatedIds.length } });
+    await loadHubLibrary(true);
+    return answer;
+};
+export const undoHubGroupAccess = async (batchId: string) => {
+    const clear = () => useNativeHubStore.setState(({ accessUndo }) => (accessUndo?.batchId === batchId ? { accessUndo: null } : {}));
+    try {
+        const answer = await hubRequest<{ restoredIds: string[]; conflicts: { id: string; name?: string; reason: string }[] }>('/batch-group-access/undo', { method: 'POST', body: { batchId } });
+        clear();
+        await loadHubLibrary(true);
+        return answer;
+    } catch (error) {
+        // Past its ten minutes there is nothing left to press.
+        if (error instanceof ResourceHubError && error.code === 'undo_batch_expired') clear();
+        throw error;
+    }
 };
 
 export const setHubFavorite = (id: string, favorite: boolean) =>

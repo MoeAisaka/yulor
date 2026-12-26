@@ -1,15 +1,16 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { ScrollView, View } from 'react-native';
-import { useLoungePalette, webData, webStyle } from '../../briefings/loungeTheme';
+import { webData, webStyle } from '../../briefings/loungeTheme';
 import { usePopoverPresence } from '../../PopoverPresence';
 import { HUB_PANEL_EXIT_MS } from './hubMotion';
+import { useHubPalette } from './hubTheme';
 import { HubMenuButton, HubMenuItems, type HubMenuProps } from './HubMenuParts';
 
 const WIDTH = 208;
 
 export function HubMenu({ testID, label, active, value, options, onChange, align = 'left' }: HubMenuProps) {
-    const c = useLoungePalette();
+    const c = useHubPalette();
     const anchor = React.useRef<View>(null);
     const panel = React.useRef<View>(null);
     const [place, setPlace] = React.useState<{ left: number; top: number; maxHeight: number } | null>(null);
@@ -62,7 +63,7 @@ export function HubMenu({ testID, label, active, value, options, onChange, align
         <>
             <HubMenuButton ref={anchor} testID={testID} label={label} active={active} open={place !== null} onPress={open} />
             {drawn ? createPortal(
-                <View ref={panel} testID={`${testID}-menu`} accessibilityRole="menu" {...webData({ lmcHubPanel: 'true', ...(place ? {} : { lmcHubLeaving: 'true' }) })} style={[{ position: 'fixed' as 'absolute', left: drawn.left, top: drawn.top, width: WIDTH, maxHeight: drawn.maxHeight, zIndex: 4900, borderRadius: 14, borderWidth: 1, borderColor: c.line, backgroundColor: c.paper }, webStyle({ boxShadow: c.dark ? '0 18px 44px rgba(0,0,0,.5)' : '0 18px 44px rgba(24,24,27,.14)' })]}>
+                <View ref={panel} testID={`${testID}-menu`} accessibilityRole="menu" {...webData({ lmcHubPanel: 'true', lmcHubMenu: 'true', ...(place ? {} : { lmcHubLeaving: 'true' }) })} style={[{ position: 'fixed' as 'absolute', left: drawn.left, top: drawn.top, width: WIDTH, maxHeight: drawn.maxHeight, zIndex: 4900, borderRadius: 14, borderWidth: 1, borderColor: c.line, backgroundColor: c.paper }, webStyle({ boxShadow: c.dark ? '0 18px 44px rgba(0,0,0,.5)' : '0 18px 44px rgba(24,24,27,.14)' })]}>
                     <ScrollView contentContainerStyle={{ padding: 6 }}><HubMenuItems testID={testID} value={value} options={options} onPick={(next) => { onChange(next); close(true); }} /></ScrollView>
                 </View>, document.body) : null}
         </>

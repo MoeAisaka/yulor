@@ -235,7 +235,7 @@ export function CommunityCommentThread({ item, board, onUpdated, timeOf, opened 
                         <Text testID={`community-floor-${entry.id}`} style={{ ...meta, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>{copy.floor(index + 1)}</Text>
                     </View>
                     {entry.replyToCommentId && entry.replyToAuthorName ? (
-                        <View testID={`community-quote-${entry.id}`} style={{ gap: 2, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8, borderLeftWidth: 3, borderLeftColor: colors.brand, backgroundColor: colors.subtle }}>
+                        <View testID={`community-quote-${entry.id}`} style={{ gap: 2, paddingVertical: 6, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle }}>
                             <Text numberOfLines={1} style={{ ...meta, ...Typography.default('semiBold') }}>{[entry.replyToAuthorName, entry.replyToAuthorDepartment].filter(Boolean).join(' · ')}</Text>
                             {entry.replyToExcerpt ? <Text numberOfLines={2} style={meta}>{stripMarkdownExcerpt(entry.replyToExcerpt)}</Text> : null}
                         </View>

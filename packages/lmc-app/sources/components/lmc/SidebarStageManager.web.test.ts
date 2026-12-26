@@ -223,7 +223,7 @@ describe('SidebarStageManager', () => {
         expect(get('stage-card-s1')!.textContent).toContain('Reply');
         expect(get('stage-card-s3')!.textContent!.replace(/\u00a0|\n/g, '')).toBe('Title s3Lmc.ring.working1m');
         expect(get('stage-card-s4')!.querySelector('[data-testid="stage-card-unread"]')).toBeTruthy();
-        expect(get('stage-card-s2')!.querySelector('[data-testid="stage-card-active"]')).toBeTruthy();
+        expect(get('stage-card-s2')!.querySelector('[data-testid="stage-card-active"]')).toBeNull();
         expect(document.querySelectorAll('button button, [role="button"] button, button [role="button"]')).toHaveLength(0);
     });
 

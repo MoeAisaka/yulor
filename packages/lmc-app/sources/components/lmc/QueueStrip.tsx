@@ -380,11 +380,7 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
     const totalVisibleRows = props.items.length + visibleOptimistic.length;
 
     // Quiet luxury: one hairline accent per state instead of colored fills.
-    const accentSteer = theme.dark ? 'rgba(148,163,184,0.85)' : 'rgba(71,85,105,0.72)';
-    const accentPromote = theme.dark ? 'rgba(217,185,130,0.85)' : 'rgba(161,122,63,0.72)';
-    const accentQueueing = theme.dark ? 'rgba(226,232,240,0.52)' : 'rgba(100,116,139,0.52)';
-    const accentSettled = theme.dark ? 'rgba(74,222,128,0.78)' : 'rgba(21,128,61,0.72)';
-    const settledFg = accentSettled;
+    const settledFg = theme.dark ? 'rgba(74,222,128,0.78)' : 'rgba(21,128,61,0.72)';
     const spinnerInk = theme.colors.textSecondary;
     const subtleRowBg = theme.dark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.032)';
     const neutralBorder = theme.dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)';
@@ -610,13 +606,6 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                     } as any)
                     : {};
 
-                const rowAccent = isSettling
-                    ? accentSettled
-                    : isSteering
-                        ? accentSteer
-                        : isPromoting
-                            ? accentPromote
-                            : null;
                 // Siblings of the acting button stay mounted and simply recede.
                 const siblingDim = rowLocked ? 0.3 : null;
 
@@ -635,9 +624,6 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                                 isWithdrawing && styles.rowWithdrawActive,
                             ]}
                         >
-                            {rowAccent ? (
-                                <View testID={`queue-accent-${item.key}`} pointerEvents="none" style={[styles.accentBar, { backgroundColor: rowAccent }]} />
-                            ) : null}
                             {tone.dot ? (
                                 <View
                                     testID={`queue-dot-${item.key}`}
@@ -834,7 +820,6 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                             : {})}
                         style={[styles.row, styles.rowQueueing]}
                     >
-                        <View pointerEvents="none" style={[styles.accentBar, { backgroundColor: accentQueueing }]} />
                         <Text numberOfLines={1} style={styles.preview}>{entry.preview}</Text>
                         <View style={styles.queueingBadge}>
                             <Text style={styles.queueingBadgeText}>{feedbackCopy.queueing}</Text>
@@ -895,15 +880,6 @@ const styles = StyleSheet.create((theme) => ({
         // Same footprint as a real row so the swap is a 0px jump; quiet borderless surface only.
         backgroundColor: theme.dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
         paddingRight: 8,
-    },
-    accentBar: {
-        // Absolute: the 2px metallic hairline never shifts row content.
-        position: 'absolute',
-        left: 0,
-        top: 5,
-        bottom: 5,
-        width: 2,
-        borderRadius: 2,
     },
     faceHidden: {
         opacity: 0,

@@ -70,7 +70,7 @@ describe('user message bubble color', () => {
         const accentGreen = resolveUserMessageBubbleBaseTheme('accent', false, { accent: 'green' });
         expect(accentRose.indicator).not.toBe(accentGreen.indicator);
         expect(resolveUserMessageBubbleBaseTheme('glass', true).backdropBlurPx).toBeGreaterThan(0);
-        expect(resolveUserMessageBubbleBaseTheme('terminal', true).accentBarColor).toBeTruthy();
+        expect(resolveUserMessageBubbleBaseTheme('terminal', true).accentBarColor).toBeNull();
         expect(resolveUserMessageBubbleBaseTheme('paper', false).accentBarColor).toBeTruthy();
     });
 });
