@@ -12,11 +12,18 @@ import {
 import {
     BRIEFING_ISSUE_ID_RE,
     BriefingBackdropSchema,
+    BriefingDmLinkHintSchema,
     BriefingIssuePatchInputSchema,
     BriefingIssueUpsertInputSchema,
+    SAFE_LINKED_RESOURCE_ID_RE,
     briefingStore,
     toClientBriefingIssue,
 } from './store';
+import {
+    buildQuickAskContextPack,
+    type QuickAskFocusKind,
+    type QuickAskResourceExcerpt,
+} from './quickAskContext';
 
 import type { LiveReadingRoomSpecialist } from '../specialists/types';
 import type { ClientNativeResource, ExecutiveResourceDeck } from '../resourceHub/nativeStore';
@@ -51,11 +58,23 @@ export interface BriefingDingtalkDmDeps {
     }) => Promise<DingtalkSendResult>;
 }
 
+export interface QuickAskWarmResult {
+    mode: 'cluster' | 'client_owned';
+    sessionId: string | null;
+    reused: boolean;
+    ready: boolean;
+    engine?: 'agy' | 'claude' | 'codex';
+    modelMode?: string | null;
+    effortLevel?: string | null;
+}
+
 export interface BriefingRouteDeps {
     origin?: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind?: string; extras?: unknown } | null>;
     loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
     isExecutiveBriefingEnabled: (accountId: string) => boolean;
+    isBriefingsAdmin?: (accountId: string) => boolean;
+    listQuickAskMcpHints?: (viewer: { accountId: string; role: AccountRole }) => Promise<Array<{ serverName: string; name: string; waitLabel: string }>>;
     listMemberNames?: () => Promise<Record<string, string>>;
     listLiveSpecialists?: () => LiveReadingRoomSpecialist[];
     getSharedKnowledgeOverview?: () => Promise<SharedKnowledgeOverview>;
@@ -70,6 +89,18 @@ export interface BriefingRouteDeps {
         resourceIds: readonly string[],
         viewer: { accountId: string; role: AccountRole; isExecutive: boolean },
     ) => Promise<ClientNativeResource[]>;
+    readResourceExcerpt?: (
+        resourceId: string,
+        viewer: { accountId: string; role: AccountRole; isExecutive: boolean },
+    ) => Promise<QuickAskResourceExcerpt | null>;
+    quickAskSession?: {
+        warm: (input: {
+            accountId: string;
+            role: AccountRole;
+            engine?: 'agy' | 'claude' | 'codex';
+            forceNew?: boolean;
+        }) => Promise<QuickAskWarmResult>;
+    };
     dingtalkDm?: BriefingDingtalkDmDeps;
     audit?: (entry: { actorId: string; targetId: string; action: string; after?: Record<string, unknown> }) => Promise<void>;
 }
@@ -118,7 +149,23 @@ const UploadAssetBodySchema = z.object({
 }).strict();
 
 const UpdateBriefingSettingsBodySchema = z.object({
-    backdrop: BriefingBackdropSchema.nullable(),
+    backdrop: BriefingBackdropSchema.nullable().optional(),
+    dmLinkHint: BriefingDmLinkHintSchema.nullable().optional(),
+}).strict().refine((v) => 'backdrop' in v || 'dmLinkHint' in v, {
+    message: '至少需要提供一个设置项',
+});
+
+const QuickAskContextBodySchema = z.object({
+    question: z.string().trim().min(1).max(2_000),
+    issueId: z.string().regex(BRIEFING_ISSUE_ID_RE).optional(),
+    resourceId: z.string().trim().regex(SAFE_LINKED_RESOURCE_ID_RE).optional(),
+    focusKind: z.enum(['pending', 'issue', 'knowledge', 'staff', 'general']).optional(),
+    lang: z.enum(['zh', 'en']).optional(),
+}).strict();
+
+const QuickAskWarmBodySchema = z.object({
+    engine: z.enum(['agy', 'claude', 'codex']).optional(),
+    forceNew: z.boolean().optional(),
 }).strict();
 
 const SendBriefingDmBodySchema = z.object({
@@ -147,6 +194,7 @@ function buildBriefingDmMarkdown(input: {
     note?: string;
     coverMediaId: string | null;
     issueUrl: string | null;
+    dmLinkHint?: string | null;
 }): { title: string; text: string } {
     const num = /^\d+$/.test(input.issueNumber.trim()) ? `NO. ${input.issueNumber.trim()}` : cleanBriefingMdInline(input.issueNumber, 24);
     const safeTitle = cleanBriefingMdInline(input.title, 80) || 'Yulor 周报';
@@ -173,7 +221,9 @@ function buildBriefingDmMarkdown(input: {
         blocks.push(lines.join('\n'));
     }
     if (input.issueUrl) {
-        blocks.push(`[点击打开完整周报](${input.issueUrl})`);
+        const cleanHint = input.dmLinkHint ? cleanBriefingMdInline(input.dmLinkHint, 48) : '';
+        const linkLabel = cleanHint ? `进入专属阅览室（${cleanHint}）` : '进入专属阅览室';
+        blocks.push(`[${linkLabel}](${input.issueUrl})`);
     }
     return { title: cardTitle, text: blocks.join('\n\n') };
 }
@@ -268,7 +318,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             throw new AccessError(403, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE);
         }
         const isExecutiveDefault = deps.isExecutiveBriefingEnabled(acct.id);
-        const canManage = acct.role === 'admin';
+        const canManage = acct.role === 'admin' || Boolean(deps.isBriefingsAdmin?.(acct.id));
         const canView = canManage || isExecutiveDefault;
         return {
             id: acct.id,
@@ -342,7 +392,8 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             const latestPublished = issues.find((it) => it.status === 'published') ?? issues[0] ?? null;
             const unreadCount = briefingStore.countUnread(actor.id, actor.canManage);
             const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
-            const [sharedKnowledge, resourceDeck] = await Promise.all([
+            const isExecutiveViewer = actor.role === 'admin' || actor.isExecutiveDefault;
+            const [sharedKnowledge, resourceDeck, quickAskMcpHints] = await Promise.all([
                 deps.getSharedKnowledgeOverview
                     ? deps.getSharedKnowledgeOverview().catch(() => EMPTY_SHARED_KNOWLEDGE_OVERVIEW)
                     : Promise.resolve(EMPTY_SHARED_KNOWLEDGE_OVERVIEW),
@@ -350,9 +401,12 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                     ? deps.getExecutiveResourceDeck({
                         accountId: actor.id,
                         role: actor.role,
-                        isExecutive: actor.canView,
+                        isExecutive: isExecutiveViewer,
                     }).catch(() => undefined)
                     : Promise.resolve(undefined),
+                deps.listQuickAskMcpHints
+                    ? deps.listQuickAskMcpHints({ accountId: actor.id, role: actor.role }).catch(() => [])
+                    : Promise.resolve([]),
             ]);
             return {
                 canView: actor.canView,
@@ -364,8 +418,115 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 liveSpecialists,
                 sharedKnowledge,
                 backdrop: briefingStore.getBackdrop(),
+                ...(actor.canManage ? { dmLinkHint: briefingStore.getDmLinkHint() } : {}),
+                ...(quickAskMcpHints.length > 0 ? { quickAskMcpHints } : {}),
                 ...(resourceDeck ? { resourceDeck } : {}),
             };
+        });
+
+        // Deterministic fast evidence pack for Reading Room Quick Ask (200ms parallel local/LAN fetch
+        // so the model answers in a single turn without multi-round tool calls).
+        scope.post('/v1/lmc/briefings/quick-ask/context', { bodyLimit: 16 * 1024 }, async (req, reply) => {
+            const actor = await loadActor(req);
+            checkRateLimit(`quick-ask-ctx:${actor.id}`, 60);
+            reply.header('Cache-Control', 'no-store');
+            const body = QuickAskContextBodySchema.parse(req.body ?? {});
+            const viewerOpts = { canManage: actor.canManage, canViewAllBriefings: actor.canView };
+            const isExecutiveViewer = actor.role === 'admin' || actor.isExecutiveDefault;
+            const resViewer = { accountId: actor.id, role: actor.role, isExecutive: isExecutiveViewer };
+
+            let issue = body.issueId ? briefingStore.getIssue(body.issueId) : null;
+            if (issue && !briefingStore.isIssueVisibleToViewer(issue, viewerOpts)) {
+                issue = null;
+            }
+            if (!actor.canView) {
+                if (!issue) {
+                    throw new AccessError(403, 'briefings_forbidden', '当前账号未开通 Yulor 阅览室访问权限');
+                }
+                const allowedResourceIds = new Set(issue.linkedResourceIds ?? []);
+                const linkedResources = deps.resolveLinkedResources && allowedResourceIds.size > 0
+                    ? await deps.resolveLinkedResources(issue.linkedResourceIds, resViewer).catch(() => [])
+                    : [];
+                const focusedResource = body.resourceId && allowedResourceIds.has(body.resourceId) && deps.readResourceExcerpt
+                    ? await deps.readResourceExcerpt(body.resourceId, resViewer).catch(() => null)
+                    : null;
+                const built = await buildQuickAskContextPack({
+                    question: body.question,
+                    lang: body.lang,
+                    focusKind: body.focusKind as QuickAskFocusKind | undefined,
+                    viewer: { accountId: actor.id, role: actor.role, canViewAllBriefings: false, canManage: false },
+                    issue,
+                    linkedResources,
+                    focusedResource,
+                });
+                return { ok: true, ...built };
+            }
+
+            if (!issue) {
+                issue = briefingStore.listIssues({ includeDrafts: false })[0] ?? null;
+            }
+            const [linkedResources, resourceDeck, sharedKnowledgeOverview, focusedResource] = await Promise.all([
+                deps.resolveLinkedResources && issue && issue.linkedResourceIds.length > 0
+                    ? deps.resolveLinkedResources(issue.linkedResourceIds, resViewer).catch(() => [])
+                    : Promise.resolve([]),
+                deps.getExecutiveResourceDeck
+                    ? deps.getExecutiveResourceDeck(resViewer).catch(() => null)
+                    : Promise.resolve(null),
+                deps.getSharedKnowledgeOverview
+                    ? deps.getSharedKnowledgeOverview().catch(() => null)
+                    : Promise.resolve(null),
+                body.resourceId && deps.readResourceExcerpt
+                    ? deps.readResourceExcerpt(body.resourceId, resViewer).catch(() => null)
+                    : Promise.resolve(null),
+            ]);
+            const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
+            const built = await buildQuickAskContextPack({
+                question: body.question,
+                lang: body.lang,
+                focusKind: body.focusKind as QuickAskFocusKind | undefined,
+                viewer: { accountId: actor.id, role: actor.role, canViewAllBriefings: true, canManage: actor.canManage },
+                issue,
+                linkedResources,
+                resourceDeck,
+                focusedResource,
+                readResourceExcerpt: deps.readResourceExcerpt
+                    ? (rid) => deps.readResourceExcerpt!(rid, resViewer).catch(() => null)
+                    : undefined,
+                sharedKnowledgeOverview,
+                querySharedKnowledge: deps.querySharedKnowledge
+                    ? (q, limit) => deps.querySharedKnowledge!({ q, limit }).catch(() => null)
+                    : undefined,
+                liveSpecialists,
+            });
+            return { ok: true, ...built };
+        });
+
+        const warmInFlight = new Map<string, { promise: Promise<QuickAskWarmResult>; forceNew: boolean }>();
+        scope.post('/v1/lmc/briefings/quick-ask/warm', { bodyLimit: 4 * 1024 }, async (req, reply) => {
+            const actor = await loadActor(req);
+            checkRateLimit(`quick-ask-warm:${actor.id}`, 30);
+            reply.header('Cache-Control', 'no-store');
+            const body = QuickAskWarmBodySchema.parse(req.body ?? {});
+            if (!deps.quickAskSession) {
+                return { mode: 'client_owned' as const, sessionId: null, reused: false, ready: false };
+            }
+            const wantForceNew = body.forceNew === true;
+            const existing = warmInFlight.get(actor.id);
+            if (existing && (!wantForceNew || existing.forceNew)) {
+                return await existing.promise;
+            }
+            const work = deps.quickAskSession.warm({
+                accountId: actor.id,
+                role: actor.role,
+                engine: body.engine,
+                forceNew: wantForceNew,
+            });
+            warmInFlight.set(actor.id, { promise: work, forceNew: wantForceNew });
+            try {
+                return await work;
+            } finally {
+                if (warmInFlight.get(actor.id)?.promise === work) warmInFlight.delete(actor.id);
+            }
         });
 
         scope.get('/v1/lmc/briefings/knowledge', async (req, reply) => {
@@ -430,7 +591,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                     ? deps.resolveLinkedResources(issue.linkedResourceIds, {
                         accountId: actor.id,
                         role: actor.role,
-                        isExecutive: actor.canView,
+                        isExecutive: actor.role === 'admin' || actor.isExecutiveDefault,
                     }).catch(() => [])
                     : Promise.resolve([]),
             ]);
@@ -558,6 +719,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 note: body.note,
                 coverMediaId,
                 issueUrl,
+                dmLinkHint: briefingStore.getDmLinkHint(),
             });
 
             const results = await runWithConcurrency(uniqueIds, DM_SEND_CONCURRENCY, async (accountId) => {
@@ -651,8 +813,11 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             checkRateLimit(`settings:${actor.id}`, 30);
             reply.header('Cache-Control', 'no-store');
             const body = UpdateBriefingSettingsBodySchema.parse(req.body);
-            const backdrop = briefingStore.setBackdrop(body.backdrop);
-            return { ok: true, backdrop };
+            const saved = briefingStore.setSettings({
+                ...('backdrop' in body ? { backdrop: body.backdrop ?? null } : {}),
+                ...('dmLinkHint' in body ? { dmLinkHint: body.dmLinkHint ?? null } : {}),
+            });
+            return { ok: true, backdrop: saved.backdrop, dmLinkHint: saved.dmLinkHint };
         });
 
         scope.post('/v1/lmc/briefings/admin/issues', { bodyLimit: 256 * 1024 }, async (req, reply) => {

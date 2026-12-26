@@ -71,6 +71,9 @@ export type EffectiveMemberPolicy = {
     dingtalkBotAccess?: MemberDingtalkBotAccess;
     /** Admin-granted Executive Briefing Room landing & shelf (default false). */
     executiveBriefing?: boolean;
+    /** Runs one module without being an administrator. Off by default; older servers omit both. */
+    briefingsAdmin?: boolean;
+    resourceHubAdmin?: boolean;
     /** Older servers omit it; a missing value means on. */
     teamLiaisonEnabled?: boolean;
     departmentOverrideId?: string | null;
@@ -85,6 +88,8 @@ export type MemberGovernancePolicyPatch = {
     clusterAccess?: MemberClusterAccess;
     dingtalkBotAccess?: Partial<MemberDingtalkBotAccess>;
     executiveBriefing?: boolean;
+    briefingsAdmin?: boolean;
+    resourceHubAdmin?: boolean;
     teamLiaison?: { enabled?: boolean };
     /** Omit to keep the binding; null removes it. */
     roleProfileId?: string | null;

@@ -89,8 +89,8 @@ export function EvidenceDrawer({ open, items, roomy, onRead, onClose }: { open: 
 }
 
 /** One of them over the whole window; closing it leads back to the issue. Its answers float above it. */
-export function EvidenceReader({ item, items, ask, onTurn, onClose }: { item: HubResource; items: readonly HubResource[]; ask: ExecutiveAsk['ask']; onTurn: (next: HubResource) => void; onClose: () => void }) {
-    const { busy, askAbout } = useHubAsk(ask);
+export function EvidenceReader({ item, items, issueId, ask, onTurn, onClose }: { item: HubResource; items: readonly HubResource[]; issueId: string; ask: ExecutiveAsk['ask']; onTurn: (next: HubResource) => void; onClose: () => void }) {
+    const { busy, askAbout } = useHubAsk(ask, issueId);
     return (
         <HubReader resource={item} list={items} asking={busy === item.id} onAsk={() => void askAbout(item)} onTurn={onTurn} onClose={onClose}>
             <LoungeQuickAskOverlay lift={60} />

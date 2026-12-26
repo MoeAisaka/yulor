@@ -171,8 +171,21 @@ function isSamePath(a: string, b: string, platform: NodeJS.Platform = process.pl
     return normalizePathForCompare(a, platform) === normalizePathForCompare(b, platform);
 }
 
+function parseManagedSharedClaudeProfileAccountId(rel: string): string | null {
+    const parts = rel.split(/[/\\]+/).filter(Boolean);
+    const isNormal = parts.length === 2 && parts[1] === 'claude-home';
+    const isQuickAsk = parts.length === 3 && parts[1] === 'quick-ask' && parts[2] === 'claude-home';
+    if (!isNormal && !isQuickAsk) return null;
+    try {
+        return assertSafeSharedAccountId(parts[0]);
+    } catch {
+        return null;
+    }
+}
+
 /**
- * Checks if `candidateDir` is a managed `<lmcHomeDir>/shared-profiles/<accountId>/claude-home` directory.
+ * Checks if `candidateDir` is a managed `<lmcHomeDir>/shared-profiles/<accountId>/claude-home`
+ * or `<lmcHomeDir>/shared-profiles/<accountId>/quick-ask/claude-home` directory.
  */
 export function isManagedSharedClaudeProfileDir(
     candidateDir: string,
@@ -186,14 +199,7 @@ export function isManagedSharedClaudeProfileDir(
     const normCand = normalizePathForCompare(canonicalCandidate, platform);
     if (!isPathInsideDirectory(normCand, normRoot)) return false;
     const rel = canonicalCandidate.slice(sharedRoot.length).replace(/^[/\\]+/, '');
-    const parts = rel.split(/[/\\]+/).filter(Boolean);
-    if (parts.length !== 2 || parts[1] !== 'claude-home') return false;
-    try {
-        assertSafeSharedAccountId(parts[0]);
-        return true;
-    } catch {
-        return false;
-    }
+    return parseManagedSharedClaudeProfileAccountId(rel) !== null;
 }
 
 /**
@@ -217,7 +223,7 @@ export function resolveCanonicalHostClaudeConfigDir(opts: {
     const sharedRoot = canonicalizePathSync(join(resolve(opts.lmcHomeDir), 'shared-profiles'));
     const normCand = normalizePathForCompare(candidate, platform);
     const normSharedRoot = normalizePathForCompare(sharedRoot, platform);
-    const looksLikeAnySharedClaudeProfile = /(?:^|[/\\])shared-profiles[/\\][^/\\]+[/\\]claude-home(?:$|[/\\])/i.test(candidate);
+    const looksLikeAnySharedClaudeProfile = /(?:^|[/\\])shared-profiles[/\\][^/\\]+[/\\](?:quick-ask[/\\])?claude-home(?:$|[/\\])/i.test(candidate);
     if (normCand === normSharedRoot || isPathInsideDirectory(normCand, normSharedRoot) || looksLikeAnySharedClaudeProfile) {
         logger.debug('[claudeCredentialSync] Ignoring CLAUDE_CONFIG_DIR inside shared-profiles; using host ~/.claude');
         return fallbackDir;
@@ -728,9 +734,9 @@ async function discoverSharedProfileTargets(opts: {
             const normRoot = normalizePathForCompare(canonicalSharedRoot, opts.platform);
             if (!isPathInsideDirectory(normCand, normRoot)) continue;
             const rel = canonicalDir.slice(canonicalSharedRoot.length).replace(/^[/\\]+/, '');
-            const parts = rel.split(/[/\\]+/).filter(Boolean);
-            if (parts.length !== 2 || parts[1] !== 'claude-home') continue;
-            await considerDir(parts[0], canonicalDir, true);
+            const accountId = parseManagedSharedClaudeProfileAccountId(rel);
+            if (!accountId) continue;
+            await considerDir(accountId, canonicalDir, true);
         }
         return targets;
     }
@@ -742,6 +748,10 @@ async function discoverSharedProfileTargets(opts: {
             if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
             const claudeHomeDir = join(canonicalSharedRoot, entry.name, 'claude-home');
             await considerDir(entry.name, claudeHomeDir, false);
+            if (targets.length < MAX_SHARED_PROFILES) {
+                const quickAskClaudeHomeDir = join(canonicalSharedRoot, entry.name, 'quick-ask', 'claude-home');
+                await considerDir(entry.name, quickAskClaudeHomeDir, false);
+            }
         }
     } catch {
         return [];
@@ -1436,7 +1446,7 @@ export function startClaudeCredentialSync(opts: ClaudeCredentialSyncServiceOptio
             activeKeys.add(k);
             attachDirWatcher(t.claudeHomeDir, true);
         }
-        // Also watch existing shared-profiles/<acc>/claude-home dirs even before .credentials.json is created.
+        // Also watch existing shared-profiles/<acc>/claude-home and quick-ask/claude-home dirs even before .credentials.json is created.
         try {
             const rootLst = await lstat(sharedProfilesRoot);
             if (!rootLst.isSymbolicLink() && rootLst.isDirectory()) {
@@ -1444,15 +1454,19 @@ export function startClaudeCredentialSync(opts: ClaudeCredentialSyncServiceOptio
                 for (const entry of entries) {
                     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
                     try { assertSafeSharedAccountId(entry.name); } catch { continue; }
-                    const chDir = join(sharedProfilesRoot, entry.name, 'claude-home');
-                    try {
-                        const chLst = await lstat(chDir);
-                        if (!chLst.isSymbolicLink() && chLst.isDirectory()) {
-                            const k = normalizePathForCompare(chDir, platform);
-                            activeKeys.add(k);
-                            attachDirWatcher(chDir, true);
-                        }
-                    } catch {}
+                    for (const chDir of [
+                        join(sharedProfilesRoot, entry.name, 'claude-home'),
+                        join(sharedProfilesRoot, entry.name, 'quick-ask', 'claude-home'),
+                    ]) {
+                        try {
+                            const chLst = await lstat(chDir);
+                            if (!chLst.isSymbolicLink() && chLst.isDirectory()) {
+                                const k = normalizePathForCompare(chDir, platform);
+                                activeKeys.add(k);
+                                attachDirWatcher(chDir, true);
+                            }
+                        } catch {}
+                    }
                 }
             }
         } catch {}

@@ -313,6 +313,9 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         /** True for the credential of a session that answers in a company group chat. */
         const isGroupBotSession = (actor: { tokenKind: string; tokenExtras?: unknown }): boolean =>
             actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.botMode === 'group';
+        /** True for the credential of a Reading Room Quick Ask session (lightweight isolated runtime). */
+        const isQuickAskSession = (actor: { tokenKind: string; tokenExtras?: unknown }): boolean =>
+            actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.quickAsk === true;
 
         /**
          * Marketplace governance accepts browser ('web') credentials for both 'admin' and
@@ -407,6 +410,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         scope.get('/v1/lmc/marketplace/revisions', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const groupSafeOnly = isGroupBotSession(actor);
+            const quickAskOnly = !groupSafeOnly && isQuickAskSession(actor);
             let identity: MarketplaceRuntimeIdentity | null = null;
             if (!groupSafeOnly && deps.loadAccountIdentity) {
                 try {
@@ -416,11 +420,12 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 }
             }
             const audienceCtx = groupSafeOnly ? null : await loadAudienceCtx(actor.id);
-            const allowedPersonalPrivateIps = !groupSafeOnly && deps.resolveAllowedPersonalPrivateIps
+            const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
                 : undefined;
             return marketplaceStore.getRevisions(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
+                ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
             });
@@ -1654,8 +1659,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         scope.get('/v1/lmc/marketplace/runtime', async (req) => {
             const actor = await requireAuth(req, ['device', 'session']);
             const groupSafeOnly = isGroupBotSession(actor);
+            const quickAskOnly = !groupSafeOnly && isQuickAskSession(actor);
             let identity: MarketplaceRuntimeIdentity | null = null;
             // Never load or mint a signed host/admin `${yulor:identityToken}` for a public group-bot session.
+            // Quick Ask sessions belong strictly to the authenticated member/executive, so they keep their own
+            // identity token for admin-approved team data-query MCPs (`quickAskAllowed: true`).
             if (!groupSafeOnly && deps.loadAccountIdentity) {
                 try {
                     identity = await deps.loadAccountIdentity(actor.id);
@@ -1664,7 +1672,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 }
             }
             const audienceCtx = groupSafeOnly ? null : await loadAudienceCtx(actor.id);
-            if (!groupSafeOnly) {
+            if (!groupSafeOnly && !quickAskOnly) {
                 const rawForce = typeof (req.query as Record<string, unknown> | undefined)?.forceRefreshOAuth === 'string'
                     ? String((req.query as Record<string, unknown>).forceRefreshOAuth).trim()
                     : '';
@@ -1683,11 +1691,12 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     },
                 }).catch(() => undefined);
             }
-            const allowedPersonalPrivateIps = !groupSafeOnly && deps.resolveAllowedPersonalPrivateIps
+            const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
                 : undefined;
             return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
+                ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
             });
@@ -1730,7 +1739,9 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 }
             }
             const audienceCtx = await loadAudienceCtx(actor.id);
+            const quickAskOnly = isQuickAskSession(actor);
             const target = marketplaceStore.resolveTeamMcpRelayTarget(actor.id, actor.role, id, identity, {
+                ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
             });
             if (!target) {

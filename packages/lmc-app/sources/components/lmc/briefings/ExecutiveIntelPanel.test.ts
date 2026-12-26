@@ -150,7 +150,7 @@ describe('ExecutiveIntelPanel', () => {
         await wait(500);
         await press('intel-ask');
         const [question, key, options] = state.ask.mock.calls[0];
-        expect([key, options]).toEqual(['intel', { displayQuestion: 'askAboutQuery:plan' }]);
+        expect([key, options]).toEqual(['intel', { displayQuestion: 'askAboutQuery:plan', complete: true }]);
         expect(question).toMatch(/^askAboutQuery:plan\naskNote\n/);
         expect(question).toContain('- Night check — Disk full — Bo · Ops · routineFailed · 2m');
     });

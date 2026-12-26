@@ -162,6 +162,9 @@ export function buildMemberGovernancePolicyPatch(input: {
     dingtalkBotAccess?: MemberDingtalkBotAccess;
     /** Omit to leave the stored executive lounge access untouched. */
     executiveBriefing?: boolean;
+    /** Omit either to leave what is stored untouched. */
+    briefingsAdmin?: boolean;
+    resourceHubAdmin?: boolean;
     /** Omit to leave the stored team liaison permission untouched. */
     teamLiaison?: boolean;
 }): MemberGovernancePolicyPatch {
@@ -214,6 +217,8 @@ export function buildMemberGovernancePolicyPatch(input: {
             ? { dingtalkBotAccess: { companyBot: input.dingtalkBotAccess.companyBot !== false, personalBot: input.dingtalkBotAccess.personalBot === true } }
             : {}),
         ...(input.executiveBriefing !== undefined ? { executiveBriefing: input.executiveBriefing } : {}),
+        ...(input.briefingsAdmin !== undefined ? { briefingsAdmin: input.briefingsAdmin } : {}),
+        ...(input.resourceHubAdmin !== undefined ? { resourceHubAdmin: input.resourceHubAdmin } : {}),
         ...(input.teamLiaison !== undefined ? { teamLiaison: { enabled: input.teamLiaison } } : {}),
     };
 }
@@ -229,6 +234,12 @@ export function summarizeOnboardingPolicyBadges(
     }
     if (policy.executiveBriefing === true) {
         badges.push(zh ? 'Yulor 阅览室' : 'Yulor Reading Room');
+    }
+    if (policy.briefingsAdmin === true) {
+        badges.push(zh ? '阅览室管理' : 'Reading Room admin');
+    }
+    if (policy.resourceHubAdmin === true) {
+        badges.push(zh ? '资源中心管理' : 'Resource Center admin');
     }
     if (policy.promptReviewLevel === 'none') {
         badges.push(zh ? '免审查' : 'No review');
@@ -297,6 +308,10 @@ export function MemberPolicyFields({
     authorizedEngines,
     executiveBriefing,
     onChangeExecutiveBriefing,
+    briefingsAdmin = false,
+    onChangeBriefingsAdmin,
+    resourceHubAdmin = false,
+    onChangeResourceHubAdmin,
     teamLiaison = true,
     onChangeTeamLiaison,
     disabled = false,
@@ -330,6 +345,11 @@ export function MemberPolicyFields({
     /** Shown only where `onChangeExecutiveBriefing` is given. */
     executiveBriefing?: boolean;
     onChangeExecutiveBriefing?: (enabled: boolean) => void;
+    /** Each is shown only where its change handler is given. */
+    briefingsAdmin?: boolean;
+    onChangeBriefingsAdmin?: (enabled: boolean) => void;
+    resourceHubAdmin?: boolean;
+    onChangeResourceHubAdmin?: (enabled: boolean) => void;
     /** Shown only where `onChangeTeamLiaison` is given; on by default. */
     teamLiaison?: boolean;
     onChangeTeamLiaison?: (enabled: boolean) => void;
@@ -619,6 +639,11 @@ export function MemberPolicyFields({
         };
     }), [accessCopy.unauthorizedTabSuffix, allowedModelsByEngine, authorizedEngineSet, modelEffortLevelsByEngine, workerOnlyEngines, workerOnlyModelsByEngine]);
 
+    const moduleAdmins = [
+        { id: 'briefings-admin', icon: 'newspaper-outline' as const, title: t('lmc.sharing.briefingsAdminTitle'), hint: t('lmc.sharing.briefingsAdminHint'), on: briefingsAdmin, onChange: onChangeBriefingsAdmin },
+        { id: 'resource-hub-admin', icon: 'library-outline' as const, title: t('lmc.sharing.resourceHubAdminTitle'), hint: t('lmc.sharing.resourceHubAdminHint'), on: resourceHubAdmin, onChange: onChangeResourceHubAdmin },
+    ].flatMap(({ onChange, ...item }) => (onChange ? [{ ...item, onChange }] : []));
+
     return (
         <View style={{ gap: 14, width: '100%', minWidth: 0 }}>
             {/* Prompt Compliance Guardrails */}
@@ -708,6 +733,35 @@ export function MemberPolicyFields({
                                 {executiveBriefing ? (zh ? '已开通' : 'On') : (zh ? '未开通' : 'Off')}
                             </Text>
                         </Pressable>
+                    </View>
+                ) : null}
+
+                {/* Module administration: one does not include the other */}
+                {moduleAdmins.length > 0 ? (
+                    <View testID={tid('module-admin')} style={{ gap: 8 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>{t('lmc.sharing.moduleAdminTitle')}</Text>
+                        {moduleAdmins.map((item) => (
+                            <View key={item.id} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>{item.title}</Text>
+                                    <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>{item.hint}</Text>
+                                </View>
+                                <Pressable
+                                    testID={tid(item.id)}
+                                    accessibilityRole="switch"
+                                    accessibilityLabel={item.title}
+                                    accessibilityState={{ checked: item.on }}
+                                    disabled={disabled}
+                                    onPress={() => item.onChange(!item.on)}
+                                    style={chipStyle(item.on)}
+                                >
+                                    <Ionicons name={item.icon} size={12} color={item.on ? tokens.accentInk : theme.colors.textSecondary} />
+                                    <Text numberOfLines={1} style={chipTextStyle(item.on)}>
+                                        {item.on ? t('lmc.sharing.moduleAdminOn') : t('lmc.sharing.moduleAdminOff')}
+                                    </Text>
+                                </Pressable>
+                            </View>
+                        ))}
                     </View>
                 ) : null}
 

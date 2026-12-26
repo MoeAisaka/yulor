@@ -124,10 +124,33 @@ export interface ClientBriefingBackdrop extends BriefingBackdrop {
     imageUrl: string;
 }
 
+export const BRIEFING_DM_LINK_HINT_MAX_CHARS = 48;
+
+export function sanitizeBriefingDmLinkHint(raw: string | null | undefined): string | null {
+    if (typeof raw !== 'string') return null;
+    const clean = raw
+        .replace(/[\r\n\u0000-\u001f\u007f-\u009f]/g, ' ')
+        .replace(/[\[\]()<>`*_~|\\]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!clean) return null;
+    // Truncate on whole Unicode code points while respecting UTF-16 `.length <= 48`
+    // so surrogate-pair emoji never exceed BriefingStoreStateSchema's string.max(48).
+    let out = '';
+    for (const cp of clean) {
+        if (out.length + cp.length > BRIEFING_DM_LINK_HINT_MAX_CHARS) break;
+        out += cp;
+    }
+    return out.trim() || null;
+}
+
+export const BriefingDmLinkHintSchema = z.string().max(96).transform((val) => sanitizeBriefingDmLinkHint(val));
+
 const BriefingStoreStateSchema = z.object({
     version: z.literal(1),
     issues: z.array(BriefingIssueSchema).max(BRIEFING_MAX_ISSUES),
     backdrop: BriefingBackdropSchema.nullable().optional(),
+    dmLinkHint: z.string().max(BRIEFING_DM_LINK_HINT_MAX_CHARS).nullable().optional(),
 }).strict();
 
 export type BriefingKpi = z.infer<typeof BriefingKpiSchema>;
@@ -246,10 +269,11 @@ function readState(strict: boolean): BriefingStoreState {
 }
 
 function writeState(state: BriefingStoreState): void {
+    const validated = BriefingStoreStateSchema.parse(state);
     const filePath = resolveBriefingStorePath();
     mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify(validated, null, 2) + '\n', { mode: 0o600 });
     renameSync(tmp, filePath);
 }
 
@@ -359,6 +383,21 @@ export function toClientBriefingIssue(
     return base;
 }
 
+function buildNextState(
+    base: BriefingStoreState,
+    overrides: Partial<Pick<BriefingStoreState, 'issues' | 'backdrop' | 'dmLinkHint'>>,
+): BriefingStoreState {
+    const issues = overrides.issues ?? base.issues;
+    const backdrop = 'backdrop' in overrides ? overrides.backdrop : base.backdrop;
+    const dmLinkHint = 'dmLinkHint' in overrides ? overrides.dmLinkHint : base.dmLinkHint;
+    return {
+        version: 1,
+        issues,
+        ...(backdrop ? { backdrop } : {}),
+        ...(dmLinkHint ? { dmLinkHint } : {}),
+    };
+}
+
 export const briefingStore = {
     listIssues(opts: { includeDrafts: boolean }): BriefingIssue[] {
         const state = readState(false);
@@ -388,23 +427,46 @@ export const briefingStore = {
         return b ? { ...b, imageUrl: briefingAssetUrl(b.imageFile) } : null;
     },
 
-    setBackdrop(rawBackdrop: BriefingBackdrop | null): ClientBriefingBackdrop | null {
+    getDmLinkHint(): string | null {
+        const stored = sanitizeBriefingDmLinkHint(readState(false).dmLinkHint);
+        if (stored) return stored;
+        return sanitizeBriefingDmLinkHint(process.env.LMC_BRIEFING_DM_LINK_HINT);
+    },
+
+    setSettings(patch: {
+        backdrop?: BriefingBackdrop | null;
+        dmLinkHint?: string | null;
+    }): { backdrop: ClientBriefingBackdrop | null; dmLinkHint: string | null } {
         const state = readState(true);
-        const parsed = rawBackdrop === null ? null : BriefingBackdropSchema.parse(rawBackdrop);
-        if (parsed) {
-            validateReferencedAssetsExist([parsed.imageFile]);
-        }
         const prevFile = state.backdrop?.imageFile ?? null;
-        const nextState: BriefingStoreState = {
-            version: 1,
-            issues: state.issues,
-            ...(parsed ? { backdrop: parsed } : {}),
-        };
-        writeState(nextState);
-        if (prevFile && prevFile !== parsed?.imageFile) {
-            gcUnreferencedAssets([prevFile], state.issues, parsed);
+        let nextBackdrop: BriefingBackdrop | null | undefined = state.backdrop ?? null;
+        if ('backdrop' in patch) {
+            nextBackdrop = patch.backdrop === null || patch.backdrop === undefined
+                ? null
+                : BriefingBackdropSchema.parse(patch.backdrop);
+            if (nextBackdrop) {
+                validateReferencedAssetsExist([nextBackdrop.imageFile]);
+            }
         }
-        return parsed ? { ...parsed, imageUrl: briefingAssetUrl(parsed.imageFile) } : null;
+        const nextDmLinkHint = 'dmLinkHint' in patch
+            ? sanitizeBriefingDmLinkHint(patch.dmLinkHint)
+            : (sanitizeBriefingDmLinkHint(state.dmLinkHint) ?? null);
+        const nextState = buildNextState(state, {
+            backdrop: nextBackdrop,
+            dmLinkHint: nextDmLinkHint,
+        });
+        writeState(nextState);
+        if ('backdrop' in patch && prevFile && prevFile !== nextBackdrop?.imageFile) {
+            gcUnreferencedAssets([prevFile], state.issues, nextBackdrop);
+        }
+        return {
+            backdrop: nextBackdrop ? { ...nextBackdrop, imageUrl: briefingAssetUrl(nextBackdrop.imageFile) } : null,
+            dmLinkHint: nextDmLinkHint ?? sanitizeBriefingDmLinkHint(process.env.LMC_BRIEFING_DM_LINK_HINT),
+        };
+    },
+
+    setBackdrop(rawBackdrop: BriefingBackdrop | null): ClientBriefingBackdrop | null {
+        return this.setSettings({ backdrop: rawBackdrop }).backdrop;
     },
 
     isAssetAccessibleToViewer(
@@ -490,11 +552,7 @@ export const briefingStore = {
         if (existingIdx >= 0) nextIssues[existingIdx] = nextIssue;
         else nextIssues.push(nextIssue);
 
-        writeState({
-            version: 1,
-            issues: sortIssues(nextIssues),
-            ...(state.backdrop ? { backdrop: state.backdrop } : {}),
-        });
+        writeState(buildNextState(state, { issues: sortIssues(nextIssues) }));
         if (prevAssets.size > 0) gcUnreferencedAssets(prevAssets, nextIssues, state.backdrop);
         return { issue: nextIssue, created: !existing };
     },
@@ -541,11 +599,7 @@ export const briefingStore = {
         const prevAssets = issueAssetFiles(prev);
         const nextIssues = [...state.issues];
         nextIssues[idx] = merged;
-        writeState({
-            version: 1,
-            issues: sortIssues(nextIssues),
-            ...(state.backdrop ? { backdrop: state.backdrop } : {}),
-        });
+        writeState(buildNextState(state, { issues: sortIssues(nextIssues) }));
         gcUnreferencedAssets(prevAssets, nextIssues, state.backdrop);
         return merged;
     },
@@ -559,11 +613,7 @@ export const briefingStore = {
         if (idx < 0) throw new AccessError(404, 'briefing_not_found', '找不到该期简报');
         const removed = state.issues[idx];
         const remaining = state.issues.filter((_, i) => i !== idx);
-        writeState({
-            version: 1,
-            issues: remaining,
-            ...(state.backdrop ? { backdrop: state.backdrop } : {}),
-        });
+        writeState(buildNextState(state, { issues: remaining }));
         gcUnreferencedAssets(issueAssetFiles(removed), remaining, state.backdrop);
         return { deleted: true };
     },
@@ -601,11 +651,7 @@ export const briefingStore = {
         };
         const nextIssues = [...state.issues];
         nextIssues[idx] = updated;
-        writeState({
-            version: 1,
-            issues: nextIssues,
-            ...(state.backdrop ? { backdrop: state.backdrop } : {}),
-        });
+        writeState(buildNextState(state, { issues: nextIssues }));
         return nextReceipt;
     },
 };

@@ -60,6 +60,25 @@ describe('adminSharingOverview', () => {
         }
     });
 
+    it('lets whoever runs the Reading Room in without making it their first page', async () => {
+        accountDirectoryMock.mockResolvedValue({ accounts: [] });
+        listManagedResourcesMock.mockResolvedValue({ resources: [] });
+        const policy = { promptReviewLevel: 'strict', modelPolicy: { allowedModels: {}, allowedEffortLevels: [], allowFastMode: true }, updatedAt: null, updatedBy: null };
+        const seen = async (role: string, granted?: object) => {
+            __resetAdminSharingOverviewForTest();
+            accountMeMock.mockResolvedValue({ account: { id: 'm1', username: 'ann', role, ...(granted ? { effectivePolicy: { ...policy, ...granted } } : {}) } });
+            refreshAdminSharingOverview(false);
+            await flushMicrotasks();
+            const { executiveBriefing, canViewBriefings, briefingsAdmin, resourceHubAdmin } = getAdminSharingOverviewSnapshot();
+            return { executiveBriefing, canViewBriefings, briefingsAdmin, resourceHubAdmin };
+        };
+        expect(await seen('member', {})).toEqual({ executiveBriefing: false, canViewBriefings: false, briefingsAdmin: false, resourceHubAdmin: false });
+        expect(await seen('member', { briefingsAdmin: true })).toEqual({ executiveBriefing: false, canViewBriefings: true, briefingsAdmin: true, resourceHubAdmin: false });
+        expect(await seen('co_admin', { resourceHubAdmin: true })).toEqual({ executiveBriefing: false, canViewBriefings: false, briefingsAdmin: false, resourceHubAdmin: true });
+        expect(await seen('member', { executiveBriefing: true })).toEqual({ executiveBriefing: true, canViewBriefings: true, briefingsAdmin: false, resourceHubAdmin: false });
+        expect(await seen('admin')).toEqual({ executiveBriefing: false, canViewBriefings: true, briefingsAdmin: true, resourceHubAdmin: true });
+    });
+
     it('recovers after a transient network error instead of locking into non-admin state', async () => {
         accountMeMock.mockRejectedValueOnce(new Error('network abort during mobile background wake'));
         accountDirectoryMock.mockResolvedValue({ accounts: [{ id: 'admin-1', username: 'owner' }, { id: 'member-1', username: 'alice' }] });

@@ -1,4 +1,7 @@
-import { createMcpServer, startHappyServer, GROUP_BOT_EXCLUDED_TOOL_NAMES, HAPPY_MCP_TOOL_NAMES } from '@/claude/utils/startHappyServer';
+import { createMcpServer, startHappyServer, GROUP_BOT_EXCLUDED_TOOL_NAMES, QUICK_ASK_ALLOWED_TOOL_NAMES, HAPPY_MCP_TOOL_NAMES } from '@/claude/utils/startHappyServer';
+import { YULOR_PLATFORM_TOOL_DEFS } from '@/modules/yulor/toolSchemas';
+import { ORCHESTRATION_TOOL_DEFS } from '@/modules/orchestration/toolSchemas';
+import { WORKSPACE_TOOL_DEFS } from '@/modules/workspace/workspaceToolSchemas';
 import { isWorkspaceMutatingTool, WORKSPACE_MUTATING_TOOL_NAMES, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -215,4 +218,79 @@ it('excludes admin governance, extension, notification, sharing and review-queue
         register.mockRestore();
         await server?.close();
     }
+});
+
+it('restricts Quick Ask sessions strictly to QUICK_ASK_ALLOWED_TOOL_NAMES even when hosted under an admin account', async () => {
+    const register = vi.spyOn(McpServer.prototype, 'registerTool');
+    let server: McpServer | undefined;
+    let running: Awaited<ReturnType<typeof startHappyServer>> | undefined;
+    const mail = {} as any;
+    const handoff = { isPending: () => false, submit: () => false };
+    try {
+        server = createMcpServer(async () => ({ success: true }), mail, handoff,
+            async () => ({ entries: [], hasMore: false }), () => null, null,
+            {} as any, null, async () => ({ state: 'ready' }), async () => ({ shares: [] }),
+            { actorRole: 'admin', isSharedRuntime: false, sessionTitle: () => 'QuickAsk' } as any, {} as any,
+            { role: 'admin', includeAdmin: true, isQuickAsk: true });
+        running = await startHappyServer({ sessionId: 'qa-test', getMetadata: () => ({ loungeQuickAsk: { mode: 'quick_ask' } }) } as any, mail, handoff,
+            { cwd: '/tmp', machineId: 'test', actorRole: 'admin' });
+        const registered = register.mock.calls.map(call => call[0] as string);
+        expect(running.includeAdminTools).toBe(false);
+        expect(registered.every((name) => QUICK_ASK_ALLOWED_TOOL_NAMES.has(name))).toBe(true);
+        expect(running.toolNames.every((name) => QUICK_ASK_ALLOWED_TOOL_NAMES.has(name))).toBe(true);
+        expect(registered).toContain('executive_intel_search');
+        expect(registered).toContain('resource_hub_sync');
+        expect(registered).not.toContain('manage_routines');
+        expect(registered).not.toContain('team_specialist');
+        expect(registered).not.toContain('send_to_session');
+        expect(registered).not.toContain('spawn_worker');
+        expect(registered).not.toContain('publish_file');
+    } finally {
+        running?.stop();
+        register.mockRestore();
+        await server?.close();
+    }
+});
+
+it('forbids empty-string or non-string enum values across all registered MCP tool schemas (Gemini 400 compatibility)', () => {
+    const violations: string[] = [];
+    const walkZod = (schema: any, path: string): void => {
+        if (!schema || typeof schema !== 'object') return;
+        const def = schema._def ?? schema.def;
+        if (!def) return;
+        const values = Array.isArray(def.values)
+            ? def.values
+            : (def.entries && typeof def.entries === 'object' ? Object.values(def.entries) : null);
+        if (values && (def.typeName === 'ZodEnum' || def.type === 'enum')) {
+            for (const v of values) {
+                if (typeof v !== 'string' || v.length === 0) {
+                    violations.push(`${path}: invalid enum member ${JSON.stringify(v)}`);
+                }
+            }
+        }
+        if (def.innerType) walkZod(def.innerType, path);
+        if (def.schema) walkZod(def.schema, path);
+        if (def.type && typeof def.type === 'object') walkZod(def.type, `${path}[]`);
+        if (def.element && typeof def.element === 'object') walkZod(def.element, `${path}[]`);
+        if (Array.isArray(def.options)) {
+            def.options.forEach((opt: any, idx: number) => walkZod(opt, `${path}|${idx}`));
+        }
+        const shape = typeof def.shape === 'function' ? def.shape() : def.shape;
+        if (shape && typeof shape === 'object') {
+            for (const [k, v] of Object.entries(shape)) walkZod(v, `${path}.${k}`);
+        }
+    };
+    const allDefs: Record<string, { inputSchema?: Record<string, unknown> }> = {
+        ...YULOR_PLATFORM_TOOL_DEFS,
+        ...ORCHESTRATION_TOOL_DEFS,
+        ...WORKSPACE_TOOL_DEFS,
+    };
+    for (const [toolName, toolDef] of Object.entries(allDefs)) {
+        const schemaMap = toolDef?.inputSchema;
+        if (!schemaMap || typeof schemaMap !== 'object') continue;
+        for (const [fieldName, fieldSchema] of Object.entries(schemaMap)) {
+            walkZod(fieldSchema, `${toolName}.${fieldName}`);
+        }
+    }
+    expect(violations).toEqual([]);
 });

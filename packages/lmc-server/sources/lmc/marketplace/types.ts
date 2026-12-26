@@ -168,6 +168,10 @@ export const McpSpecSchema = z.object({
     identityTokenTtlSeconds: z.number().int().min(60).max(7 * 24 * 60 * 60).optional(),
     /** When true (admin-only team HTTP/SSE MCPs), route MCP requests through Yulor Server (`/v1/lmc/marketplace/mcp-relay/:id`) with fresh server-side identity signing so off-LAN clients, mobile Web, and DingTalk DM work without personal PC LAN access. */
     serverRelay: z.boolean().optional(),
+    /** When true (admin-only team non-builtin MCPs), automatically mount this MCP inside lightweight Reading Room Quick Ask sessions for on-demand live data queries. */
+    quickAskAllowed: z.boolean().optional(),
+    /** Optional short display name shown in Reading Room Quick Ask while waiting for slow responses from this MCP (e.g. a data-query backend name). */
+    quickAskWaitLabel: z.string().trim().max(40).optional(),
     /** Optional 64-hex (or colon-separated) leaf X.509 certificate SHA-256 fingerprint for self-signed internal HTTPS MCP endpoints (admin-only team MCPs). */
     tlsPinSha256: z.string().trim().max(128).refine(
         (v) => v === '' || /^[a-f0-9]{64}$/i.test(v.replace(/[:\s-]+/g, '')),
@@ -976,6 +980,8 @@ export interface RuntimeMcpServerSpec {
     blindProxy: boolean;
     /** True when this team HTTP/SSE MCP must be relayed through Yulor Server `/v1/lmc/marketplace/mcp-relay/:itemId` (no upstream secrets leave the server). */
     serverRelay?: boolean;
+    /** Optional short display name surfaced while Reading Room Quick Ask waits on this MCP. */
+    quickAskWaitLabel?: string;
     /** Normalized 64-hex leaf certificate SHA-256 fingerprint for pinned HTTPS MCP endpoints (admin-managed team MCPs only). */
     tlsPinSha256?: string;
     /** True when this MCP server is authenticated with a server-managed OAuth 2.0 Bearer token. */
@@ -1094,6 +1100,17 @@ export interface MarketplaceRuntimeBundle {
      * nothing extra.
      */
     groupSafeSharedMemorySpace?: string;
+    /**
+     * Present (and true) only on the bundle of a Reading Room Quick Ask session: trims heavy
+     * engineering MCPs, coding skills/workflows, and host personal memory so replies start fast
+     * and stay strictly inside company/workspace scope.
+     */
+    quickAskOnly?: true;
+    /**
+     * Server-attested, read-only shared memory space a Reading Room Quick Ask session may query
+     * (mirrors `groupSafeSharedMemorySpace`, double-locked by host policy).
+     */
+    quickAskSharedMemorySpace?: string;
     summary: {
         revision: number;
         mcpCount: number;

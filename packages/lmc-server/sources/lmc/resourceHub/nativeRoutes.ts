@@ -161,6 +161,7 @@ export interface NativeActiveMember {
     department: string | null;
     role?: string;
     executiveBriefing?: boolean;
+    resourceHubAdmin?: boolean;
 }
 
 export interface NativeResourceHubSubDeps {
@@ -267,11 +268,16 @@ export function mapSimpleScopesToPermissions(
     };
 }
 
+function isResourceHubManager(actor: Pick<ResourceHubActor, 'role' | 'resourceHubAdmin'>): boolean {
+    return actor.role === 'admin' || actor.resourceHubAdmin === true;
+}
+
 export function toViewerContext(actor: ResourceHubActor): NativeViewerContext {
     return {
         accountId: actor.id,
         role: actor.role,
         isExecutive: actor.role === 'admin' || actor.executiveBriefing === true,
+        isResourceHubAdmin: isResourceHubManager(actor),
     };
 }
 
@@ -326,16 +332,16 @@ export function registerNativeResourceHubRoutes(
     }
 
     function assertAdmin(actor: ResourceHubActor, reply: FastifyReply): boolean {
-        if (actor.role !== 'admin') {
-            reply.code(403).send({ error: 'admin_only', message: '仅管理员可执行此配置操作' });
+        if (!isResourceHubManager(actor)) {
+            reply.code(403).send({ error: 'admin_only', message: '仅资源中心管理员或系统管理员可执行此配置操作' });
             return false;
         }
         return true;
     }
 
     function assertExecutive(actor: ResourceHubActor, reply: FastifyReply): boolean {
-        if (actor.role !== 'admin' && actor.executiveBriefing !== true) {
-            reply.code(403).send({ error: 'executive_only', message: '仅高管或管理员可执行此操作' });
+        if (!isResourceHubManager(actor) && actor.executiveBriefing !== true) {
+            reply.code(403).send({ error: 'executive_only', message: '仅高管或资源中心管理员可执行此操作' });
             return false;
         }
         return true;
@@ -353,7 +359,7 @@ export function registerNativeResourceHubRoutes(
             const viewer = toViewerContext(actor);
             const lib = store.getLibraryForViewer(viewer, { includeArchived, memberNames });
             return reply.send({
-                canManage: actor.role === 'admin',
+                canManage: isResourceHubManager(actor),
                 isExecutive: viewer.isExecutive,
                 ...lib,
                 members: members.map((m) => ({
@@ -795,6 +801,7 @@ export function registerNativeResourceHubRoutes(
                 accountId: recipient.id,
                 role: recipient.role === 'admin' ? 'admin' : recipient.role === 'co_admin' ? 'co_admin' : 'member',
                 isExecutive: recipient.role === 'admin' || recipient.executiveBriefing === true,
+                isResourceHubAdmin: recipient.role === 'admin' || recipient.resourceHubAdmin === true,
             };
             const recipientAccess = store.getResourceForViewer(id, recipientViewer);
             if (!recipientAccess) {

@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
     overview: null as any,
     ask: vi.fn(async (_question: string, _key: string, _options?: { displayQuestion?: string }) => true),
     push: vi.fn(),
+    warm: vi.fn(),
     replace: vi.fn(),
     dismiss: vi.fn(),
     history: undefined as any,
@@ -89,7 +90,7 @@ vi.mock('../resourceHub/native/HubReader', () => ({ HubReader: ({ resource, list
     React.createElement('button', { 'data-testid': 'hub-close', onClick: onClose }), React.createElement('button', { 'data-testid': 'hub-next', onClick: () => onTurn(list[1]) }), React.createElement('button', { 'data-testid': 'hub-ask', onClick: onAsk }), children) }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: ({ ask, pending, width }: any) => React.createElement('div', { 'data-testid': 'executive-intel', 'data-ready': String(ask === state.ask && pending === null && width > 0) }) }));
 vi.mock('./LoungeQuickAskOverlay', () => ({ LoungeQuickAskOverlay: () => React.createElement('div', { 'data-testid': 'quick-ask-overlay' }) }));
-vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
+vi.mock('./useExecutiveAsk', () => ({ useBriefingQuickAskWarm: state.warm, useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
 vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont: state.loadUIFont }));
 
@@ -227,20 +228,20 @@ describe('ExecutiveLounge', () => {
         await lounge();
         await type('lounge-ask', 'How is it going?');
         await press('lounge-ask-send');
-        expect(state.ask).toHaveBeenLastCalledWith('How is it going?', 'hero', { displayQuestion: 'How is it going?' });
+        expect(state.ask).toHaveBeenLastCalledWith('How is it going?', 'hero', { displayQuestion: 'How is it going?', focusKind: 'general' });
         expect(($('lounge-ask') as HTMLInputElement).value).toBe('');
         await press('lounge-prompt-0');
         expect(state.ask.mock.lastCall![0]).toMatch(/^What changed\?\n\n参考：NO\. 3/);
         await press('lounge-library-team');
         await press('lounge-staff-ask-ada');
-        expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('What failed?'), 'staff-ada', { displayQuestion: 'What failed?' }]);
+        expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('What failed?'), 'staff-ada', { displayQuestion: 'What failed?', issueId: expect.any(String), focusKind: 'staff' }]);
     });
     it('always offers at least four questions, the publisher\'s first, and sends what the room knows with them', async () => {
         const chips = () => [...host.querySelectorAll('[data-testid^="lounge-prompt-"]')].map((chip) => chip.textContent);
         await lounge();
         expect(chips()).toEqual(['What changed?', 'promptIssue', 'promptStaff', 'promptWeek']);
         await press('lounge-prompt-2');
-        expect(state.ask.mock.lastCall).toEqual([expect.stringMatching(/^promptStaff\n\n参考：在岗数字员工\n- Ada（Tester）/), 'prompt-2', { displayQuestion: 'promptStaff' }]);
+        expect(state.ask.mock.lastCall).toEqual([expect.stringMatching(/^promptStaff\n\n参考：在岗数字员工\n- Ada（Tester）/), 'prompt-2', expect.objectContaining({ displayQuestion: 'promptStaff', focusKind: 'staff' })]);
         act(() => root.unmount());
         root = createRoot(host);
         useBriefingsStore.setState({ token: null, overview: null, error: null, fetchedAt: 0 });
@@ -248,7 +249,7 @@ describe('ExecutiveLounge', () => {
         await lounge();
         expect(chips()).toEqual(['promptWeek', 'promptFollowUp', 'promptRisks', 'promptMeeting']);
         await press('lounge-prompt-0');
-        expect(state.ask.mock.lastCall).toEqual(['promptWeek', 'prompt-0', { displayQuestion: 'promptWeek' }]);
+        expect(state.ask.mock.lastCall).toEqual(['promptWeek', 'prompt-0', { displayQuestion: 'promptWeek', focusKind: 'general' }]);
     });
     it('lays the chosen picture behind the page, out of reach, and nothing when there is none', async () => {
         await lounge();
@@ -396,7 +397,7 @@ describe('BriefingReaderModal', () => {
         await press('reader-ask');
         await type('reader-ask-input', 'Why?');
         await key('Enter', $('reader-ask-input')!);
-        expect(state.ask.mock.lastCall).toEqual([expect.stringMatching(/^Why\?\n\n/), 'reader', { displayQuestion: 'Why?' }]);
+        expect(state.ask.mock.lastCall).toEqual([expect.stringMatching(/^Why\?\n\n/), 'reader', { displayQuestion: 'Why?', issueId: expect.any(String), focusKind: 'issue' }]);
         expect($('reader-ask-input')).toBeNull();
         openLoungeQuickAsk({ sessionId: 's1', displayQuestion: 'Why?' });
         await key('Escape');

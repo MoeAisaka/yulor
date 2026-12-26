@@ -615,6 +615,8 @@ export interface PrepareCodexSharedAccountHomeOptions {
     aiPersonalizationBlock?: string;
     pinnedContextsBlock?: string;
     marketplaceCatalogBlock?: string;
+    /** Optional profile subfolder variant (e.g. `'quick-ask'`) so isolated modes never clobber the account's normal profile. */
+    profileVariant?: 'quick-ask';
     platform?: NodeJS.Platform;
 }
 
@@ -644,7 +646,9 @@ export function prepareCodexSharedAccountHome(
     );
     const platform = opts.platform ?? process.platform;
 
-    const profileRoot = join(lmcHomeDir, 'shared-profiles', safeAccountId);
+    const profileRoot = opts.profileVariant
+        ? join(lmcHomeDir, 'shared-profiles', safeAccountId, opts.profileVariant)
+        : join(lmcHomeDir, 'shared-profiles', safeAccountId);
     const codexHomeDir = join(profileRoot, 'codex-home');
     if (!isPathInsideDirectory(codexHomeDir, join(lmcHomeDir, 'shared-profiles'))) {
         throw new Error('Invalid shared Codex profile directory');
@@ -692,17 +696,19 @@ export function prepareCodexSharedAccountHome(
     const configPath = join(codexHomeDir, 'config.toml');
     writeFileSync(configPath, tomlLines.join('\n'), { mode: 0o600 });
 
-    ensureSharedSkillsDirLinks(
-        [join(hostCodexHomeDir, 'skills'), join(hostHomeDir, '.agents', 'skills')],
-        join(codexHomeDir, 'skills'),
-        platform,
-    );
-    if (opts.userRoot && tryCanonicalPath(opts.userRoot) !== tryCanonicalPath(hostHomeDir)) {
+    if (opts.profileVariant !== 'quick-ask') {
         ensureSharedSkillsDirLinks(
-            [join(hostHomeDir, '.agents', 'skills'), join(hostCodexHomeDir, 'skills')],
-            join(resolve(opts.userRoot), '.agents', 'skills'),
+            [join(hostCodexHomeDir, 'skills'), join(hostHomeDir, '.agents', 'skills')],
+            join(codexHomeDir, 'skills'),
             platform,
         );
+        if (opts.userRoot && tryCanonicalPath(opts.userRoot) !== tryCanonicalPath(hostHomeDir)) {
+            ensureSharedSkillsDirLinks(
+                [join(hostHomeDir, '.agents', 'skills'), join(hostCodexHomeDir, 'skills')],
+                join(resolve(opts.userRoot), '.agents', 'skills'),
+                platform,
+            );
+        }
     }
 
     const agentsMdPath = join(codexHomeDir, 'AGENTS.md');
@@ -1542,6 +1548,8 @@ export interface PrepareAgySharedAccountIsolationOptions {
     accountUsername?: string;
     /** When true, the runtime Marketplace fetch failed transiently (e.g. server restart); preserve last-known managed MCP entries rather than wiping them. */
     preserveManagedMcpsOnMissingBundle?: boolean;
+    /** When true, isolate into the account's dedicated `quick-ask` profile subfolder and fail closed on personal memory even if the bundle fetch failed. */
+    quickAskOnly?: boolean;
 }
 
 export interface AgySharedAccountIsolation {
@@ -1597,7 +1605,10 @@ export function prepareAgySharedAccountIsolation(
     const nodeBin = opts.nodeExecutable ?? resolveNodeExecutable();
     const bridgeScriptPath = opts.bridgeScriptPath ?? resolveAgyBridgeScriptPath(lmcHomeDir);
 
-    const profileRoot = join(lmcHomeDir, 'shared-profiles', safeAccountId);
+    const isQuickAsk = opts.quickAskOnly === true || opts.marketplaceBundle?.quickAskOnly === true;
+    const profileRoot = isQuickAsk
+        ? join(lmcHomeDir, 'shared-profiles', safeAccountId, 'quick-ask')
+        : join(lmcHomeDir, 'shared-profiles', safeAccountId);
     const profileHomeDir = join(profileRoot, 'agy-home');
     if (!isPathInsideDirectory(profileHomeDir, join(lmcHomeDir, 'shared-profiles'))) {
         throw new Error('Invalid shared profile directory');
@@ -1615,18 +1626,20 @@ export function prepareAgySharedAccountIsolation(
     mkdirSync(agyCliHomeDir, { recursive: true, mode: 0o700 });
     ensureDirectoryLink(join(hostAgyCliDir, 'bin'), join(agyCliHomeDir, 'bin'), platform);
     ensureDirectoryLink(join(hostAgyCliDir, 'builtin'), join(agyCliHomeDir, 'builtin'), platform);
-    const linkedSkillPaths: string[] = [
-        ...ensureSharedSkillsDirLinks(
-            [join(hostAgyCliDir, 'skills'), join(hostHomeDir, '.agents', 'skills')],
-            join(agyCliHomeDir, 'skills'),
-            platform,
-        ),
-        ...ensureSharedSkillsDirLinks(
-            [join(hostHomeDir, '.agents', 'skills'), join(hostAgyCliDir, 'skills')],
-            join(profileHomeDir, '.agents', 'skills'),
-            platform,
-        ),
-    ];
+    const linkedSkillPaths: string[] = isQuickAsk
+        ? []
+        : [
+            ...ensureSharedSkillsDirLinks(
+                [join(hostAgyCliDir, 'skills'), join(hostHomeDir, '.agents', 'skills')],
+                join(agyCliHomeDir, 'skills'),
+                platform,
+            ),
+            ...ensureSharedSkillsDirLinks(
+                [join(hostHomeDir, '.agents', 'skills'), join(hostAgyCliDir, 'skills')],
+                join(profileHomeDir, '.agents', 'skills'),
+                platform,
+            ),
+        ];
     if (opts.marketplaceBundle) {
         materializeMarketplaceSkillsAndWorkflows(opts.marketplaceBundle, {
             skillDirs: [join(agyCliHomeDir, 'skills'), join(profileHomeDir, '.agents', 'skills')],
@@ -1706,9 +1719,10 @@ export function prepareAgySharedAccountIsolation(
                 trustedBaseDirs: [profileRoot, profileHomeDir],
             });
         }
-        const agyMemoryEnabled = !(bundle && (bundle.groupSafeOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
-        const groupMemoryOffered = bundle?.groupSafeOnly === true
-            && bundle.groupSafeSharedMemorySpace === opts.sharedReadOnlySpaceId;
+        const agyMemoryEnabled = !isQuickAsk
+            && !(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
+        const restrictedMemoryOffered = (bundle?.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace === opts.sharedReadOnlySpaceId)
+            || (bundle?.quickAskOnly === true && bundle.quickAskSharedMemorySpace === opts.sharedReadOnlySpaceId);
         const aiPersonalizationBlock = bundle
             ? renderAiPersonalizationPromptBlock(bundle)
             : undefined;
@@ -1729,7 +1743,7 @@ export function prepareAgySharedAccountIsolation(
         try {
             materializeAgyPinnedContextPlugin(bundle, geminiConfigDir, {
                 extraCatalogBlock: marketplaceCatalogBlock,
-                playbooks: YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS,
+                playbooks: isQuickAsk || bundle?.quickAskOnly === true ? [] : YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS,
             });
             pluginMaterialized = true;
         } catch (pluginErr) {
@@ -1739,7 +1753,7 @@ export function prepareAgySharedAccountIsolation(
         syncSharedUserRulesFiles({
             userRoot: opts.userRoot ?? profileRoot,
             spaceId: agyMemoryEnabled ? opts.spaceId : undefined,
-            sharedReadOnlySpaceId: agyMemoryEnabled || groupMemoryOffered ? opts.sharedReadOnlySpaceId : undefined,
+            sharedReadOnlySpaceId: agyMemoryEnabled || restrictedMemoryOffered ? opts.sharedReadOnlySpaceId : undefined,
             memoryEnabled: agyMemoryEnabled,
             devices: opts.lanDevices,
             sshConfigPath: opts.sshConfigPath,

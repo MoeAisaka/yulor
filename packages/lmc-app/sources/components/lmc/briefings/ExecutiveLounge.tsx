@@ -15,7 +15,7 @@ import { useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import type { BriefingIssue, SharedKnowledgeItem } from '@/sync/apiBriefings';
+import type { BriefingIssue, BriefingQuickAskFocus, SharedKnowledgeItem } from '@/sync/apiBriefings';
 import { t } from '@/text';
 import { composeBriefingAsk, formatIssueNumber, highlightAsk, holdsSection, loungeGreeting, resolveLoungeAskPrompts, shelfIssues, staffAsk, staffOnDuty, withLoungeFacts, type LoungePrompt } from '@/utils/lmc/briefingsViewModel';
 import { openSessionDrawer } from '../sessionDrawerStore';
@@ -34,7 +34,7 @@ import { isWeb, isZh, serif, useLoungePalette, useLoungeSerifFont, webData, webS
 import { useDesktopPane } from '../desktopShell';
 import { useLoungeExit } from './ExecutiveLoungeExit';
 import { LoungeQuickAskOverlay } from './LoungeQuickAskOverlay';
-import { useExecutiveAsk } from './useExecutiveAsk';
+import { useBriefingQuickAskWarm, useExecutiveAsk } from './useExecutiveAsk';
 import { LibraryTabs, type LibraryTab } from './LibraryTabs';
 import { smoothScroll, usePaneMotion } from '@/hooks/usePaneMotion';
 
@@ -45,6 +45,10 @@ const TAB_PADDING = 14;
 const COLUMN_GAP = 64;
 /** Longer than the browser takes to scroll the page from one end to the other. */
 const TRAVEL_MS = 900;
+
+const PROMPT_FOCUS: Record<LoungePrompt['kind'], BriefingQuickAskFocus> = {
+    printed: 'issue', issue: 'issue', pending: 'pending', knowledge: 'knowledge', staff: 'staff', week: 'general', followUp: 'general', risks: 'general', meeting: 'general',
+};
 
 const openPublisher = () => Modal.show({ component: BriefingPublisherDialog, props: {}, blurBackdrop: true });
 
@@ -60,6 +64,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const account = useCurrentLmcAccount();
     const { overview, error } = useBriefings(account.canViewBriefings);
     const { ask, pending } = useExecutiveAsk();
+    useBriefingQuickAskWarm(overview !== null);
     const exit = useLoungeExit();
     const [aboutIssue, setAboutIssue] = React.useState(false);
     const [section, setSection] = React.useState<SectionKey>('focus');
@@ -191,7 +196,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
             {live.length > 0 ? <LiveSpecialistsLedger specialists={live} width={width} onOpenHub={openSpecialists} onOpenDeliverable={openSpecialistDeliverable} /> : null}
             {printedStaff ? <StaffWall staff={printedStaff} width={width} pending={pending} onAsk={(member) => {
                 const { question, about } = staffAsk(member, zh);
-                void ask(asked(question, about), `staff-${member.id}`, { displayQuestion: question });
+                void ask(asked(question, about), `staff-${member.id}`, { displayQuestion: question, issueId: latest?.id, focusKind: 'staff' });
             }} /> : null}
             {latest?.productionLine ? <ProductionBand line={latest.productionLine} width={width} /> : null}
             {latest && (latest.highlights.length > 0 || latest.adoption) ? (
@@ -199,7 +204,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     {latest.highlights.length > 0 ? (
                         <HighlightGrid highlights={latest.highlights} width={impactWidth} pending={pending} onAsk={(item) => {
                             const { question, about } = highlightAsk(item, zh);
-                            void ask(asked(question, about), `highlight-${item.id}`, { displayQuestion: question });
+                            void ask(asked(question, about), `highlight-${item.id}`, { displayQuestion: question, issueId: latest.id, focusKind: 'issue' });
                         }} />
                     ) : null}
                     {latest.adoption ? <AdoptionPulse adoption={latest.adoption} width={impactWidth < width ? width - 64 - impactWidth : width} /> : null}
@@ -260,10 +265,10 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 14 }}>
                         <View {...webData({ lmcLoungeEnter: '1' })}><AskCapsule ref={askRef} testID="lounge-ask" busy={pending === 'hero'} scope={aboutIssue && number ? number : null} onClearScope={() => setAboutIssue(false)}
                             placeholder={wide ? (zh ? '问一个问题，或交代一件事' : 'Ask a question or hand over a task') : (zh ? '问一个问题' : 'Ask a question')}
-                            onAsk={(question) => ask(asked(question, undefined, aboutIssue ? latest : null), 'hero', { displayQuestion: question })} /></View>
+                            onAsk={(question) => ask(asked(question, undefined, aboutIssue ? latest : null), 'hero', { displayQuestion: question, ...(aboutIssue && latest ? { issueId: latest.id, focusKind: 'issue' } : { focusKind: 'general' }) })} /></View>
                         <View testID="lounge-prompts" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                             {prompts.map((prompt, index) => (
-                                <Pressable key={prompt.text} testID={`lounge-prompt-${index}`} {...webData({ lmcLoungeChip: 'true', lmcLoungeEnter: String(2 + Math.min(index, 3)) })} accessibilityRole="button" disabled={pending !== null} onPress={() => void ask(promptQuestion(prompt), `prompt-${index}`, { displayQuestion: prompt.text })}
+                                <Pressable key={prompt.text} testID={`lounge-prompt-${index}`} {...webData({ lmcLoungeChip: 'true', lmcLoungeEnter: String(2 + Math.min(index, 3)) })} accessibilityRole="button" disabled={pending !== null} onPress={() => void ask(promptQuestion(prompt), `prompt-${index}`, { displayQuestion: prompt.text, issueId: latest?.id, focusKind: PROMPT_FOCUS[prompt.kind] })}
                                     style={({ pressed }) => ({ maxWidth: '100%', minHeight: 36, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: c.line, opacity: pressed || (pending !== null && pending !== `prompt-${index}`) ? 0.6 : 1 })}>
                                     <BusySlot busy={pending === `prompt-${index}`} color={c.ink} style={{ flexShrink: 1, minWidth: 0 }}>
                                         <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 20, color: c.ink }}>{prompt.text}</Text>

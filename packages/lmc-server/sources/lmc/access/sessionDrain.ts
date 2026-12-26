@@ -16,7 +16,7 @@ import {
     sanitizeInteractiveSessionPolicyFields,
 } from './deviceRuns';
 import { requireSessionAction, sharedActionTarget } from './execution';
-import { botScopeFromSessionMetadata } from './runtimeScope';
+import { shouldSyncPortableSshForSessionMetadata } from './runtimeScope';
 import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
 import { clusterStore, DEFAULT_CLUSTER_POOL_ID } from './clusterStore';
 import {
@@ -980,7 +980,7 @@ async function rebindSessionToDrainTarget(input: {
         activityCache.resumeSessionUpdates(input.sessionId);
     }
 
-    if (input.target.isOnline && botScopeFromSessionMetadata(metaObj)?.botMode !== 'group') {
+    if (input.target.isOnline && shouldSyncPortableSshForSessionMetadata(metaObj)) {
         await ensurePortableSshProfileOnHost(input.accountId, input.target.machineId).catch(() => {});
     }
     notifyAccountAccessChanged([input.accountId]);

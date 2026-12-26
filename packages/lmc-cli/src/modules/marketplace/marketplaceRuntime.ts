@@ -357,6 +357,10 @@ export interface MarketplaceRuntimeBundle {
      * the host policy names exactly the same Space (`nmemAutoProvision.sharedAllSpaceId`).
      */
     groupSafeSharedMemorySpace?: string;
+    /** Set by the center for a Reading Room Quick Ask session: lightweight, isolated, zero host personal memory. */
+    quickAskOnly?: boolean;
+    /** Shared company memory Space the center lets a Reading Room Quick Ask session read (double-locked by host policy). */
+    quickAskSharedMemorySpace?: string;
     builtinRequiredMcps: string[];
     mcpServers: RuntimeMcpServerSpec[];
     failedPreflightMcpIds?: string[];
@@ -880,15 +884,16 @@ export function renderAiPersonalizationPromptBlock(
  */
 export function renderMarketplaceCatalogPromptBlock(
     bundle: Pick<MarketplaceRuntimeBundle, 'catalogDigest'>
-        & Partial<Pick<MarketplaceRuntimeBundle, 'builtinRequiredMcps' | 'groupSafeOnly' | 'groupSafeSharedMemorySpace'>> | null | undefined,
+        & Partial<Pick<MarketplaceRuntimeBundle, 'builtinRequiredMcps' | 'groupSafeOnly' | 'groupSafeSharedMemorySpace' | 'quickAskOnly' | 'quickAskSharedMemorySpace'>> | null | undefined,
     opts: { maxAvailableItems?: number; actorRole?: 'admin' | 'member'; actorUsername?: string } = {},
 ): string {
     const digest = bundle?.catalogDigest;
     if (!Array.isArray(digest) || digest.length === 0) return '';
-    // A group session with shared company memory is told about it in the managed rules block instead.
+    // A group or quick-ask session with shared company memory is told about it in the managed rules block instead.
     const memoryEnabled = !Array.isArray(bundle?.builtinRequiredMcps)
         || bundle.builtinRequiredMcps.includes('nowledge-mem')
-        || Boolean(bundle.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace);
+        || Boolean(bundle.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace)
+        || Boolean(bundle.quickAskOnly === true && bundle.quickAskSharedMemorySpace);
 
     const enabledItems = digest.filter((item) => item.enabled);
     const availableItems = digest.filter((item) => !item.enabled);
@@ -1003,7 +1008,7 @@ export function renderMarketplaceSessionPromptBlocks(
 
 export type MarketplaceCatalogFingerprintInput = Partial<Pick<
     MarketplaceRuntimeBundle,
-    'catalogDigest' | 'builtinRequiredMcps' | 'contexts' | 'aiPersonalization' | 'groupSafeSharedMemorySpace' | 'summary'
+    'catalogDigest' | 'builtinRequiredMcps' | 'contexts' | 'aiPersonalization' | 'groupSafeSharedMemorySpace' | 'quickAskOnly' | 'quickAskSharedMemorySpace' | 'summary'
 >> | null | undefined;
 
 /**
@@ -1067,6 +1072,8 @@ export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogF
             contexts,
             ai,
             ...(bundle.groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace: bundle.groupSafeSharedMemorySpace } : {}),
+            ...(bundle.quickAskOnly ? { quickAskOnly: true } : {}),
+            ...(bundle.quickAskSharedMemorySpace ? { quickAskSharedMemorySpace: bundle.quickAskSharedMemorySpace } : {}),
         }))
         .digest('hex');
 }

@@ -604,11 +604,16 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const sharedAuthTokenGetter = sharedRuntime
     ? () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : sharedRuntime.token)
     : undefined;
+  const isQuickAskSession = Boolean(
+    ((session.getMetadata() as Record<string, unknown> | null | undefined)?.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask'
+    || marketplaceBundle?.quickAskOnly === true,
+  );
   let sharedPolicyRuntime = policyAccountId
     ? await startSharedAccountPolicyRuntime({
         accountId: policyAccountId,
         accountUsername: sharedRuntime?.accountUsername,
         marketplaceBundle,
+        quickAskOnly: isQuickAskSession,
         getAuthToken: sharedAuthTokenGetter,
         workspaceDir: sharedRuntime ? process.cwd() : undefined,
         engine: 'agy',
@@ -682,6 +687,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         sshConfigPath: sharedPolicyRuntime?.userSshConfigPath,
         portRange: sharedPolicyRuntime?.portRange,
         marketplaceBundle,
+        quickAskOnly: isQuickAskSession,
         preserveManagedMcpsOnMissingBundle: initialMarketplaceFetch.fetchFailed,
       })
     : null;
@@ -774,7 +780,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     })
     : null;
   let nudgeSessionMissionLoop: (() => void) | undefined;
-  const dynamicMission: DynamicSessionMissionController | null = !missionBirth && marketplaceBundle?.groupSafeOnly !== true
+  const dynamicMission: DynamicSessionMissionController | null = !missionBirth && marketplaceBundle?.groupSafeOnly !== true && !isQuickAskSession
     ? createDynamicSessionMissionController({
       engine: 'agy',
       machineId: settings.machineId,
@@ -1189,6 +1195,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     sharedProject: sharedRuntime?.project,
     ...(ownerDirectSqlServers.length > 0 ? { directSqlServers: ownerDirectSqlServers } : {}),
     isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+    isQuickAsk: isQuickAskSession,
     getPermissionMode: () => permissionMode,
     ...(liveMissionRuntime ? {
       missionPort: liveMissionRuntime.missionPort,
@@ -1519,6 +1526,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                     accountId: policyAccountId,
                     accountUsername: sharedRuntime.accountUsername,
                     marketplaceBundle: recovered.bundle,
+                    quickAskOnly: isQuickAskSession,
                     getAuthToken: sharedAuthTokenGetter,
                     workspaceDir: process.cwd(),
                     engine: 'agy',

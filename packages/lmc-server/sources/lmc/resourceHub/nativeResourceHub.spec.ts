@@ -32,11 +32,12 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
 
     const ORIGIN = 'https://yulor.example.test';
     const members = [
-        { id: 'admin1', role: 'admin' as const, enabled: true, displayName: 'Admin One', department: 'Platform', executiveBriefing: true },
-        { id: 'exec1', role: 'member' as const, enabled: true, displayName: 'Boss Jane', department: 'Leadership', executiveBriefing: true },
-        { id: 'alice', role: 'member' as const, enabled: true, displayName: 'Alice', department: 'Product', executiveBriefing: false },
-        { id: 'bob', role: 'member' as const, enabled: true, displayName: 'Bob', department: 'Engineering', executiveBriefing: false },
-        { id: 'disabled1', role: 'member' as const, enabled: false, displayName: 'Former Staff', department: 'Sales', executiveBriefing: false },
+        { id: 'admin1', role: 'admin' as const, enabled: true, displayName: 'Admin One', department: 'Platform', executiveBriefing: true, resourceHubAdmin: false },
+        { id: 'hubadmin1', role: 'member' as const, enabled: true, displayName: 'Hub Admin', department: 'Product', executiveBriefing: false, resourceHubAdmin: true },
+        { id: 'exec1', role: 'member' as const, enabled: true, displayName: 'Boss Jane', department: 'Leadership', executiveBriefing: true, resourceHubAdmin: false },
+        { id: 'alice', role: 'member' as const, enabled: true, displayName: 'Alice', department: 'Product', executiveBriefing: false, resourceHubAdmin: false },
+        { id: 'bob', role: 'member' as const, enabled: true, displayName: 'Bob', department: 'Engineering', executiveBriefing: false, resourceHubAdmin: false },
+        { id: 'disabled1', role: 'member' as const, enabled: false, displayName: 'Former Staff', department: 'Sales', executiveBriefing: false, resourceHubAdmin: false },
     ];
     let nowMs = 1_798_300_000_000;
     const followUps: Array<Record<string, unknown>> = [];
@@ -60,6 +61,7 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
                 department: m.department,
                 role: m.role,
                 executiveBriefing: m.executiveBriefing,
+                resourceHubAdmin: m.resourceHubAdmin,
             }));
 
         registerResourceHubRoutes(app, {
@@ -75,9 +77,11 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
                     enabled: m.enabled,
                     displayName: m.displayName,
                     executiveBriefing: m.executiveBriefing,
+                    resourceHubAdmin: m.resourceHubAdmin,
                     tokenKind,
                     sessionId: ex?.sessionId ?? null,
                     isGroupBot: ex?.botMode === 'group',
+                    isQuickAsk: ex?.botMode === 'quick_ask',
                 };
             },
             loadAccountIdentity: async (accountId) => ({
@@ -1316,6 +1320,240 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(undoAfterPolicyDelete.json().conflicts).toEqual([
             { id: rPolUndo.id, name: rPolUndo.name, reason: 'policy_changed_since_batch' },
         ]);
+        await app.close();
+    });
+
+    it('grants full Resource Hub management to members with resourceHubAdmin without system admin role', async () => {
+        const app = buildApp();
+        const htmlB64 = Buffer.from('<!doctype html><html><body><h1>Private</h1></body></html>', 'utf8').toString('base64');
+        const created = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'hosted_html',
+                name: 'Alice Private Doc',
+                project: 'General',
+                type: 'Report',
+                filename: 'doc.html',
+                htmlBase64: htmlB64,
+                inheritPermissions: false,
+                permissions: { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+            },
+        });
+        expect(created.statusCode).toBe(201);
+        const rid = created.json().resource.id;
+
+        // hubadmin1 (role=member, resourceHubAdmin=true) sees canManage=true & admin groups/policies and can see/edit Alice's private doc
+        const lib = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:hubadmin1' },
+        });
+        expect(lib.statusCode).toBe(200);
+        expect(lib.json().canManage).toBe(true);
+        expect(lib.json().resources.some((r: { id: string }) => r.id === rid)).toBe(true);
+
+        // hubadmin1 can manage taxonomy, groups, default policies, and batch-group-access
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/taxonomy',
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { projects: ['General', 'Design'], types: ['Report', 'Deck'] },
+        })).statusCode).toBe(200);
+
+        const grpRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/groups',
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { name: '设计组', memberIds: ['bob'] },
+        });
+        expect(grpRes.statusCode).toBe(200);
+        const groupId = grpRes.json().group.id;
+
+        const batchRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-group-access',
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { ids: [rid], groupIds: [groupId], mode: 'read', matchAudienceTags: false },
+        });
+        expect(batchRes.statusCode).toBe(200);
+        expect(batchRes.json().updatedIds).toEqual([rid]);
+
+        // Bob still cannot perform any Resource Hub admin operations
+        expect((await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/taxonomy',
+            headers: { authorization: 'Bearer web:bob' },
+            payload: { projects: ['General'], types: ['Report'] },
+        })).statusCode).toBe(403);
+        const bobLib = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:bob' },
+        });
+        expect(bobLib.json().canManage).toBe(false);
+        await app.close();
+    });
+
+    it('supports session-scoped agent taxonomy, create_link, create_hosted_html, and update_resource while blocking quick-ask and group bots', async () => {
+        const app = buildApp();
+        const aliceSession = 'alice-sess1';
+
+        // 1. Taxonomy readable by session token
+        const taxRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/taxonomy',
+            headers: { authorization: `Bearer sess:alice:${aliceSession}` },
+        });
+        expect(taxRes.statusCode).toBe(200);
+        expect(taxRes.json().projects).toContain('General');
+        expect(taxRes.json().types).toContain('Report');
+
+        // 2. Session agent creates a link + duplicate URL rejected with 409
+        const linkRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/agent/create',
+            headers: { authorization: `Bearer sess:alice:${aliceSession}` },
+            payload: {
+                sessionId: aliceSession,
+                kind: 'link',
+                name: 'Analytics Portal',
+                project: 'General',
+                type: 'Report',
+                url: 'https://portal.example.test/dash',
+                description: 'Team dashboard link',
+            },
+        });
+        expect(linkRes.statusCode).toBe(201);
+        expect(linkRes.json().resource.url).toBe('https://portal.example.test/dash');
+
+        const dupLink = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/agent/create',
+            headers: { authorization: `Bearer sess:alice:${aliceSession}` },
+            payload: {
+                sessionId: aliceSession,
+                kind: 'link',
+                name: 'Duplicate Portal',
+                project: 'General',
+                type: 'Report',
+                url: 'https://portal.example.test/dash',
+            },
+        });
+        expect(dupLink.statusCode).toBe(409);
+        expect(dupLink.json().error).toBe('duplicate_resource');
+
+        // 3. Session agent creates hosted HTML + updates metadata & replaces HTML in-place preserving ID & URL
+        const html1 = Buffer.from('<!doctype html><html><body><h1>V1</h1></body></html>', 'utf8').toString('base64');
+        const html2 = Buffer.from('<!doctype html><html><body><h1>V2 Updated</h1></body></html>', 'utf8').toString('base64');
+        const htmlCreate = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/agent/create',
+            headers: { authorization: `Bearer sess:alice:${aliceSession}` },
+            payload: {
+                sessionId: aliceSession,
+                kind: 'hosted_html',
+                name: 'Weekly Diagnostics',
+                project: 'General',
+                type: 'Report',
+                filename: 'weekly.html',
+                htmlBase64: html1,
+                conclusion: 'V1 summary',
+            },
+        });
+        expect(htmlCreate.statusCode).toBe(201);
+        const createdHtml = htmlCreate.json().resource;
+        expect(createdHtml.hosted).toBe(true);
+        expect(htmlCreate.json().publication.resourceId).toBe(createdHtml.id);
+
+        // S2 regression: empty update with no mutable fields returns 400 and never advances publication revision
+        const emptyUpdate = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/agent/update',
+            headers: { authorization: `Bearer sess:alice:${aliceSession}` },
+            payload: {
+                sessionId: aliceSession,
+                resourceId: createdHtml.id,
+                expectedRevision: 'rev-stale',
+            },
+        });
+        expect(emptyUpdate.statusCode).toBe(400);
+        expect(emptyUpdate.json().error).toBe('empty_update');
+
+        // Stale revision rejected with 409
+        const staleUpdate = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/agent/update',
+            headers: { authorization: `Bearer sess:alice:${aliceSession}` },
+            payload: {
+                sessionId: aliceSession,
+                resourceId: createdHtml.id,
+                expectedRevision: 'rev-stale',
+                name: 'Should Fail',
+            },
+        });
+        expect(staleUpdate.statusCode).toBe(409);
+
+        // Valid revision updates title & HTML in-place preserving ID & URL
+        const okUpdate = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/agent/update',
+            headers: { authorization: `Bearer sess:alice:${aliceSession}` },
+            payload: {
+                sessionId: aliceSession,
+                resourceId: createdHtml.id,
+                expectedRevision: createdHtml.editRevision,
+                name: 'Weekly Diagnostics V2',
+                filename: 'weekly.html',
+                htmlBase64: html2,
+            },
+        });
+        expect(okUpdate.statusCode).toBe(200);
+        expect(okUpdate.json().resource.id).toBe(createdHtml.id);
+        expect(okUpdate.json().resource.url).toBe(createdHtml.url);
+        expect(okUpdate.json().resource.name).toBe('Weekly Diagnostics V2');
+
+        // 4. Bob cannot update Alice's resource; Quick Ask and Group Bot cannot create or update
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/agent/update',
+            headers: { authorization: 'Bearer sess:bob:bob-sess1' },
+            payload: {
+                sessionId: 'bob-sess1',
+                resourceId: createdHtml.id,
+                expectedRevision: okUpdate.json().resource.editRevision,
+                name: 'Hijack',
+            },
+        })).statusCode).toBe(403);
+
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/agent/create',
+            headers: { authorization: `Bearer sess:alice:${aliceSession}:quick_ask` },
+            payload: {
+                sessionId: aliceSession,
+                kind: 'link',
+                name: 'QA Blocked',
+                project: 'General',
+                type: 'Report',
+                url: 'https://qa.example.test',
+            },
+        })).statusCode).toBe(403);
+
+        expect((await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/agent/create',
+            headers: { authorization: `Bearer sess:alice:${aliceSession}:group` },
+            payload: {
+                sessionId: aliceSession,
+                kind: 'link',
+                name: 'Group Blocked',
+                project: 'General',
+                type: 'Report',
+                url: 'https://group.example.test',
+            },
+        })).statusCode).toBe(403);
         await app.close();
     });
 });

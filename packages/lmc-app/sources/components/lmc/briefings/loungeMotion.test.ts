@@ -57,7 +57,7 @@ vi.mock('../resourceHub/native/ExecutiveDeck', () => ({
 vi.mock('./BriefingEvidence', () => ({ useEvidence: (linked: any) => linked ?? [], EvidenceDrawer: () => null, EvidenceReader: () => null }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: host('section') }));
 vi.mock('./LoungeQuickAskOverlay', () => ({ LoungeQuickAskOverlay: () => React.createElement('div', { 'data-testid': 'quick-ask-overlay' }) }));
-vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: vi.fn(async () => true), pending: null }) }));
+vi.mock('./useExecutiveAsk', () => ({ useBriefingQuickAskWarm: () => {}, useExecutiveAsk: () => ({ ask: vi.fn(async () => true), pending: null }) }));
 
 import { BriefingReaderModal } from './BriefingReaderModal';
 import { ExecutiveLounge } from './ExecutiveLounge';

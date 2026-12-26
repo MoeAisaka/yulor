@@ -75,7 +75,7 @@ export interface BriefingReader {
 export type BriefingAudience = 'all' | 'executives';
 
 /** Limits the server enforces. */
-export const BRIEFING_LIMITS = { linkedResources: 12, dmRecipients: 30, dmNote: 300 } as const;
+export const BRIEFING_LIMITS = { linkedResources: 12, dmRecipients: 30, dmNote: 300, dmLinkHint: 48 } as const;
 
 export interface BriefingIssue {
     id: string;
@@ -175,6 +175,16 @@ export interface BriefingsOverviewResponse {
     resourceDeck?: ExecutiveResourceDeck;
     /** Absent on older servers, null where no administrator chose one. */
     backdrop?: BriefingBackdrop | null;
+    /** What stands in brackets after the link in a DingTalk message. Only for managers; absent on older servers. */
+    dmLinkHint?: string | null;
+    /** Outside data services a Quick Ask chat may call, with what to say while one of them is at work. */
+    quickAskMcpHints?: QuickAskMcpHint[];
+}
+
+export interface QuickAskMcpHint {
+    serverName: string;
+    name: string;
+    waitLabel: string;
 }
 
 export interface BriefingIssueUpsertInput {
@@ -275,11 +285,38 @@ export const uploadBriefingAsset = (dataUrl: string) =>
         { method: 'POST', body: JSON.stringify({ dataUrl }), signal: AbortSignal.timeout(120_000) },
     );
 
-/** `null` takes the picture away again. */
-export const updateBriefingSettings = (settings: { backdrop: BriefingBackdropInput | null }) =>
-    accountRequest<{ ok: true; backdrop: BriefingBackdrop | null }>(
+/** Only what is named changes; `null` takes it away again. */
+export const updateBriefingSettings = (patch: { backdrop?: BriefingBackdropInput | null; dmLinkHint?: string | null }) =>
+    accountRequest<{ ok: true; backdrop: BriefingBackdrop | null; dmLinkHint: string | null }>(
         `${BRIEFINGS_BASE}/admin/settings`,
-        { method: 'PUT', body: JSON.stringify(settings) },
+        { method: 'PUT', body: JSON.stringify(patch) },
+    );
+
+export type BriefingQuickAskFocus = 'pending' | 'issue' | 'knowledge' | 'staff' | 'general';
+
+/** The question with what the server knows about it, ready to be sent to an engine. */
+export const fetchBriefingQuickAskContext = (input: { question: string; issueId?: string; resourceId?: string; focusKind?: BriefingQuickAskFocus; lang?: 'zh' | 'en' }) =>
+    accountRequest<{ ok: true; prompt: string; evidenceCount: number; sourcesUsed: string[]; elapsedMs: number }>(
+        `${BRIEFINGS_BASE}/quick-ask/context`,
+        { method: 'POST', body: JSON.stringify(input) },
+    );
+
+export interface BriefingQuickAskWarm {
+    /** `client_owned`: this server has no cluster for it, so the person's own computer answers. */
+    mode: 'cluster' | 'client_owned';
+    sessionId: string | null;
+    reused: boolean;
+    ready: boolean;
+    engine?: 'agy' | 'claude' | 'codex';
+    modelMode?: string | null;
+    effortLevel?: string | null;
+}
+/** A light chat that is already running, or a new one. */
+export const warmBriefingQuickAsk = (input: { engine?: 'agy' | 'claude' | 'codex'; forceNew?: boolean } = {}) =>
+    accountRequest<BriefingQuickAskWarm>(
+        `${BRIEFINGS_BASE}/quick-ask/warm`,
+        // A new chat takes as long as any other cluster chat to start.
+        { method: 'POST', body: JSON.stringify(input), signal: AbortSignal.timeout(180_000) },
     );
 
 export const upsertBriefingIssue = (input: BriefingIssueUpsertInput) =>

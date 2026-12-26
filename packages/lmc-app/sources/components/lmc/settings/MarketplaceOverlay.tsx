@@ -62,6 +62,8 @@ import {
     type ParsedMcpCandidate,
 } from '@/utils/lmc/customCapabilityParser';
 import { McpServerRelayFields, PolicyRequiredHint } from './McpServerRelayFields';
+import { McpQuickAskFields } from './McpQuickAskFields';
+import { createQuickAskDraft, quickAskSpec } from './mcpQuickAsk';
 import { relayConfigProblem, relaySpec } from './mcpServerRelay';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
@@ -509,6 +511,7 @@ function CreateExtensionOverlay({
     // `isAdmin` here includes co-admins, who may not decide how the server reaches out.
     const fullAdmin = useCurrentLmcAccount().isAdmin;
     const [relay, setRelay] = React.useState({ serverRelay: false, tlsPin: '' });
+    const [quickAsk, setQuickAsk] = React.useState(() => createQuickAskDraft());
     const canRelay = fullAdmin && isAdmin && publishScope === 'team' && transport !== 'stdio';
     const [mcpFields, setMcpFields] = React.useState<MarketplaceFieldSpec[]>([]);
     const [contextDraft, setContextDraft] = React.useState(() => createContextDraft());
@@ -542,6 +545,7 @@ function CreateExtensionOverlay({
         setPublishScope('personal');
         setTeamPolicy('optional');
         setRelay({ serverRelay: false, tlsPin: '' });
+        setQuickAsk(createQuickAskDraft());
         setTeamAudience(DEFAULT_MARKETPLACE_AUDIENCE);
         setPickingAudience(false);
         setName('');
@@ -817,6 +821,7 @@ function CreateExtensionOverlay({
                         ...(Object.keys(headers).length > 0 ? { headers } : {}),
                         ...(buildOAuthConfig(oauthDraft) ? { oauth: buildOAuthConfig(oauthDraft) } : {}),
                         ...(canRelay ? relaySpec(effectiveServerRelay, relay.tlsPin, transport) : {}),
+                        ...(canRelay ? quickAskSpec(quickAsk) : {}),
                         fields,
                     };
                 } else {
@@ -1176,6 +1181,7 @@ function CreateExtensionOverlay({
 
                     {transport !== 'stdio' ? <McpOAuthFields testID="marketplace-custom-oauth" zh={zh} value={oauthDraft} onChange={setOauthDraft} /> : null}
                     {canRelay ? <McpServerRelayFields testID="marketplace-custom-relay" zh={zh} {...relay} allowServerRelay={transport === 'http'} onChange={(patch) => { setRelay((prev) => ({ ...prev, ...patch })); setError(null); }} /> : null}
+                    {canRelay ? <McpQuickAskFields testID="marketplace-custom-quick-ask" value={quickAsk} name={name} onChange={(patch) => setQuickAsk((prev) => ({ ...prev, ...patch }))} /> : null}
 
                     <McpFieldsEditor testID="marketplace-custom-fields" zh={zh} transport={transport} fields={mcpFields} onChange={(next) => { setMcpFields(next); setError(null); }} />
 

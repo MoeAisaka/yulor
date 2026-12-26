@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
     startSession: vi.fn(async (_options?: any) => false),
     createCluster: vi.fn(),
     refreshSessions: vi.fn(async () => {}),
-    sendMessage: vi.fn(async () => {}),
+    sendMessage: vi.fn(async (_id: string, _text: string, _options?: any) => {}),
+    warm: vi.fn(async (_input?: any): Promise<any> => ({ mode: 'client_owned', sessionId: null, reused: false, ready: false })),
+    context: vi.fn(async (_input?: any): Promise<any> => { throw Object.assign(new Error('404'), { status: 404 }); }),
+    store: { sessions: {} as Record<string, any>, sessionMessages: {} as Record<string, any> },
     toast: vi.fn(),
     machine: null as any,
     draft: {
@@ -48,6 +51,8 @@ vi.mock('@/hooks/useNewSessionDraft', () => ({
 vi.mock('@/sync/adminSharingOverview', () => ({
     useCurrentLmcAccount: () => ({ isAdmin: false, effectivePolicy: { modelPolicy: { workerOnlyEngines: [] } } }),
 }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => `anchor-${++uuid}` }));
+vi.mock('@/sync/apiBriefings', () => ({ warmBriefingQuickAsk: mocks.warm, fetchBriefingQuickAskContext: mocks.context }));
 vi.mock('@/sync/apiCluster', () => ({ createClusterSession: mocks.createCluster }));
 vi.mock('@/sync/machineChoices', () => ({
     collectMachineChoices: () => (mocks.machine ? [{ id: 'm1' }] : []),
@@ -56,6 +61,7 @@ vi.mock('@/sync/machineChoices', () => ({
     resolveChoiceAgent: () => 'agy',
 }));
 vi.mock('@/sync/storage', () => ({
+    storage: { getState: () => mocks.store },
     useAllMachines: () => [],
     useSharedCluster: () => mocks.cluster,
 }));
@@ -66,10 +72,13 @@ vi.mock('../Toast', () => ({ showToast: mocks.toast }));
 vi.mock('./loungeTheme', () => ({ isZh: () => true }));
 vi.mock('@/utils/machineUtils', () => ({ isMachineOnline: (machine: any) => machine.online }));
 
-import { closeLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
-import { useExecutiveAsk, type ExecutiveAsk } from './useExecutiveAsk';
+import { closeLoungeQuickAsk, resetLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
+import { useBriefingQuickAskWarm, useExecutiveAsk, type ExecutiveAsk } from './useExecutiveAsk';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+let uuid = 0;
+const chat = (over = {}) => ({ active: true, thinking: false, seq: 4, agentState: null, ...over });
+const cluster = (sessionId: string, over = {}) => ({ mode: 'cluster', sessionId, reused: false, ready: true, ...over });
 
 describe('useExecutiveAsk', () => {
     let host: HTMLDivElement;
@@ -84,7 +93,13 @@ describe('useExecutiveAsk', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        closeLoungeQuickAsk();
+        resetLoungeQuickAsk();
+        uuid = 0;
+        mocks.store.sessions = {};
+        mocks.store.sessionMessages = {};
+        mocks.sendMessage.mockReset().mockResolvedValue(undefined);
+        mocks.warm.mockReset().mockResolvedValue({ mode: 'client_owned', sessionId: null, reused: false, ready: false });
+        mocks.context.mockReset().mockRejectedValue(Object.assign(new Error('404'), { status: 404 }));
         mocks.machine = null;
         mocks.cluster.enabled = true;
         host = document.body.appendChild(document.createElement('div'));
@@ -119,7 +134,7 @@ describe('useExecutiveAsk', () => {
         mocks.createCluster.mockResolvedValue({ sessionId: 'c1' });
         await act(async () => { expect(await askFn('Why?\n\nContext: NO. 3', 'hero', { displayQuestion: 'Why?' })).toBe(true); });
         expect(useLoungeQuickAskStore.getState()).toMatchObject({ sessionId: 'c1', open: true, minimized: false, displayQuestion: 'Why?', unsent: null });
-        expect(mocks.sendMessage).toHaveBeenCalledWith('c1', 'Why?\n\nContext: NO. 3');
+        expect(mocks.sendMessage).toHaveBeenCalledWith('c1', 'Why?\n\nContext: NO. 3', { clientMessageId: 'anchor-1', displayText: 'Why?' });
         mocks.createCluster.mockResolvedValue({ sessionId: 'c2' });
         mocks.sendMessage.mockRejectedValueOnce(new Error('timeout'));
         await act(async () => { expect(await askFn('Again?', 'hero')).toBe(true); });
@@ -131,7 +146,10 @@ describe('useExecutiveAsk', () => {
         mocks.machine = { id: 'm1', online: true };
         mocks.startSession.mockImplementation(async (options) => { options?.onSessionCreated?.('own-1'); return true; });
         await act(async () => { expect(await askFn('Why?\n\nContext', 'hero', { displayQuestion: 'Why?' })).toBe(true); });
-        expect(mocks.startSession).toHaveBeenCalledWith({ skipNavigate: true, onSessionCreated: expect.any(Function) });
+        expect(mocks.startSession).toHaveBeenCalledWith({ skipNavigate: true, effortOverride: 'low', onSessionCreated: expect.any(Function) });
+        expect(mocks.sendMessage.mock.calls).toEqual([['own-1', 'Why?\n\nContext', { clientMessageId: 'anchor-1', displayText: 'Why?' }]]);
+        // The draft of the new-chat page is as it was.
+        expect(mocks.draft.setInput).toHaveBeenLastCalledWith('prior draft');
         expect(useLoungeQuickAskStore.getState()).toMatchObject({ sessionId: 'own-1', open: true, displayQuestion: 'Why?' });
         expect(mocks.createCluster).not.toHaveBeenCalled();
         closeLoungeQuickAsk();
@@ -150,5 +168,139 @@ describe('useExecutiveAsk', () => {
         expect(mocks.push.mock.calls).toEqual([['/new'], ['/new']]);
         expect(mocks.draft.setInput.mock.lastCall![0]).toContain('Why?');
         expect(useLoungeQuickAskStore.getState().open).toBe(false);
+    });
+
+    it('asks the cluster first, also for someone with a computer that is on, with the evidence of the server', async () => {
+        mocks.machine = { id: 'm1', online: true };
+        mocks.warm.mockResolvedValue(cluster('w1'));
+        mocks.context.mockResolvedValue({ ok: true, prompt: 'EVIDENCE\nWhy?', evidenceCount: 1, sourcesUsed: ['briefing_issue'], elapsedMs: 80 });
+        await act(async () => { expect(await askFn('Why?\n\nContext', 'hero', { displayQuestion: 'Why?', issueId: 'i1', focusKind: 'issue' })).toBe(true); });
+        expect(mocks.warm.mock.calls).toEqual([[{}]]);
+        expect(mocks.context.mock.calls).toEqual([[{ question: 'Why?', issueId: 'i1', focusKind: 'issue', lang: 'zh' }]]);
+        expect(mocks.sendMessage.mock.calls).toEqual([['w1', 'EVIDENCE\nWhy?', { clientMessageId: 'anchor-1', displayText: 'Why?' }]]);
+        expect(useLoungeQuickAskStore.getState()).toMatchObject({ sessionId: 'w1', displayQuestion: 'Why?', warmSessionId: 'w1', turn: { anchorId: 'anchor-1', sentText: 'EVIDENCE\nWhy?' } });
+        expect([mocks.startSession, mocks.createCluster].map((call) => call.mock.calls.length)).toEqual([0, 0]);
+    });
+
+    it('fetches the evidence while the chat is still being found, and sends the plain question without it', async () => {
+        let found!: (value: any) => void;
+        mocks.warm.mockReturnValue(new Promise((resolve) => { found = resolve; }));
+        await act(async () => {
+            const asking = askFn('Why?', 'hero');
+            await Promise.resolve();
+            expect([mocks.warm.mock.calls.length, mocks.context.mock.calls.length]).toEqual([1, 1]);
+            found(cluster('w1'));
+            await asking;
+        });
+        expect(mocks.sendMessage.mock.lastCall!.slice(0, 2)).toEqual(['w1', 'Why?']);
+        // A document the server could not read: what the page knows of it is sent.
+        mocks.context.mockResolvedValue({ ok: true, prompt: 'THIN', evidenceCount: 1, sourcesUsed: ['resources'], elapsedMs: 80 });
+        await act(async () => { await askFn('Read this: long text', 'hub-r1', { displayQuestion: 'Explain it', resourceId: 'r1' }); });
+        expect(mocks.sendMessage.mock.lastCall![1]).toBe('Read this: long text');
+        // A question that carries all its evidence does not ask for any.
+        const before = mocks.context.mock.calls.length;
+        await act(async () => { await askFn('Everything', 'intel', { complete: true }); });
+        expect(mocks.context.mock.calls.length).toBe(before);
+    });
+
+    it('gives a slow server three seconds for its evidence', async () => {
+        vi.useFakeTimers();
+        try {
+            mocks.warm.mockResolvedValue(cluster('w1'));
+            mocks.context.mockReturnValue(new Promise(() => {}));
+            await act(async () => {
+                const asking = askFn('Why?', 'hero');
+                await vi.advanceTimersByTimeAsync(2_900);
+                expect(mocks.sendMessage).not.toHaveBeenCalled();
+                // The card is already there.
+                expect(useLoungeQuickAskStore.getState().open).toBe(true);
+                await vi.advanceTimersByTimeAsync(200);
+                await asking;
+            });
+            expect(mocks.sendMessage.mock.lastCall![1]).toBe('Why?');
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('uses the waiting chat again without asking the server, and marks what was in it before', async () => {
+        useLoungeQuickAskStore.setState({ warmSessionId: 'w1' });
+        mocks.store.sessions = { w1: chat() };
+        mocks.store.sessionMessages = { w1: { messages: [{ id: 'old-a', createdAt: 20 }, { id: 'old-q', createdAt: 10 }] } };
+        await act(async () => { await askFn('Next?', 'hero'); });
+        expect(mocks.warm).not.toHaveBeenCalled();
+        expect(useLoungeQuickAskStore.getState()).toMatchObject({ sessionId: 'w1', turn: { ignoredMessageIds: ['old-a', 'old-q'], floorCreatedAt: 20 } });
+        closeLoungeQuickAsk();
+        expect(useLoungeQuickAskStore.getState().warmSessionId).toBe('w1');
+    });
+
+    it.each([
+        ['is answering', { thinking: true }],
+        ['waits for an approval', { agentState: { requests: { p1: {} } } }],
+    ])('takes a new chat when the one it is given %s', async (_name, over) => {
+        useLoungeQuickAskStore.setState({ warmSessionId: 'w1' });
+        mocks.store.sessions = { w1: chat(over) };
+        mocks.warm.mockResolvedValueOnce(cluster('w1', { reused: true })).mockResolvedValueOnce(cluster('w2'));
+        await act(async () => { await askFn('Next?', 'hero'); });
+        expect(mocks.warm.mock.calls).toEqual([[{}], [{ forceNew: true }]]);
+        expect(mocks.sendMessage.mock.lastCall![0]).toBe('w2');
+        expect(useLoungeQuickAskStore.getState().warmSessionId).toBe('w2');
+    });
+
+    it('takes a new chat for a question right after another, and when it is told to', async () => {
+        mocks.warm.mockResolvedValueOnce(cluster('w1')).mockResolvedValueOnce(cluster('w1', { reused: true })).mockResolvedValueOnce(cluster('w2')).mockResolvedValueOnce(cluster('w3'));
+        mocks.store.sessions = { w1: chat(), w2: chat() };
+        await act(async () => { await askFn('One?', 'hero'); });
+        // Not picked up yet, so it does not say it is thinking.
+        await act(async () => { await askFn('Two?', 'hero'); });
+        await act(async () => { await askFn('Three?', 'hero', { forceNew: true }); });
+        expect(mocks.warm.mock.calls.map(([input]) => input)).toEqual([{}, {}, { forceNew: true }, { forceNew: true }]);
+        expect(mocks.sendMessage.mock.calls.map(([id]) => id)).toEqual(['w1', 'w2', 'w3']);
+    });
+
+    it.each([['has no cluster chat', false], ['is older', true]])('goes to the own computer when the server %s, and asks again in the same chat', async (_name, fails) => {
+        if (fails) mocks.warm.mockRejectedValue(Object.assign(new Error('404'), { status: 404 }));
+        mocks.machine = { id: 'm1', online: true };
+        mocks.startSession.mockImplementation(async (options) => { options?.onSessionCreated?.('own-1'); return true; });
+        await act(async () => { await askFn('One?', 'hero'); });
+        mocks.store.sessions = { 'own-1': chat() };
+        mocks.store.sessionMessages = { 'own-1': { messages: [{ kind: 'agent-event', id: 'e', createdAt: Date.now() + 5, event: { type: 'ready' } }, { kind: 'user-text', id: 'q', localId: 'anchor-1', createdAt: Date.now(), text: 'One?' }] } };
+        await act(async () => { await askFn('Two?', 'hero'); });
+        expect(mocks.startSession).toHaveBeenCalledOnce();
+        expect(mocks.sendMessage.mock.calls.map(([id, text]) => [id, text])).toEqual([['own-1', 'One?'], ['own-1', 'Two?']]);
+        mocks.store.sessions['own-1'].thinking = true;
+        await act(async () => { await askFn('Three?', 'hero'); });
+        expect(mocks.startSession).toHaveBeenCalledTimes(2);
+        expect(mocks.createCluster).not.toHaveBeenCalled();
+    });
+
+    it('gets a chat ready once, a moment after the page is there, and says nothing when it cannot', async () => {
+        vi.useFakeTimers();
+        try {
+            const Warm = ({ ready }: { ready: boolean }) => { useBriefingQuickAskWarm(ready); return null; };
+            const draw = (ready: boolean) => act(async () => { root.render(React.createElement(Warm, { ready })); });
+            const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+            await draw(false);
+            await wait(2_000);
+            expect(mocks.warm).not.toHaveBeenCalled();
+            mocks.warm.mockResolvedValue(cluster('w1'));
+            await draw(true);
+            await wait(599);
+            expect(mocks.warm).not.toHaveBeenCalled();
+            await wait(1);
+            await draw(true);
+            await wait(2_000);
+            expect(mocks.warm).toHaveBeenCalledOnce();
+            expect(useLoungeQuickAskStore.getState()).toMatchObject({ warmSessionId: 'w1', open: false, sessionId: null });
+            act(() => { root.render(null); });
+            mocks.warm.mockRejectedValue(new Error('off'));
+            await draw(true);
+            await wait(600);
+            act(() => { root.render(null); });
+            mocks.cluster.enabled = false;
+            const before = mocks.warm.mock.calls.length;
+            await draw(true);
+            await wait(2_000);
+            expect(mocks.warm.mock.calls.length).toBe(before);
+            expect([mocks.toast, mocks.push].map((call) => call.mock.calls.length)).toEqual([0, 0]);
+        } finally { vi.useRealTimers(); }
     });
 });

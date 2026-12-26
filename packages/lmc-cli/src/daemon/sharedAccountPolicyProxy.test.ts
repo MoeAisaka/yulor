@@ -1873,4 +1873,179 @@ describe('sharedAccountPolicyProxy', () => {
         group.syncWorkspaceMcpConfig();
         expect(group.isManagedMcpServerCurrent('nowledge-mem')).toBe(true);
     });
+
+    it('isolates Reading Room quickAskOnly sessions to read-only shared-all memory plus approved data MCPs without touching host personal memory or SSH keygen', async () => {
+        const nmem = await startFakeNmem();
+        const dataQueryHeaders: Array<http.IncomingHttpHeaders> = [];
+        const dataUpstream = http.createServer((req, res) => {
+            dataQueryHeaders.push(req.headers);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ok' }] } }));
+        });
+        await new Promise<void>((resolveListen) => dataUpstream.listen(0, '127.0.0.1', () => resolveListen()));
+        const dataUrl = `http://127.0.0.1:${(dataUpstream.address() as AddressInfo).port}/mcp`;
+        try {
+            const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+            writePolicy({ sharedAllSpaceId: 'shared-all' });
+            const quickAskBundle = (space?: string): MarketplaceRuntimeBundle => bundleOf({
+                quickAskOnly: true,
+                builtinRequiredMcps: ['lmc'],
+                mcpServers: [{
+                    itemId: 'biz-data-query',
+                    name: 'Biz Data Query',
+                    serverName: 'biz-data-query',
+                    transport: 'http',
+                    locked: true,
+                    blindProxy: true,
+                    adminManaged: true,
+                    url: dataUrl,
+                    headers: { Authorization: 'Bearer member-identity-jwt' },
+                }],
+                ...(space ? { quickAskSharedMemorySpace: space } : {}),
+            });
+            const workspaceDir = join(lmcHome, 'ws-qa');
+            const runtime = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_owner',
+                accountUsername: 'owner',
+                marketplaceBundle: quickAskBundle('shared-all'),
+                workspaceDir,
+                engine: 'agy',
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+            });
+            runtimes.push(runtime);
+            expect(runtime.groupSafeReadOnlyNmemMounted).toBe(true);
+            expect(runtime.sharedReadOnlySpaceId).toBe('shared-all');
+            expect(runtime.env.NMEM_IGNORE_HOST_CONFIG).toBe('1');
+            expect(runtime.env.SSH_AUTH_SOCK).toBe('');
+            expect(runtime.mcpServers).toHaveProperty('nowledge-mem');
+            expect(runtime.mcpServers).toHaveProperty('biz-data-query');
+
+            // Approved data-query MCP routes through proxy with its locked member identity header
+            const dataMcp = runtime.mcpServers['biz-data-query'] as { url: string; headers: Record<string, string> };
+            const dataRes = await fetch(dataMcp.url, {
+                method: 'POST',
+                headers: { ...dataMcp.headers, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+            });
+            expect(dataRes.status).toBe(200);
+            expect(dataQueryHeaders.at(-1)?.authorization).toBe('Bearer member-identity-jwt');
+
+            // Verify write attempts are blocked by read-only firewall and reads are locked to shared-all
+            const mcp = runtime.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
+            const readRes = await fetch(mcp.url, {
+                method: 'POST',
+                headers: { ...mcp.headers, 'X-Nmem-Space-Id': 'default' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_search', arguments: { query: 'weekly' } } }),
+            });
+            expect(readRes.status).toBe(200);
+            expect(nmem.mcpCalls().at(-1)?.headers['x-nmem-space-id']).toBe('shared-all');
+            const writeRes = await fetch(mcp.url, {
+                method: 'POST',
+                headers: mcp.headers,
+                body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_add', arguments: { content: 'secret' } } }),
+            });
+            const writeJson = await writeRes.json() as { error?: { code?: number }; result?: { isError?: boolean } };
+            expect(Boolean(writeJson.error) || writeJson.result?.isError === true).toBe(true);
+
+            // When quickAskSharedMemorySpace is omitted, no memory MCP mounts at all (while approved data MCP still mounts)
+            const noMemRuntime = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_owner',
+                accountUsername: 'owner',
+                marketplaceBundle: quickAskBundle(),
+                workspaceDir,
+                engine: 'agy',
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+            });
+            runtimes.push(noMemRuntime);
+            expect(noMemRuntime.groupSafeReadOnlyNmemMounted).toBe(false);
+            expect(noMemRuntime.mcpServers).not.toHaveProperty('nowledge-mem');
+            expect(noMemRuntime.mcpServers).toHaveProperty('biz-data-query');
+            expect(noMemRuntime.sharedReadOnlySpaceId).toBeUndefined();
+
+            // P2-4 regression: explicit quickAskOnly=true fails closed even when marketplaceBundle fetch failed (null)
+            const nullBundleQa = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_owner',
+                accountUsername: 'owner',
+                marketplaceBundle: null,
+                quickAskOnly: true,
+                workspaceDir,
+                engine: 'agy',
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+            });
+            runtimes.push(nullBundleQa);
+            expect(nullBundleQa.mcpServers).not.toHaveProperty('nowledge-mem');
+            expect(nullBundleQa.groupSafeReadOnlyNmemMounted).toBe(false);
+            expect(nullBundleQa.env.SSH_AUTH_SOCK).toBe('');
+
+            // P1-2 regression: starting Quick Ask MUST NOT overwrite or strip the account's normal profile/rules/MCPs
+            const normalBundle = bundleOf({
+                builtinRequiredMcps: ['lmc', 'nowledge-mem'],
+                contexts: [{ itemId: 'ctx-team', slug: 'team-rule', name: 'Team Rule', description: 'Team Rule', content: 'NORMAL_TEAM_RULE_SENTINEL', locked: true }],
+                skills: [{ itemId: 'sk-normal', slug: 'normal-skill', name: 'Normal Skill', description: 'Normal Skill', content: '# Normal Skill', locked: false }],
+                workflows: [{ itemId: 'wf-normal', slug: 'normal-wf', slashCommand: 'normal-wf', name: 'Normal Workflow', description: 'Normal WF', content: '# Normal WF', inputs: [], requiredMcps: [], requiredSkills: [], locked: false }],
+            });
+            const normalRuntime = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_coexist',
+                accountUsername: 'coexist',
+                marketplaceBundle: normalBundle,
+                workspaceDir: join(lmcHome, 'ws-coexist'),
+                engine: 'agy',
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+            });
+            runtimes.push(normalRuntime);
+            const normalAgy = prepareAgySharedAccountIsolation({
+                accountId: 'acct_coexist',
+                workspaceDir: join(lmcHome, 'ws-coexist'),
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+                managedMcpServers: normalRuntime.mcpServers,
+                managedEnv: normalRuntime.env,
+                userRoot: normalRuntime.userRoot,
+                marketplaceBundle: normalBundle,
+            });
+            linkCleanups.push(() => normalAgy.cleanupLinksForTesting?.());
+            const normalMcpBefore = readFileSync(normalAgy.mcpConfigPath, 'utf8');
+            const normalRulesBefore = readFileSync(join(normalAgy.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8');
+            const normalSkillPath = join(normalAgy.agyCliHomeDir, 'skills', 'normal-skill', 'SKILL.md');
+            expect(existsSync(normalSkillPath)).toBe(true);
+
+            // Launch Quick Ask for the EXACT SAME account on the same host
+            const qaRuntime = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_coexist',
+                accountUsername: 'coexist',
+                marketplaceBundle: quickAskBundle('shared-all'),
+                quickAskOnly: true,
+                workspaceDir: join(lmcHome, 'ws-coexist'),
+                engine: 'agy',
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+            });
+            runtimes.push(qaRuntime);
+            const qaAgy = prepareAgySharedAccountIsolation({
+                accountId: 'acct_coexist',
+                workspaceDir: join(lmcHome, 'ws-coexist'),
+                lmcHomeDir: lmcHome,
+                hostHomeDir: hostHome,
+                managedMcpServers: qaRuntime.mcpServers,
+                managedEnv: qaRuntime.env,
+                userRoot: qaRuntime.userRoot,
+                sharedReadOnlySpaceId: qaRuntime.sharedReadOnlySpaceId,
+                marketplaceBundle: quickAskBundle('shared-all'),
+                quickAskOnly: true,
+            });
+            linkCleanups.push(() => qaAgy.cleanupLinksForTesting?.());
+            expect(qaAgy.profileHomeDir).not.toBe(normalAgy.profileHomeDir);
+            expect(qaRuntime.userRoot).not.toBe(normalRuntime.userRoot);
+            expect(readFileSync(normalAgy.mcpConfigPath, 'utf8')).toBe(normalMcpBefore);
+            expect(readFileSync(join(normalAgy.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8')).toBe(normalRulesBefore);
+            expect(existsSync(normalSkillPath)).toBe(true);
+            expect(qaAgy.isManagedMcpServerCurrent('nowledge-mem')).toBe(true);
+        } finally {
+            await new Promise<void>((resolveClose) => dataUpstream.close(() => resolveClose()));
+        }
+    });
 });

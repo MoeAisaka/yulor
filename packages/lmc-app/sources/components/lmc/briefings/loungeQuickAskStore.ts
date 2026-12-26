@@ -1,6 +1,20 @@
 /** The one question on screen in the Reading Room. The chat itself is an ordinary session. */
 import { create } from 'zustand';
 
+/** Where the question on the card begins in its chat, which may hold older ones. */
+export interface QuickAskTurn {
+    sessionId: string;
+    askedAt: number;
+    /** The id the question was sent under. */
+    anchorId: string;
+    /** What was sent, once that is known: a chat that gives messages ids of its own is recognised by it. */
+    sentText: string | null;
+    /** What the chat held right before. */
+    ignoredMessageIds: readonly string[];
+    /** Nothing older belongs to this question, even when it is loaded later. 0 for a new chat. */
+    floorCreatedAt: number;
+}
+
 export interface LoungeQuickAskState {
     sessionId: string | null;
     open: boolean;
@@ -10,15 +24,33 @@ export interface LoungeQuickAskState {
     askedAt: number;
     /** The first message in full, when it never left. */
     unsent: string | null;
+    /** Counts the questions, so each one gets a card of its own. */
+    turnId: number;
+    /** Kept after the card is closed: its chat may still be answering. */
+    turn: QuickAskTurn | null;
+    /** A cluster chat that waits for the next question. */
+    warmSessionId: string | null;
+    /** The same on the person's own computer, with the computer and engine it was started for. */
+    ownWarm: { sessionId: string; key: string } | null;
 }
 
-const CLOSED: LoungeQuickAskState = { sessionId: null, open: false, minimized: false, displayQuestion: '', askedAt: 0, unsent: null };
+const CLOSED = { sessionId: null, open: false, minimized: false, displayQuestion: '', askedAt: 0, unsent: null } satisfies Partial<LoungeQuickAskState>;
+const EMPTY: LoungeQuickAskState = { ...CLOSED, turnId: 0, turn: null, warmSessionId: null, ownWarm: null };
 
-export const useLoungeQuickAskStore = create<LoungeQuickAskState>(() => CLOSED);
+export const useLoungeQuickAskStore = create<LoungeQuickAskState>(() => EMPTY);
 
-export function openLoungeQuickAsk({ sessionId, displayQuestion }: { sessionId: string; displayQuestion: string }): void {
-    useLoungeQuickAskStore.setState({ sessionId, displayQuestion, open: true, minimized: false, askedAt: Date.now(), unsent: null });
+export function openLoungeQuickAsk({ sessionId, displayQuestion, turn }: { sessionId: string; displayQuestion: string; turn?: Pick<QuickAskTurn, 'anchorId' | 'ignoredMessageIds' | 'floorCreatedAt'> }): void {
+    const askedAt = Date.now();
+    useLoungeQuickAskStore.setState((state) => ({
+        sessionId, displayQuestion, open: true, minimized: false, askedAt, unsent: null, turnId: state.turnId + 1,
+        turn: turn ? { ...turn, sessionId, askedAt, sentText: null } : null,
+    }));
 }
+export function noteLoungeQuickAskSent(anchorId: string, sentText: string): void {
+    useLoungeQuickAskStore.setState((state) => (state.turn?.anchorId === anchorId ? { turn: { ...state.turn, sentText } } : {}));
+}
+/** As if nobody had asked anything yet. */
+export const resetLoungeQuickAsk = (): void => useLoungeQuickAskStore.setState(EMPTY);
 export function minimizeLoungeQuickAsk(): void {
     if (useLoungeQuickAskStore.getState().open) useLoungeQuickAskStore.setState({ minimized: true });
 }

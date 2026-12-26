@@ -54,12 +54,16 @@ function strictBotScope(meta: unknown): 'dm' | 'group' | null {
     return botScopeFromSessionMetadata(meta)?.botMode ?? 'group';
 }
 
-/** A member's own conversation: not a group session, not a delegated worker, not a digital specialist run, not a hidden side chat. */
+/** A member's own conversation: not a group session, not a delegated worker, not a digital specialist run, not a Reading Room quick-ask session, not a hidden side chat. */
 function isContinuableMeta(meta: SessionMeta | null): meta is SessionMeta {
+    const quickAsk = meta && typeof meta.loungeQuickAsk === 'object' && meta.loungeQuickAsk && !Array.isArray(meta.loungeQuickAsk)
+        ? (meta.loungeQuickAsk as Record<string, unknown>).mode === 'quick_ask'
+        : false;
     return meta !== null
         && strictBotScope(meta) !== 'group'
         && !isStoredSessionWorker(meta)
         && !isStoredSessionSpecialist(meta)
+        && !quickAsk
         && meta.isSideChat !== true;
 }
 

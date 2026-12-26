@@ -44,6 +44,7 @@ import {
     type ContextDraft,
 } from './contextInjection';
 import { McpServerRelayFields } from './McpServerRelayFields';
+import { McpQuickAskFields } from './McpQuickAskFields';
 import { relayConfigProblem } from './mcpServerRelay';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
@@ -471,6 +472,7 @@ export function MarketplaceEditOverlay({ item, isManager, onClose, onSaved, offl
                     })}
                     {remote ? <McpOAuthFields testID="marketplace-edit-oauth" zh={zh} value={draft.oauth} onChange={(oauth) => set({ oauth })} /> : null}
                     {remote && canRelay ? <McpServerRelayFields testID="marketplace-edit-relay" zh={zh} serverRelay={draft.serverRelay} tlsPin={draft.tlsPin} allowServerRelay={draft.transport === 'http'} onChange={set} /> : null}
+                    {remote && canRelay ? <McpQuickAskFields testID="marketplace-edit-quick-ask" value={draft} name={draft.name} onChange={set} /> : null}
                     <FieldInput
                         {...plainText}
                         testID="marketplace-edit-added"

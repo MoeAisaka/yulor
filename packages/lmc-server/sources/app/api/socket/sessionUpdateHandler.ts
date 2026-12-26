@@ -21,7 +21,7 @@ import {
     type EffectiveMemberPolicy,
 } from "@/lmc/access/memberPolicies";
 import { resolveSharedRuntimeLaunchModes } from "@/lmc/access/launchModes";
-import { botScopeFromSessionMetadata } from "@/lmc/access/runtimeScope";
+import { botScopeFromSessionMetadata, quickAskScopeFromSessionMetadata } from "@/lmc/access/runtimeScope";
 import { clearActiveBotTurnChannel } from "@/lmc/access/dingtalk/botTurnAttribution";
 
 function extractSharedLaunchRecord(meta: Record<string, unknown> | null): Record<string, unknown> {
@@ -60,6 +60,14 @@ export function assertBotScopeNotMutated(input: {
     storedMeta: Record<string, unknown> | null;
     nextMeta: Record<string, unknown>;
 }): void {
+    const storedQuickAsk = quickAskScopeFromSessionMetadata(input.storedMeta);
+    if (storedQuickAsk && !quickAskScopeFromSessionMetadata(input.nextMeta)) {
+        throw new AccessError(
+            403,
+            'bot_scope_immutable',
+            '快问会话隔离标记不可通过元数据更新移除或修改',
+        );
+    }
     const storedScope = botScopeFromSessionMetadata(input.storedMeta);
     if (!storedScope) return;
     const nextScope = botScopeFromSessionMetadata(input.nextMeta);

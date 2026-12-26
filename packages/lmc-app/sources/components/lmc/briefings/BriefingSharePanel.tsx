@@ -12,6 +12,7 @@ import { getServerUrl } from '@/sync/serverConfig';
 import { t } from '@/text';
 import { briefingAddress } from '@/utils/lmc/briefingsViewModel';
 import { showToast } from '../Toast';
+import { DmLinkHintField } from './DmLinkHintField';
 import { LoungeButton } from './loungeControls';
 import { useLoungePalette } from './loungeTheme';
 import { Input, Label } from './publisherFields';
@@ -143,6 +144,7 @@ function DmPanel({ issue, locked }: { issue: BriefingIssue; locked: boolean }) {
                 {shown.length > LISTED ? <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute, padding: 10 }}>{t('dingtalk.forward.moreResults', { count: shown.length - LISTED })}</Text> : null}
             </ScrollView>
             <Input testID="publisher-dm-note" label={t('lmc.lounge.dmNote')} placeholder={t('lmc.lounge.dmNote')} value={note} onChange={setNote} max={BRIEFING_LIMITS.dmNote} lines={2} />
+            <DmLinkHintField />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
                 <Pressable testID="publisher-dm-cover" accessibilityRole="checkbox" accessibilityLabel={t('lmc.lounge.dmCover')} accessibilityState={{ checked: cover, disabled: busy }} aria-checked={cover} disabled={busy} onPress={() => setCover((value) => !value)} style={{ minHeight: 38, borderRadius: 8, flexGrow: 1, flexDirection: 'row', alignItems: 'center', gap: 9 }}>
                     <Ionicons name={cover ? 'checkbox' : 'square-outline'} size={18} color={cover ? c.ink : c.mute} />

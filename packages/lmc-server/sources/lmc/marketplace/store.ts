@@ -4471,6 +4471,9 @@ export const marketplaceStore = {
         if (actorRole !== 'admin' && payloadUsesIdentityToken(input)) {
             throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员创建');
         }
+        if (actorRole !== 'admin' && (input.mcp?.quickAskAllowed !== undefined || input.mcp?.quickAskWaitLabel !== undefined)) {
+            throw new AccessError(403, 'quick_ask_admin_only', '阅览室快问 MCP 放行配置仅限系统管理员设置');
+        }
         const state = readStateForMutation();
         if (Object.keys(state.adminItems).length >= 1000) {
             throw new AccessError(400, 'limit_exceeded', '团队目录最多创建 1000 个自定义能力项');
@@ -4579,6 +4582,16 @@ export const marketplaceStore = {
         }
         if (actorRole !== 'admin' && (storedAdminItemUsesIdentityToken(existing) || payloadUsesIdentityToken(patch))) {
             throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员修改');
+        }
+        if (
+            actorRole !== 'admin'
+            && patch.mcp
+            && (
+                (patch.mcp.quickAskAllowed ?? false) !== (existing.mcp?.quickAskAllowed ?? false)
+                || (patch.mcp.quickAskWaitLabel ?? '') !== (existing.mcp?.quickAskWaitLabel ?? '')
+            )
+        ) {
+            throw new AccessError(403, 'quick_ask_admin_only', '阅览室快问 MCP 放行配置仅限系统管理员修改');
         }
         const nextMcp = patch.mcp ? { ...patch.mcp } : existing.mcp;
         if (
@@ -4779,6 +4792,15 @@ export const marketplaceStore = {
         }
         if (actorRole !== 'admin' && payloadUsesIdentityToken({ mcp: restoredMcp })) {
             throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员修改');
+        }
+        if (
+            actorRole !== 'admin'
+            && (
+                (restoredMcp?.quickAskAllowed ?? false) !== (existing.mcp?.quickAskAllowed ?? false)
+                || (restoredMcp?.quickAskWaitLabel ?? '') !== (existing.mcp?.quickAskWaitLabel ?? '')
+            )
+        ) {
+            throw new AccessError(403, 'quick_ask_admin_only', '阅览室快问 MCP 放行配置仅限系统管理员修改');
         }
         assertCoAdminCannotRedirectSealedTeamMcp(actorRole, existing, restoredMcp);
         validateItemPayload(
@@ -5766,15 +5788,18 @@ export const marketplaceStore = {
         identity?: MarketplaceRuntimeIdentity | null,
         options?: {
             groupSafeOnly?: boolean;
+            quickAskOnly?: boolean;
             skipCommunityUsage?: boolean;
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
         },
     ): MarketplaceRuntimeBundle {
         const groupSafeOnly = options?.groupSafeOnly === true;
+        const quickAskOnly = !groupSafeOnly && options?.quickAskOnly === true;
+        const restrictedBundle = groupSafeOnly || quickAskOnly;
         const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
         const sanitizedAllowedPersonalPrivateIps: string[] = [];
-        if (!groupSafeOnly && Array.isArray(options?.allowedPersonalPrivateIps)) {
+        if (!restrictedBundle && Array.isArray(options?.allowedPersonalPrivateIps)) {
             const seenPrivateIps = new Set<string>();
             for (const rawIp of options.allowedPersonalPrivateIps) {
                 const canonical = canonicalizePrivateIpv4(String(rawIp ?? ''));
@@ -5787,7 +5812,7 @@ export const marketplaceStore = {
         }
         const state = readState();
         const storedAcct = state.accounts[accountId];
-        const acct = groupSafeOnly ? undefined : storedAcct;
+        const acct = restrictedBundle ? undefined : storedAcct;
         const hasAccountProvidedData = (itemId: string): boolean => {
             const sub = storedAcct?.subscriptions?.[itemId];
             const managed = storedAcct?.managedItemOverrides?.[itemId];
@@ -5849,6 +5874,17 @@ export const marketplaceStore = {
 
         for (const entry of entries) {
             if (entry.policy === 'disabled') continue;
+            if (quickAskOnly) {
+                // Reading Room Quick Ask stays ultra-lean: platform built-in `lmc` plus only admin-approved
+                // team data/analytics MCPs (`quickAskAllowed: true`). Heavy coding MCPs, personal MCPs,
+                // skills, workflows, and personal contexts stay omitted.
+                const isAllowedQuickAskTeamMcp = entry.kind === 'mcp'
+                    && entry.scope === 'team'
+                    && entry.mcp?.transport !== 'builtin'
+                    && entry.mcp?.quickAskAllowed === true
+                    && !hasAccountProvidedData(entry.id);
+                if (!isAllowedQuickAskTeamMcp) continue;
+            }
             if (groupSafeOnly) {
                 if (isMemberAuthoredScope(entry.scope)) continue;
                 if (entry.audience?.mode === 'targeted') continue;
@@ -5861,9 +5897,9 @@ export const marketplaceStore = {
                     if (isTeamManaged && hasAccountProvidedData(entry.id)) continue;
                 }
             }
-            const sub = acct?.subscriptions[entry.id];
-            const managed = acct?.managedItemOverrides[entry.id];
-            const oauthCred = acct?.oauthCredentials?.[entry.id];
+            const sub = groupSafeOnly ? undefined : storedAcct?.subscriptions[entry.id];
+            const managed = groupSafeOnly ? undefined : storedAcct?.managedItemOverrides[entry.id];
+            const oauthCred = restrictedBundle ? undefined : storedAcct?.oauthCredentials?.[entry.id];
             const supportsAudience = entry.scope === 'builtin' || entry.scope === 'team' || entry.scope === 'host';
             const inAudienceScope = !supportsAudience
                 || matchesMarketplaceAudience(entry.audience, accountId, resolvedAudienceCtx)
@@ -6154,17 +6190,54 @@ export const marketplaceStore = {
         catalogDigest.sort((a, b) => (kindRank[a.kind] - kindRank[b.kind]) || a.name.localeCompare(b.name));
         const boundedCatalogDigest = catalogDigest.slice(0, 100);
 
-        const managedEnv: Record<string, string> = groupSafeOnly ? {} : { ...vault.envEntries };
-        const managedSshHosts = groupSafeOnly ? [] : vault.sshHosts;
-        if (groupSafeOnly) {
+        const managedEnv: Record<string, string> = restrictedBundle ? {} : { ...vault.envEntries };
+        const managedSshHosts = restrictedBundle ? [] : vault.sshHosts;
+        if (restrictedBundle) {
             builtinRequiredMcps.length = 0;
             builtinRequiredMcps.push(GROUP_SAFE_BUILTIN_MCP);
         }
-        // Admin policy alone decides whether a group session may read the shared company knowledge
+        if (quickAskOnly) {
+            const dataMcpList = mcpServers
+                .map((m) => `${m.serverName} (${m.name})`)
+                .join(', ');
+            const quickAskContent = [
+                'Reading Room Quick Ask mode: answer in a single turn whenever `<lounge-evidence>` provides the answer, without calling tools unless key facts are clearly missing.',
+                ...(dataMcpList
+                    ? [`When the question asks for live operational metrics, SQL/BI figures, or real-time business data not covered in \`<lounge-evidence>\`, automatically call the mounted data-query MCP on demand (${dataMcpList}) before answering.`]
+                    : []),
+                'Lead with one direct conclusion sentence, followed by at most 3 concise bullet points citing source names and exact numbers. State missing evidence plainly; never mix personal or external workspace memory.',
+            ].join('\n');
+            const quickAskTokens = estimateContextTokens(quickAskContent);
+            contexts.push({
+                itemId: 'builtin:lounge-quick-ask',
+                name: 'Reading Room Quick Ask Discipline',
+                slug: 'lounge-quick-ask',
+                description: 'Concise single-turn answer discipline for Reading Room Quick Ask sessions.',
+                content: quickAskContent,
+                estimatedTokens: quickAskTokens,
+                locked: true,
+                injectionMode: 'always_on',
+            });
+            activeContextsSummary.push({
+                id: 'builtin:lounge-quick-ask',
+                name: 'Reading Room Quick Ask Discipline',
+                slug: 'lounge-quick-ask',
+                estimatedTokens: quickAskTokens,
+                locked: true,
+                injectionMode: 'always_on',
+            });
+            totalContextChars += quickAskContent.length;
+        }
+        const sharedMemoryAllowedByAdmin = entries.some(
+            (entry) => entry.id === MEMORY_BUILTIN_ITEM_ID && entry.scope === 'builtin' && entry.policy !== 'disabled',
+        );
+        // Admin policy alone decides whether a group or quick-ask session may read the shared company knowledge
         // space: the member's own memory switch, spaces and overrides play no part. `entries` already
         // leaves out anything an admin disabled.
-        const groupSafeSharedMemorySpace = groupSafeOnly
-            && entries.some((entry) => entry.id === MEMORY_BUILTIN_ITEM_ID && entry.scope === 'builtin' && entry.policy !== 'disabled')
+        const groupSafeSharedMemorySpace = groupSafeOnly && sharedMemoryAllowedByAdmin
+            ? GROUP_SAFE_SHARED_MEMORY_SPACE
+            : undefined;
+        const quickAskSharedMemorySpace = quickAskOnly && sharedMemoryAllowedByAdmin
             ? GROUP_SAFE_SHARED_MEMORY_SPACE
             : undefined;
 
@@ -6176,9 +6249,11 @@ export const marketplaceStore = {
         const sortedFailedPreflight = [...new Set(failedPreflightMcpIds)].sort();
         const mcpFingerprintInput = {
             builtinRequiredMcps: sortedBuiltins,
-            // Only on a group-safe bundle, so every other bundle keeps the revision it had; a change of
-            // the memory policy moves the group revision and the runner remounts.
+            // Only on a group-safe / quick-ask bundle, so every other bundle keeps the revision it had; a change of
+            // the memory policy moves the revision and the runner remounts.
             ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
+            ...(quickAskOnly ? { quickAskOnly: true } : {}),
+            ...(quickAskSharedMemorySpace ? { quickAskSharedMemorySpace } : {}),
             failedPreflightMcpIds: sortedFailedPreflight,
             mcpServers: sortedMcps.map((s) => ({
                 serverName: s.serverName,
@@ -6242,10 +6317,12 @@ export const marketplaceStore = {
             managedEnv,
             managedSshHosts,
             catalogDigest: boundedCatalogDigest,
-            ...(groupSafeOnly ? {} : { aiPersonalization: normalizedAi }),
-            // Tells the runner this is the group-safe bundle, so it applies its own group limits too.
+            ...(restrictedBundle ? {} : { aiPersonalization: normalizedAi }),
+            // Tells the runner this is the group-safe or quick-ask bundle, so it applies its own limits too.
             ...(groupSafeOnly ? { groupSafeOnly: true as const } : {}),
             ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
+            ...(quickAskOnly ? { quickAskOnly: true as const } : {}),
+            ...(quickAskSharedMemorySpace ? { quickAskSharedMemorySpace } : {}),
             summary: {
                 revision: state.revision,
                 mcpCount: activeMcpsSummary.length,
@@ -6270,6 +6347,7 @@ export const marketplaceStore = {
         identity?: MarketplaceRuntimeIdentity | null,
         options?: {
             groupSafeOnly?: boolean;
+            quickAskOnly?: boolean;
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
         },
@@ -6277,12 +6355,14 @@ export const marketplaceStore = {
         const checked = readStateChecked();
         if (checked.ok) {
             const groupSafeOnly = options?.groupSafeOnly === true;
+            const quickAskOnly = !groupSafeOnly && options?.quickAskOnly === true;
+            const restrictedBundle = groupSafeOnly || quickAskOnly;
             const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
             const deptKey = resolvedAudienceCtx?.deptIds?.length
                 ? [...resolvedAudienceCtx.deptIds].sort().join(',')
                 : '';
             let ipKey = '';
-            if (!groupSafeOnly && Array.isArray(options?.allowedPersonalPrivateIps) && options.allowedPersonalPrivateIps.length > 0) {
+            if (!restrictedBundle && Array.isArray(options?.allowedPersonalPrivateIps) && options.allowedPersonalPrivateIps.length > 0) {
                 const seen = new Set<string>();
                 const ips: string[] = [];
                 for (const rawIp of options.allowedPersonalPrivateIps) {
@@ -6295,7 +6375,7 @@ export const marketplaceStore = {
                 ips.sort();
                 ipKey = ips.join(',');
             }
-            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${deptKey}\0${ipKey}\0${getMarketplaceSecretEnvDigest()}`;
+            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${deptKey}\0${ipKey}\0${getMarketplaceSecretEnvDigest()}`;
             const cached = revisionsMemoCache.get(memoKey);
             if (cached) {
                 return { ...cached };
@@ -6322,6 +6402,42 @@ export const marketplaceStore = {
     },
 
     /**
+     * Secret-free display/wait hints for team MCPs enabled in Reading Room Quick Ask.
+     * Derived from the exact same `quickAskOnly` runtime resolution so hints and mounted MCPs never diverge.
+     */
+    listQuickAskMcpHints(
+        accountId: string,
+        role: AccountRole,
+        audienceContext?: AccountAudienceContext | null,
+        identity?: MarketplaceRuntimeIdentity | null,
+    ): Array<{ serverName: string; name: string; waitLabel: string }> {
+        const state = readState();
+        const bundle = this.resolveRuntimeBundle(accountId, role, identity ?? null, {
+            quickAskOnly: true,
+            skipCommunityUsage: true,
+            ...(audienceContext ? { audienceContext } : {}),
+        });
+        const out: Array<{ serverName: string; name: string; waitLabel: string }> = [];
+        const seen = new Set<string>();
+        for (const srv of bundle.mcpServers) {
+            const serverName = srv.serverName?.trim();
+            if (!serverName || seen.has(serverName.toLowerCase())) continue;
+            seen.add(serverName.toLowerCase());
+            const stored = srv.itemId ? state.adminItems[srv.itemId] : undefined;
+            const waitLabel = (stored?.mcp?.quickAskWaitLabel?.trim() || stored?.name || srv.name || serverName)
+                .replace(/[\r\n\u0000-\u001f]+/g, ' ')
+                .trim()
+                .slice(0, 40);
+            out.push({
+                serverName,
+                name: stored?.name || srv.name || serverName,
+                waitLabel: waitLabel || serverName,
+            });
+        }
+        return out;
+    },
+
+    /**
      * Resolves a single admin-published team HTTP/SSE MCP configured with `serverRelay: true`
      * for live per-request server-side forwarding, enforcing audience, subscription policy,
      * active directory binding, and fresh `${yulor:identityToken}` signing.
@@ -6331,7 +6447,7 @@ export const marketplaceStore = {
         role: AccountRole,
         itemId: string,
         identity: MarketplaceRuntimeIdentity | null,
-        options?: { audienceContext?: AccountAudienceContext | null },
+        options?: { audienceContext?: AccountAudienceContext | null; quickAskOnly?: boolean },
     ): {
         itemId: string;
         serverName: string;
@@ -6345,6 +6461,9 @@ export const marketplaceStore = {
         const state = readState();
         const item = state.adminItems[itemId];
         if (!item || item.kind !== 'mcp' || !item.mcp || item.mcp.serverRelay !== true) {
+            return null;
+        }
+        if (options?.quickAskOnly === true && item.mcp.quickAskAllowed !== true) {
             return null;
         }
         if (item.mcp.transport !== 'http') {
@@ -6372,6 +6491,11 @@ export const marketplaceStore = {
         const sub = acct?.subscriptions?.[entry.id];
         const managed = acct?.managedItemOverrides?.[entry.id];
         const oauthCred = acct?.oauthCredentials?.[entry.id];
+        if (options?.quickAskOnly === true) {
+            const hasAccountProvidedData = Boolean(oauthCred?.sealedAccessToken) || [sub?.config, sub?.sealedSecrets, managed?.config, managed?.sealedSecrets]
+                .some((record) => record && typeof record === 'object' && Object.keys(record).length > 0);
+            if (hasAccountProvidedData) return null;
+        }
         const inAudienceScope = matchesMarketplaceAudience(entry.audience, accountId, resolvedAudienceCtx)
             || managed?.enabled === true;
         if (!inAudienceScope) return null;

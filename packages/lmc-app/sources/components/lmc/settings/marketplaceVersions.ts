@@ -15,6 +15,7 @@ import { extractWorkflowPlaceholders, formatArgsText, tokenizeArgsLine } from '@
 import { buildOAuthConfig, createOAuthDraft, type OAuthDraft } from './marketplaceOAuth';
 import { buildContextMeta, createContextDraft, type ContextDraft } from './contextInjection';
 import { cleanMcpFields } from './mcpFields';
+import { createQuickAskDraft, quickAskSpec, type McpQuickAskDraft } from './mcpQuickAsk';
 import { cleanTlsPin, relaySpec } from './mcpServerRelay';
 
 /** Only these keep a history, and only on servers that number versions. */
@@ -45,7 +46,7 @@ export const isSharedWithTeam = (item: MarketplaceItemView): boolean =>
 export const editNeedsReview = (item: MarketplaceItemView, isManager: boolean): boolean =>
     isSharedWithTeam(item) && (!isManager || item.kind === 'mcp');
 
-export interface EditDraft extends ContextDraft {
+export interface EditDraft extends ContextDraft, McpQuickAskDraft {
     name: string;
     nameEn: string;
     description: string;
@@ -91,6 +92,7 @@ export function createEditDraft(item: MarketplaceItemView): EditDraft {
         oauth: createOAuthDraft(item.mcp?.oauth),
         serverRelay: item.mcp?.serverRelay === true,
         tlsPin: item.mcp?.tlsPinSha256 ?? '',
+        ...createQuickAskDraft(item.mcp),
         fields: (item.mcp?.fields ?? []).map((field) => ({ ...field })),
         content: contentOf(item),
         ...createContextDraft(item.context),
@@ -133,7 +135,8 @@ function mergeSecretRecord(stored: Record<string, string> | undefined, draft: Ed
 }
 
 function buildMcp(stored: MarketplaceMcpSpec, draft: EditDraft): MarketplaceMcpSpec {
-    const { url, headers, command, args, env, cwd, oauth, fields, serverRelay, tlsPinSha256, ...rest } = stored;
+    const { url, headers, command, args, env, cwd, oauth, fields, serverRelay, tlsPinSha256, quickAskAllowed, quickAskWaitLabel, ...rest } = stored;
+    const storedQuickAsk = { ...(quickAskAllowed !== undefined ? { quickAskAllowed } : {}), ...(quickAskWaitLabel !== undefined ? { quickAskWaitLabel } : {}) };
     // Untouched fields stay exactly as stored.
     const nextFields = stable(draft.fields) === stable(fields ?? []) ? fields : cleanMcpFields(draft.fields);
     const base = { ...rest, transport: draft.transport, ...(nextFields ? { fields: nextFields } : {}) } as Omit<MarketplaceMcpSpec, 'url' | 'headers' | 'command' | 'args' | 'env' | 'cwd' | 'oauth'>;
@@ -142,7 +145,8 @@ function buildMcp(stored: MarketplaceMcpSpec, draft: EditDraft): MarketplaceMcpS
         const nextArgs = unchangedArgs ? args : tokenizeArgsLine(draft.argsText.trim());
         const nextEnv = mergeSecretRecord(env, draft, '=');
         // A local command has no web sign-in.
-        return { ...base, command: draft.command.trim(), ...(nextArgs ? { args: nextArgs } : {}), ...(nextEnv ? { env: nextEnv } : {}), ...(cwd ? { cwd } : {}) };
+        // The form offers Quick Ask for remote servers only.
+        return { ...base, ...(stored.transport === 'stdio' ? storedQuickAsk : {}), command: draft.command.trim(), ...(nextArgs ? { args: nextArgs } : {}), ...(nextEnv ? { env: nextEnv } : {}), ...(cwd ? { cwd } : {}) };
     }
     const nextHeaders = mergeSecretRecord(headers, draft, ':');
     // Untouched settings stay exactly as stored, including an explicit default.
@@ -153,7 +157,8 @@ function buildMcp(stored: MarketplaceMcpSpec, draft: EditDraft): MarketplaceMcpS
     const relay = sameRelay
         ? { ...(serverRelay !== undefined ? { serverRelay } : {}), ...(tlsPinSha256 !== undefined ? { tlsPinSha256 } : {}) }
         : relaySpec(effectiveServerRelay, draft.tlsPin, draft.transport);
-    return { ...base, ...relay, ...(nextOAuth ? { oauth: nextOAuth } : {}), ...(draft.url.trim() ? { url: draft.url.trim() } : {}), ...(nextHeaders ? { headers: nextHeaders } : {}) };
+    const quickAsk = stable(quickAskSpec(draft)) === stable(quickAskSpec(createQuickAskDraft(stored))) ? storedQuickAsk : quickAskSpec(draft);
+    return { ...base, ...relay, ...quickAsk, ...(nextOAuth ? { oauth: nextOAuth } : {}), ...(draft.url.trim() ? { url: draft.url.trim() } : {}), ...(nextHeaders ? { headers: nextHeaders } : {}) };
 }
 
 /** Same JSON whatever the order of the keys. */
@@ -251,6 +256,7 @@ export function describeVersionChanges(older: MarketplaceVersionSnapshot, curren
         add(['OAuth', 'OAuth'], a?.oauth ?? null, b?.oauth ?? null);
         add(['服务端转发', 'server relay'], a?.serverRelay === true, b?.serverRelay === true);
         add(['TLS 指纹', 'TLS fingerprint'], a?.tlsPinSha256 ?? '', b?.tlsPinSha256 ?? '');
+        add(['阅览室快问', 'Quick Ask'], quickAskSpec(createQuickAskDraft(a)), quickAskSpec(createQuickAskDraft(b)));
     }
     // Something this summary has no name for must not read as "no difference".
     if (out.length === 0 && stable(older) !== stable(current)) out.push(zh ? '其他设置' : 'other settings');

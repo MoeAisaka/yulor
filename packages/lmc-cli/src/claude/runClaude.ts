@@ -623,6 +623,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         saveLastKnownGoodMcpSnapshot(session.sessionId, marketplaceBundle);
         lkgSnapshotSaved = true;
     };
+    const isQuickAskSession = Boolean(
+        ((session.getMetadata() as Record<string, unknown> | null | undefined)?.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask'
+        || marketplaceBundle?.quickAskOnly === true,
+    );
     let sharedPolicyRuntime = null as Awaited<ReturnType<typeof startSharedAccountPolicyRuntime>> | null;
     const sharedAuthTokenGetter = sharedRuntime
         ? () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : sharedRuntime.token)
@@ -633,6 +637,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 accountId: policyAccountId,
                 accountUsername: sharedRuntime?.accountUsername,
                 marketplaceBundle,
+                quickAskOnly: isQuickAskSession,
                 getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
@@ -651,6 +656,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 accountId: policyAccountId,
                 accountUsername: sharedRuntime?.accountUsername,
                 marketplaceBundle,
+                quickAskOnly: isQuickAskSession,
                 getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
@@ -928,7 +934,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         })
         : null;
     let nudgeSessionMissionLoop: (() => void) | undefined;
-    const dynamicMission: DynamicSessionMissionController | null = !missionBirth && marketplaceBundle?.groupSafeOnly !== true
+    const dynamicMission: DynamicSessionMissionController | null = !missionBirth && marketplaceBundle?.groupSafeOnly !== true && !isQuickAskSession
         ? createDynamicSessionMissionController({
             engine: 'claude',
             machineId,
@@ -955,6 +961,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         actorRole: effectiveIsolatedSharedAccount ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+        isQuickAsk: isQuickAskSession,
         getPermissionMode: () => currentPermissionMode,
         ...(liveMissionRuntime ? {
             missionPort: liveMissionRuntime.missionPort,

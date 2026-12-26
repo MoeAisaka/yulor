@@ -102,7 +102,30 @@ describe('executive lounge permission', () => {
             await save(member);
             expect(saved.at(-1).executiveBriefing).toBe(true);
             expect(member.root.findAll((node: any) => node.props.testID === 'member-policy-team-liaison')).toHaveLength(0);
+
+            // Each module on its own, for members and co-admins alike, and saved only when changed.
+            const toggle = (tree: any, id: string) => tree.root.findAll((node: any) => node.props.testID === `member-policy-${id}` && typeof node.props.onPress === 'function');
+            for (const field of ['briefingsAdmin', 'resourceHubAdmin']) expect(field in saved.at(-1)).toBe(false);
+            await act(async () => { toggle(member, 'resource-hub-admin')[0].props.onPress(); });
+            await save(member);
+            expect(saved.at(-1)).toMatchObject({ resourceHubAdmin: true });
+            expect('briefingsAdmin' in saved.at(-1)).toBe(false);
+            await save(member);
+            expect('resourceHubAdmin' in saved.at(-1)).toBe(false);
             await act(async () => { member.unmount(); });
+            const deputy = await open('co_admin');
+            for (const id of ['briefings-admin', 'resource-hub-admin']) {
+                expect(toggle(deputy, id)[0].props.accessibilityState).toEqual({ checked: false });
+                await act(async () => { toggle(deputy, id)[0].props.onPress(); });
+            }
+            await save(deputy);
+            expect(saved.at(-1)).toMatchObject({ briefingsAdmin: true, resourceHubAdmin: true });
+            // Running the Reading Room does not make it the page after sign-in.
+            expect('executiveBriefing' in saved.at(-1)).toBe(false);
+            await act(async () => { toggle(deputy, 'briefings-admin')[0].props.onPress(); });
+            await save(deputy);
+            expect(saved.at(-1).briefingsAdmin).toBe(false);
+            await act(async () => { deputy.unmount(); });
 
             // Team liaison: on by default, offered only where the server has it, saved only when changed.
             const liaison = (tree: any) => tree.root.findAll((node: any) => node.props.testID === 'member-policy-team-liaison' && typeof node.props.onPress === 'function');
@@ -116,7 +139,7 @@ describe('executive lounge permission', () => {
             expect(saved.at(-1).teamLiaison).toEqual({ enabled: false });
             await act(async () => { colleague.unmount(); });
             const admin = await open('admin');
-            expect(find(admin)).toHaveLength(0);
+            expect([find(admin), toggle(admin, 'briefings-admin'), toggle(admin, 'resource-hub-admin')].map((found) => found.length)).toEqual([0, 0, 0]);
             await act(async () => { admin.unmount(); });
         } finally {
             vi.unstubAllGlobals();

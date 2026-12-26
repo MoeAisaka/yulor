@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { db } from '@/storage/db';
 import { getPublicUrl } from '@/storage/files';
@@ -21,12 +21,14 @@ import { registerCommandRoutes } from './access/commandRoutes';
 import { buildMemberCloudNodeLabelMap, createAndDispatchSharedWorkerRun, filterListableSharedMachineIds, registerDeviceRunRoutes, resolveClusterMachineEngines, resumeSharedWorkerRun } from './access/deviceRuns';
 import { collectRegisteredAgentHostTargets, resolveAllowedPersonalPrivateIps } from './access/forbiddenAgentHosts';
 import { clusterStore } from './access/clusterStore';
-import { resolveAccountClusterPoolAccess } from './access/clusterPools';
+import { clusterPoolLoadOpts, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess } from './access/clusterPools';
+import { createClusterRun } from './access/clusterDispatch';
+import { loadClusterNodes, resolveClusterAllowedEngines } from './access/clusterRuntime';
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
 import { notifyAccountAccessChanged, notifyInboxChanged, notifyLiaisonChanged, notifySpecialistsChanged } from './access/sessionNotifications';
-import { memberPolicyStore } from './access/memberPolicies';
+import { assertModelSelectionAllowed, memberPolicyStore, resolveEffectiveMemberPolicy } from './access/memberPolicies';
 import { isUserActive } from '@/app/push/focusTracker';
 import { setSessionDingtalkNotifier, type SessionDingtalkNotifier } from '@/app/push/pushDispatch';
 import { prismaWebPushRepo } from '@/app/push/webPushRepo';
@@ -80,6 +82,7 @@ import { createDingtalkService } from './access/dingtalk/service';
 import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
 import { registerDingtalkForwardRoutes } from './access/dingtalk/forwardRoutes';
 import { isNativeResourceHubEnabled, isResourceHubConfigured } from './resourceHub/config';
+import { extractReadableTextFromHtml, readNativeHtmlAsset } from './resourceHub/nativeHtmlAssets';
 import { nativeResourceHubStore } from './resourceHub/nativeStore';
 import { registerResourceHubRoutes } from './resourceHub/routes';
 import { registerLiaisonAndExecutiveRoutes } from './liaison/routes';
@@ -835,6 +838,14 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         loadAccountRole: loadHostAccount,
         isExecutiveBriefingEnabled: (accountId: string) => memberPolicyStore.getExecutiveBriefing(accountId),
+        isBriefingsAdmin: (accountId: string) => memberPolicyStore.getBriefingsAdmin(accountId),
+        listQuickAskMcpHints: async (viewer) => {
+            const [audienceCtx, identity] = await Promise.all([
+                loadAccountAudienceContext(viewer.accountId).catch(() => null),
+                loadMarketplaceAccountIdentity(viewer.accountId).catch(() => null),
+            ]);
+            return marketplaceStore.listQuickAskMcpHints(viewer.accountId, viewer.role, audienceCtx, identity);
+        },
         listMemberNames: async () => {
             const rows = await db.account.findMany({ where: { enabled: true }, select: { id: true, username: true } });
             const map: Record<string, string> = {};
@@ -864,7 +875,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 const full = [row.firstName, row.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
                 memberNames[row.id] = memberPolicyStore.getAdminNote(row.id)?.trim() || full || row.username?.trim() || row.id.slice(0, 8);
             }
-            return nativeResourceHubStore.buildExecutiveResourceDeck(viewer, memberNames);
+            return nativeResourceHubStore.buildExecutiveResourceDeck({
+                ...viewer,
+                isResourceHubAdmin: viewer.role === 'admin' || memberPolicyStore.getResourceHubAdmin(viewer.accountId),
+            }, memberNames);
         },
         resolveLinkedResources: async (resourceIds, viewer) => {
             if (!isNativeResourceHubEnabled() || resourceIds.length === 0) return [];
@@ -874,15 +888,197 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 const full = [row.firstName, row.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
                 memberNames[row.id] = memberPolicyStore.getAdminNote(row.id)?.trim() || full || row.username?.trim() || row.id.slice(0, 8);
             }
+            const effectiveViewer = {
+                ...viewer,
+                isResourceHubAdmin: viewer.role === 'admin' || memberPolicyStore.getResourceHubAdmin(viewer.accountId),
+            };
             const visible: import('./resourceHub/nativeStore').ClientNativeResource[] = [];
             for (const rid of resourceIds) {
-                const found = nativeResourceHubStore.getResourceForViewer(rid, viewer, {
+                const found = nativeResourceHubStore.getResourceForViewer(rid, effectiveViewer, {
                     memberNames,
                     includeDetailLists: false,
                 });
                 if (found) visible.push(found.client);
             }
             return visible;
+        },
+        readResourceExcerpt: async (resourceId, viewer) => {
+            if (!isNativeResourceHubEnabled()) return null;
+            const rows = await db.account.findMany({ where: { enabled: true }, select: { id: true, username: true, firstName: true, lastName: true } });
+            const memberNames: Record<string, string> = {};
+            for (const row of rows) {
+                const full = [row.firstName, row.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+                memberNames[row.id] = memberPolicyStore.getAdminNote(row.id)?.trim() || full || row.username?.trim() || row.id.slice(0, 8);
+            }
+            const found = nativeResourceHubStore.getResourceForViewer(resourceId, {
+                ...viewer,
+                isResourceHubAdmin: viewer.role === 'admin' || memberPolicyStore.getResourceHubAdmin(viewer.accountId),
+            }, {
+                memberNames,
+                includeDetailLists: false,
+            });
+            if (!found) return null;
+            let textExcerpt = '';
+            let truncated = false;
+            if (found.record.hosted && found.record.assetFile) {
+                const bytes = readNativeHtmlAsset(found.record.assetFile);
+                if (bytes) {
+                    const extracted = extractReadableTextFromHtml(bytes, 4_000);
+                    textExcerpt = extracted.text;
+                    truncated = extracted.truncated;
+                }
+            }
+            return { resource: found.client, textExcerpt, truncated };
+        },
+        quickAskSession: {
+            warm: async ({ accountId, role, engine: requestedEngine, forceNew }) => {
+                const allowedEngines = await resolveClusterAllowedEngines(accountId);
+                if (allowedEngines.length === 0) {
+                    return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
+                }
+                const policy = resolveEffectiveMemberPolicy(accountId, role);
+                const workerOnly = role === 'admin' ? new Set<string>() : new Set(policy.modelPolicy.workerOnlyEngines ?? []);
+                const poolAccess = await resolveAccountClusterPoolAccess(accountId, role);
+                let nodes = (await loadClusterNodes(clusterPoolLoadOpts(poolAccess)))
+                    .filter((n) => n.active && (n.ownerId !== accountId || role === 'admin'));
+                const canFallbackDefault = !poolAccess.unrestricted
+                    && !poolAccess.allowedPoolIds?.includes('default')
+                    && poolAllowsFallbackToDefault(poolAccess.primaryPoolId);
+                if (nodes.length === 0 && role !== 'admin' && canFallbackDefault) {
+                    nodes = (await loadClusterNodes({ poolId: 'default' }))
+                        .filter((n) => n.active && n.ownerId !== accountId);
+                }
+                if (nodes.length === 0) {
+                    return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
+                }
+                const onlineNodeIds = new Set(nodes.map((n) => n.machineId));
+                const preferredOrder: Array<'agy' | 'claude' | 'codex'> = ['agy', 'claude', 'codex'];
+                const interactiveAllowed = preferredOrder.filter(
+                    (eng) => allowedEngines.includes(eng)
+                        && !workerOnly.has(eng)
+                        && nodes.some((n) => n.cliAvailability[eng] === true),
+                );
+                const chosenEngine = requestedEngine && interactiveAllowed.includes(requestedEngine)
+                    ? requestedEngine
+                    : interactiveAllowed[0];
+                if (!chosenEngine) {
+                    return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
+                }
+
+                // Try instant reuse of an already-active lightweight Quick Ask session on a healthy online node.
+                if (!forceNew) {
+                    const cutoff = new Date(Date.now() - 12 * 60 * 60 * 1000);
+                    const recentRuns = await db.lmcDeviceRun.findMany({
+                        where: {
+                            accountId,
+                            engine: chosenEngine,
+                            updatedAt: { gte: cutoff },
+                        },
+                        orderBy: { updatedAt: 'desc' },
+                        take: 20,
+                        select: { sessionId: true, machineId: true, engine: true },
+                    });
+                    const candidateIds = recentRuns
+                        .filter((r) => onlineNodeIds.has(r.machineId))
+                        .map((r) => r.sessionId);
+                    if (candidateIds.length > 0) {
+                        const liveSessions = await db.session.findMany({
+                            where: { id: { in: candidateIds }, accountId, active: true },
+                            select: { id: true, seq: true, metadata: true, dataEncryptionKey: true, updatedAt: true },
+                            orderBy: { updatedAt: 'desc' },
+                        });
+                        for (const s of liveSessions) {
+                            if (s.seq >= 40 || !s.dataEncryptionKey) continue;
+                            try {
+                                const meta = await db.$transaction((tx) => lmcAuth.withResourceKey(
+                                    tx,
+                                    { accountId, ownerKey: s.dataEncryptionKey!, keyMode: 'sealed' },
+                                    (key) => decryptResourceJson(key, s.metadata),
+                                )) as Record<string, unknown> | null;
+                                const qa = meta?.loungeQuickAsk as { mode?: unknown } | null | undefined;
+                                if (qa?.mode === 'quick_ask') {
+                                    const sl = meta?.sharedLaunch as { modelMode?: unknown; effortLevel?: unknown } | null | undefined;
+                                    return {
+                                        mode: 'cluster',
+                                        sessionId: s.id,
+                                        reused: true,
+                                        ready: true,
+                                        engine: chosenEngine,
+                                        modelMode: typeof sl?.modelMode === 'string' ? sl.modelMode : null,
+                                        effortLevel: typeof sl?.effortLevel === 'string' ? sl.effortLevel : null,
+                                    };
+                                }
+                            } catch {
+                                // Ignore unreadable metadata and keep scanning.
+                            }
+                        }
+                    }
+                }
+
+                // Pick lowest-latency authorized model + effort for fast Reading Room Q&A without violating member policy.
+                const canUse = (modelMode?: string, effortLevel?: string): boolean => {
+                    try {
+                        assertModelSelectionAllowed({
+                            role,
+                            policy,
+                            engine: chosenEngine,
+                            modelMode: modelMode ?? null,
+                            effortLevel: effortLevel ?? null,
+                            fastMode: null,
+                            sessionRole: 'interactive',
+                        });
+                        return true;
+                    } catch {
+                        return false;
+                    }
+                };
+                const workerOnlyModels = new Set(
+                    role === 'admin' ? [] : (policy.modelPolicy.workerOnlyModels?.[chosenEngine] ?? []),
+                );
+                const allowedEngineModels = (policy.modelPolicy.allowedModels?.[chosenEngine] ?? [])
+                    .filter((m) => m && !workerOnlyModels.has(m));
+                const fastCandidates: Array<{ modelMode?: string; effortLevel?: string }> = chosenEngine === 'agy'
+                    ? [
+                        { modelMode: 'gemini-4-neon', effortLevel: 'low' },
+                        { effortLevel: 'low' },
+                        { modelMode: 'gemini-4-neon', effortLevel: 'medium' },
+                        {},
+                    ]
+                    : [
+                        { effortLevel: 'low' },
+                        {},
+                    ];
+                for (const m of allowedEngineModels) {
+                    fastCandidates.push({ modelMode: m, effortLevel: 'low' }, { modelMode: m });
+                }
+                const chosenProfile = fastCandidates.find((c) => canUse(c.modelMode, c.effortLevel));
+                if (!chosenProfile) {
+                    return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
+                }
+
+                const created = await createClusterRun({
+                    actor: { userId: accountId, role },
+                    sessionRole: 'interactive',
+                    request: {
+                        requestId: randomUUID(),
+                        engine: chosenEngine,
+                        title: 'Yulor 阅览室 · 快问',
+                        project: 'default',
+                        ...(chosenProfile.modelMode ? { modelMode: chosenProfile.modelMode } : {}),
+                        ...(chosenProfile.effortLevel ? { effortLevel: chosenProfile.effortLevel } : {}),
+                    },
+                    quickAskContext: { mode: 'quick_ask' },
+                });
+                return {
+                    mode: 'cluster',
+                    sessionId: created.sessionId,
+                    reused: false,
+                    ready: true,
+                    engine: chosenEngine,
+                    modelMode: chosenProfile.modelMode ?? null,
+                    effortLevel: chosenProfile.effortLevel ?? null,
+                };
+            },
         },
         dingtalkDm: {
             isAvailable: () => {
@@ -1714,9 +1910,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 approvalPending,
                 displayName: adminNote || fullName || acct.username?.trim() || acct.id.slice(0, 8),
                 executiveBriefing: role === 'admin' || memberPolicyStore.getExecutiveBriefing(acct.id),
+                resourceHubAdmin: role === 'admin' || memberPolicyStore.getResourceHubAdmin(acct.id),
                 tokenKind,
                 sessionId,
                 isGroupBot: scope?.botMode === 'group',
+                isQuickAsk: scope?.quickAsk === true,
             };
         },
         loadAccountIdentity: loadMarketplaceAccountIdentity,
@@ -1740,6 +1938,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     department: depts?.get(row.id)?.topDeptName ?? null,
                     role: r,
                     executiveBriefing: r === 'admin' || memberPolicyStore.getExecutiveBriefing(row.id),
+                    resourceHubAdmin: r === 'admin' || memberPolicyStore.getResourceHubAdmin(row.id),
                 };
             });
         },

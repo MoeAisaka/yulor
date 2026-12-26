@@ -111,6 +111,10 @@ export interface MarketplaceMcpSpec {
     serverRelay?: boolean;
     /** Same limits: the one certificate to trust, as a SHA-256 fingerprint. */
     tlsPinSha256?: string;
+    /** Remote team items: Quick Ask chats in the Reading Room may call it. */
+    quickAskAllowed?: boolean;
+    /** What those chats call it while they wait; its name when missing. */
+    quickAskWaitLabel?: string;
     serverName: string;
     transport: McpTransport;
     url?: string;

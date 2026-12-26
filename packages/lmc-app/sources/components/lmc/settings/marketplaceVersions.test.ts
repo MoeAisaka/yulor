@@ -101,6 +101,10 @@ describe('what an edit sends', () => {
     });
 
     it('keeps the identifiers and everything the form does not show', () => {
+        const asked = { ...tickets, mcp: { ...tickets.mcp!, quickAskAllowed: true, quickAskWaitLabel: 'BI Engine' } };
+        expect(edit(asked, { url: 'https://b.example' }).mcp).toMatchObject({ quickAskAllowed: true, quickAskWaitLabel: 'BI Engine' });
+        // A local command has no such setting.
+        expect(edit(asked, { transport: 'stdio', command: 'npx' }).mcp).not.toHaveProperty('quickAskAllowed');
         expect(edit(tickets, { url: 'https://b.example' }).mcp).toMatchObject({ serverName: 'tickets', requiredHostTags: ['lan'] });
         expect(edit(item({ skill: { slug: 's', content: 'a', tags: ['t'] } }), { content: 'b' })).toEqual({ skill: { slug: 's', content: 'b', tags: ['t'] } });
         const workflow = item({ kind: 'workflow', workflow: { slug: 'w', slashCommand: 'go', content: 'Do {{topic}} {{gone}}', requiredMcps: ['m'], requiredSkills: [], inputs: [
@@ -128,6 +132,7 @@ describe('how versions differ', () => {
         expect(describeVersionChanges({ ...base, skill: { slug: 's', content: 'one\ntwo\nthree\n' } }, base, false)).toEqual(['text +1 −0 lines']);
         const connection = (patch: Partial<MarketplaceMcpSpec>): MarketplaceVersionSnapshot => ({ name: 'A', description: 'B', category: 'custom', mcp: { ...mcp, ...patch } });
         expect(describeVersionChanges(connection({ url: 'https://old.example', headers: { Authorization: '' } }), connection({}), false)).toEqual(['address', 'headers']);
+        expect(describeVersionChanges(connection({ quickAskAllowed: true } as any), connection({}), false)).toEqual(['Quick Ask']);
         expect(describeVersionChanges(connection({ requiredHostTags: ['other'] } as any), connection({}), false)).toEqual(['other settings']);
     });
 

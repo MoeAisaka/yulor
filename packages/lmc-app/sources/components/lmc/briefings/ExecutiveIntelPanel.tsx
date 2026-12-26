@@ -240,7 +240,7 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
                 <View testID="intel-results" {...webData({ busy: searching ? 'true' : 'false' })} style={{ gap: 28, opacity: searching ? 0.55 : 1 }}>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                         <Text accessibilityLiveRegion="polite" style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{t('lmc.intel.results', { count: total })}</Text>
-                        <LoungeButton testID="intel-ask" kind="outline" size={36} icon="sparkles-outline" label={t('lmc.intel.ask')} busy={pending === 'intel'} disabled={searching || (pending !== null && pending !== 'intel')} onPress={() => void ask(composeIntelAsk(result?.query ?? topic, shown), 'intel', { displayQuestion: intelQuestion(result?.query ?? topic) })} />
+                        <LoungeButton testID="intel-ask" kind="outline" size={36} icon="sparkles-outline" label={t('lmc.intel.ask')} busy={pending === 'intel'} disabled={searching || (pending !== null && pending !== 'intel')} onPress={() => void ask(composeIntelAsk(result?.query ?? topic, shown), 'intel', { displayQuestion: intelQuestion(result?.query ?? topic), complete: true })} />
                     </View>
                     {shown.map((group) => (
                         <View key={group.source} testID={`intel-group-${group.source}`} style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 32 : 6, borderTopWidth: 1, borderTopColor: c.line, paddingTop: 16 }}>

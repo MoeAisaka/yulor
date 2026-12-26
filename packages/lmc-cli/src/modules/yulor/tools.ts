@@ -3261,20 +3261,133 @@ export async function runExecutiveIntelSearch(
 const MAX_RESOURCE_HUB_HTML_BYTES = 10 * 1024 * 1024;
 const SAFE_HTML_EXT_RE = /\.html?$/i;
 
+function readValidatedLocalHtmlFile(
+    rawPath: string,
+    port: YulorToolPort,
+): { ok: true; filename: string; bytes: Buffer } | { ok: false; error: string } {
+    if (!isAbsolute(rawPath)) {
+        return { ok: false, error: 'file_path must be an absolute path to a local .html/.htm file.' };
+    }
+    const resolvedPath = resolvePath(rawPath);
+    const filename = resolvedPath.split(/[\\/]/).pop() ?? '';
+    if (!SAFE_HTML_EXT_RE.test(filename) || filename.length > 155) {
+        return { ok: false, error: 'Only single-file .html / .htm reports (filename <= 155 chars) are supported.' };
+    }
+    let sharedAllowedRoots: string[] | null = null;
+    if (port.isSharedRuntime) {
+        sharedAllowedRoots = resolveSharedWorkshopAllowedRoots();
+        if (sharedAllowedRoots.length === 0) {
+            return {
+                ok: false,
+                error: 'Shared-runtime sessions require an isolated member workspace root to upload HTML reports.',
+            };
+        }
+        const rawRoots = [
+            process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
+            process.env.LMC_SHARED_USER_ROOT?.trim(),
+        ]
+            .filter((v): v is string => Boolean(v))
+            .map((p) => resolvePath(p));
+        const allLexicalRoots = [...new Set([...rawRoots, ...sharedAllowedRoots])];
+        if (!allLexicalRoots.some((root) => isPathInsideRoot(resolvedPath, root))) {
+            return {
+                ok: false,
+                error: 'Shared-runtime sessions may only upload existing regular HTML files inside their isolated member workspace.',
+            };
+        }
+    }
+    let realFilePath: string;
+    try {
+        const preStat = lstatSync(resolvedPath);
+        if (!preStat.isFile() && !preStat.isSymbolicLink()) {
+            return {
+                ok: false,
+                error: port.isSharedRuntime
+                    ? 'Shared-runtime sessions may only upload existing regular HTML files inside their isolated member workspace.'
+                    : 'file_path must point to a regular HTML file (not a directory, FIFO, socket, or special device).',
+            };
+        }
+        realFilePath = realpathSync(resolvedPath);
+        if (sharedAllowedRoots && !sharedAllowedRoots.some((root) => isPathInsideRoot(realFilePath, root))) {
+            return {
+                ok: false,
+                error: 'Shared-runtime sessions may only upload existing regular HTML files inside their isolated member workspace.',
+            };
+        }
+        const realStat = lstatSync(realFilePath);
+        if (!realStat.isFile()) {
+            return {
+                ok: false,
+                error: 'file_path must point to a regular HTML file (not a directory, FIFO, socket, or special device).',
+            };
+        }
+    } catch (fsErr) {
+        if (sharedAllowedRoots) {
+            return {
+                ok: false,
+                error: 'Shared-runtime sessions may only upload existing regular HTML files inside their isolated member workspace.',
+            };
+        }
+        return { ok: false, error: `Failed to inspect HTML file: ${fsErr instanceof Error ? fsErr.message : String(fsErr)}` };
+    }
+    let bytes: Buffer;
+    let fd: number | null = null;
+    try {
+        const flags = fsConstants.O_RDONLY
+            | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+            | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
+        fd = openSync(realFilePath, flags);
+        const st = fstatSync(fd);
+        if (!st.isFile()) {
+            return { ok: false, error: 'file_path must point to a regular HTML file (not a directory, symlink, FIFO, or special device).' };
+        }
+        if (st.size <= 0) {
+            return { ok: false, error: 'HTML report file is empty.' };
+        }
+        if (st.size > MAX_RESOURCE_HUB_HTML_BYTES) {
+            return { ok: false, error: `HTML report exceeds the ${MAX_RESOURCE_HUB_HTML_BYTES / (1024 * 1024)} MiB limit.` };
+        }
+        bytes = readFileSync(fd);
+    } catch (fsErr) {
+        return { ok: false, error: `Failed to read HTML file: ${fsErr instanceof Error ? fsErr.message : String(fsErr)}` };
+    } finally {
+        if (fd !== null) {
+            try { closeSync(fd); } catch { /* ignore */ }
+        }
+    }
+    try {
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+        return { ok: false, error: 'HTML file must be valid UTF-8.' };
+    }
+    return { ok: true, filename, bytes };
+}
+
 export async function runResourceHubSync(
     port: YulorToolPort,
     args: {
-        action: 'search' | 'read' | 'list_bindings' | 'auto_sync_html';
+        action: 'search' | 'read' | 'list_categories' | 'create_link' | 'create_hosted_html' | 'update_resource' | 'list_bindings' | 'auto_sync_html';
         query?: string;
         project?: string;
         type?: string;
         limit?: number;
         resource_id?: string;
+        expected_revision?: string;
         publication_id?: string;
+        url?: string;
         file_path?: string;
         stage?: 'final' | 'draft' | 'preview';
         name?: string;
         description?: string;
+        background?: string;
+        conclusion?: string;
+        read_scope?: string;
+        download_scope?: string;
+        lan_only?: 'unset' | '是' | '否';
+        account_required?: 'unset' | '是' | '否';
+        topic_id?: string;
+        submitted_to_executive?: boolean;
+        auto_sync_enabled?: boolean;
     },
 ): Promise<YulorToolResponse> {
     if (!port.marketplaceRequest) {
@@ -3283,6 +3396,9 @@ export async function runResourceHubSync(
     if (!port.sessionId) {
         return { isError: true, text: 'resource_hub_sync requires an active session context.' };
     }
+    const mapAccessFlag = (v?: 'unset' | '是' | '否'): '' | '是' | '否' | undefined => (
+        v === undefined ? undefined : (v === 'unset' ? '' : v)
+    );
     try {
         if (args.action === 'search') {
             const params = new URLSearchParams();
@@ -3307,6 +3423,122 @@ export async function runResourceHubSync(
             );
             return { isError: false, text: compactJson(res) };
         }
+        if (args.action === 'list_categories') {
+            const res = await port.marketplaceRequest('GET', '/v1/lmc/resource-hub/taxonomy');
+            return { isError: false, text: compactJson(res) };
+        }
+        if (args.action === 'create_link') {
+            const name = args.name?.trim() ?? '';
+            const project = args.project?.trim() ?? '';
+            const type = args.type?.trim() ?? '';
+            const url = args.url?.trim() ?? '';
+            if (!name || !project || !type || !url) {
+                return { isError: true, text: 'create_link requires name, project, type, and url (call list_categories first to see allowed project/type values).' };
+            }
+            const res = await port.marketplaceRequest('POST', '/v1/lmc/resource-hub/agent/create', {
+                sessionId: port.sessionId,
+                kind: 'link',
+                name: name.slice(0, 60),
+                project: project.slice(0, 40),
+                type: type.slice(0, 40),
+                url: url.slice(0, 2048),
+                description: (args.description ?? '').trim().slice(0, 250),
+                ...(args.background?.trim() ? { background: args.background.trim().slice(0, 600) } : {}),
+                ...(args.conclusion?.trim() ? { conclusion: args.conclusion.trim().slice(0, 600) } : {}),
+                ...(args.read_scope?.trim() ? { readScope: args.read_scope.trim().slice(0, 60) } : {}),
+                ...(args.download_scope?.trim() ? { downloadScope: args.download_scope.trim().slice(0, 60) } : {}),
+                ...(args.lan_only !== undefined ? { lanOnly: mapAccessFlag(args.lan_only) } : {}),
+                ...(args.account_required !== undefined ? { accountRequired: mapAccessFlag(args.account_required) } : {}),
+                ...(args.topic_id?.trim() ? { topicId: args.topic_id.trim().slice(0, 80) } : {}),
+                ...(args.submitted_to_executive !== undefined ? { submittedToExecutive: args.submitted_to_executive } : {}),
+            });
+            return { isError: false, text: compactJson(res) };
+        }
+        if (args.action === 'create_hosted_html') {
+            if (args.stage !== 'final') {
+                return { isError: true, text: 'create_hosted_html only publishes finalized reports (`stage="final"`). Drafts and previews are rejected.' };
+            }
+            const name = args.name?.trim() ?? '';
+            const project = args.project?.trim() ?? '';
+            const type = args.type?.trim() ?? '';
+            const rawPath = args.file_path?.trim() ?? '';
+            if (!name || !project || !type || !rawPath) {
+                return { isError: true, text: 'create_hosted_html requires name, project, type, file_path, and stage="final".' };
+            }
+            const file = readValidatedLocalHtmlFile(rawPath, port);
+            if (!file.ok) return { isError: true, text: file.error };
+            const res = await port.marketplaceRequest('POST', '/v1/lmc/resource-hub/agent/create', {
+                sessionId: port.sessionId,
+                kind: 'hosted_html',
+                name: name.slice(0, 60),
+                project: project.slice(0, 40),
+                type: type.slice(0, 40),
+                filename: file.filename,
+                htmlBase64: file.bytes.toString('base64'),
+                description: (args.description ?? '').trim().slice(0, 250),
+                ...(args.background?.trim() ? { background: args.background.trim().slice(0, 600) } : {}),
+                ...(args.conclusion?.trim() ? { conclusion: args.conclusion.trim().slice(0, 600) } : {}),
+                ...(args.read_scope?.trim() ? { readScope: args.read_scope.trim().slice(0, 60) } : {}),
+                ...(args.download_scope?.trim() ? { downloadScope: args.download_scope.trim().slice(0, 60) } : {}),
+                ...(args.lan_only !== undefined ? { lanOnly: mapAccessFlag(args.lan_only) } : {}),
+                ...(args.account_required !== undefined ? { accountRequired: mapAccessFlag(args.account_required) } : {}),
+                ...(args.topic_id?.trim() ? { topicId: args.topic_id.trim().slice(0, 80) } : {}),
+                ...(args.submitted_to_executive !== undefined ? { submittedToExecutive: args.submitted_to_executive } : {}),
+                ...(args.auto_sync_enabled !== undefined ? { autoSyncEnabled: args.auto_sync_enabled } : {}),
+            });
+            return { isError: false, text: compactJson(res) };
+        }
+        if (args.action === 'update_resource') {
+            const rid = args.resource_id?.trim() ?? '';
+            const expectedRevision = args.expected_revision?.trim() ?? '';
+            if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,79}$/.test(rid) || !expectedRevision) {
+                return { isError: true, text: 'update_resource requires valid resource_id and expected_revision (read the resource first to get its editRevision).' };
+            }
+            const unsupportedFields = [
+                args.read_scope !== undefined ? 'read_scope' : null,
+                args.download_scope !== undefined ? 'download_scope' : null,
+                args.topic_id !== undefined ? 'topic_id' : null,
+                args.submitted_to_executive !== undefined ? 'submitted_to_executive' : null,
+                args.auto_sync_enabled !== undefined ? 'auto_sync_enabled' : null,
+            ].filter((x): x is string => Boolean(x));
+            if (unsupportedFields.length > 0) {
+                return {
+                    isError: true,
+                    text: `update_resource does not modify ${unsupportedFields.join(', ')}; edit permissions, topics, executive submission, or auto-sync in Yulor Web.`,
+                };
+            }
+            let htmlFields: { filename: string; htmlBase64: string } | undefined;
+            if (args.file_path?.trim()) {
+                if (args.stage !== 'final') {
+                    return { isError: true, text: 'Replacing hosted HTML via update_resource requires stage="final".' };
+                }
+                const file = readValidatedLocalHtmlFile(args.file_path.trim(), port);
+                if (!file.ok) return { isError: true, text: file.error };
+                htmlFields = { filename: file.filename, htmlBase64: file.bytes.toString('base64') };
+            }
+            const patchPayload = {
+                ...(args.name?.trim() ? { name: args.name.trim().slice(0, 60) } : {}),
+                ...(args.project?.trim() ? { project: args.project.trim().slice(0, 40) } : {}),
+                ...(args.type?.trim() ? { type: args.type.trim().slice(0, 40) } : {}),
+                ...(args.description !== undefined ? { description: args.description.trim().slice(0, 250) } : {}),
+                ...(args.background !== undefined ? { background: args.background.trim().slice(0, 600) } : {}),
+                ...(args.conclusion !== undefined ? { conclusion: args.conclusion.trim().slice(0, 600) } : {}),
+                ...(args.url?.trim() ? { url: args.url.trim().slice(0, 2048) } : {}),
+                ...(args.lan_only !== undefined ? { lanOnly: mapAccessFlag(args.lan_only) } : {}),
+                ...(args.account_required !== undefined ? { accountRequired: mapAccessFlag(args.account_required) } : {}),
+                ...(htmlFields ?? {}),
+            };
+            if (Object.keys(patchPayload).length === 0) {
+                return { isError: true, text: 'update_resource requires at least one mutable field (name, project, type, description, background, conclusion, url, lan_only, account_required, or file_path).' };
+            }
+            const res = await port.marketplaceRequest('POST', '/v1/lmc/resource-hub/agent/update', {
+                sessionId: port.sessionId,
+                resourceId: rid,
+                expectedRevision,
+                ...patchPayload,
+            });
+            return { isError: false, text: compactJson(res) };
+        }
         if (args.action === 'list_bindings') {
             const res = await port.marketplaceRequest(
                 'GET',
@@ -3326,108 +3558,15 @@ export async function runResourceHubSync(
             if (!pubId || !rawPath) {
                 return { isError: true, text: 'auto_sync_html requires both publication_id and file_path.' };
             }
-            if (!isAbsolute(rawPath)) {
-                return { isError: true, text: 'file_path must be an absolute path to a local .html/.htm file.' };
-            }
-            const resolvedPath = resolvePath(rawPath);
-            const filename = resolvedPath.split(/[\\/]/).pop() ?? '';
-            if (!SAFE_HTML_EXT_RE.test(filename) || filename.length > 155) {
-                return { isError: true, text: 'Only single-file .html / .htm reports (filename <= 155 chars) are supported.' };
-            }
-            let sharedAllowedRoots: string[] | null = null;
-            if (port.isSharedRuntime) {
-                sharedAllowedRoots = resolveSharedWorkshopAllowedRoots();
-                if (sharedAllowedRoots.length === 0) {
-                    return {
-                        isError: true,
-                        text: 'Shared-runtime sessions require an isolated member workspace root to auto-sync HTML reports.',
-                    };
-                }
-                const rawRoots = [
-                    process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
-                    process.env.LMC_SHARED_USER_ROOT?.trim(),
-                ]
-                    .filter((v): v is string => Boolean(v))
-                    .map((p) => resolvePath(p));
-                const allLexicalRoots = [...new Set([...rawRoots, ...sharedAllowedRoots])];
-                if (!allLexicalRoots.some((root) => isPathInsideRoot(resolvedPath, root))) {
-                    return {
-                        isError: true,
-                        text: 'Shared-runtime sessions may only sync existing regular HTML files inside their isolated member workspace.',
-                    };
-                }
-            }
-            let realFilePath: string;
-            try {
-                const preStat = lstatSync(resolvedPath);
-                if (!preStat.isFile() && !preStat.isSymbolicLink()) {
-                    return {
-                        isError: true,
-                        text: port.isSharedRuntime
-                            ? 'Shared-runtime sessions may only sync existing regular HTML files inside their isolated member workspace.'
-                            : 'file_path must point to a regular HTML file (not a directory, FIFO, socket, or special device).',
-                    };
-                }
-                realFilePath = realpathSync(resolvedPath);
-                if (sharedAllowedRoots && !sharedAllowedRoots.some((root) => isPathInsideRoot(realFilePath, root))) {
-                    return {
-                        isError: true,
-                        text: 'Shared-runtime sessions may only sync existing regular HTML files inside their isolated member workspace.',
-                    };
-                }
-                const realStat = lstatSync(realFilePath);
-                if (!realStat.isFile()) {
-                    return {
-                        isError: true,
-                        text: 'file_path must point to a regular HTML file (not a directory, FIFO, socket, or special device).',
-                    };
-                }
-            } catch (fsErr) {
-                if (sharedAllowedRoots) {
-                    return {
-                        isError: true,
-                        text: 'Shared-runtime sessions may only sync existing regular HTML files inside their isolated member workspace.',
-                    };
-                }
-                return { isError: true, text: `Failed to inspect HTML file: ${fsErr instanceof Error ? fsErr.message : String(fsErr)}` };
-            }
-            let bytes: Buffer;
-            let fd: number | null = null;
-            try {
-                const flags = fsConstants.O_RDONLY
-                    | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
-                    | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
-                fd = openSync(realFilePath, flags);
-                const st = fstatSync(fd);
-                if (!st.isFile()) {
-                    return { isError: true, text: 'file_path must point to a regular HTML file (not a directory, symlink, FIFO, or special device).' };
-                }
-                if (st.size <= 0) {
-                    return { isError: true, text: 'HTML report file is empty.' };
-                }
-                if (st.size > MAX_RESOURCE_HUB_HTML_BYTES) {
-                    return { isError: true, text: `HTML report exceeds the ${MAX_RESOURCE_HUB_HTML_BYTES / (1024 * 1024)} MiB limit.` };
-                }
-                bytes = readFileSync(fd);
-            } catch (fsErr) {
-                return { isError: true, text: `Failed to read HTML file: ${fsErr instanceof Error ? fsErr.message : String(fsErr)}` };
-            } finally {
-                if (fd !== null) {
-                    try { closeSync(fd); } catch { /* ignore */ }
-                }
-            }
-            try {
-                new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-            } catch {
-                return { isError: true, text: 'HTML file must be valid UTF-8.' };
-            }
+            const file = readValidatedLocalHtmlFile(rawPath, port);
+            if (!file.ok) return { isError: true, text: file.error };
 
             const res = await port.marketplaceRequest('POST', '/v1/lmc/resource-hub/auto-sync-report', {
                 publicationId: pubId,
                 sessionId: port.sessionId,
                 stage: 'final',
-                filename,
-                htmlBase64: bytes.toString('base64'),
+                filename: file.filename,
+                htmlBase64: file.bytes.toString('base64'),
                 ...(args.name?.trim() ? { name: args.name.trim().slice(0, 60) } : {}),
                 ...(args.description !== undefined ? { description: args.description.trim().slice(0, 250) } : {}),
             });

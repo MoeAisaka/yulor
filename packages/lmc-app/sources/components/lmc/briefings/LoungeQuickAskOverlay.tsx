@@ -26,12 +26,13 @@ import { useDesktopPane } from '../desktopShell';
 import { usePopoverPresence, useVisualViewportBounds } from '../PopoverPresence';
 import { showToast } from '../Toast';
 import { TurnErrorCallout } from '../TurnErrorCallout';
+import { useBriefingsStore } from './briefingsStore';
 import { LoungeButton } from './loungeControls';
 import { installLoungeStyle } from './loungeMotion';
 import { Dot } from './LoungeSections';
 import { isWeb, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
 import { closeLoungeQuickAsk, markLoungeQuickAskUnsent, minimizeLoungeQuickAsk, restoreLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
-import { QUICK_ASK_SLOW_MS, quickAskRows, quickAskStatus, unansweredSince, type QuickAskRow, type QuickAskStatus } from './quickAskView';
+import { QUICK_ASK_SLOW_MS, quickAskRows, quickAskStatus, resolveRunningToolWait, turnMessages, unansweredSince, type QuickAskRow, type QuickAskStatus, type RunningToolWait } from './quickAskView';
 
 const DESKTOP = 768;
 const EXIT_MS = 200;
@@ -40,6 +41,10 @@ const NEAR_END = 56;
 const ABOVE = 40;
 /** Browser bars come and go within this; a keyboard is taller. */
 const KEYBOARD_MIN = 80;
+/** Seconds after which a wait is counted, and after which it is explained. */
+const COUNT_EXTERNAL = 5;
+const COUNT_OWN = 8;
+const EXPLAIN = 10;
 
 let holders = 0;
 /**
@@ -66,7 +71,7 @@ function useViewedSession(sessionId: string | null, pathname: string) {
 export const LoungeQuickAskOverlay = React.memo(function LoungeQuickAskOverlay({ lift = 0 }: { lift?: number }) {
     const focused = useIsFocused();
     const pathname = usePathname();
-    const { sessionId, open, minimized } = useLoungeQuickAskStore();
+    const { sessionId, open, minimized, turnId } = useLoungeQuickAskStore();
     useViewedSession(open && !minimized && /^\/(?:briefings|resources)(?:\/|$)/.test(pathname) ? sessionId : null, pathname);
     React.useLayoutEffect(installLoungeStyle, []);
     // What is on its way out still needs its chat.
@@ -76,7 +81,8 @@ export const LoungeQuickAskOverlay = React.memo(function LoungeQuickAskOverlay({
     const shown = sessionId ?? (mounted ? last.current : null);
     // A page under another one draws nothing: the one on top has its own.
     if (!focused || !shown) return null;
-    return <QuickAsk key={shown} sessionId={shown} open={open} minimized={minimized} lift={lift} />;
+    // A new question in the same chat starts with a card of its own.
+    return <QuickAsk key={`${shown}:${turnId}`} sessionId={shown} open={open} minimized={minimized} lift={lift} />;
 });
 
 function QuickAsk({ sessionId, open, minimized, lift }: { sessionId: string; open: boolean; minimized: boolean; lift: number }) {
@@ -91,7 +97,7 @@ function QuickAsk({ sessionId, open, minimized, lift }: { sessionId: string; ope
     const store = useLoungeQuickAskStore();
     const asked = React.useRef(store);
     if (store.sessionId === sessionId) asked.current = store;
-    const { displayQuestion, askedAt, unsent } = asked.current;
+    const { displayQuestion, askedAt, unsent, turn } = asked.current;
     const [draft, setDraft] = React.useState('');
     const card = usePopoverPresence(open && !minimized, EXIT_MS);
     const pill = usePopoverPresence(open && minimized, EXIT_MS);
@@ -102,8 +108,13 @@ function QuickAsk({ sessionId, open, minimized, lift }: { sessionId: string; ope
     // Again when a turn ends or the line comes back, so an answer never stops short.
     React.useEffect(() => { if (open) sync.onSessionVisible(sessionId); }, [sessionId, open, known, thinking, socket]);
 
-    const rows = React.useMemo(() => quickAskRows(messages, displayQuestion, hasMoreOlder), [messages, displayQuestion, hasMoreOlder]);
-    const unanswered = unansweredSince(messages, askedAt);
+    const { messages: own, whole } = React.useMemo(() => turnMessages(messages, turn), [messages, turn]);
+    const rows = React.useMemo(() => quickAskRows(own, displayQuestion, whole && hasMoreOlder), [own, displayQuestion, whole, hasMoreOlder]);
+    const unanswered = unansweredSince(own, askedAt);
+    const hints = useBriefingsStore((state) => state.overview?.quickAskMcpHints);
+    const running = React.useMemo(() => resolveRunningToolWait(own, hints), [own, hints]);
+    // A chat that is gone finishes nothing.
+    const wait = session?.active === false ? null : running;
     const [, recheck] = React.useState(0);
     React.useEffect(() => {
         if (unanswered === null || thinking) return;
@@ -114,10 +125,9 @@ function QuickAsk({ sessionId, open, minimized, lift }: { sessionId: string; ope
     }, [unanswered, thinking]);
     const status = quickAskStatus({
         waitingForPerson: Object.keys(session?.agentState?.requests ?? {}).length > 0 || questions.length > 0,
-        thinking, unsent: unsent !== null, unanswered, answered: rows.at(-1)?.kind === 'answer', now: Date.now(),
+        thinking, toolRunning: wait !== null, unsent: unsent !== null, unanswered, answered: rows.at(-1)?.kind === 'answer', now: Date.now(),
     });
-    const newest = messages[0];
-    const working = newest?.kind === 'tool-call' && newest.tool.state === 'running';
+    const waitLabel = status === 'thinking' ? wait?.waitLabel ?? null : null;
 
     const deep = () => { closeLoungeQuickAsk(); navigateToSession(sessionId); };
     const restore = () => { setRestored(true); restoreLoungeQuickAsk(); };
@@ -136,7 +146,9 @@ function QuickAsk({ sessionId, open, minimized, lift }: { sessionId: string; ope
         if (unsent === null) return;
         markLoungeQuickAskUnsent(sessionId, null);
         try {
-            await sync.sendMessage(sessionId, unsent);
+            // Under the same id, so a message that did arrive is not there twice.
+            if (turn) await sync.sendMessage(sessionId, unsent, { clientMessageId: turn.anchorId, displayText: displayQuestion });
+            else await sync.sendMessage(sessionId, unsent);
         } catch {
             markLoungeQuickAskUnsent(sessionId, unsent);
         }
@@ -168,12 +180,12 @@ function QuickAsk({ sessionId, open, minimized, lift }: { sessionId: string; ope
                 <Card desktop={desktop} leaving={!open || minimized} width={desktop ? Math.min(460, width - 48) : undefined}
                     maxHeight={desktop ? Math.min(Math.round(height * 0.74), 640) : Math.round(Math.min(height * 0.82, keyboard ? view.height - 12 : height))}
                     bottomInset={desktop || keyboard ? 0 : insets.bottom} keyboard={keyboard}>
-                    <Header status={status} onDeep={deep} />
-                    <Stream rows={rows} sessionId={sessionId} status={status} working={working} unsent={unsent !== null} onDeep={deep} onResend={() => void resend()} onOption={(option) => void send(option.prompt ?? option.title)} />
+                    <Header status={status} waitLabel={waitLabel} onDeep={deep} />
+                    <Stream rows={rows} sessionId={sessionId} status={status} wait={wait} askedAt={askedAt} unsent={unsent !== null} onDeep={deep} onResend={() => void resend()} onOption={(option) => void send(option.prompt ?? option.title)} />
                     <Composer value={draft} onChange={setDraft} onSend={() => void send(draft)} onStop={thinking && rigCanAbort(session?.metadata) ? stop : null} autoFocus={restored && desktop} />
                 </Card>
             ) : null}
-            {pill.mounted ? <Pill status={status} leaving={!open || !minimized} right={edge} bottom={Math.max(edge, insets.bottom + 8) + lift} onPress={restore} /> : null}
+            {pill.mounted ? <Pill status={status} waitLabel={waitLabel} leaving={!open || !minimized} maxWidth={width - edge * 2} right={edge} bottom={Math.max(edge, insets.bottom + 8) + lift} onPress={restore} /> : null}
         </>
     );
 }
@@ -210,13 +222,15 @@ const STATUS_LABEL: Record<QuickAskStatus, 'lmc.quickAsk.thinking' | 'lmc.quickA
     thinking: 'lmc.quickAsk.thinking', done: 'lmc.quickAsk.answered', attention: 'lmc.quickAsk.needsYou', stuck: 'lmc.quickAsk.noReply',
 };
 
+const statusText = (status: QuickAskStatus, waitLabel: string | null) => (waitLabel ? t('lmc.quickAsk.waitingFor', { name: waitLabel }) : t(STATUS_LABEL[status]));
+
 function StatusMark({ status }: { status: QuickAskStatus }) {
     const c = useLoungePalette();
     return <Dot color={status === 'attention' ? amber(c.dark) : status === 'stuck' ? c.mute : status === 'thinking' ? c.accent : c.live} breathing={status === 'thinking'} />;
 }
 const amber = (dark: boolean) => (dark ? '#FBBF24' : '#B45309');
 
-function Header({ status, onDeep }: { status: QuickAskStatus; onDeep: () => void }) {
+function Header({ status, waitLabel, onDeep }: { status: QuickAskStatus; waitLabel: string | null; onDeep: () => void }) {
     const c = useLoungePalette();
     return (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 20, paddingRight: 10, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: c.line }}>
@@ -224,7 +238,7 @@ function Header({ status, onDeep }: { status: QuickAskStatus; onDeep: () => void
                 <Text accessibilityRole="header" numberOfLines={1} style={{ fontSize: 17, lineHeight: 24, color: c.ink, ...serif }}>{t('lmc.quickAsk.title')}</Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     <StatusMark status={status} />
-                    <Text testID="lounge-quick-ask-status" accessibilityLiveRegion="polite" numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, lineHeight: 18, color: c.mute }}>{t(STATUS_LABEL[status])}</Text>
+                    <Text testID="lounge-quick-ask-status" accessibilityLiveRegion="polite" numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, lineHeight: 18, color: c.mute }}>{statusText(status, waitLabel)}</Text>
                 </View>
             </View>
             <LoungeButton testID="lounge-quick-ask-deep" kind="primary" size={36} trail label={t('lmc.quickAsk.deep')} onPress={onDeep} style={{ paddingHorizontal: 14, marginRight: 4 }} />
@@ -244,8 +258,35 @@ function IconButton({ icon, label, testID, onPress }: { icon: keyof typeof Ionic
     );
 }
 
-function Stream({ rows, sessionId, status, working, unsent, onDeep, onResend, onOption }: {
-    rows: QuickAskRow[]; sessionId: string; status: QuickAskStatus; working: boolean; unsent: boolean; onDeep: () => void; onResend: () => void; onOption: (option: Option) => void;
+/** Counts by itself, so the answers above are not drawn again every second. */
+function Activity({ wait, askedAt }: { wait: RunningToolWait | null; askedAt: number }) {
+    const c = useLoungePalette();
+    const [, tick] = React.useState(0);
+    // Nothing ran before the question was asked, whatever the other computer's clock says.
+    const since = wait ? Math.max(wait.startedAt, askedAt) : null;
+    React.useEffect(() => {
+        if (since === null) return;
+        const timer = setInterval(() => tick((count) => count + 1), 1000);
+        return () => clearInterval(timer);
+    }, [since]);
+    const seconds = since === null ? 0 : Math.max(0, Math.floor((Date.now() - since) / 1000));
+    const name = wait?.waitLabel;
+    const label = !wait ? t('lmc.quickAsk.thinking')
+        : name ? (seconds >= COUNT_EXTERNAL ? t('lmc.quickAsk.waitingForSeconds', { name, seconds }) : t('lmc.quickAsk.waitingFor', { name }))
+            : seconds >= COUNT_OWN ? t('lmc.quickAsk.workingSeconds', { seconds }) : t('lmc.quickAsk.working');
+    return (
+        <View style={{ gap: 2 }}>
+            <View testID="lounge-quick-ask-activity" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Dot color={c.accent} breathing />
+                <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 20, color: c.mute, fontVariant: ['tabular-nums'] }}>{label}</Text>
+            </View>
+            {name && seconds >= EXPLAIN ? <Text testID="lounge-quick-ask-slow" style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{t('lmc.quickAsk.waitingLong')}</Text> : null}
+        </View>
+    );
+}
+
+function Stream({ rows, sessionId, status, wait, askedAt, unsent, onDeep, onResend, onOption }: {
+    rows: QuickAskRow[]; sessionId: string; status: QuickAskStatus; wait: RunningToolWait | null; askedAt: number; unsent: boolean; onDeep: () => void; onResend: () => void; onOption: (option: Option) => void;
 }) {
     const c = useLoungePalette();
     const scroll = React.useRef<ScrollView>(null);
@@ -274,12 +315,7 @@ function Stream({ rows, sessionId, status, working, unsent, onDeep, onResend, on
         <ScrollView ref={scroll} testID="lounge-quick-ask-stream" onScroll={onScroll} scrollEventThrottle={32} onContentSizeChange={follow} keyboardShouldPersistTaps="handled"
             style={[{ flexGrow: 0, flexShrink: 1, minHeight: 0 }, webStyle({ overscrollBehavior: 'contain' })]} contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 18, gap: 14, minHeight: 132 }}>
             {rows.map((row) => <Row key={row.id} row={row} sessionId={sessionId} onOption={choose} />)}
-            {status === 'thinking' ? (
-                <View testID="lounge-quick-ask-activity" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <Dot color={c.accent} breathing />
-                    <Text style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{t(working ? 'lmc.quickAsk.working' : 'lmc.quickAsk.thinking')}</Text>
-                </View>
-            ) : null}
+            {status === 'thinking' ? <Activity wait={wait} askedAt={askedAt} /> : null}
             {status === 'attention' ? (
                 <View testID="lounge-quick-ask-handoff" role="alert" style={{ borderRadius: 14, borderWidth: 1, borderColor: c.dark ? 'rgba(251,191,36,0.34)' : 'rgba(180,83,9,0.28)', backgroundColor: c.dark ? 'rgba(251,191,36,0.10)' : 'rgba(245,158,11,0.10)', padding: 14, gap: 12, alignItems: 'flex-start' }}>
                     <Text style={{ fontSize: 14, lineHeight: 22, color: amber(c.dark), ...Typography.default('semiBold') }}>{t('lmc.quickAsk.handoff')}</Text>
@@ -345,18 +381,18 @@ function RoundAction({ icon, label, testID, onPress, filled = false, disabled = 
     );
 }
 
-function Pill({ status, leaving, right, bottom, onPress }: { status: QuickAskStatus; leaving: boolean; right: number; bottom: number; onPress: () => void }) {
+function Pill({ status, waitLabel, leaving, maxWidth, right, bottom, onPress }: { status: QuickAskStatus; waitLabel: string | null; leaving: boolean; maxWidth: number; right: number; bottom: number; onPress: () => void }) {
     const c = useLoungePalette();
-    const label = `${t('lmc.quickAsk.title')} · ${t(status === 'done' ? 'lmc.quickAsk.viewAnswer' : STATUS_LABEL[status])}`;
+    const label = `${t('lmc.quickAsk.title')} · ${status === 'done' ? t('lmc.quickAsk.viewAnswer') : statusText(status, waitLabel)}`;
     return (
-        <View pointerEvents={leaving ? 'none' : 'box-none'} {...webData({ lmcLoungeQuick: leaving ? 'pill-leaving' : 'pill' })} style={{ position: 'absolute', right, bottom, zIndex: ABOVE }}>
+        <View pointerEvents={leaving ? 'none' : 'box-none'} {...webData({ lmcLoungeQuick: leaving ? 'pill-leaving' : 'pill' })} style={{ position: 'absolute', right, bottom, maxWidth, zIndex: ABOVE }}>
             <Pressable testID="lounge-quick-ask-pill" accessibilityRole="button" accessibilityLabel={`${t('lmc.quickAsk.restore')}, ${label}`} onPress={onPress} {...webData({ lmcLoungePress: 'true' })}
                 style={({ pressed }) => [
                     { height: 44, borderRadius: 22, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', gap: 9, borderWidth: 1, borderColor: c.line, backgroundColor: c.paper, opacity: pressed ? 0.8 : 1 },
                     webStyle({ boxShadow: c.dark ? '0 12px 32px rgba(0,0,0,.45)' : '0 1px 3px rgba(24,24,27,.08), 0 12px 32px rgba(24,24,27,.16)' }),
                 ]}>
                 <StatusMark status={status} />
-                <Text accessibilityLiveRegion="polite" numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{label}</Text>
+                <Text accessibilityLiveRegion="polite" numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{label}</Text>
             </Pressable>
         </View>
     );

@@ -192,7 +192,7 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
                     <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: Math.max(24, insets.bottom + 12), alignItems: 'center', paddingHorizontal: 16 }}>
                         <Appear motion="dock" style={{ width: '100%', maxWidth: 680 }}>
                             <AskCapsule testID="reader-ask-input" autoFocus busy={pending !== null} placeholder={zh ? `关于 ${number}，想了解什么？` : `What about ${number}?`} onAsk={async (question) => {
-                                const started = await ask(composeBriefingAsk(question, issue, zh, undefined, sharedKnowledge), 'reader', { displayQuestion: question });
+                                const started = await ask(composeBriefingAsk(question, issue, zh, undefined, sharedKnowledge), 'reader', { displayQuestion: question, issueId: issue.id, focusKind: 'issue' });
                                 if (started) setAsking(false);
                                 return started;
                             }} />
@@ -202,7 +202,7 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
             </View>
             <EvidenceDrawer open={listing && evidence.length > 0} items={evidence} roomy={roomy} onRead={(item) => setDocumentId(item.id)} onClose={closeList} />
             {/* One card at a time: over a document it floats with the document. */}
-            {openDocument ? <EvidenceReader item={openDocument} items={evidence} ask={ask} onTurn={(next) => setDocumentId(next.id)} onClose={() => setDocumentId(null)} /> : <LoungeQuickAskOverlay lift={asking && !roomy ? 76 : 0} />}
+            {openDocument ? <EvidenceReader item={openDocument} items={evidence} issueId={issue.id} ask={ask} onTurn={(next) => setDocumentId(next.id)} onClose={() => setDocumentId(null)} /> : <LoungeQuickAskOverlay lift={asking && !roomy ? 76 : 0} />}
         </View>
     );
 });

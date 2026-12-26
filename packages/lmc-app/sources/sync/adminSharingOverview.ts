@@ -24,8 +24,12 @@ export interface AdminSharingOverviewState {
     isCoAdmin: boolean;
     /** True when an admin granted this account Yulor Reading Room default landing. */
     executiveBriefing: boolean;
-    /** True when this account may open `/briefings` (admins or explicitly granted executives). */
+    /** True when this account may open `/briefings`: admins, granted executives and whoever runs the Reading Room. */
     canViewBriefings: boolean;
+    /** Runs the Reading Room. Does not change where sign-in leads. */
+    briefingsAdmin: boolean;
+    /** Runs the resource center. */
+    resourceHubAdmin: boolean;
     effectivePolicy: EffectiveMemberPolicy | null;
     /** True only while an admin has DingTalk sign-in switched on. */
     dingtalkLogin: boolean;
@@ -57,6 +61,8 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     isCoAdmin: false,
     executiveBriefing: false,
     canViewBriefings: false,
+    briefingsAdmin: false,
+    resourceHubAdmin: false,
     effectivePolicy: null,
     dingtalkLogin: false,
     dingtalkForward: false,
@@ -158,7 +164,9 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
         if (fetchedResources) lastFetchedAt = Date.now();
         const normalizedPolicy = normalizeEffectiveMemberPolicy(me.effectivePolicy ?? null);
         const executiveBriefing = normalizedPolicy?.executiveBriefing === true;
-        const canViewBriefings = me.role === 'admin' || executiveBriefing;
+        const briefingsAdmin = me.role === 'admin' || normalizedPolicy?.briefingsAdmin === true;
+        const resourceHubAdmin = me.role === 'admin' || normalizedPolicy?.resourceHubAdmin === true;
+        const canViewBriefings = executiveBriefing || briefingsAdmin;
         state = {
             loaded: true,
             accountId: me.id,
@@ -169,6 +177,8 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             isCoAdmin: me.role === 'co_admin',
             executiveBriefing,
             canViewBriefings,
+            briefingsAdmin,
+            resourceHubAdmin,
             effectivePolicy: normalizedPolicy,
             dingtalkLogin: meRes.capabilities?.dingtalkLogin === true,
             dingtalkForward: meRes.capabilities?.dingtalkForward === true,
@@ -310,6 +320,8 @@ export function useCurrentLmcAccount() {
         effectivePolicy: overview.effectivePolicy,
         executiveBriefing: overview.executiveBriefing,
         canViewBriefings: overview.canViewBriefings,
+        briefingsAdmin: overview.briefingsAdmin,
+        resourceHubAdmin: overview.resourceHubAdmin,
         dingtalkLogin: overview.dingtalkLogin,
         dingtalkForward: overview.dingtalkForward,
         canUseTeamLiaison: overview.canUseTeamLiaison,

@@ -1,32 +1,148 @@
 import * as React from 'react';
+import { randomUUID } from 'expo-crypto';
 import { useRouter } from 'expo-router';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { useNewSessionDraft } from '@/hooks/useNewSessionDraft';
 import { useStartSessionFromDraft } from '@/hooks/useStartSessionFromDraft';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { fetchBriefingQuickAskContext, warmBriefingQuickAsk, type BriefingQuickAskFocus } from '@/sync/apiBriefings';
 import { createClusterSession } from '@/sync/apiCluster';
 import { collectMachineChoices, findMachineChoice, resolveAgentMachine, resolveChoiceAgent } from '@/sync/machineChoices';
-import { useAllMachines, useSharedCluster } from '@/sync/storage';
+import { storage, useAllMachines, useSharedCluster } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { mergeDraftInput } from '@/utils/lmc/briefingsViewModel';
 import { isMachineOnline } from '@/utils/machineUtils';
-import { markLoungeQuickAskUnsent, openLoungeQuickAsk } from './loungeQuickAskStore';
+import { markLoungeQuickAskUnsent, noteLoungeQuickAskSent, openLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
+import { isZh } from './loungeTheme';
+import { QUICK_ASK_SLOW_MS, turnMessages, unansweredSince } from './quickAskView';
 
 const CLUSTER_ENGINE_PREFERENCE = ['agy', 'claude', 'codex'] as const;
+/** The server lets a Quick Ask chat grow no longer than this either. */
+const WARM_MAX_SEQ = 40;
+/** The server answers in a fraction of this; a question never waits longer for its evidence. */
+const CONTEXT_WAIT_MS = 3_000;
+const PREWARM_DELAY_MS = 600;
+/** How far this clock and the server's may be apart. */
+const CLOCK_SLACK_MS = 30_000;
+
 export type AskOptions = {
     /** The question as the person would put it, when `question` carries reference material as well. */
     displayQuestion?: string;
+    /** What it is about, so the server can put the evidence together. */
+    issueId?: string;
+    resourceId?: string;
+    focusKind?: BriefingQuickAskFocus;
+    /** `question` already holds all of its evidence, some of which the server would not find again. */
+    complete?: boolean;
+    /** Not in a chat that is already there. */
+    forceNew?: boolean;
 };
 type ClusterEngine = (typeof CLUSTER_ENGINE_PREFERENCE)[number];
 
+const messagesOf = (sessionId: string) => storage.getState().sessionMessages[sessionId]?.messages ?? [];
+
+/** Still at work, waiting for a person, or handed a question a moment ago that it has not picked up. */
+function occupied(sessionId: string): boolean {
+    const session = storage.getState().sessions[sessionId];
+    if (session?.thinking === true || Object.keys(session?.agentState?.requests ?? {}).length > 0) return true;
+    const { turn } = useLoungeQuickAskStore.getState();
+    return turn?.sessionId === sessionId && Date.now() - turn.askedAt < QUICK_ASK_SLOW_MS
+        && unansweredSince(turnMessages(messagesOf(sessionId), turn).messages, turn.askedAt) !== null;
+}
+const idle = (sessionId: string): boolean => storage.getState().sessions[sessionId]?.active === true && !occupied(sessionId);
+
+const refresh = () => sync.refreshSessions().catch(() => {});
+
+/** A cluster chat ready for a question, or `null` where the server has none to give. */
+async function acquireWarm(forceNew: boolean): Promise<string | null> {
+    const cached = useLoungeQuickAskStore.getState().warmSessionId;
+    if (!forceNew && cached && idle(cached) && storage.getState().sessions[cached].seq < WARM_MAX_SEQ) return cached;
+    let warm = await warmBriefingQuickAsk(forceNew ? { forceNew: true } : {});
+    if (warm.mode !== 'cluster' || !warm.sessionId) return null;
+    if (!storage.getState().sessions[warm.sessionId]) await refresh();
+    if (!forceNew && occupied(warm.sessionId)) {
+        warm = await warmBriefingQuickAsk({ forceNew: true });
+        if (warm.mode !== 'cluster' || !warm.sessionId) return null;
+        await refresh();
+    }
+    useLoungeQuickAskStore.setState({ warmSessionId: warm.sessionId });
+    return warm.sessionId;
+}
+
+let warming: Promise<string | null> | null = null;
+/** Gets a chat ready before anybody asks. Says nothing when it cannot. */
+export function warmQuickAsk(): Promise<string | null> {
+    if (warming) return warming;
+    const task = acquireWarm(false).catch(() => null).finally(() => { if (warming === task) warming = null; });
+    warming = task;
+    return task;
+}
+
+/** Once per visit, a moment after the page is there. */
+export function useBriefingQuickAskWarm(ready: boolean): void {
+    const cluster = useSharedCluster();
+    const on = ready && cluster?.enabled === true && cluster.onlineNodeCount > 0;
+    const done = React.useRef(false);
+    React.useEffect(() => {
+        if (!on || done.current) return;
+        const timer = setTimeout(() => { done.current = true; void warmQuickAsk(); }, PREWARM_DELAY_MS);
+        return () => clearTimeout(timer);
+    }, [on]);
+}
+
+/** The question with the server's evidence, or `null` on an older server, without access or when it takes too long. */
+async function serverPrompt(question: string, { issueId, resourceId, focusKind }: AskOptions): Promise<string | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const context = await Promise.race([
+            fetchBriefingQuickAskContext({ question, ...(issueId ? { issueId } : {}), ...(resourceId ? { resourceId } : {}), ...(focusKind ? { focusKind } : {}), lang: isZh() ? 'zh' : 'en' }),
+            new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CONTEXT_WAIT_MS); }),
+        ]);
+        // Asked about one document that the server could not read: what the page has says more.
+        if (!context || (resourceId && !context.sourcesUsed.includes('focused_resource'))) return null;
+        return context.prompt.trim() || null;
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** Puts the question on the card and sends it. The card keeps it when it does not leave. */
+function askOnCard(sessionId: string, displayQuestion: string, fresh: boolean): (prompt: Promise<string>) => Promise<void> {
+    const anchorId = randomUUID();
+    const before = fresh ? [] : messagesOf(sessionId);
+    openLoungeQuickAsk({
+        sessionId, displayQuestion,
+        turn: {
+            anchorId, ignoredMessageIds: before.map((message) => message.id),
+            // Whatever is loaded marks the end of the past; with nothing loaded, the clock does.
+            floorCreatedAt: fresh ? 0 : before.length > 0 ? Math.max(...before.map((message) => message.createdAt)) : Date.now() - CLOCK_SLACK_MS,
+        },
+    });
+    return async (prompt) => {
+        const text = await prompt;
+        noteLoungeQuickAskSent(anchorId, text);
+        try {
+            await sync.sendMessage(sessionId, text, { clientMessageId: anchorId, displayText: displayQuestion });
+        } catch {
+            // Another question may be on the card by now.
+            if (useLoungeQuickAskStore.getState().turn?.anchorId === anchorId) markLoungeQuickAskUnsent(sessionId, text);
+        }
+    };
+}
+
 /**
- * Starts a chat from a question with nothing to configure: the last computer used if it is on,
- * otherwise any own computer that is on, otherwise the account's shared compute cluster (so
- * executives on cluster-backed workspaces launch in one tap). If none is reachable, the question
- * waits on `/new`.
+ * Starts a chat from a question with nothing to configure.
  *
  * `floating` keeps the reader where they are and opens the Quick Ask card, so it needs
- * `LoungeQuickAskOverlay` on the same screen; `navigate` goes to the chat itself.
+ * `LoungeQuickAskOverlay` on the same screen. It asks the cluster first, whose Quick Ask chats are
+ * light and already running, also for someone with a computer of their own; without a cluster the
+ * own computer answers, in the chat of the last question if that is free. The server's evidence is
+ * put together meanwhile.
+ *
+ * `navigate` goes to the chat itself: the last computer used if it is on, otherwise any own computer
+ * that is on, otherwise the cluster. If nothing can take it, the question waits on `/new`.
  */
 export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'navigate' } = {}) {
     const router = useRouter();
@@ -41,7 +157,9 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
     const ask = React.useCallback(async (question: string, key: string, options?: AskOptions): Promise<boolean> => {
         const text = question.trim();
         if (!text || busy.current) return false;
-        const float = (sessionId: string) => openLoungeQuickAsk({ sessionId, displayQuestion: options?.displayQuestion?.trim() || text });
+        const floating = mode === 'floating';
+        const shown = options?.displayQuestion?.trim() || text;
+        const forceNew = options?.forceNew === true;
         busy.current = true;
         setPending(key);
         const draft = useNewSessionDraft.getState();
@@ -53,12 +171,30 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
             return false;
         };
         try {
+            const clusterOn = sharedCluster?.enabled === true && sharedCluster.onlineNodeCount > 0;
+            // On its way while a chat is found for it.
+            const prompt = floating && !options?.complete ? serverPrompt(shown, options ?? {}).then((found) => found ?? text) : Promise.resolve(text);
+            if (floating && clusterOn) {
+                // One that is being warmed up right now is for this question.
+                if (warming && !forceNew) await warming;
+                const sessionId = await acquireWarm(forceNew).catch(() => null);
+                if (sessionId) {
+                    await askOnCard(sessionId, shown, false)(prompt);
+                    return true;
+                }
+            }
             const choices = collectMachineChoices(machines);
             const preferred = findMachineChoice(choices, draft.selectedMachineId);
             const target = [...(preferred ? [preferred] : []), ...choices]
                 .map((choice) => ({ choice, machine: resolveAgentMachine(choice, resolveChoiceAgent(choice, draft.agentType)) }))
                 .find(({ machine }) => machine && isMachineOnline(machine));
             if (target?.machine) {
+                const ownKey = `${target.machine.id}:${resolveChoiceAgent(target.choice, draft.agentType)}`;
+                const own = useLoungeQuickAskStore.getState().ownWarm;
+                if (floating && !forceNew && own?.key === ownKey && idle(own.sessionId)) {
+                    await askOnCard(own.sessionId, shown, false)(prompt);
+                    return true;
+                }
                 if (target.choice !== preferred) {
                     draft.setMachineId(target.choice.id);
                     draft.setPath(target.machine.metadata?.defaultWorkspaceDir ?? null);
@@ -67,14 +203,27 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
                 draft.setSessionType('simple');
                 draft.setWorktreeKey(null);
                 draft.setAttachments([]);
-                draft.setInput(text);
-                if (!await (mode === 'floating' ? startSession({ skipNavigate: true, onSessionCreated: float }) : startSession())) return fallback();
+                let send: ReturnType<typeof askOnCard> | null = null;
+                // The card sends it itself, so the chat can start before the evidence is there.
+                draft.setInput(floating ? '' : text);
+                const started = await (floating
+                    ? startSession({
+                        skipNavigate: true,
+                        effortOverride: 'low',
+                        onSessionCreated: (sessionId) => {
+                            useLoungeQuickAskStore.setState({ ownWarm: { sessionId, key: ownKey } });
+                            send = askOnCard(sessionId, shown, true);
+                        },
+                    })
+                    : startSession());
+                if (!started) return fallback();
                 draft.setInput(before.input);
                 draft.setAttachments(before.attachments);
+                await (send as ReturnType<typeof askOnCard> | null)?.(prompt);
                 return true;
             }
             // Cluster-backed executive accounts have no owned machine: launch straight on an authorized cluster engine.
-            if (sharedCluster?.enabled && sharedCluster.onlineNodeCount > 0) {
+            if (clusterOn) {
                 const workerOnly = currentAccount.isAdmin
                     ? new Set<string>()
                     : new Set(currentAccount.effectivePolicy?.modelPolicy?.workerOnlyEngines ?? []);
@@ -97,18 +246,15 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
                         // Once the cluster session exists, open it directly and never fall back to /new
                         // (falling back would orphan the created session and risk duplicate sends).
                         await sync.refreshSessions().catch(() => {});
-                        if (mode === 'floating') float(created.sessionId);
-                        else navigateToSession(created.sessionId);
+                        if (floating) {
+                            await askOnCard(created.sessionId, shown, true)(prompt);
+                            return true;
+                        }
+                        navigateToSession(created.sessionId);
                         try {
                             await sync.sendMessage(created.sessionId, text);
                         } catch {
-                            // The card holds the question and offers to send it again.
-                            if (mode === 'floating') {
-                                markLoungeQuickAskUnsent(created.sessionId, text);
-                                return true;
-                            }
                             const { showToast } = await import('../Toast');
-                            const { isZh } = await import('./loungeTheme');
                             showToast(isZh() ? '会话已创建，首条消息发送超时，请在会话内重试' : 'Chat opened, but the first message timed out. Send it again here.', 'error');
                         }
                         return true;

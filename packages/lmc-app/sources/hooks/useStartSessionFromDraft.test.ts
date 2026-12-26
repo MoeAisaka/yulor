@@ -282,6 +282,25 @@ describe('useStartSessionFromDraft', () => {
             .toBeLessThan(mocks.sendMessage.mock.invocationCallOrder[0]);
     });
 
+    it('uses another effort for one session where the model offers it, and the usual one where it does not', async () => {
+        mocks.defaultOverrides = { codex: { modelMode: 'gpt-6-astra' } };
+        mocks.draft = createDraft({ modelMode: 'gpt-6-astra', effortLevel: 'high' });
+        const { startSession } = useStartSessionFromDraft();
+        // `medium` is all this model offers.
+        await startSession({ effortOverride: 'medium' });
+        expect(mocks.machineSpawnNewSession.mock.lastCall![0].effortLevel).toBe('medium');
+        expect(mocks.sessionSetAgentModes).toHaveBeenLastCalledWith('session-1', expect.objectContaining({ effortLevel: 'medium' }));
+        expect(mocks.draft.effortLevel).toBe('high');
+        await startSession({ effortOverride: 'low' });
+        expect(mocks.machineSpawnNewSession.mock.lastCall![0].effortLevel).toBe('high');
+        // Refused by the computer after all: once more, without a word.
+        mocks.machineSpawnNewSession.mockClear();
+        mocks.machineSpawnNewSession.mockResolvedValueOnce({ type: 'error', errorMessage: 'Unsupported reasoning effort' });
+        await expect(startSession({ effortOverride: 'medium' })).resolves.toBe(true);
+        expect(mocks.machineSpawnNewSession.mock.calls.map(([options]) => options.effortLevel)).toEqual(['medium', 'high']);
+        expect(mocks.alert).not.toHaveBeenCalled();
+    });
+
     it('leaves the screen alone for a caller that shows the session itself', async () => {
         const { startSession } = useStartSessionFromDraft();
         const onSessionCreated = vi.fn();

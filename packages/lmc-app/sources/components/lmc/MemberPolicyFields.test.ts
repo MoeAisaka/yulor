@@ -40,6 +40,17 @@ describe('member governance policy patch: DingTalk robot permissions', () => {
     });
 });
 
+describe('member governance policy patch: module administrators', () => {
+    it('sends each one only when it was changed, and badges both', () => {
+        const none = buildMemberGovernancePolicyPatch(base);
+        expect(['briefingsAdmin' in none, 'resourceHubAdmin' in none]).toEqual([false, false]);
+        expect(buildMemberGovernancePolicyPatch({ ...base, briefingsAdmin: false })).toMatchObject({ briefingsAdmin: false });
+        expect('resourceHubAdmin' in buildMemberGovernancePolicyPatch({ ...base, briefingsAdmin: false })).toBe(false);
+        expect(summarizeOnboardingPolicyBadges({ briefingsAdmin: true, resourceHubAdmin: true }, false)).toEqual(['Reading Room admin', 'Resource Center admin']);
+        expect(summarizeOnboardingPolicyBadges({ briefingsAdmin: false, resourceHubAdmin: true }, true)).toEqual(['资源中心管理']);
+    });
+});
+
 describe('member governance policy patch: team liaison', () => {
     it('is sent only when the editor changed it, as an explicit value', () => {
         expect('teamLiaison' in buildMemberGovernancePolicyPatch(base)).toBe(false);

@@ -672,4 +672,39 @@ describe('claudeCredentialSync', () => {
         expect(profDoc.claudeAiOauth.refreshToken).toBe('ref-fresh-login');
         expect(profDoc.mcpOAuth).toBeUndefined();
     });
+
+    it.each(['linux', 'win32'] as const)('seeds and recognizes shared-profiles/<acc>/quick-ask/claude-home on %s', async (platform) => {
+        const { hostHome, hostClaudeDir, lmcHome } = makeTempWorkspace();
+        const now = 1_800_000_000_000;
+        const hostCreds = join(hostClaudeDir, '.credentials.json');
+        const qaClaudeHome = join(lmcHome, 'shared-profiles', 'member_qa', 'quick-ask', 'claude-home');
+        mkdirSync(qaClaudeHome, { recursive: true });
+        writeFileSync(hostCreds, JSON.stringify({
+            mcpOAuth: { 'host-mcp': { accessToken: 'host-only' } },
+            claudeAiOauth: makeOAuth({
+                accessToken: 'tok-qa',
+                refreshToken: 'ref-qa',
+                expiresAt: now + 3_600_000,
+                accountUuid: 'acct-qa',
+                organizationUuid: 'org-qa',
+            }),
+        }));
+
+        expect(isManagedSharedClaudeProfileDir(qaClaudeHome, lmcHome, platform)).toBe(true);
+        const res = await syncClaudeCredentialsOnce({
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            hostClaudeConfigDir: hostClaudeDir,
+            targetProfileDirs: [qaClaudeHome],
+            now,
+            platform,
+        });
+        expect(res.status).toBe('synced');
+        expect(res.updatedProfiles).toContain('member_qa');
+        const qaCreds = join(qaClaudeHome, '.credentials.json');
+        expect(existsSync(qaCreds)).toBe(true);
+        const qaDoc = JSON.parse(readFileSync(qaCreds, 'utf8'));
+        expect(qaDoc.claudeAiOauth.accessToken).toBe('tok-qa');
+        expect(qaDoc.mcpOAuth).toBeUndefined();
+    });
 });

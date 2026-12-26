@@ -165,6 +165,23 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'request_mission_completion',
 ]);
 
+/**
+ * Strict allowlist of `lmc` MCP tools exposed to Reading Room Quick Ask sessions.
+ * Keeps Quick Ask lightweight and prevents prompt injection from calling routines, missions,
+ * specialists dispatch, agent mail, liaison, SSH, workers, or cross-session transcripts.
+ */
+export const QUICK_ASK_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+    'change_title',
+    'executive_intel_search',
+    'resource_hub_sync',
+]);
+
+function isQuickAskMetadata(metadata: unknown): boolean {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
+    const marker = (metadata as Record<string, unknown>).loungeQuickAsk;
+    return Boolean(marker && typeof marker === 'object' && !Array.isArray(marker) && (marker as Record<string, unknown>).mode === 'quick_ask');
+}
+
 function safeBearerTokenMatch(authHeader: string | string[] | undefined, expectedToken: string): boolean {
     if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return false;
     const provided = authHeader.slice(7);
@@ -195,6 +212,7 @@ export function createMcpServer(
         directSqlServers?: DirectSqlServerSpec[];
         directSqlAuditLog?: DirectSqlAuditLog;
         isGroupBot?: boolean;
+        isQuickAsk?: boolean;
         isSpecialistSession?: boolean;
         missionPort?: MissionToolPort | null;
         inspectTargetIsolation?: (targetSessionId: string) => Promise<'isolated' | 'allowed' | 'error'>;
@@ -205,9 +223,11 @@ export function createMcpServer(
         version: "1.0.0",
     });
     const groupBot = actorOptions?.isGroupBot === true;
+    const quickAsk = actorOptions?.isQuickAsk === true;
     const specialistSession = actorOptions?.isSpecialistSession === true;
     const offered = (name: string): boolean => {
         if (groupBot && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
+        if (quickAsk && !QUICK_ASK_ALLOWED_TOOL_NAMES.has(name)) return false;
         if (specialistSession && SPECIALIST_EXCLUDED_TOOL_NAMES.has(name)) return false;
         return true;
     };
@@ -356,7 +376,7 @@ export function createMcpServer(
     // Registered whether or not a switch is queued: MCP clients read the tool
     // list once at startup, so a tool that appears later is one the model never
     // sees. Calling it outside a switch is refused by the handler instead.
-    if (handoff) {
+    if (handoff && offered('submit_handoff')) {
         mcp.registerTool('submit_handoff', {
             description: 'Hand this session over to the engine taking it next. Call this only when the user has asked to change engine and you have been asked for a handoff. Write for a colleague who has none of your memory and cannot see this conversation — not for your user. State what they need to continue, not what you did.',
             title: 'Submit Handoff',
@@ -461,9 +481,9 @@ export function createMcpServer(
             };
             if (offered('spawn_worker')) mcp.registerTool('spawn_worker', ORCHESTRATION_TOOL_DEFS.spawn_worker, (args) => wrap(() => spawnWorker(orchestration, args as any))());
             if (offered('assign_task')) mcp.registerTool('assign_task', ORCHESTRATION_TOOL_DEFS.assign_task, (args) => wrap(() => assignTask(orchestration, args as any))());
-            mcp.registerTool('await_report', ORCHESTRATION_TOOL_DEFS.await_report, (args) => wrap(() => awaitReport(orchestration, args as any))());
-            mcp.registerTool('report_task', ORCHESTRATION_TOOL_DEFS.report_task, (args) => wrap(() => reportTask(orchestration, args as any))());
-            mcp.registerTool('review_report', ORCHESTRATION_TOOL_DEFS.review_report, (args) => wrap(() => reviewReport(orchestration, args as any))());
+            if (offered('await_report')) mcp.registerTool('await_report', ORCHESTRATION_TOOL_DEFS.await_report, (args) => wrap(() => awaitReport(orchestration, args as any))());
+            if (offered('report_task')) mcp.registerTool('report_task', ORCHESTRATION_TOOL_DEFS.report_task, (args) => wrap(() => reportTask(orchestration, args as any))());
+            if (offered('review_report')) mcp.registerTool('review_report', ORCHESTRATION_TOOL_DEFS.review_report, (args) => wrap(() => reviewReport(orchestration, args as any))());
             if (offered('configure_worker')) mcp.registerTool('configure_worker', ORCHESTRATION_TOOL_DEFS.configure_worker, (args) => wrap(() => configureWorker(orchestration, args as any))());
         }
     }
@@ -528,14 +548,17 @@ export function createMcpServer(
             });
             if (offered('resource_hub_sync')) mcp.registerTool('resource_hub_sync', YULOR_PLATFORM_TOOL_DEFS.resource_hub_sync, async (args) => {
                 if (isCallerIsolated()) {
-                    return { content: [{ type: 'text', text: 'This session is privately isolated and cannot auto-sync reports to the Resource Hub.' }], isError: true };
+                    return { content: [{ type: 'text', text: 'This session is privately isolated and cannot access the team Resource Hub.' }], isError: true };
+                }
+                if (quickAsk && args?.action !== 'search' && args?.action !== 'read') {
+                    return { content: [{ type: 'text', text: 'Reading Room Quick Ask sessions are read-only and only permit action="search" or action="read".' }], isError: true };
                 }
                 return wrapYulor(() => runResourceHubSync(yulor, args as any))();
             });
         }
         if (includeAdmin) {
-            mcp.registerTool('admin_manage_marketplace', YULOR_PLATFORM_TOOL_DEFS.admin_manage_marketplace, (args) => wrapYulor(() => runAdminManageMarketplace(yulor, args as any))());
-            mcp.registerTool('admin_manage_members', YULOR_PLATFORM_TOOL_DEFS.admin_manage_members, (args) => wrapYulor(() => runAdminManageMembers(yulor, args as any))());
+            if (offered('admin_manage_marketplace')) mcp.registerTool('admin_manage_marketplace', YULOR_PLATFORM_TOOL_DEFS.admin_manage_marketplace, (args) => wrapYulor(() => runAdminManageMarketplace(yulor, args as any))());
+            if (offered('admin_manage_members')) mcp.registerTool('admin_manage_members', YULOR_PLATFORM_TOOL_DEFS.admin_manage_members, (args) => wrapYulor(() => runAdminManageMembers(yulor, args as any))());
         }
     }
 
@@ -544,11 +567,11 @@ export function createMcpServer(
             try { const r = await run(); return { content: [{ type: 'text' as const, text: r.text }], isError: r.isError }; }
             catch (error) { return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true }; }
         };
-        mcp.registerTool('present_interactive_panel', WORKSPACE_TOOL_DEFS.present_interactive_panel, (args) => wrapWs(() => workspace.presentInteractivePanel(args as any))());
-        mcp.registerTool('await_ui_action', WORKSPACE_TOOL_DEFS.await_ui_action, (args) => wrapWs(() => workspace.awaitUiAction(args as any))());
+        if (offered('present_interactive_panel')) mcp.registerTool('present_interactive_panel', WORKSPACE_TOOL_DEFS.present_interactive_panel, (args) => wrapWs(() => workspace.presentInteractivePanel(args as any))());
+        if (offered('await_ui_action')) mcp.registerTool('await_ui_action', WORKSPACE_TOOL_DEFS.await_ui_action, (args) => wrapWs(() => workspace.awaitUiAction(args as any))());
         if (offered('manage_worktree')) mcp.registerTool('manage_worktree', WORKSPACE_TOOL_DEFS.manage_worktree, (args) => wrapWs(() => workspace.manageWorktree(args as any))());
-        mcp.registerTool('submit_plan', WORKSPACE_TOOL_DEFS.submit_plan, (args) => wrapWs(() => workspace.submitPlan(args as any))());
-        mcp.registerTool('await_plan_review', WORKSPACE_TOOL_DEFS.await_plan_review, (args) => wrapWs(() => workspace.awaitPlanReview(args as any))());
+        if (offered('submit_plan')) mcp.registerTool('submit_plan', WORKSPACE_TOOL_DEFS.submit_plan, (args) => wrapWs(() => workspace.submitPlan(args as any))());
+        if (offered('await_plan_review')) mcp.registerTool('await_plan_review', WORKSPACE_TOOL_DEFS.await_plan_review, (args) => wrapWs(() => workspace.awaitPlanReview(args as any))());
         if (offered('create_checkpoint')) mcp.registerTool('create_checkpoint', WORKSPACE_TOOL_DEFS.create_checkpoint, (args) => wrapWs(() => workspace.createCheckpoint(args as any))());
         if (offered('list_checkpoints')) mcp.registerTool('list_checkpoints', WORKSPACE_TOOL_DEFS.list_checkpoints, (args) => wrapWs(() => workspace.listCheckpoints(args as any))());
         if (offered('diff_checkpoint')) mcp.registerTool('diff_checkpoint', WORKSPACE_TOOL_DEFS.diff_checkpoint, (args) => wrapWs(() => workspace.diffCheckpoint(args as any))());
@@ -623,6 +646,8 @@ export interface OrchestrationHost {
     directSqlServers?: DirectSqlServerSpec[];
     /** DingTalk group-bot read-only sandbox (the center attested `groupSafeOnly`). */
     isGroupBot?: boolean;
+    /** Reading Room Quick Ask isolated session (exposes only `QUICK_ASK_ALLOWED_TOOL_NAMES`). */
+    isQuickAsk?: boolean;
     /** Live permission mode of the engine, read when a mutating workspace tool runs. */
     getPermissionMode?: () => string | undefined;
     /** Optional Autopilot Mission runtime port bound to this session. */
@@ -649,10 +674,12 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         const m = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' ? client.getMetadata() : null;
         return m?.summary?.text?.trim() || m?.name?.trim() || '';
     };
-    // Neither a group-bot session nor a Digital Specialist session ever gets admin governance tools.
+    // Neither a group-bot session, a Quick Ask session, nor a Digital Specialist session ever gets admin governance tools.
+    const isQuickAsk = host?.isQuickAsk === true
+        || (typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' && isQuickAskMetadata(client.getMetadata()));
     const isSpecialistSession = isSpecialistSessionEnv()
         || Boolean(typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' && client.getMetadata()?.specialist?.specialistId);
-    const includeAdminTools = actorRole === 'admin' && host?.isGroupBot !== true && !isSpecialistSession;
+    const includeAdminTools = actorRole === 'admin' && host?.isGroupBot !== true && !isQuickAsk && !isSpecialistSession;
 
     const handler = async (title: string) => {
         logger.debug('[happyMCP] Changing title to:', title);
@@ -908,7 +935,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             return true;
         }
         : undefined;
-    const stopSessionRoutines = isSharedRuntime && sessionAuthToken && deliverSelfRoutine && process.env.VITEST !== 'true'
+    const stopSessionRoutines = isSharedRuntime && sessionAuthToken && deliverSelfRoutine && !isQuickAsk && process.env.VITEST !== 'true'
         ? startSessionRoutineRunner({
             token: sessionAuthToken,
             sessionId: client.sessionId,
@@ -922,7 +949,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             mail,
         })
         : null;
-    const sessionMissionLoop = isSharedRuntime && sessionAuthToken && deliverSelfMission && host?.isGroupBot !== true && !isLegacyOverrideMember && host?.machineId && process.env.VITEST !== 'true'
+    const sessionMissionLoop = isSharedRuntime && sessionAuthToken && deliverSelfMission && host?.isGroupBot !== true && !isQuickAsk && !isLegacyOverrideMember && host?.machineId && process.env.VITEST !== 'true'
         ? startSessionMissionLoop({
             token: sessionAuthToken,
             machineId: host.machineId,
@@ -961,8 +988,8 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 return host?.machineId ?? m?.machineId ?? null;
             },
             sharedTerminalEnv: host?.sharedTerminalEnv,
-            isGroupBot: host?.isGroupBot === true,
-            ...(host?.isGroupBot !== true && sessionAuthToken
+            isGroupBot: host?.isGroupBot === true || isQuickAsk,
+            ...(host?.isGroupBot !== true && !isQuickAsk && sessionAuthToken
                 ? { notifyAttention: (event) => yulor.sendPushEvent(client.sessionId, event) }
                 : {}),
             ...(host?.getPermissionMode ? { getPermissionMode: host.getPermissionMode } : {}),
@@ -1000,6 +1027,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 directSqlServers: host?.directSqlServers,
                 directSqlAuditLog,
                 isGroupBot: host?.isGroupBot === true,
+                isQuickAsk,
                 isSpecialistSession,
                 inspectTargetIsolation: (other) => typeof (client as Partial<ApiSessionClient>).inspectPeerIsolation === 'function'
                     ? client.inspectPeerIsolation(other)
@@ -1064,6 +1092,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         excludeAccountTools: isLegacyOverrideMember,
         toolNames: HAPPY_MCP_TOOL_NAMES.filter(name => {
             if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
+            if (isQuickAsk && !QUICK_ASK_ALLOWED_TOOL_NAMES.has(name)) return false;
             if (isSpecialistSession && SPECIALIST_EXCLUDED_TOOL_NAMES.has(name)) return false;
             if (name === 'propose_autopilot' && isLegacyOverrideMember) return false;
             if (name === 'submit_handoff') return !!handoff;

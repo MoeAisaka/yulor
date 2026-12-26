@@ -13,17 +13,20 @@ export const SESSION_WRITABLE_KV_KEYS = new Set<string>([
 
 /** `botMode` marks a session driven by the chat robot; `'group'` replies land in a company group chat. */
 export type RuntimeBotMode = 'dm' | 'group';
-export type RuntimeScope = { sessionId: string; machineId: string; botMode?: RuntimeBotMode };
+export type RuntimeScope = { sessionId: string; machineId: string; botMode?: RuntimeBotMode; quickAsk?: true };
 export function parseRuntimeScope(value: unknown): RuntimeScope | null {
-    const scope = value as (Partial<RuntimeScope> & { botMode?: unknown }) | null;
+    const scope = value as (Partial<RuntimeScope> & { botMode?: unknown; quickAsk?: unknown }) | null;
     if (!(scope && typeof scope.sessionId === 'string' && /^[\w-]{1,191}$/.test(scope.sessionId) && typeof scope.machineId === 'string' && /^[\w-]{1,191}$/.test(scope.machineId))) return null;
-    if (scope.botMode === undefined || scope.botMode === null) return scope as RuntimeScope;
+    const quickAsk = scope.quickAsk === true ? { quickAsk: true as const } : {};
+    if (scope.botMode === undefined || scope.botMode === null) return { sessionId: scope.sessionId, machineId: scope.machineId, ...quickAsk };
     // The server alone writes this marker. An unreadable value gets the most restricted mode.
-    return { ...scope, botMode: scope.botMode === 'dm' ? 'dm' : 'group' } as RuntimeScope;
+    return { sessionId: scope.sessionId, machineId: scope.machineId, botMode: scope.botMode === 'dm' ? 'dm' : 'group', ...quickAsk };
 }
 
 /** Where a chat-robot session answers. Stored in the session's encrypted metadata as `dingtalkBot`. */
 export type SharedRunBotContext = { mode: 'dm' | 'group'; conversationId: string };
+/** Marks a lightweight, isolated Reading Room Quick Ask session. Stored in encrypted metadata as `loungeQuickAsk`. */
+export type SharedRunQuickAskContext = { mode: 'quick_ask' };
 
 /**
  * Reads the robot marker back from decrypted session metadata and turns it into the extra scope of
@@ -37,9 +40,26 @@ export function botScopeFromSessionMetadata(meta: unknown): { botMode: 'dm' | 'g
     return mode === 'group' || mode === 'dm' ? { botMode: mode } : undefined;
 }
 
-/** A group-chat robot session never gets the member's personal SSH keys or PC bindings. */
-export function shouldSyncPortableSshForRun(botContext?: SharedRunBotContext | null): boolean {
-    return botContext?.mode !== 'group';
+/** Reads the Reading Room Quick Ask marker back from decrypted session metadata. */
+export function quickAskScopeFromSessionMetadata(meta: unknown): { quickAsk: true } | undefined {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
+    const marker = (meta as Record<string, unknown>).loungeQuickAsk;
+    if (!marker || typeof marker !== 'object' || Array.isArray(marker)) return undefined;
+    return (marker as Record<string, unknown>).mode === 'quick_ask' ? { quickAsk: true } : undefined;
+}
+
+/** Group-chat robot and lightweight Quick Ask sessions never get personal SSH keys or PC bindings. */
+export function shouldSyncPortableSshForRun(
+    botContext?: SharedRunBotContext | null,
+    quickAskContext?: SharedRunQuickAskContext | null,
+): boolean {
+    return botContext?.mode !== 'group' && quickAskContext?.mode !== 'quick_ask';
+}
+
+/** Shared check from decrypted session metadata used across resume, rebalance, engine switch, and drain. */
+export function shouldSyncPortableSshForSessionMetadata(meta: unknown): boolean {
+    return botScopeFromSessionMetadata(meta)?.botMode !== 'group'
+        && quickAskScopeFromSessionMetadata(meta)?.quickAsk !== true;
 }
 
 /**
@@ -82,6 +102,41 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     return false;
 }
 
+/**
+ * Strict default-deny allowlist for Reading Room Quick Ask sessions:
+ * only own-session lifecycle/messages, slim Marketplace runtime/revisions, executive intelligence,
+ * and read-only Resource Center search/ai-context are permitted. Everything that can start indirect
+ * work, mutate account state, or reach cross-session/personal data (KV routines, specialists dispatch,
+ * agent mail, liaison, missions, published-files, usage, SSH, workers, browser cookies) is denied.
+ */
+function allowsQuickAskRuntimeHttp(
+    scope: RuntimeScope,
+    method: string,
+    pathname: string,
+    body?: any,
+): boolean {
+    const sid = encodeURIComponent(scope.sessionId);
+    if (method === 'GET' && pathname === `/v1/sessions/${sid}`) return true;
+    if (['GET', 'POST'].includes(method) && pathname === `/v3/sessions/${sid}/messages`) return true;
+    if (method === 'POST' && pathname === `/v1/sessions/${sid}/push-event`) return true;
+    if (method === 'POST' && pathname === `/v1/sessions/${sid}/archive`) return true;
+    if (method === 'POST' && [`/v1/lmc/runtime/${sid}/start`, `/v1/lmc/runtime/${sid}/authorize`, `/v1/lmc/sessions/${sid}/commands/claim`].includes(pathname)) return true;
+    if (method === 'GET' && pathname === `/v1/lmc/sessions/${sid}/commands/pending`) return true;
+    if (method === 'GET' && pathname === `/v1/sessions/${sid}/file-deliveries`) return true;
+    if (method === 'POST' && new RegExp(`^/v1/sessions/${sid}/file-deliveries/[\\w-]+/ack$`).test(pathname)) return true;
+    if (['GET', 'PUT', 'POST'].includes(method) && pathname.startsWith(`/v1/sessions/${sid}/attachments/`)) return true;
+    if (method === 'POST' && pathname === `/v1/lmc/cluster/sync/${sid}/push`) return true;
+    if (method === 'GET' && pathname === `/v1/lmc/cluster/sync/${sid}/pull`) return true;
+    if (method === 'POST' && pathname === '/v1/lmc/cluster/health-signal') return body?.machineId === scope.machineId;
+    if (method === 'GET' && (pathname === '/v1/lmc/marketplace/runtime' || pathname === '/v1/lmc/marketplace/revisions')) return true;
+    // Server-relayed team MCPs: handleMcpRelay additionally enforces `quickAskAllowed === true` for quickAsk callers.
+    if (['POST', 'GET', 'DELETE'].includes(method) && /^\/v1\/lmc\/marketplace\/mcp-relay\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
+    if (method === 'GET' && pathname === '/v1/lmc/executive/intelligence') return true;
+    if (method === 'GET' && pathname === '/v1/lmc/resource-hub/search') return true;
+    if (method === 'GET' && /^\/v1\/lmc\/resource-hub\/resources\/[A-Za-z0-9][A-Za-z0-9._-]{1,79}\/ai-context$/.test(pathname)) return true;
+    return false;
+}
+
 /** Default deny: a session runner can only access its own session, read-only transcripts of same-account sessions, own account Marketplace, same-host SSH/worker launch, and session-bound agent mail. */
 export async function allowsRuntimeHttp(
     scope: RuntimeScope,
@@ -94,6 +149,7 @@ export async function allowsRuntimeHttp(
     const sid = encodeURIComponent(scope.sessionId);
     const mid = encodeURIComponent(scope.machineId);
     if (scope.botMode === 'group' && deniedForGroupBot(scope, method, pathname)) return false;
+    if (scope.quickAsk === true) return allowsQuickAskRuntimeHttp(scope, method, pathname, body);
     if (method === 'GET' && pathname === `/v1/sessions/${sid}`) return true;
     if (['GET', 'POST'].includes(method) && pathname === `/v3/sessions/${sid}/messages`) return true;
     // Allow read-only transcript fetch (`read_session_transcript` / `recall_interactive_block`)
@@ -241,17 +297,24 @@ export async function allowsRuntimeHttp(
     }
     // Executive & Admin 5-source cross-team intelligence (route additionally enforces admin || executiveBriefing).
     if (method === 'GET' && pathname === '/v1/lmc/executive/intelligence') return true;
-    // Resource Hub session-scoped bindings inspection, read-only visible search/ai-context, and opt-in finalized HTML auto-sync (first-time publish & mutations stay Web-only; group bots denied above).
+    // Resource Hub session-scoped bindings inspection, read-only taxonomy/search/ai-context,
+    // finalized HTML auto-sync, and native session-bound agent create/update (group bots and quick-ask sessions denied above).
     if (method === 'GET' && pathname === '/v1/lmc/resource-hub/publications') {
         return searchParams?.get('sessionId') === scope.sessionId;
     }
     if (method === 'GET' && pathname === '/v1/lmc/resource-hub/search') {
         return true;
     }
+    if (method === 'GET' && pathname === '/v1/lmc/resource-hub/taxonomy') {
+        return true;
+    }
     if (method === 'GET' && /^\/v1\/lmc\/resource-hub\/resources\/[A-Za-z0-9][A-Za-z0-9._-]{1,79}\/ai-context$/.test(pathname)) {
         return true;
     }
     if (method === 'POST' && pathname === '/v1/lmc/resource-hub/auto-sync-report') {
+        return body?.sessionId === scope.sessionId;
+    }
+    if (method === 'POST' && (pathname === '/v1/lmc/resource-hub/agent/create' || pathname === '/v1/lmc/resource-hub/agent/update')) {
         return body?.sessionId === scope.sessionId;
     }
     // Digital Specialists: read roster/runs, manual dispatch, and own-session bound run progress/completion/escalation callback.

@@ -120,6 +120,11 @@ export function MemberGovernanceEditor({
     const showBotAccess = dingtalkEnabled && member.role !== 'admin';
     const [executiveBriefing, setExecutiveBriefing] = React.useState(member.effectivePolicy?.executiveBriefing === true);
     const savedExecutiveBriefing = React.useRef(executiveBriefing);
+    // Each module has its own administrators; both only written back when changed.
+    const [briefingsAdmin, setBriefingsAdmin] = React.useState(member.effectivePolicy?.briefingsAdmin === true);
+    const savedBriefingsAdmin = React.useRef(briefingsAdmin);
+    const [resourceHubAdmin, setResourceHubAdmin] = React.useState(member.effectivePolicy?.resourceHubAdmin === true);
+    const savedResourceHubAdmin = React.useRef(resourceHubAdmin);
     // On by default; only written back when the admin changes it.
     const [teamLiaison, setTeamLiaison] = React.useState(member.effectivePolicy?.teamLiaisonEnabled !== false);
     const savedTeamLiaison = React.useRef(teamLiaison);
@@ -197,6 +202,10 @@ export function MemberGovernanceEditor({
                 setBotAccess(loadedBotAccess);
                 savedExecutiveBriefing.current = policyRes.policy.executiveBriefing === true;
                 setExecutiveBriefing(savedExecutiveBriefing.current);
+                savedBriefingsAdmin.current = policyRes.policy.briefingsAdmin === true;
+                setBriefingsAdmin(savedBriefingsAdmin.current);
+                savedResourceHubAdmin.current = policyRes.policy.resourceHubAdmin === true;
+                setResourceHubAdmin(savedResourceHubAdmin.current);
                 savedTeamLiaison.current = policyRes.policy.teamLiaisonEnabled !== false;
                 setTeamLiaison(savedTeamLiaison.current);
                 setPromptReviewLevel(policyRes.policy.promptReviewLevel);
@@ -363,6 +372,8 @@ export function MemberGovernanceEditor({
                         ...(clusterChanged ? { clusterAccess, previousClusterAccess: savedClusterAccess.current } : {}),
                         ...(botAccessChanged ? { dingtalkBotAccess: botAccess } : {}),
                         ...(executiveBriefing !== savedExecutiveBriefing.current ? { executiveBriefing } : {}),
+                        ...(briefingsAdmin !== savedBriefingsAdmin.current ? { briefingsAdmin } : {}),
+                        ...(resourceHubAdmin !== savedResourceHubAdmin.current ? { resourceHubAdmin } : {}),
                         ...(showTeamLiaison && teamLiaison !== savedTeamLiaison.current ? { teamLiaison } : {}),
                     }),
                 );
@@ -390,6 +401,8 @@ export function MemberGovernanceEditor({
             savedClusterAccess.current = clusterAccess;
             savedBotAccess.current = botAccess;
             savedExecutiveBriefing.current = executiveBriefing;
+            savedBriefingsAdmin.current = briefingsAdmin;
+            savedResourceHubAdmin.current = resourceHubAdmin;
             savedTeamLiaison.current = teamLiaison;
             await onSaved();
             const mergedDrain = mergeClientDrainSummaries(policyRes?.drainSummary, grantsRes?.drainSummary);
@@ -855,6 +868,11 @@ export function MemberGovernanceEditor({
                 authorizedEngines={authorizedEngines}
                 executiveBriefing={executiveBriefing}
                 onChangeExecutiveBriefing={member.role === 'admin' ? undefined : setExecutiveBriefing}
+                // An administrator runs every module already.
+                briefingsAdmin={briefingsAdmin}
+                onChangeBriefingsAdmin={member.role === 'admin' ? undefined : setBriefingsAdmin}
+                resourceHubAdmin={resourceHubAdmin}
+                onChangeResourceHubAdmin={member.role === 'admin' ? undefined : setResourceHubAdmin}
                 teamLiaison={teamLiaison}
                 onChangeTeamLiaison={showTeamLiaison ? setTeamLiaison : undefined}
                 disabled={saving}

@@ -62,6 +62,7 @@ vi.mock('@/constants/Typography', () => ({
 }));
 
 vi.mock('@/text', () => ({
+    t: (key: string) => key,
     getCurrentLanguage: () => 'zh-Hans',
     isChineseLanguage: () => true,
 }));
@@ -407,6 +408,42 @@ describe('how the server reaches a team MCP', () => {
         await act(async () => tree.unmount());
     });
 
+    it('lets Quick Ask call a new team server, with the name it waits under', async () => {
+        createAdminItemMock.mockClear();
+        const tree = await mount({});
+        expect(find(tree, 'marketplace-custom-quick-ask')).toBeUndefined();
+        await pressLabel(tree, '发布到全员市场');
+        await act(async () => {
+            const inputs = tree.root.findAllByType('TextInput');
+            inputs.find((node: any) => String(node.props.placeholder).includes('周报整理助手')).props.onChangeText('Tickets');
+            inputs.find((node: any) => String(node.props.placeholder).includes('https://example.com/mcp')).props.onChangeText('https://example.com/mcp');
+        });
+        expect(find(tree, 'marketplace-custom-quick-ask-label')).toBeUndefined();
+        await act(async () => { find(tree, 'marketplace-custom-quick-ask-allow').props.onValueChange(true); });
+        expect(find(tree, 'marketplace-custom-quick-ask-label').props.maxLength).toBe(32);
+        await act(async () => { find(tree, 'marketplace-custom-quick-ask-label').props.onChangeText('  BI   Engine '); });
+        await submit(tree, 'marketplace-custom-submit');
+        expect(createAdminItemMock.mock.calls[0][0].mcp).toMatchObject({ quickAskAllowed: true, quickAskWaitLabel: 'BI Engine' });
+        await act(async () => tree.unmount());
+    });
+
+    it('switches Quick Ask off again, and leaves it alone when something else changes', async () => {
+        updateAdminMock.mockReset().mockResolvedValue({});
+        const item = teamItem({ quickAskAllowed: true, quickAskWaitLabel: 'BI Engine' });
+        const save = async (change: (tree: any) => void) => {
+            const tree = await mount({ visible: false, editingItem: item });
+            await act(async () => { change(tree); });
+            await submit(tree, 'marketplace-edit-submit');
+            await act(async () => tree.unmount());
+            return updateAdminMock.mock.lastCall?.[1].mcp;
+        };
+        await save(() => {});
+        expect(updateAdminMock).not.toHaveBeenCalled();
+        expect(await save((tree) => { find(tree, 'marketplace-edit-relay-relay').props.onValueChange(true); })).toMatchObject({ serverRelay: true, quickAskAllowed: true, quickAskWaitLabel: 'BI Engine' });
+        const off = await save((tree) => { find(tree, 'marketplace-edit-quick-ask-allow').props.onValueChange(false); });
+        expect(['quickAskAllowed' in off, 'quickAskWaitLabel' in off]).toEqual([false, false]);
+    });
+
     it('keeps both away from co-admins, local commands and personal items', async () => {
         account.isAdmin = false;
         let tree = await mount({});
@@ -415,12 +452,14 @@ describe('how the server reaches a team MCP', () => {
         await act(async () => tree.unmount());
         tree = await mount({ visible: false, editingItem: teamItem({ serverRelay: true }) });
         expect(find(tree, 'marketplace-edit-relay')).toBeUndefined();
+        expect(find(tree, 'marketplace-edit-quick-ask')).toBeUndefined();
         await act(async () => tree.unmount());
         account.isAdmin = true;
         tree = await mount({});
         await pressLabel(tree, '发布到全员市场');
         await pressLabel(tree, 'Local Stdio');
         expect(find(tree, 'marketplace-custom-relay')).toBeUndefined();
+        expect(find(tree, 'marketplace-custom-quick-ask')).toBeUndefined();
         await act(async () => tree.unmount());
     });
 

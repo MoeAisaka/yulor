@@ -7,7 +7,8 @@ import { readVaultMeta } from './clusterSessionSync';
 import { buildClusterCandidates, loadClusterNodes, resolveAccountPreferredClusterTags, resolveClusterAllowedEngines } from './clusterRuntime';
 import { loadAccountAudienceContext } from '../marketplace/audienceContext';
 import { clusterPoolLoadOpts, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess, type AccountClusterPoolAccess } from './clusterPools';
-import { createAndDispatchSharedWorkerRun, type SharedRunBotContext } from './deviceRuns';
+import { createAndDispatchSharedWorkerRun } from './deviceRuns';
+import type { SharedRunBotContext, SharedRunQuickAskContext } from './runtimeScope';
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy, type PolicySessionRole } from './memberPolicies';
 
 /**
@@ -64,6 +65,7 @@ export async function createClusterRun(input: {
     sessionRole: PolicySessionRole;
     request: ClusterRunRequest;
     botContext?: SharedRunBotContext;
+    quickAskContext?: SharedRunQuickAskContext;
     /**
      * Server-internal only (never taken from a request): schedule inside this pool instead of the
      * actor's own. The chat robot uses it for shared group sessions; null means every pool.
@@ -275,6 +277,7 @@ export async function createClusterRun(input: {
                 ...(body.hubSessionId ? { hubSessionId: body.hubSessionId } : {}),
                 sessionRole,
                 ...(input.botContext ? { botContext: input.botContext } : {}),
+                ...(input.quickAskContext ? { quickAskContext: input.quickAskContext } : {}),
             });
             const node = choice.nodeList.find((n) => n.machineId === choice.machineId);
             const actualPoolId = choice.isFallback ? DEFAULT_CLUSTER_POOL_ID : clusterStore.getMachinePoolId(choice.machineId);

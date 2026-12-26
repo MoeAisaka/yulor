@@ -33,9 +33,11 @@ export interface ResourceHubActor {
     approvalPending?: boolean;
     displayName: string;
     executiveBriefing?: boolean;
+    resourceHubAdmin?: boolean;
     tokenKind: string;
     sessionId?: string | null;
     isGroupBot?: boolean;
+    isQuickAsk?: boolean;
 }
 
 export interface ResourceHubRouteDeps {
@@ -157,6 +159,44 @@ const AutoSyncReportBodySchema = z.object({
 
 const SsoLaunchBodySchema = z.object({
     resourceUrl: z.string().trim().min(1).max(2048),
+}).strict();
+
+const AgentCreateBodySchema = z.object({
+    sessionId: z.string().trim().min(1).max(191),
+    kind: z.enum(['hosted_html', 'link']),
+    name: z.string().trim().min(1).max(60),
+    project: z.string().trim().min(1).max(40),
+    type: z.string().trim().min(1).max(40),
+    description: z.string().trim().max(250).default(''),
+    background: z.string().trim().max(600).optional(),
+    conclusion: z.string().trim().max(600).optional(),
+    submittedToExecutive: z.boolean().optional(),
+    url: z.string().trim().max(2048).optional(),
+    filename: z.string().trim().max(155).optional(),
+    htmlBase64: z.string().min(4).max(14 * 1024 * 1024).optional(),
+    accountRequired: ACCESS_ENUM.optional(),
+    lanOnly: ACCESS_ENUM.optional(),
+    topicId: z.string().trim().max(80).optional(),
+    readScope: z.string().trim().max(60).optional(),
+    downloadScope: z.string().trim().max(60).optional(),
+    autoSyncEnabled: z.boolean().optional(),
+}).strict();
+
+const AgentUpdateBodySchema = z.object({
+    sessionId: z.string().trim().min(1).max(191),
+    resourceId: z.string().trim().min(2).max(80),
+    expectedRevision: z.string().trim().min(1).max(128),
+    name: z.string().trim().min(1).max(60).optional(),
+    project: z.string().trim().min(1).max(40).optional(),
+    type: z.string().trim().min(1).max(40).optional(),
+    description: z.string().trim().max(250).optional(),
+    background: z.string().trim().max(600).nullable().optional(),
+    conclusion: z.string().trim().max(600).nullable().optional(),
+    url: z.string().trim().max(2048).optional(),
+    filename: z.string().trim().max(155).optional(),
+    htmlBase64: z.string().min(4).max(14 * 1024 * 1024).optional(),
+    accountRequired: ACCESS_ENUM.optional(),
+    lanOnly: ACCESS_ENUM.optional(),
 }).strict();
 
 function extractBearer(req: FastifyRequest): string | null {
@@ -510,7 +550,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                     supportsVisibility: true,
                     ssoEnabled: false,
                     marketplaceItemId: null,
-                    canManage: auth.actor.role === 'admin',
+                    canManage: auth.actor.role === 'admin' || auth.actor.resourceHubAdmin === true,
                     isExecutive: viewer.isExecutive,
                 });
             } catch (err) {
@@ -1747,6 +1787,322 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
             const client = getClient(auth.cfg);
             const res = await client.exchangeSsoLaunchUrl(auth.identity, parsed.data.resourceUrl);
             return reply.send(res);
+        } catch (err) {
+            return handleError(reply, err);
+        }
+    });
+
+    // 9. Read-only taxonomy + visible topics list for session agents (`resource_hub_sync action="list_categories"`)
+    app.get('/v1/lmc/resource-hub/taxonomy', async (req, reply) => {
+        const auth = await authenticate(req, reply, { allowSessionToken: true });
+        if (!auth) return;
+        reply.header('Cache-Control', 'no-store');
+        if (auth.mode === 'native') {
+            try {
+                const viewer = toViewerContext(auth.actor);
+                const lib = nativeStore.getLibraryForViewer(viewer, {});
+                return reply.send({
+                    mode: 'native',
+                    projects: lib.projects,
+                    types: lib.types,
+                    topics: lib.topics.map((tp) => ({ id: tp.id, name: tp.name })),
+                });
+            } catch (err) {
+                return handleError(reply, err);
+            }
+        }
+        return reply.send({
+            mode: 'external',
+            projects: auth.cfg.projects,
+            types: auth.cfg.types,
+            topics: [],
+        });
+    });
+
+    // 10. Session-scoped agent direct creation (`resource_hub_sync action="create_link" | "create_hosted_html"`)
+    app.post('/v1/lmc/resource-hub/agent/create', { bodyLimit: MAX_UPLOAD_BODY_LIMIT }, async (req, reply) => {
+        const actor = await authenticateNative(req, reply, { allowSessionToken: true });
+        if (!actor) return;
+        if (actor.isQuickAsk) {
+            return reply.code(403).send({ error: 'quick_ask_readonly', message: '阅览室快问会话为只读模式，不可写入资源中心' });
+        }
+        const parsed = AgentCreateBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_request', message: '请检查名称、项目、类型或内容格式' });
+        }
+        const input = parsed.data;
+        if (actor.tokenKind === 'session' && actor.sessionId && actor.sessionId !== input.sessionId) {
+            return reply.code(403).send({ error: 'session_mismatch', message: '会话令牌只能操作当前会话' });
+        }
+        const owns = await deps.verifySessionOwner(actor.id, input.sessionId).catch(() => false);
+        if (!owns) {
+            return reply.code(403).send({ error: 'session_forbidden', message: '无权从该会话发布资源' });
+        }
+        let tax: { projects: string[]; types: string[] };
+        try {
+            tax = nativeStore.getTaxonomy();
+        } catch (err) {
+            return handleError(reply, err);
+        }
+        if (!tax.projects.includes(input.project) || !tax.types.includes(input.type)) {
+            return reply.code(400).send({
+                error: 'invalid_category',
+                message: `项目或类型不在允许列表中。可选项目：${tax.projects.join('、')}；可选类型：${tax.types.join('、')}`,
+            });
+        }
+        let htmlPayload: { filename: string; bytes: Buffer; sha256: string } | null = null;
+        let normalizedUrl: string | null = null;
+        try {
+            if (input.kind === 'hosted_html') {
+                htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, MAX_NATIVE_HTML_BYTES);
+            } else {
+                normalizedUrl = normalizeHttpUrl(input.url);
+                if (!normalizedUrl) {
+                    throw new ResourceHubClientError(400, 'invalid_url', '请提供有效的 HTTP(S) 网页链接');
+                }
+            }
+        } catch (err) {
+            return handleError(reply, err);
+        }
+
+        try {
+            const out = await withUploadSlot(actor.id, async () => {
+                assertStoreReadable();
+                nativeStore.assertReadable();
+                const viewer = toViewerContext(actor);
+                // Prevent duplicate link entries when an active identical URL already exists for this viewer.
+                if (input.kind === 'link' && normalizedUrl) {
+                    const targetKey = normalizeUrlCompareKey(normalizedUrl);
+                    const lib = nativeStore.getLibraryForViewer(viewer, {});
+                    const dup = lib.resources.find((r) => !r.archived && r.kind === 'link' && normalizeUrlCompareKey(r.url) === targetKey);
+                    if (dup) {
+                        throw new ResourceHubClientError(409, 'duplicate_resource', `资源中心已存在相同链接：${dup.name}`, {
+                            existing: { id: dup.id, name: dup.name, url: dup.url, editRevision: dup.editRevision },
+                        });
+                    }
+                }
+                const permMapping = mapSimpleScopesToPermissions(input.readScope, input.downloadScope);
+                const savedAsset = input.kind === 'hosted_html' && htmlPayload
+                    ? saveNativeHtmlAsset(htmlPayload.bytes)
+                    : undefined;
+                const ts = now();
+                let createdRec;
+                try {
+                    createdRec = nativeStore.createResource(
+                        {
+                            kind: input.kind,
+                            name: input.name,
+                            project: input.project,
+                            type: input.type,
+                            description: input.description,
+                            background: input.background,
+                            conclusion: input.conclusion,
+                            ownerName: actor.displayName,
+                            url: normalizedUrl ?? undefined,
+                            assetFile: savedAsset?.assetFile,
+                            filename: htmlPayload?.filename,
+                            sha256: savedAsset?.sha256,
+                            size: savedAsset?.size,
+                            accountRequired: input.accountRequired,
+                            lanOnly: input.lanOnly,
+                            source: 'chat',
+                            inheritPermissions: permMapping.inheritPermissions,
+                            permissions: permMapping.permissions,
+                            topicIds: input.topicId ? [input.topicId] : undefined,
+                            submittedToExecutive: input.submittedToExecutive,
+                        },
+                        { ...viewer, displayName: actor.displayName },
+                        ts,
+                    );
+                } catch (createErr) {
+                    if (savedAsset?.assetFile) {
+                        nativeStore.cleanupAssetIfUnreferenced(savedAsset.assetFile);
+                    }
+                    throw createErr;
+                }
+                const targetKey = input.kind === 'hosted_html'
+                    ? `file_name:${normalizeTargetFilename(htmlPayload?.filename)}`
+                    : `url:${normalizeUrlCompareKey(normalizedUrl ?? createdRec.url)}`;
+                const publication = store.upsertPublication({
+                    id: makePublicationId(),
+                    accountId: actor.id,
+                    sessionId: input.sessionId,
+                    messageId: `mcp_${ts}`,
+                    targetKey,
+                    kind: input.kind,
+                    resourceId: createdRec.id,
+                    resourceUrl: createdRec.url,
+                    name: createdRec.name,
+                    project: createdRec.project,
+                    type: createdRec.type,
+                    description: createdRec.description,
+                    ...(htmlPayload ? { filename: htmlPayload.filename } : {}),
+                    ...(savedAsset?.sha256 ? { sha256: savedAsset.sha256 } : {}),
+                    ...(savedAsset?.size !== undefined ? { size: savedAsset.size } : {}),
+                    lastKnownRevision: createdRec.editRevision,
+                    ...(input.accountRequired !== undefined ? { accountRequired: input.accountRequired } : {}),
+                    ...(input.lanOnly !== undefined ? { lanOnly: input.lanOnly } : {}),
+                    ...(input.topicId ? { topicId: input.topicId } : {}),
+                    ...(input.readScope ? { readScope: input.readScope } : {}),
+                    ...(input.downloadScope ? { downloadScope: input.downloadScope } : {}),
+                    autoSyncEnabled: input.kind === 'hosted_html' && input.autoSyncEnabled === true,
+                    createdAt: ts,
+                    updatedAt: ts,
+                    lastSyncedAt: ts,
+                    lastSyncStatus: 'ok',
+                    history: [
+                        {
+                            action: 'publish',
+                            at: ts,
+                            revision: createdRec.editRevision,
+                            ...(savedAsset?.sha256 ? { sha256: savedAsset.sha256 } : {}),
+                            messageId: `mcp_${ts}`,
+                        },
+                    ],
+                });
+                return { ok: true, created: true, resource: createdRec, publication };
+            });
+            return reply.code(201).send(out);
+        } catch (err) {
+            return handleError(reply, err);
+        }
+    });
+
+    // 11. Session-scoped agent in-place update (`resource_hub_sync action="update_resource"`)
+    app.post('/v1/lmc/resource-hub/agent/update', { bodyLimit: MAX_UPLOAD_BODY_LIMIT }, async (req, reply) => {
+        const actor = await authenticateNative(req, reply, { allowSessionToken: true });
+        if (!actor) return;
+        if (actor.isQuickAsk) {
+            return reply.code(403).send({ error: 'quick_ask_readonly', message: '阅览室快问会话为只读模式，不可修改资源中心' });
+        }
+        const parsed = AgentUpdateBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_request', message: '更新参数无效，请提供 resourceId 与 expectedRevision' });
+        }
+        const input = parsed.data;
+        if (actor.tokenKind === 'session' && actor.sessionId && actor.sessionId !== input.sessionId) {
+            return reply.code(403).send({ error: 'session_mismatch', message: '会话令牌只能操作当前会话' });
+        }
+        const owns = await deps.verifySessionOwner(actor.id, input.sessionId).catch(() => false);
+        if (!owns) {
+            return reply.code(403).send({ error: 'session_forbidden', message: '无权从该会话修改资源' });
+        }
+        let htmlPayload: { filename: string; bytes: Buffer; sha256: string } | null = null;
+        let normalizedUrl: string | undefined;
+        try {
+            if (input.htmlBase64 !== undefined) {
+                htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, MAX_NATIVE_HTML_BYTES);
+            }
+            if (input.url !== undefined) {
+                const u = normalizeHttpUrl(input.url);
+                if (!u) throw new ResourceHubClientError(400, 'invalid_url', '请提供有效的 HTTP(S) 网页链接');
+                normalizedUrl = u;
+            }
+        } catch (err) {
+            return handleError(reply, err);
+        }
+
+        const hasMutableField = input.name !== undefined
+            || input.project !== undefined
+            || input.type !== undefined
+            || input.description !== undefined
+            || input.background !== undefined
+            || input.conclusion !== undefined
+            || normalizedUrl !== undefined
+            || input.accountRequired !== undefined
+            || input.lanOnly !== undefined
+            || htmlPayload !== null;
+        if (!hasMutableField) {
+            return reply.code(400).send({ error: 'empty_update', message: '请至少提供一个需要修改的字段或新的 HTML 文件' });
+        }
+
+        try {
+            const out = await withUploadSlot(actor.id, () =>
+                withResourceLock(`native:${input.resourceId}`, async () => {
+                    nativeStore.assertReadable();
+                    const tax = nativeStore.getTaxonomy();
+                    if (input.project !== undefined && !tax.projects.includes(input.project)) {
+                        throw new ResourceHubClientError(400, 'invalid_category', `所选项目不在允许列表中：${tax.projects.join('、')}`);
+                    }
+                    if (input.type !== undefined && !tax.types.includes(input.type)) {
+                        throw new ResourceHubClientError(400, 'invalid_category', `所选类型不在允许列表中：${tax.types.join('、')}`);
+                    }
+                    const viewer = toViewerContext(actor);
+                    const found = nativeStore.getResourceForViewer(input.resourceId, viewer);
+                    if (!found) {
+                        throw new ResourceHubClientError(404, 'resource_not_found', '找不到目标资源');
+                    }
+                    if (!found.client.canEdit) {
+                        throw new ResourceHubClientError(403, 'resource_forbidden', '无权修改该资源');
+                    }
+                    if (found.record.editRevision !== input.expectedRevision) {
+                        throw new ResourceHubClientError(409, 'revision_conflict', '线上版本已更新，请先重新读取最新版本再提交修改', {
+                            liveRevision: found.record.editRevision,
+                            expectedRevision: input.expectedRevision,
+                        });
+                    }
+                    if (htmlPayload && !found.record.hosted) {
+                        throw new ResourceHubClientError(400, 'not_hosted_html', '该条目为网址类型，不支持替换 HTML 文件');
+                    }
+                    const savedAsset = htmlPayload ? saveNativeHtmlAsset(htmlPayload.bytes) : undefined;
+                    const ts = now();
+                    let updatedRec;
+                    try {
+                        updatedRec = nativeStore.updateResource(
+                            input.resourceId,
+                            {
+                                expectedRevision: input.expectedRevision,
+                                ...(input.name !== undefined ? { name: input.name } : {}),
+                                ...(input.project !== undefined ? { project: input.project } : {}),
+                                ...(input.type !== undefined ? { type: input.type } : {}),
+                                ...(input.description !== undefined ? { description: input.description } : {}),
+                                ...(input.background !== undefined ? { background: input.background ?? '' } : {}),
+                                ...(input.conclusion !== undefined ? { conclusion: input.conclusion ?? '' } : {}),
+                                ...(normalizedUrl !== undefined ? { url: normalizedUrl } : {}),
+                                ...(input.accountRequired !== undefined ? { accountRequired: input.accountRequired } : {}),
+                                ...(input.lanOnly !== undefined ? { lanOnly: input.lanOnly } : {}),
+                                ...(savedAsset && htmlPayload
+                                    ? {
+                                        assetFile: savedAsset.assetFile,
+                                        filename: htmlPayload.filename,
+                                        sha256: savedAsset.sha256,
+                                        size: savedAsset.size,
+                                    }
+                                    : {}),
+                            },
+                            { ...viewer, displayName: actor.displayName },
+                            ts,
+                        );
+                    } catch (updateErr) {
+                        if (savedAsset?.assetFile) {
+                            nativeStore.cleanupAssetIfUnreferenced(savedAsset.assetFile);
+                        }
+                        throw updateErr;
+                    }
+                    // Keep matching session publication revision in sync when present.
+                    const matchingPub = store.listByAccount(actor.id, { sessionId: input.sessionId })
+                        .find((p) => p.resourceId === input.resourceId);
+                    if (matchingPub) {
+                        store.upsertPublication({
+                            ...matchingPub,
+                            name: updatedRec.name,
+                            project: updatedRec.project,
+                            type: updatedRec.type,
+                            description: updatedRec.description,
+                            resourceUrl: updatedRec.url,
+                            ...(htmlPayload ? { filename: htmlPayload.filename } : {}),
+                            ...(savedAsset?.sha256 ? { sha256: savedAsset.sha256 } : {}),
+                            ...(savedAsset?.size !== undefined ? { size: savedAsset.size } : {}),
+                            lastKnownRevision: updatedRec.editRevision,
+                            updatedAt: ts,
+                            lastSyncedAt: ts,
+                            lastSyncStatus: 'ok',
+                        });
+                    }
+                    return { ok: true, updated: true, resource: updatedRec };
+                }),
+            );
+            return reply.send(out);
         } catch (err) {
             return handleError(reply, err);
         }

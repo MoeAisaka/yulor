@@ -28,7 +28,7 @@ vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://server.exam
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'test' }) } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => state.account }));
 vi.mock('@/sync/apiBriefings', () => ({
-    BRIEFING_LIMITS: { linkedResources: 12, dmRecipients: 30, dmNote: 300 }, patchBriefingIssue: state.patch, upsertBriefingIssue: state.upsert, deleteBriefingIssue: vi.fn(), uploadBriefingAsset: state.upload, updateBriefingSettings: state.settings, fetchPublicBriefingIssues: async () => ({ canViewLounge: true, issues: [] }),
+    BRIEFING_LIMITS: { linkedResources: 12, dmRecipients: 30, dmNote: 300, dmLinkHint: 48 }, patchBriefingIssue: state.patch, upsertBriefingIssue: state.upsert, deleteBriefingIssue: vi.fn(), uploadBriefingAsset: state.upload, updateBriefingSettings: state.settings, fetchPublicBriefingIssues: async () => ({ canViewLounge: true, issues: [] }),
     fetchBriefingsOverview: async () => state.overview, markBriefingIssueRead: vi.fn(), fetchBriefingDmTargets: state.targets, sendBriefingDm: state.send,
     useBriefingAssetUrl: (url: string | null) => (url?.startsWith('data:') ? url : null), isBriefingAssetUrl: () => false, resolveBriefingAssetBlobUrl: async () => null,
 }));
@@ -144,6 +144,31 @@ describe('sending privately in DingTalk', () => {
         await press('publisher-dm-to-ada');
         await press('publisher-dm-send');
         expect($('publisher-dm-error')!.textContent).toBe('errUnknown');
+    });
+    it('sets what stands after the link, shows it as it is typed, and takes it away again', async () => {
+        await show();
+        await press('publisher-dm');
+        // An older server knows no such setting.
+        expect($('publisher-dm-link')).toBeNull();
+        await act(async () => { useBriefingsStore.setState({ overview: { ...state.overview, dmLinkHint: null } }); });
+        const field = () => $('publisher-dm-link-hint') as HTMLInputElement;
+        const save = () => $('publisher-dm-link-save') as HTMLButtonElement;
+        expect([field().value, field().maxLength, save().disabled]).toEqual(['', 48, true]);
+        expect($('publisher-dm-link-preview')!.textContent).toBe('dmLinkPreview dmLinkPlain');
+        await type('publisher-dm-link-hint', ' office network ');
+        expect($('publisher-dm-link-preview')!.textContent).toBe('dmLinkPreview dmLinkWith:office network');
+        state.settings.mockRejectedValueOnce(new Error('no'));
+        await press('publisher-dm-link-save');
+        expect([$('publisher-dm-link-error')!.textContent, field().value]).toEqual(['no', ' office network ']);
+        state.settings.mockResolvedValueOnce({ ok: true, backdrop: null, dmLinkHint: 'office network' });
+        await press('publisher-dm-link-save');
+        expect(state.settings).toHaveBeenLastCalledWith({ dmLinkHint: 'office network' });
+        expect([useBriefingsStore.getState().overview!.dmLinkHint, field().value, save().disabled, $('publisher-dm-link-error')]).toEqual(['office network', 'office network', true, null]);
+        state.settings.mockResolvedValueOnce({ ok: true, backdrop: null, dmLinkHint: null });
+        await type('publisher-dm-link-hint', '');
+        await press('publisher-dm-link-save');
+        expect(state.settings).toHaveBeenLastCalledWith({ dmLinkHint: null });
+        expect(useBriefingsStore.getState().overview!.dmLinkHint).toBeNull();
     });
     it('offers an issue for executives to executives only', async () => {
         await show({ audience: 'executives' });

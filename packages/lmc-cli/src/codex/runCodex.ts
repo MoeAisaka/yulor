@@ -1134,11 +1134,16 @@ export async function runCodex(opts: {
     const sharedAuthTokenGetter = sharedRuntime
         ? () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : sharedRuntime.token)
         : undefined;
+    const isQuickAskSession = Boolean(
+        ((session.getMetadata() as Record<string, unknown> | null | undefined)?.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask'
+        || marketplaceBundle?.quickAskOnly === true,
+    );
     sharedPolicyRuntime = policyAccountId
         ? await startSharedAccountPolicyRuntime({
             accountId: policyAccountId,
             accountUsername: sharedRuntime?.accountUsername,
             marketplaceBundle,
+            quickAskOnly: isQuickAskSession,
             getAuthToken: sharedAuthTokenGetter,
             workspaceDir: sharedRuntime ? process.cwd() : undefined,
             engine: 'codex',
@@ -1371,7 +1376,7 @@ export async function runCodex(opts: {
             isSharedAccount: Boolean(policyAccountId),
             sandboxManagedByLmc: codexSandboxManagedByLmc(),
         });
-    } else if (marketplaceBundle?.groupSafeOnly !== true) {
+    } else if (marketplaceBundle?.groupSafeOnly !== true && !isQuickAskSession) {
         dynamicMission = createDynamicSessionMissionController({
             engine: 'codex',
             machineId,
@@ -1820,6 +1825,7 @@ export async function runCodex(opts: {
         actorRole: policyAccountId ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+        isQuickAsk: isQuickAskSession,
         getPermissionMode: () => remoteModeState.currentPermissionMode,
         ...(liveMissionRuntime ? {
             missionPort: liveMissionRuntime.missionPort,

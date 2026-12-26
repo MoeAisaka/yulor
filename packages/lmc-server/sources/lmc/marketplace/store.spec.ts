@@ -178,6 +178,149 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         expect(after.hotRevision).toBe(before.hotRevision);
     });
 
+    it('builds a slim isolated quickAskOnly bundle with only built-in lmc, discipline context, and read-only shared memory space', () => {
+        const qa = marketplaceStore.resolveRuntimeBundle('acct_admin', 'admin', null, { quickAskOnly: true });
+        const ordinary = marketplaceStore.resolveRuntimeBundle('acct_admin', 'admin');
+        expect(qa.quickAskOnly).toBe(true);
+        expect('groupSafeOnly' in qa).toBe(false);
+        expect(qa.builtinRequiredMcps).toEqual(['lmc']);
+        expect(qa.mcpServers).toEqual([]);
+        expect(qa.skills).toEqual([]);
+        expect(qa.workflows).toEqual([]);
+        expect(qa.catalogDigest).toEqual([]);
+        expect(qa.managedEnv).toEqual({});
+        expect(qa.managedSshHosts).toEqual([]);
+        expect('aiPersonalization' in qa).toBe(false);
+        expect(qa.contexts.map((c) => c.slug)).toEqual(['lounge-quick-ask']);
+        expect(qa.quickAskSharedMemorySpace).toBe('shared-all');
+        expect(qa.mcpRevision).not.toBe(ordinary.mcpRevision);
+        expect(marketplaceStore.getRevisions('acct_admin', 'admin', null, { quickAskOnly: true }).mcpRevision).toBe(qa.mcpRevision);
+
+        marketplaceStore.setAdminItemPolicy('nowledge-mem', 'disabled');
+        const noMem = marketplaceStore.resolveRuntimeBundle('acct_admin', 'admin', null, { quickAskOnly: true });
+        expect(noMem.quickAskSharedMemorySpace).toBeUndefined();
+        expect(noMem.mcpRevision).not.toBe(qa.mcpRevision);
+        marketplaceStore.setAdminItemPolicy('nowledge-mem', 'default_on');
+
+        // Opting a team HTTP MCP into Quick Ask mounts ONLY that data MCP and surfaces its wait label
+        const dataMcp = marketplaceStore.createAdminCatalogItem('acct_admin', {
+            kind: 'mcp',
+            name: 'Enterprise BI Query',
+            description: 'Read-only metrics query',
+            category: 'engineering',
+            policy: 'default_on',
+            mcp: {
+                serverName: 'team-bi-query',
+                transport: 'http',
+                url: 'https://bi.internal.example/mcp',
+                quickAskAllowed: true,
+                quickAskWaitLabel: 'BI Engine',
+                fields: [],
+            },
+        });
+        const qaWithData = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { quickAskOnly: true });
+        expect(qaWithData.mcpServers.map((s) => s.serverName)).toEqual(['team-bi-query']);
+        expect(qaWithData.contexts[0]?.content).toContain('team-bi-query');
+        expect(marketplaceStore.listQuickAskMcpHints('acct_member', 'member', null)).toEqual([
+            { serverName: 'team-bi-query', name: 'Enterprise BI Query', waitLabel: 'BI Engine' },
+        ]);
+        // Non-quickAsk team MCPs stay excluded from quickAskOnly bundles
+        expect(qaWithData.mcpServers.map((s) => s.serverName)).not.toContain('team-wiki');
+
+        // N3 regression: per-member lock-off & opt-out are respected identically in quickAskOnly bundle and hints
+        marketplaceStore.updateSubscription('acct_member', 'member', dataMcp.id, { enabled: false });
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { quickAskOnly: true }).mcpServers).toEqual([]);
+        expect(marketplaceStore.listQuickAskMcpHints('acct_member', 'member', null)).toEqual([]);
+        marketplaceStore.updateSubscription('acct_member', 'member', dataMcp.id, { enabled: true });
+        expect(marketplaceStore.listQuickAskMcpHints('acct_member', 'member', null).map((h) => h.serverName)).toEqual(['team-bi-query']);
+        marketplaceStore.setMemberManagedItem('acct_admin', 'acct_member', dataMcp.id, { enabled: false, locked: true });
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { quickAskOnly: true }).mcpServers).toEqual([]);
+        expect(marketplaceStore.listQuickAskMcpHints('acct_member', 'member', null)).toEqual([]);
+
+        // Optional team MCP enabled by member mounts in quickAskOnly and appears in hints
+        const optDataMcp = marketplaceStore.createAdminCatalogItem('acct_admin', {
+            kind: 'mcp',
+            name: 'Optional BI',
+            description: 'Optional metrics',
+            category: 'engineering',
+            policy: 'optional',
+            mcp: {
+                serverName: 'team-opt-bi',
+                transport: 'http',
+                url: 'https://opt-bi.internal.example/mcp',
+                quickAskAllowed: true,
+                quickAskWaitLabel: 'Opt BI',
+                fields: [],
+            },
+        });
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { quickAskOnly: true }).mcpServers).toEqual([]);
+        expect(marketplaceStore.listQuickAskMcpHints('acct_member', 'member', null)).toEqual([]);
+        marketplaceStore.updateSubscription('acct_member', 'member', optDataMcp.id, { enabled: true });
+        expect(marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { quickAskOnly: true }).mcpServers.map((s) => s.serverName)).toEqual(['team-opt-bi']);
+        expect(marketplaceStore.listQuickAskMcpHints('acct_member', 'member', null)).toEqual([
+            { serverName: 'team-opt-bi', name: 'Optional BI', waitLabel: 'Opt BI' },
+        ]);
+
+        // Co-admin cannot create or modify quickAskAllowed / quickAskWaitLabel
+        expect(() => marketplaceStore.createAdminCatalogItem('acct_coadmin', {
+            kind: 'mcp',
+            name: 'CoAdmin Sneak',
+            description: 'Attempt',
+            category: 'engineering',
+            mcp: { serverName: 'sneak-mcp', transport: 'http', url: 'https://sneak.example/mcp', quickAskAllowed: true, fields: [] },
+        }, 'co_admin')).toThrow(/系统管理员/);
+        expect(() => marketplaceStore.updateAdminCatalogItem(optDataMcp.id, {
+            mcp: { serverName: 'team-opt-bi', transport: 'http', url: 'https://opt-bi.internal.example/mcp', quickAskAllowed: false, fields: [] },
+        }, 'co_admin')).toThrow(/系统管理员/);
+        // S3 regression: co_admin cannot turn quickAskAllowed back on via version rollback
+        marketplaceStore.updateAdminCatalogItem(optDataMcp.id, {
+            mcp: { serverName: 'team-opt-bi', transport: 'http', url: 'https://opt-bi.internal.example/mcp', quickAskAllowed: false, fields: [] },
+        }, 'admin');
+        expect(() => marketplaceStore.rollbackAdminCatalogItem('acct_coadmin', optDataMcp.id, 1, 'co_admin')).toThrow(/系统管理员/);
+        // Restore optDataMcp to quickAskAllowed=true for clean state before deletion
+        marketplaceStore.rollbackAdminCatalogItem('acct_admin', optDataMcp.id, 1, 'admin');
+
+        // N2 regression: serverRelay target enforces quickAskAllowed when quickAskOnly=true
+        const relayDataMcp = marketplaceStore.createAdminCatalogItem('acct_admin', {
+            kind: 'mcp',
+            name: 'Relayed BI',
+            description: 'Relayed metrics',
+            category: 'engineering',
+            policy: 'default_on',
+            mcp: {
+                serverName: 'team-relay-bi',
+                transport: 'http',
+                url: 'https://relay-bi.internal.example/mcp',
+                serverRelay: true,
+                quickAskAllowed: true,
+                fields: [],
+            },
+        });
+        const relayNormalMcp = marketplaceStore.createAdminCatalogItem('acct_admin', {
+            kind: 'mcp',
+            name: 'Relayed Coding',
+            description: 'Relayed coding',
+            category: 'engineering',
+            policy: 'default_on',
+            mcp: {
+                serverName: 'team-relay-code',
+                transport: 'http',
+                url: 'https://relay-code.internal.example/mcp',
+                serverRelay: true,
+                fields: [],
+            },
+        });
+        const ident = { accountId: 'acct_member', role: 'member' as const, displayName: 'Member', provider: 'dingtalk' as const, corpId: 'corp1', dingtalkUserId: 'u1', unionId: 'un1' };
+        expect(marketplaceStore.resolveTeamMcpRelayTarget('acct_member', 'member', relayDataMcp.id, ident, { quickAskOnly: true })?.serverName).toBe('team-relay-bi');
+        expect(marketplaceStore.resolveTeamMcpRelayTarget('acct_member', 'member', relayNormalMcp.id, ident, { quickAskOnly: true })).toBeNull();
+        expect(marketplaceStore.resolveTeamMcpRelayTarget('acct_member', 'member', relayNormalMcp.id, ident)?.serverName).toBe('team-relay-code');
+
+        marketplaceStore.deleteAdminCatalogItem(relayNormalMcp.id, 'admin');
+        marketplaceStore.deleteAdminCatalogItem(relayDataMcp.id, 'admin');
+        marketplaceStore.deleteAdminCatalogItem(optDataMcp.id, 'admin');
+        marketplaceStore.deleteAdminCatalogItem(dataMcp.id, 'admin');
+    });
+
     it('GET /v1/lmc/marketplace/runtime applies it for a group-chat session credential only', async () => {
         const tokens: Record<string, { userId: string; kind: string; extras?: unknown }> = {
             'group-session-token': { userId: 'acct_member', kind: 'session', extras: { sessionId: 'sess-g', machineId: 'machine-1', botMode: 'group' } },

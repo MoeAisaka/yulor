@@ -202,6 +202,10 @@ export const MemberGovernancePolicySchema = z
         teamLiaison: MemberTeamLiaisonPolicySchema.optional(),
         /** Admin-granted access to the Executive Briefing Room & Weekly Journal Shelf (default false). */
         executiveBriefing: z.boolean().optional(),
+        /** Admin-granted management permission for Yulor Reading Room issues, assets, settings & DM sends (default false). */
+        briefingsAdmin: z.boolean().optional(),
+        /** Admin-granted management permission for Team Resource Center taxonomy, groups, default policies & batch governance (default false). */
+        resourceHubAdmin: z.boolean().optional(),
         /** Admin-set department that replaces the one synced from DingTalk (usage accounting and pool routing). */
         departmentOverrideId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable().optional(),
         /** Optional Role Profile template id currently linked to this member for one-click sync & labeling. */
@@ -248,6 +252,8 @@ export const MemberGovernancePolicyPatchSchema = z
         dingtalkBotAccess: MemberDingtalkBotAccessSchema.optional(),
         teamLiaison: MemberTeamLiaisonPolicySchema.optional(),
         executiveBriefing: z.boolean().optional(),
+        briefingsAdmin: z.boolean().optional(),
+        resourceHubAdmin: z.boolean().optional(),
         departmentOverrideId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable().optional(),
         roleProfileId: z.string().regex(MEMBER_ROLE_PROFILE_ID_RE).nullable().optional(),
     })
@@ -273,6 +279,8 @@ export interface EffectiveMemberPolicy {
     dingtalkBotAccess: EffectiveDingtalkBotAccess;
     teamLiaisonEnabled: boolean;
     executiveBriefing: boolean;
+    briefingsAdmin: boolean;
+    resourceHubAdmin: boolean;
     departmentOverrideId: string | null;
     roleProfileId: string | null;
     updatedAt: number | null;
@@ -496,6 +504,8 @@ export function resolveEffectiveMemberPolicy(
         dingtalkBotAccess: resolveDingtalkBotAccess(role, record?.dingtalkBotAccess),
         teamLiaisonEnabled: resolveTeamLiaisonEnabled(role, record?.teamLiaison),
         executiveBriefing: record?.executiveBriefing === true,
+        briefingsAdmin: record?.briefingsAdmin === true,
+        resourceHubAdmin: record?.resourceHubAdmin === true,
         departmentOverrideId: normalizeDepartmentOverrideId(record?.departmentOverrideId),
         roleProfileId: normalizeRoleProfileId(record?.roleProfileId),
         updatedAt: record?.updatedAt ?? null,
@@ -897,6 +907,12 @@ export const memberPolicyStore = {
             ...(parsed.executiveBriefing !== undefined
                 ? { executiveBriefing: parsed.executiveBriefing === true }
                 : {}),
+            ...(parsed.briefingsAdmin !== undefined
+                ? { briefingsAdmin: parsed.briefingsAdmin === true }
+                : {}),
+            ...(parsed.resourceHubAdmin !== undefined
+                ? { resourceHubAdmin: parsed.resourceHubAdmin === true }
+                : {}),
             updatedAt: Date.now(),
             updatedBy: actorId,
         };
@@ -1019,6 +1035,16 @@ export const memberPolicyStore = {
     getExecutiveBriefing(accountId: string): boolean {
         if (!SAFE_ID.test(accountId)) return false;
         return readState().accounts[accountId]?.executiveBriefing === true;
+    },
+    /** Whether an administrator granted this account Reading Room module management permission. */
+    getBriefingsAdmin(accountId: string): boolean {
+        if (!SAFE_ID.test(accountId)) return false;
+        return readState().accounts[accountId]?.briefingsAdmin === true;
+    },
+    /** Whether an administrator granted this account Resource Center module management permission. */
+    getResourceHubAdmin(accountId: string): boolean {
+        if (!SAFE_ID.test(accountId)) return false;
+        return readState().accounts[accountId]?.resourceHubAdmin === true;
     },
     /**
      * Atomically migrates same-family model entries across all stored member policies

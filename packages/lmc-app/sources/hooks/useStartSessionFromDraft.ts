@@ -106,6 +106,8 @@ export type StartSessionOptions = {
     skipNavigate?: boolean;
     /** Called once the session exists, right before its first message goes out. */
     onSessionCreated?: (sessionId: string) => void;
+    /** For this session only. Ignored where the model or the engine does not offer it. */
+    effortOverride?: string;
 };
 
 export function useStartSessionFromDraft() {
@@ -254,7 +256,7 @@ export function useStartSessionFromDraft() {
             }
             throw error;
         }
-        const effort = (agentType === 'codex' || agentType === 'claude') && requestedEffort != null
+        const plainEffort = (agentType === 'codex' || agentType === 'claude') && requestedEffort != null
             ? { key: requestedEffort }
             : resolveOption<{ key: string }>(
                 rigCreation
@@ -264,6 +266,20 @@ export function useStartSessionFromDraft() {
                     ? [effortDefault]
                     : [draft.effortLevel, effortDefault],
             );
+        const offersEffort = (key: string): boolean => {
+            const offered = rigCreation
+                ? rigCreation.effortsForModel(model?.key)
+                : getEffortLevelsForModel(agentType, model?.key ?? 'default', machineModelMetadata(machine.metadata), t).map((level) => level.key);
+            if (!offered.includes(key)) return false;
+            try {
+                assertModelEffort(agentType, model?.key, key, machine.metadata?.modelCatalogs);
+                return true;
+            } catch {
+                return false;
+            }
+        };
+        const effortOverride = options?.effortOverride && offersEffort(options.effortOverride) ? options.effortOverride : null;
+        let effort = effortOverride ? { key: effortOverride } : plainEffort;
         if (!permission || !model) {
             Modal.alert(t('common.error'), getV21036Copy().errors.configUnavailable);
             return false;
@@ -415,6 +431,13 @@ export function useStartSessionFromDraft() {
                         ...(launchFastMode ? { fastMode: true } : {}),
                     };
                 let result = await machineSpawnNewSession(spawnOptions);
+                // The computer refused the effort after all: once more the way it is set up.
+                if (result.type === 'error' && !rigCreation && effortOverride && effort?.key === effortOverride && plainEffort?.key !== effortOverride
+                    && /effort|reasoning|思考/i.test(`${result.errorMessage} ${result.rawErrorMessage ?? ''}`)) {
+                    effort = plainEffort;
+                    if (!isMountedRef.current || run.canceled) return null;
+                    return spawn(approvedNewDirectoryCreation);
+                }
                 let pendingResults = 0;
                 while (result.type === 'pending' && pendingResults < MAX_RIG_PENDING_RESULTS) {
                     pendingResults += 1;

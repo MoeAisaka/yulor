@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
-import { allowsRuntimeHttp, allowsRuntimePacket, botScopeFromSessionMetadata, parseRuntimeScope, shouldSyncPortableSshForRun } from './runtimeScope';
+import { allowsRuntimeHttp, allowsRuntimePacket, botScopeFromSessionMetadata, parseRuntimeScope, quickAskScopeFromSessionMetadata, shouldSyncPortableSshForRun, shouldSyncPortableSshForSessionMetadata } from './runtimeScope';
+import { assertBotScopeNotMutated } from '@/app/api/socket/sessionUpdateHandler';
 
 describe('scoped runtime socket boundary', () => {
     const scope = { sessionId: 'session-one', machineId: 'machine-one' };
@@ -255,5 +256,64 @@ describe('group-chat robot session isolation', () => {
         expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/feedback/attachments/abcdef1234567890.png')).toBe(false);
         expect(await allowsRuntimeHttp(dm, 'POST', '/v1/lmc/leaderboard/cheer', { targetAccountId: 'acct_bob' })).toBe(false);
         expect(await allowsRuntimeHttp(group, 'POST', '/v1/lmc/leaderboard/cheer', { targetAccountId: 'acct_bob' })).toBe(false);
+    });
+
+    it('enforces strict allowlist and immutability for Reading Room quick-ask sessions', async () => {
+        expect(quickAskScopeFromSessionMetadata({ loungeQuickAsk: { mode: 'quick_ask' } })).toEqual({ quickAsk: true });
+        expect(quickAskScopeFromSessionMetadata({ loungeQuickAsk: { mode: 'other' } })).toBeUndefined();
+        expect(shouldSyncPortableSshForRun(undefined, { mode: 'quick_ask' })).toBe(false);
+        expect(shouldSyncPortableSshForSessionMetadata({ loungeQuickAsk: { mode: 'quick_ask' } })).toBe(false);
+        expect(shouldSyncPortableSshForSessionMetadata({ dingtalkBot: { mode: 'group' } })).toBe(false);
+        expect(shouldSyncPortableSshForSessionMetadata({ flavor: 'agy' })).toBe(true);
+        // P2-1: removing or mutating loungeQuickAsk throws 403 bot_scope_immutable
+        expect(() => assertBotScopeNotMutated({
+            storedMeta: { loungeQuickAsk: { mode: 'quick_ask' } },
+            nextMeta: { flavor: 'agy' },
+        })).toThrow(/快问会话隔离标记/);
+        expect(() => assertBotScopeNotMutated({
+            storedMeta: { loungeQuickAsk: { mode: 'quick_ask' } },
+            nextMeta: { loungeQuickAsk: { mode: 'quick_ask' }, summary: { text: 'ok' } },
+        })).not.toThrow();
+
+        const qa = parseRuntimeScope({ sessionId: 'session-qa', machineId: 'machine-1', quickAsk: true })!;
+        expect(qa).toEqual({ sessionId: 'session-qa', machineId: 'machine-1', quickAsk: true });
+        expect(await allowsRuntimeHttp(qa, 'GET', '/v3/sessions/session-qa/messages', undefined, undefined, 'acct-member-a')).toBe(true);
+        expect(await allowsRuntimeHttp(qa, 'POST', '/v3/sessions/session-qa/messages', undefined, undefined, 'acct-member-a')).toBe(true);
+        expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/marketplace/runtime')).toBe(true);
+        expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/marketplace/revisions')).toBe(true);
+        expect(await allowsRuntimeHttp(qa, 'POST', '/v1/lmc/marketplace/mcp-relay/team-bi')).toBe(true);
+        expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/executive/intelligence')).toBe(true);
+        expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/resource-hub/search')).toBe(true);
+        expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/resource-hub/resources/res-1/ai-context')).toBe(true);
+        // Normal sessions can call taxonomy + agent create/update for own session; Quick Ask & Group Bot cannot
+        const plainSess = { sessionId: 'session-qa', machineId: 'machine-1' };
+        expect(await allowsRuntimeHttp(plainSess, 'GET', '/v1/lmc/resource-hub/taxonomy')).toBe(true);
+        expect(await allowsRuntimeHttp(plainSess, 'POST', '/v1/lmc/resource-hub/agent/create', { sessionId: 'session-qa' })).toBe(true);
+        expect(await allowsRuntimeHttp(plainSess, 'POST', '/v1/lmc/resource-hub/agent/create', { sessionId: 'session-other' })).toBe(false);
+        expect(await allowsRuntimeHttp(plainSess, 'POST', '/v1/lmc/resource-hub/agent/update', { sessionId: 'session-qa' })).toBe(true);
+        expect(await allowsRuntimeHttp(qa, 'POST', '/v1/lmc/resource-hub/agent/create', { sessionId: 'session-qa' })).toBe(false);
+        expect(await allowsRuntimeHttp(qa, 'POST', '/v1/lmc/resource-hub/agent/update', { sessionId: 'session-qa' })).toBe(false);
+        expect(await allowsRuntimeHttp(group, 'POST', '/v1/lmc/resource-hub/agent/create', { sessionId: 'session-one' })).toBe(false);
+        // P2-2: indirect work, KV, specialists, agent mail, liaison, missions, usage, published-files all denied
+        const deniedForQa: Array<[string, string, unknown?]> = [
+            ['GET', '/v3/sessions/session-other/messages'],
+            ['GET', '/v1/lmc/ssh/profile'],
+            ['POST', '/v1/lmc/orchestration/spawn-worker', { hubSessionId: 'session-qa' }],
+            ['POST', '/v1/lmc/cluster/runs', { hubSessionId: 'session-qa' }],
+            ['GET', '/v1/lmc/browser-cookies/sync'],
+            ['GET', '/v1/lmc/marketplace'],
+            ['POST', '/v1/kv', { mutations: [{ key: 'lmc:routines:v1', value: 'x', version: 1 }] }],
+            ['GET', '/v1/kv/lmc%3Aroutines%3Av1'],
+            ['POST', '/v1/lmc/specialists/sp_abc12345/dispatch'],
+            ['POST', '/v1/lmc/agent/mail', { fromSessionId: 'session-qa' }],
+            ['GET', '/v1/lmc/agent/directory'],
+            ['POST', '/v1/lmc/liaison/requests', { fromSessionId: 'session-qa' }],
+            ['POST', '/v1/lmc/missions/session-draft', { sessionId: 'session-qa' }],
+            ['GET', '/v1/lmc/runtime/session-qa/published-files'],
+            ['POST', '/v1/usage/query', { groupBy: 'day' }],
+        ];
+        for (const [method, path, body] of deniedForQa) {
+            expect(await allowsRuntimeHttp(qa, method, path, body, undefined, 'acct-member-a'), `${method} ${path}`).toBe(false);
+        }
     });
 });

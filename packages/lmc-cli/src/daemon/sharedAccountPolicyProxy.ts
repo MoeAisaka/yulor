@@ -341,6 +341,8 @@ export interface StartSharedAccountPolicyRuntimeOptions {
     identityMinForceIntervalMs?: number;
     /** Optional clock override for deterministic tests. */
     nowMs?: () => number;
+    /** Explicit Reading Room Quick Ask isolation signal from session metadata (keeps isolation fail-closed even if bundle fetch fails). */
+    quickAskOnly?: boolean;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -2130,17 +2132,21 @@ export async function startSharedAccountPolicyRuntime(
         expandLeadingTilde(opts.codexHomeDir ?? process.env.CODEX_HOME ?? join(hostHomeDir, '.codex'), hostHomeDir),
     );
 
-    // A group-chat session never gets personal memory or conversation capture, whatever the bundle lists.
+    // Group-chat and Reading Room Quick Ask sessions never get personal memory or conversation capture.
     const groupSafeOnly = opts.marketplaceBundle?.groupSafeOnly === true;
+    const quickAskOnly = !groupSafeOnly && (opts.quickAskOnly === true || opts.marketplaceBundle?.quickAskOnly === true);
+    const restrictedBundle = groupSafeOnly || quickAskOnly;
     const isPersonalMemoryOff = (bundle: MarketplaceRuntimeBundle | null | undefined): boolean =>
-        Boolean(bundle && (bundle.groupSafeOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
+        quickAskOnly || Boolean(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
     const nmemDisabledByMarketplace = isPersonalMemoryOff(opts.marketplaceBundle);
     const defaultPolicy = loadSharedAccountDefaultPolicy(lmcHomeDir);
     const nmemAutoProvision = defaultPolicy?.nmemAutoProvision;
     // Double lock: the center's bundle and this host's policy must name exactly the same shared Space.
-    const groupSharedSpaceId = groupSafeOnly
-        && nmemAutoProvision?.sharedAllSpaceId !== undefined
-        && opts.marketplaceBundle?.groupSafeSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId
+    const restrictedSharedSpaceId = nmemAutoProvision?.sharedAllSpaceId !== undefined
+        && (
+            (groupSafeOnly && opts.marketplaceBundle?.groupSafeSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
+            || (quickAskOnly && opts.marketplaceBundle?.quickAskSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
+        )
         ? nmemAutoProvision.sharedAllSpaceId
         : undefined;
     let memberSharedSpaceId: string | undefined;
@@ -2165,7 +2171,7 @@ export async function startSharedAccountPolicyRuntime(
             }
         }
     }
-    const sharedReadOnlySpaceId = groupSharedSpaceId ?? memberSharedSpaceId;
+    const sharedReadOnlySpaceId = restrictedSharedSpaceId ?? memberSharedSpaceId;
 
     // Baseline fail-closed guard so non-owner sessions cannot read host ~/.config/nowledge-mem via CLI.
     const env: Record<string, string> = {
@@ -2193,7 +2199,18 @@ export async function startSharedAccountPolicyRuntime(
             hostHomeDir,
             ensureDirs: true,
         });
-        userRoot = wsPaths.userRoot;
+        // Quick Ask sessions use a dedicated per-account subfolder so their slim rules, skills,
+        // and MCP config never overwrite or strip the account's normal sessions running on this host.
+        const profileSubdir = quickAskOnly
+            ? join(lmcHomeDir, 'shared-profiles', safeAccountId, 'quick-ask')
+            : join(lmcHomeDir, 'shared-profiles', safeAccountId);
+        const effectiveUserRoot = quickAskOnly
+            ? join(profileSubdir, 'workspace')
+            : wsPaths.userRoot;
+        if (quickAskOnly) {
+            mkdirSync(effectiveUserRoot, { recursive: true, mode: 0o700 });
+        }
+        userRoot = effectiveUserRoot;
         if (opts.workspaceDir) {
             env.LMC_SHARED_WORKSPACE_ROOT = isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
                 ? wsPaths.userRoot
@@ -2217,41 +2234,47 @@ export async function startSharedAccountPolicyRuntime(
         }
 
         // Provision isolated per-user SSH keypair + host ~/.ssh blocking wrappers.
-        try {
-            let sshInfo;
-            try {
-                sshInfo = ensureSharedAccountSsh({
-                    accountId: safeAccountId,
-                    accountUsername: opts.accountUsername,
-                    lmcHomeDir,
-                    hostHomeDir,
-                });
-            } catch (keygenErr) {
-                logger.debug('[sharedAccountPolicyProxy] SSH keygen unavailable, keeping host ~/.ssh block:', keygenErr);
-                sshInfo = ensureSharedAccountSsh({
-                    accountId: safeAccountId,
-                    accountUsername: opts.accountUsername,
-                    lmcHomeDir,
-                    hostHomeDir,
-                    skipKeygen: true,
-                });
-            }
-            userSshDir = sshInfo.sshDir;
-            userSshConfigPath = sshInfo.configPath;
-            lanDevices = sshInfo.devices;
-            if (opts.marketplaceBundle) {
-                syncManagedSshCredentials(opts.marketplaceBundle.managedSshHosts, {
-                    sshDir: userSshDir,
-                    sshConfigPath: userSshConfigPath,
-                });
-            }
-            // Never prepend member-owned `.ssh/bin` onto the host session process's PATH;
-            // sandboxed child invocations inject `LMC_USER_SSH_BIN_DIR` via bwrap `--setenv PATH` only.
-            Object.assign(env, buildIsolatedSshEnv(sshInfo, { includeInPath: false }));
-        } catch (sshErr) {
-            logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated SSH environment:', sshErr);
+        // Lightweight Reading Room Quick Ask sessions skip SSH keygen entirely for fast startup while clearing agent env.
+        if (quickAskOnly) {
             env.SSH_AUTH_SOCK = '';
             env.SSH_AGENT_PID = '';
+        } else {
+            try {
+                let sshInfo;
+                try {
+                    sshInfo = ensureSharedAccountSsh({
+                        accountId: safeAccountId,
+                        accountUsername: opts.accountUsername,
+                        lmcHomeDir,
+                        hostHomeDir,
+                    });
+                } catch (keygenErr) {
+                    logger.debug('[sharedAccountPolicyProxy] SSH keygen unavailable, keeping host ~/.ssh block:', keygenErr);
+                    sshInfo = ensureSharedAccountSsh({
+                        accountId: safeAccountId,
+                        accountUsername: opts.accountUsername,
+                        lmcHomeDir,
+                        hostHomeDir,
+                        skipKeygen: true,
+                    });
+                }
+                userSshDir = sshInfo.sshDir;
+                userSshConfigPath = sshInfo.configPath;
+                lanDevices = sshInfo.devices;
+                if (opts.marketplaceBundle) {
+                    syncManagedSshCredentials(opts.marketplaceBundle.managedSshHosts, {
+                        sshDir: userSshDir,
+                        sshConfigPath: userSshConfigPath,
+                    });
+                }
+                // Never prepend member-owned `.ssh/bin` onto the host session process's PATH;
+                // sandboxed child invocations inject `LMC_USER_SSH_BIN_DIR` via bwrap `--setenv PATH` only.
+                Object.assign(env, buildIsolatedSshEnv(sshInfo, { includeInPath: false }));
+            } catch (sshErr) {
+                logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated SSH environment:', sshErr);
+                env.SSH_AUTH_SOCK = '';
+                env.SSH_AGENT_PID = '';
+            }
         }
 
         const aiPersonalizationBlock = opts.marketplaceBundle
@@ -2267,9 +2290,10 @@ export async function startSharedAccountPolicyRuntime(
             })
             : undefined;
 
-        // Sync clean all-member global rules + AI personalization + LAN devices + Pinned Contexts + Marketplace catalog digest to `<userRoot>/AGENTS.md` and `CLAUDE.md`.
+        // Sync clean all-member global rules + AI personalization + LAN devices + Pinned Contexts + Marketplace catalog digest to `<effectiveUserRoot>/AGENTS.md` and `CLAUDE.md`.
         const extraWorkspaceAgents =
-            opts.workspaceDir
+            !quickAskOnly
+            && opts.workspaceDir
             && resolve(opts.workspaceDir) !== hostHomeDir
             && !isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
             && defaultPolicy?.nmemAutoProvision?.initializeWorkspaceAgentsMd !== false
@@ -2279,11 +2303,11 @@ export async function startSharedAccountPolicyRuntime(
         let isolatedClaudeMdPath: string | undefined;
         let isolatedSkillDirs: string[] = [];
         let isolatedWorkflowDirs: string[] = [];
-        const isolatedTrustedBaseDirs = [join(lmcHomeDir, 'shared-profiles', safeAccountId), wsPaths.userRoot];
+        const isolatedTrustedBaseDirs = [profileSubdir, effectiveUserRoot];
         const agyWillMaterializePlugin = opts.engine === 'agy';
         try {
             syncSharedUserRulesFiles({
-                userRoot: wsPaths.userRoot,
+                userRoot: effectiveUserRoot,
                 spaceId: resolvedSpaceId,
                 sharedReadOnlySpaceId,
                 memoryEnabled: !nmemDisabledByMarketplace,
@@ -2312,7 +2336,7 @@ export async function startSharedAccountPolicyRuntime(
                 lmcHomeDir,
                 hostHomeDir,
                 hostCodexHomeDir: codexHomeDir,
-                userRoot: wsPaths.userRoot,
+                userRoot: effectiveUserRoot,
                 spaceId: resolvedSpaceId,
                 sharedReadOnlySpaceId,
                 memoryEnabled: !nmemDisabledByMarketplace,
@@ -2322,10 +2346,11 @@ export async function startSharedAccountPolicyRuntime(
                 aiPersonalizationBlock,
                 pinnedContextsBlock,
                 marketplaceCatalogBlock,
+                ...(quickAskOnly ? { profileVariant: 'quick-ask' as const } : {}),
             });
             env.CODEX_HOME = codexHome.codexHomeDir;
             isolatedCodexAgentsPath = join(codexHome.codexHomeDir, 'AGENTS.md');
-            isolatedSkillDirs = [join(codexHome.codexHomeDir, 'skills'), join(wsPaths.userRoot, '.agents', 'skills')];
+            isolatedSkillDirs = [join(codexHome.codexHomeDir, 'skills'), join(effectiveUserRoot, '.agents', 'skills')];
             isolatedWorkflowDirs = [join(codexHome.codexHomeDir, 'prompts')];
             if (opts.marketplaceBundle) {
                 try {
@@ -2345,7 +2370,7 @@ export async function startSharedAccountPolicyRuntime(
         // syncs `claudeAiOauth` only via lock+CAS bidirectional sync without leaking host `mcpOAuth`).
         if (opts.engine === 'claude') {
             try {
-                const claudeHomeDir = join(lmcHomeDir, 'shared-profiles', safeAccountId, 'claude-home');
+                const claudeHomeDir = join(profileSubdir, 'claude-home');
                 mkdirSync(join(claudeHomeDir, 'projects'), { recursive: true, mode: 0o700 });
                 mkdirSync(join(claudeHomeDir, 'sessions'), { recursive: true, mode: 0o700 });
                 const settingsFile = join(claudeHomeDir, 'settings.json');
@@ -2369,7 +2394,7 @@ export async function startSharedAccountPolicyRuntime(
                 }
                 isolatedClaudeMdPath = join(claudeHomeDir, 'CLAUDE.md');
                 syncSharedUserRulesFiles({
-                    userRoot: wsPaths.userRoot,
+                    userRoot: effectiveUserRoot,
                     spaceId: resolvedSpaceId,
                     sharedReadOnlySpaceId,
                     memoryEnabled: !nmemDisabledByMarketplace,
@@ -2383,22 +2408,24 @@ export async function startSharedAccountPolicyRuntime(
                     omitUserRootCatalog: true,
                     extraManagedTargets: [isolatedClaudeMdPath],
                 });
-                ensureSharedSkillsDirLinks(
-                    [join(hostHomeDir, '.claude', 'skills'), join(hostHomeDir, '.agents', 'skills')],
-                    join(claudeHomeDir, 'skills'),
-                    process.platform,
-                );
-                if (resolve(wsPaths.userRoot) !== resolve(hostHomeDir)) {
+                if (!quickAskOnly) {
                     ensureSharedSkillsDirLinks(
-                        [join(hostHomeDir, '.agents', 'skills'), join(hostHomeDir, '.claude', 'skills')],
-                        join(wsPaths.userRoot, '.agents', 'skills'),
+                        [join(hostHomeDir, '.claude', 'skills'), join(hostHomeDir, '.agents', 'skills')],
+                        join(claudeHomeDir, 'skills'),
                         process.platform,
                     );
+                    if (resolve(effectiveUserRoot) !== resolve(hostHomeDir)) {
+                        ensureSharedSkillsDirLinks(
+                            [join(hostHomeDir, '.agents', 'skills'), join(hostHomeDir, '.claude', 'skills')],
+                            join(effectiveUserRoot, '.agents', 'skills'),
+                            process.platform,
+                        );
+                    }
                 }
                 env.CLAUDE_CONFIG_DIR = claudeHomeDir;
                 isolatedSkillDirs = [
                     join(claudeHomeDir, 'skills'),
-                    ...(resolve(wsPaths.userRoot) !== resolve(hostHomeDir) ? [join(wsPaths.userRoot, '.agents', 'skills')] : []),
+                    ...(resolve(effectiveUserRoot) !== resolve(hostHomeDir) ? [join(effectiveUserRoot, '.agents', 'skills')] : []),
                 ];
                 isolatedWorkflowDirs = [join(claudeHomeDir, 'commands')];
                 if (opts.marketplaceBundle) {
@@ -2422,17 +2449,19 @@ export async function startSharedAccountPolicyRuntime(
                     });
                 }
                 const nextMemoryEnabled = !isPersonalMemoryOff(nextBundle);
-                const groupMemoryOffered = groupSharedSpaceId !== undefined
-                    && nextBundle?.groupSafeOnly === true
-                    && nextBundle.groupSafeSharedMemorySpace === groupSharedSpaceId;
+                const restrictedMemoryOffered = restrictedSharedSpaceId !== undefined
+                    && (
+                        (nextBundle?.groupSafeOnly === true && nextBundle.groupSafeSharedMemorySpace === restrictedSharedSpaceId)
+                        || (nextBundle?.quickAskOnly === true && nextBundle.quickAskSharedMemorySpace === restrictedSharedSpaceId)
+                    );
                 const extraTargets = [isolatedCodexAgentsPath, isolatedClaudeMdPath].filter(
                     (p): p is string => Boolean(p),
                 );
                 const engineCarriesInlineContexts = extraTargets.length > 0 || opts.engine === 'agy';
                 syncSharedUserRulesFiles({
-                    userRoot: wsPaths.userRoot,
+                    userRoot: effectiveUserRoot,
                     spaceId: nextMemoryEnabled ? rawSpaceId : undefined,
-                    sharedReadOnlySpaceId: nextMemoryEnabled || groupMemoryOffered ? sharedReadOnlySpaceId : undefined,
+                    sharedReadOnlySpaceId: nextMemoryEnabled || restrictedMemoryOffered ? sharedReadOnlySpaceId : undefined,
                     memoryEnabled: nextMemoryEnabled,
                     devices: lanDevices,
                     sshConfigPath: userSshConfigPath,
@@ -2457,7 +2486,7 @@ export async function startSharedAccountPolicyRuntime(
     }
     const stdioMcpServers: Record<string, ManagedSharedMcpServer> = {};
     const isolatedBrowserCfg = policy?.isolatedBrowser ?? defaultPolicy?.isolatedBrowser;
-    if ((policy || opts.workspaceDir || isolatedBrowserCfg?.enabled === true) && isolatedBrowserCfg?.enabled !== false) {
+    if (!quickAskOnly && (policy || opts.workspaceDir || isolatedBrowserCfg?.enabled === true) && isolatedBrowserCfg?.enabled !== false) {
         try {
             const browserProfile = provisionSharedAccountBrowserProfile({
                 accountId: safeAccountId,
@@ -2542,13 +2571,13 @@ export async function startSharedAccountPolicyRuntime(
     const upstreamMcpTargets = new Map<string, ResolvedUpstreamMcpTarget>();
     const policyMcpServers = Object.entries(policy?.mcpServers ?? {})
         .filter(([serverName]) => !(nmemDisabledByMarketplace && serverName === 'nowledge-mem'));
-    if (groupSharedSpaceId !== undefined && nmemAutoProvision) {
+    if (restrictedSharedSpaceId !== undefined && nmemAutoProvision) {
         policyMcpServers.push(['nowledge-mem', {
             url: nmemAutoProvision.mcpUrl ?? `${nmemAutoProvision.apiUrl}/mcp`,
             inheritHostHeadersFrom: nmemAutoProvision.inheritHostHeadersFrom ?? 'nowledge-mem',
             ...(nmemAutoProvision.inheritHeaderNames ? { inheritHeaderNames: nmemAutoProvision.inheritHeaderNames } : {}),
             headers: {
-                'X-Nmem-Space-Id': groupSharedSpaceId,
+                'X-Nmem-Space-Id': restrictedSharedSpaceId,
                 'x-nmem-space-protocol': 'exact-v1',
                 'X-Nmem-Tool-Set': 'external-agent',
                 'X-Nowledge-Tool-Schema-Profile': 'slim',
@@ -2600,10 +2629,10 @@ export async function startSharedAccountPolicyRuntime(
         const policySpaceId = Object.entries(serverPolicy.headers ?? {})
             .find(([name]) => name.toLowerCase() === 'x-nmem-space-id')?.[1].trim();
         const isNmemRoute = serverName === 'nowledge-mem' || policySpaceId !== undefined;
-        // In a group session `nowledge-mem` can only be the entry added above.
-        const readOnlyNmemSpace = serverName === 'nowledge-mem' ? groupSharedSpaceId : undefined;
+        // In a group or quick-ask session `nowledge-mem` can only be the scoped read-only entry added above.
+        const readOnlyNmemSpace = serverName === 'nowledge-mem' ? restrictedSharedSpaceId : undefined;
         const memberSpaceId = policySpaceId || rawSpaceId;
-        if (isNmemRoute && readOnlyNmemSpace === undefined && (groupSafeOnly || !memberSpaceId || !SAFE_SPACE_ID.test(memberSpaceId))) {
+        if (isNmemRoute && readOnlyNmemSpace === undefined && (restrictedBundle || !memberSpaceId || !SAFE_SPACE_ID.test(memberSpaceId))) {
             // Without a Space of its own the route would fall back to the host owner's default Space.
             logger.debug(`[sharedAccountPolicyProxy] Skipping memory MCP ${serverName}: no member Space is configured for it`);
             continue;
@@ -2906,7 +2935,7 @@ export async function startSharedAccountPolicyRuntime(
                 const cookieSyncAuth = resolveBrowserCookieSyncAuth(opts.getAuthToken, {
                     lmcHomeDir: browserCfg.lmcHomeDir,
                     tokenKind: 'session',
-                    disabled: opts.marketplaceBundle?.groupSafeOnly === true,
+                    disabled: restrictedBundle,
                 });
                 void (async () => {
                     const inst = await ensureIsolatedBrowser(browserCfg.accountId, {
@@ -3064,7 +3093,7 @@ export async function startSharedAccountPolicyRuntime(
             const cookieSyncAuth = resolveBrowserCookieSyncAuth(opts.getAuthToken, {
                 lmcHomeDir: browserCfg.lmcHomeDir,
                 tokenKind: 'session',
-                disabled: opts.marketplaceBundle?.groupSafeOnly === true,
+                disabled: restrictedBundle,
             });
             const inst = await ensureIsolatedBrowser(browserCfg.accountId, {
                 lmcHomeDir: browserCfg.lmcHomeDir, hostHomeDir: browserCfg.hostHomeDir,

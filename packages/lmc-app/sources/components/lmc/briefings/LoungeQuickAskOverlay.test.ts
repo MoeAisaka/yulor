@@ -48,7 +48,7 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mo
 vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => state.navigate }));
 vi.mock('@/sync/ops', () => ({ sessionAbort: state.abort }));
 vi.mock('@/sync/rig', () => ({ rigCanAbort: () => true }));
-vi.mock('@/sync/sync', () => ({ sync: { onSessionVisible: state.visible, sendMessage: state.send } }));
+vi.mock('@/sync/sync', () => ({ sync: { onSessionVisible: state.visible, sendMessage: state.send, getCredentials: () => null } }));
 vi.mock('@/sync/storage', async () => {
     const { create } = await import('zustand');
     const storage = create<any>((set) => ({ sessions: {}, messages: {}, older: false, questions: [], socket: 'connected', currentViewingSessionId: null, setCurrentViewingSession: (id: string | null) => set({ currentViewingSessionId: id }) }));
@@ -61,7 +61,7 @@ vi.mock('@/sync/storage', async () => {
         useSocketStatus: () => ({ status: storage((s) => s.socket) }),
     };
 });
-vi.mock('@/text', () => ({ t: (key: string) => key.split('.').pop(), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
+vi.mock('@/text', () => ({ t: (key: string, values?: object) => key.split('.').pop() + (values ? `:${Object.values(values).join()}` : ''), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
 vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont: async () => 'ready' }));
 vi.mock('@/sync/apiBriefings', () => ({ useBriefingAssetUrl: () => null, isBriefingAssetUrl: () => false, resolveBriefingAssetBlobUrl: async () => null }));
 vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: state.width }) }));
@@ -69,8 +69,9 @@ vi.mock('../Toast', () => ({ showToast: state.toast }));
 vi.mock('../TurnErrorCallout', () => ({ TurnErrorCallout: () => React.createElement('div', { 'data-testid': 'failure' }) }));
 vi.mock('./LoungeSections', () => ({ Dot: ({ breathing }: any) => React.createElement('i', { 'data-breathing': String(breathing) }) }));
 
+import { useBriefingsStore } from './briefingsStore';
 import { LoungeQuickAskOverlay } from './LoungeQuickAskOverlay';
-import { closeLoungeQuickAsk, markLoungeQuickAskUnsent, minimizeLoungeQuickAsk, openLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
+import { closeLoungeQuickAsk, noteLoungeQuickAskSent, resetLoungeQuickAsk, markLoungeQuickAskUnsent, minimizeLoungeQuickAsk, openLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -99,7 +100,7 @@ beforeEach(async () => {
     vi.clearAllMocks();
     Object.assign(state, { width: 1200, focused: true, path: '/briefings' });
     delete document.documentElement.dataset.lmcMotion;
-    closeLoungeQuickAsk();
+    resetLoungeQuickAsk();
     state.store.setState({ sessions: { s1: { thinking: true, metadata: {} } }, messages: {}, older: false, questions: [], socket: 'connected', currentViewingSessionId: null });
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
@@ -116,11 +117,105 @@ describe('LoungeQuickAskOverlay', () => {
         await put({ messages: { s1: [tool('t2', true), answer('a1', 'Three **things**.'), tool('t1', false), user('u1', 'What changed?\n\nContext: NO. 3\n- Runs: 12')] } });
         expect([all('question'), all('answer'), all('activity')]).toEqual([['What changed?'], ['Three **things**.'], ['working']]);
         expect(host.textContent).not.toMatch(/Context|secret|Bash/);
-        await put({ sessions: { s1: { thinking: false, metadata: {} } } });
+        await put({ sessions: { s1: { thinking: false, metadata: {} } }, messages: { s1: [tool('t2', false), answer('a1', 'Three **things**.'), tool('t1', false), user('u1', 'What changed?\n\nContext: NO. 3\n- Runs: 12')] } });
         expect([all('activity'), $('-status')!.textContent]).toEqual([[], 'answered']);
         // Only the very first message is the composed one.
         await put({ older: true });
         expect(all('question')[0]).toContain('Context: NO. 3');
+    });
+
+    it('shows only the new question in a chat that holds older ones, whenever their history arrives', async () => {
+        const ready = (id: string, createdAt: number) => ({ kind: 'agent-event', id, createdAt, event: { type: 'ready' } });
+        const old = [ready('r0', START - 50), answer('a0', 'Old answer', START - 60), user('u0', 'Old question', START - 70)];
+        const again = (loaded: any[]) => act(async () => { openLoungeQuickAsk({ sessionId: 's1', displayQuestion: 'What changed?', turn: { anchorId: 'mine', ignoredMessageIds: loaded.map((item) => item.id), floorCreatedAt: loaded[0]?.createdAt ?? START - 30_000 } }); });
+        const idle = { s1: { thinking: false, metadata: {} } };
+        await put({ messages: { s1: old }, sessions: idle, older: true });
+        await again(old);
+        // The end of the old answer is not the end of this one.
+        expect([all('question'), all('answer'), $('-status')!.textContent]).toEqual([['What changed?'], [], 'thinking']);
+        // A page of history from before comes in late.
+        await put({ messages: { s1: [...old, answer('a-1', 'Older still', START - 90_000)] } });
+        expect(all('answer')).toEqual([]);
+        await put({ messages: { s1: [user('mine', 'EVIDENCE What changed?', START + 5), ...old] } });
+        expect([all('question'), $('-status')!.textContent]).toEqual([['What changed?'], 'thinking']);
+        await put({ messages: { s1: [ready('r1', START + 9), answer('a1', 'New answer', START + 8), user('mine', 'EVIDENCE What changed?', START + 5), ...old] } });
+        expect([all('question'), all('answer'), $('-status')!.textContent]).toEqual([['What changed?'], ['New answer'], 'answered']);
+        expect(host.textContent).not.toMatch(/Old|EVIDENCE/);
+        // A follow-up stays with it.
+        await put({ messages: { s1: [answer('a2', 'More', START + 20), user('u2', 'And then?', START + 15), answer('a1', 'New answer', START + 8), user('mine', 'EVIDENCE What changed?', START + 5), ...old] } });
+        expect([all('question'), all('answer')]).toEqual([['What changed?', 'And then?'], ['New answer', 'More']]);
+    });
+
+    it('knows the question by its words where the server gives it another id, and sends it again under its own', async () => {
+        const old = [answer('a0', 'Old answer', START - 60), user('u0', 'EVIDENCE', START - 70)];
+        await put({ messages: { s1: old } });
+        await act(async () => { openLoungeQuickAsk({ sessionId: 's1', displayQuestion: 'What changed?', turn: { anchorId: 'mine', ignoredMessageIds: ['a0', 'u0'], floorCreatedAt: START - 60 } }); noteLoungeQuickAskSent('mine', 'EVIDENCE'); });
+        await put({ messages: { s1: [answer('a1', 'New answer', START + 8), { ...user('srv', 'EVIDENCE', START + 5), localId: 'cmd:1' }, ...old] } });
+        expect([all('question'), all('answer')]).toEqual([['What changed?'], ['New answer']]);
+        await put({ messages: { s1: old } });
+        await act(async () => { markLoungeQuickAskUnsent('s1', 'EVIDENCE'); });
+        await press('-resend');
+        expect(state.send).toHaveBeenLastCalledWith('s1', 'EVIDENCE', { clientMessageId: 'mine', displayText: 'What changed?' });
+    });
+
+    describe('while a call is running', () => {
+        const query = (over = {}) => ({ kind: 'tool-call', id: 'q', localId: null, createdAt: START, tool: { name: 'call_mcp_tool', state: 'running', createdAt: START, startedAt: START, input: { ServerName: 'bi_engine', ToolName: 'run' }, ...over }, children: [] });
+        const running = (item: object, thinking = true) => put({ sessions: { s1: { active: true, thinking, metadata: {} } }, messages: { s1: [item, user('u1', 'What changed?')] } });
+        beforeEach(() => { useBriefingsStore.setState({ overview: { quickAskMcpHints: [{ serverName: 'bi-engine', name: 'BI', waitLabel: 'BI Engine' }] } as any }); });
+        afterEach(() => { useBriefingsStore.setState({ overview: null }); });
+
+        it('names the outside service, counts from five seconds and explains from ten', async () => {
+            await ask();
+            await running(query());
+            expect([all('activity'), $('-status')!.textContent, $('-slow')]).toEqual([['waitingFor:BI Engine'], 'waitingFor:BI Engine', null]);
+            await wait(4_000);
+            expect(all('activity')).toEqual(['waitingFor:BI Engine']);
+            await wait(1_000);
+            expect([all('activity'), $('-slow')]).toEqual([['waitingForSeconds:BI Engine,5'], null]);
+            await wait(5_000);
+            expect([all('activity'), all('slow')]).toEqual([['waitingForSeconds:BI Engine,10'], ['waitingLong']]);
+            // Put aside it still says what it waits for, without a number that is read out every second.
+            expect($('-status')!.textContent).toBe('waitingFor:BI Engine');
+            await press('-minimize');
+            expect($('-pill')!.textContent).toBe('title · waitingFor:BI Engine');
+            await press('-pill');
+            await running(query({ state: 'completed' }));
+            expect([all('activity'), $('-slow'), $('-status')!.textContent]).toEqual([['thinking'], null, 'thinking']);
+        });
+
+        it('counts its own work from eight seconds and says no more about it', async () => {
+            await ask();
+            await running(query({ name: 'Bash', input: {} }));
+            await wait(7_000);
+            expect(all('activity')).toEqual(['working']);
+            await wait(4_000);
+            expect([all('activity'), $('-slow'), $('-status')!.textContent]).toEqual([['workingSeconds:11'], null, 'thinking']);
+        });
+
+        it('does not give up on a slow query, but does on a chat that is gone', async () => {
+            await ask();
+            await running(query(), false);
+            await wait(180_000);
+            expect([all('activity'), $('-stuck')]).toEqual([['waitingForSeconds:BI Engine,180'], null]);
+            await put({ sessions: { s1: { active: false, thinking: false, metadata: {} } } });
+            expect([all('activity'), $('-stuck') !== null]).toEqual([[], true]);
+        });
+
+        it('keeps no clock running when nothing is', async () => {
+            await ask();
+            await running(query({ state: 'completed' }));
+            const idle = vi.getTimerCount();
+            await running(query());
+            expect(vi.getTimerCount()).toBe(idle + 1);
+            await running(query({ state: 'completed' }));
+            expect(vi.getTimerCount()).toBe(idle);
+        });
+
+        it('never counts from before the question, whatever the other clock says', async () => {
+            await ask();
+            await running(query({ startedAt: START - 60_000 }));
+            expect(all('activity')).toEqual(['waitingFor:BI Engine']);
+        });
     });
 
     it('goes to the full chat and leaves nothing behind', async () => {

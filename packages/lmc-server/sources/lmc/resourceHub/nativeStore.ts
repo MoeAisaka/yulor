@@ -158,6 +158,12 @@ export interface NativeViewerContext {
     accountId: string;
     role: AccountRole;
     isExecutive: boolean;
+    /** True when the viewer is a system admin or explicitly granted Resource Center module admin permission. */
+    isResourceHubAdmin?: boolean;
+}
+
+function isHubAdmin(viewer: Pick<NativeViewerContext, 'role' | 'isResourceHubAdmin'>): boolean {
+    return viewer.role === 'admin' || viewer.isResourceHubAdmin === true;
 }
 
 export interface ClientNativeResource {
@@ -761,7 +767,7 @@ export function evaluateNativeResourceAccess(
     viewer: NativeViewerContext,
     precomputedGroupIds?: ReadonlySet<string>,
 ): { canRead: boolean; canDownload: boolean; restricted: boolean; effectivePermissions: ResourcePermissions | null } {
-    const isAdmin = viewer.role === 'admin';
+    const isAdmin = isHubAdmin(viewer);
     const isCreator = record.createdBy === viewer.accountId;
     const isPrivileged = isAdmin || isCreator || viewer.isExecutive;
 
@@ -823,7 +829,7 @@ function presentResource(
     const access = evaluateNativeResourceAccess(state, record, viewer, opts.groupIds);
     if (!access.canRead) return null;
 
-    const isAdmin = viewer.role === 'admin';
+    const isAdmin = isHubAdmin(viewer);
     const isCreator = record.createdBy === viewer.accountId;
     const canEdit = isAdmin || isCreator;
     const canDelete = isAdmin || isCreator;
@@ -925,7 +931,7 @@ function presentTopicsForViewer(
     viewer: NativeViewerContext,
     visibleResourceIds: ReadonlySet<string>,
 ): ClientNativeTopic[] {
-    const isAdmin = viewer.role === 'admin';
+    const isAdmin = isHubAdmin(viewer);
     const out: ClientNativeTopic[] = [];
     for (const topic of state.topics) {
         const canManage = isAdmin || topic.createdBy === viewer.accountId;
@@ -1246,7 +1252,7 @@ export const nativeResourceHubStore = {
         });
 
         const topics = presentTopicsForViewer(state, viewer, visibleIds);
-        const isAdmin = viewer.role === 'admin';
+        const isAdmin = isHubAdmin(viewer);
         return {
             projects: [...state.settings.projects],
             types: [...state.settings.types],
@@ -1323,7 +1329,7 @@ export const nativeResourceHubStore = {
         viewer: NativeViewerContext,
         memberNames?: Readonly<Record<string, string>>,
     ): ExecutiveResourceDeck {
-        if (!viewer.isExecutive && viewer.role !== 'admin') {
+        if (!viewer.isExecutive && !isHubAdmin(viewer)) {
             return {
                 enabled: false,
                 pendingReview: [],
@@ -1439,7 +1445,7 @@ export const nativeResourceHubStore = {
             if (normalizedUrl.length > 2048) {
                 throw new AccessError(400, 'invalid_url', '链接编码后长度超过 2048 字符上限');
             }
-            const canPinGlobal = actor.role === 'admin' || actor.isExecutive;
+            const canPinGlobal = isHubAdmin(actor) || actor.isExecutive;
             const submitted = Boolean(input.submittedToExecutive);
             const pinned = canPinGlobal && Boolean(input.pinnedGlobally);
 
@@ -1499,7 +1505,7 @@ export const nativeResourceHubStore = {
                 for (const tid of new Set(input.topicIds)) {
                     const topic = draft.topics.find((t) => t.id === tid);
                     if (!topic) continue;
-                    const canSeeTopic = actor.role === 'admin'
+                    const canSeeTopic = isHubAdmin(actor)
                         || topic.createdBy === actor.accountId
                         || topic.items.some((it) => visibleIds.has(it.resourceId));
                     if (!canSeeTopic) continue;
@@ -1562,7 +1568,7 @@ export const nativeResourceHubStore = {
             if (!access.canRead) {
                 throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
             }
-            const isAdmin = actor.role === 'admin';
+            const isAdmin = isHubAdmin(actor);
             const isCreator = current.createdBy === actor.accountId;
             const canEdit = isAdmin || isCreator;
             const isExecControl = isAdmin || actor.isExecutive;
@@ -1764,7 +1770,7 @@ export const nativeResourceHubStore = {
             const idx = draft.resources.findIndex((r) => r.id === id);
             if (idx < 0) return { deleted: false as const };
             const target = draft.resources[idx];
-            const canDelete = actor.role === 'admin' || target.createdBy === actor.accountId;
+            const canDelete = isHubAdmin(actor) || target.createdBy === actor.accountId;
             if (!canDelete) {
                 throw new AccessError(403, 'resource_delete_forbidden', '仅管理员或发布者可删除该资源');
             }
@@ -1818,8 +1824,8 @@ export const nativeResourceHubStore = {
     },
 
     setExecutivePin(resourceId: string, viewer: NativeViewerContext, enabled: boolean): string[] {
-        if (!viewer.isExecutive && viewer.role !== 'admin') {
-            throw new AccessError(403, 'executive_only', '仅高管或管理员可使用首屏看板直达坞');
+        if (!viewer.isExecutive && !isHubAdmin(viewer)) {
+            throw new AccessError(403, 'executive_only', '仅高管或资源中心管理员可使用首屏看板直达坞');
         }
         const { result } = commitState((draft) => {
             const list = [...(draft.executivePinsByAccount[viewer.accountId] ?? [])];
@@ -1846,8 +1852,8 @@ export const nativeResourceHubStore = {
     },
 
     reorderExecutivePins(resourceIds: string[], viewer: NativeViewerContext): string[] {
-        if (!viewer.isExecutive && viewer.role !== 'admin') {
-            throw new AccessError(403, 'executive_only', '仅高管或管理员可调整直达坞顺序');
+        if (!viewer.isExecutive && !isHubAdmin(viewer)) {
+            throw new AccessError(403, 'executive_only', '仅高管或资源中心管理员可调整直达坞顺序');
         }
         const { result } = commitState((draft) => {
             const gIds = viewerGroupIds(draft, viewer.accountId);
@@ -1966,7 +1972,7 @@ export const nativeResourceHubStore = {
         const { result } = commitState((draft) => {
             const topic = draft.topics.find((t) => t.id === topicId);
             if (!topic) throw new AccessError(404, 'topic_not_found', '找不到该专题');
-            if (actor.role !== 'admin' && topic.createdBy !== actor.accountId) {
+            if (!isHubAdmin(actor) && topic.createdBy !== actor.accountId) {
                 throw new AccessError(403, 'topic_manage_forbidden', '仅专题创建者或管理员可修改专题信息');
             }
             if (patch.name !== undefined) {
@@ -2002,7 +2008,7 @@ export const nativeResourceHubStore = {
             const idx = draft.topics.findIndex((t) => t.id === topicId);
             if (idx < 0) return false;
             const topic = draft.topics[idx];
-            if (actor.role !== 'admin' && topic.createdBy !== actor.accountId) {
+            if (!isHubAdmin(actor) && topic.createdBy !== actor.accountId) {
                 throw new AccessError(403, 'topic_manage_forbidden', '仅专题创建者或管理员可删除专题');
             }
             draft.topics.splice(idx, 1);
@@ -2024,7 +2030,7 @@ export const nativeResourceHubStore = {
             const visibleIds = new Set(
                 draft.resources.filter((r) => evaluateNativeResourceAccess(draft, r, actor, gIds).canRead).map((r) => r.id),
             );
-            const canSeeTopic = actor.role === 'admin'
+            const canSeeTopic = isHubAdmin(actor)
                 || topic.createdBy === actor.accountId
                 || topic.items.some((it) => visibleIds.has(it.resourceId));
             if (!canSeeTopic) {
@@ -2036,7 +2042,7 @@ export const nativeResourceHubStore = {
             const defaultDay = new Date(nowMs).toISOString().slice(0, 10);
             const existing = topic.items.find((it) => it.resourceId === input.resourceId);
             if (existing) {
-                const canModify = actor.role === 'admin'
+                const canModify = isHubAdmin(actor)
                     || topic.createdBy === actor.accountId
                     || existing.addedBy === actor.accountId;
                 if (!canModify) {
@@ -2072,7 +2078,7 @@ export const nativeResourceHubStore = {
             const itemIdx = topic.items.findIndex((it) => it.resourceId === resourceId);
             if (itemIdx < 0) throw new AccessError(404, 'topic_item_not_found', '专题中不存在该条目');
             const item = topic.items[itemIdx];
-            const canRemove = actor.role === 'admin'
+            const canRemove = isHubAdmin(actor)
                 || topic.createdBy === actor.accountId
                 || item.addedBy === actor.accountId;
             if (!canRemove) {
@@ -2094,7 +2100,7 @@ export const nativeResourceHubStore = {
                 createdByName: topic.createdByName,
                 createdAt: topic.createdAt,
                 updatedAt: topic.updatedAt,
-                canManage: actor.role === 'admin' || topic.createdBy === actor.accountId,
+                canManage: isHubAdmin(actor) || topic.createdBy === actor.accountId,
             };
         });
         return result;
@@ -2143,7 +2149,7 @@ export const nativeResourceHubStore = {
             if (nextType !== undefined && !draft.settings.types.includes(nextType)) {
                 throw new AccessError(400, 'invalid_category', '所选类型不在允许列表中');
             }
-            const isAdmin = actor.role === 'admin';
+            const isAdmin = isHubAdmin(actor);
             const isExecControl = isAdmin || actor.isExecutive;
             const gIds = viewerGroupIds(draft, actor.accountId);
             const updatedIds: string[] = [];
@@ -2256,8 +2262,8 @@ export const nativeResourceHubStore = {
         updatedIds: string[];
         skipped: BatchGroupAccessSkip[];
     } {
-        if (actor.role !== 'admin') {
-            throw new AccessError(403, 'admin_only', '仅管理员可执行批量按组授权');
+        if (!isHubAdmin(actor)) {
+            throw new AccessError(403, 'admin_only', '仅资源中心管理员或系统管理员可执行批量按组授权');
         }
         const uniqueIds = [...new Set(input.ids)].slice(0, NATIVE_MAX_BATCH_IDS);
         const uniqueGroupIds = [...new Set(input.groupIds)].slice(0, NATIVE_MAX_GROUPS);
@@ -2510,8 +2516,8 @@ export const nativeResourceHubStore = {
         actor: NativeViewerContext,
         nowMs: number,
     ): { restoredIds: string[]; conflicts: BatchGroupAccessUndoConflict[] } {
-        if (actor.role !== 'admin') {
-            throw new AccessError(403, 'admin_only', '仅管理员可撤销批量授权');
+        if (!isHubAdmin(actor)) {
+            throw new AccessError(403, 'admin_only', '仅资源中心管理员或系统管理员可撤销批量授权');
         }
         pruneExpiredUndoBatches(nowMs);
         const batch = batchGroupAccessUndoStore.get(batchId);
