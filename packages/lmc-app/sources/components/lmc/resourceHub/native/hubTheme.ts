@@ -9,6 +9,7 @@ import { Typography } from '@/constants/Typography';
 import { accentColors, type Personalization } from '@/sync/personalization';
 import { webStyle } from '../../briefings/loungeTheme';
 import { contrastTextColor, lmcColors, withAlpha } from '../../lmcColors';
+import { HUB_CANVAS } from '../../shellCanvas';
 
 /**
  * Per-accent Web CSS filters tuned to rotate the lime marker on the 3D white-model webp
@@ -63,7 +64,7 @@ export function useHubPalette() {
         onStageAccent,
         modelFilter,
         modelImageStyle: webStyle({ filter: modelFilter }) as ImageStyle | undefined,
-        canvas: dark ? 'rgb(25,25,25)' : 'rgb(242,242,244)',
+        canvas: HUB_CANVAS[dark ? 'dark' : 'light'],
         paper: dark ? 'rgb(33,33,33)' : 'rgb(255,255,255)',
         raised: dark ? 'rgb(40,40,41)' : 'rgb(255,255,255)',
         ink: dark ? 'rgb(244,244,241)' : 'rgb(20,20,22)',

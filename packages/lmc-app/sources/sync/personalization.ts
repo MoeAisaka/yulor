@@ -158,11 +158,11 @@ export const accentColors = {
 } as const;
 /** The logo surface, light to deep around the accent itself; `dot` tints the stroke that joins the stem. */
 export const brandLogoPalettes = {
-    blue: { start: '#2F7DFF', end: '#0050D6', dot: '#BCD5FF' },
-    green: { start: '#26915F', end: '#0F5A3A', dot: '#BDE7D1' },
-    purple: { start: '#8C63E3', end: '#5831AB', dot: '#DACBFA' },
-    rose: { start: '#D24A81', end: '#93214C', dot: '#F9CDDD' },
-    amber: { start: '#B97E0C', end: '#7A5000', dot: '#F7DFA6' },
+    blue: { start: '#2F7DFF', end: '#0050D6', dot: '#D4E4FF' },
+    green: { start: '#26915F', end: '#0F5A3A', dot: '#D3F0E1' },
+    purple: { start: '#8C63E3', end: '#5831AB', dot: '#E7DDFC' },
+    rose: { start: '#D24A81', end: '#93214C', dot: '#FBDFE9' },
+    amber: { start: '#B97E0C', end: '#7A5000', dot: '#FBEBC6' },
 } as const satisfies Record<Personalization['accent'], { start: string; end: string; dot: string }>;
 export function effectiveMotion(motion: Personalization['motion'], reduced: boolean): Personalization['motion'] {
     return reduced ? 'off' : motion;

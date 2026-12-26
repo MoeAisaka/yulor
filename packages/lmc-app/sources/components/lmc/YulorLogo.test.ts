@@ -49,7 +49,7 @@ vi.mock('@/text', () => ({
 import { brandLogoPalettes, type Personalization } from '@/sync/personalization';
 import { YulorLogo, buildYulorLogoSvgString, resolveBrandLogoPalette } from './YulorLogo';
 import { YulorLogoEasterEgg, nextLogoEasterEggCount } from './YulorLogoEasterEgg';
-import { MARK_JOIN_PATH, MARK_RX, MARK_STEM_PATH } from './yulorMark';
+import { MARK_FITTED, MARK_JOIN_PATH, MARK_RX, MARK_STEM_PATH, MARK_STROKE_WIDTH } from './yulorMark';
 import { resetFavicon, setFaviconAccent, updateFaviconWithNotification } from '@/utils/web/faviconGenerator';
 import { CHRISTMAS_SKIN_PALETTE, CHRISTMAS_SPARK_OFFSETS, HOLIDAY_SKIN_PALETTES, SEASONAL_SKINS } from '@/utils/lmc/seasonalSkin';
 import { EXTENDED_HOLIDAY_SKINS } from './holidaySkinArt';
@@ -104,7 +104,7 @@ describe('YulorLogo dynamic Personalization accent', () => {
         expect(stops[1].props.stopColor).toBe(brandLogoPalettes.purple.end);
         // Two strokes and nothing else: the one that joins is tinted, the one that runs through is white.
         expect(tree.root.findAllByType('circle')).toHaveLength(0);
-        expect(tree.root.findAllByType('path').map((n: any) => [n.props.d, n.props.fill])).toEqual([
+        expect(tree.root.findAllByType('path').map((n: any) => [n.props.d, n.props.stroke])).toEqual([
             [MARK_JOIN_PATH, brandLogoPalettes.purple.dot],
             [MARK_STEM_PATH, '#FFFFFF'],
         ]);
@@ -180,15 +180,29 @@ describe('one logo on every surface', () => {
 
     it('draws the static icon from the numbers the component uses', () => {
         const svg = read('public/yulor-icon.svg');
-        for (const part of [MARK_JOIN_PATH, MARK_STEM_PATH, `rx="${MARK_RX}"`, ...Object.values(brandLogoPalettes.blue)]) expect(svg).toContain(part);
+        for (const part of [MARK_JOIN_PATH, MARK_STEM_PATH, `rx="${MARK_RX}"`, `stroke-width="${MARK_STROKE_WIDTH}"`, ...Object.values(brandLogoPalettes.blue)]) expect(svg).toContain(part);
         expect(svg.replace(/ role="img"[^>]*><title[^>]*>Yulor<\/title>/, '>').trim()).toBe(buildYulorLogoSvgString('blue'));
+        // The script that makes every icon file starts from the same drawing.
+        expect(read('../../brand/yulor-mark.svg').replace(/>\s+</g, '><').trim()).toBe(svg.trim());
+    });
+
+    it('rounds every end and corner of both strokes, on the web and in the files', () => {
+        let tree: any;
+        act(() => { tree = create(React.createElement(YulorLogo, { size: 26, accent: 'rose' })); });
+        const strokes = tree.root.findAllByType('path');
+        expect(strokes.map((n: any) => [n.props.d, n.props.stroke])).toEqual([[MARK_JOIN_PATH, brandLogoPalettes.rose.dot], [MARK_STEM_PATH, '#FFFFFF']]);
+        for (const n of strokes) expect(n.props).toMatchObject({ fill: 'none', strokeWidth: MARK_STROKE_WIDTH, strokeLinecap: 'round', strokeLinejoin: 'round' });
+        tree.unmount();
+        for (const accent of ['blue', 'green', 'purple', 'rose', 'amber'] as const) {
+            expect(buildYulorLogoSvgString(accent).match(/<path [^>]*fill="none"[^>]*stroke-linecap="round" stroke-linejoin="round"\/>/g)).toHaveLength(2);
+        }
     });
 
     it('leaves none of the old blue-purple mark behind', () => {
         for (const file of ['public/yulor-icon.svg', 'public/yulor.webmanifest', 'public/index.html', 'sources/app/+html.tsx', 'sources/sync/personalization.ts', 'sources/components/lmc/YulorLogo.tsx', 'sources/components/lmc/yulorMark.ts', 'app.config.js']) {
-            expect(read(file), file).not.toMatch(/4c55ed|147de2|8df3dc|yulor2/i);
+            expect(read(file), file).not.toMatch(/4c55ed|147de2|8df3dc|M12\.83 16\.97|yulor[23]\b/i);
         }
-        for (const file of ['public/index.html', 'sources/app/+html.tsx']) expect(read(file).match(/\?v=yulor3/g), file).toHaveLength(2);
+        for (const file of ['public/index.html', 'sources/app/+html.tsx', '../../deploy/lmc/publish-web.mjs']) expect(read(file).match(/\?v=yulor4/g), file).toHaveLength(2);
     });
 
     it('keeps both names of every icon file the same picture, at its size', () => {
@@ -204,10 +218,21 @@ describe('one logo on every surface', () => {
         expect(Array.from({ length: ico.readUInt16LE(4) }, (_, i) => ico[6 + i * 16] || 256)).toEqual([16, 32, 48, 64, 128, 256]);
     });
 
+    it('gives the 16px tab a drawing of its own, the same in the icon script and for every accent', () => {
+        const fitted = buildYulorLogoSvgString('blue', { fitted: true });
+        for (const part of [MARK_FITTED.join, MARK_FITTED.stem, `stroke-width="${MARK_FITTED.width}"`, '#EEF4FF']) {
+            expect(fitted).toContain(part);
+            expect(read('../../brand/render-icons.cjs')).toContain(part);
+        }
+        expect(fitted).not.toContain('stroke="url(#r)"');
+        expect(read('sources/utils/web/faviconGenerator.ts')).toContain('fitted: true');
+        expect(new Set(Object.keys(brandLogoPalettes).map((accent) => buildYulorLogoSvgString(accent, { fitted: true }))).size).toBe(5);
+    });
+
     it('cuts the notification badge out of the mark, with no white ring for dark tab bars', () => {
         const svg = buildYulorLogoSvgString('rose', { activeBadge: true });
         expect(svg).toMatch(/<g mask="url\(#m\)">.*<\/g><circle [^>]*fill="#FF3B30"\/><\/svg>$/);
-        expect(svg).not.toContain('stroke="#FFFFFF"');
+        expect(svg).not.toMatch(/<circle [^>]*stroke/);
         expect(buildYulorLogoSvgString('rose')).not.toContain('mask');
     });
 });

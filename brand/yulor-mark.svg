@@ -11,8 +11,8 @@
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#g)"/>
-  <rect x="0.5" y="0.5" width="63" height="63" rx="15.5" fill="none" stroke="url(#r)" stroke-width="1"/>
-  <path d="M12.83 16.97Q11.8 15.5 13.6 15.5L20.9 15.5Q22.7 15.5 23.73 16.97L30.41 26.52Q30.7 26.93 30.41 27.34L25.77 33.98Q25.25 34.71 24.73 33.98Z" fill="#BCD5FF"/>
-  <path d="M40.27 16.97Q41.3 15.5 43.1 15.5L50.4 15.5Q52.2 15.5 51.17 16.97L37.9 35.92Q37.1 37.07 37.1 38.47L37.1 47.7Q37.1 49.5 35.3 49.5L28.7 49.5Q26.9 49.5 26.9 47.7L26.9 36.97Q26.9 36.07 27.42 35.33Z" fill="#FFFFFF"/>
+  <rect width="64" height="64" rx="18.5" fill="url(#g)"/>
+  <rect x="0.5" y="0.5" width="63" height="63" rx="18" fill="none" stroke="url(#r)" stroke-width="1"/>
+  <path d="M17.2 19.2 24 27.1" fill="none" stroke="#D4E4FF" stroke-width="10.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M47 19.2 38 29.7Q33 35.6 33 41.2V46.4" fill="none" stroke="#FFFFFF" stroke-width="10.2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

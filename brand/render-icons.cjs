@@ -7,12 +7,33 @@ const root = path.resolve(__dirname, '..');
 const sharp = createRequire(path.join(root, 'packages/lmc-app/package.json'))('sharp');
 
 async function main() {
-  const source = await fs.readFile(path.join(__dirname, 'yulor-mark.svg'), 'utf8');
-  const fullBleed = source.replace(/rx="16"/, 'rx="0"').replace(/<rect x="0\.5"[^>]*\/>/, '');
+  // One line, so public/yulor-icon.svg is byte for byte what yulorMark.ts builds.
+  const source = (await fs.readFile(path.join(__dirname, 'yulor-mark.svg'), 'utf8')).replace(/>\s+</g, '><').trim();
+  const swap = (svg, pairs) => pairs.reduce((out, [from, to]) => {
+    if (!out.includes(from)) throw new Error(`yulor-mark.svg has no ${from}; update render-icons.cjs with it`);
+    return out.replaceAll(from, to);
+  }, svg);
   const paths = source.match(/<path\b[^>]*\/>/g) || [];
-  const foreground = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g transform="translate(32 32) scale(0.74) translate(-32 -32)">${paths.join('')}</g></svg>`;
-  const monochrome = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g transform="translate(32 32) scale(0.74) translate(-32 -32)">${paths.map(p => p.replace(/fill="[^"]*"/g, 'fill="#FFFFFF"')).join('')}</g></svg>`;
-  const png = (size, svg = source) => sharp(Buffer.from(svg)).resize(size, size).png().toBuffer();
+  if (paths.length !== 2) throw new Error('The mark is two strokes');
+  const rim = source.match(/<rect x="0\.5"[^>]*\/>/)[0];
+  // iOS cuts its own corner, and would show a rim of ours cut in two.
+  const fullBleed = swap(source, [[' rx="18.5"', ''], [rim, '']]);
+  // Scaled into the safe zone of Android's icon masks, and centered on the strokes themselves.
+  const glyph = (strokes) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g transform="translate(32 32) scale(0.74) translate(-32.1 -32.8)">${strokes.join('')}</g></svg>`;
+  const foreground = glyph(paths);
+  const monochrome = glyph(paths.map(p => p.replace(/ stroke="[^"]*"/, ' stroke="#FFFFFF"')));
+  // MARK_FITTED in yulorMark.ts: at 16px the strokes are drawn longer, wider and nearly white, on the pixel grid, or the joining one fades to a dash.
+  const fitted = (svg) => swap(svg, [
+    ['M17.2 19.2 24 27.1', 'M14 16 23 26.6'], ['M47 19.2 38 29.7Q33 35.6 33 41.2V46.4', 'M50 16 39.6 28.4Q34 35 34 41V48'],
+    ['#D4E4FF', '#EEF4FF'], ['stroke-width="10.2"', 'stroke-width="11"'], [rim, ''],
+  ]);
+  const masters = new Map();
+  // Every size is scaled down from one 4096px drawing.
+  const master = (svg) => masters.get(svg) || masters.set(svg, sharp(Buffer.from(svg), { density: 72 * 64 }).png().toBuffer()).get(svg);
+  const png = async (size, svg = source) => {
+    const image = sharp(await master(size === 16 ? fitted(svg) : svg)).resize(size, size);
+    return (svg === fullBleed ? image.removeAlpha() : image).png({ compressionLevel: 9 }).toBuffer();
+  };
   const write = async (rel, bytes) => {
     const file = path.join(root, rel);
     await fs.mkdir(path.dirname(file), { recursive: true });
@@ -49,7 +70,7 @@ async function main() {
     return Buffer.concat([header, ...images]);
   };
   const normal = await ico(source);
-  const inner = source.replace(/^[\s\S]*?<\/defs>/, '').replace(/<\/svg>\s*$/, '');
+  const inner = source.replace(/^.*<\/defs>/, '').replace(/<\/svg>$/, '');
   const active = source
     .replace('</defs>', '<mask id="m"><rect width="64" height="64" fill="#FFFFFF"/><circle cx="51" cy="13" r="15" fill="#000000"/></mask></defs>')
     .replace(inner, `<g mask="url(#m)">${inner}</g><circle cx="51" cy="13" r="11.5" fill="#FF3B30"/>`);
@@ -60,7 +81,7 @@ async function main() {
   await write(image + 'favicon-active.png', await png(64, active));
   await write(desktop + 'icon.ico', normal);
   const chunks = [];
-  for (const [type, size] of [['icp5', 32], ['icp6', 64], ['ic07', 128], ['ic08', 256], ['ic09', 512], ['ic10', 1024]]) {
+  for (const [type, size] of [['icp4', 16], ['icp5', 32], ['icp6', 64], ['ic07', 128], ['ic08', 256], ['ic09', 512], ['ic10', 1024], ['ic11', 32], ['ic12', 64], ['ic13', 256], ['ic14', 512]]) {
     const bytes = await png(size), header = Buffer.alloc(8);
     header.write(type, 0, 'ascii'); header.writeUInt32BE(bytes.length + 8, 4);
     chunks.push(header, bytes);
@@ -68,7 +89,7 @@ async function main() {
   const header = Buffer.alloc(8); header.write('icns', 0, 'ascii');
   header.writeUInt32BE(8 + chunks.reduce((sum, bytes) => sum + bytes.length, 0), 4);
   await write(desktop + 'icon.icns', Buffer.concat([header, ...chunks]));
-  await write(pub + 'yulor-icon.svg', Buffer.from(source));
+  await write(pub + 'yulor-icon.svg', Buffer.from(source + '\n'));
   console.log('Rendered Yulor application, browser, touch and desktop icons from brand/yulor-mark.svg');
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

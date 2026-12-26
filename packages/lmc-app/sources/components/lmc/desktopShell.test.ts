@@ -6,9 +6,8 @@ vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({}) }));
 vi.mock('@/hooks/useLayoutWindowDimensions', () => ({ useLayoutWindowDimensions: () => ({ width: 1440, height: 800 }) }));
 vi.mock('@/sync/storage', () => ({ useSettingMutable: () => [false, vi.fn()] }));
 vi.mock('@/utils/responsive', () => ({ useIsTablet: () => true }));
-vi.mock('@/utils/lmc/briefingsViewModel', () => ({ isBriefingsPath: () => false }));
 
-import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, resolveDesktopLeftInset, resolveSidebarCollapsed, useDesktopShell } from './desktopShell';
+import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, resolveDesktopLeftInset, resolveDesktopShellCanvas, resolveSidebarCollapsed, useDesktopShell } from './desktopShell';
 
 describe('desktop shell', () => {
     beforeEach(() => useDesktopShell.setState({ loungeExpanded: false, searchRequests: 0 }));
@@ -33,5 +32,17 @@ describe('desktop shell', () => {
         useDesktopShell.getState().requestSearch();
         useDesktopShell.getState().requestSearch();
         expect(useDesktopShell.getState().searchRequests).toBe(2);
+    });
+
+    it('stands the sidebar on the ground of the page beside it', () => {
+        const at = (pathname: string | null, dark: boolean, surface = dark ? '#212121' : '#FFFFFF') => resolveDesktopShellCanvas({ pathname, dark, surface, grouped: 'grouped' });
+        for (const path of ['/briefings', '/briefings/a']) expect([at(path, false), at(path, true)]).toEqual(['#FAFAFA', '#18181B']);
+        for (const path of ['/resources', '/resources/a']) expect([at(path, false), at(path, true)]).toEqual(['rgb(242,242,244)', 'rgb(25,25,25)']);
+        for (const path of ['/', '/new', '/session/a', '/session/a/info', '/settings', '/machine/a', '/resourcesx', null]) expect([at(path, false), at(path, true)]).toEqual(['#FFFFFF', '#212121']);
+        // The user's own background reaches the sidebar; the two rooms keep their look.
+        expect(at('/session/a', false, '#C7EDCC')).toBe('#C7EDCC');
+        expect(at('/briefings', false, '#C7EDCC')).toBe('#FAFAFA');
+        for (const path of ['/artifacts', '/artifacts/new', '/saved-files/a', '/session/recent', '/session/a/files', '/friends/search']) expect(at(path, false)).toBe('grouped');
+        expect(resolveDesktopShellCanvas({ pathname: '/artifacts', dark: false, surface: '#FFFFFF' })).toBe('#FFFFFF');
     });
 });

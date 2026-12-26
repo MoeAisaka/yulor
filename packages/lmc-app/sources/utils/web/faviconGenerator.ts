@@ -29,7 +29,7 @@ function applyFavicon() {
         return;
     }
 
-    const svg = buildYulorLogoSvgString(currentAccent, { activeBadge: currentHasNotification });
+    const svg = buildYulorLogoSvgString(currentAccent, { activeBadge: currentHasNotification, fitted: true });
     link.type = 'image/svg+xml';
     link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }

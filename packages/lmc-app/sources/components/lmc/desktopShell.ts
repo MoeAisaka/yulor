@@ -8,7 +8,10 @@ import { useSettingMutable } from '@/sync/storage';
 import { useIsTablet } from '@/utils/responsive';
 import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
 import { runSidebarTransition } from '@/utils/sidebarMotion';
+import { resolveDesktopShellCanvas } from './shellCanvas';
 import { resolveDesktopSidebarWidth } from './sidebarMetrics';
+
+export { resolveDesktopShellCanvas };
 
 /** What the collapsed sidebar leaves on screen. */
 export const DESKTOP_NAV_RAIL_WIDTH = 64;
@@ -16,8 +19,6 @@ export const DESKTOP_LOGO_SIZE = 26;
 /** The logo stands on this one spot, from the window's left edge and the top safe area, whether the sidebar is open or not. */
 export const DESKTOP_LOGO_LEFT = (DESKTOP_NAV_RAIL_WIDTH - DESKTOP_LOGO_SIZE) / 2;
 export const DESKTOP_LOGO_TOP = 22;
-/** The line between the sidebar and the page, inside the width of either: it stays on screen from one state to the other. */
-export const DESKTOP_SIDEBAR_EDGE = 1;
 const NATIVE_SIDEBAR_WIDTH = 360;
 
 interface DesktopShellState {
@@ -66,6 +67,13 @@ export function useSidebarCollapse(): { collapsed: boolean; inLounge: boolean; s
         });
     }, [inLounge, setZenMode]);
     return { collapsed: resolveSidebarCollapsed({ inLounge, loungeExpanded, zenMode }), inLounge, setCollapsed };
+}
+
+/** The ground the sidebar and the rail share with the page that is open. */
+export function useDesktopShellCanvas(): string {
+    const { theme } = useUnistyles();
+    const pathname = usePathname();
+    return resolveDesktopShellCanvas({ pathname, dark: Boolean(theme.dark), surface: theme.colors.surface, grouped: theme.colors.groupped.background });
 }
 
 /** The room a page really has beside the rail or the sidebar. */

@@ -137,7 +137,7 @@ export default function RootLayout() {
                     headerBackTitle: t('common.home'),
                     headerTransparent: Platform.OS === 'ios',
                     headerStyle: {
-                        backgroundColor: theme.colors.groupped.background,
+                        backgroundColor: isDesktop ? theme.colors.header.background : theme.colors.groupped.background,
                     },
                 }}
             />
@@ -164,7 +164,7 @@ export default function RootLayout() {
                     headerBackTitle: t('common.back'),
                     headerTransparent: Platform.OS === 'ios',
                     headerStyle: {
-                        backgroundColor: theme.colors.groupped.background,
+                        backgroundColor: isDesktop ? theme.colors.header.background : theme.colors.groupped.background,
                     },
                 }}
             />
@@ -177,7 +177,7 @@ export default function RootLayout() {
                     headerBackTitle: t('machine.back'),
                     headerTransparent: Platform.OS === 'ios',
                     headerStyle: {
-                        backgroundColor: theme.colors.groupped.background,
+                        backgroundColor: isDesktop ? theme.colors.header.background : theme.colors.groupped.background,
                     },
                 }}
             />
@@ -301,7 +301,7 @@ export default function RootLayout() {
                     headerBackTitle: t('common.back'),
                     headerTransparent: Platform.OS === 'ios',
                     headerStyle: {
-                        backgroundColor: theme.colors.groupped.background,
+                        backgroundColor: isDesktop ? theme.colors.header.background : theme.colors.groupped.background,
                     },
                 }}
             />

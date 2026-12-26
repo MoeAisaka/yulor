@@ -18,7 +18,7 @@ import { AutomationCrewPopover, CREW_POPOVER_REPLACES_TOOLTIP } from './Automati
 import { openResourceCenter } from './resourceHub/resourceHubController';
 import { useAutomationAttention } from './automationHub';
 import { useBriefings } from './briefings/briefingsStore';
-import { DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_SIDEBAR_EDGE, useDesktopShell, useInert, useSidebarCollapse } from './desktopShell';
+import { DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useDesktopShellCanvas, useInert, useSidebarCollapse } from './desktopShell';
 import { lmcColors } from './lmcColors';
 import { NavCountBadge, NavDot } from './NavBadge';
 import { openNotificationInbox } from './NotificationInboxDialog';
@@ -108,6 +108,7 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
         return () => ro.disconnect();
     }, [visible, account.canViewBriefings, account.resourceHub, measureMiddle]);
     const expand = React.useCallback(() => setCollapsed(false), [setCollapsed]);
+    const canvas = useDesktopShellCanvas();
 
     const search = React.useCallback(() => {
         setCollapsed(false);
@@ -138,11 +139,8 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
                 Platform.OS !== 'web' && !visible ? { display: 'none' } : null,
             ]}
         >
-            {/* On the web the rail stands on the drawer, whose edge never leaves the screen (SidebarNavigator); native needs its own ground.
-                The hairline takes no width, so the middle of the rail is the middle of its icons. */}
-            {Platform.OS === 'web' ? null : <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.groupped.background }}>
-                <View testID="rail-hairline" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: DESKTOP_SIDEBAR_EDGE, backgroundColor: theme.colors.divider }} />
-            </View>}
+            {/* On the web the rail stands on the drawer (SidebarNavigator); native needs its own ground. Either is the page's, with no line beside it. */}
+            {Platform.OS === 'web' ? null : <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: canvas }} />}
             <View accessibilityRole="toolbar" style={{ gap: GAP, alignItems: 'center' }}>
                 {/* On the web the logo over this button is DesktopBrandLogo; native draws its own, only a picture. The button has the press, the name and the Tab stop. */}
                 <View {...data({ lmcRailToggle: 'true' })} style={{ width: BUTTON, height: BUTTON, alignItems: 'center', justifyContent: 'center' }}>

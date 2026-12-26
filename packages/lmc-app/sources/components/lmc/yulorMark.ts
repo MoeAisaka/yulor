@@ -1,13 +1,17 @@
 /**
  * Geometry of the Yulor mark, in the 64×64 box every surface draws it in: two strokes that meet
- * in one stem. `public/yulor-icon.svg` and every rasterized icon are made from the same numbers.
+ * in one stem. `brand/yulor-mark.svg`, from which `brand/render-icons.cjs` makes every icon file, has the same numbers.
  */
 export const MARK_VIEWBOX = 64;
-export const MARK_RX = 16;
+export const MARK_RX = 18.5;
+/** Both strokes are round-capped lines of one width, so no end and no corner of the mark is ever sharp. */
+export const MARK_STROKE_WIDTH = 10.2;
 /** The stroke that joins: it stops short of the stem, and the gap keeps the two apart. */
-export const MARK_JOIN_PATH = 'M12.83 16.97Q11.8 15.5 13.6 15.5L20.9 15.5Q22.7 15.5 23.73 16.97L30.41 26.52Q30.7 26.93 30.41 27.34L25.77 33.98Q25.25 34.71 24.73 33.98Z';
-/** The stroke that runs through: the right arm and the stem in one piece. */
-export const MARK_STEM_PATH = 'M40.27 16.97Q41.3 15.5 43.1 15.5L50.4 15.5Q52.2 15.5 51.17 16.97L37.9 35.92Q37.1 37.07 37.1 38.47L37.1 47.7Q37.1 49.5 35.3 49.5L28.7 49.5Q26.9 49.5 26.9 47.7L26.9 36.97Q26.9 36.07 27.42 35.33Z';
+export const MARK_JOIN_PATH = 'M17.2 19.2 24 27.1';
+/** The stroke that runs through: the right arm bends into the stem in one piece. */
+export const MARK_STEM_PATH = 'M47 19.2 38 29.7Q33 35.6 33 41.2V46.4';
+/** The same mark for a 16px tab: longer, wider strokes on the pixel grid, the joining one nearly white, or it fades to a dash. */
+export const MARK_FITTED = { join: 'M14 16 23 26.6', stem: 'M50 16 39.6 28.4Q34 35 34 41V48', width: 11, tint: 0.6 } as const;
 /** Direction of the surface gradient: light from the top left, never a flat diagonal. */
 export const MARK_GRADIENT = { x1: '0.15', y1: '0', x2: '0.85', y2: '1' } as const;
 /** The hairline of light just inside the edge. */
@@ -26,13 +30,21 @@ export function markRimRect(rx: number) {
     return { x: inset, y: inset, width: MARK_VIEWBOX - MARK_RIM_WIDTH, height: MARK_VIEWBOX - MARK_RIM_WIDTH, rx: Math.max(0, rx - inset) };
 }
 
+const stroke = (d: string, color: string, width: number) => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+const towardWhite = (hex: string, share: number) => `#${[1, 3, 5].map((at) => {
+    const value = parseInt(hex.slice(at, at + 2), 16);
+    return Math.round(value + (255 - value) * share).toString(16).padStart(2, '0').toUpperCase();
+}).join('')}`;
+
 /** The mark as a standalone SVG document: the browser tab icon, and the source of every icon file. */
-export function buildMarkSvg(palette: MarkPalette, options?: { activeBadge?: boolean }): string {
+export function buildMarkSvg(palette: MarkPalette, options?: { activeBadge?: boolean; fitted?: boolean }): string {
     const rim = markRimRect(MARK_RX);
     const mark = `<rect width="64" height="64" rx="${MARK_RX}" fill="url(#g)"/>`
-        + `<rect x="${rim.x}" y="${rim.y}" width="${rim.width}" height="${rim.height}" rx="${rim.rx}" fill="none" stroke="url(#r)" stroke-width="${MARK_RIM_WIDTH}"/>`
-        + `<path d="${MARK_JOIN_PATH}" fill="${palette.dot}"/>`
-        + `<path d="${MARK_STEM_PATH}" fill="#FFFFFF"/>`;
+        + (options?.fitted
+            ? stroke(MARK_FITTED.join, towardWhite(palette.dot, MARK_FITTED.tint), MARK_FITTED.width) + stroke(MARK_FITTED.stem, '#FFFFFF', MARK_FITTED.width)
+            : `<rect x="${rim.x}" y="${rim.y}" width="${rim.width}" height="${rim.height}" rx="${rim.rx}" fill="none" stroke="url(#r)" stroke-width="${MARK_RIM_WIDTH}"/>`
+                + stroke(MARK_JOIN_PATH, palette.dot, MARK_STROKE_WIDTH) + stroke(MARK_STEM_PATH, '#FFFFFF', MARK_STROKE_WIDTH));
     return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs>'
         + `<linearGradient id="g" x1="${MARK_GRADIENT.x1}" y1="${MARK_GRADIENT.y1}" x2="${MARK_GRADIENT.x2}" y2="${MARK_GRADIENT.y2}">`
         + `<stop stop-color="${palette.start}"/><stop offset="1" stop-color="${palette.end}"/></linearGradient>`

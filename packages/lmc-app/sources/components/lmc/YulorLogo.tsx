@@ -6,7 +6,7 @@ import { christmasSkinColors, holidaySkinColors, newYearSkinColors, type Seasona
 import { CHRISTMAS_HAT_VIEWBOX, renderChristmasHat, resolveSvgFactory } from './christmasSkinArt';
 import { NEW_YEAR_CROWN_VIEWBOX, renderNewYearCrown } from './newYearSkinArt';
 import { HOLIDAY_TOPPER_VIEWBOX, isExtendedHolidaySkin, renderHolidayTopper } from './holidaySkinArt';
-import { buildMarkSvg, MARK_GRADIENT, MARK_JOIN_PATH, MARK_RIM_STOPS, MARK_RIM_WIDTH, MARK_RX, MARK_STEM_PATH, MARK_VIEWBOX, markRimRect } from './yulorMark';
+import { buildMarkSvg, MARK_GRADIENT, MARK_JOIN_PATH, MARK_RIM_STOPS, MARK_RIM_WIDTH, MARK_RX, MARK_STEM_PATH, MARK_STROKE_WIDTH, MARK_VIEWBOX, markRimRect } from './yulorMark';
 
 export type BrandLogoAccent = Personalization['accent'];
 
@@ -27,6 +27,7 @@ export interface YulorLogoProps {
 
 const VIEWBOX_SIZE = MARK_VIEWBOX;
 const DEFAULT_RX = MARK_RX;
+const STROKE = { fill: 'none', strokeWidth: MARK_STROKE_WIDTH, strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
 
 export function resolveBrandLogoPalette(accent?: string | null): {
     accent: BrandLogoAccent;
@@ -42,7 +43,7 @@ export function resolveBrandLogoPalette(accent?: string | null): {
 
 export function buildYulorLogoSvgString(
     accent?: string | null,
-    options?: { activeBadge?: boolean },
+    options?: { activeBadge?: boolean; fitted?: boolean },
 ): string {
     return buildMarkSvg(resolveBrandLogoPalette(accent), options);
 }
@@ -167,8 +168,8 @@ export const YulorLogo = React.memo(function YulorLogo({
             ),
             React.createElement('rect', { width: VIEWBOX_SIZE, height: VIEWBOX_SIZE, rx, fill: `url(#${gradId})` }),
             React.createElement('rect', { ...rim, fill: 'none', stroke: `url(#${rimId})`, strokeWidth: MARK_RIM_WIDTH }),
-            React.createElement('path', { d: MARK_JOIN_PATH, fill: palette.dot }),
-            React.createElement('path', { d: MARK_STEM_PATH, fill: '#FFFFFF' }),
+            React.createElement('path', { d: MARK_JOIN_PATH, stroke: palette.dot, ...STROKE }),
+            React.createElement('path', { d: MARK_STEM_PATH, stroke: '#FFFFFF', ...STROKE }),
         );
         if (!hatOverlay) return mark;
         // Exact `size × size` layout box; the hat overlay hangs outside it without shifting layout.
@@ -231,8 +232,8 @@ export const YulorLogo = React.memo(function YulorLogo({
         ),
         React.createElement(Rect, { width: VIEWBOX_SIZE, height: VIEWBOX_SIZE, rx, fill: `url(#${gradId})` }),
         React.createElement(Rect, { ...rim, fill: 'none', stroke: `url(#${rimId})`, strokeWidth: MARK_RIM_WIDTH }),
-        React.createElement(Path, { d: MARK_JOIN_PATH, fill: palette.dot }),
-        React.createElement(Path, { d: MARK_STEM_PATH, fill: '#FFFFFF' }),
+        React.createElement(Path, { d: MARK_JOIN_PATH, stroke: palette.dot, ...STROKE }),
+        React.createElement(Path, { d: MARK_STEM_PATH, stroke: '#FFFFFF', ...STROKE }),
     );
     if (!hatOverlay) return nativeMark;
     return React.createElement(

@@ -27,7 +27,7 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(navigatorSrc).not.toContain('testID="sidebar-toggle-button"');
         expect(navigatorSrc).toContain("lmcSidebarPanel: collapsed ? 'collapsed' : 'open'");
         expect(navigatorSrc).toContain('marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth');
-        expect(navigatorSrc).toContain("transitionProperty: 'margin-left',");
+        expect(navigatorSrc).toContain("transitionProperty: 'margin-left, background-color',");
         expect(navigatorSrc).toContain('useInert(ref, collapsed)');
         expect(navigatorSrc).toContain("lmcSidebarShell: 'true'");
         expect(navigatorSrc).toContain('left: DESKTOP_NAV_RAIL_WIDTH');
@@ -71,22 +71,30 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         for (const rule of SIDEBAR_MOTION_CSS.match(/[^{}]*\[data-lmc-rail-toggle-icon\]\{opacity:1[^}]*\}/g)!) expect(rule).toContain('[data-lmc-nav-rail="open"]');
     });
 
-    it('slides the edge over a sidebar that stands still, with the hairline of the rail on it', () => {
+    it('slides the edge over a sidebar that stands still', () => {
         const navigator = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
-        const rail = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
         // What the drawer's margin takes, the content's `left` gives back.
         expect(navigator).toContain('marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth');
         expect(navigator).toContain('left: collapsed ? width - DESKTOP_NAV_RAIL_WIDTH : 0');
         expect(navigator).toContain("transitionProperty: 'left, opacity, visibility'");
         expect(navigator).toContain('transitionDuration: `${MOTION}, calc(');
         expect(navigator).toContain('transitionDuration: MOTION,');
-        expect(navigator).toContain('borderRightWidth: DESKTOP_SIDEBAR_EDGE');
-        expect(navigator).toContain('borderRightColor: theme.colors.divider');
-        expect(navigator).toContain('width: width - DESKTOP_SIDEBAR_EDGE');
-        expect(rail).toMatch(/testID="rail-hairline"[^>]*width: DESKTOP_SIDEBAR_EDGE, backgroundColor: theme\.colors\.divider/);
-        // The edge keeps its full strength on the way and stays as the web rail's own: only the content fades and hides.
+        // Only the content fades and hides; the drawer stays as the web rail's own ground.
         expect(navigator).not.toMatch(/(opacity|visibility): \(?showSidebar/);
-        expect(rail).toMatch(/Platform\.OS === 'web' \? null : <View pointerEvents="none" style=[^\n]*\n\s*<View testID="rail-hairline"/);
+    });
+
+    it('stands on the page\'s own ground with no line between them', () => {
+        const navigator = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
+        const rail = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
+        expect(navigator).toContain('const canvas = useDesktopShellCanvas();');
+        expect(navigator).toContain('backgroundColor: canvas,');
+        expect(navigator).toContain('borderRightWidth: 0');
+        expect(navigator).not.toMatch(/borderRightColor|groupped/);
+        // The cards get the drawer's full width, so its edge does not cut their shadow.
+        expect(navigator).toContain('style={[{ flex: 1, width }');
+        expect(navigator).toContain("transitionProperty: 'margin-left, background-color'");
+        expect(rail).toContain('backgroundColor: canvas');
+        expect(rail).not.toMatch(/hairline|borderRight|divider|groupped/);
     });
 
     it('gives the phone drawer to phones only', () => {

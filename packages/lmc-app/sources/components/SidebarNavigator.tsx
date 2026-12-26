@@ -21,7 +21,7 @@ import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
 import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
 import { DesktopNavRail, RAIL_LOGO_OFFSET } from './lmc/DesktopNavRail';
 import { DesktopBrandLogo } from './lmc/DesktopBrandLogo';
-import { DESKTOP_LOGO_TOP, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_SIDEBAR_EDGE, useDesktopShell, useInert, useSidebarCollapse } from './lmc/desktopShell';
+import { DESKTOP_LOGO_TOP, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useDesktopShellCanvas, useInert, useSidebarCollapse } from './lmc/desktopShell';
 import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
@@ -50,7 +50,7 @@ const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
     return (
         <View
             ref={ref}
-            style={[{ flex: 1, width: width - DESKTOP_SIDEBAR_EDGE }, Platform.OS === 'web' ? ({
+            style={[{ flex: 1, width }, Platform.OS === 'web' ? ({
                 left: collapsed ? width - DESKTOP_NAV_RAIL_WIDTH : 0,
                 opacity: collapsed ? 0 : 1,
                 visibility: collapsed ? 'hidden' : 'visible',
@@ -83,6 +83,7 @@ export const SidebarNavigator = React.memo(() => {
     );
     const isTablet = useIsTablet();
     const { collapsed, inLounge } = useSidebarCollapse();
+    const canvas = useDesktopShellCanvas();
     const currentAccount = useCurrentLmcAccount();
     // An account awaiting admin approval sees only the waiting screen: no sidebar, drawer or account menu.
     const pendingApproval = auth.isAuthenticated && currentAccount.loaded && currentAccount.approvalPending;
@@ -127,9 +128,10 @@ export const SidebarNavigator = React.memo(() => {
                 flexShrink: 0,
                 marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth,
                 pointerEvents: (showSidebar ? 'auto' : 'none') as 'auto' | 'none',
-                transitionProperty: 'margin-left',
+                // The ground dissolves from one room's to the next one's.
+                transitionProperty: 'margin-left, background-color',
                 transitionDuration: MOTION,
-                transitionTimingFunction: MOTION_EASE,
+                transitionTimingFunction: `${MOTION_EASE}, ease`,
                 willChange: 'margin-left',
             }
             : {
@@ -141,10 +143,9 @@ export const SidebarNavigator = React.memo(() => {
             headerShown: false,
             drawerType: 'permanent' as const,
             drawerStyle: {
-                backgroundColor: theme.colors.groupped.background,
-                // Collapsed, the strip of drawer left on screen is the web rail's own ground, so this one line is the edge of both.
-                borderRightWidth: DESKTOP_SIDEBAR_EDGE,
-                borderRightColor: theme.colors.divider,
+                // The page's own ground, and no line: sidebar, rail and page are one surface. The zero overrides the drawer's default border.
+                backgroundColor: canvas,
+                borderRightWidth: 0,
                 overflow: 'hidden' as const,
                 ...webLockstepDrawerStyle,
             } as any,
@@ -154,7 +155,7 @@ export const SidebarNavigator = React.memo(() => {
             drawerItemStyle: { display: 'none' as const },
             drawerLabelStyle: { display: 'none' as const },
         };
-    }, [isDesktopLayout, fullDrawerWidth, drawerWidth, showSidebar, theme.colors.groupped.background, theme.colors.divider]);
+    }, [isDesktopLayout, fullDrawerWidth, drawerWidth, showSidebar, canvas]);
 
     const webTopInset = Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top;
     const railTopInset = webTopInset + (isMacTauriShell() ? DESKTOP_HEADER_HEIGHT : DESKTOP_LOGO_TOP - RAIL_LOGO_OFFSET);

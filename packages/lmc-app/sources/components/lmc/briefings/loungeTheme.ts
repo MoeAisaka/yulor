@@ -4,6 +4,7 @@ import { Image, Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { lmcColors } from '@/components/ui/tokens';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
+import { LOUNGE_CANVAS } from '../shellCanvas';
 import { isBriefingAssetUrl, resolveBriefingAssetBlobUrl, useBriefingAssetUrl } from '@/sync/apiBriefings';
 import { loadUIFont } from '@/utils/personalizationFontAssets';
 
@@ -19,7 +20,7 @@ export function useLoungePalette() {
     const dark = Boolean(theme.dark);
     return {
         dark,
-        canvas: dark ? '#18181B' : '#FAFAFA',
+        canvas: LOUNGE_CANVAS[dark ? 'dark' : 'light'],
         paper: dark ? '#27272A' : '#FFFFFF',
         ink: dark ? '#F5F5F5' : '#18181B',
         sub: dark ? '#BBBBBB' : '#575757',
