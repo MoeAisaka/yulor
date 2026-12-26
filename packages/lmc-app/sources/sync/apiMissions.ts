@@ -3,6 +3,7 @@
  * live here: lease, grant and checkpoint endpoints belong to the host daemon.
  */
 import type {
+    AgentPersonaIcon,
     AutopilotMission,
     MissionAutonomyLevel,
     MissionBudget,
@@ -35,6 +36,9 @@ export interface CreateMissionDraftBody {
     pacing?: Partial<MissionPacingPolicy>;
     schedule?: Partial<MissionScheduleConfig>;
     requireCrossModelReview?: boolean;
+    agentName?: string;
+    agentRole?: string;
+    agentIcon?: AgentPersonaIcon;
 }
 
 export type MissionBudgetPatch = Partial<Pick<MissionBudget, 'maxTurns' | 'maxTotalTokens' | 'maxActiveWallMinutes'>>;
@@ -43,6 +47,13 @@ export interface MissionGatePolicyPatch {
     autonomyLevel?: MissionAutonomyLevel;
     requireCrossModelReview?: boolean;
     pacing?: Partial<MissionPacingPolicy>;
+}
+
+/** `null` or an empty text takes a field off again; one that is left out stays as it is. */
+export interface MissionPersonaPatch {
+    agentName?: string | null;
+    agentRole?: string | null;
+    agentIcon?: AgentPersonaIcon | null;
 }
 
 type MissionEnvelope = { ok: true; mission: AutopilotMission };
@@ -102,6 +113,10 @@ export const updateMissionBudget = (id: string, patch: MissionBudgetPatch) =>
 
 export const updateMissionGatePolicy = (id: string, patch: MissionGatePolicyPatch) =>
     missionAction(id, 'gate-policy', patch, 'PATCH');
+
+/** The electronic-employee name tag. Like every other control, the server takes it from the web only. */
+export const updateMissionPersona = (id: string, patch: MissionPersonaPatch) =>
+    missionAction(id, 'persona', patch, 'PATCH');
 
 export const cancelMission = (id: string) => missionAction(id, 'cancel');
 

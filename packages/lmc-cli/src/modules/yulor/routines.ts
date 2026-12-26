@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { AgentPersonaIconSchema, sanitizeAgentPersonaText } from 'lmc-wire';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { readPersistedSessions } from '@/persistence';
 import { configuration } from '@/configuration';
@@ -32,6 +33,9 @@ export const ScheduledRoutineSchema = z.object({
     workerSessionId: z.string().max(128).nullable().optional(),
     lastSummary: z.string().max(300).nullable().optional(),
     pendingRunAt: z.number().nullable().optional(),
+    agentName: z.string().max(32).nullable().optional().catch(undefined),
+    agentRole: z.string().max(24).nullable().optional().catch(undefined),
+    agentIcon: AgentPersonaIconSchema.nullable().optional().catch(undefined),
 });
 
 export type ScheduledRoutine = z.infer<typeof ScheduledRoutineSchema>;
@@ -371,23 +375,51 @@ export function hasPendingManualRoutineRun(routine: ScheduledRoutine, nowMs: num
         && nowMs - routine.pendingRunAt < MANUAL_RUN_FRESHNESS_MS;
 }
 
+function cleanPromptLabelFragment(value: unknown, maxLen: number): string | undefined {
+    const clean = sanitizeAgentPersonaText(value, maxLen);
+    if (!clean) return undefined;
+    const stripped = clean.replace(/["`【】\[\]]/g, '').replace(/\s+/g, ' ').trim();
+    return stripped.length > 0 ? stripped : undefined;
+}
+
+export function formatRoutinePersonaLabel(
+    routine: Pick<ScheduledRoutine, 'title' | 'agentName' | 'agentRole'>,
+): string {
+    const role = cleanPromptLabelFragment(routine.agentRole, 24);
+    const name = cleanPromptLabelFragment(routine.agentName, 32);
+    const safeTitle = cleanPromptLabelFragment(routine.title, 120) ?? routine.title.trim();
+    if (role && name) return `【${role}】${name}`;
+    if (role) return `【${role}】${safeTitle}`;
+    if (name) return `${name} · ${safeTitle}`;
+    return safeTitle;
+}
+
+export function formatRoutineWorkerTitle(
+    routine: Pick<ScheduledRoutine, 'title' | 'agentName' | 'agentRole'>,
+): string {
+    const role = cleanPromptLabelFragment(routine.agentRole, 24) || '巡检';
+    const name = cleanPromptLabelFragment(routine.agentName, 32) || cleanPromptLabelFragment(routine.title, 120) || routine.title.trim();
+    return `【${role}】${name}`.slice(0, 80);
+}
+
 /**
  * Wraps a scheduled routine prompt for execution inside an isolated Hub-bound child worker,
  * instructing the child node to update `last_summary` and deliver a concise 1-line conclusion
  * back to its Hub session according to `reportToHub` (default: `'always'`).
  */
 export function buildIsolatedRoutineWorkerPrompt(
-    routine: Pick<ScheduledRoutine, 'id' | 'title' | 'sessionId' | 'prompt' | 'reportToHub'>,
+    routine: Pick<ScheduledRoutine, 'id' | 'title' | 'sessionId' | 'prompt' | 'reportToHub' | 'agentName' | 'agentRole'>,
 ): string {
+    const displayLabel = formatRoutinePersonaLabel(routine);
     const policy = routine.reportToHub ?? 'always';
     const reportDirective = policy === 'never'
         ? `- 本巡检为静默模式：不要向中枢会话发送消息；若可调用 \`manage_routines\`，仅执行 \`manage_routines(action="upsert", id="${routine.id}", last_summary="<不超过100字的一行结论>")\` 记录本次结果。`
         : policy === 'on_change_or_error'
-            ? `- 完成后：若可调用 \`manage_routines\`，更新 \`manage_routines(action="upsert", id="${routine.id}", last_summary="<不超过100字的一行结论>")\`；仅当发现异常、失败或关键指标变化时，再通过 \`send_to_session(session_id="${routine.sessionId}", message="[巡检汇报 · ${routine.title}] <异常/变化>：<不超过120字的一行结论>")\` 回传中枢统筹。`
-            : `- 完成后（无论正常或异常，每次必报）：\n  1. 调用 \`send_to_session(session_id="${routine.sessionId}", message="[巡检汇报 · ${routine.title}] <正常/异常>：<不超过120字的一行极简结论>")\` 将一行结论回传给中枢会话统筹，不要粘贴冗长过程日志；\n  2. 若可调用 \`manage_routines\`，同步执行 \`manage_routines(action="upsert", id="${routine.id}", last_summary="<不超过100字的一行结论>")\` 刷新悬浮卡片摘要。`;
+            ? `- 完成后：若可调用 \`manage_routines\`，更新 \`manage_routines(action="upsert", id="${routine.id}", last_summary="<不超过100字的一行结论>")\`；仅当发现异常、失败或关键指标变化时，再通过 \`send_to_session(session_id="${routine.sessionId}", message="[巡检汇报 · ${displayLabel}] <异常/变化>：<不超过120字的一行结论>")\` 回传中枢统筹。`
+            : `- 完成后（无论正常或异常，每次必报）：\n  1. 调用 \`send_to_session(session_id="${routine.sessionId}", message="[巡检汇报 · ${displayLabel}] <正常/异常>：<不超过120字的一行极简结论>")\` 将一行结论回传给中枢会话统筹，不要粘贴冗长过程日志；\n  2. 若可调用 \`manage_routines\`，同步执行 \`manage_routines(action="upsert", id="${routine.id}", last_summary="<不超过100字的一行结论>")\` 刷新悬浮卡片摘要。`;
 
     return [
-        `[中枢定时巡检独立执行节点 · ${routine.title}]`,
+        `[中枢定时巡检独立执行节点 · ${displayLabel}]`,
         `你当前作为中枢会话（${routine.sessionId}）的独立巡检子节点运行，所有工具调用与排障过程均在当前节点内完成，不打断中枢主对话。`,
         reportDirective,
         '',

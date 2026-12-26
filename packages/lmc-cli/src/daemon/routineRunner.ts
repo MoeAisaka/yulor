@@ -11,6 +11,7 @@ import {
     dispatchPromptToLocalSession,
     evaluateRoutineDue,
     fetchSessionMetadataFromServer,
+    formatRoutineWorkerTitle,
     hasPendingManualRoutineRun,
     isRoutineAlreadyQueuedOnLocalSession,
     mutateRoutinesWithCas,
@@ -316,7 +317,7 @@ export async function resolveIsolatedRoutineWorker(
         ...(effortLevel ? { effortLevel } : {}),
         permissionMode,
         hubSessionId: routine.sessionId,
-        title: `【巡检】${routine.title}`.slice(0, 80),
+        title: formatRoutineWorkerTitle(routine),
     });
 }
 

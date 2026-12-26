@@ -4,6 +4,7 @@ import {
     canonicalizeMissionActionDigestInput,
     MISSION_HOOK_COVERAGE_MATRIX,
     MissionHookRuleSchema,
+    sanitizeAgentPersonaText,
     scrubMissionDisplayArgsDetailed,
     scrubMissionDisplayText,
     TrustLedgerEntrySchema,
@@ -102,6 +103,50 @@ describe('lmc-wire missions contracts', () => {
         expect(parsed.pacing.yieldToHumanSessions).toBe(true);
         expect(parsed.pacing.minTurnDelaySec).toBe(25);
         expect(parsed.handoffSnapshots).toEqual([]);
+        expect(parsed.agentName).toBeUndefined();
+        expect(parsed.agentRole).toBeUndefined();
+        expect(parsed.agentIcon).toBeUndefined();
+
+        const withPersona = AutopilotMissionSchema.parse({
+            id: 'mis_demo_02',
+            accountId: 'acc_1',
+            title: 'Overnight refactor',
+            goal: 'Refactor parser and keep tests green',
+            agentName: '  Nightly Dev  ',
+            agentRole: '研发值守',
+            agentIcon: 'code',
+            status: 'draft',
+            budget: {},
+            pacing: {},
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_000_000,
+        });
+        expect(withPersona.agentName).toBe('Nightly Dev');
+        expect(withPersona.agentRole).toBe('研发值守');
+        expect(withPersona.agentIcon).toBe('code');
+
+        const futureFields = AutopilotMissionSchema.parse({
+            id: 'mis_demo_03',
+            accountId: 'acc_1',
+            title: 'Future fields',
+            goal: 'Forward tolerance on read',
+            agentName: null,
+            agentRole: 'x'.repeat(40),
+            agentIcon: 'future_icon_v9',
+            status: 'draft',
+            budget: {},
+            pacing: {},
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_000_000,
+        });
+        expect(futureFields.agentName).toBeUndefined();
+        expect(futureFields.agentRole).toBeUndefined();
+        expect(futureFields.agentIcon).toBeUndefined();
+
+        expect(sanitizeAgentPersonaText(' \u202eNight\n\tWatch\u200b ', 32)).toBe('Night Watch');
+        expect(sanitizeAgentPersonaText('\u200b\u202e\n', 32)).toBeUndefined();
+        const fakeTok = ['ghp', '_', '1234567890123456789012345'].join('');
+        expect(sanitizeAgentPersonaText(`Bot ${fakeTok}`, 32)).not.toContain(fakeTok);
     });
 
     it('validates MissionHookRule, TrustLedgerEntry, and honest hook coverage matrix', () => {

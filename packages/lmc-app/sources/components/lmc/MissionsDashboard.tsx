@@ -21,6 +21,7 @@ import {
     rejectMission,
     resumeMission,
     startMission,
+    updateMissionPersona,
 } from '@/sync/apiMissions';
 import { applyMission, refreshMissions, useMissions } from '@/sync/missionsStore';
 import { useAllSessions, useLocalSettingMutable } from '@/sync/storage';
@@ -44,6 +45,8 @@ import {
     type MissionDraftForm,
 } from './missionsViewModel';
 import { MissionBadge, MissionButton, MissionCheckbox, MissionField, MissionNotice, MissionSegmented } from './missionUi';
+import { CrewTagRow, CyberEmployeeTagPicker } from './CyberEmployeeTagPicker';
+import { EMPTY_PERSONA, personaFields, personaPatch } from './digitalCrew';
 import { RedGateApprovalCard } from './RedGateApprovalCard';
 import { SettingsSegmentedControl } from './settings/settingsPrimitives';
 
@@ -56,6 +59,7 @@ function CreateMissionForm({ onDone, onError }: { onDone: () => void; onError: (
     const colors = lmcColors(theme);
     // A new mission mounts on a hub chat unless the person asks for its own worktree.
     const [form, setForm] = React.useState<MissionDraftForm>(() => ({ ...emptyMissionDraft(), workspaceMode: 'current_session' }));
+    const [persona, setPersona] = React.useState(EMPTY_PERSONA);
     const [saving, setSaving] = React.useState(false);
     const [pickedId, setPickedId] = React.useState<string | null>(null);
     const update = (patch: Partial<MissionDraftForm>) => setForm((current) => ({ ...current, ...patch }));
@@ -74,7 +78,7 @@ function CreateMissionForm({ onDone, onError }: { onDone: () => void; onError: (
         setSaving(true);
         let draft: AutopilotMission | null = null;
         try {
-            draft = await createMissionDraft(body);
+            draft = await createMissionDraft({ ...body, ...personaFields(persona) });
             applyMission(await startMission(draft.id));
             onDone();
         } catch (error) {
@@ -162,6 +166,7 @@ function CreateMissionForm({ onDone, onError }: { onDone: () => void; onError: (
                 onChangeText={(goal) => update({ goal })}
                 style={{ minHeight: 96 }}
             />
+            <CyberEmployeeTagPicker value={persona} onChange={setPersona} disabled={saving} />
             {mounted ? null : <Text style={caption}>{t('lmc.missions.fieldEngine')}</Text>}
             {mounted ? null : <MissionSegmented
                 testID="mission-engine"
@@ -275,6 +280,15 @@ function MissionCard({ mission, expanded, onToggle, onOpenSession, onError, canC
                 <MissionBadge testID="mission-workspace-mode" tone="neutral" label={t(mission.workspaceMode === 'current_session' ? 'lmc.missions.modeCurrentChat' : 'lmc.missions.modeWorktree')} />
                 <MissionBadge tone={missionStatusTone(mission.status)} label={t(MISSION_STATUS_KEYS[mission.status])} />
             </View>
+            <CrewTagRow
+                item={mission}
+                readOnly={!canControl}
+                testID={`mission-tag-${mission.id}`}
+                onSave={async (persona) => {
+                    applyMission(await updateMissionPersona(mission.id, personaPatch(persona)));
+                    return true;
+                }}
+            />
             {showHub ? (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                     <Pressable
@@ -433,13 +447,15 @@ function MorningBriefSection() {
     );
 }
 
-export function MissionsDashboard({ focusMissionId, onOpenSession }: {
+export function MissionsDashboard({ focusMissionId, startCreating = false, onOpenSession }: {
     focusMissionId?: string;
+    /** Opens with the form for a new mission. */
+    startCreating?: boolean;
     onOpenSession: (sessionId: string) => void;
 }) {
     const { theme } = useUnistyles();
     const { missions, loaded, failed } = useMissions();
-    const [creating, setCreating] = React.useState(false);
+    const [creating, setCreating] = React.useState(startCreating && Platform.OS === 'web');
     const [expandedId, setExpandedId] = React.useState<string | null>(focusMissionId ?? null);
     const [errorKey, setErrorKey] = React.useState<ReturnType<typeof missionErrorKey> | null>(null);
     const canControl = Platform.OS === 'web';

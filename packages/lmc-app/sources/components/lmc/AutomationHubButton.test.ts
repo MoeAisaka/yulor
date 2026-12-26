@@ -5,7 +5,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const store = vi.hoisted(() => ({ missions: [] as unknown[], poll: 0, reviews: [] as unknown[], locked: [] as string[], refresh: vi.fn(), liaison: false, liaisonPending: 0, specialistsPending: 0 }));
+const store = vi.hoisted(() => ({ missions: [] as unknown[], poll: 0, reviews: [] as unknown[], locked: [] as string[], refresh: vi.fn(), liaison: false, liaisonPending: 0, specialistsPending: 0, routines: [] as unknown[] }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: true, colors: { surface: '#111', text: '#fff', textSecondary: '#999', textLink: '#60a5fa' } } }) }));
@@ -16,16 +16,16 @@ vi.mock('@/constants/Typography', () => ({ Typography: { mono: () => ({}) } }));
 vi.mock('@/sync/missionsStore', () => ({ useMissions: (poll: number) => { store.poll = poll; return { missions: store.missions, loaded: true, failed: false }; } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ canUseTeamLiaison: store.liaison }) }));
 vi.mock('@/sync/apiLiaison', () => ({ useLiaisonPendingCount: (enabled: boolean) => (enabled ? store.liaisonPending : 0) }));
-vi.mock('@/sync/apiSpecialists', () => ({ useSpecialistsPendingCount: () => store.specialistsPending }));
-vi.mock('@/sync/storage', () => ({ useSetting: () => store.locked }));
+vi.mock('@/sync/apiSpecialists', () => ({ useSpecialistsPendingCount: () => store.specialistsPending, useSpecialistsRoster: () => [] }));
+vi.mock('@/sync/storage', () => ({ useSetting: (key: string) => (key === 'scheduledRoutines' ? store.routines : store.locked) }));
 vi.mock('@/sync/reviewQueueKv', () => ({ useReviewQueueStore: (pick: any) => pick({ items: store.reviews, refresh: store.refresh }) }));
 vi.mock('@/text', () => ({ t: (key: string) => key.split('.').pop(), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
 
 import { AutomationHubButton } from './AutomationHubButton';
 import { countOpenReviews, resolveAutomationHubTab } from './automationHub';
 
-const waiting = { status: 'awaiting_approval', pendingApproval: { grantState: 'pending' } };
-const running = { status: 'running' };
+const waiting = { id: 'w', title: 'w', status: 'awaiting_approval', pendingApproval: { grantState: 'pending' } };
+const running = { id: 'n', title: 'n', status: 'running' };
 
 describe('AutomationHubButton', () => {
     beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); });
@@ -39,7 +39,7 @@ describe('AutomationHubButton', () => {
     };
 
     it('is a plain labelled button with a full-height touch area, and passes no press event on', async () => {
-        const { button, has, onOpen } = await render([{ status: 'completed' }]);
+        const { button, has, onOpen } = await render([{ id: 'c', title: 'c', status: 'completed' }]);
         expect(button.props).toMatchObject({ accessibilityLabel: 'Automation', tooltip: 'Automation', hitSlop: { top: 8, bottom: 8 } });
         expect([has('m-pending'), has('m-running')]).toEqual([false, false]);
         button.props.onPress({ nativeEvent: {} });
@@ -58,6 +58,9 @@ describe('AutomationHubButton', () => {
         const active = await render([running]);
         expect([active.has('m-pending'), active.has('m-running'), active.text]).toEqual([false, true, []]);
         expect(countOpenReviews(reviews as never, [])).toBe(3);
+        store.routines = [{ id: 'r', title: 'r', sessionId: 's', enabled: true }];
+        expect((await render([])).has('m-running')).toBe(true);
+        store.routines = [];
     });
 
     it('counts colleague requests only where liaison is available', async () => {
@@ -68,14 +71,13 @@ describe('AutomationHubButton', () => {
     });
 
     it('opens the hub on the tab that needs a look', () => {
-        const quiet = { pendingApprovals: 0, openReviews: 0, missions: 0, routines: 0 };
+        const quiet = { pendingApprovals: 0, openReviews: 0 };
         expect(resolveAutomationHubTab({ ...quiet, pendingApprovals: 1, openReviews: 4 })).toBe('missions');
         expect(resolveAutomationHubTab({ ...quiet, liaisonPending: 1, openReviews: 4 })).toBe('liaison');
         expect(resolveAutomationHubTab({ ...quiet, liaisonPending: 1, pendingApprovals: 1 })).toBe('missions');
-        expect(resolveAutomationHubTab({ ...quiet, openReviews: 1, missions: 3, routines: 2 })).toBe('reviews');
-        expect(resolveAutomationHubTab({ ...quiet, routines: 2 })).toBe('mine');
-        expect(resolveAutomationHubTab({ ...quiet, missions: 1, routines: 2 })).toBe('missions');
-        expect(resolveAutomationHubTab(quiet)).toBe('missions');
+        expect(resolveAutomationHubTab({ ...quiet, openReviews: 1 })).toBe('reviews');
+        expect(resolveAutomationHubTab({ ...quiet, specialistsPending: 1, openReviews: 1 })).toBe('specialists');
+        expect(resolveAutomationHubTab(quiet)).toBe('crew');
     });
 
     it('is the only automation entry on every surface, while the direct openers keep their own tab', () => {
@@ -89,6 +91,7 @@ describe('AutomationHubButton', () => {
         const dialog = read('./ScheduledRoutinesDialog.tsx');
         expect(dialog).toContain("initialTab = 'mine'");
         expect(dialog).toMatch(/openAutomationHub\(\) \{[^}]*initialTab: 'auto'/);
+        expect(dialog).toMatch(/openCrewHub\([^)]*\) \{[^}]*initialTab: 'crew', crewFilter: filter/);
         expect(dialog).toMatch(/openScheduledRoutines\(\) \{[^}]*props: \{\}/);
         expect(dialog).toMatch(/openMissionsHub\(\) \{\s*openMissionsDashboard\(\);/);
         expect(dialog).toContain("props: { initialTab: 'missions', focusMissionId }");

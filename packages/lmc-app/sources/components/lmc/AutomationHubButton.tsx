@@ -7,7 +7,7 @@ import { touchTarget, uiRadius } from '@/components/ui/tokens';
 import { useAutomationAttention } from './automationHub';
 import { NavCountBadge, NavDot } from './NavBadge';
 
-/** Missions, routines and reviews behind one button in the phone drawer's header. */
+/** Electronic employees, missions, routines and reviews behind one button in the phone drawer's header. */
 export const AutomationHubButton = React.memo(function AutomationHubButton({ testID, onOpen, size, rowGap, style }: {
     testID: string;
     onOpen: () => void;
@@ -17,7 +17,7 @@ export const AutomationHubButton = React.memo(function AutomationHubButton({ tes
     style: StyleProp<ViewStyle>;
 }) {
     const { theme } = useUnistyles();
-    const { count, running, label } = useAutomationAttention();
+    const { count, activeCrewCount, label } = useAutomationAttention();
     return (
         <Pressable
             testID={testID}
@@ -29,7 +29,7 @@ export const AutomationHubButton = React.memo(function AutomationHubButton({ tes
             style={({ pressed }) => [style, { position: 'relative', borderRadius: uiRadius.control, opacity: pressed ? 0.6 : 0.85 }]}
         >
             <Ionicons name="rocket-outline" size={17} color={theme.colors.textSecondary} />
-            {count > 0 ? <NavCountBadge testID={`${testID}-pending`} count={count} corner /> : running > 0 ? <NavDot testID={`${testID}-running`} tone="success" /> : null}
+            {count > 0 ? <NavCountBadge testID={`${testID}-pending`} count={count} corner /> : activeCrewCount > 0 ? <NavDot testID={`${testID}-running`} tone="success" /> : null}
         </Pressable>
     );
 });

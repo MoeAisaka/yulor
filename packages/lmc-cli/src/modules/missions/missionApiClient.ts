@@ -2,6 +2,7 @@ import {
     AutopilotMissionSchema,
     MissionHookRuleSchema,
     MissionPacingDecisionSchema,
+    type AgentPersonaIcon,
     type AutopilotMission,
     type MissionEngine,
     type MissionHookRule,
@@ -125,6 +126,9 @@ export class MissionApiClient {
     async proposeSessionDraft(input: {
         title: string;
         goal: string;
+        agentName?: string | null;
+        agentRole?: string | null;
+        agentIcon?: AgentPersonaIcon | null;
         autonomyLevel?: 'conservative' | 'balanced';
         engine?: MissionEngine;
         model?: string;

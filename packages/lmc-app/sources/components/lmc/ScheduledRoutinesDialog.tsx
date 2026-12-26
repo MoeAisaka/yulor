@@ -31,11 +31,15 @@ import { LiaisonHubPane } from './LiaisonHubPane';
 import { SpecialistsHubPane } from './specialists/SpecialistsHubPane';
 import { MissionsDashboard } from './MissionsDashboard';
 import { MissionSegmented } from './missionUi';
+import { DigitalCrewOverviewPane } from './DigitalCrewOverviewPane';
+import { CrewTagPill, CrewTagRow, CyberEmployeeTagPicker, isZh } from './CyberEmployeeTagPicker';
+import { CREW_PRESETS, EMPTY_PERSONA, applyCrewPreset, personaOf, personaPatch, type CrewFilter, type CrewPersona, type CrewPresetId } from './digitalCrew';
+import { updateMissionPersona } from '@/sync/apiMissions';
 import { automationHubTitle, countOpenReviews, resolveAutomationHubTab, reviewsTabLabel, type AutomationHubTab } from './automationHub';
 import { ReviewQueueContent } from './ReviewQueueDialog';
 import { useReviewQueueStore } from '@/sync/reviewQueueKv';
 import { countPendingApprovals } from './missionsViewModel';
-import { useMissions } from '@/sync/missionsStore';
+import { applyMission, useMissions } from '@/sync/missionsStore';
 import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
 import { lmcColors } from './lmcColors';
 import {
@@ -64,6 +68,7 @@ type DraftRoutine = {
     executionMode: 'isolated_worker' | 'direct';
     reportToHub: 'always' | 'on_change_or_error' | 'never';
     prompt: string;
+    persona: CrewPersona;
 };
 
 function makeEmptyDraft(defaultSessionId: string, supportsIsolatedWorker = true): DraftRoutine {
@@ -81,6 +86,7 @@ function makeEmptyDraft(defaultSessionId: string, supportsIsolatedWorker = true)
         executionMode: supportsIsolatedWorker ? 'isolated_worker' : 'direct',
         reportToHub: 'always',
         prompt: '',
+        persona: EMPTY_PERSONA,
     };
 }
 
@@ -92,6 +98,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     focusMissionId,
     focusLiaisonRequestId,
     focusSpecialistRunId,
+    crewFilter,
+    recruit,
 }: {
     onClose?: () => void;
     /** `auto` opens on whatever waits for a person. */
@@ -99,6 +107,10 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     focusMissionId?: string;
     focusLiaisonRequestId?: string;
     focusSpecialistRunId?: string;
+    /** What the crew tab starts out showing. */
+    crewFilter?: CrewFilter;
+    /** Opens on the form for a new routine, with this role filled in. */
+    recruit?: CrewPresetId;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -126,6 +138,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     }, [allSessions, lockedSet]);
 
     const [draft, setDraft] = React.useState<DraftRoutine | null>(null);
+    const [missionTarget, setMissionTarget] = React.useState<{ id?: string; create?: boolean }>({ id: focusMissionId });
+    const [specialistRunId, setSpecialistRunId] = React.useState(focusSpecialistRunId);
     const [notice, setNotice] = React.useState<string | null>(null);
     const adminOverview = useAdminSharingOverview(allSessions.length);
     const canViewTeam = adminOverview.isAdmin || adminOverview.isCoAdmin;
@@ -137,7 +151,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     const liaisonPending = useLiaisonPendingCount(canUseTeamLiaison);
     const specialistsPending = useSpecialistsPendingCount();
     const [selectedTab, setViewMode] = React.useState<ScheduledRoutinesTab>(() => (initialTab === 'auto'
-        ? resolveAutomationHubTab({ pendingApprovals, openReviews, liaisonPending, specialistsPending, missions: missions.length, routines: routines.length })
+        ? resolveAutomationHubTab({ pendingApprovals, openReviews, liaisonPending, specialistsPending })
         : initialTab));
     // A link can arrive before the account is known, or after an administrator switched liaison off.
     const viewMode = selectedTab === 'liaison' && !canUseTeamLiaison && adminOverview.loaded ? 'missions' : selectedTab;
@@ -187,15 +201,22 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
         setTimeout(() => setNotice((curr) => (curr === text ? null : curr)), 2600);
     }, []);
 
-    const openCreate = () => {
+    const openCreate = (presetId?: CrewPresetId) => {
         const currentViewing = storage.getState().currentViewingSessionId;
         const defaultId = (currentViewing && !lockedSet.has(currentViewing))
             ? currentViewing
             : (eligibleSessions[0]?.id ?? '');
         const defaultSession = sessionMap.get(defaultId);
         const supportsIsolated = !defaultSession?.metadata?.sharedDevice;
-        setDraft(makeEmptyDraft(defaultId, supportsIsolated));
+        const preset = CREW_PRESETS.find((item) => item.id === presetId);
+        setDraft({ ...makeEmptyDraft(defaultId, supportsIsolated), ...(preset ? { persona: applyCrewPreset(EMPTY_PERSONA, preset, isZh()) } : {}) });
     };
+    const recruited = React.useRef(false);
+    React.useEffect(() => {
+        if (!recruit || recruited.current) return;
+        recruited.current = true;
+        openCreate(recruit);
+    });
 
     const openEdit = (routine: ScheduledRoutine) => {
         const { hour, minute } = parseTimeOfDay(routine.timeOfDay);
@@ -215,6 +236,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
             executionMode: supportsIsolated && routine.executionMode === 'isolated_worker' ? 'isolated_worker' : 'direct',
             reportToHub: routine.reportToHub ?? 'always',
             prompt: routine.prompt,
+            persona: personaOf(routine),
         });
     };
 
@@ -282,6 +304,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
             runCount: 0,
             createdAt: nowTs,
             prompt,
+            ...personaPatch(draft.persona),
             enabled: true,
             executionMode: effectiveExecutionMode,
             reportToHub: draft.reportToHub,
@@ -320,6 +343,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                         reportToHub: draft.reportToHub,
                         ...(sessionChanged ? { workerSessionId: null } : {}),
                         prompt,
+                        ...personaPatch(draft.persona),
                     };
                 })
                 : [createdItem!, ...list]
@@ -329,6 +353,15 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
             applyEdit,
         );
         setDraft(null);
+    };
+
+    const tagRoutine = (id: string, persona: CrewPersona) => {
+        const applyTag = (list: ScheduledRoutine[]) => list.map((item) => (item.id === id ? { ...item, ...personaPatch(persona) } : item));
+        return applyPerItemRoutineMutation((current) => ({ next: applyTag(current), changed: true }), applyTag);
+    };
+    const tagMission = async (id: string, persona: CrewPersona) => {
+        applyMission(await updateMissionPersona(id, personaPatch(persona)));
+        return true;
     };
 
     const toggleEnabled = (id: string) => {
@@ -413,8 +446,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
 
     return (
         <UtilityDialog title={automationHubTitle()} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="scheduled-routines-dialog">
-            <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: viewMode === 'missions' || viewMode === 'specialists' || viewMode === 'liaison' ? 10 : 0 }}>
-                {/* Six tabs are wider than a phone: labels stay whole and the strip scrolls. */}
+            <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: viewMode === 'crew' || viewMode === 'missions' || viewMode === 'specialists' || viewMode === 'liaison' ? 10 : 0 }}>
+                {/* Seven tabs are wider than a phone: labels stay whole and the strip scrolls. */}
                 <ScrollView ref={tabStripRef} horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ flexGrow: 1 }}>
                     <View style={{ flexGrow: 1 }}>
                         <MissionSegmented
@@ -423,6 +456,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                             value={viewMode}
                             onChange={setViewMode}
                             options={[
+                                { value: 'crew', label: t('lmc.crew.tab') },
                                 { value: 'missions', label: t('lmc.missions.tabMissions'), badge: pendingApprovals },
                                 { value: 'specialists', label: t('lmc.specialists.tab'), badge: specialistsPending },
                                 { value: 'mine', label: t('lmc.missions.tabRoutines', { count: routines.length }) },
@@ -434,9 +468,28 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                     </View>
                 </ScrollView>
             </View>
-            {viewMode === 'missions' ? (
+            {viewMode === 'crew' ? (
+                <DigitalCrewOverviewPane
+                    missions={missions}
+                    routines={routines}
+                    lockedSessionIds={lockedSessionIds}
+                    initialFilter={crewFilter}
+                    onOpenSession={(sessionId) => {
+                        onClose?.();
+                        navigateToSession(sessionId);
+                    }}
+                    onOpenMission={(id) => { setMissionTarget({ id }); setViewMode('missions'); }}
+                    onOpenRoutines={() => setViewMode('mine')}
+                    onOpenSpecialists={(runId) => { setSpecialistRunId(runId); setViewMode('specialists'); }}
+                    onNewRoutine={(preset) => { openCreate(preset); setViewMode('mine'); }}
+                    onNewMission={() => { setMissionTarget({ create: true }); setViewMode('missions'); }}
+                    onTagRoutine={tagRoutine}
+                    onTagMission={tagMission}
+                />
+            ) : viewMode === 'missions' ? (
                 <MissionsDashboard
-                    focusMissionId={focusMissionId}
+                    focusMissionId={missionTarget.id}
+                    startCreating={missionTarget.create}
                     onOpenSession={(sessionId) => {
                         onClose?.();
                         navigateToSession(sessionId);
@@ -444,7 +497,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                 />
             ) : viewMode === 'specialists' ? (
                 <SpecialistsHubPane
-                    focusRunId={focusSpecialistRunId}
+                    focusRunId={specialistRunId}
                     onOpenSession={(sessionId) => {
                         onClose?.();
                         navigateToSession(sessionId);
@@ -492,7 +545,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                 ) : (
                     <Pressable
                         testID="routines-new-button"
-                        onPress={openCreate}
+                        onPress={() => openCreate()}
                         style={({ pressed }) => ({
                             flexDirection: 'row',
                             alignItems: 'center',
@@ -606,6 +659,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                                                 <Ionicons name="trash-outline" size={14} color={theme.colors.status.error} />
                                                             </Pressable>
                                                         </View>
+                                                        <CrewTagPill item={routine} testID={`routines-team-tag-${routine.id}`} compact />
                                                         <Text style={{ fontSize: 11.5, color: theme.colors.textSecondary, ...Typography.default() }}>
                                                             {sessLabel} · {formatRoutineScheduleSummary(routine)} · {t('lmc.workspace.routinesNextRun', { time: formatNextRunLabel(routine, now) })}
                                                         </Text>
@@ -651,6 +705,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                             placeholderTextColor={colors.tertiary}
                             style={inputStyle}
                         />
+                        <CyberEmployeeTagPicker value={draft.persona} onChange={(persona) => setDraft((current) => (current ? { ...current, persona } : current))} />
 
                         <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
                             {t('lmc.workspace.routinesSessionLabel')}
@@ -942,6 +997,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                     </Text>
                                 </Pressable>
                             </View>
+                            <CrewTagRow item={routine} onSave={(persona) => tagRoutine(routine.id, persona)} testID={`routine-tag-${routine.id}`} />
                             <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
                                 {sessionName} · {routine.executionMode === 'isolated_worker'
                                     ? (isChineseLanguage(getCurrentLanguage()) ? '独立子节点' : 'Isolated worker')
@@ -1037,11 +1093,29 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     );
 });
 
-/** The one automation button: missions, routines and reviews, on the tab that needs a look. */
+/** The one automation button: on the tab that needs a look, otherwise on the electronic employees. */
 export function openAutomationHub() {
     Modal.show({
         component: ScheduledRoutinesDialog,
         props: { initialTab: 'auto' },
+        blurBackdrop: true,
+    });
+}
+
+/** Opens on the electronic employees, or on just those still without a tag. */
+export function openCrewHub(filter?: CrewFilter) {
+    Modal.show({
+        component: ScheduledRoutinesDialog,
+        props: { initialTab: 'crew', crewFilter: filter },
+        blurBackdrop: true,
+    });
+}
+
+/** Opens on the form for a new routine, with the role already filled in. */
+export function openCrewRecruit(preset: CrewPresetId = 'patrol') {
+    Modal.show({
+        component: ScheduledRoutinesDialog,
+        props: { initialTab: 'mine', recruit: preset },
         blurBackdrop: true,
     });
 }

@@ -260,8 +260,13 @@ const getState = () => useStore.getState();
 let owner: string | null = null;
 /** The buttons only need the figure; the open pane needs everything. */
 let countWatchers = 0;
+/** The automation buttons also say who is on duty; the roster's answer carries the figure too, so it stays one request. */
+let rosterWatchers = 0;
 let paneWatchers = 0;
-let inflight: { task: Promise<void>; full: boolean } | null = null;
+let rosterLoaded = false;
+/** How much a request brings; a bigger one also answers for a smaller. */
+const Need = { count: 0, roster: 1, all: 2 } as const;
+let inflight: { task: Promise<void>; need: number } | null = null;
 let again = false;
 let fetchedAt = 0;
 /** Goes up with every local write, so an answer that was already on its way cannot undo it. */
@@ -276,6 +281,7 @@ function claim(): string | null {
         inflight = null;
         again = false;
         fetchedAt = 0;
+        rosterLoaded = false;
         writes += 1;
         if (getState() !== INITIAL) useStore.setState(INITIAL, true);
     }
@@ -290,28 +296,34 @@ export const awaitsMe = (run: Pick<SpecialistRun, 'status' | 'canApprove' | 'pen
 export function refreshSpecialists(options?: { force?: boolean }): Promise<void> {
     const mine = claim();
     if (!mine) return Promise.resolve();
-    const full = paneWatchers > 0;
-    if (inflight && (inflight.full || !full)) {
+    const need = paneWatchers > 0 ? Need.all : rosterWatchers > 0 ? Need.roster : Need.count;
+    const full = need === Need.all;
+    if (inflight && inflight.need >= need) {
         if (options?.force) again = true;
         return inflight.task;
     }
-    if (!options?.force && Date.now() - fetchedAt < FRESH_MS && (getState().loaded || !full)) return Promise.resolve();
+    if (!options?.force && Date.now() - fetchedAt < FRESH_MS && (getState().loaded || need === Need.count || (need === Need.roster && rosterLoaded))) return Promise.resolve();
     const startedAt = writes;
     const current = () => owner === mine && token() === mine;
+    const rosterPart = (roster: SpecialistsResponse) => ({
+        specialists: list<DigitalSpecialist>(roster?.specialists), canManage: roster?.canManage === true,
+        defaultWebhookTemplate: typeof roster?.defaultWebhookTemplate === 'string' ? roster.defaultWebhookTemplate : '',
+    });
     const request: Promise<Partial<SpecialistsState>> = full
         ? Promise.all([fetchSpecialists(), fetchSpecialistRuns({ limit: SPECIALIST_LIMITS.runs })]).then(([roster, ledger]) => ({
-            specialists: list<DigitalSpecialist>(roster?.specialists), canManage: roster?.canManage === true,
-            defaultWebhookTemplate: typeof roster?.defaultWebhookTemplate === 'string' ? roster.defaultWebhookTemplate : '',
+            ...rosterPart(roster),
             runs: list<SpecialistRun>(ledger?.runs), pendingApprovalsCount: figure(ledger?.pendingApprovalsCount), loaded: true,
         }))
+        : need === Need.roster ? fetchSpecialists().then((roster) => ({ ...rosterPart(roster), pendingApprovalsCount: figure(roster?.pendingApprovalsCount) }))
         : fetchSpecialistRuns({ pendingApproval: true, limit: 1 }).then((ledger) => ({ pendingApprovalsCount: figure(ledger?.pendingApprovalsCount) }));
     if (full) setState({ loading: true });
-    const entry = { full, task: Promise.resolve() };
+    const entry = { need, task: Promise.resolve() };
     entry.task = request.then(
         (patch) => {
             if (!current()) return;
             if (writes !== startedAt) { again = true; return; }
             fetchedAt = Date.now();
+            if (need !== Need.count) rosterLoaded = true;
             setState({ ...patch, error: null });
         },
         (error: unknown) => {
@@ -399,7 +411,7 @@ export const removeSpecialist = (specialistId: string) =>
 
 /** The socket layer calls this for `lmc-specialists-changed`. Nobody watching means nothing to fetch. */
 export function handleRealtimeSpecialistsChanged(): void {
-    if (countWatchers + paneWatchers === 0 || !claim()) return;
+    if (countWatchers + rosterWatchers + paneWatchers === 0 || !claim()) return;
     void refreshSpecialists({ force: true });
 }
 
@@ -423,6 +435,17 @@ export function useSpecialistsStore(): SpecialistsState {
     return state;
 }
 
+/** Everyone on the roster this person may see, for a figure on a button. The ledger is not asked for. */
+export function useSpecialistsRoster(): DigitalSpecialist[] {
+    const specialists = useStore((state) => state.specialists);
+    React.useEffect(() => {
+        rosterWatchers += 1;
+        void refreshSpecialists();
+        return () => { rosterWatchers -= 1; };
+    }, []);
+    return specialists;
+}
+
 /** Runs waiting for this person's approval; asks the server for nothing while `enabled` is false. */
 export function useSpecialistsPendingCount(enabled = true): number {
     const count = useStore((state) => state.pendingApprovalsCount);
@@ -439,6 +462,8 @@ export function resetSpecialistsStoreForTests(): void {
     useStore.setState(INITIAL, true);
     owner = null;
     countWatchers = 0;
+    rosterWatchers = 0;
+    rosterLoaded = false;
     paneWatchers = 0;
     inflight = null;
     again = false;

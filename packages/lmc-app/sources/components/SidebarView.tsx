@@ -9,6 +9,7 @@ import { YulorLogoEasterEgg } from './lmc/YulorLogoEasterEgg';
 import { YulorTierBrandBadge } from './lmc/YulorTierCard';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { openAutomationHub } from './lmc/ScheduledRoutinesDialog';
+import { AutomationCrewPopover, CREW_POPOVER_REPLACES_TOOLTIP } from './lmc/AutomationCrewPopover';
 import { useAutomationAttention } from './lmc/automationHub';
 import { NavCountBadge, NavDot } from './lmc/NavBadge';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
@@ -124,7 +125,7 @@ function BrandAction({ testID, icon, label, tooltip, active = false, count = 0, 
     icon: keyof typeof Ionicons.glyphMap;
     /** The name with its state in words, for screen readers. */
     label: string;
-    tooltip: string;
+    tooltip?: string;
     active?: boolean;
     count?: number;
     dot?: 'accent' | 'success' | null;
@@ -199,15 +200,17 @@ export const SidebarView = React.memo(() => {
                                 count={unreadMessages}
                                 onPress={openNotificationInbox}
                             />
-                            <BrandAction
-                                testID="sidebar-automation-button"
-                                icon="rocket-outline"
-                                label={automation.label}
-                                tooltip={automation.label}
-                                count={automation.count}
-                                dot={automation.running > 0 ? 'success' : null}
-                                onPress={openAutomationHub}
-                            />
+                            <AutomationCrewPopover placement="bottom">
+                                <BrandAction
+                                    testID="sidebar-automation-button"
+                                    icon="rocket-outline"
+                                    label={automation.label}
+                                    tooltip={CREW_POPOVER_REPLACES_TOOLTIP ? undefined : automation.label}
+                                    count={automation.count}
+                                    dot={automation.activeCrewCount > 0 ? 'success' : null}
+                                    onPress={openAutomationHub}
+                                />
+                            </AutomationCrewPopover>
                             {canViewBriefings ? (
                                 <BrandAction
                                     testID="sidebar-briefings-button"

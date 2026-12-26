@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-    path: '/session/a', canViewBriefings: true, unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, label: 'Automation' },
+    path: '/session/a', canViewBriefings: true, unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, activeCrewCount: 0, label: 'Automation' },
     navigate: vi.fn(), zen: vi.fn(), account: vi.fn(), hub: vi.fn(), inbox: vi.fn(), briefings: vi.fn(), stage: null as any,
 }));
 const inert: string[] = [];
@@ -65,7 +65,7 @@ const render = (visible = true) => act(() => root.render(React.createElement(Des
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
-    Object.assign(state, { path: '/session/a', canViewBriefings: true, unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, label: 'Automation' } });
+    Object.assign(state, { path: '/session/a', canViewBriefings: true, unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, activeCrewCount: 0, label: 'Automation' } });
     useDesktopShell.setState({ loungeExpanded: false, searchRequests: 0 });
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
@@ -90,12 +90,15 @@ describe('DesktopNavRail', () => {
     });
 
     it('marks where you are and what waits', () => {
-        Object.assign(state, { path: '/briefings/one', unreadIssues: 1, unread: 3, attention: { count: 2, running: 1, label: 'Automation · 2 waiting for you' } });
+        Object.assign(state, { path: '/briefings/one', unreadIssues: 1, unread: 3, attention: { count: 2, running: 1, activeCrewCount: 1, label: 'Automation · 2 waiting for you' } });
         render();
         expect($('rail-briefings-button')!.getAttribute('aria-selected')).toBe('true');
         expect($('rail-briefings-unread')).toBeTruthy();
         expect([$('rail-automation-badge')!.textContent, $('rail-inbox-badge')!.textContent]).toEqual(['2', '3']);
         expect($('rail-automation-running')).toBeNull();
+        Object.assign(state, { attention: { count: 0, running: 0, activeCrewCount: 2, label: 'Automation · 2 on duty' } });
+        render();
+        expect([$('rail-automation-running') !== null, $('rail-automation-button')!.getAttribute('aria-label')]).toEqual([true, 'Automation · 2 on duty']);
         expect($('rail-inbox-button')!.getAttribute('aria-label')).toBe('Message Box (3)');
     });
 

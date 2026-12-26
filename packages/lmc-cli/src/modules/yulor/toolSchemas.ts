@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AgentPersonaIconSchema } from 'lmc-wire';
 
 export const YULOR_COMMON_TOOL_NAMES = [
     'get_quota_status',
@@ -287,6 +288,12 @@ export const manageMissionsSchema = {
         .describe('Optional active wall-clock budget in minutes for propose_draft.'),
     require_cross_model_review: z.boolean().optional()
         .describe('Whether to require independent cross-model review before finishing.'),
+    agent_name: z.string().max(32).nullable().optional()
+        .describe('Optional cyber-employee display name for this Autopilot Mission (e.g. "夜班研发值守"; pass null or "" to clear).'),
+    agent_role: z.string().max(24).nullable().optional()
+        .describe('Optional concise cyber-employee role tag shown in Automation Hub and left quick-glance crew panel (e.g. "研发值守", "发布守卫", "数据哨兵"; pass null or "" to clear).'),
+    agent_icon: AgentPersonaIconSchema.nullable().optional()
+        .describe('Optional cyber-employee icon preset (analytics, shield, code, document, radar, sparkles, rocket, megaphone, layers, pulse).'),
 };
 
 export const manageFeedbackSchema = {
@@ -381,6 +388,12 @@ export const manageRoutinesSchema = {
         .describe('Callback policy when execution_mode is isolated_worker (default: always, reporting a concise 1-line summary to the Hub session on every run).'),
     last_summary: z.string().max(300).optional()
         .describe('Optional 1-line summary of the latest execution result shown on the Hub floating orchestration card.'),
+    agent_name: z.string().max(32).nullable().optional()
+        .describe('Optional cyber-employee display name for this routine (e.g. "晨间巡检官", "日报整理员"; pass null or "" to clear).'),
+    agent_role: z.string().max(24).nullable().optional()
+        .describe('Optional concise cyber-employee role tag shown in Automation Hub & left quick-glance crew popover (e.g. "巡检专员", "日报助手", "数据哨兵", "播报主播", "发布守卫", "研发值守"; pass null or "" to clear).'),
+    agent_icon: AgentPersonaIconSchema.nullable().optional()
+        .describe('Optional cyber-employee icon preset (analytics, shield, code, document, radar, sparkles, rocket, megaphone, layers, pulse; pass null to clear).'),
 };
 
 export const YULOR_PLATFORM_TOOL_DEFS: Record<
@@ -444,7 +457,7 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     manage_missions: {
         title: 'Inspect Autopilot Missions And Propose Drafts',
-        description: 'Inspect account or current-session Autopilot missions, fetch morning briefs, or propose a new current-session / isolated-worktree Autopilot draft. Starting missions and approving Red-Gate actions remain strictly human-controlled in the Yulor Web UI.',
+        description: 'Inspect account or current-session Autopilot missions, fetch morning briefs, or propose a new current-session / isolated-worktree Autopilot draft. When proposing a draft, assign a concise cyber-employee persona (`agent_name`, `agent_role`, `agent_icon`) when clear so the user can spot active electronic staff at a glance in Automation Hub and the left quick-glance popover. Starting missions and approving Red-Gate actions remain strictly human-controlled in the Yulor Web UI.',
         inputSchema: manageMissionsSchema,
     },
     manage_feedback: {
@@ -539,7 +552,7 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     manage_routines: {
         title: 'Manage 24/7 Persistent Scheduled Routines',
-        description: 'List, create/update, enable/disable, delete, or immediately trigger persistent Yulor 24/7 scheduled routines (supports interval, daily, weekdays, 5-field cron_expression + IANA timezone + optional max_runs one-shot limit) stored in account KV and executed by active daemons even when browsers close or CLI/agy processes restart. Prefer this over volatile in-memory CLI schedule timers for all durable recurring crons and scheduled alerts.',
+        description: 'List, create/update, enable/disable, delete, or immediately trigger persistent Yulor 24/7 scheduled routines (supports interval, daily, weekdays, 5-field cron_expression + IANA timezone + optional max_runs one-shot limit) stored in account KV and executed by active daemons even when browsers close or CLI/agy processes restart. When creating or updating routines, propose a concise cyber-employee persona (`agent_name`, `agent_role`, `agent_icon`) so automated staff are immediately recognizable in Automation Hub and the left quick-glance popover. Prefer this over volatile in-memory CLI schedule timers for all durable recurring crons and scheduled alerts.',
         inputSchema: manageRoutinesSchema,
     },
     team_liaison: {

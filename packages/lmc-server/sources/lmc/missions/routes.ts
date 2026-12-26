@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
     ACTION_DIGEST_HEX_RE,
+    AgentPersonaIconSchema,
     MISSION_HOOK_COVERAGE_MATRIX,
     MISSION_ID_RE,
     MissionAutonomyLevelSchema,
@@ -47,6 +48,9 @@ export interface MissionRouteDeps {
 const createDraftBodySchema = z.object({
     title: z.string().min(1).max(160),
     goal: z.string().min(1).max(4000),
+    agentName: z.string().max(32).nullable().optional(),
+    agentRole: z.string().max(24).nullable().optional(),
+    agentIcon: AgentPersonaIconSchema.nullable().optional(),
     autonomyLevel: MissionAutonomyLevelSchema.optional(),
     isolationTier: MissionIsolationTierSchema.optional(),
     engine: MissionEngineSchema.optional(),
@@ -68,6 +72,9 @@ const createDraftBodySchema = z.object({
 const sessionDraftBodySchema = z.object({
     title: z.string().min(1).max(160),
     goal: z.string().min(1).max(4000),
+    agentName: z.string().max(32).nullable().optional(),
+    agentRole: z.string().max(24).nullable().optional(),
+    agentIcon: AgentPersonaIconSchema.nullable().optional(),
     autonomyLevel: z.enum(['conservative', 'balanced']).optional(),
     engine: MissionEngineSchema.optional(),
     model: z.string().max(128).optional(),
@@ -108,6 +115,12 @@ const gatePolicyPatchBodySchema = z.object({
     autonomyLevel: MissionAutonomyLevelSchema.optional(),
     requireCrossModelReview: z.boolean().optional(),
     pacing: MissionPacingPolicySchema.partial().optional(),
+}).strict();
+
+const personaPatchBodySchema = z.object({
+    agentName: z.string().max(32).nullable().optional(),
+    agentRole: z.string().max(24).nullable().optional(),
+    agentIcon: AgentPersonaIconSchema.nullable().optional(),
 }).strict();
 
 const leaseAcquireBodySchema = z.object({
@@ -628,6 +641,14 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             const { id } = req.params as { id: string };
             const body = gatePolicyPatchBodySchema.parse(req.body ?? {});
             const mission = missionStore.updateGatePolicy(account.id, id, body);
+            return { ok: true, mission };
+        });
+
+        scope.patch('/v1/lmc/missions/:id/persona', { bodyLimit: 8 * 1024 }, async (req) => {
+            const { account } = await requireWebControlAuth(req);
+            const { id } = req.params as { id: string };
+            const body = personaPatchBodySchema.parse(req.body ?? {});
+            const mission = missionStore.updatePersona(account.id, id, body);
             return { ok: true, mission };
         });
 

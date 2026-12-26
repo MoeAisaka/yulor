@@ -54,7 +54,10 @@ export interface SharedKnowledgeQueryResult {
 export interface SharedKnowledgeConfig {
     apiUrl: string;
     apiKey: string | null;
+    /** Primary space ID (first entry of `spaceIds`, retained for backward compatibility). */
     spaceId: string;
+    /** Deduplicated list of validated Nowledge Mem space IDs to aggregate (1–8). */
+    spaceIds: string[];
     blockedTerms: string[];
 }
 
@@ -81,6 +84,7 @@ export interface SharedKnowledgeClient {
 }
 
 const SAFE_SPACE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;
+const MAX_CONFIGURED_SPACES = 8;
 const RESERVED_OR_PRIVATE_SPACE_EXACT = new Set([
     'all',
     'default',
@@ -110,8 +114,13 @@ const DEFAULT_CACHE_TTL_MS = 60_000;
 const DEFAULT_STALE_FALLBACK_MS = 5 * 60_000;
 const DEFAULT_FAILURE_BACKOFF_MS = 20_000;
 const DEFAULT_FETCH_TIMEOUT_MS = 4_000;
+const DEFAULT_SEARCH_TIMEOUT_MS = 6_000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024; // 8 MiB hard cap on upstream JSON body
-const MAX_UPSTREAM_ITEMS = 200;
+const UPSTREAM_PAGE_SIZE = 100;
+const MAX_UPSTREAM_PAGES_PER_SPACE = 2;
+const MAX_UPSTREAM_ITEMS_PER_SPACE = UPSTREAM_PAGE_SIZE * MAX_UPSTREAM_PAGES_PER_SPACE;
+const MAX_MERGED_SNAPSHOT_ITEMS = 300;
+const UPSTREAM_SEARCH_LIMIT_PER_SPACE = 30;
 const FEATURED_LIMIT = 8;
 
 const warnedConfigKeys = new Set<string>();
@@ -137,19 +146,27 @@ function parseEnvList(raw: string | undefined, maxItems = 64): string[] {
     return out;
 }
 
+function isEnvTrue(raw: string | undefined): boolean {
+    if (!raw) return false;
+    const lower = raw.trim().toLowerCase();
+    return lower === '1' || lower === 'true' || lower === 'yes';
+}
+
 /**
- * Pure config validator for optional Nowledge Mem shared-knowledge integration.
- * Returns `null` (disabled) when unset OR when misconfigured with a forbidden/unsafe
- * space ID (bare `all`, `default`, `private`, `personal`, `member-*`/`member_*`/`member.*`,
- * or any operator-configured `LMC_NMEM_BLOCKED_SPACES`) or an invalid/userinfo URL.
+ * Pure config validator for optional Nowledge Mem knowledge integration.
+ * - Accepts 1..8 comma-separated space IDs in `LMC_NMEM_SHARED_SPACE_ID`.
+ * - Fails closed (`null`) if unset, URL invalid/userinfo, or ANY configured space ID is unsafe/blocked.
+ * - Multi-tenant safety by default: blocks `default` unless solo/admin deployments explicitly set
+ *   `LMC_NMEM_ALLOW_DEFAULT_SPACE=true`. Bare `all`, `member-*`, `private`, `personal`, `family`,
+ *   `home`, `user-*`, `account-*`, and `LMC_NMEM_BLOCKED_SPACES` are ALWAYS refused.
  */
 export function resolveSharedKnowledgeConfig(
     env: Record<string, string | undefined> = process.env,
     log?: (msg: string) => void,
 ): SharedKnowledgeConfig | null {
     const rawUrl = (env.LMC_NMEM_API_URL ?? '').trim();
-    const rawSpace = (env.LMC_NMEM_SHARED_SPACE_ID ?? '').trim();
-    if (!rawUrl || !rawSpace) return null;
+    const rawSpaceList = (env.LMC_NMEM_SHARED_SPACE_ID ?? '').trim();
+    if (!rawUrl || !rawSpaceList) return null;
 
     let parsedUrl: URL;
     try {
@@ -167,26 +184,51 @@ export function resolveSharedKnowledgeConfig(
         return null;
     }
 
+    const allowDefaultSpace = isEnvTrue(env.LMC_NMEM_ALLOW_DEFAULT_SPACE);
     const extraBlockedSpaces = new Set(parseEnvList(env.LMC_NMEM_BLOCKED_SPACES));
-    const lowerSpace = rawSpace.toLowerCase();
-    if (
-        !SAFE_SPACE_ID_RE.test(rawSpace)
-        || RESERVED_OR_PRIVATE_SPACE_EXACT.has(lowerSpace)
-        || RESERVED_OR_PRIVATE_SPACE_PREFIX_RE.test(lowerSpace)
-        || extraBlockedSpaces.has(lowerSpace)
-    ) {
-        warnOnce(
-            log,
-            `blocked-space:${lowerSpace}`,
-            `[briefings/sharedKnowledge] Refusing forbidden LMC_NMEM_SHARED_SPACE_ID "${rawSpace}"`,
-        );
+    const rawTokens = rawSpaceList.split(',').map((s) => s.trim()).filter(Boolean);
+    if (rawTokens.length === 0 || rawTokens.length > MAX_CONFIGURED_SPACES) {
+        warnOnce(log, `bad-space-count:${rawTokens.length}`, '[briefings/sharedKnowledge] Invalid number of spaces in LMC_NMEM_SHARED_SPACE_ID');
         return null;
     }
+
+    const spaceIds: string[] = [];
+    const seenLower = new Set<string>();
+    for (const token of rawTokens) {
+        const lowerSpace = token.toLowerCase();
+        const isAllowedDefault = allowDefaultSpace && lowerSpace === 'default';
+        const isReservedBlocked = !isAllowedDefault && (
+            RESERVED_OR_PRIVATE_SPACE_EXACT.has(lowerSpace)
+            || RESERVED_OR_PRIVATE_SPACE_PREFIX_RE.test(lowerSpace)
+        );
+        if (
+            !SAFE_SPACE_ID_RE.test(token)
+            || isReservedBlocked
+            || extraBlockedSpaces.has(lowerSpace)
+        ) {
+            warnOnce(
+                log,
+                `blocked-space:${lowerSpace}`,
+                `[briefings/sharedKnowledge] Refusing forbidden LMC_NMEM_SHARED_SPACE_ID "${token}"`,
+            );
+            return null;
+        }
+        if (seenLower.has(lowerSpace)) continue;
+        seenLower.add(lowerSpace);
+        spaceIds.push(isAllowedDefault ? 'default' : token);
+    }
+    if (spaceIds.length === 0) return null;
 
     const apiKey = (env.LMC_NMEM_API_KEY ?? '').trim() || null;
     const blockedTerms = parseEnvList(env.LMC_NMEM_BLOCKED_TERMS);
     const normalizedUrl = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/, '')}`;
-    return { apiUrl: normalizedUrl, apiKey, spaceId: rawSpace, blockedTerms };
+    return {
+        apiUrl: normalizedUrl,
+        apiKey,
+        spaceId: spaceIds[0],
+        spaceIds,
+        blockedTerms,
+    };
 }
 
 function parseTimestampMs(raw: unknown): number | null {
@@ -230,6 +272,45 @@ function containsBlockedTerm(text: string, blockedTerms: readonly string[]): boo
     return blockedTerms.some((term) => lower.includes(term));
 }
 
+function collectRowLabels(obj: Record<string, unknown>): string {
+    const parts: string[] = [];
+    const pushEntry = (entry: unknown) => {
+        if (typeof entry === 'string') {
+            const clean = entry.trim();
+            if (clean) parts.push(clean);
+            return;
+        }
+        if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            const rec = entry as Record<string, unknown>;
+            for (const key of ['name', 'label', 'slug', 'id']) {
+                const val = rec[key];
+                if (typeof val === 'string' && val.trim()) parts.push(val.trim());
+            }
+        }
+    };
+    const meta = obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)
+        ? (obj.metadata as Record<string, unknown>)
+        : null;
+    for (const candidate of [
+        obj.label_ids,
+        obj.labels,
+        obj.tags,
+        meta?.label_ids,
+        meta?.labels,
+        meta?.tags,
+        meta?.source_thread_title,
+    ]) {
+        if (typeof candidate === 'string') {
+            pushEntry(candidate);
+        } else if (Array.isArray(candidate)) {
+            for (const entry of candidate.slice(0, 50)) {
+                pushEntry(entry);
+            }
+        }
+    }
+    return parts.join(' ');
+}
+
 function sanitizeUpstreamMemory(
     raw: unknown,
     expectedSpaceId: string,
@@ -250,11 +331,13 @@ function sanitizeUpstreamMemory(
     const rawContent = typeof obj.content === 'string' ? obj.content.trim() : '';
     if (!id || id.length > 128 || (!rawTitle && !rawContent)) return null;
 
+    const labelText = collectRowLabels(obj);
     if (
         SECRET_BLOCK_RE.test(rawTitle)
         || SECRET_BLOCK_RE.test(rawContent)
         || containsBlockedTerm(rawTitle, blockedTerms)
         || containsBlockedTerm(rawContent, blockedTerms)
+        || (labelText.length > 0 && containsBlockedTerm(labelText, blockedTerms))
     ) {
         return null;
     }
@@ -325,12 +408,43 @@ async function readResponseJsonCapped(res: Response, maxBytes: number): Promise<
     return JSON.parse(text);
 }
 
-function extractRawMemoriesList(body: unknown): unknown[] {
-    if (Array.isArray(body)) return body;
+class UpstreamHttpError extends Error {
+    readonly status: number;
+    constructor(status: number, message: string) {
+        super(message);
+        this.name = 'UpstreamHttpError';
+        this.status = status;
+    }
+}
+
+function isRevokedOrMissingError(err: unknown): boolean {
+    return err instanceof UpstreamHttpError && (err.status === 401 || err.status === 403 || err.status === 404);
+}
+
+function extractRawMemoriesPayload(
+    body: unknown,
+): { rows: unknown[]; hasMoreExplicit: boolean | null; reportedTotal: number | null } {
+    if (Array.isArray(body)) return { rows: body, hasMoreExplicit: null, reportedTotal: null };
     if (body && typeof body === 'object') {
         const rec = body as Record<string, unknown>;
-        if (Array.isArray(rec.memories)) return rec.memories;
-        if (Array.isArray(rec.items)) return rec.items;
+        const rows = Array.isArray(rec.memories)
+            ? rec.memories
+            : Array.isArray(rec.items)
+                ? rec.items
+                : null;
+        if (rows) {
+            const pag = rec.pagination && typeof rec.pagination === 'object' && !Array.isArray(rec.pagination)
+                ? (rec.pagination as Record<string, unknown>)
+                : null;
+            const rawTotal = pag?.total ?? rec.total;
+            const reportedTotal = typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal >= 0
+                ? Math.floor(rawTotal)
+                : null;
+            const hasMoreExplicit = typeof pag?.has_more === 'boolean'
+                ? pag.has_more
+                : (typeof rec.has_more === 'boolean' ? rec.has_more : null);
+            return { rows, hasMoreExplicit, reportedTotal };
+        }
     }
     throw new Error('Unexpected upstream memories payload shape');
 }
@@ -357,7 +471,83 @@ function computeConfigKey(config: SharedKnowledgeConfig): string {
         ? createHash('sha256').update(config.apiKey).digest('hex').slice(0, 16)
         : 'none';
     const termsKey = config.blockedTerms.join('|');
-    return `${config.apiUrl}|${config.spaceId}|${keyHash}|${termsKey}`;
+    return `${config.apiUrl}|${config.spaceIds.join(',')}|${keyHash}|${termsKey}`;
+}
+
+function sortKnowledgeItems(items: SharedKnowledgeItem[]): SharedKnowledgeItem[] {
+    return items.sort((a, b) => {
+        if (b.importance !== a.importance) return b.importance - a.importance;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
+}
+
+interface SpaceSnapshotEntry {
+    spaceId: string;
+    items: SharedKnowledgeItem[];
+    truncated: boolean;
+    healthy: boolean;
+}
+
+function mergeSpacesFairly(
+    entries: readonly SpaceSnapshotEntry[],
+    cap: number,
+): { items: SharedKnowledgeItem[]; truncatedSpaces: string[]; healthyTruncatedSpaces: string[] } {
+    // Deduplicate across spaces in configured space order while keeping each space sorted by importance/recency.
+    const seenIds = new Set<string>();
+    const perSpace: Array<{ spaceId: string; healthy: boolean; upstreamTruncated: boolean; items: SharedKnowledgeItem[] }> = [];
+    for (const entry of entries) {
+        const sorted = sortKnowledgeItems([...entry.items]);
+        const unique: SharedKnowledgeItem[] = [];
+        for (const item of sorted) {
+            if (seenIds.has(item.id)) continue;
+            seenIds.add(item.id);
+            unique.push(item);
+        }
+        perSpace.push({
+            spaceId: entry.spaceId,
+            healthy: entry.healthy,
+            upstreamTruncated: entry.truncated,
+            items: unique,
+        });
+    }
+
+    const nonEmptyCount = perSpace.filter((s) => s.items.length > 0).length;
+    const minShare = nonEmptyCount > 0 ? Math.max(1, Math.floor(cap / nonEmptyCount)) : 0;
+    const kept: Array<{ spaceId: string; item: SharedKnowledgeItem }> = [];
+    const leftovers: Array<{ spaceId: string; item: SharedKnowledgeItem }> = [];
+
+    for (const s of perSpace) {
+        const take = Math.min(s.items.length, minShare);
+        for (let i = 0; i < take; i++) kept.push({ spaceId: s.spaceId, item: s.items[i] });
+        for (let i = take; i < s.items.length; i++) leftovers.push({ spaceId: s.spaceId, item: s.items[i] });
+    }
+
+    const remainingCap = Math.max(0, cap - kept.length);
+    if (remainingCap > 0 && leftovers.length > 0) {
+        leftovers.sort((a, b) => {
+            if (b.item.importance !== a.item.importance) return b.item.importance - a.item.importance;
+            return (b.item.updatedAt ?? 0) - (a.item.updatedAt ?? 0);
+        });
+        kept.push(...leftovers.slice(0, remainingCap));
+    }
+
+    const keptCountBySpace = new Map<string, number>();
+    for (const k of kept) {
+        keptCountBySpace.set(k.spaceId, (keptCountBySpace.get(k.spaceId) ?? 0) + 1);
+    }
+
+    const truncatedSpaces: string[] = [];
+    const healthyTruncatedSpaces: string[] = [];
+    for (const s of perSpace) {
+        const lostToMergeCap = (keptCountBySpace.get(s.spaceId) ?? 0) < s.items.length;
+        if (s.upstreamTruncated || lostToMergeCap) {
+            truncatedSpaces.push(s.spaceId);
+            if (s.healthy) healthyTruncatedSpaces.push(s.spaceId);
+        }
+    }
+
+    const items = sortKnowledgeItems(kept.map((k) => k.item));
+    return { items, truncatedSpaces, healthyTruncatedSpaces };
 }
 
 function disabledOverview(): SharedKnowledgeOverview {
@@ -391,6 +581,7 @@ export function createSharedKnowledgeClient(options: {
     staleFallbackMs?: number;
     failureBackoffMs?: number;
     timeoutMs?: number;
+    searchTimeoutMs?: number;
     maxResponseBytes?: number;
     log?: (msg: string) => void;
 } = {}): SharedKnowledgeClient {
@@ -401,6 +592,7 @@ export function createSharedKnowledgeClient(options: {
     const staleFallbackMs = options.staleFallbackMs ?? DEFAULT_STALE_FALLBACK_MS;
     const failureBackoffMs = options.failureBackoffMs ?? DEFAULT_FAILURE_BACKOFF_MS;
     const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+    const searchTimeoutMs = options.searchTimeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS;
     const maxResponseBytes = options.maxResponseBytes ?? MAX_RESPONSE_BYTES;
 
     let lastWarnAt = 0;
@@ -416,14 +608,24 @@ export function createSharedKnowledgeClient(options: {
         }
     };
 
+    type CachedSpaceEntry = {
+        items: SharedKnowledgeItem[];
+        truncated: boolean;
+        fetchedAt: number;
+    };
+
     let cache: {
         configKey: string;
         fetchedAt: number;
         items: SharedKnowledgeItem[];
         updatedAt: number | null;
         unitTypes: SharedKnowledgeUnitCount[];
+        truncatedSpaces: string[];
+        healthyTruncatedSpaces: string[];
+        bySpace: Map<string, CachedSpaceEntry>;
     } | null = null;
     let lastFailure: { configKey: string; failedAt: number } | null = null;
+    let lastSearchFailure: { configKey: string; failedAt: number } | null = null;
     let inflight: {
         token: symbol;
         configKey: string;
@@ -432,19 +634,172 @@ export function createSharedKnowledgeClient(options: {
             items: SharedKnowledgeItem[];
             updatedAt: number | null;
             unitTypes: SharedKnowledgeUnitCount[];
+            truncatedSpaces: string[];
+            healthyTruncatedSpaces: string[];
         }>;
     } | null = null;
 
-    const degradedFallback = (configKey: string) => {
-        if (cache && cache.configKey === configKey && now() - cache.fetchedAt <= staleFallbackMs) {
-            return {
-                degraded: true,
-                items: cache.items,
-                updatedAt: cache.updatedAt,
-                unitTypes: cache.unitTypes,
-            };
+    const degradedFallback = (config: SharedKnowledgeConfig, configKey: string) => {
+        const currentTime = now();
+        if (cache && cache.configKey === configKey) {
+            const liveEntries: SpaceSnapshotEntry[] = [];
+            for (const spaceId of config.spaceIds) {
+                const entry = cache.bySpace.get(spaceId);
+                if (!entry) continue;
+                if (currentTime - entry.fetchedAt > staleFallbackMs) continue;
+                liveEntries.push({
+                    spaceId,
+                    items: entry.items,
+                    truncated: entry.truncated,
+                    healthy: currentTime - entry.fetchedAt < cacheTtlMs,
+                });
+            }
+            if (liveEntries.length > 0) {
+                const merged = mergeSpacesFairly(liveEntries, MAX_MERGED_SNAPSHOT_ITEMS);
+                const updatedAt = merged.items.reduce<number | null>((max, item) => {
+                    const ts = item.updatedAt ?? item.createdAt;
+                    if (ts === null) return max;
+                    return max === null || ts > max ? ts : max;
+                }, null);
+                return {
+                    degraded: true,
+                    items: merged.items,
+                    updatedAt,
+                    unitTypes: buildUnitTypeCounts(merged.items),
+                    truncatedSpaces: merged.truncatedSpaces,
+                    healthyTruncatedSpaces: merged.healthyTruncatedSpaces,
+                };
+            }
         }
-        return { degraded: true, items: [], updatedAt: null, unitTypes: [] };
+        return { degraded: true, items: [], updatedAt: null, unitTypes: [], truncatedSpaces: [], healthyTruncatedSpaces: [] };
+    };
+
+    const buildHeaders = (config: SharedKnowledgeConfig, spaceId: string): Record<string, string> => {
+        const headers: Record<string, string> = {
+            Accept: 'application/json',
+            'X-Nmem-Space-Id': spaceId,
+        };
+        if (config.apiKey) {
+            headers.Authorization = `Bearer ${config.apiKey}`;
+            headers['X-NMEM-API-Key'] = config.apiKey;
+        }
+        return headers;
+    };
+
+    const fetchJsonStrict = async (url: string, headers: Record<string, string>, reqTimeoutMs: number): Promise<unknown> => {
+        const res = await fetchFn(url, {
+            method: 'GET',
+            headers,
+            redirect: 'error',
+            signal: AbortSignal.timeout(reqTimeoutMs),
+        });
+        if (res.status >= 300 && res.status < 400) {
+            throw new UpstreamHttpError(res.status, `Refused upstream redirect HTTP ${res.status}`);
+        }
+        if (!res.ok) {
+            throw new UpstreamHttpError(res.status, `HTTP ${res.status}`);
+        }
+        return await readResponseJsonCapped(res, maxResponseBytes);
+    };
+
+    const fetchSpaceSnapshot = async (
+        config: SharedKnowledgeConfig,
+        spaceId: string,
+    ): Promise<{ items: SharedKnowledgeItem[]; truncated: boolean }> => {
+        const headers = buildHeaders(config, spaceId);
+        const items: SharedKnowledgeItem[] = [];
+        const seenIds = new Set<string>();
+        let truncated = false;
+        let offset = 0;
+
+        for (let page = 0; page < MAX_UPSTREAM_PAGES_PER_SPACE; page++) {
+            const remaining = MAX_UPSTREAM_ITEMS_PER_SPACE - offset;
+            if (remaining <= 0) {
+                truncated = true;
+                break;
+            }
+            const url = `${config.apiUrl}/memories?limit=${UPSTREAM_PAGE_SIZE}&offset=${offset}&space_id=${encodeURIComponent(spaceId)}`;
+            const body = await fetchJsonStrict(url, headers, timeoutMs);
+            const { rows, hasMoreExplicit, reportedTotal } = extractRawMemoriesPayload(body);
+            if (rows.length === 0) {
+                truncated = false;
+                break;
+            }
+            const boundedRows = rows.slice(0, remaining);
+            for (const entry of boundedRows) {
+                const clean = sanitizeUpstreamMemory(entry, spaceId, config.blockedTerms);
+                if (!clean || seenIds.has(clean.id)) continue;
+                seenIds.add(clean.id);
+                items.push(clean);
+            }
+            const hitCapWithinPage = rows.length > remaining;
+            offset += boundedRows.length;
+            if (hitCapWithinPage) {
+                truncated = true;
+                break;
+            }
+            if (reportedTotal !== null) {
+                if (offset >= reportedTotal) {
+                    truncated = false;
+                    break;
+                }
+                if (page === MAX_UPSTREAM_PAGES_PER_SPACE - 1) {
+                    truncated = true;
+                }
+                continue;
+            }
+            if (hasMoreExplicit === false) {
+                truncated = false;
+                break;
+            }
+            if (hasMoreExplicit === true) {
+                if (page === MAX_UPSTREAM_PAGES_PER_SPACE - 1) {
+                    truncated = true;
+                }
+                continue;
+            }
+            // No explicit pagination metadata: short page means end, full page may have more.
+            if (rows.length < UPSTREAM_PAGE_SIZE) {
+                truncated = false;
+                break;
+            }
+            if (page === MAX_UPSTREAM_PAGES_PER_SPACE - 1) {
+                truncated = true;
+            }
+        }
+        return { items, truncated };
+    };
+
+    const searchUpstreamSpaces = async (
+        config: SharedKnowledgeConfig,
+        spacesToSearch: readonly string[],
+        query: string,
+    ): Promise<{ items: SharedKnowledgeItem[]; failed: boolean; firstErr?: string }> => {
+        const cleanQuery = query.trim().slice(0, 160);
+        if (!cleanQuery || spacesToSearch.length === 0) return { items: [], failed: false };
+        const settled = await Promise.allSettled(spacesToSearch.map(async (spaceId) => {
+            const url = `${config.apiUrl}/memories/search?q=${encodeURIComponent(cleanQuery)}&limit=${UPSTREAM_SEARCH_LIMIT_PER_SPACE}&space_id=${encodeURIComponent(spaceId)}`;
+            const body = await fetchJsonStrict(url, buildHeaders(config, spaceId), searchTimeoutMs);
+            const { rows } = extractRawMemoriesPayload(body);
+            const cleanRows: SharedKnowledgeItem[] = [];
+            for (const entry of rows.slice(0, UPSTREAM_SEARCH_LIMIT_PER_SPACE)) {
+                const clean = sanitizeUpstreamMemory(entry, spaceId, config.blockedTerms);
+                if (clean) cleanRows.push(clean);
+            }
+            return cleanRows;
+        }));
+        const out: SharedKnowledgeItem[] = [];
+        let failed = false;
+        let firstErr: string | undefined;
+        for (const res of settled) {
+            if (res.status === 'fulfilled') {
+                out.push(...res.value);
+            } else {
+                failed = true;
+                if (!firstErr) firstErr = res.reason instanceof Error ? res.reason.message : String(res.reason);
+            }
+        }
+        return { items: out, failed, firstErr };
     };
 
     const loadSnapshot = async (forceRefresh = false): Promise<{
@@ -453,10 +808,24 @@ export function createSharedKnowledgeClient(options: {
         items: SharedKnowledgeItem[];
         updatedAt: number | null;
         unitTypes: SharedKnowledgeUnitCount[];
+        truncatedSpaces: string[];
+        healthyTruncatedSpaces: string[];
+        config: SharedKnowledgeConfig | null;
+        configKey: string | null;
     }> => {
         const config = resolveSharedKnowledgeConfig(getEnv(), options.log);
         if (!config) {
-            return { enabled: false, degraded: false, items: [], updatedAt: null, unitTypes: [] };
+            return {
+                enabled: false,
+                degraded: false,
+                items: [],
+                updatedAt: null,
+                unitTypes: [],
+                truncatedSpaces: [],
+                healthyTruncatedSpaces: [],
+                config: null,
+                configKey: null,
+            };
         }
         const configKey = computeConfigKey(config);
         const currentTime = now();
@@ -468,73 +837,126 @@ export function createSharedKnowledgeClient(options: {
                 items: cache.items,
                 updatedAt: cache.updatedAt,
                 unitTypes: cache.unitTypes,
+                truncatedSpaces: cache.truncatedSpaces,
+                healthyTruncatedSpaces: cache.healthyTruncatedSpaces,
+                config,
+                configKey,
             };
         }
 
         if (!forceRefresh && lastFailure && lastFailure.configKey === configKey && currentTime - lastFailure.failedAt < failureBackoffMs) {
-            return { enabled: true, ...degradedFallback(configKey) };
+            return { enabled: true, ...degradedFallback(config, configKey), config, configKey };
         }
 
         if (!inflight || inflight.configKey !== configKey) {
             const token = Symbol('shared-knowledge-fetch');
             const promise = (async () => {
                 try {
-                    const url = `${config.apiUrl}/memories?limit=${MAX_UPSTREAM_ITEMS}&space_id=${encodeURIComponent(config.spaceId)}`;
-                    const headers: Record<string, string> = {
-                        Accept: 'application/json',
-                        'X-Nmem-Space-Id': config.spaceId,
-                    };
-                    if (config.apiKey) {
-                        headers.Authorization = `Bearer ${config.apiKey}`;
-                        headers['X-NMEM-API-Key'] = config.apiKey;
+                    const settled = await Promise.allSettled(
+                        config.spaceIds.map((spaceId) => fetchSpaceSnapshot(config, spaceId).then((res) => ({ spaceId, ...res }))),
+                    );
+                    const fetchDoneAt = now();
+                    const prevBySpace = cache && cache.configKey === configKey ? cache.bySpace : null;
+                    const nextBySpace = new Map<string, CachedSpaceEntry>();
+                    const mergeInputs: SpaceSnapshotEntry[] = [];
+                    let okCount = 0;
+                    let firstErr: string | null = null;
+                    for (let idx = 0; idx < config.spaceIds.length; idx++) {
+                        const spaceId = config.spaceIds[idx];
+                        const res = settled[idx];
+                        if (res.status === 'fulfilled') {
+                            okCount += 1;
+                            const fresh: CachedSpaceEntry = {
+                                items: res.value.items,
+                                truncated: res.value.truncated,
+                                fetchedAt: fetchDoneAt,
+                            };
+                            nextBySpace.set(spaceId, fresh);
+                            mergeInputs.push({
+                                spaceId,
+                                items: fresh.items,
+                                truncated: fresh.truncated,
+                                healthy: true,
+                            });
+                        } else {
+                            if (!firstErr) {
+                                firstErr = res.reason instanceof Error ? res.reason.message : String(res.reason);
+                            }
+                            // Immediately drop revoked/missing spaces (401/403/404); otherwise honor each space's own stale TTL.
+                            if (!isRevokedOrMissingError(res.reason)) {
+                                const staleSpace = prevBySpace?.get(spaceId);
+                                if (staleSpace && fetchDoneAt - staleSpace.fetchedAt <= staleFallbackMs) {
+                                    nextBySpace.set(spaceId, staleSpace);
+                                    mergeInputs.push({
+                                        spaceId,
+                                        items: staleSpace.items,
+                                        truncated: staleSpace.truncated,
+                                        healthy: false,
+                                    });
+                                }
+                            }
+                        }
                     }
-                    const res = await fetchFn(url, {
-                        method: 'GET',
-                        headers,
-                        redirect: 'error',
-                        signal: AbortSignal.timeout(timeoutMs),
-                    });
-                    if (res.status >= 300 && res.status < 400) {
-                        throw new Error(`Refused upstream redirect HTTP ${res.status}`);
+                    if (okCount === 0) {
+                        // Drop revoked/deleted spaces from cache immediately even when all spaces failed.
+                        if (cache && cache.configKey === configKey) {
+                            let droppedAny = false;
+                            for (let idx = 0; idx < config.spaceIds.length; idx++) {
+                                const res = settled[idx];
+                                if (res.status === 'rejected' && isRevokedOrMissingError(res.reason)) {
+                                    if (cache.bySpace.delete(config.spaceIds[idx])) droppedAny = true;
+                                }
+                            }
+                            if (droppedAny) {
+                                cache.fetchedAt = fetchDoneAt - cacheTtlMs;
+                            }
+                        }
+                        throw new Error(firstErr || 'All configured knowledge spaces failed');
                     }
-                    if (!res.ok) {
-                        throw new Error(`HTTP ${res.status}`);
-                    }
-                    const body = await readResponseJsonCapped(res, maxResponseBytes);
-                    const rawList = extractRawMemoriesList(body).slice(0, MAX_UPSTREAM_ITEMS);
-
-                    const items: SharedKnowledgeItem[] = [];
-                    const seenIds = new Set<string>();
-                    for (const entry of rawList) {
-                        const clean = sanitizeUpstreamMemory(entry, config.spaceId, config.blockedTerms);
-                        if (!clean || seenIds.has(clean.id)) continue;
-                        seenIds.add(clean.id);
-                        items.push(clean);
-                    }
-                    items.sort((a, b) => {
-                        if (b.importance !== a.importance) return b.importance - a.importance;
-                        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
-                    });
+                    const { items, truncatedSpaces, healthyTruncatedSpaces } = mergeSpacesFairly(
+                        mergeInputs,
+                        MAX_MERGED_SNAPSHOT_ITEMS,
+                    );
                     const updatedAt = items.reduce<number | null>((max, item) => {
                         const ts = item.updatedAt ?? item.createdAt;
                         if (ts === null) return max;
                         return max === null || ts > max ? ts : max;
                     }, null);
                     const unitTypes = buildUnitTypeCounts(items);
-                    cache = {
-                        configKey,
-                        fetchedAt: now(),
-                        items,
-                        updatedAt,
-                        unitTypes,
-                    };
-                    lastFailure = null;
-                    return { degraded: false, items, updatedAt, unitTypes };
+                    const partialFailure = okCount < config.spaceIds.length;
+                    if (!partialFailure) {
+                        cache = {
+                            configKey,
+                            fetchedAt: fetchDoneAt,
+                            items,
+                            updatedAt,
+                            unitTypes,
+                            truncatedSpaces,
+                            healthyTruncatedSpaces,
+                            bySpace: nextBySpace,
+                        };
+                        lastFailure = null;
+                    } else {
+                        logFailure(`[briefings/sharedKnowledge] Partial upstream failure: ${firstErr ?? 'unknown'}`);
+                        // Preserve per-space original fetchedAt so failed spaces expire strictly after staleFallbackMs.
+                        cache = {
+                            configKey,
+                            fetchedAt: fetchDoneAt - cacheTtlMs,
+                            items,
+                            updatedAt,
+                            unitTypes,
+                            truncatedSpaces,
+                            healthyTruncatedSpaces,
+                            bySpace: nextBySpace,
+                        };
+                        lastFailure = { configKey, failedAt: fetchDoneAt };
+                    }
+                    return { degraded: partialFailure, items, updatedAt, unitTypes, truncatedSpaces, healthyTruncatedSpaces };
                 } catch (err) {
                     const msg = err instanceof Error ? err.message : String(err);
                     logFailure(`[briefings/sharedKnowledge] Upstream fetch failed: ${msg}`);
                     lastFailure = { configKey, failedAt: now() };
-                    return degradedFallback(configKey);
+                    return degradedFallback(config, configKey);
                 } finally {
                     if (inflight?.token === token) {
                         inflight = null;
@@ -545,7 +967,7 @@ export function createSharedKnowledgeClient(options: {
         }
 
         const result = await inflight.promise;
-        return { enabled: true, ...result };
+        return { enabled: true, ...result, config, configKey };
     };
 
     return {
@@ -568,19 +990,54 @@ export function createSharedKnowledgeClient(options: {
             const q = (opts.q ?? '').trim();
             const unitType = opts.unitType;
             const limit = Math.max(1, Math.min(100, Math.floor(opts.limit ?? 60)));
-            const matched = snap.items.filter((item) => {
+            const localMatched = snap.items.filter((item) => {
                 if (unitType && item.unitType !== unitType) return false;
                 if (q && !matchesQuery(item, q)) return false;
                 return true;
             });
+
+            let combined = localMatched;
+            let searchDegraded = false;
+            if (q && snap.config && snap.configKey && snap.healthyTruncatedSpaces.length > 0) {
+                const searchTime = now();
+                const inSearchBackoff = Boolean(
+                    !opts.forceRefresh
+                    && lastSearchFailure
+                    && lastSearchFailure.configKey === snap.configKey
+                    && searchTime - lastSearchFailure.failedAt < failureBackoffMs,
+                );
+                if (inSearchBackoff) {
+                    searchDegraded = true;
+                } else {
+                    const remote = await searchUpstreamSpaces(snap.config, snap.healthyTruncatedSpaces, q);
+                    if (remote.failed) {
+                        searchDegraded = true;
+                        lastSearchFailure = { configKey: snap.configKey, failedAt: now() };
+                        logFailure(`[briefings/sharedKnowledge] Upstream search failed: ${remote.firstErr ?? 'unknown'}`);
+                    } else {
+                        lastSearchFailure = null;
+                    }
+                    if (remote.items.length > 0) {
+                        const seen = new Set(localMatched.map((i) => i.id));
+                        const extras: SharedKnowledgeItem[] = [];
+                        for (const hit of remote.items) {
+                            if (seen.has(hit.id)) continue;
+                            if (unitType && hit.unitType !== unitType) continue;
+                            seen.add(hit.id);
+                            extras.push(hit);
+                        }
+                        combined = [...localMatched, ...extras];
+                    }
+                }
+            }
             return {
                 enabled: true,
-                degraded: snap.degraded,
+                degraded: snap.degraded || searchDegraded,
                 totalCount: snap.items.length,
-                matchedCount: matched.length,
+                matchedCount: combined.length,
                 updatedAt: snap.updatedAt,
                 unitTypes: snap.unitTypes,
-                items: matched.slice(0, limit),
+                items: combined.slice(0, limit),
             };
         },
         listExecutiveHits: async () => {
@@ -600,6 +1057,7 @@ export function createSharedKnowledgeClient(options: {
         resetCacheForTests: () => {
             cache = null;
             lastFailure = null;
+            lastSearchFailure = null;
             inflight = null;
             lastWarnAt = 0;
             warnedConfigKeys.clear();

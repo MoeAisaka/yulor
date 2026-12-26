@@ -1311,4 +1311,159 @@ describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
             await app3.close();
         }
     });
+
+    it('supports cyber-employee persona fields on draft creation, session-draft upsert, and Web-only PATCH /persona', async () => {
+        const origin = 'https://yulor.example.com';
+        const webTok = 'W'.repeat(43);
+        const otherWebTok = 'O'.repeat(43);
+        const devTok = 'D'.repeat(43);
+        const sessTok = 'S'.repeat(43);
+        const app = Fastify();
+        registerMissionRoutes(app, {
+            origin,
+            verifyToken: async (tok) => (
+                tok === webTok ? { userId: 'acct_p', kind: 'web' }
+                    : tok === otherWebTok ? { userId: 'acct_other', kind: 'web' }
+                        : tok === devTok ? { userId: 'acct_p', kind: 'device' }
+                            : tok === sessTok ? { userId: 'acct_p', kind: 'session', extras: { sessionId: 'sess_p1', machineId: 'm1' } }
+                                : null
+            ),
+            loadAccount: async (id) => ({ id, role: 'member', enabled: true }),
+            resolveSessionBinding: async (_acct, sid) => (
+                sid === 'sess_p1' ? { sessionId: sid, engine: 'agy', machineId: 'm1', path: '/repo/demo' } : null
+            ),
+        });
+        await app.ready();
+
+        try {
+            // 1. POST /session-draft persists scrubbed persona fields and updates/clears cleanly on upsert
+            const s1 = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/missions/session-draft',
+                headers: { authorization: `Bearer ${sessTok}` },
+                payload: {
+                    title: 'Nightly QA',
+                    goal: 'Run regression tests',
+                    agentName: '  Night Watch  ',
+                    agentRole: '研发值守',
+                    agentIcon: 'code',
+                },
+            });
+            expect(s1.statusCode).toBe(201);
+            const mId = s1.json().mission.id as string;
+            expect(s1.json().mission).toMatchObject({
+                agentName: 'Night Watch',
+                agentRole: '研发值守',
+                agentIcon: 'code',
+            });
+
+            // 2. Device and session tokens are rejected from PATCH /persona (Web-only control)
+            const devPatch = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/missions/${mId}/persona`,
+                headers: { authorization: `Bearer ${devTok}` },
+                payload: { agentRole: '发布守卫' },
+            });
+            expect(devPatch.statusCode).toBe(403);
+
+            const sessPatch = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/missions/${mId}/persona`,
+                headers: { authorization: `Bearer ${sessTok}` },
+                payload: { agentRole: '发布守卫' },
+            });
+            expect(sessPatch.statusCode).toBe(403);
+
+            // 3. Cross-account PATCH returns 404; invalid icon returns 400
+            const otherPatch = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/missions/${mId}/persona`,
+                headers: { authorization: `Bearer ${otherWebTok}`, origin },
+                payload: { agentRole: '发布守卫' },
+            });
+            expect(otherPatch.statusCode).toBe(404);
+
+            const badIcon = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/missions/${mId}/persona`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { agentIcon: 'invalid_icon' },
+            });
+            expect(badIcon.statusCode).toBe(400);
+
+            // 4. Web owner updates and then clears persona fields via null / empty string
+            const okPatch = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/missions/${mId}/persona`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { agentName: '发布守门员', agentRole: '发布守卫', agentIcon: 'shield' },
+            });
+            expect(okPatch.statusCode).toBe(200);
+            expect(okPatch.json().mission).toMatchObject({
+                agentName: '发布守门员',
+                agentRole: '发布守卫',
+                agentIcon: 'shield',
+            });
+
+            const clearPatch = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/missions/${mId}/persona`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { agentName: '', agentRole: null, agentIcon: null },
+            });
+            expect(clearPatch.statusCode).toBe(200);
+            expect(clearPatch.json().mission.agentName).toBeUndefined();
+            expect(clearPatch.json().mission.agentRole).toBeUndefined();
+            expect(clearPatch.json().mission.agentIcon).toBeUndefined();
+
+            // 4b. No-op PATCH {} does not bump updatedAt or grow journal; repeated persona edits coalesce journal
+            const beforeNoop = clearPatch.json().mission;
+            const noopPatch = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/missions/${mId}/persona`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: {},
+            });
+            expect(noopPatch.statusCode).toBe(200);
+            expect(noopPatch.json().mission.updatedAt).toBe(beforeNoop.updatedAt);
+            expect(noopPatch.json().mission.journal.length).toBe(beforeNoop.journal.length);
+
+            const secondEdit = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/missions/${mId}/persona`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { agentRole: '数据哨兵', agentIcon: 'analytics' },
+            });
+            expect(secondEdit.statusCode).toBe(200);
+            expect(secondEdit.json().mission.journal.length).toBe(beforeNoop.journal.length);
+
+            // 4c. Forward tolerance: a persisted future agentIcon on account A never corrupts account A or B
+            const otherM = missionStore.createDraft('acct_other', { title: 'Other acct', goal: 'Stay readable' });
+            const ledgerPath = join(tempDir, 'lmc-missions.json');
+            const rawLedger = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+            rawLedger.missions[mId].agentIcon = 'future_icon_v9';
+            writeFileSync(ledgerPath, JSON.stringify(rawLedger), 'utf8');
+            expect(missionStore.listForAccount('acct_p')).toHaveLength(1);
+            expect(missionStore.listForAccount('acct_p')[0].agentIcon).toBeUndefined();
+            expect(missionStore.listForAccount('acct_other')).toHaveLength(1);
+            expect(missionStore.updatePersona('acct_other', otherM.id, { agentRole: '巡检专员' }).agentRole).toBe('巡检专员');
+
+            // 5. Cancelled mission rejects PATCH /persona with 409
+            await app.inject({
+                method: 'POST',
+                url: `/v1/lmc/missions/${mId}/cancel`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: {},
+            });
+            const cancelledPatch = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/missions/${mId}/persona`,
+                headers: { authorization: `Bearer ${webTok}`, origin },
+                payload: { agentRole: '巡检专员' },
+            });
+            expect(cancelledPatch.statusCode).toBe(409);
+        } finally {
+            await app.close();
+        }
+    });
 });

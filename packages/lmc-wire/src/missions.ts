@@ -43,6 +43,41 @@ export const MISSION_WORKSPACE_MODES = ['isolated_worktree', 'current_session'] 
 export const MissionWorkspaceModeSchema = z.enum(MISSION_WORKSPACE_MODES);
 export type MissionWorkspaceMode = z.infer<typeof MissionWorkspaceModeSchema>;
 
+export const AGENT_PERSONA_ICONS = [
+    'analytics',
+    'shield',
+    'code',
+    'document',
+    'radar',
+    'sparkles',
+    'rocket',
+    'megaphone',
+    'layers',
+    'pulse',
+] as const;
+export const AgentPersonaIconSchema = z.enum(AGENT_PERSONA_ICONS);
+export type AgentPersonaIcon = z.infer<typeof AgentPersonaIconSchema>;
+
+const PERSONA_UNSAFE_CHARS_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+/g;
+
+/**
+ * Shared single-line sanitizer for cyber-employee persona labels (`agentName` / `agentRole`).
+ * Strips control, bidi-override, and zero-width characters, collapses whitespace, scrubs secrets,
+ * and caps length cleanly.
+ */
+export function sanitizeAgentPersonaText(value: unknown, maxLen: number): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const stripped = value.replace(PERSONA_UNSAFE_CHARS_RE, ' ').replace(/\s+/g, ' ').trim();
+    if (!stripped) return undefined;
+    const scrubbed = scrubMissionDisplayText(stripped, maxLen)
+        .replace(PERSONA_UNSAFE_CHARS_RE, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen)
+        .trim();
+    return scrubbed.length > 0 ? scrubbed : undefined;
+}
+
 export const GATE_TIERS = ['green', 'yellow', 'red'] as const;
 export const GateTierSchema = z.enum(GATE_TIERS);
 export type GateTier = z.infer<typeof GateTierSchema>;
@@ -182,6 +217,10 @@ export const AutopilotMissionSchema = z.object({
     accountId: z.string().min(1).max(128),
     title: z.string().min(1).max(160),
     goal: z.string().min(1).max(4000),
+    // Forward-tolerant on read: an unknown future icon or raised length cap must never corrupt the whole mission ledger.
+    agentName: z.string().trim().min(1).max(32).optional().catch(undefined),
+    agentRole: z.string().trim().min(1).max(24).optional().catch(undefined),
+    agentIcon: AgentPersonaIconSchema.optional().catch(undefined),
     status: MissionStatusSchema,
     pauseReason: MissionPauseReasonSchema.optional(),
     blockedReason: z.string().max(500).optional(),

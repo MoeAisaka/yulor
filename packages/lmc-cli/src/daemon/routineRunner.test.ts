@@ -4,6 +4,8 @@ import { resolveIsolatedRoutineWorker, runRoutineTick, startSessionRoutineRunner
 import {
     buildIsolatedRoutineWorkerPrompt,
     deriveRoutineCoalesceKey,
+    formatRoutinePersonaLabel,
+    formatRoutineWorkerTitle,
     hasPendingManualRoutineRun,
     isRoutinePendingInQueue,
     ROUTINES_KV_KEY,
@@ -745,5 +747,37 @@ describe('daemon routineRunner', () => {
         serverMeta.set('hub-group', { dingtalkBot: { mode: 'group' } });
         const rGroup = await resolveIsolatedRoutineWorker({ ...routineWithWorker, sessionId: 'hub-group' }, makeDeps());
         expect(rGroup.ok).toBe(false);
+
+        // Routine with cyber-employee persona uses 【agentRole】agentName for spawned isolated worker title.
+        localMeta.set('hub-3', { path: '/repo/ops', flavor: 'agy' });
+        const rPersona = await resolveIsolatedRoutineWorker({
+            ...baseRoutine,
+            id: 'rt-persona-1',
+            sessionId: 'hub-3',
+            agentName: '值班巡检官',
+            agentRole: '数据哨兵',
+            agentIcon: 'analytics',
+        }, makeDeps());
+        expect(rPersona.ok).toBe(true);
+        expect(spawnWorker).toHaveBeenLastCalledWith({
+            directory: '/repo/ops',
+            agent: 'agy',
+            permissionMode: 'yolo',
+            hubSessionId: 'hub-3',
+            title: '【数据哨兵】值班巡检官',
+        });
+
+        // Persona labels strip newlines, bidi overrides, quotes, and nested brackets before building title or prompt.
+        const dirtyRoutine: ScheduledRoutine = {
+            ...baseRoutine,
+            title: 'Safe Title',
+            agentRole: '数据\n哨兵"【x】',
+            agentName: '\u202e值班\r\n"官`',
+        };
+        expect(formatRoutineWorkerTitle(dirtyRoutine)).toBe('【数据 哨兵x】值班 官');
+        expect(formatRoutinePersonaLabel(dirtyRoutine)).toBe('【数据 哨兵x】值班 官');
+        const wrapped = buildIsolatedRoutineWorkerPrompt(dirtyRoutine);
+        expect(wrapped).toContain('[中枢定时巡检独立执行节点 · 【数据 哨兵x】值班 官]');
+        expect(wrapped).not.toContain('\u202e');
     });
 });

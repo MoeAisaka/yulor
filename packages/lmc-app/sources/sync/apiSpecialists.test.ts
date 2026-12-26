@@ -10,7 +10,7 @@ vi.mock('./sync', () => ({ sync: { getCredentials: () => (mocks.token ? { token:
 
 import {
     cancelSpecialistRun, decideSpecialistRun, dispatchSpecialist, fetchSpecialistRuns, handleRealtimeSpecialistsChanged, patchSpecialist, refreshSpecialists,
-    removeSpecialist, resetSpecialistsStoreForTests, runSpecialistScheduleNow, saveSpecialist, useSpecialistsPendingCount, useSpecialistsStore,
+    removeSpecialist, resetSpecialistsStoreForTests, runSpecialistScheduleNow, saveSpecialist, useSpecialistsPendingCount, useSpecialistsRoster, useSpecialistsStore,
     type DigitalSpecialist, type SpecialistRun, type SpecialistsState,
 } from './apiSpecialists';
 
@@ -52,6 +52,29 @@ beforeEach(() => {
 afterEach(async () => { for (const leave of roots.splice(0)) await leave(); vi.useRealTimers(); });
 
 describe('apiSpecialists store', () => {
+    it('answers the automation button with one request that brings the roster and the figure together', async () => {
+        let roster: DigitalSpecialist[] = [];
+        function Button() { roster = useSpecialistsRoster(); seen.count = useSpecialistsPendingCount(); return null; }
+        const root = createRoot(document.createElement('div'));
+        roots.push(async () => { await act(async () => { root.unmount(); }); });
+        await act(async () => { root.render(React.createElement(Button)); });
+        await settle();
+        expect([paths(), roster.map((item) => item.id), seen.count]).toEqual([['GET /v1/lmc/specialists'], ['sp_a'], 1]);
+        // The open pane still needs the ledger, however fresh the roster is.
+        await watch({ pane: true });
+        expect(paths().slice(1)).toEqual(FULL);
+        expect(seen.pane?.loaded).toBe(true);
+    });
+
+    it('still brings the roster when a plain figure was asked for first', async () => {
+        await watch({ count: true });
+        const root = createRoot(document.createElement('div'));
+        roots.push(async () => { await act(async () => { root.unmount(); }); });
+        await act(async () => { root.render(React.createElement(() => { useSpecialistsRoster(); return null; })); });
+        await settle();
+        expect(paths()).toEqual([COUNT, 'GET /v1/lmc/specialists']);
+    });
+
     it('asks for nothing when nobody looks, even when an event arrives', async () => {
         await watch({});
         handleRealtimeSpecialistsChanged();

@@ -510,10 +510,13 @@ describe('liveMissionRuntime (Phase B2)', () => {
             expect(controller.isMissionGateActiveForCurrentTurn()).toBe(false);
             expect(sessionLookupCount).toBe(0);
 
-            // 2. Conversational `propose_autopilot` creates a draft card cleanly
+            // 2. Conversational `propose_autopilot` creates a draft card cleanly (with cyber-employee persona)
             const prop = await controller.missionPort.proposeAutopilot!({
                 title: 'Finish migration',
                 goal: 'Migrate tests and verify',
+                agentName: '迁移值守员',
+                agentRole: '研发值守',
+                agentIcon: 'code',
                 autonomyLevel: 'balanced',
                 maxTurns: 25,
             });
@@ -521,6 +524,9 @@ describe('liveMissionRuntime (Phase B2)', () => {
             expect(prop.status).toBe('draft');
             expect(proposedPayload.sessionId).toBe('sess_hub_dyn');
             expect(proposedPayload.budget.maxTurns).toBe(25);
+            expect(proposedPayload.agentName).toBe('迁移值守员');
+            expect(proposedPayload.agentRole).toBe('研发值守');
+            expect(proposedPayload.agentIcon).toBe('code');
 
             // 3. Mission-dispatched turn activates deterministic gating with Red-Gate Reject-and-Park
             const missionPrompt = `[Yulor Autopilot Mission · ${mission.id}]\nContinue advancing`;

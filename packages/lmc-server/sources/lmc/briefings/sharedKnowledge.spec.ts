@@ -74,8 +74,48 @@ describe('Reading Room shared knowledge (Nowledge Mem shared-all integration)', 
             apiUrl: 'http://127.0.0.1:14242',
             apiKey: 'nmem_test_key',
             spaceId: 'shared-all',
+            spaceIds: ['shared-all'],
             blockedTerms: ['confidential-tag', 'internal-only'],
         });
+
+        // Solo/admin explicit opt-in allows exact `default` (and comma-separated multi-space) while STILL blocking wildcards, prefixes, and blocked spaces
+        const soloMulti = resolveSharedKnowledgeConfig({
+            LMC_NMEM_API_URL: 'http://127.0.0.1:14242',
+            LMC_NMEM_SHARED_SPACE_ID: 'default, team-crystals, DEFAULT',
+            LMC_NMEM_ALLOW_DEFAULT_SPACE: 'true',
+            LMC_NMEM_BLOCKED_SPACES: 'family-only',
+            LMC_NMEM_BLOCKED_TERMS: 'restricted-topic',
+        });
+        expect(soloMulti).toEqual({
+            apiUrl: 'http://127.0.0.1:14242',
+            apiKey: null,
+            spaceId: 'default',
+            spaceIds: ['default', 'team-crystals'],
+            blockedTerms: ['restricted-topic'],
+        });
+
+        for (const stillForbidden of [
+            'all',
+            'default,all',
+            'default-backup',
+            'default,member-alice',
+            'default,private',
+            'default,family-only',
+        ]) {
+            expect(resolveSharedKnowledgeConfig({
+                LMC_NMEM_API_URL: 'http://127.0.0.1:14242',
+                LMC_NMEM_SHARED_SPACE_ID: stillForbidden,
+                LMC_NMEM_ALLOW_DEFAULT_SPACE: 'true',
+                LMC_NMEM_BLOCKED_SPACES: 'family-only',
+            }, () => {})).toBeNull();
+        }
+        // Explicit LMC_NMEM_BLOCKED_SPACES=default overrides LMC_NMEM_ALLOW_DEFAULT_SPACE
+        expect(resolveSharedKnowledgeConfig({
+            LMC_NMEM_API_URL: 'http://127.0.0.1:14242',
+            LMC_NMEM_SHARED_SPACE_ID: 'default',
+            LMC_NMEM_ALLOW_DEFAULT_SPACE: 'true',
+            LMC_NMEM_BLOCKED_SPACES: 'default',
+        }, () => {})).toBeNull();
     });
 
     it('filters space_id, drops PEM/tokens/blocked terms/deleted, scrubs paths, deduplicates singleflight, and handles cache/backoff', async () => {
@@ -284,5 +324,202 @@ describe('Reading Room shared knowledge (Nowledge Mem shared-all integration)', 
         expect(refreshFlags.at(-1)).toBe(true);
 
         await app.close();
+    });
+
+    it('aggregates multiple spaces, filters label-level blocked terms, invokes /memories/search on truncated spaces, and degrades cleanly on partial space outage', async () => {
+        let nowMs = 1_700_000_000_000;
+        let failTeamSpace = false;
+        const requestedUrls: string[] = [];
+
+        const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            requestedUrls.push(url);
+            const parsed = new URL(url);
+            const spaceId = parsed.searchParams.get('space_id');
+            if (parsed.pathname.endsWith('/memories/search')) {
+                const q = parsed.searchParams.get('q') ?? '';
+                if (spaceId === 'default' && q === 'deep-needle') {
+                    return new Response(JSON.stringify({
+                        memories: [
+                            { id: 'deep-1', space_id: 'default', title: '深层历史决策', content: '命中远端语义检索 deep-needle', unit_type: 'decision', importance: 0.85 },
+                            { id: 'deep-leak-space', space_id: 'member-bob', title: '跨空间', content: 'deep-needle', unit_type: 'fact' },
+                            { id: 'deep-leak-label', space_id: 'default', title: '家庭备忘', content: 'deep-needle', labels: ['restricted-label'], unit_type: 'fact' },
+                        ],
+                    }), { status: 200, headers: { 'content-type': 'application/json' } });
+                }
+                return new Response(JSON.stringify({ memories: [] }), { status: 200 });
+            }
+            if (spaceId === 'default') {
+                const offset = Number(parsed.searchParams.get('offset') ?? '0');
+                const batch = Array.from({ length: 100 }, (_, i) => ({
+                    id: `def-${offset + i}`,
+                    space_id: 'default',
+                    title: i === 0 && offset === 0 ? '个人主空间核心沉淀' : `常规记忆 ${offset + i}`,
+                    content: i === 1 && offset === 0 ? '隐藏标签测试' : `内容 ${offset + i}`,
+                    labels: i === 1 && offset === 0 ? ['Restricted-Label'] : [],
+                    unit_type: 'insight',
+                    importance: i === 0 && offset === 0 ? 0.92 : 0.4,
+                    created_at: '2026-12-26T00:00:00Z',
+                }));
+                return new Response(JSON.stringify({
+                    memories: batch,
+                    pagination: { limit: 100, offset, total: 1200, has_more: true },
+                }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (spaceId === 'team-crystals') {
+                if (failTeamSpace) throw new Error('team space timeout');
+                return new Response(JSON.stringify({
+                    memories: [
+                        { id: 'team-1', space_id: 'team-crystals', title: '团队结晶规范', content: '统一发布门禁流程', unit_type: 'procedure', importance: 0.96, created_at: '2026-12-26T01:00:00Z' },
+                    ],
+                    pagination: { limit: 100, offset: 0, total: 1, has_more: false },
+                }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            return new Response(JSON.stringify({ memories: [] }), { status: 200 });
+        }) as unknown as typeof fetch;
+
+        const client = createSharedKnowledgeClient({
+            env: {
+                LMC_NMEM_API_URL: 'http://127.0.0.1:14242',
+                LMC_NMEM_SHARED_SPACE_ID: 'default,team-crystals',
+                LMC_NMEM_ALLOW_DEFAULT_SPACE: 'true',
+                LMC_NMEM_BLOCKED_TERMS: 'restricted-label',
+            },
+            fetchImpl: fetchMock,
+            now: () => nowMs,
+            log: () => {},
+        });
+
+        const overview = await client.getOverview();
+        expect(overview.enabled).toBe(true);
+        expect(overview.degraded).toBe(false);
+        // 200 default rows minus 1 label-blocked row + 1 team crystal = 200
+        expect(overview.totalCount).toBe(200);
+        expect(overview.featured[0].id).toBe('team-1');
+        expect(overview.featured[1].id).toBe('def-0');
+        expect(overview.featured.some((item) => item.id === 'def-1')).toBe(false);
+
+        // Searching a deep term triggers upstream /memories/search ONLY for truncated space (`default`), not `team-crystals`,
+        // and still enforces per-row space_id + label blockedTerms filtering.
+        const searchRes = await client.query({ q: 'deep-needle' });
+        expect(searchRes.items.map((i) => i.id)).toEqual(['deep-1']);
+        expect(requestedUrls.some((u) => u.includes('/memories/search') && u.includes('space_id=default'))).toBe(true);
+        expect(requestedUrls.some((u) => u.includes('/memories/search') && u.includes('space_id=team-crystals'))).toBe(false);
+
+        // Partial space failure keeps previously cached team-crystals + fresh default items with degraded=true and zero flicker
+        nowMs += 90_000;
+        failTeamSpace = true;
+        const partial = await client.getOverview();
+        expect(partial.degraded).toBe(true);
+        expect(partial.featured.some((i) => i.id === 'team-1')).toBe(true);
+        expect(partial.featured.some((i) => i.id === 'def-0')).toBe(true);
+
+        // After >5 minutes (staleFallbackMs), the continuously failing space expires even while `default` stays healthy
+        nowMs += 6 * 60_000;
+        const expired = await client.getOverview();
+        expect(expired.degraded).toBe(true);
+        expect(expired.featured.some((i) => i.id === 'team-1')).toBe(false);
+        expect(expired.featured.some((i) => i.id === 'def-0')).toBe(true);
+
+        // Once team-crystals recovers after backoff, full healthy snapshot returns
+        nowMs += 30_000;
+        failTeamSpace = false;
+        const recovered = await client.getOverview();
+        expect(recovered.degraded).toBe(false);
+        expect(recovered.featured.some((i) => i.id === 'team-1')).toBe(true);
+    });
+
+    it('drops 403 revoked spaces immediately, enforces fair merge-cap truncation with upstream search, handles short pages/label_ids, and backs off failing searches', async () => {
+        let nowMs = 1_700_000_000_000;
+        let revokeSpaceB = false;
+        let failSearch = false;
+        const logs: string[] = [];
+        let searchCalls = 0;
+
+        const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+            const parsed = new URL(String(input));
+            const sid = parsed.searchParams.get('space_id') ?? '';
+            if (parsed.pathname.endsWith('/memories/search')) {
+                searchCalls += 1;
+                if (failSearch) throw new Error('search timeout');
+                return new Response(JSON.stringify({
+                    memories: [
+                        { id: `${sid}-cut-hit`, space_id: sid, title: '裁切命中', content: 'cut-needle', unit_type: 'fact', importance: 0.2 },
+                    ],
+                }), { status: 200 });
+            }
+            if (sid === 'space-b' && revokeSpaceB) {
+                return new Response('forbidden', { status: 403 });
+            }
+            if (sid === 'space-short') {
+                const offset = Number(parsed.searchParams.get('offset') ?? '0');
+                const batch = Array.from({ length: 50 }, (_, i) => ({
+                    id: `short-${offset + i}`,
+                    space_id: 'space-short',
+                    title: `短页条目 ${offset + i}`,
+                    content: i === 0 && offset === 0 ? '无敏感词正文' : `短页正文 ${offset + i}`,
+                    label_ids: i === 0 && offset === 0 ? ['label_blocked-tag'] : ['label_general'],
+                    unit_type: 'fact',
+                    importance: 0.1,
+                }));
+                return new Response(JSON.stringify({ memories: batch, total: 400, has_more: true }), { status: 200 });
+            }
+            const offset = Number(parsed.searchParams.get('offset') ?? '0');
+            if (offset > 0) return new Response(JSON.stringify({ memories: [], total: 150, has_more: false }), { status: 200 });
+            const batch = Array.from({ length: 150 }, (_, i) => ({
+                id: `${sid}-${i}`,
+                space_id: sid,
+                title: `${sid} item ${i}`,
+                content: `content ${i}`,
+                labels: i === 1 ? [{ name: 'Blocked-Tag' }] : 'ok-tag',
+                unit_type: 'insight',
+                importance: sid === 'space-a' ? 0.9 : 0.6,
+            }));
+            return new Response(JSON.stringify({ memories: batch, pagination: { limit: 150, offset: 0, total: 150, has_more: false } }), { status: 200 });
+        }) as unknown as typeof fetch;
+
+        const client = createSharedKnowledgeClient({
+            env: {
+                LMC_NMEM_API_URL: 'http://127.0.0.1:14242',
+                LMC_NMEM_SHARED_SPACE_ID: 'space-a,space-b,space-short',
+                LMC_NMEM_BLOCKED_TERMS: 'blocked-tag',
+            },
+            fetchImpl: fetchMock,
+            now: () => nowMs,
+            log: (m) => logs.push(m),
+        });
+
+        // Fair merge preserves lower-importance space-short and drops label_ids/object-label blocked items
+        const ov = await client.getOverview();
+        expect(ov.totalCount).toBe(300);
+        const allItems = await client.query({ limit: 100 });
+        expect(allItems.items.some((i) => i.id === 'short-0')).toBe(false);
+        expect(allItems.items.some((i) => i.id === 'space-a-1')).toBe(false);
+
+        // Spaces cut by the 300-item merge cap AND short-page truncated space-short both trigger upstream /memories/search
+        const qRes = await client.query({ q: 'cut-needle' });
+        expect(qRes.degraded).toBe(false);
+        expect(qRes.items.map((i) => i.id)).toContain('space-b-cut-hit');
+        expect(qRes.items.map((i) => i.id)).toContain('space-short-cut-hit');
+
+        // Failing upstream search logs once, returns degraded=true, and backs off for 20s
+        failSearch = true;
+        const callsBeforeFail = searchCalls;
+        const failed1 = await client.query({ q: 'miss-1' });
+        expect(failed1.degraded).toBe(true);
+        expect(searchCalls).toBeGreaterThan(callsBeforeFail);
+        const callsAfterFail1 = searchCalls;
+        const failed2 = await client.query({ q: 'miss-2' });
+        expect(failed2.degraded).toBe(true);
+        expect(searchCalls).toBe(callsAfterFail1);
+        expect(logs.some((l) => l.includes('Upstream search failed'))).toBe(true);
+
+        // 403 revoked space-b is dropped immediately (never served stale)
+        nowMs += 90_000;
+        revokeSpaceB = true;
+        failSearch = false;
+        const afterRevoke = await client.query({ limit: 100 });
+        expect(afterRevoke.degraded).toBe(true);
+        expect(afterRevoke.items.some((i) => i.id.startsWith('space-b-'))).toBe(false);
     });
 });

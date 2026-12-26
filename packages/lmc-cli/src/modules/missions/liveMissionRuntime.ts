@@ -874,6 +874,9 @@ export function createDynamicSessionMissionController(
                 const mission = await getApi().proposeSessionDraft({
                     title: input.title,
                     goal: input.goal,
+                    ...(input.agentName !== undefined ? { agentName: input.agentName } : {}),
+                    ...(input.agentRole !== undefined ? { agentRole: input.agentRole } : {}),
+                    ...(input.agentIcon !== undefined ? { agentIcon: input.agentIcon } : {}),
                     autonomyLevel: input.autonomyLevel ?? 'balanced',
                     engine: opts.engine,
                     ...(model ? { model } : {}),

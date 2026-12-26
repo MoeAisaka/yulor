@@ -5,8 +5,10 @@ import { dirname, isAbsolute, relative, resolve as resolvePath } from 'node:path
 import { invokeLanCompanionAction, YULOR_COMPANION_VERSION, type LanCompanionAction } from '@/daemon/lanCompanion';
 import {
     mergeMachineQuotaSnapshots,
+    sanitizeAgentPersonaText,
     type AccountQuotaProvider,
     type AccountQuotaWindow,
+    type AgentPersonaIcon,
     type MachineQuotaSourceEntry,
     type PoeBalance,
 } from 'lmc-wire';
@@ -1383,6 +1385,12 @@ export async function runListPublishedFiles(
     }
 }
 
+function normalizeOptionalPersonaText(value: string | null | undefined, maxLen: number): string | null | undefined {
+    if (value === undefined) return undefined;
+    if (value === null) return null;
+    return sanitizeAgentPersonaText(value, maxLen) ?? null;
+}
+
 export async function runManageRoutines(
     port: YulorToolPort,
     args: {
@@ -1401,6 +1409,9 @@ export async function runManageRoutines(
         execution_mode?: 'direct' | 'isolated_worker';
         report_to_hub?: 'always' | 'on_change_or_error' | 'never';
         last_summary?: string;
+        agent_name?: string | null;
+        agent_role?: string | null;
+        agent_icon?: AgentPersonaIcon | null;
     },
 ): Promise<YulorToolResponse> {
     try {
@@ -1461,6 +1472,8 @@ export async function runManageRoutines(
                     const nextSummary = args.last_summary !== undefined
                         ? (args.last_summary.trim().slice(0, 300) || null)
                         : existing.lastSummary;
+                    const nextAgentName = normalizeOptionalPersonaText(args.agent_name, 32);
+                    const nextAgentRole = normalizeOptionalPersonaText(args.agent_role, 24);
                     const updated: ScheduledRoutine = {
                         ...existing,
                         title: args.title?.trim() || existing.title,
@@ -1478,6 +1491,9 @@ export async function runManageRoutines(
                         ...(nextExecutionMode ? { executionMode: nextExecutionMode } : {}),
                         ...(nextReportToHub ? { reportToHub: nextReportToHub } : {}),
                         ...(nextSummary !== undefined ? { lastSummary: nextSummary } : {}),
+                        ...(nextAgentName !== undefined ? { agentName: nextAgentName } : {}),
+                        ...(nextAgentRole !== undefined ? { agentRole: nextAgentRole } : {}),
+                        ...(args.agent_icon !== undefined ? { agentIcon: args.agent_icon } : {}),
                     };
                     return {
                         next: current.map(r => (r.id === existing.id ? updated : r)),
@@ -1496,6 +1512,8 @@ export async function runManageRoutines(
                 }
                 const nextExecutionMode = args.execution_mode ?? (port.isSharedRuntime ? 'direct' : 'isolated_worker');
                 const nextReportToHub = args.report_to_hub ?? (nextExecutionMode === 'isolated_worker' ? 'always' : undefined);
+                const nextAgentName = normalizeOptionalPersonaText(args.agent_name, 32);
+                const nextAgentRole = normalizeOptionalPersonaText(args.agent_role, 24);
                 const created: ScheduledRoutine = {
                     id: args.id?.trim() || `rt_${now}_${Math.random().toString(36).slice(2, 7)}`,
                     title: args.title.trim(),
@@ -1512,6 +1530,9 @@ export async function runManageRoutines(
                     enabled: args.enabled ?? true,
                     executionMode: nextExecutionMode,
                     ...(nextReportToHub ? { reportToHub: nextReportToHub } : {}),
+                    ...(nextAgentName ? { agentName: nextAgentName } : {}),
+                    ...(nextAgentRole ? { agentRole: nextAgentRole } : {}),
+                    ...(args.agent_icon ? { agentIcon: args.agent_icon } : {}),
                     lastRunAt: null,
                     lastBucket: null,
                     lastStatus: null,
@@ -2526,6 +2547,9 @@ export async function runManageMissions(
         max_turns?: number;
         max_active_wall_minutes?: number;
         require_cross_model_review?: boolean;
+        agent_name?: string | null;
+        agent_role?: string | null;
+        agent_icon?: AgentPersonaIcon | null;
     },
 ): Promise<YulorToolResponse> {
     try {
@@ -2574,11 +2598,19 @@ export async function runManageMissions(
                 const budget: Record<string, number> = {};
                 if (typeof args.max_turns === 'number') budget.maxTurns = args.max_turns;
                 if (typeof args.max_active_wall_minutes === 'number') budget.maxActiveWallMinutes = args.max_active_wall_minutes;
+                const personaName = normalizeOptionalPersonaText(args.agent_name, 32);
+                const personaRole = normalizeOptionalPersonaText(args.agent_role, 24);
+                const personaFields: Record<string, unknown> = {
+                    ...(personaName !== undefined ? { agentName: personaName } : {}),
+                    ...(personaRole !== undefined ? { agentRole: personaRole } : {}),
+                    ...(args.agent_icon !== undefined ? { agentIcon: args.agent_icon } : {}),
+                };
                 if (mode === 'current_session') {
                     const targetSessionId = args.session_id?.trim() || port.sessionId?.trim();
                     const body: Record<string, unknown> = {
                         title: args.title.trim(),
                         goal: args.goal.trim(),
+                        ...personaFields,
                         ...(targetSessionId ? { sessionId: targetSessionId } : {}),
                         ...(port.machineId?.() ? { machineId: port.machineId() } : {}),
                         ...(args.autonomy_level ? { autonomyLevel: args.autonomy_level } : {}),
@@ -2597,6 +2629,7 @@ export async function runManageMissions(
                 const body: Record<string, unknown> = {
                     title: args.title.trim(),
                     goal: args.goal.trim(),
+                    ...personaFields,
                     workspaceMode: 'isolated_worktree',
                     ...(port.machineId?.() ? { machineId: port.machineId() } : {}),
                     ...(args.autonomy_level ? { autonomyLevel: args.autonomy_level } : {}),

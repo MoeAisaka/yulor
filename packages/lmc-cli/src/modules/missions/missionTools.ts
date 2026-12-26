@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { scrubMissionDisplayText } from 'lmc-wire';
+import { AgentPersonaIconSchema, sanitizeAgentPersonaText, scrubMissionDisplayText, type AgentPersonaIcon } from 'lmc-wire';
 
 export interface MissionToolPort {
     /** Returns the bound missionId if this session is running an Autopilot Mission, else null. */
@@ -19,6 +19,9 @@ export interface MissionToolPort {
     proposeAutopilot?: (input: {
         title: string;
         goal: string;
+        agentName?: string | null;
+        agentRole?: string | null;
+        agentIcon?: AgentPersonaIcon | null;
         autonomyLevel?: 'conservative' | 'balanced';
         maxTurns?: number;
         maxActiveWallMinutes?: number;
@@ -37,6 +40,9 @@ export const PROPOSE_AUTOPILOT_TOOL = {
         max_turns: z.number().int().min(1).max(500).optional().describe('Optional maximum turn budget (default 40).'),
         max_active_wall_minutes: z.number().int().min(5).max(1440).optional().describe('Optional maximum active minutes budget (default 180).'),
         require_cross_model_review: z.boolean().optional().describe('Whether to require independent cross-model review before completion.'),
+        agent_name: z.string().max(32).nullable().optional().describe('Optional cyber-employee display name for this Autopilot run (e.g. "回归值守员").'),
+        agent_role: z.string().max(24).nullable().optional().describe('Optional concise cyber-employee role tag (e.g. "研发值守", "发布守卫", "数据哨兵").'),
+        agent_icon: AgentPersonaIconSchema.nullable().optional().describe('Optional cyber-employee icon preset (analytics, shield, code, document, radar, sparkles, rocket, megaphone, layers, pulse).'),
     },
 };
 
@@ -121,6 +127,9 @@ export async function handleProposeAutopilot(
     args: {
         title: string;
         goal: string;
+        agent_name?: string | null;
+        agent_role?: string | null;
+        agent_icon?: AgentPersonaIcon | null;
         autonomy_level?: 'conservative' | 'balanced';
         max_turns?: number;
         max_active_wall_minutes?: number;
@@ -137,9 +146,18 @@ export async function handleProposeAutopilot(
             }),
         };
     }
+    const cleanAgentName = args.agent_name === null
+        ? null
+        : (typeof args.agent_name === 'string' ? (sanitizeAgentPersonaText(args.agent_name, 32) ?? null) : undefined);
+    const cleanAgentRole = args.agent_role === null
+        ? null
+        : (typeof args.agent_role === 'string' ? (sanitizeAgentPersonaText(args.agent_role, 24) ?? null) : undefined);
     const res = await port.proposeAutopilot({
         title: scrubMissionDisplayText(args.title, 160),
         goal: scrubMissionDisplayText(args.goal, 4000),
+        ...(cleanAgentName !== undefined ? { agentName: cleanAgentName } : {}),
+        ...(cleanAgentRole !== undefined ? { agentRole: cleanAgentRole } : {}),
+        ...(args.agent_icon !== undefined ? { agentIcon: args.agent_icon } : {}),
         autonomyLevel: args.autonomy_level,
         maxTurns: args.max_turns,
         maxActiveWallMinutes: args.max_active_wall_minutes,

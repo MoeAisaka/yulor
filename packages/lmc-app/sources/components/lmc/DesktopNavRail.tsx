@@ -14,6 +14,7 @@ import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
 import { isNewTabGesture, NEW_SESSION_PATH, openInNewTab } from '@/utils/lmc/openInNewTab';
 import { openAccountMenu } from './AccountMenu';
+import { AutomationCrewPopover, CREW_POPOVER_REPLACES_TOOLTIP } from './AutomationCrewPopover';
 import { useAutomationAttention } from './automationHub';
 import { useBriefings } from './briefings/briefingsStore';
 import { DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './desktopShell';
@@ -39,7 +40,8 @@ const RailButton = React.memo(function RailButton({ testID, icon, label, tooltip
     testID: string;
     icon: keyof typeof Ionicons.glyphMap;
     label: string;
-    tooltip?: string;
+    /** `null` leaves it out, for a button that shows a card of its own. */
+    tooltip?: string | null;
     active?: boolean;
     onPress: (event?: unknown) => void;
     children?: React.ReactNode;
@@ -52,7 +54,7 @@ const RailButton = React.memo(function RailButton({ testID, icon, label, tooltip
             accessibilityRole="button"
             accessibilityLabel={label}
             accessibilityState={{ selected: active }}
-            tooltip={tooltip ?? label}
+            tooltip={tooltip === null ? undefined : tooltip ?? label}
             tooltipPlacement="right"
             onPress={onPress}
             style={({ pressed }) => ({ width: BUTTON, height: BUTTON, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? accent.bg : 'transparent', opacity: pressed ? 0.6 : 1 })}
@@ -173,11 +175,13 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
                             {unreadIssue ? <NavDot testID="rail-briefings-unread" tone="accent" /> : null}
                         </RailButton>
                     ) : null}
-                    <RailButton testID="rail-automation-button" icon="rocket-outline" label={automation.label} onPress={() => openAutomationHub()}>
-                        {automation.count > 0
-                            ? <NavCountBadge testID="rail-automation-badge" count={automation.count} corner />
-                            : automation.running > 0 ? <NavDot testID="rail-automation-running" tone="success" /> : null}
-                    </RailButton>
+                    <AutomationCrewPopover placement="right" enabled={visible}>
+                        <RailButton testID="rail-automation-button" icon="rocket-outline" label={automation.label} tooltip={CREW_POPOVER_REPLACES_TOOLTIP ? null : undefined} onPress={() => openAutomationHub()}>
+                            {automation.count > 0
+                                ? <NavCountBadge testID="rail-automation-badge" count={automation.count} corner />
+                                : automation.activeCrewCount > 0 ? <NavDot testID="rail-automation-running" tone="success" /> : null}
+                        </RailButton>
+                    </AutomationCrewPopover>
                 </View>
             </View>
             <View

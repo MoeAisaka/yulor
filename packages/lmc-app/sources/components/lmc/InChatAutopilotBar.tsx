@@ -31,6 +31,7 @@ import {
     type InChatSession,
     type MissionErrorKey,
 } from './missionsViewModel';
+import { CrewTagPill } from './CyberEmployeeTagPicker';
 import { MissionBadge, MissionButton, MissionCheckbox, MissionNotice } from './missionUi';
 import { RedGateApprovalCard } from './RedGateApprovalCard';
 
@@ -244,6 +245,7 @@ export function MissionProposalCard({ mission }: { mission: AutopilotMission }) 
                 <Ionicons name="rocket-outline" size={16} color={colors.brandInk} />
                 <MissionBadge tone="accent" label={t('lmc.missions.proposalBadge')} />
                 <MissionBadge testID="mission-proposal-engine" tone="neutral" label={MISSION_ENGINE_LABELS[mission.engine]} />
+                <CrewTagPill item={mission} testID="mission-proposal-crew" compact />
             </View>
             <Text selectable style={{ ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>{mission.title}</Text>
             {expanded ? <ScrollView style={{ maxHeight: Math.round(height * 0.3) }} nestedScrollEnabled>{goal}</ScrollView> : goal}
@@ -295,6 +297,7 @@ export function MissionInlineControls({ mission, onOpenDetails }: { mission: Aut
     };
     return (
         <View testID="inchat-mission-controls" style={{ gap: 6, marginTop: 6 }}>
+            <CrewTagPill item={mission} testID="inchat-mission-crew" compact />
             {hint ? <Text testID="inchat-mission-hint" style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{hint}</Text> : null}
             {error}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>

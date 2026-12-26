@@ -198,4 +198,50 @@ describe('GET /v1/lmc/admin/routines', () => {
             pendingRunAt: 1798200000000,
         });
     });
+
+    it('preserves cyber-employee persona fields and ignores unrecognized future agentIcon values without dropping the routine', () => {
+        const rawJson = JSON.stringify({
+            version: 1,
+            routines: [
+                {
+                    id: 'rt-persona',
+                    title: 'Morning Patrol',
+                    sessionId: 'hub-1',
+                    prompt: 'check',
+                    scheduleKind: 'daily',
+                    timeOfDay: '08:30',
+                    enabled: true,
+                    agentName: '晨间巡检官',
+                    agentRole: '巡检专员',
+                    agentIcon: 'radar',
+                },
+                {
+                    id: 'rt-future-icon',
+                    title: 'Future Icon Routine',
+                    sessionId: 'hub-1',
+                    prompt: 'check',
+                    scheduleKind: 'daily',
+                    timeOfDay: '09:00',
+                    enabled: true,
+                    agentName: '未来专员',
+                    agentRole: '数据哨兵',
+                    agentIcon: 'future_v9_icon',
+                },
+            ],
+        });
+        const parsed = parseStoredRoutinesBuffer(Buffer.from(rawJson, 'utf8'));
+        expect(parsed).toHaveLength(2);
+        expect(parsed[0]).toMatchObject({
+            id: 'rt-persona',
+            agentName: '晨间巡检官',
+            agentRole: '巡检专员',
+            agentIcon: 'radar',
+        });
+        expect(parsed[1]).toMatchObject({
+            id: 'rt-future-icon',
+            agentName: '未来专员',
+            agentRole: '数据哨兵',
+        });
+        expect(parsed[1].agentIcon).toBeUndefined();
+    });
 });

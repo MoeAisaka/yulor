@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { AGENT_PERSONA_ICONS } from 'lmc-wire';
 import { AgentDefaultOverridesSchema } from './agentDefaults';
 import { PersonalizationSchema, migrateLegacyMisansPersonalization, personalizationDefaults } from './personalization';
 import { DEFAULT_USER_MESSAGE_BUBBLE_COLOR } from '../utils/userMessageBubbleColor';
@@ -49,6 +50,10 @@ export const ScheduledRoutineSchema = z.object({
     workerSessionId: z.string().max(128).nullable().optional(),
     lastSummary: z.string().max(300).nullable().optional(),
     pendingRunAt: z.number().nullable().optional(),
+    // The electronic-employee name tag. A value from a newer app must not cost the person the whole list.
+    agentName: z.string().max(32).nullable().optional().catch(undefined),
+    agentRole: z.string().max(24).nullable().optional().catch(undefined),
+    agentIcon: z.enum(AGENT_PERSONA_ICONS).nullable().optional().catch(undefined),
 });
 export type ScheduledRoutine = z.infer<typeof ScheduledRoutineSchema>;
 

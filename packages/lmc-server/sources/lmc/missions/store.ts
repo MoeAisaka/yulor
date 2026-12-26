@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, 
 import { dirname, join } from 'node:path';
 import {
     ACTION_DIGEST_HEX_RE,
+    AgentPersonaIconSchema,
     AutopilotMissionSchema,
     DEFAULT_MISSION_LEASE_TTL_MS,
     MAX_MISSION_HANDOFF_SNAPSHOTS,
@@ -21,6 +22,8 @@ import {
     MissionWorkspaceModeSchema,
     scrubMissionDisplayArgsDetailed,
     scrubMissionDisplayText,
+    sanitizeAgentPersonaText,
+    type AgentPersonaIcon,
     type AutopilotMission,
     type MissionAutonomyLevel,
     type MissionBudget,
@@ -385,6 +388,9 @@ function assertActiveFencingLease(
 export interface CreateMissionDraftInput {
     title: string;
     goal: string;
+    agentName?: string | null;
+    agentRole?: string | null;
+    agentIcon?: AgentPersonaIcon | null;
     autonomyLevel?: MissionAutonomyLevel;
     isolationTier?: MissionIsolationTier;
     engine?: MissionEngine;
@@ -467,6 +473,11 @@ export const missionStore = {
         if (!cleanTitle || !cleanGoal) {
             throw new AccessError(400, 'invalid_input', '任务标题与目标不能为空');
         }
+        const cleanAgentName = sanitizeAgentPersonaText(input.agentName, 32);
+        const cleanAgentRole = sanitizeAgentPersonaText(input.agentRole, 24);
+        const cleanAgentIcon = input.agentIcon
+            ? AgentPersonaIconSchema.parse(input.agentIcon)
+            : undefined;
 
         const cleanSessionId = input.sessionId?.trim().slice(0, 128) || undefined;
         if (workspaceMode === 'current_session' && !cleanSessionId) {
@@ -497,6 +508,9 @@ export const missionStore = {
             accountId,
             title: cleanTitle,
             goal: cleanGoal,
+            ...(cleanAgentName ? { agentName: cleanAgentName } : {}),
+            ...(cleanAgentRole ? { agentRole: cleanAgentRole } : {}),
+            ...(cleanAgentIcon ? { agentIcon: cleanAgentIcon } : {}),
             status: 'draft',
             autonomyLevel,
             isolationTier: initialTier,
@@ -570,6 +584,17 @@ export const missionStore = {
             }
             existing.title = cleanTitle;
             existing.goal = cleanGoal;
+            if (input.agentName !== undefined) {
+                existing.agentName = sanitizeAgentPersonaText(input.agentName, 32);
+            }
+            if (input.agentRole !== undefined) {
+                existing.agentRole = sanitizeAgentPersonaText(input.agentRole, 24);
+            }
+            if (input.agentIcon !== undefined) {
+                existing.agentIcon = input.agentIcon === null
+                    ? undefined
+                    : AgentPersonaIconSchema.parse(input.agentIcon);
+            }
             existing.autonomyLevel = safeAutonomy;
             existing.workspaceMode = 'current_session';
             if (input.engine) existing.engine = MissionEngineSchema.parse(input.engine);
@@ -1100,6 +1125,50 @@ export const missionStore = {
         }
         mission.updatedAt = now;
         appendJournal(mission, { at: now, kind: 'gate_policy_updated', summary: `Gate policy updated: autonomy=${mission.autonomyLevel}` });
+        return commitMissionState(state, missionId);
+    },
+
+    /** Web-only: update or clear optional cyber-employee persona tag (name, role, icon). */
+    updatePersona(
+        accountId: string,
+        missionId: string,
+        patch: { agentName?: string | null; agentRole?: string | null; agentIcon?: AgentPersonaIcon | null },
+        now = Date.now(),
+    ): AutopilotMission {
+        const state = readStateForMutation();
+        const mission = getOwnedMission(state, accountId, missionId);
+        if (mission.status === 'cancelled') {
+            throw new AccessError(409, 'mission_cancelled', '已取消的任务不可修改电子员工标签');
+        }
+        const nextName = patch.agentName !== undefined
+            ? sanitizeAgentPersonaText(patch.agentName, 32)
+            : mission.agentName;
+        const nextRole = patch.agentRole !== undefined
+            ? sanitizeAgentPersonaText(patch.agentRole, 24)
+            : mission.agentRole;
+        const nextIcon = patch.agentIcon !== undefined
+            ? (patch.agentIcon === null ? undefined : AgentPersonaIconSchema.parse(patch.agentIcon))
+            : mission.agentIcon;
+        if (nextName === mission.agentName && nextRole === mission.agentRole && nextIcon === mission.agentIcon) {
+            return mission;
+        }
+        mission.agentName = nextName;
+        mission.agentRole = nextRole;
+        mission.agentIcon = nextIcon;
+        mission.updatedAt = now;
+        const label = [mission.agentRole, mission.agentName].filter(Boolean).join(' · ') || 'cleared';
+        const summary = scrubMissionDisplayText(`Cyber-employee persona updated: ${label}`, 500) || 'persona_updated';
+        const lastEntry = mission.journal[mission.journal.length - 1];
+        if (lastEntry?.kind === 'persona_updated') {
+            lastEntry.at = now;
+            lastEntry.summary = summary;
+        } else {
+            appendJournal(mission, {
+                at: now,
+                kind: 'persona_updated',
+                summary,
+            });
+        }
         return commitMissionState(state, missionId);
     },
 

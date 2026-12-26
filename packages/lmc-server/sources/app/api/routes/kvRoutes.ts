@@ -1,4 +1,5 @@
 import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
+import { AgentPersonaIconSchema } from 'lmc-wire';
 import { z } from "zod";
 import { Fastify } from "../types";
 import { db } from "@/storage/db";
@@ -35,6 +36,9 @@ const AdminRoutineItemSchema = z.object({
     workerSessionId: z.string().max(128).nullable().optional(),
     lastSummary: z.string().max(300).nullable().optional(),
     pendingRunAt: z.number().nullable().optional(),
+    agentName: z.string().max(32).nullable().optional().catch(undefined),
+    agentRole: z.string().max(24).nullable().optional().catch(undefined),
+    agentIcon: AgentPersonaIconSchema.nullable().optional().catch(undefined),
 }).passthrough();
 
 export type AdminRoutineItem = z.infer<typeof AdminRoutineItemSchema>;

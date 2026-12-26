@@ -1285,6 +1285,9 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
             title: 'Nightly cleanup',
             goal: 'Verify logs and run tests',
             max_turns: 20,
+            agent_name: '夜班研发员',
+            agent_role: '研发值守',
+            agent_icon: 'code',
         })).isError).toBe(false);
         expect(calls[1]).toEqual({
             method: 'POST',
@@ -1292,6 +1295,9 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
             body: {
                 title: 'Nightly cleanup',
                 goal: 'Verify logs and run tests',
+                agentName: '夜班研发员',
+                agentRole: '研发值守',
+                agentIcon: 'code',
                 sessionId: 'sess-owner-1',
                 machineId: 'mach-mini',
                 budget: { maxTurns: 20 },
@@ -1321,6 +1327,55 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
         });
         const sharedList = JSON.parse((await runManageMissions(sharedPort, { action: 'list' })).text);
         expect(sharedList.path).toBe('/v1/lmc/missions/by-session/sess-owner-1');
+
+        // manage_routines persists, preserves, updates, and clears cyber-employee persona fields
+        const createdRt = await runManageRoutines(port, {
+            action: 'upsert',
+            id: 'rt-crew-1',
+            title: '晨报汇总',
+            prompt: '汇总昨日指标',
+            schedule_kind: 'daily',
+            time_of_day: '08:30',
+            agent_name: '日报整理员',
+            agent_role: '日报助手',
+            agent_icon: 'document',
+        });
+        expect(createdRt.isError).toBe(false);
+        expect(JSON.parse(createdRt.text).routine).toMatchObject({
+            id: 'rt-crew-1',
+            agentName: '日报整理员',
+            agentRole: '日报助手',
+            agentIcon: 'document',
+        });
+
+        // Partial update without persona args preserves existing persona fields
+        const partialRt = await runManageRoutines(port, {
+            action: 'upsert',
+            id: 'rt-crew-1',
+            last_summary: '昨日数据已推送',
+        });
+        expect(partialRt.isError).toBe(false);
+        expect(JSON.parse(partialRt.text).routine).toMatchObject({
+            agentName: '日报整理员',
+            agentRole: '日报助手',
+            agentIcon: 'document',
+            lastSummary: '昨日数据已推送',
+        });
+
+        // Explicit null / empty string clears persona fields
+        const clearedRt = await runManageRoutines(port, {
+            action: 'upsert',
+            id: 'rt-crew-1',
+            agent_name: '',
+            agent_role: null,
+            agent_icon: null,
+        });
+        expect(clearedRt.isError).toBe(false);
+        expect(JSON.parse(clearedRt.text).routine).toMatchObject({
+            agentName: null,
+            agentRole: null,
+            agentIcon: null,
+        });
     });
 
     it('supports manage_shop_workshop: guide, local PNG validation & upload, shared-root confinement, update, withdraw, admin_list, and group-bot exclusion', async () => {
