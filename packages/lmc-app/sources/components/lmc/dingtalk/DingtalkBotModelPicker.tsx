@@ -20,7 +20,7 @@ const ENGINE_ORDER: DingtalkBotEngine[] = ['agy', 'claude', 'codex'];
 
 /** What the server picks first for each engine when no model is set. */
 const BUILT_IN_DEFAULT: Record<DingtalkBotEngine, string> = {
-    agy: 'Gemini Helium',
+    agy: 'Gemini 4 Neon',
     claude: 'Sonnet 5.6',
     codex: 'GPT-6 Luna',
 };
@@ -29,8 +29,8 @@ const BUILT_IN_DEFAULT: Record<DingtalkBotEngine, string> = {
 function fallbackModels(engine: DingtalkBotEngine): { id: string; name: string }[] {
     if (engine === 'agy') {
         return [
-            { id: 'gemini-helium', name: 'Gemini Helium' },
             { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { id: 'gemini-helium', name: 'Gemini Helium' },
             { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
         ];
     }

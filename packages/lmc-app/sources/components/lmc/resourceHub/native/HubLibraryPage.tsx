@@ -283,7 +283,7 @@ const Row = React.memo(function Row({ item, shape, first, topic, words, current,
                 <Tick testID={`hub-tick-${item.id}`} checked={ticked} label={t('lmc.hub.selectItem', { name: item.name })} onToggle={(range) => onTick(item.id, range)} />
                 <Pressable testID={`hub-row-${item.id}`} accessibilityRole="button" accessibilityLabel={item.name} accessibilityState={{ selected: current }} onPress={() => onShow(item)} {...webData({ lmcHubRow: item.id, lmcHubLifts: 'true' })}
                     style={{ flex: 1, minWidth: 0, minHeight: card ? 56 : 74, borderRadius: 12, paddingVertical: card ? 0 : 9, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                    <View {...webData({ lmcHubLift: 'true' })}><Image source={modelArt(item.type).thumb} resizeMode="contain" accessibilityLabel={item.type} accessibilityIgnoresInvertColors style={{ width: 60, height: 50 }} /></View>
+                    <View {...webData({ lmcHubLift: 'true' })}><Image source={modelArt(item.type).thumb} resizeMode="contain" accessibilityLabel={item.type} accessibilityIgnoresInvertColors style={[{ width: 60, height: 50 }, c.modelImageStyle]} /></View>
                     {table ? cell(item.project, COLUMNS.project) : null}
                     <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
@@ -330,7 +330,7 @@ const Cover = React.memo(function Cover({ item, width, words, current, asking, t
             <Pressable interaction="none" testID={`hub-cover-${item.id}`} accessibilityRole="button" accessibilityLabel={item.name} accessibilityState={{ selected: current }} onPress={() => onShow(item)} onHoverIn={() => setPointed(true)} onHoverOut={() => setPointed(false)} {...webData({ lmcHubRow: item.id, lmcHubLifts: 'true' })} style={{ gap: 10 }}>
                 <View ref={frame} style={{ width: '100%', height: Math.round((art * 11) / 16), borderRadius: 14, overflow: 'hidden', backgroundColor: c.fill }}>
                     <HubMiniature resource={item} rank={pointed ? 1 : 0} delay={pointed ? 120 : 0} cover={(
-                        <View {...webData({ lmcHubLift: 'true' })} style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><Image source={modelArt(item.type).tile} resizeMode="contain" accessibilityIgnoresInvertColors style={{ width: '92%', height: '100%' }} /></View>
+                        <View {...webData({ lmcHubLift: 'true' })} style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><Image source={modelArt(item.type).tile} resizeMode="contain" accessibilityIgnoresInvertColors style={[{ width: '92%', height: '100%' }, c.modelImageStyle]} /></View>
                     )} />
                 </View>
                 <View style={{ paddingHorizontal: 4, gap: 2 }}>

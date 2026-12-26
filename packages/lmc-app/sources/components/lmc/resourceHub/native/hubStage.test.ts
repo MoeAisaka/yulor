@@ -6,7 +6,7 @@ import { join, relative } from 'node:path';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ update: vi.fn(), confirm: vi.fn(), toast: vi.fn(), batch: vi.fn(), undo: vi.fn(), group: vi.fn(), store: {} as any, listeners: new Set<() => void>() }));
+const state = vi.hoisted(() => ({ theme: { dark: false } as any, update: vi.fn(), confirm: vi.fn(), toast: vi.fn(), batch: vi.fn(), undo: vi.fn(), group: vi.fn(), store: {} as any, listeners: new Set<() => void>() }));
 vi.mock('react-native', async () => {
     const R = await import('react');
     const box = ({ children, testID, accessibilityRole, role, accessibilityLabel, style, dataSet, disabled, onPress, pointerEvents, ...rest }: any, ref: any) => R.createElement(onPress ? 'button' : 'div', {
@@ -19,7 +19,17 @@ vi.mock('react-native', async () => {
         TextInput: ({ testID, value, onChangeText, onBlur, onKeyPress, onSubmitEditing }: any) => R.createElement('textarea', { 'data-testid': testID, value: value ?? '', onChange: (event: any) => onChangeText(event.target.value), onBlur, onKeyDown: (event: any) => { onKeyPress?.(event); if (event.key === 'Enter') onSubmitEditing?.(); } }),
     };
 });
-vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false } }) }));
+vi.mock('react-native-unistyles', async () => {
+    const R = await import('react');
+    return {
+        useUnistyles: () => ({
+            theme: R.useSyncExternalStore(
+                (listen) => { state.listeners.add(listen); return () => state.listeners.delete(listen); },
+                () => state.theme,
+            ),
+        }),
+    };
+});
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 vi.mock('@/components/InteractionPressable', async () => ({ InteractionPressable: (await import('react-native')).Pressable }));
 vi.mock('@/components/StyledText', async () => ({ Text: (await import('react-native')).Text }));
@@ -42,10 +52,12 @@ vi.mock('@/sync/apiNativeHub', async () => {
     return { useNativeHubStore: use, updateHubResource: state.update, batchUpdateHub: state.batch, undoHubGroupAccess: state.undo };
 });
 
+import { accentColors } from '@/sync/personalization';
 import { HubBatchBar, HubUndoBanner } from './HubBatchBar';
 import { HubInlineText, saveInline } from './HubInlineText';
-import { HubOpening, Tick } from './HubOpening';
-import { LIME } from './hubTheme';
+import { HubOpening, Marked, Tick } from './HubOpening';
+import { HubWhen } from './HubWhen';
+import { HUB_MODEL_FILTERS } from './hubTheme';
 import { HubTurntable, turnStep } from './HubTurntable.web';
 import { modelOf } from './hubWhiteModels';
 import { useStageKeys } from './useStageKeys';
@@ -61,6 +73,7 @@ const write = (id: string, text: string) => act(() => { const field = get(id) as
 
 beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    state.theme = { dark: false };
     for (const mock of [state.update, state.confirm, state.toast, state.batch, state.undo, state.group]) mock.mockReset();
     state.store = { library: { resources: [entry('a'), entry('b', { canEdit: false })], types: ['Report', 'Tool'], projects: ['Shop', 'App'], canManage: true }, accessUndo: null };
     document.documentElement.dataset.lmcMotion = 'full';
@@ -105,17 +118,21 @@ describe('the turntable', () => {
         await over('mouse');
         expect(fetched.mock.calls).toEqual([['turn/report']]);
         expect(host.querySelector('img')!.getAttribute('src')).toBe('report-dark');
+        expect(host.querySelector('img')!.style.filter).toBe(HUB_MODEL_FILTERS.blue);
+        expect(host.querySelector('canvas')!.style.filter).toBe(HUB_MODEL_FILTERS.blue);
         vi.unstubAllGlobals();
     });
 });
 
 describe('two ways in', () => {
-    it('puts the reading left and the original right, and only the original in lime', async () => {
+    it('puts the reading left and the original right, and follows Yulor global accent', async () => {
         const [ask, open] = [vi.fn(), vi.fn()];
-        const draw = (asking: boolean) => show(React.createElement(HubOpening, { id: 'a', name: 'Review', asking, onAsk: ask, onOpen: open }));
+        const draw = (asking: boolean, onStage = false) => show(React.createElement(HubOpening, { id: 'a', name: 'Review', asking, onStage, onAsk: ask, onOpen: open }));
         draw(false);
         expect([...host.querySelectorAll('button')].map((button) => button.dataset.testid)).toEqual(['hub-ask-a', 'hub-open-a']);
-        expect([...host.querySelectorAll('button')].map((button) => JSON.parse(button.dataset.style!).backgroundColor === LIME)).toEqual([false, true]);
+        expect([...host.querySelectorAll('button')].map((button) => JSON.parse(button.dataset.style!).backgroundColor === accentColors.blue.light)).toEqual([false, true]);
+        draw(false, true);
+        expect(JSON.parse(get('hub-open-a')!.dataset.style!).backgroundColor).toBe(accentColors.blue.dark);
         await press('hub-ask-a');
         await press('hub-open-a');
         expect([ask.mock.calls.length, open.mock.calls.length]).toEqual([1, 1]);
@@ -128,7 +145,60 @@ describe('two ways in', () => {
         show(React.createElement(Tick, { testID: 't', checked: false, label: 'a', onToggle: () => {} }));
         expect([color(), get('t')!.getAttribute('aria-checked')]).toEqual(['transparent', 'false']);
         show(React.createElement(Tick, { testID: 't', checked: true, label: 'a', onToggle: () => {} }));
-        expect([color(), get('t')!.getAttribute('aria-checked')]).toEqual([LIME, 'true']);
+        expect([color(), get('t')!.getAttribute('aria-checked')]).toEqual([accentColors.blue.light, 'true']);
+    });
+
+    it('adapts UI tokens and 3D model filters across all five Yulor accents in light and dark mode with WCAG AA contrast on every surface', () => {
+        const parse = (color: string): [number, number, number, number] => {
+            if (color.startsWith('#')) return [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)).concat(1) as any;
+            const nums = color.match(/[\d.]+/g)!.map(Number);
+            return [nums[0], nums[1], nums[2], nums[3] ?? 1];
+        };
+        const over = (top: string, base: [number, number, number]): [number, number, number] => {
+            const [r, g, b, a] = parse(top);
+            return [r * a + base[0] * (1 - a), g * a + base[1] * (1 - a), b * a + base[2] * (1 - a)];
+        };
+        const lum = (rgb: [number, number, number]) => {
+            const [r, g, b] = rgb.map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const contrast = (a: [number, number, number], b: [number, number, number]) => {
+            const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+            return (hi + 0.05) / (lo + 0.05);
+        };
+        for (const accent of ['blue', 'green', 'purple', 'rose', 'amber'] as const) {
+            for (const dark of [false, true]) {
+                state.theme = { dark, colors: { textLink: accentColors[accent][dark ? 'dark' : 'light'] }, personalization: { accent } };
+                act(() => { state.listeners.forEach((listen) => listen()); });
+                show(React.createElement(
+                    React.Fragment,
+                    null,
+                    React.createElement(HubOpening, { id: 'x', name: 'X', asking: false, onAsk: () => {}, onOpen: () => {} }),
+                    React.createElement(HubOpening, { id: 's', name: 'S', asking: false, onStage: true, onAsk: () => {}, onOpen: () => {} }),
+                    React.createElement(HubWhen, { at: Date.now() }),
+                    React.createElement(Marked, { text: 'Hello Yulor', words: ['yulor'] }),
+                    React.createElement(HubTurntable, { type: 'Report' }),
+                ));
+                const expectedAccent = accentColors[accent][dark ? 'dark' : 'light'];
+                expect(JSON.parse(get('hub-open-x')!.dataset.style!).backgroundColor).toBe(expectedAccent);
+                expect(JSON.parse(get('hub-open-s')!.dataset.style!).backgroundColor).toBe(accentColors[accent].dark);
+                const todayStyle = JSON.parse(get('hub-today')!.dataset.style!);
+                const todayTextStyle = JSON.parse((get('hub-today')!.firstElementChild as HTMLElement).dataset.style!);
+                expect(todayStyle.backgroundColor).toBe(expectedAccent);
+                expect(contrast(over(todayTextStyle.color, [0, 0, 0]), over(todayStyle.backgroundColor, [0, 0, 0])), `today ${accent}/${dark}`).toBeGreaterThanOrEqual(4.5);
+
+                const mark = host.querySelector('mark')!;
+                expect(mark.style.background).toContain('rgba(');
+                const paper: [number, number, number] = dark ? [33, 33, 33] : [255, 255, 255];
+                const selectedRow = dark ? over('rgba(255,255,255,0.055)', paper) : ([243, 243, 241] as [number, number, number]);
+                for (const surface of [paper, selectedRow]) {
+                    const markBg = over(mark.style.background, surface);
+                    const markFg = over(mark.style.color, markBg);
+                    expect(contrast(markFg, markBg), `mark ${accent}/${dark}`).toBeGreaterThanOrEqual(4.5);
+                }
+                expect(host.querySelector('img')!.style.filter).toBe(HUB_MODEL_FILTERS[accent]);
+            }
+        }
     });
 });
 

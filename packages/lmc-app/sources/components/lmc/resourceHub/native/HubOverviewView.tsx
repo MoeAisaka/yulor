@@ -45,7 +45,7 @@ export const HubOverviewView = React.memo(function HubOverviewView({ library, wi
             <Pressable testID={`hub-${place}-${item.id}`} accessibilityRole="button" accessibilityLabel={item.name} onPress={() => onShow(item, list)} style={{ flex: 1, minWidth: 0, borderRadius: 12, paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 {rank ? <Text style={{ width: 16, fontSize: 13, lineHeight: 20, color: c.mute, ...plain, ...digits }}>{rank}</Text> : null}
                 {/* On a phone a ranked name needs the room more. */}
-                {rank && half < 420 ? null : <Image source={modelArt(item.type).thumb} resizeMode="contain" accessibilityIgnoresInvertColors style={{ width: 42, height: 35 }} />}
+                {rank && half < 420 ? null : <Image source={modelArt(item.type).thumb} resizeMode="contain" accessibilityIgnoresInvertColors style={[{ width: 42, height: 35 }, c.modelImageStyle]} />}
                 <View style={{ flex: 1, minWidth: 0 }}>
                     <Text numberOfLines={1} style={{ fontSize: 14, lineHeight: 21, color: c.ink, ...medium }}>{item.name}</Text>
                     <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.mute, ...plain }}>{item.project} · {item.ownerName}</Text>

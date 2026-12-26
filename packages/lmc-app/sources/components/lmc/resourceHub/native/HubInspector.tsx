@@ -18,7 +18,7 @@ import { HubMiniature } from './HubMiniature';
 import { audienceLabels } from './hubModel';
 import { HubChip, HubOpening, HubTool } from './HubOpening';
 import { HubTurntable } from './HubTurntable';
-import { medium, plain, stage } from './hubTheme';
+import { medium, plain, stage, useHubPalette } from './hubTheme';
 import { useStageKeys } from './useStageKeys';
 import { HUB_STUDIO, modelArt } from './hubWhiteModels';
 import { installHubStyle, rectOf, useHubExit, type HubRect } from './hubMotion';
@@ -142,6 +142,7 @@ type Editing = 'type' | 'project' | 'audiences';
 
 /** Two columns of facts. Those that can be changed open their choice underneath. */
 function Specs({ resource, canWrite }: { resource: HubResource; canWrite: boolean }) {
+    const c = useHubPalette();
     const library = useNativeHubStore((state) => state.library);
     const [editing, setEditing] = React.useState<Editing | null>(null);
     const [labels, setLabels] = React.useState(resource.audiences);
@@ -170,7 +171,7 @@ function Specs({ resource, canWrite }: { resource: HubResource; canWrite: boolea
                     const open = canWrite && edit;
                     const content = (
                         <>
-                            {edit === 'type' ? <Image source={modelArt(resource.type).thumb} resizeMode="contain" accessibilityIgnoresInvertColors style={{ width: 34, height: 28 }} /> : null}
+                            {edit === 'type' ? <Image source={modelArt(resource.type).thumb} resizeMode="contain" accessibilityIgnoresInvertColors style={[{ width: 34, height: 28 }, c.modelImageStyle]} /> : null}
                             <View style={{ flex: 1, minWidth: 0 }}>
                                 <Text style={{ fontSize: 12, lineHeight: 18, color: BOARD_SUB, ...plain }}>{label}</Text>
                                 <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 20, color: BOARD_INK, fontVariant: ['tabular-nums'], ...plain }}>{value}</Text>

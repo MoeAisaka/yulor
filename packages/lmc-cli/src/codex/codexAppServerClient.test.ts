@@ -2282,6 +2282,46 @@ describe('working state lifecycle isolation', () => {
         expect(approval.mock.calls[0][0]).toMatchObject({ requiresInput: true, input: { message: 'Which target?', requestedSchema } });
         expect(respond).toHaveBeenCalledWith(42, { action: 'decline', content: null, _meta: null });
     });
+
+    it('pins approvalsReviewer to user for interactive policies and forwards Codex 0.180 MCP task progress', async () => {
+        const { CodexAppServerClient, resolveCodexApprovalsReviewer } = await import('./codexAppServerClient');
+        const { mapCodexMcpMessageToSessionEnvelopes } = await import('./utils/sessionProtocolMapper');
+
+        expect(resolveCodexApprovalsReviewer('untrusted')).toBe('user');
+        expect(resolveCodexApprovalsReviewer('on-request')).toBe('user');
+        expect(resolveCodexApprovalsReviewer('never')).toBeUndefined();
+        expect(resolveCodexApprovalsReviewer('on-request', 'auto_review')).toBe('auto_review');
+
+        const client = new CodexAppServerClient();
+        const internal = client as any;
+        const event = vi.fn();
+        client.setEventHandler(event);
+        internal._threadId = 'main';
+        internal.notificationProtocol = 'legacy';
+
+        // Other thread's progress is ignored
+        internal.handleNotification('item/mcpToolCall/progress', {
+            threadId: 'other', turnId: 't1', itemId: 'item-1', message: 'Should ignore',
+        });
+        expect(event).not.toHaveBeenCalled();
+
+        // Active thread's progress emits even in legacy notification mode
+        internal.handleNotification('item/mcpToolCall/progress', {
+            threadId: 'main', turnId: 't1', itemId: 'item-2', message: '  Step 2/5: scanning   rows  ',
+        });
+        expect(event).toHaveBeenCalledWith({
+            type: 'mcp_tool_call_progress',
+            call_id: 'item-2',
+            callId: 'item-2',
+            turn_id: 't1',
+            turnId: 't1',
+            message: 'Step 2/5: scanning rows',
+        });
+
+        const mapped = mapCodexMcpMessageToSessionEnvelopes(event.mock.calls[0][0], { currentTurnId: 't1' });
+        expect(mapped.envelopes).toHaveLength(1);
+        expect(mapped.envelopes[0].ev).toEqual({ t: 'service', text: 'Step 2/5: scanning rows' });
+    });
     async function activeClient() {
         const { CodexAppServerClient } = await import('./codexAppServerClient');
         const client = new CodexAppServerClient();

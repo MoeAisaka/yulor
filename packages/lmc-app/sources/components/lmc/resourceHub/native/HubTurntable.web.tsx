@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { motionAllowed } from '../../briefings/loungeMotion';
+import { useHubPalette } from './hubTheme';
 import { TURN_STEPS, artUri, modelArt } from './hubWhiteModels';
 
 const MIDDLE = (TURN_STEPS - 1) / 2;
@@ -12,6 +13,7 @@ const FILL = { position: 'absolute', inset: 0, width: '100%', height: '100%', ob
  * comes by. With gentle motion it steps without gliding; with none it stands still.
  */
 export const HubTurntable = React.memo(function HubTurntable({ type }: { type: string }) {
+    const c = useHubPalette();
     const canvas = React.useRef<HTMLCanvasElement>(null);
     const [turning, setTurning] = React.useState(false);
     const art = modelArt(type);
@@ -81,8 +83,8 @@ export const HubTurntable = React.memo(function HubTurntable({ type }: { type: s
     const leave = () => { if (turning) { own.current.goal = MIDDLE; run(); } };
     return (
         <div data-testid="hub-turntable" data-turning={turning} onPointerMove={move} onPointerLeave={leave} style={{ position: 'absolute', inset: 0 }}>
-            <img key={artUri(art.dark)} data-lmc-hub-light="true" src={artUri(art.dark) ?? undefined} alt="" draggable={false} style={{ ...FILL, visibility: turning ? 'hidden' : 'visible' }} />
-            <canvas ref={canvas} aria-hidden="true" style={{ ...FILL, visibility: turning ? 'visible' : 'hidden' }} />
+            <img key={artUri(art.dark)} data-lmc-hub-light="true" src={artUri(art.dark) ?? undefined} alt="" draggable={false} style={{ ...FILL, filter: c.modelFilter, visibility: turning ? 'hidden' : 'visible' }} />
+            <canvas ref={canvas} aria-hidden="true" style={{ ...FILL, filter: c.modelFilter, visibility: turning ? 'visible' : 'hidden' }} />
         </div>
     );
 });

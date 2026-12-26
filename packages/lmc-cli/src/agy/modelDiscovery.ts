@@ -13,7 +13,10 @@ export function defaultAgyModelEffort(
     model: { id: string; efforts?: readonly string[]; defaultEffort?: string } | undefined,
 ): string | undefined {
     if (!model) return undefined;
-    if (isGemini4ModelId(model.id) && model.efforts?.includes('high')) return 'high';
+    if (isGemini4ModelId(model.id)) {
+        if (model.efforts?.includes('medium')) return 'medium';
+        if (model.efforts?.includes('high')) return 'high';
+    }
     return model.defaultEffort && (!model.efforts || model.efforts.includes(model.defaultEffort))
         ? model.defaultEffort
         : model.efforts?.[0];
@@ -34,7 +37,9 @@ export function parseAgyModels(output: string): DiscoveredModel[] {
             const efforts = [...(previous?.efforts ?? []), effort!];
             const firstEffort = previous?.defaultEffort ?? effort!;
             models.set(key, { id: key, name: match![1], efforts,
-                defaultEffort: isGemini4ModelId(key) && efforts.includes('high') ? 'high' : firstEffort,
+                defaultEffort: isGemini4ModelId(key)
+                    ? (efforts.includes('medium') ? 'medium' : (efforts.includes('high') ? 'high' : firstEffort))
+                    : firstEffort,
                 effortModels: { ...previous?.effortModels, [effort!]: id },
                 aliases: [...(previous?.aliases ?? []), id] });
         } else models.set(key, { id, name, efforts: [] });

@@ -22,6 +22,7 @@ export type NewConversationParams = {
     profile: string | null;
     cwd: string | null;
     approvalPolicy: ApprovalPolicy | null;
+    approvalsReviewer?: ApprovalsReviewer | null;
     sandbox: SandboxMode | null;
     config: Record<string, unknown> | null;
     baseInstructions: string | null;
@@ -52,6 +53,7 @@ export type ResumeConversationParams = {
     modelProvider: string | null;
     cwd: string | null;
     approvalPolicy: ApprovalPolicy | null;
+    approvalsReviewer?: ApprovalsReviewer | null;
     sandbox: SandboxMode | null;
     config: Record<string, unknown> | null;
     baseInstructions: string | null;
@@ -158,6 +160,7 @@ export type ForkConversationParams = {
     modelProvider?: string | null;
     cwd?: string | null;
     approvalPolicy?: ApprovalPolicy | null;
+    approvalsReviewer?: ApprovalsReviewer | null;
     sandbox?: SandboxMode | null;
     config?: Record<string, unknown> | null;
     baseInstructions?: string | null;
@@ -266,6 +269,7 @@ export type ReviewDecision =
 // --- Shared enums ---
 
 export type ApprovalPolicy = "untrusted" | "on-failure" | "on-request" | "never";
+export type ApprovalsReviewer = "user" | "auto_review" | "guardian_subagent";
 export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 // Mirrors codex-rs `protocol/src/openai_models.rs` ReasoningEffort. `max` and
 // `ultra` are on the wire and in the model registry — gpt-5.6 sol/terra list

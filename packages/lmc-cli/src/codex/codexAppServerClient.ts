@@ -53,6 +53,7 @@ import type {
     JsonRpcRequest,
     JsonRpcResponse,
     ApprovalPolicy,
+    ApprovalsReviewer,
     SandboxMode,
     InputItem,
     ReasoningEffort,
@@ -74,6 +75,23 @@ type PendingRequest = {
 type AbortResult = { hadActiveTurn: boolean; aborted: boolean; forcedRestart: boolean; resumedThread: boolean };
 
 type LegacyPatchChanges = Record<string, Record<string, unknown>>;
+
+/**
+ * Codex 0.180.0 defaults eligible `workspace-write` sessions to `auto_review`
+ * (an autonomous subagent reviewer) when `approvalsReviewer` is omitted. Pin
+ * interactive approval policies (`untrusted` / `on-request`) to `'user'` so
+ * human/specialist approval prompts always route through Yulor's approval gate.
+ */
+export function resolveCodexApprovalsReviewer(
+    approvalPolicy?: ApprovalPolicy | null,
+    explicit?: ApprovalsReviewer | null,
+): ApprovalsReviewer | undefined {
+    if (explicit) return explicit;
+    if (approvalPolicy === 'untrusted' || approvalPolicy === 'on-request') {
+        return 'user';
+    }
+    return undefined;
+}
 
 export type ApprovalHandler = (params: {
     type: 'exec' | 'patch' | 'mcp';
@@ -251,6 +269,7 @@ export class CodexAppServerClient {
         model?: string;
         cwd?: string;
         approvalPolicy?: ApprovalPolicy;
+        approvalsReviewer?: ApprovalsReviewer;
         sandbox?: SandboxMode;
         mcpServers?: Record<string, unknown>;
     } | null = null;
@@ -1030,6 +1049,7 @@ export class CodexAppServerClient {
         model?: string;
         cwd?: string;
         approvalPolicy?: ApprovalPolicy;
+        approvalsReviewer?: ApprovalsReviewer;
         sandbox?: SandboxMode;
         mcpServers?: Record<string, unknown>;
     }): void {
@@ -1037,6 +1057,7 @@ export class CodexAppServerClient {
             model: opts.model,
             cwd: opts.cwd,
             approvalPolicy: opts.approvalPolicy,
+            approvalsReviewer: opts.approvalsReviewer,
             sandbox: opts.sandbox,
             mcpServers: opts.mcpServers,
         };
@@ -1048,15 +1069,18 @@ export class CodexAppServerClient {
         model?: string;
         cwd?: string;
         approvalPolicy?: ApprovalPolicy;
+        approvalsReviewer?: ApprovalsReviewer;
         sandbox?: SandboxMode;
         mcpServers?: Record<string, unknown>;
     }): Promise<{ threadId: string; model: string }> {
+        const approvalsReviewer = resolveCodexApprovalsReviewer(opts.approvalPolicy, opts.approvalsReviewer);
         const params: NewConversationParams = {
             model: opts.model ?? null,
             modelProvider: null,
             profile: null,
             cwd: opts.cwd ?? process.cwd(),
             approvalPolicy: opts.approvalPolicy ?? null,
+            ...(approvalsReviewer ? { approvalsReviewer } : {}),
             sandbox: opts.sandbox ?? null,
             config: this.buildThreadConfig(opts.mcpServers),
             baseInstructions: null,
@@ -1082,6 +1106,7 @@ export class CodexAppServerClient {
         model?: string;
         cwd?: string;
         approvalPolicy?: ApprovalPolicy;
+        approvalsReviewer?: ApprovalsReviewer;
         sandbox?: SandboxMode;
         mcpServers?: Record<string, unknown>;
     }): Promise<{ threadId: string; model: string }> {
@@ -1091,12 +1116,15 @@ export class CodexAppServerClient {
         }
 
         const defaults = this.threadDefaults ?? {};
+        const approvalPolicy = opts?.approvalPolicy ?? defaults.approvalPolicy ?? null;
+        const approvalsReviewer = resolveCodexApprovalsReviewer(approvalPolicy, opts?.approvalsReviewer ?? defaults.approvalsReviewer);
         const params: ResumeConversationParams = {
             threadId,
             model: opts?.model ?? defaults.model ?? null,
             modelProvider: null,
             cwd: opts?.cwd ?? defaults.cwd ?? process.cwd(),
-            approvalPolicy: opts?.approvalPolicy ?? defaults.approvalPolicy ?? null,
+            approvalPolicy,
+            ...(approvalsReviewer ? { approvalsReviewer } : {}),
             sandbox: opts?.sandbox ?? defaults.sandbox ?? null,
             config: this.buildThreadConfig(opts?.mcpServers ?? defaults.mcpServers),
             baseInstructions: null,
@@ -1116,6 +1144,7 @@ export class CodexAppServerClient {
             model: opts?.model ?? defaults.model,
             cwd: opts?.cwd ?? defaults.cwd,
             approvalPolicy: opts?.approvalPolicy ?? defaults.approvalPolicy,
+            approvalsReviewer: opts?.approvalsReviewer ?? defaults.approvalsReviewer,
             sandbox: opts?.sandbox ?? defaults.sandbox,
             mcpServers: opts?.mcpServers ?? defaults.mcpServers,
         });
@@ -1128,16 +1157,20 @@ export class CodexAppServerClient {
         model?: string;
         cwd?: string;
         approvalPolicy?: ApprovalPolicy;
+        approvalsReviewer?: ApprovalsReviewer;
         sandbox?: SandboxMode;
         mcpServers?: Record<string, unknown>;
     }): Promise<{ threadId: string; model: string; thread: Thread }> {
         const defaults = this.threadDefaults ?? {};
+        const approvalPolicy = opts.approvalPolicy ?? defaults.approvalPolicy ?? null;
+        const approvalsReviewer = resolveCodexApprovalsReviewer(approvalPolicy, opts.approvalsReviewer ?? defaults.approvalsReviewer);
         const params: ForkConversationParams = {
             threadId: opts.threadId,
             model: opts.model ?? defaults.model ?? null,
             modelProvider: null,
             cwd: opts.cwd ?? defaults.cwd ?? process.cwd(),
-            approvalPolicy: opts.approvalPolicy ?? defaults.approvalPolicy ?? null,
+            approvalPolicy,
+            ...(approvalsReviewer ? { approvalsReviewer } : {}),
             sandbox: opts.sandbox ?? defaults.sandbox ?? null,
             config: this.buildThreadConfig(opts.mcpServers ?? defaults.mcpServers),
             baseInstructions: null,
@@ -1153,6 +1186,7 @@ export class CodexAppServerClient {
             model: opts.model ?? defaults.model,
             cwd: opts.cwd ?? defaults.cwd,
             approvalPolicy: opts.approvalPolicy ?? defaults.approvalPolicy,
+            approvalsReviewer: opts.approvalsReviewer ?? defaults.approvalsReviewer,
             sandbox: opts.sandbox ?? defaults.sandbox,
             mcpServers: opts.mcpServers ?? defaults.mcpServers,
         });
@@ -1385,6 +1419,7 @@ export class CodexAppServerClient {
         model?: string;
         cwd?: string;
         approvalPolicy?: ApprovalPolicy;
+        approvalsReviewer?: ApprovalsReviewer;
         sandbox?: SandboxMode;
         effort?: ReasoningEffort;
         serviceTier?: CodexServiceTier;
@@ -1410,6 +1445,8 @@ export class CodexAppServerClient {
         };
         if (opts?.cwd) params.cwd = opts.cwd;
         if (opts?.approvalPolicy) params.approvalPolicy = opts.approvalPolicy;
+        const approvalsReviewer = resolveCodexApprovalsReviewer(opts?.approvalPolicy, opts?.approvalsReviewer);
+        if (approvalsReviewer) params.approvalsReviewer = approvalsReviewer;
         if (opts?.model) params.model = opts.model;
         if (opts?.effort) params.effort = opts.effort;
         const effectiveServiceTier = validateCodexServiceTier(opts?.serviceTier);
@@ -1451,6 +1488,7 @@ export class CodexAppServerClient {
         model?: string;
         cwd?: string;
         approvalPolicy?: ApprovalPolicy;
+        approvalsReviewer?: ApprovalsReviewer;
         sandbox?: SandboxMode;
         effort?: ReasoningEffort;
         serviceTier?: CodexServiceTier;
@@ -1906,6 +1944,25 @@ export class CodexAppServerClient {
             || method === 'thread/status/changed';
         const threadId = params?.threadId ?? params?.thread_id;
         if (lifecycle && this._threadId && threadId && threadId !== this._threadId) return;
+
+        // Codex 0.180+ emits v2 item/mcpToolCall/progress for long-running MCP
+        // tasks regardless of whether legacy codex/event notifications are active.
+        if (method === 'item/mcpToolCall/progress') {
+            if (this._threadId && threadId && threadId !== this._threadId) return;
+            const rawMessage = typeof params?.message === 'string' ? params.message.replace(/\s+/g, ' ').trim() : '';
+            if (rawMessage.length > 0) {
+                const itemId = stringOrNull(params?.itemId ?? params?.item_id) ?? '';
+                const turnId = stringOrNull(params?.turnId ?? params?.turn_id);
+                this.eventHandler?.({
+                    type: 'mcp_tool_call_progress',
+                    call_id: itemId,
+                    callId: itemId,
+                    ...(turnId ? { turn_id: turnId, turnId } : {}),
+                    message: rawMessage.slice(0, 240),
+                });
+            }
+            return;
+        }
 
         // codex/event notifications: either `codex/event` or `codex/event/<type>`
         if (method === 'codex/event' || method.startsWith('codex/event/')) {

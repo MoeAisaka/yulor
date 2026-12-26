@@ -41,8 +41,8 @@ function render(props: { engine?: 'auto' | 'agy' | 'claude' | 'codex'; model?: s
 describe('DingtalkBotModelPicker', () => {
     it('names the built-in default and offers every engine while the engine is automatic', () => {
         const view = render({});
-        expect(view.text()).toContain('自动默认 (Antigravity · Gemini Helium)');
-        for (const id of ['gemini-helium', 'claude-sonnet-5-6', 'gpt-6-luna']) expect(view.find(`bot-model-option-${id}`), id).toHaveLength(1);
+        expect(view.text()).toContain('自动默认 (Antigravity · Gemini 4 Neon)');
+        for (const id of ['gemini-4-neon', 'gemini-helium', 'claude-sonnet-5-6', 'gpt-6-luna']) expect(view.find(`bot-model-option-${id}`), id).toHaveLength(1);
         expect(view.find('bot-model-auto')[0].props.accessibilityState.checked).toBe(true);
         expect(view.find('bot-model')).toHaveLength(0);
     });

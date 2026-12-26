@@ -32,12 +32,16 @@ export function claudeFindLastSession(workingDirectory: string): string | null {
                 }
 
                 // Check if this is a valid session (has messages with uuid field)
-                if (claudeCheckSession(sessionId, workingDirectory)) {
-                    return {
-                        name: f,
-                        sessionId: sessionId,
-                        mtime: statSync(join(projectDir, f)).mtime.getTime()
-                    };
+                try {
+                    if (claudeCheckSession(sessionId, workingDirectory)) {
+                        return {
+                            name: f,
+                            sessionId: sessionId,
+                            mtime: statSync(join(projectDir, f)).mtime.getTime()
+                        };
+                    }
+                } catch (e) {
+                    logger.debug(`[claudeFindLastSession] Skipping unreadable session ${sessionId}:`, e);
                 }
                 return null;
             })

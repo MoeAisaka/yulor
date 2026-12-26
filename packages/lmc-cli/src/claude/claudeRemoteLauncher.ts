@@ -97,8 +97,21 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     let exitReason: 'switch' | 'exit' | null = null;
     let abortController: AbortController | null = null;
     let abortFuture: Future<void> | null = null;
+    let launchBackoffTimer: ReturnType<typeof setTimeout> | null = null;
+    let wakeLaunchBackoff: (() => void) | null = null;
+
+    function cancelLaunchBackoff() {
+        if (launchBackoffTimer) {
+            clearTimeout(launchBackoffTimer);
+            launchBackoffTimer = null;
+        }
+        const wake = wakeLaunchBackoff;
+        wakeLaunchBackoff = null;
+        wake?.();
+    }
 
     async function abort() {
+        cancelLaunchBackoff();
         if (abortController && !abortController.signal.aborted) {
             abortController.abort();
         }
@@ -230,7 +243,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             const result = await prepareDaemonSessionRefresh(session.client.sessionId, process.pid, { receiveSeq, ...settings });
             if (result.error) throw new Error(result.error);
         },
-        exit: async () => { session.client.markRelaunching(); exitReason = 'exit'; abortController?.abort(); },
+        exit: async () => { session.client.markRelaunching(); exitReason = 'exit'; cancelLaunchBackoff(); abortController?.abort(); },
         state: async (state, error, kind) => {
             // The switch is off: drop the briefing rather than leave it for
             // whatever relaunches this session next.
@@ -574,6 +587,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         // actually changes (e.g., new session started or /clear command used).
         // See: https://github.com/anthropics/happy-cli/issues/143
         let previousSessionId: string | null = null;
+        let consecutiveLaunchErrors = 0;
         while (!exitReason) {
             logger.debug('[remote]: launch');
             messageBuffer.addMessage('═'.repeat(40), 'status');
@@ -760,6 +774,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         session.clearSessionId();
                     },
                     onReady: async (outcome = 'completed') => {
+                        consecutiveLaunchErrors = 0;
                         const turnClean = outcome === 'completed' && !lastTurnHadFailure;
                         lastTurnHadFailure = false;
                         session.client.closeClaudeSessionTurn('completed');
@@ -799,6 +814,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 
                 // Consume one-time Claude flags after spawn
                 session.consumeOneTimeFlags();
+                consecutiveLaunchErrors = 0;
                 
                 if (!exitReason && abortController.signal.aborted) {
                     session.client.closeClaudeSessionTurn('cancelled');
@@ -818,13 +834,30 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 // as "Process exited unexpectedly". Stop, 打断 and promote all
                 // land here; it is a cancelled turn, not a failure.
                 if (!exitReason && abortController?.signal.aborted) {
+                    consecutiveLaunchErrors = 0;
                     session.client.closeClaudeSessionTurn('cancelled');
                     session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
                     continue;
                 }
                 if (!exitReason) {
+                    consecutiveLaunchErrors += 1;
+                    const backoffMs = Math.min(15_000, 500 * (2 ** Math.min(consecutiveLaunchErrors - 1, 5)));
                     session.client.closeClaudeSessionTurn('failed');
                     session.client.sendSessionEvent({ type: 'message', message: launchFailureMessage(e) });
+                    logger.debug(`[remote]: backing off ${backoffMs}ms after launch error #${consecutiveLaunchErrors}`);
+                    await new Promise<void>((resolve) => {
+                        if (exitReason) {
+                            resolve();
+                            return;
+                        }
+                        wakeLaunchBackoff = resolve;
+                        launchBackoffTimer = setTimeout(() => {
+                            launchBackoffTimer = null;
+                            wakeLaunchBackoff = null;
+                            resolve();
+                        }, backoffMs);
+                        launchBackoffTimer.unref?.();
+                    });
                     continue;
                 }
             } finally {

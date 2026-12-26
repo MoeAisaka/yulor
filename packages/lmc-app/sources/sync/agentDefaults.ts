@@ -77,6 +77,25 @@ export function catalogDefaultModelKey(catalog: EngineModelCatalog | null | unde
         ?? models.find(model => model.id === 'default' || model.aliases?.includes('default')))?.id ?? null;
 }
 
+const DEFAULT_AGY_PREFERRED_MODEL = 'gemini-4-neon';
+
+function resolveAgyCatalogDefaults(
+    catalog: EngineModelCatalog | null | undefined,
+): { modelMode: string; effortLevel: string | null } | null {
+    if (!catalog || catalog.stale || !catalog.models.length) return null;
+    const neon = catalog.models.find(
+        (model) => model.id === DEFAULT_AGY_PREFERRED_MODEL || model.aliases?.includes(DEFAULT_AGY_PREFERRED_MODEL),
+    );
+    // Keep engine-wide effortLevel null so non-Gemini-4 models (e.g. Helium /
+    // Claude) still fall back to their own catalog default effort; Gemini 4
+    // families resolve to 'medium' via resolveAgyCatalogDefaultEffort.
+    if (neon) {
+        return { modelMode: neon.id, effortLevel: null };
+    }
+    const fallback = catalogDefaultModelKey(catalog);
+    return fallback ? { modelMode: fallback, effortLevel: null } : null;
+}
+
 export function getCodeAgentDefaults(
     flavor: string | null | undefined,
     cliVersion?: string | null,
@@ -85,6 +104,12 @@ export function getCodeAgentDefaults(
     const key = normalizeAgentKey(flavor);
     const defaults = codeAgentDefaults[key];
     const permissionMode = resolveCodeDefaultPermissionMode(defaults.permissionMode, cliVersion);
+    if (key === 'agy') {
+        const agyCatalogDefaults = resolveAgyCatalogDefaults(catalogs?.agy);
+        if (agyCatalogDefaults) {
+            return { permissionMode, ...agyCatalogDefaults };
+        }
+    }
     // An older engine may not know the fallback model at all; its catalog's
     // own default is the one it can certainly run.
     const modelMode = (key === 'claude' || key === 'codex' ? catalogDefaultModelKey(catalogs?.[key]) : null) ?? defaults.modelMode;

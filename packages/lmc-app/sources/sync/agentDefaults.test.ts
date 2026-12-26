@@ -80,4 +80,33 @@ describe('agent defaults', () => {
         expect(resolveAgentDefaultConfig({}, 'openclaw', '1.0.0').permissionMode).toBe('default');
         expect(resolveAgentDefaultConfig({}, 'agy', '1.0.0').permissionMode).toBe('default');
     });
+
+    it('defaults agy to Gemini 4 Neon when advertised in a fresh catalog without pinning effort across other models', () => {
+        const agyCatalog = {
+            agy: {
+                capturedAt: 1,
+                runtimeVersion: '1.5.0',
+                stale: false,
+                models: [
+                    { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['high', 'medium', 'low'], defaultEffort: 'high' },
+                    { id: 'gemini-4-neon', name: 'Gemini Neon', efforts: ['high', 'xhigh', 'medium', 'low'], defaultEffort: 'medium' },
+                ],
+            },
+        };
+        expect(resolveAgentDefaultConfig({}, 'agy', undefined, agyCatalog)).toEqual({
+            permissionMode: 'default',
+            modelMode: 'gemini-4-neon',
+            effortLevel: null,
+        });
+        expect(resolveAgentDefaultConfig({ agy: { effortLevel: 'xhigh' } }, 'agy', undefined, agyCatalog)).toEqual({
+            permissionMode: 'default',
+            modelMode: 'gemini-4-neon',
+            effortLevel: 'xhigh',
+        });
+        expect(resolveAgentDefaultConfig({}, 'agy', undefined, { agy: { ...agyCatalog.agy, stale: true } })).toEqual({
+            permissionMode: 'default',
+            modelMode: 'default',
+            effortLevel: null,
+        });
+    });
 });

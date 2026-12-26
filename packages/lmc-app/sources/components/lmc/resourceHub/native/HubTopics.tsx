@@ -70,7 +70,7 @@ function Topic({ topic, resources, roomy, asking, onAsk, onOpen, onShow }: { top
                     </View>
                     <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: roomy ? 'nowrap' : 'wrap', alignItems: 'center', gap: 4, paddingBottom: roomy ? 0 : 8 }}>
                         <Pressable testID={`hub-topic-show-${resource.id}`} accessibilityRole="button" accessibilityLabel={resource.name} onPress={() => onShow(resource, list)} style={{ flexGrow: 1, flexShrink: 1, flexBasis: roomy ? 240 : 180, minWidth: 0, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                            <Image source={modelArt(resource.type).thumb} resizeMode="contain" accessibilityIgnoresInvertColors style={{ width: 48, height: 40 }} />
+                            <Image source={modelArt(resource.type).thumb} resizeMode="contain" accessibilityIgnoresInvertColors style={[{ width: 48, height: 40 }, c.modelImageStyle]} />
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                                 <Text style={{ flexShrink: 1, fontSize: 15, lineHeight: 23, color: c.ink, ...medium }}>{resource.name}</Text>

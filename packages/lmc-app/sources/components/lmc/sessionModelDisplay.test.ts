@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Session } from '@/sync/storageTypes';
+import { resolveMessageModeMeta } from '@/sync/messageMeta';
+import { getCatalogDefaultEffort } from '@/components/modelModeOptions';
 import { resolveSessionModelDisplay } from './sessionModelDisplay';
 
 const translate = (key: string) => key;
@@ -62,6 +64,63 @@ describe('sidebar model display before any manual selection', () => {
             .toBe(false);
         expect(resolveSessionModelDisplay(session('codex', { fastMode: false }, { fastMode: true }), {}, translate).fastMode)
             .toBe(true);
+    });
+
+    it('keeps displayed agy model and effort aligned with the resolved wire model across default, Helium, and Opus', () => {
+        const machine = {
+            modelDiscovery: true,
+            modelCatalogs: {
+                agy: {
+                    runtimeVersion: '1.6.4',
+                    capturedAt: 1,
+                    stale: false,
+                    models: [
+                        {
+                            id: 'gemini-4-neon', name: 'Gemini Neon', efforts: ['high', 'xhigh', 'medium', 'low'],
+                            aliases: ['gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-medium', 'gemini-4-neon-low'],
+                            defaultEffort: 'medium',
+                            effortModels: { high: 'gemini-4-neon-high', xhigh: 'gemini-4-neon-xhigh', medium: 'gemini-4-neon-medium', low: 'gemini-4-neon-low' },
+                        },
+                        {
+                            id: 'gemini-helium', name: 'Gemini Helium', efforts: ['high', 'xhigh', 'medium', 'low'],
+                            aliases: ['gemini-helium-high', 'gemini-helium-xhigh', 'gemini-helium-medium', 'gemini-helium-low'],
+                            defaultEffort: 'high',
+                            effortModels: { high: 'gemini-helium-high', xhigh: 'gemini-helium-xhigh', medium: 'gemini-helium-medium', low: 'gemini-helium-low' },
+                        },
+                        {
+                            id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'],
+                            aliases: ['claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high'],
+                            defaultEffort: 'low',
+                            effortModels: { low: 'claude-opus-5-5-low', medium: 'claude-opus-5-5-medium', high: 'claude-opus-5-5-high' },
+                        },
+                    ],
+                },
+            },
+        } as any;
+
+        const cases: Array<[string | null, string, string, string]> = [
+            [null, 'Gemini Neon', 'Medium', 'gemini-4-neon-medium'],
+            ['default', 'Gemini Neon', 'Medium', 'gemini-4-neon-medium'],
+            ['gemini-helium', 'Gemini Helium', 'High', 'gemini-helium-high'],
+            ['claude-opus-5-5', 'Claude Opus 5.5', 'Low', 'claude-opus-5-5-low'],
+        ];
+        for (const [modelMode, expectedModelName, expectedEffortName, expectedWire] of cases) {
+            const s = session('agy', { version: '1.2.345' }, { modelMode, effortLevel: null });
+            expect(resolveSessionModelDisplay(s, {}, translate, machine)).toEqual({
+                modelName: expectedModelName,
+                effortName: expectedEffortName,
+                fastMode: false,
+            });
+            expect(resolveMessageModeMeta(s as any, undefined, machine).model).toBe(expectedWire);
+        }
+
+        // Composer effort lookup when session.modelMode is literal 'default' must pass resolved modelKey
+        // ('gemini-4-neon') rather than 'default', so it stays 'medium' instead of falling back to last effort ('xhigh').
+        const metadataWithCatalog = { flavor: 'agy', modelCatalogs: machine.modelCatalogs } as any;
+        const sessionModelMode = 'default';
+        const resolvedModelKey = 'gemini-4-neon';
+        const composerLookupKey = sessionModelMode && sessionModelMode !== 'default' ? sessionModelMode : resolvedModelKey;
+        expect(getCatalogDefaultEffort('agy', composerLookupKey, metadataWithCatalog, null)).toBe('medium');
     });
 
 });

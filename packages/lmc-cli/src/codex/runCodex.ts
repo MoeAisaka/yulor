@@ -698,6 +698,8 @@ export async function runCodex(opts: {
     let codexSubagentTitles = new Map<string, string>();
     let codexCollabReceiverThreadIdsByCall = new Map<string, string[]>();
     let codexCollabToolByCall = new Map<string, string>();
+    const codexMcpProgressGate = new Map<string, { text: string; at: number }>();
+    const CODEX_MCP_PROGRESS_MIN_INTERVAL_MS = 5_000;
     let activeTurnPermissionMode: PermissionMode | undefined = undefined;
     const progress = startSessionProgressMonitor({
         updateAgentState: handler => session.updateAgentState(handler),
@@ -1612,6 +1614,7 @@ export async function runCodex(opts: {
             }
             // Reset diff processor on task end or abort
             diffProcessor.reset();
+            codexMcpProgressGate.clear();
         }
         if (msg.type === 'agent_reasoning_section_break' && !isSubagentScopedEvent) {
             reasoningProcessor.handleSectionBreak();
@@ -1646,6 +1649,24 @@ export async function runCodex(opts: {
         if (msg.type === 'thread_goal_updated' || msg.type === 'thread_goal_cleared') {
             updateCodexGoalState(msg);
         }
+        let suppressMcpProgressEnvelope = false;
+        if (msg.type === 'mcp_tool_call_progress') {
+            const text = typeof (msg as any).message === 'string' ? (msg as any).message.trim() : '';
+            if (text.length > 0) {
+                messageBuffer.addMessage(text, 'status');
+                const key = String((msg as any).callId ?? (msg as any).call_id ?? '');
+                const now = Date.now();
+                const prev = codexMcpProgressGate.get(key);
+                if (prev && (prev.text === text || now - prev.at < CODEX_MCP_PROGRESS_MIN_INTERVAL_MS)) {
+                    suppressMcpProgressEnvelope = true;
+                } else {
+                    if (codexMcpProgressGate.size >= 64) codexMcpProgressGate.clear();
+                    codexMcpProgressGate.set(key, { text, at: now });
+                }
+            } else {
+                suppressMcpProgressEnvelope = true;
+            }
+        }
 
         // Convert events into the unified session-protocol envelope stream.
         // Reasoning deltas are handled by ReasoningProcessor to avoid duplicate text output.
@@ -1657,7 +1678,7 @@ export async function runCodex(opts: {
             || msg.type === 'agent_reasoning'
             || msg.type === 'agent_reasoning_section_break';
         const isForwardableSubagentReasoning = isSubagentScopedEvent && msg.type === 'agent_reasoning';
-        if (msg.type !== 'turn_diff' && (!isReasoningEvent || isForwardableSubagentReasoning)) {
+        if (msg.type !== 'turn_diff' && !suppressMcpProgressEnvelope && (!isReasoningEvent || isForwardableSubagentReasoning)) {
             const mapped = mapCodexMcpMessageToSessionEnvelopes(msg, {
                 currentTurnId,
                 startedSubagents: codexStartedSubagents,

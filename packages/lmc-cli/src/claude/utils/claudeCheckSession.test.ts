@@ -184,5 +184,17 @@ describe('claudeCheckSession', () => {
 
             expect(claudeCheckSession(sessionId, testDir)).toBe(true);
         });
+
+        it('streams across multiple 64KB chunks and handles split UTF-8 lines without reading whole file into one string', () => {
+            const sessionId = '12345678-1234-1234-1234-123456789abd';
+            const sessionFile = join(testDir, `${sessionId}.jsonl`);
+            // Pad >140KB across chunk boundaries with multi-byte Chinese characters
+            const filler = JSON.stringify({ type: 'progress', note: '中文填充'.repeat(800) });
+            const lines = Array.from({ length: 16 }, () => filler);
+            lines.push(JSON.stringify({ uuid: 'chunk-tail-uuid', type: 'assistant' }));
+            writeFileSync(sessionFile, lines.join('\n')); // intentionally no trailing newline
+
+            expect(claudeCheckSession(sessionId, testDir)).toBe(true);
+        });
     });
 });

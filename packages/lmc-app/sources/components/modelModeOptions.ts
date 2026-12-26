@@ -777,7 +777,10 @@ export function resolveAgyCatalogDefaultEffort(
     model: { id: string; efforts?: readonly string[]; defaultEffort?: string } | undefined,
 ): string | undefined {
     if (!model) return undefined;
-    if (isGemini4ModelKey(model.id) && model.efforts?.includes('high')) return 'high';
+    if (isGemini4ModelKey(model.id)) {
+        if (model.efforts?.includes('medium')) return 'medium';
+        if (model.efforts?.includes('high')) return 'high';
+    }
     return model.defaultEffort && (!model.efforts || model.efforts.includes(model.defaultEffort))
         ? model.defaultEffort
         : model.efforts?.[0];

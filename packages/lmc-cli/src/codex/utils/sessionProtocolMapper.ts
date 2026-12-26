@@ -1305,6 +1305,25 @@ export function mapCodexMcpMessageToSessionEnvelopes(message: Record<string, unk
         };
     }
 
+    if (type === 'mcp_tool_call_progress') {
+        const text = pickString(message.message);
+        const envelopes: SessionEnvelope[] = [];
+        if (text) {
+            maybeEmitSubagentStart(subagent, opts, startedSubagents, activeSubagents, subagentTitles, envelopes);
+            envelopes.push(createEnvelope('agent', { t: 'service', text }, opts));
+        }
+        return {
+            currentTurnId: state.currentTurnId,
+            startedSubagents,
+            activeSubagents,
+            providerSubagentToSessionSubagent,
+            subagentTitles,
+            collabReceiverThreadIdsByCall,
+            collabToolByCall,
+            envelopes,
+        };
+    }
+
     return {
         currentTurnId: state.currentTurnId,
         startedSubagents,

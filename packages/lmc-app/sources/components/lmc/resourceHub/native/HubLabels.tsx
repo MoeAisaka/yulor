@@ -4,7 +4,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { t } from '@/text';
 import { webData, webStyle } from '../../briefings/loungeTheme';
-import { ON_LIME, plain, stage, useHubPalette } from './hubTheme';
+import { plain, stage, useHubPalette } from './hubTheme';
 import { HubChip } from './HubOpening';
 import { modelArt } from './hubWhiteModels';
 
@@ -41,8 +41,8 @@ export function HubTypePicker({ types, value, onChange, testID, onStage = false 
                 return (
                     <Pressable key={type} testID={`${testID}-${type}`} accessibilityRole="radio" accessibilityLabel={type} accessibilityState={{ checked: on }} aria-checked={on} onPress={() => onChange(type)} {...webData({ lmcHubLifts: 'true' })}
                         style={{ width: 88, borderRadius: 12, paddingBottom: 6, alignItems: 'center', backgroundColor: on ? (onStage ? stage.ink : c.ink) : onStage ? stage.fill : c.fill }}>
-                        <View {...webData({ lmcHubLift: 'true' })}><Image source={modelArt(type).thumb} resizeMode="contain" accessibilityIgnoresInvertColors style={{ width: 60, height: 50 }} /></View>
-                        <Text numberOfLines={1} style={{ maxWidth: 80, fontSize: 12, lineHeight: 18, color: on ? (onStage ? ON_LIME : c.onInk) : onStage ? stage.ink : c.ink, ...plain }}>{type}</Text>
+                        <View {...webData({ lmcHubLift: 'true' })}><Image source={modelArt(type).thumb} resizeMode="contain" accessibilityIgnoresInvertColors style={[{ width: 60, height: 50 }, c.modelImageStyle]} /></View>
+                        <Text numberOfLines={1} style={{ maxWidth: 80, fontSize: 12, lineHeight: 18, color: on ? (onStage ? stage.onInk : c.onInk) : onStage ? stage.ink : c.ink, ...plain }}>{type}</Text>
                     </Pressable>
                 );
             })}

@@ -107,7 +107,7 @@ export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公
 
 /** Fast, well-mannered models tried in order when the admin has not fixed one. */
 export const BOT_PREFERRED_MODELS: Record<DingtalkBotEngine, readonly string[]> = {
-    agy: ['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon'],
+    agy: ['gemini-4-neon', 'gemini-helium', 'gemini-4-carbon'],
     claude: ['claude-sonnet-5-6', 'claude-fable-5-2', 'claude-haiku-5-5'],
     codex: ['gpt-6-luna'],
 };

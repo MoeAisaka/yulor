@@ -407,15 +407,80 @@ describe('Antigravity native effort variants', () => {
         expect(resolveMessageModeMeta({ ...worker, effortLevel: 'low' }, settings, machine)).toMatchObject({ model: 'gemini-4-argon-low', effort: null });
     });
 
-    it('defaults Gemini 4 family selection to high even when an older catalog listed medium first', () => {
-        const model = { id: 'gemini-4-argon', name: 'Gemini 4 Argon', efforts: ['medium', 'high', 'low'],
-            aliases: ['gemini-4-argon-medium', 'gemini-4-argon-high', 'gemini-4-argon-low'], defaultEffort: 'medium',
+    it('defaults Gemini 4 family selection to medium even when an older catalog listed high first', () => {
+        const model = { id: 'gemini-4-argon', name: 'Gemini 4 Argon', efforts: ['high', 'medium', 'low'],
+            aliases: ['gemini-4-argon-high', 'gemini-4-argon-medium', 'gemini-4-argon-low'], defaultEffort: 'high',
             effortModels: { low: 'gemini-4-argon-low', medium: 'gemini-4-argon-medium', high: 'gemini-4-argon-high' } };
         const machine = { modelDiscovery: true, modelCatalogs: { agy: { ...catalog, models: [model] } } } as any;
         const session = { permissionMode: 'default', modelMode: 'gemini-4-argon', effortLevel: null,
             metadata: { flavor: 'agy', version: '1.2.131' } } as any;
-        expect(resolveMessageModeMeta(session, undefined, machine)).toMatchObject({ model: 'gemini-4-argon-high', effort: null });
-        expect(resolveMessageModeMeta(session, { agentDefaultOverrides: { agy: { effortLevel: 'medium' } } }, machine)).toMatchObject({ model: 'gemini-4-argon-medium', effort: null });
+        expect(resolveMessageModeMeta(session, undefined, machine)).toMatchObject({ model: 'gemini-4-argon-medium', effort: null });
+        expect(resolveMessageModeMeta(session, { agentDefaultOverrides: { agy: { effortLevel: 'high' } } }, machine)).toMatchObject({ model: 'gemini-4-argon-high', effort: null });
+    });
+
+    it('routes unset or default agy sessions to Gemini Neon Medium when advertised, while leaving other models on their own default effort', () => {
+        const neonCatalog = {
+            runtimeVersion: '1.6.4',
+            capturedAt: 1,
+            stale: false,
+            models: [
+                {
+                    id: 'gemini-4-neon', name: 'Gemini Neon', efforts: ['high', 'xhigh', 'medium', 'low'],
+                    aliases: ['gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-medium', 'gemini-4-neon-low'],
+                    defaultEffort: 'medium',
+                    effortModels: { high: 'gemini-4-neon-high', xhigh: 'gemini-4-neon-xhigh', medium: 'gemini-4-neon-medium', low: 'gemini-4-neon-low' },
+                },
+                {
+                    id: 'gemini-helium', name: 'Gemini Helium', efforts: ['high', 'xhigh', 'medium', 'low'],
+                    aliases: ['gemini-helium-high', 'gemini-helium-xhigh', 'gemini-helium-medium', 'gemini-helium-low'],
+                    defaultEffort: 'high',
+                    effortModels: { high: 'gemini-helium-high', xhigh: 'gemini-helium-xhigh', medium: 'gemini-helium-medium', low: 'gemini-helium-low' },
+                },
+                {
+                    id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'],
+                    aliases: ['claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high'],
+                    defaultEffort: 'low',
+                    effortModels: { low: 'claude-opus-5-5-low', medium: 'claude-opus-5-5-medium', high: 'claude-opus-5-5-high' },
+                },
+            ],
+        };
+        const machine = { modelDiscovery: true, modelCatalogs: { agy: neonCatalog } } as any;
+        const base = { permissionMode: 'default', effortLevel: null, metadata: { flavor: 'agy', version: '1.2.345' } };
+
+        expect(resolveMessageModeMeta({ ...base, modelMode: null } as any, undefined, machine))
+            .toMatchObject({ model: 'gemini-4-neon-medium', effort: null });
+        expect(resolveMessageModeMeta({ ...base, modelMode: 'default' } as any, undefined, machine))
+            .toMatchObject({ model: 'gemini-4-neon-medium', effort: null });
+        expect(resolveMessageModeMeta({ ...base, modelMode: 'gemini-helium' } as any, undefined, machine))
+            .toMatchObject({ model: 'gemini-helium-high', effort: null });
+        expect(resolveMessageModeMeta({ ...base, modelMode: 'claude-opus-5-5' } as any, undefined, machine))
+            .toMatchObject({ model: 'claude-opus-5-5-low', effort: null });
+        expect(resolveMessageModeMeta({ ...base, modelMode: null } as any, undefined, { modelDiscovery: true, modelCatalogs: { agy: { ...neonCatalog, stale: true } } } as any))
+            .toEqual({ permissionMode: 'default', effort: null });
+
+        // Restricted member policy excluding Neon: must fall back to Helium's own default effort (High),
+        // not Neon's Medium.
+        const restrictedPolicy = {
+            memberPolicy: {
+                promptReviewLevel: 'strict' as const,
+                updatedAt: null,
+                updatedBy: null,
+                modelPolicy: {
+                    allowedModels: { agy: ['gemini-helium'] },
+                    allowedEffortLevels: [],
+                    allowFastMode: true,
+                    workerOnlyEngines: [],
+                    workerOnlyModels: {},
+                },
+            },
+            accountRole: 'member' as const,
+        };
+        expect(resolveMessageModeMeta({ ...base, modelMode: null } as any, undefined, machine, restrictedPolicy))
+            .toMatchObject({ model: 'gemini-helium-high', effort: null });
+
+        // Stale effort from another engine on an unset/default agy session resolves cleanly to Neon Medium.
+        expect(resolveMessageModeMeta({ ...base, modelMode: 'default', effortLevel: 'max' } as any, undefined, machine))
+            .toMatchObject({ model: 'gemini-4-neon-medium', effort: null });
     });
 });
 

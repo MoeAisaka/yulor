@@ -38,7 +38,7 @@ describe('Antigravity worker model contract', () => {
         expect(configured).toMatchObject({flavor:'agy',modelMode:'claude-opus-5-5',effortLevel:'medium',permissionMode:'yolo'});
         expect(()=>applyWorkerConfig({flavor:'agy'} as any,{permissionMode:'invented'})).toThrow();
     });
-    it('defaults Gemini 4 family selection to high even on older cached catalogs while preserving explicit variants', () => {
+    it('defaults Gemini 4 family selection to medium even on older cached catalogs while preserving explicit variants', () => {
         const staleGeminiCatalog = {
             source: 'native' as const,
             runtimeVersion: '1.4.8',
@@ -46,14 +46,14 @@ describe('Antigravity worker model contract', () => {
             models: [{
                 id: 'gemini-4-argon',
                 name: 'Gemini 4 Argon',
-                efforts: ['medium', 'high', 'low'],
-                defaultEffort: 'medium',
-                effortModels: { medium: 'gemini-4-argon-medium', high: 'gemini-4-argon-high', low: 'gemini-4-argon-low' },
-                aliases: ['gemini-4-argon-medium', 'gemini-4-argon-high', 'gemini-4-argon-low'],
+                efforts: ['high', 'medium', 'low'],
+                defaultEffort: 'high',
+                effortModels: { high: 'gemini-4-argon-high', medium: 'gemini-4-argon-medium', low: 'gemini-4-argon-low' },
+                aliases: ['gemini-4-argon-high', 'gemini-4-argon-medium', 'gemini-4-argon-low'],
             }],
         };
-        expect(resolveAgySelection('gemini-4-argon', undefined, staleGeminiCatalog)).toEqual({ model: 'gemini-4-argon-high', effort: 'high' });
-        expect(resolveAgySelection('gemini-4-argon', 'medium', staleGeminiCatalog)).toEqual({ model: 'gemini-4-argon-medium', effort: 'medium' });
-        expect(resolveAgySelection('gemini-4-argon-medium', undefined, staleGeminiCatalog)).toEqual({ model: 'gemini-4-argon-medium', effort: 'medium' });
+        expect(resolveAgySelection('gemini-4-argon', undefined, staleGeminiCatalog)).toEqual({ model: 'gemini-4-argon-medium', effort: 'medium' });
+        expect(resolveAgySelection('gemini-4-argon', 'high', staleGeminiCatalog)).toEqual({ model: 'gemini-4-argon-high', effort: 'high' });
+        expect(resolveAgySelection('gemini-4-argon-high', undefined, staleGeminiCatalog)).toEqual({ model: 'gemini-4-argon-high', effort: 'high' });
     });
 });

@@ -8,18 +8,18 @@ describe('native Antigravity catalog', () => {
         expect(models[1].efforts).toEqual([]);
         expect(() => parseAgyModels('Sign in required')).toThrow();
     });
-    it('defaults Gemini 4 models to high when high is advertised without inventing unadvertised efforts', () => {
+    it('defaults Gemini 4 models to medium when medium is advertised without inventing unadvertised efforts', () => {
         const models = parseAgyModels([
-            'gemini-4-argon-medium\tGemini 4 Argon (Medium)',
             'gemini-4-argon-high\tGemini 4 Argon (High)',
+            'gemini-4-argon-medium\tGemini 4 Argon (Medium)',
             'gemini-4-argon-low\tGemini 4 Argon (Low)',
             'gemini-4-lite-low\tGemini 4 Lite (Low)',
-            'gemini-4-lite-medium\tGemini 4 Lite (Medium)',
+            'gemini-4-lite-high\tGemini 4 Lite (High)',
             'claude-opus-5-5-low\tClaude Opus 5.5 (Low)',
             'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
         ].join('\n'));
-        expect(models.find(m => m.id === 'gemini-4-argon')).toMatchObject({ defaultEffort: 'high', efforts: ['medium', 'high', 'low'] });
-        expect(models.find(m => m.id === 'gemini-4-lite')).toMatchObject({ defaultEffort: 'low', efforts: ['low', 'medium'] });
+        expect(models.find(m => m.id === 'gemini-4-argon')).toMatchObject({ defaultEffort: 'medium', efforts: ['high', 'medium', 'low'] });
+        expect(models.find(m => m.id === 'gemini-4-lite')).toMatchObject({ defaultEffort: 'high', efforts: ['low', 'high'] });
         expect(models.find(m => m.id === 'claude-opus-5-5')).toMatchObject({ defaultEffort: 'low', efforts: ['low', 'high'] });
     });
 });

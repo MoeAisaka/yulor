@@ -1919,7 +1919,12 @@ export function SessionViewLoaded({
             modelMode ?? modelKey,
         )
     ), [flavor, modelMode, modelKey, catalogMetadata, memberPolicy]);
-    const catalogEffortDefault = getCatalogDefaultEffort(flavor, flavor === 'agy' ? session.modelMode ?? modelKey : modelKey, catalogMetadata, effectiveAgentDefaults.effortLevel);
+    const catalogEffortDefault = getCatalogDefaultEffort(
+        flavor,
+        flavor === 'agy' && session.modelMode && session.modelMode !== 'default' ? session.modelMode : modelKey,
+        catalogMetadata,
+        effectiveAgentDefaults.effortLevel,
+    );
     const effortLevel = React.useMemo<EffortLevel | null>(() => {
         const desired = policySelection.mode.effort ?? (isRig ? null : catalogEffortDefault);
         const policySafeDesired = isEffortAllowedByPolicy(desired, memberPolicy, flavor, modelMode ?? modelKey)

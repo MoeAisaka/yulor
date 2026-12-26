@@ -200,16 +200,16 @@ it('carries a chosen codex model onto a session leaving claude', async()=>{
     expect(setModes).toHaveBeenCalledWith('s',{modelMode:'gpt-6-astra',effortLevel:null});
 });
 
-it('switches to Antigravity Gemini 4 on its high native variant even when an older catalog recorded medium first', async()=>{
+it('switches to Antigravity Gemini 4 on its medium native variant even when an older catalog recorded high first', async()=>{
     (metadata as any).sessionCapabilities={refresh:true,engineHandoff:true,authentication:true,runtimeConfiguration:true};
     (metadata as any).modelCatalogs={agy:{runtimeVersion:'1.4.8',capturedAt:1,models:[{
-        id:'gemini-4-argon',name:'Gemini 4 Argon',efforts:['medium','high','low'],defaultEffort:'medium',
+        id:'gemini-4-argon',name:'Gemini 4 Argon',efforts:['high','medium','low'],defaultEffort:'high',
         effortModels:{medium:'gemini-4-argon-medium',high:'gemini-4-argon-high',low:'gemini-4-argon-low'},
-        aliases:['gemini-4-argon-medium','gemini-4-argon-high','gemini-4-argon-low'],
+        aliases:['gemini-4-argon-high','gemini-4-argon-medium','gemini-4-argon-low'],
     }]}};
     rpc.mockResolvedValue({status:'queued'});
     await switchSessionEngine('s','agy','gemini-4-argon');
-    expect(rpc.mock.calls[0][2]).toMatchObject({engine:'agy',model:'gemini-4-argon-high'});
+    expect(rpc.mock.calls[0][2]).toMatchObject({engine:'agy',model:'gemini-4-argon-medium'});
 });
 
 it('routes shared-device refresh to server runtime refresh and blocks while thinking', async()=>{

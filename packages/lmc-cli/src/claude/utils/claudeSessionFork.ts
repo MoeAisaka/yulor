@@ -14,7 +14,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { copyFile, rename, readFile, unlink } from "node:fs/promises";
+import { access, copyFile, rename, unlink } from "node:fs/promises";
 import { createReadStream, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -182,9 +182,8 @@ export async function listClaudeRewindPoints(
     claudeSessionId: string,
 ): Promise<ClaudeRewindPoint[]> {
     const path = jsonlPath(projectDir, claudeSessionId);
-    let raw: string;
     try {
-        raw = await readFile(path, 'utf-8');
+        await access(path);
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
             throw new ForkSourceMissingError(path);
@@ -193,17 +192,19 @@ export async function listClaudeRewindPoints(
     }
 
     const points: ClaudeRewindPoint[] = [];
-    for (const line of raw.split('\n')) {
-        if (line.length === 0) continue;
+    // Split strictly on '\n' (never readline) because JSON.stringify leaves raw
+    // U+2028 / U+2029 unescaped and Node readline splits lines on those characters.
+    const processLine = (line: string) => {
+        if (line.length === 0) return;
         let parsed: any;
-        try { parsed = JSON.parse(line); } catch { continue; }
-        if (parsed?.type !== 'user') continue;
-        if (parsed.isSidechain) continue;
-        if (typeof parsed.uuid !== 'string' || parsed.uuid.length === 0) continue;
+        try { parsed = JSON.parse(line); } catch { return; }
+        if (parsed?.type !== 'user') return;
+        if (parsed.isSidechain) return;
+        if (typeof parsed.uuid !== 'string' || parsed.uuid.length === 0) return;
         const content = parsed.message?.content;
-        if (typeof content !== 'string') continue;
+        if (typeof content !== 'string') return;
         const trimmed = content.trim();
-        if (trimmed.length === 0) continue;
+        if (trimmed.length === 0) return;
         const timestampRaw = parsed.timestamp;
         const timestamp = typeof timestampRaw === 'string'
             ? Date.parse(timestampRaw)
@@ -213,6 +214,36 @@ export async function listClaudeRewindPoints(
             text: content,
             timestamp: Number.isFinite(timestamp) ? timestamp : Date.now(),
         });
+    };
+
+    const readStream = createReadStream(path, { encoding: 'utf-8' });
+    try {
+        let remainder = '';
+        for await (const chunk of readStream) {
+            const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+            let start = 0;
+            while (start < text.length) {
+                const nl = text.indexOf('\n', start);
+                if (nl === -1) {
+                    remainder += text.slice(start);
+                    break;
+                }
+                const rawLine = remainder + text.slice(start, nl);
+                remainder = '';
+                processLine(rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine);
+                start = nl + 1;
+            }
+        }
+        if (remainder.length > 0) {
+            processLine(remainder.endsWith('\r') ? remainder.slice(0, -1) : remainder);
+        }
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new ForkSourceMissingError(path);
+        }
+        throw error;
+    } finally {
+        readStream.destroy();
     }
 
     return points;

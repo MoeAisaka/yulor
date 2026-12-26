@@ -13,7 +13,7 @@ import { openHubGroupAccess } from './hubDialogs';
 import { HubLabelPicker, HubTypePicker } from './HubLabels';
 import { audienceLabels } from './hubModel';
 import { HubButton, HubChip } from './HubOpening';
-import { LIME, ON_LIME, digits, medium, plain, stage, useHubPalette } from './hubTheme';
+import { digits, medium, plain, stage, useHubPalette } from './hubTheme';
 
 type Field = 'type' | 'project' | 'audiences';
 
@@ -75,8 +75,8 @@ export function HubBatchBar({ chosen, total, library, bottom, onAll, onClear }: 
             ) : null}
             <View testID="hub-batch-bar" role="toolbar" aria-label={t('lmc.hub.batchBar')} {...webData({ lmcHubPanel: 'true' })} style={[{ maxWidth: '100%', borderRadius: 26, backgroundColor: stage.floor, borderWidth: 1, borderColor: stage.line, overflow: 'hidden' }, webStyle({ boxShadow: '0 18px 50px -12px rgba(0,0,0,.5)' })]}>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ height: 52, paddingHorizontal: 6, alignItems: 'center', gap: 2 }}>
-                    <View testID="hub-batch-count" accessibilityLabel={t('lmc.hub.selectedCount', { count: chosen.length })} style={{ height: 40, minWidth: 40, borderRadius: 20, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: LIME }}>
-                        <Text style={{ fontSize: 14, lineHeight: 20, color: ON_LIME, ...medium, ...digits }}>{chosen.length}</Text>
+                    <View testID="hub-batch-count" accessibilityLabel={t('lmc.hub.selectedCount', { count: chosen.length })} style={{ height: 40, minWidth: 40, borderRadius: 20, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: c.stageAccent }}>
+                        <Text style={{ fontSize: 14, lineHeight: 20, color: c.onStageAccent, ...medium, ...digits }}>{chosen.length}</Text>
                     </View>
                     {total > chosen.length ? item('all', 'checkmark-done-outline', t('lmc.hub.selectAll', { count: total }), onAll, undefined, busy) : null}
                     {item('type', 'cube-outline', t('lmc.hub.type'), () => toggle('type'), field === 'type')}

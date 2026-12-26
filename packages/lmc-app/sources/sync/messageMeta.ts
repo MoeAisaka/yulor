@@ -165,6 +165,7 @@ export function resolveMessageModeMeta(
     // Same cross-engine guard as the Codex branch above. Here the fallback may
     // itself be undefined, which is the right answer: send no model at all and
     // let the running engine resolve its own.
+    const effectiveDefaults = resolveAgentDefaultConfig(settings?.agentDefaultOverrides, flavor, cliVersion, session.metadata?.modelCatalogs);
     const pickedModel = session.modelMode ?? agentOverrides.modelMode;
     const nativeAgyModel = flavor === 'agy' && !!findCatalogModel(session.metadata?.modelCatalogs?.agy, pickedModel);
     const foreignModel = !nativeAgyModel && isForeignModelKey(pickedModel, flavor);
@@ -181,9 +182,13 @@ export function resolveMessageModeMeta(
 
     const fastPick = applyPolicy(
         meta,
-        resolveAgentDefaultConfig(settings?.agentDefaultOverrides, flavor, cliVersion, session.metadata?.modelCatalogs),
+        effectiveDefaults,
         session.fastMode !== undefined ? session.fastMode : session.metadata?.fastMode,
     );
+    if (flavor === 'agy' && meta.model == null && effectiveDefaults.modelMode !== 'default') {
+        meta.model = effectiveDefaults.modelMode;
+        meta.effort = getCatalogDefaultEffort(flavor, meta.model, session.metadata, meta.effort);
+    }
     assertModelEffort(flavor, meta.model, meta.effort, session.metadata?.modelCatalogs);
     if (flavor === 'agy') {
         const model = findCatalogModel(session.metadata?.modelCatalogs?.agy, meta.model);
