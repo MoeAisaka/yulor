@@ -216,10 +216,45 @@ export function buildDigitalCrewRoster({ missions, routines, specialists, locked
 }
 
 export const isUntagged = (member: CrewMember): boolean => !member.tagged && member.status !== 'done';
+/** Enabled or at work right now, whether or not it also needs a look. */
+export const isCrewActive = (member: CrewMember): boolean => member.onDuty || member.status === 'working';
 
-export type CrewFilter = 'all' | CrewSource | 'untagged';
-export const matchesCrewFilter = (member: CrewMember, filter: CrewFilter): boolean =>
-    filter === 'all' || (filter === 'untagged' ? isUntagged(member) : member.source === filter);
+/** `untagged` has no button of its own any more; callers that still pass it see everyone. */
+export type CrewFilter = 'all' | 'active' | CrewSource | 'untagged';
+export const CREW_FILTERS = ['all', 'active', 'routine', 'mission', 'specialist'] as const satisfies readonly CrewFilter[];
+export type CrewFilterPill = (typeof CREW_FILTERS)[number];
+export const crewFilterPill = (filter: CrewFilter | undefined): CrewFilterPill => (!filter || filter === 'untagged' ? 'all' : filter);
+export function matchesCrewFilter(member: CrewMember, filter: CrewFilter): boolean {
+    switch (filter) {
+        case 'all': return true;
+        case 'active': return isCrewActive(member);
+        case 'untagged': return isUntagged(member);
+        default: return member.source === filter;
+    }
+}
+
+/** Every word has to turn up somewhere: in the name, the task, the role, the summary or `extra`. */
+export function matchesCrewQuery(member: CrewMember, query: string, extra = ''): boolean {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return true;
+    const text = [member.name, member.title, member.role, member.summary, extra].filter(Boolean).join('\n').toLowerCase();
+    return words.every((word) => text.includes(word));
+}
+
+export interface CrewSections {
+    /** Waits for a person. */
+    attention: CrewMember[];
+    /** On duty or at work. */
+    active: CrewMember[];
+    /** Paused, switched off, never started or finished. */
+    idle: CrewMember[];
+}
+/** Each member lands in exactly one section, and keeps the roster's order inside it. */
+export function partitionCrew(members: readonly CrewMember[]): CrewSections {
+    const sections: CrewSections = { attention: [], active: [], idle: [] };
+    for (const member of members) sections[member.status === 'attention' ? 'attention' : isCrewActive(member) ? 'active' : 'idle'].push(member);
+    return sections;
+}
 
 /** The glance shows who is on duty or needs a look; with nobody there, whoever is on the list. */
 export function selectCrewGlance(members: readonly CrewMember[], limit = 5): CrewMember[] {

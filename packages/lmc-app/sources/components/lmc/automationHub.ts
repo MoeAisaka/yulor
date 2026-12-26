@@ -15,7 +15,36 @@ export type AutomationHubTab = 'crew' | 'missions' | 'specialists' | 'mine' | 'r
 const BUTTON_POLL_MS = 60_000;
 
 export const automationHubTitle = () => (isChineseLanguage(getCurrentLanguage()) ? '自动化中心' : 'Automation');
-export const reviewsTabLabel = () => (isChineseLanguage(getCurrentLanguage()) ? '待审队列' : 'Reviews');
+
+export type AutomationHubGroupKey = 'overview' | 'automations' | 'team';
+export interface AutomationHubGroup { key: AutomationHubGroupKey; tabs: readonly AutomationHubTab[] }
+
+/** What waits for a person, what runs by itself, and what involves other people: three questions, three groups. */
+const HUB_GROUPS: readonly AutomationHubGroup[] = [
+    { key: 'overview', tabs: ['crew', 'reviews'] },
+    { key: 'automations', tabs: ['mine', 'missions', 'specialists'] },
+    { key: 'team', tabs: ['liaison', 'team'] },
+];
+
+/** The groups this account sees; one with nothing in it is left out, heading and all. */
+export function automationHubGroups(access: { canUseTeamLiaison: boolean; canViewTeam: boolean }): AutomationHubGroup[] {
+    const allowed = (tab: AutomationHubTab) => (tab === 'liaison' ? access.canUseTeamLiaison : tab === 'team' ? access.canViewTeam : true);
+    return HUB_GROUPS.map((group) => ({ ...group, tabs: group.tabs.filter(allowed) })).filter((group) => group.tabs.length > 0);
+}
+
+export const automationHubGroupLabel = (key: AutomationHubGroupKey): string =>
+    t(key === 'overview' ? 'lmc.automation.groupOverview' : key === 'automations' ? 'lmc.automation.groupAutomations' : 'lmc.automation.groupTeam');
+
+/** Name, icon and the one line that says what a section is for. */
+export const AUTOMATION_HUB_SECTIONS = {
+    crew: { icon: 'pulse-outline', label: 'lmc.automation.overview', hint: 'lmc.automation.overviewHint' },
+    reviews: { icon: 'checkmark-circle-outline', label: 'lmc.automation.reviews', hint: 'lmc.automation.reviewsHint' },
+    mine: { icon: 'time-outline', label: 'lmc.automation.scheduled', hint: 'lmc.automation.scheduledHint' },
+    missions: { icon: 'rocket-outline', label: 'lmc.automation.autopilot', hint: 'lmc.automation.autopilotHint' },
+    specialists: { icon: 'people-outline', label: 'lmc.specialists.tab', hint: 'lmc.automation.specialistsHint' },
+    liaison: { icon: 'git-network-outline', label: 'lmc.liaison.tab', hint: 'lmc.automation.liaisonHint' },
+    team: { icon: 'layers-outline', label: 'lmc.automation.team', hint: 'lmc.automation.teamHint' },
+} as const satisfies Record<AutomationHubTab, { icon: string; label: string; hint: string }>;
 
 /** Open review items the person may see; those of a locked chat stay out of every count. */
 export function countOpenReviews(items: readonly Pick<ReviewQueueItem, 'status' | 'sessionId'>[], lockedSessionIds: readonly string[]): number {

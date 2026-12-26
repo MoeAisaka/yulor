@@ -1,6 +1,6 @@
-/** "AI Crew": everyone who works unattended, whatever they run on, with the ways to hire one more. */
+/** The hub's landing page: every mission, routine and specialist in one dense list, live ones first. */
 import * as React from 'react';
-import { Platform, ScrollView, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import type { AutopilotMission } from 'lmc-wire';
@@ -13,182 +13,274 @@ import { useSpecialistsStore, type SpecialistRun } from '@/sync/apiSpecialists';
 import type { ScheduledRoutine } from '@/sync/settings';
 import { t } from '@/text';
 import { CrewPresetChips, CrewTagEditor } from './CyberEmployeeTagPicker';
-import { crewScheduleText, crewSourceLabel, crewStatusView } from './crewText';
-import { buildDigitalCrewRoster, matchesCrewFilter, type CrewFilter, type CrewMember, type CrewPersona, type CrewPresetId } from './digitalCrew';
-import { MissionBadge, MissionButton } from './missionUi';
+import { crewDetailLine, crewGlyph, crewScheduleText, crewSourceLabel, crewStatusView } from './crewText';
+import { CREW_FILTERS, buildDigitalCrewRoster, crewFilterPill, matchesCrewFilter, matchesCrewQuery, partitionCrew, type CrewFilter, type CrewFilterPill, type CrewMember, type CrewPersona, type CrewPresetId, type CrewSummary } from './digitalCrew';
 import { openSpecialistDispatch } from './specialists/SpecialistDispatchDialog';
-import { specialistIcon } from './specialists/specialistIcons';
 
-const TWO_COLUMNS_FROM = 760;
-/** Finished work stays one press away instead of filling the page. */
-const DONE_SHOWN = 2;
+/** From here the readout, the filters and the search share one line. */
+const ONE_LINE_BAR_FROM = 1000;
+const SEARCH_WIDTH = 232;
+/** Search, side padding, the divider and the three gaps around it. */
+const BAR_FIXED_WIDTH = SEARCH_WIDTH + 32 + 1 + 36;
+const NARROW_BELOW = 760;
+const isWeb = Platform.OS === 'web';
 
-function Kpi({ testID, label, value, tone }: { testID: string; label: string; value: string; tone?: 'warning' | 'accent' | 'success' }) {
+const filterLabel = (filter: CrewFilterPill) => (filter === 'all' ? t('lmc.specialists.filterAll') : filter === 'active' ? t('lmc.crew.statusOnCall') : crewSourceLabel(filter));
+
+function RowAction({ testID, icon, label, disabled, expanded, onPress }: { testID: string; icon: keyof typeof Ionicons.glyphMap; label: string; disabled?: boolean; expanded?: boolean; onPress: () => void }) {
     const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
     return (
-        <View testID={testID} accessible accessibilityLabel={`${label}: ${value}`} style={{ flexGrow: 1, flexBasis: 120, minWidth: 0, gap: 2, paddingHorizontal: 14, paddingVertical: 10, borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface }}>
-            <Text style={{ ...uiFont.display, color: tone ? uiTones(theme)[tone].fg : theme.colors.text, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>{value}</Text>
-            <Text numberOfLines={1} style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{label}</Text>
-        </View>
+        <Pressable
+            testID={testID}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ disabled, expanded }}
+            aria-expanded={expanded}
+            tooltip={label}
+            disabled={disabled}
+            onPress={onPress}
+            {...touchTarget(30, 2)}
+            style={{ width: 30, height: 30, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', opacity: disabled ? 0.4 : 1, backgroundColor: expanded ? lmcColors(theme).subtle : 'transparent' }}
+        >
+            <Ionicons name={icon} size={16} color={theme.colors.textSecondary} />
+        </Pressable>
     );
 }
 
-function CrewCard({ member, half, now, canTagMission, onOpenSession, onDetails, onTag, onDispatched }: {
+const CrewRow = React.memo(function CrewRow({ member, first, narrow, now, canTagMission, onOpenSession, onDetails, onTag, onDispatched }: {
     member: CrewMember;
-    half: boolean;
+    first: boolean;
+    narrow: boolean;
     now: number;
     canTagMission: boolean;
     onOpenSession: (sessionId: string) => void;
-    onDetails: () => void;
-    onTag: (persona: CrewPersona) => Promise<boolean>;
+    onDetails: (member: CrewMember) => void;
+    onTag: (member: CrewMember, persona: CrewPersona) => Promise<boolean>;
     onDispatched: (run: SpecialistRun) => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const [editing, setEditing] = React.useState(false);
+    const editorRef = React.useRef<View>(null);
+    // Opened on the last row, the form would start below the fold.
+    React.useEffect(() => {
+        if (editing && isWeb) (editorRef.current as unknown as HTMLElement | null)?.scrollIntoView?.({ block: 'nearest' });
+    }, [editing]);
     const status = crewStatusView(member);
     const tone = uiTones(theme)[status.tone];
+    const lit = member.onDuty || member.status === 'attention' || member.status === 'working';
     const canTag = member.source === 'routine' || (member.source === 'mission' && canTagMission);
-    const secondary = { ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() };
-    return (
-        <View testID={`crew-card-${member.key}`} style={{ ...(half && !editing ? { flexBasis: '48%', flexGrow: 1, maxWidth: '49.4%' } : { width: '100%' }), minWidth: 0, gap: 10, padding: 14, borderRadius: uiRadius.card, borderWidth: 1, borderColor: member.status === 'attention' ? tone.border : colors.border, backgroundColor: theme.colors.surface }}>
-            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
-                <View style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: member.onDuty || member.status === 'attention' ? colors.brandSoft : colors.subtle }}>
-                    <Ionicons name={specialistIcon(member.icon)} size={19} color={member.onDuty || member.status === 'attention' ? colors.brandInk : theme.colors.textSecondary} />
-                </View>
-                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                    <Text numberOfLines={2} style={{ ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>{member.name}</Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                        {member.role ? <MissionBadge tone="accent" label={member.role} /> : null}
-                        <Text style={secondary}>{crewSourceLabel(member.source)}</Text>
-                    </View>
-                </View>
-                <View testID={`crew-state-${member.key}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 22 }}>
-                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: tone.fg }} />
-                    <Text style={{ ...uiFont.caption, color: status.tone === 'neutral' ? theme.colors.textSecondary : tone.fg, ...Typography.default('semiBold') }}>{status.label}</Text>
-                </View>
-            </View>
-            <View style={{ gap: 2 }}>
-                {member.name !== member.title ? <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default() }}>{member.title}</Text> : null}
-                {member.summary ? <Text numberOfLines={1} style={secondary}>{member.summary}</Text> : null}
-                <Text numberOfLines={1} style={{ ...uiFont.caption, color: colors.tertiary, ...Typography.default() }}>{crewScheduleText(member, now)}</Text>
-            </View>
-            {editing ? <CrewTagEditor item={member.source === 'mission' ? member.mission : member.source === 'routine' ? member.routine : {}} onSave={onTag} onClose={() => setEditing(false)} testID={`crew-editor-${member.key}`} /> : (
-                /* Cards in one row are equally tall; their feet line up. */
-                <View style={{ flexGrow: 1, justifyContent: 'flex-end' }}>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                        {canTag && !member.tagged ? <MissionButton testID={`crew-tag-${member.key}`} icon="id-card-outline" label={t('lmc.crew.tag')} onPress={() => setEditing(true)} /> : null}
-                        {member.source === 'specialist' && member.specialist.triggers.manualEnabled ? <MissionButton testID={`crew-dispatch-${member.key}`} kind="primary" icon="paper-plane-outline" label={t('lmc.specialists.dispatch')} disabled={!member.specialist.canDispatch} onPress={() => openSpecialistDispatch(member.specialist, onDispatched)} /> : null}
-                        {member.sessionId ? <MissionButton testID={`crew-open-${member.key}`} icon="chatbubble-outline" label={t('lmc.specialists.openSession')} onPress={() => onOpenSession(member.sessionId!)} /> : null}
-                        <MissionButton testID={`crew-details-${member.key}`} label={t('lmc.specialists.details')} onPress={onDetails} />
-                        {canTag && member.tagged ? (
-                            <Pressable testID={`crew-tag-${member.key}`} accessibilityRole="button" accessibilityLabel={`${t('lmc.crew.editTag')}: ${member.name}`} tooltip={t('lmc.crew.editTag')} onPress={() => setEditing(true)} {...touchTarget(36, 8)} style={{ width: 36, height: 36, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center' }}>
-                                <Ionicons name="pencil-outline" size={15} color={theme.colors.textSecondary} />
-                            </Pressable>
-                        ) : null}
-                    </View>
-                </View>
-            )}
+    const line = crewDetailLine(member, now);
+    const source = crewSourceLabel(member.source);
+    const state = (
+        <View testID={`crew-state-${member.key}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tone.fg, opacity: status.tone === 'neutral' ? 0.6 : 1 }} />
+            <Text numberOfLines={1} style={{ ...uiFont.caption, color: status.tone === 'neutral' ? theme.colors.textSecondary : tone.fg, ...Typography.default() }}>{status.label}</Text>
         </View>
+    );
+    return (
+        <View testID={`crew-card-${member.key}`} style={first ? undefined : { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.divider }}>
+            <View {...(isWeb ? { dataSet: { yulorActionHost: 'true' } } : {})} style={{ minHeight: 60 }}>
+                {/* The row is one button under its text; the small actions sit beside it, never inside it. */}
+                <Pressable
+                    testID={`crew-details-${member.key}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={[member.name, member.role, source, status.label, line].filter(Boolean).join(', ')}
+                    dataSet={{ yulorHover: 'inset' }}
+                    onPress={() => onDetails(member)}
+                    style={StyleSheet.absoluteFill}
+                />
+                <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', gap: narrow ? 10 : 12, minHeight: 60, paddingVertical: 8, paddingLeft: narrow ? 12 : 14, paddingRight: narrow ? 6 : 12 }}>
+                    <View pointerEvents="none" style={{ width: 32, height: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: lit ? colors.brandSoft : colors.subtle }}>
+                        <Ionicons name={crewGlyph(member)} size={16} color={lit ? colors.brandInk : theme.colors.textSecondary} />
+                    </View>
+                    <View pointerEvents="none" style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Text numberOfLines={1} style={{ ...uiFont.body, flexShrink: 1, color: lit ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{member.name}</Text>
+                            {member.role ? (
+                                <View style={{ flexShrink: 0, maxWidth: narrow ? 96 : 160, paddingHorizontal: 7, paddingVertical: 1, borderRadius: uiRadius.pill, backgroundColor: lit ? colors.brandSoft : colors.subtle }}>
+                                    <Text numberOfLines={1} style={{ ...uiFont.micro, color: lit ? colors.brandInk : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{member.role}</Text>
+                                </View>
+                            ) : null}
+                            {narrow ? null : <Text numberOfLines={1} style={{ ...uiFont.micro, flexShrink: 0, color: theme.colors.textSecondary, ...Typography.default() }}>{source}</Text>}
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            {narrow ? state : null}
+                            <Text numberOfLines={1} style={{ ...uiFont.caption, flex: 1, minWidth: 0, color: theme.colors.textSecondary, ...Typography.default() }}>{line}</Text>
+                        </View>
+                    </View>
+                    <View {...(isWeb ? { dataSet: { yulorActionReveal: 'true' } } : {})} style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                        {member.source === 'specialist' && member.specialist.triggers.manualEnabled ? <RowAction testID={`crew-dispatch-${member.key}`} icon="paper-plane-outline" label={`${t('lmc.specialists.dispatch')}: ${member.name}`} disabled={!member.specialist.canDispatch} onPress={() => openSpecialistDispatch(member.specialist, onDispatched)} /> : null}
+                        {member.sessionId ? <RowAction testID={`crew-open-${member.key}`} icon="chatbubble-outline" label={`${t('lmc.specialists.openSession')}: ${member.name}`} onPress={() => onOpenSession(member.sessionId!)} /> : null}
+                        {canTag ? <RowAction testID={`crew-tag-${member.key}`} icon="id-card-outline" label={`${t(member.tagged ? 'lmc.crew.editTag' : 'lmc.crew.tag')}: ${member.name}`} expanded={editing} onPress={() => setEditing((open) => !open)} /> : null}
+                    </View>
+                    {narrow ? null : (
+                        <View pointerEvents="none" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, minWidth: 82, flexShrink: 0 }}>
+                            {state}
+                            <Ionicons name="chevron-forward" size={14} color={colors.tertiary} />
+                        </View>
+                    )}
+                </View>
+            </View>
+            {editing ? (
+                <View ref={editorRef} {...(isWeb ? { dataSet: { yulorTabPanel: 'true' } } : {})} style={{ paddingHorizontal: narrow ? 12 : 14, paddingBottom: 14 }}>
+                    <CrewTagEditor item={member.source === 'mission' ? member.mission : member.source === 'routine' ? member.routine : {}} onSave={(persona) => onTag(member, persona)} onClose={() => setEditing(false)} testID={`crew-editor-${member.key}`} />
+                </View>
+            ) : null}
+        </View>
+    );
+});
+
+/** What is going on, in one quiet line. Only something that waits for the person gets a colour. */
+function Readout({ summary }: { summary: CrewSummary }) {
+    const { theme } = useUnistyles();
+    const ink = { ...uiFont.caption, color: theme.colors.textSecondary, fontVariant: ['tabular-nums' as const], ...Typography.default() };
+    return (
+        <Text testID="crew-readout" numberOfLines={1} style={{ ...ink, flexShrink: 0 }}>
+            {t('lmc.crew.onDuty', { count: summary.activeCount })}{' · '}{t('lmc.crew.runningCount', { count: summary.workingCount })}
+            {summary.attentionCount > 0 ? <>{' · '}<Text testID="crew-readout-attention" style={{ ...ink, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>{t('lmc.crew.waitingCount', { count: summary.attentionCount })}</Text></> : null}
+        </Text>
     );
 }
 
-export function DigitalCrewOverviewPane({ missions, routines, lockedSessionIds, initialFilter = 'all', onOpenSession, onOpenMission, onOpenRoutines, onOpenSpecialists, onNewRoutine, onNewMission, onTagRoutine, onTagMission }: {
+export function DigitalCrewOverviewPane({ missions, routines, lockedSessionIds, initialFilter, onOpenSession, onOpenMission, onOpenRoutine, onOpenSpecialists, onNewRoutine, onTagRoutine, onTagMission }: {
     missions: readonly AutopilotMission[];
     routines: readonly ScheduledRoutine[];
     lockedSessionIds: readonly string[];
     initialFilter?: CrewFilter;
     onOpenSession: (sessionId: string) => void;
     onOpenMission: (missionId: string) => void;
-    onOpenRoutines: () => void;
+    onOpenRoutine: (routineId: string) => void;
     onOpenSpecialists: (runId?: string) => void;
     onNewRoutine: (preset: CrewPresetId) => void;
-    onNewMission: () => void;
     onTagRoutine: (routineId: string, persona: CrewPersona) => Promise<boolean>;
     onTagMission: (missionId: string, persona: CrewPersona) => Promise<boolean>;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { width } = useLayoutWindowDimensions();
+    const narrow = width < NARROW_BELOW;
+    // Longer languages need more room than the breakpoint allows, so the bar also goes by what its two texts measure.
+    const [barWidth, setBarWidth] = React.useState(0);
+    const [readoutWidth, setReadoutWidth] = React.useState(0);
+    const [pillsWidth, setPillsWidth] = React.useState(0);
+    const oneLine = width >= ONE_LINE_BAR_FROM && (barWidth === 0 || readoutWidth + pillsWidth + BAR_FIXED_WIDTH <= barWidth);
     const { specialists } = useSpecialistsStore();
     const { members, summary } = React.useMemo(() => buildDigitalCrewRoster({ missions, routines, specialists, lockedSessionIds }), [missions, routines, specialists, lockedSessionIds]);
-    const [filter, setFilter] = React.useState<CrewFilter>(initialFilter);
-    const [allDone, setAllDone] = React.useState(false);
-    const isWeb = Platform.OS === 'web';
+    const [filter, setFilter] = React.useState<CrewFilterPill>(() => crewFilterPill(initialFilter));
+    const [query, setQuery] = React.useState('');
+    /** Null until the person opens or closes it. */
+    const [idleOpen, setIdleOpen] = React.useState<boolean | null>(null);
     const now = Date.now();
-    const matching = members.filter((member) => matchesCrewFilter(member, filter));
-    const done = matching.filter((member) => member.status === 'done');
-    const hidden = allDone ? 0 : Math.max(0, done.length - DONE_SHOWN);
-    const shown = hidden > 0 ? matching.slice(0, matching.length - hidden) : matching;
-    const count = (key: CrewFilter) => members.filter((member) => matchesCrewFilter(member, key)).length;
-    const filters: [CrewFilter, string][] = [['all', t('lmc.specialists.filterAll')], ['routine', crewSourceLabel('routine')], ['mission', crewSourceLabel('mission')], ['specialist', crewSourceLabel('specialist')], ['untagged', t('lmc.crew.filterUntagged')]];
+    const searching = query.trim().length > 0;
+    const matching = members.filter((member) => matchesCrewFilter(member, filter) && matchesCrewQuery(member, query, `${crewSourceLabel(member.source)}\n${crewScheduleText(member, now)}`));
+    const { attention, active, idle } = partitionCrew(matching);
+    const showIdle = searching || (idleOpen ?? attention.length + active.length === 0);
 
-    const recruit = (
-        <View testID="crew-recruit" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            <MissionButton testID="crew-new-routine" kind="primary" icon="add" label={t('lmc.crew.newRoutine')} onPress={() => onNewRoutine('patrol')} />
-            {isWeb ? <MissionButton testID="crew-new-mission" icon="rocket-outline" label={t('lmc.crew.newMission')} onPress={onNewMission} /> : null}
-            <MissionButton testID="crew-specialists" icon="people-outline" label={t('lmc.crew.sourceSpecialist')} onPress={() => onOpenSpecialists()} />
+    const onDetails = (member: CrewMember) => (member.source === 'mission' ? onOpenMission(member.id) : member.source === 'routine' ? onOpenRoutine(member.id) : onOpenSpecialists());
+    const onTag = (member: CrewMember, persona: CrewPersona) => (member.source === 'mission' ? onTagMission(member.id, persona) : onTagRoutine(member.id, persona));
+    const list = (rows: CrewMember[]) => (
+        <View style={{ borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface, overflow: 'hidden' }}>
+            {rows.map((member, index) => (
+                <CrewRow key={member.key} member={member} first={index === 0} narrow={narrow} now={now} canTagMission={isWeb} onOpenSession={onOpenSession} onDetails={onDetails} onTag={onTag} onDispatched={(run) => onOpenSpecialists(run.id)} />
+            ))}
+        </View>
+    );
+    const heading = (label: string, total: number, ink: string) => (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 28, paddingHorizontal: 4 }}>
+            <Text accessibilityRole="header" style={{ ...uiFont.caption, color: ink, ...Typography.default('semiBold') }}>{label}</Text>
+            <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'], ...Typography.default() }}>{total}</Text>
+        </View>
+    );
+
+    if (members.length === 0) {
+        return (
+            <ScrollView testID="crew-pane" style={[{ flex: 1 }, isWeb && uiStableGutter]} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16 }}>
+                <View testID="crew-empty" style={{ alignItems: 'center', gap: 12, paddingVertical: 48, paddingHorizontal: 12 }}>
+                    <View style={{ width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brandSoft }}><Ionicons name="pulse-outline" size={22} color={colors.brandInk} /></View>
+                    <Text style={{ ...uiFont.title, textAlign: 'center', color: theme.colors.text, ...Typography.default('semiBold') }}>{t('lmc.crew.empty')}</Text>
+                    <Text style={{ ...uiFont.bodySm, textAlign: 'center', maxWidth: 420, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.crew.emptyHint')}</Text>
+                    <View style={{ maxWidth: 420 }}><CrewPresetChips testIDPrefix="crew-recruit" onPick={(preset) => onNewRoutine(preset.id)} /></View>
+                </View>
+            </ScrollView>
+        );
+    }
+
+    const pills = (
+        <View accessibilityRole="radiogroup" onLayout={(event) => setPillsWidth(Math.ceil(event.nativeEvent.layout.width))} style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+            {CREW_FILTERS.map((key) => {
+                const chosen = filter === key;
+                const label = filterLabel(key);
+                return (
+                    <Pressable key={key} testID={`crew-filter-${key}`} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked: chosen }} aria-checked={chosen} onPress={() => setFilter(key)} {...touchTarget(28, 2)} style={{ height: 28, paddingHorizontal: 10, borderRadius: uiRadius.pill, justifyContent: 'center', backgroundColor: chosen ? colors.rowSelected : 'transparent' }}>
+                        <Text numberOfLines={1} style={{ ...uiFont.caption, color: chosen ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{label}</Text>
+                    </Pressable>
+                );
+            })}
+        </View>
+    );
+    const readout = <View onLayout={(event) => setReadoutWidth(Math.ceil(event.nativeEvent.layout.width))} style={{ flexShrink: 0 }}><Readout summary={summary} /></View>;
+    const search = (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, height: narrow ? 36 : 32, paddingLeft: 10, paddingRight: 4, borderRadius: uiRadius.control, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface, ...(oneLine ? { width: SEARCH_WIDTH } : narrow ? { width: '100%' } : { flexGrow: 1, flexShrink: 1, maxWidth: 280 }) }}>
+            <Ionicons name="search-outline" size={14} color={theme.colors.textSecondary} />
+            <TextInput
+                testID="crew-search"
+                accessibilityLabel={t('lmc.crew.search')}
+                placeholder={t('lmc.crew.search')}
+                placeholderTextColor={theme.colors.textSecondary}
+                value={query}
+                onChangeText={setQuery}
+                autoCorrect={false}
+                autoCapitalize="none"
+                returnKeyType="search"
+                // 16px keeps iOS Safari from zooming the dialog on focus.
+                style={{ flex: 1, minWidth: 0, height: '100%', fontSize: narrow ? 16 : 13, color: theme.colors.text, ...Typography.default(), ...(isWeb ? ({ outlineStyle: 'none' } as object) : {}) }}
+            />
+            {query ? (
+                <Pressable testID="crew-search-clear" accessibilityRole="button" accessibilityLabel={t('lmc.crew.clear')} onPress={() => setQuery('')} {...touchTarget(24)} style={{ width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }}>
+                    <Ionicons name="close-circle" size={15} color={theme.colors.textSecondary} />
+                </Pressable>
+            ) : null}
         </View>
     );
 
     return (
-        <ScrollView testID="crew-pane" style={[{ flex: 1 }, isWeb && uiStableGutter]} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingTop: 6, gap: 14 }}>
-            {members.length === 0 ? (
-                <View testID="crew-empty" style={{ alignItems: 'center', gap: 12, paddingVertical: 40, paddingHorizontal: 12 }}>
-                    <View style={{ width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brandSoft }}><Ionicons name="id-card-outline" size={26} color={colors.brandInk} /></View>
-                    <Text style={{ ...uiFont.title, textAlign: 'center', color: theme.colors.text, ...Typography.default('semiBold') }}>{t('lmc.crew.empty')}</Text>
-                    <Text style={{ ...uiFont.bodySm, textAlign: 'center', maxWidth: 420, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.crew.emptyHint')}</Text>
-                    <View style={{ maxWidth: 420 }}><CrewPresetChips testIDPrefix="crew-recruit" onPick={(preset) => onNewRoutine(preset.id)} /></View>
-                    {recruit}
-                </View>
-            ) : (
-                <>
-                    <View testID="crew-kpis" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                        <Kpi testID="crew-kpi-active" label={t('lmc.crew.kpiOnDuty')} value={String(summary.activeCount)} tone={summary.activeCount > 0 ? 'success' : undefined} />
-                        <Kpi testID="crew-kpi-working" label={t('lmc.crew.statusWorking')} value={String(summary.workingCount)} tone={summary.workingCount > 0 ? 'accent' : undefined} />
-                        <Kpi testID="crew-kpi-attention" label={t('lmc.crew.statusAttention')} value={String(summary.attentionCount)} tone={summary.attentionCount > 0 ? 'warning' : undefined} />
-                        <Kpi testID="crew-kpi-tagged" label={t('lmc.crew.kpiTagged')} value={`${summary.taggedCount}/${summary.total}`} />
+        <View testID="crew-pane" style={{ flex: 1, minHeight: 0 }}>
+            <View testID="crew-bar" onLayout={(event) => setBarWidth(Math.floor(event.nativeEvent.layout.width))} style={{ paddingHorizontal: narrow ? 12 : 16, paddingTop: 12, paddingBottom: 6, gap: 8 }}>
+                {oneLine ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                        {readout}
+                        <View style={{ width: 1, height: 14, backgroundColor: theme.colors.divider }} />
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1, minWidth: 0 }}>{pills}</ScrollView>
+                        {search}
                     </View>
-                    {recruit}
-                    <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                        {filters.map(([key, label]) => {
-                            const active = filter === key;
-                            const total = count(key);
-                            return (
-                                <Pressable key={key} testID={`crew-filter-${key}`} accessibilityRole="radio" accessibilityLabel={`${label} (${total})`} accessibilityState={{ checked: active }} aria-checked={active} onPress={() => setFilter(key)} {...touchTarget(32, 8)} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingHorizontal: 12, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: active ? colors.brandInk : colors.border, backgroundColor: active ? colors.brandSoft : theme.colors.surface }}>
-                                    <Text style={{ ...uiFont.caption, color: active ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>{label}</Text>
-                                    <Text style={{ ...uiFont.micro, color: active ? colors.brandInk : theme.colors.textSecondary, ...Typography.default() }}>{total}</Text>
-                                </Pressable>
-                            );
-                        })}
+                ) : (
+                    <>
+                        {narrow ? search : <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>{readout}{search}</View>}
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ alignItems: 'center', gap: 10 }}>
+                            {narrow ? <View style={{ paddingLeft: 4 }}><Readout summary={summary} /></View> : null}
+                            {pills}
+                        </ScrollView>
+                    </>
+                )}
+            </View>
+            <ScrollView testID="crew-list" style={[{ flex: 1 }, isWeb && uiStableGutter]} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: narrow ? 12 : 16, paddingTop: 4, paddingBottom: 20, gap: 12 }}>
+                {matching.length === 0 ? <Text testID="crew-no-match" style={{ ...uiFont.bodySm, textAlign: 'center', paddingVertical: 40, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.crew.noMatch')}</Text> : null}
+                {attention.length > 0 ? <View testID="crew-section-attention" style={{ gap: 4 }}>{heading(t('lmc.crew.statusAttention'), attention.length, uiTones(theme).warning.fg)}{list(attention)}</View> : null}
+                {active.length > 0 ? <View testID="crew-section-active" style={{ gap: 4 }}>{heading(t('lmc.crew.sectionActive'), active.length, theme.colors.text)}{list(active)}</View> : null}
+                {idle.length > 0 ? (
+                    <View testID="crew-section-idle" style={{ gap: 4 }}>
+                        {searching ? heading(t('lmc.crew.sectionIdle'), idle.length, theme.colors.textSecondary) : (
+                            <Pressable testID="crew-idle-toggle" accessibilityRole="button" accessibilityLabel={`${t('lmc.crew.sectionIdle')} (${idle.length})`} accessibilityState={{ expanded: showIdle }} aria-expanded={showIdle} onPress={() => setIdleOpen(!showIdle)} {...touchTarget(32, 8)} style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, height: 32, paddingLeft: 4, paddingRight: 10, borderRadius: uiRadius.control }}>
+                                <Ionicons name={showIdle ? 'chevron-down' : 'chevron-forward'} size={14} color={theme.colors.textSecondary} />
+                                <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{t('lmc.crew.sectionIdle')}</Text>
+                                <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'], ...Typography.default() }}>{idle.length}</Text>
+                            </Pressable>
+                        )}
+                        {showIdle ? <View {...(isWeb && !searching ? { dataSet: { yulorTabPanel: 'true' } } : {})}>{list(idle)}</View> : null}
                     </View>
-                    {summary.untaggedCount > 0 && filter !== 'untagged' ? (
-                        <Pressable testID="crew-untagged-banner" accessibilityRole="button" accessibilityLabel={`${t('lmc.crew.untaggedPrompt', { count: summary.untaggedCount })} ${t('lmc.crew.untaggedAction')}`} onPress={() => setFilter('untagged')} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, minHeight: 40, paddingHorizontal: 12, paddingVertical: 8, borderRadius: uiRadius.control, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.brandBorder, backgroundColor: colors.brandSoft }}>
-                            <Ionicons name="id-card-outline" size={15} color={colors.brandInk} />
-                            <Text style={{ flexGrow: 1, flexShrink: 1, flexBasis: 160, ...uiFont.bodySm, color: theme.colors.text, ...Typography.default() }}>{t('lmc.crew.untaggedPrompt', { count: summary.untaggedCount })}</Text>
-                            <Text style={{ ...uiFont.bodySm, color: colors.brandInk, ...Typography.default('semiBold') }}>{t('lmc.crew.untaggedAction')}</Text>
-                        </Pressable>
-                    ) : null}
-                    {matching.length === 0 ? <Text testID="crew-no-match" style={{ ...uiFont.bodySm, textAlign: 'center', paddingVertical: 24, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.crew.noMatch')}</Text> : null}
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
-                        {shown.map((member) => (
-                            <CrewCard
-                                key={member.key}
-                                member={member}
-                                half={width >= TWO_COLUMNS_FROM}
-                                now={now}
-                                canTagMission={isWeb}
-                                onOpenSession={onOpenSession}
-                                onDetails={() => (member.source === 'mission' ? onOpenMission(member.id) : member.source === 'routine' ? onOpenRoutines() : onOpenSpecialists())}
-                                onTag={(persona) => (member.source === 'mission' ? onTagMission(member.id, persona) : onTagRoutine(member.id, persona))}
-                                onDispatched={(run) => onOpenSpecialists(run.id)}
-                            />
-                        ))}
-                    </View>
-                    {hidden > 0 ? <View style={{ alignItems: 'center' }}><MissionButton testID="crew-show-done" icon="chevron-down" label={t('lmc.crew.showDone', { count: hidden })} onPress={() => setAllDone(true)} /></View> : null}
-                </>
-            )}
-        </ScrollView>
+                ) : null}
+            </ScrollView>
+        </View>
     );
 }

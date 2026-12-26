@@ -3,7 +3,7 @@ import { AGENT_PERSONA_ICONS, type AutopilotMission } from 'lmc-wire';
 import type { DigitalSpecialist } from '@/sync/apiSpecialists';
 import { ScheduledRoutineSchema, type ScheduledRoutine } from '@/sync/settings';
 import {
-    CREW_ICONS, CREW_NAME_MAX, CREW_PRESETS, CREW_ROLE_MAX, EMPTY_PERSONA, applyCrewPreset, buildDigitalCrewRoster, hasPersona, isCrewPreset, matchesCrewFilter, personaFields, personaOf, personaPatch, selectCrewGlance,
+    CREW_ICONS, CREW_NAME_MAX, CREW_PRESETS, CREW_ROLE_MAX, EMPTY_PERSONA, applyCrewPreset, buildDigitalCrewRoster, crewFilterPill, hasPersona, isCrewPreset, matchesCrewFilter, matchesCrewQuery, partitionCrew, personaFields, personaOf, personaPatch, selectCrewGlance,
 } from './digitalCrew';
 
 const mission = (id: string, patch: Record<string, unknown> = {}) => ({ id, title: `Mission ${id}`, goal: 'Goal', status: 'running', sessionId: null, journal: [], pendingApproval: null, updatedAt: 100, ...patch }) as unknown as AutopilotMission;
@@ -94,10 +94,39 @@ describe('filters and the glance', () => {
         expect((['all', 'mission', 'routine', 'specialist', 'untagged'] as const).map(filtered)).toEqual([10, 2, 7, 1, 2]);
     });
 
+    it('counts as active whoever is enabled or at work, and shows everyone to a caller that still asks for the untagged', () => {
+        expect(filtered('active')).toBe(8);
+        expect([crewFilterPill('untagged'), crewFilterPill(undefined), crewFilterPill('mission')]).toEqual(['all', 'all', 'mission']);
+    });
+
+    it('finds every word in the name, task, role, summary or the extra text, whatever the case', () => {
+        const [member] = build({ routines: [routine('x', { title: 'Check pages', agentName: 'Pip', agentRole: 'Guard', lastSummary: '18 pages fine' })] }).members;
+        const found = ['', '  ', 'PIP', 'check guard', '18 FINE', 'daily pip'].map((query) => matchesCrewQuery(member, query, 'Daily 09:00'));
+        expect(found).toEqual([true, true, true, true, true, true]);
+        expect([matchesCrewQuery(member, 'pip backup'), matchesCrewQuery(member, 'daily')]).toEqual([false, false]);
+    });
+
     it('shows five who are on duty, and the rest only when nobody is', () => {
         const glance = selectCrewGlance(members);
         expect([glance.length, glance.every((member) => member.onDuty)]).toEqual([5, true]);
         expect(selectCrewGlance(build({ routines: [routine('off', { enabled: false })] }).members)).toHaveLength(1);
         expect(selectCrewGlance([])).toEqual([]);
+    });
+});
+
+describe('partitionCrew', () => {
+    it('puts what waits first and keeps paused and finished work apart from the live rows', () => {
+        const { members } = build({
+            missions: [mission('ask', { status: 'awaiting_approval' }), mission('run'), mission('draft', { status: 'draft' }), mission('old', { status: 'completed' })],
+            routines: [routine('on'), routine('off', { enabled: false }), routine('used', { maxRuns: 1, runCount: 1 }), routine('broken', { lastStatus: 'error', lastError: 'x' })],
+            specialists: [specialist('sp'), specialist('rest', { enabled: false }), specialist('last-run', { enabled: false, stats: { activeRuns: 1 } })],
+        });
+        const { attention, active, idle } = partitionCrew(members);
+        const keysOf = (rows: typeof members) => rows.map((member) => member.key);
+        expect(keysOf(attention).sort()).toEqual(['mission:ask', 'routine:broken']);
+        expect(keysOf(active)).toEqual(['specialist:last-run', 'mission:run', 'specialist:sp', 'routine:on']);
+        expect(keysOf(idle).sort()).toEqual(['mission:draft', 'mission:old', 'routine:off', 'routine:used', 'specialist:rest']);
+        expect([...attention, ...active, ...idle]).toHaveLength(members.length);
+        expect(partitionCrew([])).toEqual({ attention: [], active: [], idle: [] });
     });
 });

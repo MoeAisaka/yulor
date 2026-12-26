@@ -34,7 +34,7 @@ describe('loadUIFont', () => {
         const requested = stubDocument();
         const { loadUIFont, clearUIFontRetryCooldown, getLoadedUIFontStatus } = await import('./personalizationFontAssets');
         await loadUIFont('misans');
-        expect(requested).toEqual(['/fonts/personalization-v2/misans.css?r=2']);
+        expect(requested).toEqual(['/fonts/personalization-v2/misans.css?r=3']);
         clearUIFontRetryCooldown('misans');
         await loadUIFont('misans');
         expect(requested).toHaveLength(2);

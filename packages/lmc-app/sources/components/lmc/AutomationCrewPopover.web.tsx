@@ -15,13 +15,12 @@ import { useSetting } from '@/sync/storage';
 import { t } from '@/text';
 import { isNewTabGesture, openInNewTab, sessionTabPath } from '@/utils/lmc/openInNewTab';
 import type { AutomationCrewPopoverProps } from './AutomationCrewPopover';
-import { crewScheduleText, crewStatusView } from './crewText';
+import { crewGlyph, crewScheduleText, crewStatusView } from './crewText';
 import { CrewPresetChips } from './CyberEmployeeTagPicker';
 import { buildDigitalCrewRoster, selectCrewGlance, type CrewMember } from './digitalCrew';
 import { lmcPopoverSurface } from './elevation';
 import { lmcColors } from './lmcColors';
 import { openCrewHub, openCrewRecruit, openMissionsDashboard, openSpecialistsHub } from './ScheduledRoutinesDialog';
-import { specialistIcon } from './specialists/specialistIcons';
 
 export const CREW_POPOVER_REPLACES_TOOLTIP = true;
 
@@ -230,15 +229,15 @@ const CrewCard = React.forwardRef<View, { placement: 'bottom' | 'right'; closing
         <View
             ref={ref}
             testID="automation-crew-popover"
-            {...({ role: 'dialog', 'aria-label': t('lmc.crew.tab'), onKeyDown, dataSet: { lmcCrewCard: placement, lmcCrewPhase: closing ? 'closing' : 'open' } } as object)}
+            {...({ role: 'dialog', 'aria-label': t('lmc.automation.overview'), onKeyDown, dataSet: { lmcCrewCard: placement, lmcCrewPhase: closing ? 'closing' : 'open' } } as object)}
             style={[popover as unknown as ViewStyle, { width: WIDTH, maxHeight, borderRadius: uiRadius.dialog, overflow: 'hidden', backgroundColor: `color-mix(in srgb, ${popover.backgroundColor} 86%, transparent)` }]}
         >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 14, paddingRight: 8, height: 46, flexShrink: 0 }}>
-                <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{t('lmc.crew.tab')}</Text>
+                <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{t('lmc.automation.overview')}</Text>
                 <Text testID="automation-crew-active" numberOfLines={1} style={{ ...uiFont.caption, flex: 1, minWidth: 0, color: summary.activeCount > 0 ? uiTones(theme).success.fg : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{t('lmc.crew.onDuty', { count: summary.activeCount })}</Text>
                 <Pressable testID="automation-crew-new" accessibilityRole="button" accessibilityLabel={t('lmc.crew.newRoutine')} onPress={then(() => openCrewRecruit())} style={{ flexDirection: 'row', alignItems: 'center', gap: 3, height: 28, paddingHorizontal: 9, borderRadius: uiRadius.control }}>
                     <Ionicons name="add" size={14} color={colors.brandInk} />
-                    <Text style={{ ...uiFont.caption, color: colors.brandInk, ...Typography.default('semiBold') }}>{t('lmc.crew.create')}</Text>
+                    <Text style={{ ...uiFont.caption, color: colors.brandInk, ...Typography.default('semiBold') }}>{t('lmc.automation.create')}</Text>
                 </Pressable>
             </View>
             <ScrollView style={{ flexShrink: 1, flexGrow: 0, borderTopWidth: 1, borderTopColor: colors.border }} contentContainerStyle={{ padding: 6 }}>
@@ -254,13 +253,6 @@ const CrewCard = React.forwardRef<View, { placement: 'bottom' | 'right'; closing
                         </Pressable>
                     </View>
                 ) : glance.map((member) => <GlanceRow key={member.key} member={member} now={now} onOpen={openMember} />)}
-                {summary.untaggedCount > 0 ? (
-                    <Pressable testID="automation-crew-untagged" accessibilityRole="button" accessibilityLabel={`${t('lmc.crew.untaggedPrompt', { count: summary.untaggedCount })} ${t('lmc.crew.untaggedAction')}`} onPress={then(() => openCrewHub('untagged'))} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 34, marginTop: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: uiRadius.control, backgroundColor: colors.subtle }}>
-                        <Ionicons name="id-card-outline" size={14} color={theme.colors.textSecondary} />
-                        <Text style={{ ...uiFont.caption, flex: 1, minWidth: 0, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.crew.untaggedPrompt', { count: summary.untaggedCount })}</Text>
-                        <Text style={{ ...uiFont.caption, color: colors.brandInk, ...Typography.default('semiBold') }}>{t('lmc.crew.untaggedAction')}</Text>
-                    </Pressable>
-                ) : null}
             </ScrollView>
             <View style={{ padding: 6, borderTopWidth: 1, borderTopColor: colors.border, flexShrink: 0 }}>
                 <Pressable testID="automation-crew-all" accessibilityRole="button" accessibilityLabel={t('lmc.crew.viewAll')} onPress={then(() => openCrewHub())} style={{ height: 34, borderRadius: uiRadius.control, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10 }}>
@@ -286,8 +278,8 @@ const GlanceRow = React.memo(function GlanceRow({ member, now, onOpen }: { membe
             onPress={(event) => onOpen(member, event)}
             style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 50, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 10 }}
         >
-            <View style={{ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: colors.brandSoft }}>
-                <Ionicons name={specialistIcon(member.icon)} size={16} color={colors.brandInk} />
+            <View style={{ width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: colors.brandSoft }}>
+                <Ionicons name={crewGlyph(member)} size={16} color={colors.brandInk} />
                 <View style={{ position: 'absolute', right: -1, bottom: -1, width: 11, height: 11, borderRadius: 6, borderWidth: 2, borderColor: theme.colors.surface, backgroundColor: tone.fg }} />
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>

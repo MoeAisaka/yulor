@@ -23,12 +23,11 @@ vi.mock('@/sync/missionsStore', () => ({ useMissions: () => ({ missions: state.m
 vi.mock('@/sync/storage', () => ({ useSetting: (key: string) => (key === 'scheduledRoutines' ? state.routines : []) }));
 vi.mock('@/text', () => ({ t: (key: string) => key.split('.').pop() }));
 vi.mock('@/utils/lmc/openInNewTab', () => ({ isNewTabGesture: () => false, openInNewTab: vi.fn(), sessionTabPath: (id: string) => id }));
-vi.mock('./crewText', () => ({ crewScheduleText: () => 'plan', crewStatusView: () => ({ label: 'state', tone: 'success' }) }));
+vi.mock('./crewText', () => ({ crewGlyph: () => 'x', crewScheduleText: () => 'plan', crewStatusView: () => ({ label: 'state', tone: 'success' }) }));
 vi.mock('./CyberEmployeeTagPicker', () => ({ CrewPresetChips: ({ onPick }: any) => React.createElement('button', { 'data-testid': 'preset', onClick: () => onPick({ id: 'guard' }) }) }));
 vi.mock('./elevation', () => ({ lmcPopoverSurface: () => ({ backgroundColor: '#fff' }) }));
 vi.mock('./lmcColors', () => ({ lmcColors: () => ({}) }));
 vi.mock('./ScheduledRoutinesDialog', () => ({ openCrewHub: state.hub, openCrewRecruit: state.recruit, openMissionsDashboard: state.mission, openSpecialistsHub: state.specialistsHub }));
-vi.mock('./specialists/specialistIcons', () => ({ specialistIcon: () => 'x' }));
 
 import { AutomationCrewPopover, crewPopoverPlace } from './AutomationCrewPopover.web';
 
@@ -101,15 +100,16 @@ describe('AutomationCrewPopover', () => {
         expect([press.mock.calls.length, $('automation-crew-popover')]).toEqual([1, null]);
     });
 
-    it('opens the chat behind a row, and the hub from the footer and the untagged line', async () => {
+    it('opens the chat behind a row and the hub from the footer, and never asks for tags', async () => {
         await hover();
         await act(async () => { $('automation-crew-row-routine:r')!.click(); });
         expect([state.navigate.mock.calls, $('automation-crew-popover')]).toEqual([[['s1']], null]);
         state.routines = [{ id: 'r', title: 'Check', sessionId: 's1', prompt: 'p', enabled: true }];
         await point('mouseout', anchor());
         await hover();
-        await act(async () => { $('automation-crew-untagged')!.click(); });
-        expect(state.hub).toHaveBeenLastCalledWith('untagged');
+        expect([$('automation-crew-untagged'), $('automation-crew-popover')!.textContent!.toLowerCase().includes('tag')]).toEqual([null, false]);
+        await act(async () => { $('automation-crew-all')!.click(); });
+        expect(state.hub).toHaveBeenLastCalledWith();
     });
 
     it('invites the first one in when there is nobody', async () => {

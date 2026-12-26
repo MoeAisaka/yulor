@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { lmcColors } from '@/components/ui/tokens';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
 import { isBriefingAssetUrl, resolveBriefingAssetBlobUrl, useBriefingAssetUrl } from '@/sync/apiBriefings';
+import { loadUIFont } from '@/utils/personalizationFontAssets';
 
 /** Ink on paper, for what is printed: covers and portraits look the same in both themes. */
 export const print = { paper: '#FAFAFA', ink: '#18181B', mute: '#666666', line: '#BBBBBB' };
@@ -39,13 +40,24 @@ export function useLoungePalette() {
 }
 export type LoungePalette = ReturnType<typeof useLoungePalette>;
 
-/** Headlines and figures. Didone where the system has one, then the Song faces for Chinese. */
+/**
+ * Headlines and figures. Didone for Latin, Songti SC where macOS provides it, and self-hosted
+ * LMC Songti (Noto Serif SC) so iOS/Android/Windows match the same editorial Songti feel as PC.
+ */
 export const serif = Platform.select({
-    web: { fontFamily: 'Didot, "Bodoni 72", "LMC Songti", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif' },
+    web: { fontFamily: 'Didot, "Bodoni 72", "Songti SC", "LMC Songti", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif' },
     ios: { fontFamily: 'Didot' },
     default: { fontFamily: 'serif' },
 }) as { fontFamily: string };
 export const figures = { ...serif, fontVariant: ['tabular-nums'] as 'tabular-nums'[] };
+
+/** Load the self-hosted Songti webfont on demand inside the Reading Room so mobile browsers render editorial serif headlines like PC. */
+export function useLoungeSerifFont(): void {
+    React.useEffect(() => {
+        if (!isWeb || typeof document === 'undefined') return;
+        void loadUIFont('songti');
+    }, []);
+}
 
 export const webData = (dataSet: Record<string, string>) => (isWeb ? { dataSet } : {}) as object;
 export const webStyle = (style: Record<string, unknown>) => (isWeb ? style : {}) as object;

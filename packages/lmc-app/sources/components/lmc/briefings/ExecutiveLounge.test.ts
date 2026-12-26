@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
     knowledge: vi.fn(),
     crystal: vi.fn(),
     deliverable: vi.fn(),
+    loadUIFont: vi.fn(async (_font: string) => 'ready'),
     read: vi.fn(async (_id: string) => ({ ok: true, readAt: 5, openCount: 1, unreadCount: 0 })),
 }));
 
@@ -75,10 +76,12 @@ vi.mock('./KnowledgeCrystalModal', () => ({ openKnowledgeCrystal: state.crystal 
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: dom('div') }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: ({ ask, pending, width }: any) => React.createElement('div', { 'data-testid': 'executive-intel', 'data-ready': String(ask === state.ask && pending === null && width > 0) }) }));
 vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
+vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont: state.loadUIFont }));
 
 import { BriefingReaderModal } from './BriefingReaderModal';
 import { useBriefingsStore } from './briefingsStore';
 import { ExecutiveLounge } from './ExecutiveLounge';
+import { serif } from './loungeTheme';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -252,6 +255,15 @@ describe('ExecutiveLounge', () => {
         act(() => useBriefingsStore.setState({ overview: null, error: 'network' }));
         expect($('lounge-notice')).toBeTruthy();
     });
+
+    it('loads the self-hosted Songti webfont on demand so mobile headlines match PC serif typography', async () => {
+        useBriefingsStore.setState({ token: 'test', overview: overview() as any });
+        await lounge();
+        expect(state.loadUIFont).toHaveBeenCalledWith('songti');
+        expect(serif.fontFamily).toContain('Didot');
+        expect(serif.fontFamily.indexOf('"Songti SC"')).toBeGreaterThan(-1);
+        expect(serif.fontFamily.indexOf('"LMC Songti"')).toBeGreaterThan(serif.fontFamily.indexOf('"Songti SC"'));
+    });
 });
 
 describe('BriefingReaderModal', () => {
@@ -294,5 +306,6 @@ describe('BriefingReaderModal', () => {
         await reader({ ...middle, fullImageUrl: undefined });
         expect($('reader-type-edition')).toBeTruthy();
         expect($('reader-zoom')).toBeNull();
+        expect(state.loadUIFont).toHaveBeenCalledWith('songti');
     });
 });

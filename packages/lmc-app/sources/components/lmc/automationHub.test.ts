@@ -13,7 +13,7 @@ vi.mock('@/sync/apiSpecialists', () => ({ useSpecialistsPendingCount: () => stor
 vi.mock('@/sync/reviewQueueKv', () => ({ useReviewQueueStore: (pick: any) => pick({ items: store.reviews, refresh: () => {} }) }));
 vi.mock('@/text', () => ({ t: (key: string, values?: { count?: number }) => (values?.count === undefined ? key : `${key}:${values.count}`), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
 
-import { resolveAutomationHubTab, useAutomationAttention } from './automationHub';
+import { AUTOMATION_HUB_SECTIONS, automationHubGroups, resolveAutomationHubTab, useAutomationAttention } from './automationHub';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,5 +55,15 @@ describe('automation hub', () => {
         expect(resolveAutomationHubTab({ ...quiet, specialistsPending: 1, pendingApprovals: 1 })).toBe('missions');
         expect(resolveAutomationHubTab({ ...quiet, specialistsPending: 0, liaisonPending: 1 })).toBe('liaison');
         expect(resolveAutomationHubTab(quiet)).toBe('crew');
+    });
+
+    it('groups the sections by what they are for, and drops the team group for someone with neither right', () => {
+        const tabs = (canUseTeamLiaison: boolean, canViewTeam: boolean) => automationHubGroups({ canUseTeamLiaison, canViewTeam }).map((group) => [group.key, ...group.tabs]);
+        const own = [['overview', 'crew', 'reviews'], ['automations', 'mine', 'missions', 'specialists']];
+        expect(tabs(false, false)).toEqual(own);
+        expect(tabs(true, false)).toEqual([...own, ['team', 'liaison']]);
+        expect(tabs(false, true)).toEqual([...own, ['team', 'team']]);
+        expect(tabs(true, true).flatMap(([, ...keys]) => keys).sort()).toEqual(Object.keys(AUTOMATION_HUB_SECTIONS).sort());
+        expect(new Set(Object.values(AUTOMATION_HUB_SECTIONS).map(({ hint }) => hint)).size).toBe(7);
     });
 });

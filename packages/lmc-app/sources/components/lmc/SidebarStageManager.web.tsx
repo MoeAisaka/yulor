@@ -6,10 +6,12 @@ import { usePathname } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { ProviderIcon } from '@/components/ProviderIcon';
+import { SessionActionsPopover, type SessionActionsAnchor } from '@/components/SessionActionsPopover';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
+import { SESSION_ROW_MENU_STYLE, useWebSecondaryContextMenu } from '@/hooks/useSessionRowMenu';
 import { listArchiveRule } from '@/sync/sessionArchive';
 import { useAllMachines, useAllSessions, useSetting, useUnreadSessionIds } from '@/sync/storage';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
@@ -18,6 +20,7 @@ import { collectWorkingHubIds } from '@/utils/lmc/hubWorkerActivity';
 import { isNewTabGesture, openInNewTab, sessionTabPath } from '@/utils/lmc/openInNewTab';
 import { describeLmcSessionStatus, type LmcSessionStatusLine } from '@/utils/lmc/sessionStatusLine';
 import { selectStageManagerSessions, STAGE_MANAGER_SLOTS, type StageManagerItem } from '@/utils/lmc/stageManagerSessions';
+import { isTouchInteraction, readEventPoint } from '@/utils/pointerEvents';
 import { getSessionName } from '@/utils/sessionUtils';
 import { DESKTOP_NAV_RAIL_WIDTH } from './desktopShell';
 import { lmcPopoverRowSelected, lmcPopoverSurface, lmcSurfaceBorder } from './elevation';
@@ -42,6 +45,9 @@ const DECK_WIDTH = 252;
 const DECK_HEADER = 34;
 const DECK_FOOTER = 45;
 const EDGE = 12;
+const LONG_PRESS_DELAY_MS = 450;
+// Covers SessionActionsPopover's 145ms fade-out before RNModal's ModalFocusTrap unmounts and restores focus.
+const MODAL_FOCUS_RESTORE_GUARD_MS = 260;
 
 const STYLE_ID = 'lmc-stage-manager-motion';
 const EASING = 'cubic-bezier(.2,.8,.2,1)';
@@ -121,6 +127,13 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
     const lockedSessionIds = useSetting('lockedSessionIds');
     const [wanted, setWanted] = React.useState(false);
     const [stripTop, setStripTop] = React.useState(0);
+    const [menu, setMenu] = React.useState<{ sessionId: string; anchor: SessionActionsAnchor | null } | null>(null);
+    const menuOpen = menu?.anchor != null;
+    const menuOpenRef = React.useRef(false);
+    menuOpenRef.current = menuOpen;
+    const menuCloserRef = React.useRef<(() => void) | null>(null);
+    const menuOpenedByKeyboardRef = React.useRef(false);
+    const suppressRestoreFocusUntilRef = React.useRef(0);
     const orderRef = React.useRef<string[]>([]);
     const stripRef = React.useRef<View>(null);
     const deckRef = React.useRef<View>(null);
@@ -133,6 +146,8 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
     const activeSessionId = match ? decodeURIComponent(match[1]) : null;
     const slots = stageSlots(maxHeight);
     const open = wanted && visible;
+    const openRef = React.useRef(false);
+    openRef.current = open;
     const now = useNow(open);
     const fresh = React.useMemo(() => (visible ? selectStageManagerSessions({
         sessions,
@@ -161,8 +176,13 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
         setStripTop(asElement(stripRef)?.getBoundingClientRect().top ?? 0);
         setWanted(true);
     }, [cancelLeave]);
+    const handleStripFocus = React.useCallback(() => {
+        if (Date.now() < suppressRestoreFocusUntilRef.current) return;
+        expand();
+    }, [expand]);
     const collapse = React.useCallback(() => {
         cancelLeave();
+        openRef.current = false;
         // A hidden card must not keep the focus, or the next key press would go to it.
         if (typeof document !== 'undefined' && asElement(deckRef)?.contains(document.activeElement)) {
             returning.current = true;
@@ -171,24 +191,98 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
         }
         setWanted(false);
     }, [cancelLeave]);
+    const openSessionMenu = React.useCallback((
+        sessionId: string,
+        point: { x: number; y: number },
+        closer: () => void,
+        openedByKeyboard = false,
+    ) => {
+        cancelLeave();
+        menuCloserRef.current = closer;
+        menuOpenedByKeyboardRef.current = openedByKeyboard;
+        menuOpenRef.current = true;
+        setMenu({ sessionId, anchor: { type: 'point', x: point.x, y: point.y } });
+    }, [cancelLeave]);
+    const closeSessionMenuForRow = React.useCallback((sessionId: string, closer: () => void) => {
+        if (menuCloserRef.current === closer) {
+            menuCloserRef.current = null;
+            menuOpenedByKeyboardRef.current = false;
+            menuOpenRef.current = false;
+        }
+        setMenu((prev) => (prev?.sessionId === sessionId && prev.anchor ? { ...prev, anchor: null } : prev));
+    }, []);
+    const dismissSessionMenu = React.useCallback((alsoCollapse: boolean) => {
+        const closer = menuCloserRef.current;
+        menuCloserRef.current = null;
+        menuOpenedByKeyboardRef.current = false;
+        menuOpenRef.current = false;
+        if (alsoCollapse) {
+            suppressRestoreFocusUntilRef.current = Date.now() + MODAL_FOCUS_RESTORE_GUARD_MS;
+        }
+        if (closer) closer();
+        else setMenu((prev) => (prev?.anchor ? { ...prev, anchor: null } : prev));
+        // For keyboard-opened menus keeping the deck open, let RNModal's ModalFocusTrap
+        // restore focus to the originating row when the 145ms fade completes.
+        if (alsoCollapse) collapse();
+    }, [collapse]);
+    const handlePopoverClose = React.useCallback(() => {
+        // RNModal listens for Escape on keyup while it fades out; ignore a duplicate close after keydown.
+        if (!menuOpenRef.current) return;
+        dismissSessionMenu(true);
+    }, [dismissSessionMenu]);
+    const onDeckFocus = React.useCallback(() => {
+        if (openRef.current) return;
+        // ModalFocusTrap can restore focus to a card inside the closed deck once the modal unmounts;
+        // move focus back to the strip under the returning guard without reopening the deck.
+        returning.current = true;
+        asElement(stripRef)?.focus();
+        returning.current = false;
+    }, []);
 
     React.useEffect(installStageMotion, []);
     React.useEffect(() => cancelLeave, [cancelLeave]);
-    React.useEffect(() => { if (!visible || !shown) { cancelLeave(); setWanted(false); } }, [visible, shown, cancelLeave]);
+    React.useEffect(() => {
+        if (!visible || !shown) {
+            cancelLeave();
+            if (menuOpenRef.current || menuCloserRef.current) {
+                const closer = menuCloserRef.current;
+                menuCloserRef.current = null;
+                menuOpenedByKeyboardRef.current = false;
+                menuOpenRef.current = false;
+                closer?.();
+            }
+            setMenu(null);
+            setWanted(false);
+        }
+    }, [visible, shown, cancelLeave]);
+    React.useEffect(() => {
+        if (!menu?.anchor) return;
+        if (!items.some((item) => item.session.id === menu.sessionId)) {
+            dismissSessionMenu(!menuOpenedByKeyboardRef.current);
+        }
+    }, [items, menu, dismissSessionMenu]);
     // The strip moves when the window or the number of thumbnails changes.
     React.useLayoutEffect(() => {
         if (open) setStripTop(asElement(stripRef)?.getBoundingClientRect().top ?? 0);
     }, [open, height, maxHeight, items.length]);
     React.useEffect(() => {
-        if (!open) return;
+        if (!open && !menuOpen) return;
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key !== 'Escape' || event.isComposing) return;
-            // The chat uses Escape too; this press only closes the deck.
+            // The chat uses Escape too; close one overlay layer at a time.
             event.preventDefault();
             event.stopPropagation();
+            if (menuOpenRef.current) {
+                // Keyboard-opened menus dismiss one layer at a time and keep the deck open;
+                // pointer-opened or closed-deck menus also collapse so the hover deck never strands open.
+                dismissSessionMenu(!menuOpenedByKeyboardRef.current || !openRef.current);
+                return;
+            }
             collapse();
         };
         const onPointerDown = (event: Event) => {
+            // While the session context menu is open above the deck, clicks belong to that menu.
+            if (!openRef.current || menuOpenRef.current) return;
             const target = event.target as Node;
             if (!asElement(stripRef)?.contains(target) && !asElement(deckRef)?.contains(target)) collapse();
         };
@@ -198,31 +292,43 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
             window.removeEventListener('keydown', onKeyDown, true);
             window.removeEventListener('pointerdown', onPointerDown, true);
         };
-    }, [open, collapse]);
+    }, [open, menuOpen, collapse, dismissSessionMenu]);
 
     const openSession = React.useCallback((id: string, event: unknown) => {
+        if (menuOpenRef.current) dismissSessionMenu(false);
         if (isNewTabGesture(event)) openInNewTab(sessionTabPath(id));
         else navigate(id);
         collapse();
-    }, [navigate, collapse]);
+    }, [navigate, collapse, dismissSessionMenu]);
+    const openSessionNewTab = React.useCallback((id: string) => {
+        if (menuOpenRef.current) dismissSessionMenu(false);
+        openInNewTab(sessionTabPath(id));
+        collapse();
+    }, [collapse, dismissSessionMenu]);
 
     if (!shown) return null;
 
     const hoverProps = {
         onMouseEnter: (event: { buttons?: number }) => {
             // A button held down is a text selection or drag passing by, not a hover.
-            if (!event?.buttons) expand();
+            if (!event?.buttons) {
+                suppressRestoreFocusUntilRef.current = 0;
+                expand();
+            }
         },
         onMouseLeave: () => {
+            if (menuOpenRef.current) return;
             cancelLeave();
             leaveTimer.current = setTimeout(collapse, STAGE_LEAVE_MS);
         },
         onBlur: (event: { relatedTarget?: EventTarget | null }) => {
+            if (menuOpenRef.current) return;
             const next = event?.relatedTarget as Node | null | undefined;
             if (next && !asElement(stripRef)?.contains(next) && !asElement(deckRef)?.contains(next)) collapse();
         },
     };
     const onStripKeyDown = (event: React.KeyboardEvent) => {
+        if (menuOpenRef.current) return;
         const enters = event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowRight' || event.key === 'ArrowDown'
             || (event.key === 'Tab' && !event.shiftKey && open);
         if (!enters) return;
@@ -232,6 +338,7 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
         focusablesIn(asElement(deckRef))[0]?.focus();
     };
     const onDeckKeyDown = (event: React.KeyboardEvent) => {
+        if (menuOpenRef.current) return;
         const rows = focusablesIn(asElement(deckRef));
         const at = rows.indexOf(document.activeElement as HTMLElement);
         if (at < 0) return;
@@ -265,11 +372,21 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
                     testID="stage-manager"
                     accessibilityRole="button"
                     accessibilityLabel={name}
-                    {...({ tabIndex: 0, 'aria-haspopup': 'true', 'aria-expanded': open, onFocus: expand, onKeyDown: onStripKeyDown, ...hoverProps } as object)}
+                    {...({ tabIndex: 0, 'aria-haspopup': 'true', 'aria-expanded': open, onFocus: handleStripFocus, onKeyDown: onStripKeyDown, ...hoverProps } as object)}
                     {...data({ lmcStageStrip: open ? 'open' : 'rest', yulorInteraction: 'none' })}
                     style={{ width: DESKTOP_NAV_RAIL_WIDTH, marginVertical: FRAME_PADDING, paddingLeft: THUMB_LEFT, borderRadius: 12 }}
                 >
-                    {items.map((item) => <StageThumb key={item.session.id} item={item} onOpen={openSession} />)}
+                    {items.map((item) => (
+                        <StageThumb
+                            key={item.session.id}
+                            item={item}
+                            menuOpen={menuOpen && menu?.sessionId === item.session.id}
+                            onOpen={openSession}
+                            onOpenNewTab={openSessionNewTab}
+                            onOpenMenu={openSessionMenu}
+                            onCloseMenu={closeSessionMenuForRow}
+                        />
+                    ))}
                 </View>
                 {hairline}
             </View>
@@ -285,7 +402,7 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
                         ref={deckRef}
                         testID="stage-manager-deck"
                         aria-hidden={!open}
-                        {...({ role: 'group', 'aria-label': name, onKeyDown: onDeckKeyDown } as object)}
+                        {...({ role: 'group', 'aria-label': name, onFocus: onDeckFocus, onKeyDown: onDeckKeyDown } as object)}
                         {...data({ lmcStageDeck: open ? 'open' : 'closed' })}
                         style={[
                             popover as unknown as ViewStyle,
@@ -299,7 +416,18 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
                         <View style={{ height: DECK_HEADER - 1, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 }}>
                             <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{name}</Text>
                         </View>
-                        {items.map((item) => <StageCard key={item.session.id} item={item} now={now} onOpen={openSession} />)}
+                        {items.map((item) => (
+                            <StageCard
+                                key={item.session.id}
+                                item={item}
+                                now={now}
+                                menuOpen={menuOpen && menu?.sessionId === item.session.id}
+                                onOpen={openSession}
+                                onOpenNewTab={openSessionNewTab}
+                                onOpenMenu={openSessionMenu}
+                                onCloseMenu={closeSessionMenuForRow}
+                            />
+                        ))}
                         <View style={{ borderTopWidth: 1, borderTopColor: colors.border, height: DECK_FOOTER - 1, justifyContent: 'center' }}>
                             <Pressable
                                 testID="stage-manager-expand"
@@ -316,6 +444,14 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
                 </View>,
                 document.body,
             ) : null}
+            {visible && menu ? (
+                <SessionActionsPopover
+                    anchor={menu.anchor}
+                    onClose={handlePopoverClose}
+                    sessionId={menu.sessionId}
+                    visible={menuOpen}
+                />
+            ) : null}
         </>
     );
 });
@@ -324,30 +460,63 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
  * A session as a tiny window: engine mark, two text lines and its live state. The mouse can press it
  * directly; keyboards and screen readers get the named card in the deck instead.
  */
-const StageThumb = React.memo(function StageThumb({ item, onOpen }: { item: StageManagerItem; onOpen: (id: string, event: unknown) => void }) {
+const StageThumb = React.memo(function StageThumb({ item, menuOpen, onOpen, onOpenNewTab, onOpenMenu, onCloseMenu }: {
+    item: StageManagerItem;
+    menuOpen: boolean;
+    onOpen: (id: string, event: unknown) => void;
+    onOpenNewTab: (id: string) => void;
+    onOpenMenu: (id: string, point: { x: number; y: number }, closer: () => void, openedByKeyboard?: boolean) => void;
+    onCloseMenu: (id: string, closer: () => void) => void;
+}) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { session, tone, active } = item;
     const live = tone === 'attention' || tone === 'working' || tone === 'done';
     const line = { height: 3, borderRadius: 2, backgroundColor: colors.idle } as const;
+    const closeMenuRef = React.useRef<() => void>(() => {});
+    const { closeMenu, contextHitOverlay, hoverMenuProps } = useWebSecondaryContextMenu({
+        isOpen: menuOpen,
+        onClose: () => onCloseMenu(session.id, closeMenuRef.current),
+        onOpenAt: (point) => onOpenMenu(session.id, point, closeMenuRef.current, false),
+    });
+    closeMenuRef.current = closeMenu;
     return (
         <View
             testID={`stage-thumb-${session.id}`}
             aria-hidden
-            {...({ onClick: (event: unknown) => onOpen(session.id, event) } as object)}
-            style={{ height: PITCH, width: THUMB_WIDTH, justifyContent: 'center', cursor: 'pointer' }}
+            {...({
+                ...hoverMenuProps,
+                onMouseDown: (event: any) => {
+                    if ((event?.nativeEvent ?? event)?.button === 1) event.preventDefault?.();
+                    (hoverMenuProps.onMouseDown as ((e: any) => void) | undefined)?.(event);
+                },
+                onAuxClick: (event: any) => {
+                    (hoverMenuProps.onAuxClick as ((e: any) => void) | undefined)?.(event);
+                    const ne = event?.nativeEvent ?? event;
+                    if (ne?.button !== 1 || !isNewTabGesture(event)) return;
+                    event.preventDefault?.();
+                    onOpenNewTab(session.id);
+                },
+                onClick: (event: unknown) => {
+                    const button = (event as { button?: number } | null)?.button;
+                    if (typeof button === 'number' && button !== 0) return;
+                    onOpen(session.id, event);
+                },
+            } as object)}
+            style={[{ height: PITCH, width: THUMB_WIDTH, justifyContent: 'center', cursor: 'pointer' }, SESSION_ROW_MENU_STYLE]}
         >
             {active ? <View testID="stage-thumb-active" style={{ position: 'absolute', left: -THUMB_LEFT, width: 3, height: 20, borderTopRightRadius: 3, borderBottomRightRadius: 3, backgroundColor: colors.brandInk }} /> : null}
             <View
                 {...data({ lmcStageThumb: 'true' })}
                 style={[
-                    { width: THUMB_WIDTH, height: THUMB_HEIGHT, borderRadius: 9, paddingHorizontal: 7, paddingVertical: 6, justifyContent: 'space-between' },
+                    { width: THUMB_WIDTH, height: THUMB_HEIGHT, borderRadius: 9, paddingHorizontal: 7, paddingVertical: 6, justifyContent: 'space-between', position: 'relative' },
                     lmcSurfaceBorder(theme) as ViewStyle,
                     // Frost without a live blur: there is only the rail's plain surface behind it.
                     { backgroundColor: `color-mix(in srgb, ${colors.subtle} 70%, ${theme.colors.surface})` } as object,
-                    active ? { borderColor: colors.brandBorder } : null,
+                    active || menuOpen ? { borderColor: colors.brandBorder } : null,
                 ]}
             >
+                {contextHitOverlay}
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                     <ProviderIcon kind={engineKeyForSession(session)} size={13} />
                     {live
@@ -363,7 +532,15 @@ const StageThumb = React.memo(function StageThumb({ item, onOpen }: { item: Stag
     );
 });
 
-const StageCard = React.memo(function StageCard({ item, now, onOpen }: { item: StageManagerItem; now: number; onOpen: (id: string, event: unknown) => void }) {
+const StageCard = React.memo(function StageCard({ item, now, menuOpen, onOpen, onOpenNewTab, onOpenMenu, onCloseMenu }: {
+    item: StageManagerItem;
+    now: number;
+    menuOpen: boolean;
+    onOpen: (id: string, event: unknown) => void;
+    onOpenNewTab: (id: string) => void;
+    onOpenMenu: (id: string, point: { x: number; y: number }, closer: () => void, openedByKeyboard?: boolean) => void;
+    onCloseMenu: (id: string, closer: () => void) => void;
+}) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { session, tone, unread, active } = item;
@@ -371,6 +548,57 @@ const StageCard = React.memo(function StageCard({ item, now, onOpen }: { item: S
     const title = getSessionName(session);
     const status = stageStatusText(line, tone);
     const reply = isChineseLanguage(getCurrentLanguage()) ? '待回复' : 'Reply';
+    const isTouchRef = React.useRef(false);
+    const closeMenuRef = React.useRef<() => void>(() => {});
+    const pendingKeyboardOpenRef = React.useRef(false);
+    const {
+        armClickSuppression,
+        closeMenu,
+        contextHitOverlay,
+        hoverMenuProps,
+        lastPointerTypeRef,
+        openMenuAt,
+        pointRef,
+    } = useWebSecondaryContextMenu({
+        isOpen: menuOpen,
+        onClose: () => onCloseMenu(session.id, closeMenuRef.current),
+        onOpenAt: (point) => {
+            const openedByKeyboard = pendingKeyboardOpenRef.current;
+            pendingKeyboardOpenRef.current = false;
+            onOpenMenu(session.id, point, closeMenuRef.current, openedByKeyboard);
+        },
+    });
+    closeMenuRef.current = closeMenu;
+    const handlePressIn = React.useCallback((event: any) => {
+        const point = readEventPoint(event);
+        if (point.x > 0 || point.y > 0) pointRef.current = point;
+        isTouchRef.current = isTouchInteraction(event)
+            || (lastPointerTypeRef.current !== null && lastPointerTypeRef.current !== 'mouse');
+    }, [lastPointerTypeRef, pointRef]);
+    const handleLongPress = React.useCallback(() => {
+        if (!isTouchRef.current) return;
+        armClickSuppression();
+        openMenuAt(pointRef.current);
+    }, [armClickSuppression, openMenuAt, pointRef]);
+    const handleKeyDown = React.useCallback((event: React.KeyboardEvent<HTMLElement>) => {
+        if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const box = event.currentTarget.getBoundingClientRect();
+        pendingKeyboardOpenRef.current = true;
+        openMenuAt({ x: Math.round(box.right - 8), y: Math.round(box.top + box.height / 2) });
+    }, [openMenuAt]);
+    const handleMouseDown = React.useCallback((event: any) => {
+        if ((event?.nativeEvent ?? event)?.button === 1) event.preventDefault?.();
+        (hoverMenuProps.onMouseDown as ((e: any) => void) | undefined)?.(event);
+    }, [hoverMenuProps.onMouseDown]);
+    const handleAuxClick = React.useCallback((event: any) => {
+        (hoverMenuProps.onAuxClick as ((e: any) => void) | undefined)?.(event);
+        const ne = event?.nativeEvent ?? event;
+        if (ne?.button !== 1 || !isNewTabGesture(event)) return;
+        event.preventDefault?.();
+        onOpenNewTab(session.id);
+    }, [hoverMenuProps.onAuxClick, onOpenNewTab, session.id]);
     return (
         <Pressable
             testID={`stage-card-${session.id}`}
@@ -378,8 +606,16 @@ const StageCard = React.memo(function StageCard({ item, now, onOpen }: { item: S
             accessibilityLabel={`${title}, ${status}`}
             aria-current={active ? 'page' : undefined}
             onPress={(event) => onOpen(session.id, event)}
-            style={{ height: PITCH - 2, marginVertical: 1, borderRadius: 11, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, backgroundColor: active ? lmcPopoverRowSelected(theme) : undefined }}
+            onPressIn={handlePressIn}
+            onLongPress={handleLongPress}
+            delayLongPress={LONG_PRESS_DELAY_MS}
+            {...({ ...hoverMenuProps, onMouseDown: handleMouseDown, onAuxClick: handleAuxClick, onKeyDown: handleKeyDown } as object)}
+            style={[
+                { height: PITCH - 2, marginVertical: 1, borderRadius: 11, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 8, backgroundColor: active || menuOpen ? lmcPopoverRowSelected(theme) : undefined },
+                SESSION_ROW_MENU_STYLE,
+            ]}
         >
+            {contextHitOverlay}
             {active ? <View testID="stage-card-active" style={{ position: 'absolute', left: 0, width: 3, height: 20, borderRadius: 2, backgroundColor: colors.brandInk }} /> : null}
             <View style={{ width: 24, alignItems: 'center' }}><ProviderIcon kind={engineKeyForSession(session)} size={18} /></View>
             <View style={{ flex: 1, minWidth: 0 }}>

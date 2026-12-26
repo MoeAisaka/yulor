@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
+import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -10,13 +11,14 @@ const state = vi.hoisted(() => ({
     height: 900, path: '/session/s2',
     sessions: [] as any[], locked: [] as string[], unread: new Set<string>(),
     navigate: vi.fn(), newTab: vi.fn(), expand: vi.fn(),
+    popoverProps: null as null | { anchor: any; onClose: () => void; sessionId: string; visible: boolean },
 }));
 
 // A declaration, so the hoisted mock factories below can already call it.
 function dom(tag: string) {
-    return React.forwardRef(({ children, testID, onPress, onClick, dataSet, pointerEvents, accessibilityLabel, accessibilityRole, role, style, tabIndex, onMouseEnter, onMouseLeave, onFocus, onBlur, onKeyDown, 'aria-hidden': hidden, 'aria-expanded': expanded }: any, ref: any) =>
+    return React.forwardRef(({ children, testID, onPress, onClick, dataSet, pointerEvents, accessibilityLabel, accessibilityRole, role, style, tabIndex, onMouseEnter, onMouseLeave, onFocus, onBlur, onKeyDown, onContextMenu, onPointerDown, onPointerUp, onPointerMove, onPointerEnter, onPointerLeave, onPointerCancel, onMouseDown, onMouseUp, onAuxClick, 'aria-hidden': hidden, 'aria-expanded': expanded }: any, ref: any) =>
         React.createElement(tag, {
-            ref, 'data-testid': testID, onMouseEnter, onMouseLeave, onFocus, onBlur, onKeyDown, tabIndex, role: role ?? (tag === 'button' ? undefined : accessibilityRole),
+            ref, 'data-testid': testID, onMouseEnter, onMouseLeave, onFocus, onBlur, onKeyDown, onContextMenu, onPointerDown, onPointerUp, onPointerMove, onPointerEnter, onPointerLeave, onPointerCancel, onMouseDown, onMouseUp, onAuxClick, tabIndex, role: role ?? (tag === 'button' ? undefined : accessibilityRole),
             onClick: onPress ?? onClick, 'data-events': pointerEvents, 'aria-label': accessibilityLabel, 'aria-hidden': hidden, 'aria-expanded': expanded,
             'data-style': JSON.stringify(typeof style === 'function' ? style({ pressed: false }) : style),
             ...Object.fromEntries(Object.entries(dataSet ?? {}).map(([k, v]) => [`data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, v])),
@@ -31,6 +33,64 @@ vi.mock('expo-router', () => ({ usePathname: () => state.path }));
 vi.mock('./desktopShell', () => ({ DESKTOP_NAV_RAIL_WIDTH: 64 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: dom('button') }));
+// Mirrors SessionActionsPopover's 145ms fade-out + RNModal's ModalFocusTrap:
+// traps focus while mounted (even during the fade) and restores focus on unmount.
+const POPOVER_FADE_MS = 145;
+vi.mock('@/components/SessionActionsPopover', () => ({
+    SessionActionsPopover: (props: { anchor: any; onClose: () => void; sessionId: string; visible: boolean }) => {
+        state.popoverProps = props;
+        const isOpen = Boolean(props.visible && props.anchor);
+        const [mounted, setMounted] = React.useState(isOpen);
+        const lastAnchorRef = React.useRef(props.anchor);
+        const itemRef = React.useRef<HTMLButtonElement | null>(null);
+        const restoreRef = React.useRef<HTMLElement | null>(null);
+        if (props.anchor) lastAnchorRef.current = props.anchor;
+
+        React.useEffect(() => {
+            if (isOpen) {
+                setMounted(true);
+                return;
+            }
+            if (!mounted) return;
+            const timer = setTimeout(() => setMounted(false), POPOVER_FADE_MS);
+            return () => clearTimeout(timer);
+        }, [isOpen, mounted]);
+
+        React.useEffect(() => {
+            if (!mounted) return;
+            restoreRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            itemRef.current?.focus();
+            const trapFocus = (event: FocusEvent) => {
+                const target = event.target as Node | null;
+                if (itemRef.current && target && !itemRef.current.parentElement?.contains(target)) {
+                    itemRef.current.focus();
+                }
+            };
+            document.addEventListener('focusin', trapFocus);
+            return () => {
+                document.removeEventListener('focusin', trapFocus);
+                restoreRef.current?.focus();
+            };
+        }, [mounted]);
+
+        if (!mounted || !lastAnchorRef.current) return null;
+        return createPortal(
+            React.createElement('div', {
+                'data-testid': 'stage-session-actions-popover',
+                'data-state': isOpen ? 'open' : 'closing',
+                'data-session-id': props.sessionId,
+                'data-anchor': JSON.stringify(lastAnchorRef.current),
+            }, React.createElement('button', {
+                ref: itemRef,
+                'data-testid': 'stage-session-actions-item',
+                onClick: () => props.onClose(),
+            }, 'Action')),
+            document.body,
+        );
+    },
+}));
+vi.mock('@/hooks/useSessionQuickActions', () => ({ useSessionQuickActions: () => ({ actionItems: [] }) }));
+vi.mock('@/modal', () => ({ Modal: { alert: vi.fn() } }));
 vi.mock('@/components/StyledText', () => ({ Text: ({ children }: any) => React.createElement('span', {}, children) }));
 vi.mock('@/components/ProviderIcon', () => ({ ProviderIcon: ({ kind }: any) => React.createElement('i', { 'data-engine': kind }) }));
 vi.mock('./SessionStatusRing', () => ({ SessionStatusRing: ({ tone }: any) => React.createElement('i', { 'data-tone': tone }) }));
@@ -42,6 +102,7 @@ vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => sta
 vi.mock('@/sync/storage', () => ({
     useAllSessions: () => state.sessions,
     useAllMachines: () => [],
+    useSession: () => null,
     useUnreadSessionIds: () => state.unread,
     useSetting: () => state.locked,
 }));
@@ -52,7 +113,11 @@ vi.mock('@/text', () => ({
 vi.mock('@/utils/lmc/deviceEngineGroups', () => ({ engineKeyForSession: (s: any) => s.metadata.flavor }));
 vi.mock('@/utils/lmc/hubWorkerActivity', () => ({ collectWorkingHubIds: () => new Set() }));
 vi.mock('@/utils/lmc/openInNewTab', () => ({
-    isNewTabGesture: (event: any) => Boolean((event?.nativeEvent ?? event)?.metaKey), openInNewTab: state.newTab,
+    isNewTabGesture: (event: any) => {
+        const e = event?.nativeEvent ?? event;
+        return Boolean(e?.metaKey || e?.button === 1);
+    },
+    openInNewTab: state.newTab,
     sessionTabPath: (id: string) => `/session/${id}`,
 }));
 vi.mock('@/utils/sessionUtils', () => ({ getSessionName: (s: any) => s.metadata.name }));
@@ -83,8 +148,18 @@ const hover = (init: MouseEventInit = {}) => over('stage-manager', init);
 const leave = () => out('stage-manager');
 const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const click = (id: string, init: MouseEventInit = {}) => act(() => { get(id)!.dispatchEvent(new MouseEvent('click', { bubbles: true, ...init })); });
+const clickMenuItem = () => act(() => {
+    const el = get('stage-session-actions-item')!;
+    el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+});
+const contextClick = (id: string, init: MouseEventInit = {}) => act(() => { get(id)!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 180, clientY: 220, ...init })); });
 const press = (init: KeyboardEventInit) => act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })); });
 const deck = () => get('stage-manager-deck')?.dataset.lmcStageDeck;
+const menuPopover = () => {
+    const el = get('stage-session-actions-popover');
+    return el?.dataset.state === 'open' ? el : null;
+};
 const focused = () => (document.activeElement as HTMLElement).dataset.testid;
 const thumbs = () => [...document.querySelectorAll<HTMLElement>('[data-testid^="stage-thumb-s"]')].map((n) => n.dataset.testid!.slice(12));
 const cards = () => [...document.querySelectorAll<HTMLElement>('[data-testid^="stage-card-s"]')].map((n) => n.dataset.testid!.slice(11));
@@ -93,7 +168,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     Object.assign(state, {
-        height: 900, path: '/session/s2', locked: [], unread: new Set(['s4']),
+        height: 900, path: '/session/s2', locked: [], unread: new Set(['s4']), popoverProps: null,
         sessions: [
             make('s1', 9, { agentState: { requests: { r: { tool: 'Bash', arguments: {} } } } }),
             make('s2', 2, {}, { flavor: 'codex' }),
@@ -146,7 +221,7 @@ describe('SidebarStageManager', () => {
         expect(get('stage-manager-bridge')!.dataset.events).toBe('auto');
         expect(cards()).toEqual(['s1', 's3', 's4', 's2']);
         expect(get('stage-card-s1')!.textContent).toContain('Reply');
-        expect(get('stage-card-s3')!.textContent).toBe('Title s3Lmc.ring.working1m');
+        expect(get('stage-card-s3')!.textContent!.replace(/\u00a0|\n/g, '')).toBe('Title s3Lmc.ring.working1m');
         expect(get('stage-card-s4')!.querySelector('[data-testid="stage-card-unread"]')).toBeTruthy();
         expect(get('stage-card-s2')!.querySelector('[data-testid="stage-card-active"]')).toBeTruthy();
         expect(document.querySelectorAll('button button, [role="button"] button, button [role="button"]')).toHaveLength(0);
@@ -267,6 +342,131 @@ describe('SidebarStageManager', () => {
         expect(stageStatusText({ ...line, tone: 'idle' }, 'working')).toBe('Lmc.ring.working');
         expect(stageStatusText({ ...line, tone: 'offline' }, 'offline')).toBe('Lmc.ring.disconnected');
         expect(stageStatusText({ ...line, tone: 'working', text: 'Goal' }, 'working')).toBe('Goal');
+    });
+
+    it('opens the session context menu on right-click and keeps the deck open until the menu closes', () => {
+        render(); hover();
+        contextClick('stage-card-s3', { clientX: 210, clientY: 260 });
+        expect(menuPopover()?.dataset.sessionId).toBe('s3');
+        expect(JSON.parse(menuPopover()!.dataset.anchor!)).toEqual({ type: 'point', x: 210, y: 260 });
+
+        // Moving onto the portaled menu, blurring out of the deck, or pressing inside the menu must not collapse the deck.
+        out('stage-manager-bridge');
+        wait(STAGE_LEAVE_MS * 3);
+        expect(deck()).toBe('open');
+        expect(menuPopover()?.dataset.sessionId).toBe('s3');
+
+        act(() => { get('stage-card-s3')!.dispatchEvent(new FocusEvent('blur', { bubbles: true, relatedTarget: get('stage-session-actions-item')! })); });
+        act(() => { get('stage-session-actions-item')!.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+        expect(deck()).toBe('open');
+        expect(menuPopover()?.dataset.sessionId).toBe('s3');
+
+        // Completing a menu action closes the menu and collapses the deck cleanly.
+        click('stage-session-actions-item');
+        expect(menuPopover()).toBeNull();
+        expect(deck()).toBe('closed');
+        wait(POPOVER_FADE_MS + 10);
+        expect(deck()).toBe('closed');
+
+        // Escape on a pointer-opened menu collapses the hover deck too so it never strands open.
+        hover();
+        contextClick('stage-card-s3', { clientX: 210, clientY: 260 });
+        expect(menuPopover()?.dataset.sessionId).toBe('s3');
+        act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+        expect(menuPopover()).toBeNull();
+        expect(deck()).toBe('closed');
+    });
+
+    it('supports right-click on thumbnails, ContextMenu/Shift+F10, and focus-trapped layered Escape dismissal', () => {
+        render();
+        // Right-clicking a thumbnail while the deck is closed still consumes Escape on keydown.
+        contextClick('stage-thumb-s1', { clientX: 40, clientY: 180 });
+        expect(menuPopover()?.dataset.sessionId).toBe('s1');
+        expect(state.navigate).not.toHaveBeenCalled();
+        const outsideEsc = vi.fn();
+        document.addEventListener('keydown', outsideEsc);
+        act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+        expect(menuPopover()).toBeNull();
+        expect(outsideEsc).not.toHaveBeenCalled();
+        document.removeEventListener('keydown', outsideEsc);
+        wait(POPOVER_FADE_MS + 10);
+
+        // Keyboard open + Shift+F10 -> first Escape keeps deck open across the 145ms focus-trap fade,
+        // then restores focus to stage-card-s1 so ArrowDown works; second Escape closes the deck.
+        act(() => get('stage-manager')!.focus());
+        press({ key: 'Enter' });
+        expect(focused()).toBe('stage-card-s1');
+        press({ key: 'F10', shiftKey: true });
+        expect(menuPopover()?.dataset.sessionId).toBe('s1');
+        expect(focused()).toBe('stage-session-actions-item');
+
+        press({ key: 'Escape' });
+        expect(menuPopover()).toBeNull();
+        expect(deck()).toBe('open');
+        // Late keyup onRequestClose during RNModal fade-out must not collapse the deck.
+        act(() => state.popoverProps?.onClose());
+        expect(deck()).toBe('open');
+        wait(POPOVER_FADE_MS + 10);
+        expect([deck(), focused()]).toEqual(['open', 'stage-card-s1']);
+        press({ key: 'ArrowDown' });
+        expect(focused()).toBe('stage-card-s3');
+
+        // ContextMenu key opens for the focused card, and closing via action does not trap focus in the closed deck.
+        press({ key: 'ContextMenu' });
+        expect(menuPopover()?.dataset.sessionId).toBe('s3');
+        clickMenuItem();
+        expect(deck()).toBe('closed');
+        wait(POPOVER_FADE_MS + 10);
+        expect([deck(), focused()]).toEqual(['closed', 'stage-manager']);
+    });
+
+    it('prevents ModalFocusTrap restore from reopening the deck after strip-focused collapse', () => {
+        render();
+        act(() => get('stage-manager')!.focus());
+        expect(deck()).toBe('open');
+        expect(focused()).toBe('stage-manager');
+
+        // Opening menu while strip itself holds focus, then dismissing via backdrop/action.
+        contextClick('stage-card-s1');
+        expect(menuPopover()?.dataset.sessionId).toBe('s1');
+        clickMenuItem();
+        expect(deck()).toBe('closed');
+        wait(POPOVER_FADE_MS + 10);
+        // ModalFocusTrap restored focus to stage-manager; guard must keep the deck closed.
+        expect(deck()).toBe('closed');
+        // Mouse hover still opens immediately afterwards.
+        hover();
+        expect(deck()).toBe('open');
+    });
+
+    it('supports middle-click new tab on cards and thumbnails', () => {
+        render(); hover();
+        act(() => { get('stage-card-s3')!.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })); });
+        expect(state.newTab).toHaveBeenCalledWith('/session/s3');
+        expect(deck()).toBe('closed');
+
+        hover();
+        act(() => { get('stage-thumb-s4')!.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })); });
+        expect(state.newTab).toHaveBeenCalledWith('/session/s4');
+        expect(state.navigate).not.toHaveBeenCalled();
+    });
+
+    it('closes the context menu and deck if its session disappears, or cleans up when the rail hides', () => {
+        render(); hover();
+        contextClick('stage-card-s4');
+        expect(menuPopover()?.dataset.sessionId).toBe('s4');
+
+        // Pointer-opened menu whose session disappears collapses the deck so it never strands open.
+        state.sessions = state.sessions.filter((s) => s.id !== 's4');
+        render();
+        expect(menuPopover()).toBeNull();
+        expect(deck()).toBe('closed');
+
+        hover();
+        contextClick('stage-card-s1');
+        expect(menuPopover()?.dataset.sessionId).toBe('s1');
+        render({ visible: false });
+        expect(menuPopover()).toBeNull();
     });
 
     it('moves nothing but opacity and transform, and nothing at all when motion is off', () => {

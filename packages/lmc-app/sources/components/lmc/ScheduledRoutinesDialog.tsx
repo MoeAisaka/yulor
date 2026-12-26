@@ -26,16 +26,15 @@ import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
 import type { ScheduledRoutine } from '@/sync/settings';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
-import { UtilityDialog } from './UtilityDialog';
+import { AutomationHubShell, type HubAction } from './AutomationHubShell';
 import { LiaisonHubPane } from './LiaisonHubPane';
 import { SpecialistsHubPane } from './specialists/SpecialistsHubPane';
 import { MissionsDashboard } from './MissionsDashboard';
-import { MissionSegmented } from './missionUi';
 import { DigitalCrewOverviewPane } from './DigitalCrewOverviewPane';
 import { CrewTagPill, CrewTagRow, CyberEmployeeTagPicker, isZh } from './CyberEmployeeTagPicker';
-import { CREW_PRESETS, EMPTY_PERSONA, applyCrewPreset, personaOf, personaPatch, type CrewFilter, type CrewPersona, type CrewPresetId } from './digitalCrew';
+import { CREW_PRESETS, EMPTY_PERSONA, applyCrewPreset, hasPersona, personaOf, personaPatch, type CrewFilter, type CrewPersona, type CrewPresetId } from './digitalCrew';
 import { updateMissionPersona } from '@/sync/apiMissions';
-import { automationHubTitle, countOpenReviews, resolveAutomationHubTab, reviewsTabLabel, type AutomationHubTab } from './automationHub';
+import { automationHubGroups, countOpenReviews, resolveAutomationHubTab, type AutomationHubTab } from './automationHub';
 import { ReviewQueueContent } from './ReviewQueueDialog';
 import { useReviewQueueStore } from '@/sync/reviewQueueKv';
 import { countPendingApprovals } from './missionsViewModel';
@@ -107,7 +106,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     focusMissionId?: string;
     focusLiaisonRequestId?: string;
     focusSpecialistRunId?: string;
-    /** What the crew tab starts out showing. */
+    /** What the overview starts out showing. */
     crewFilter?: CrewFilter;
     /** Opens on the form for a new routine, with this role filled in. */
     recruit?: CrewPresetId;
@@ -140,6 +139,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
     const [draft, setDraft] = React.useState<DraftRoutine | null>(null);
     const [missionTarget, setMissionTarget] = React.useState<{ id?: string; create?: boolean }>({ id: focusMissionId });
     const [specialistRunId, setSpecialistRunId] = React.useState(focusSpecialistRunId);
+    /** The routine someone came for from the overview: it goes to the top of the list. */
+    const [focusRoutineId, setFocusRoutineId] = React.useState<string | null>(null);
     const [notice, setNotice] = React.useState<string | null>(null);
     const adminOverview = useAdminSharingOverview(allSessions.length);
     const canViewTeam = adminOverview.isAdmin || adminOverview.isCoAdmin;
@@ -154,13 +155,18 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
         ? resolveAutomationHubTab({ pendingApprovals, openReviews, liaisonPending, specialistsPending })
         : initialTab));
     // A link can arrive before the account is known, or after an administrator switched liaison off.
-    const viewMode = selectedTab === 'liaison' && !canUseTeamLiaison && adminOverview.loaded ? 'missions' : selectedTab;
-    const tabStripRef = React.useRef<ScrollView>(null);
-    React.useEffect(() => {
-        const strip = tabStripRef.current as unknown as { getScrollableNode?: () => HTMLElement; scrollToEnd?: (options: object) => void } | null;
-        if (Platform.OS === 'web') strip?.getScrollableNode?.()?.querySelector?.(`[data-testid="routines-scope-${viewMode}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        else if (viewMode === 'liaison' || viewMode === 'team') strip?.scrollToEnd?.({ animated: false });
-    }, [viewMode, canUseTeamLiaison, canViewTeam]);
+    const viewMode = selectedTab === 'liaison' && !canUseTeamLiaison && adminOverview.loaded ? 'missions'
+        : selectedTab === 'team' && !canViewTeam ? 'mine' : selectedTab;
+    const groups = React.useMemo(() => automationHubGroups({ canUseTeamLiaison, canViewTeam }), [canUseTeamLiaison, canViewTeam]);
+    /** From the navigation, a section opens as it is, without what an earlier link pointed at. */
+    const openSection = (tab: ScheduledRoutinesTab) => {
+        if (tab === viewMode) return;
+        setMissionTarget({});
+        setSpecialistRunId(undefined);
+        setFocusRoutineId(null);
+        setViewMode(tab);
+    };
+    const listRef = React.useRef<ScrollView>(null);
     const [teamSummary, setTeamSummary] = React.useState<AdminRoutinesSummary | null>(null);
     const [teamLoading, setTeamLoading] = React.useState(false);
     const now = Date.now();
@@ -181,6 +187,13 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
             void loadTeamSummary();
         }
     }, [canViewTeam, viewMode, loadTeamSummary]);
+
+    // The form is at the top of the list, and its button may be pressed from anywhere in it.
+    const draftKey = draft ? draft.id ?? 'new' : null;
+    React.useEffect(() => { if (draftKey) listRef.current?.scrollTo({ y: 0, animated: false }); }, [draftKey]);
+    const orderedRoutines = React.useMemo(() => (focusRoutineId
+        ? [...routines].sort((a, b) => Number(b.id === focusRoutineId) - Number(a.id === focusRoutineId))
+        : routines), [routines, focusRoutineId]);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -444,30 +457,38 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
         ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
     };
 
+    const action: HubAction | undefined = viewMode === 'crew' ? {
+        kind: 'menu', testID: 'hub-create', label: t('lmc.automation.create'), items: [
+            { testID: 'hub-create-routine', icon: 'time-outline', label: t('lmc.crew.newRoutine'), hint: t('lmc.automation.scheduledHint'), onPress: () => { openCreate(); openSection('mine'); } },
+            // Missions are started from the web app only.
+            ...(Platform.OS === 'web' ? [{ testID: 'hub-create-mission', icon: 'rocket-outline' as const, label: t('lmc.crew.newMission'), hint: t('lmc.automation.autopilotHint'), onPress: () => { openSection('missions'); setMissionTarget({ create: true }); } }] : []),
+            { testID: 'hub-create-specialist', icon: 'people-outline', label: t('lmc.crew.newSpecialist'), hint: t('lmc.automation.specialistsHint'), onPress: () => openSection('specialists') },
+        ],
+    } : viewMode === 'mine' ? {
+        kind: 'primary', testID: 'routines-new-button', icon: 'add', label: t('lmc.automation.newScheduled'), disabled: draft !== null, onPress: () => openCreate(),
+    } : viewMode === 'team' ? {
+        kind: 'quiet', testID: 'routines-team-refresh', icon: 'refresh', label: t('lmc.automation.refresh'), disabled: teamLoading, onPress: () => void loadTeamSummary(),
+    } : undefined;
+    const caption = { fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() };
+
     return (
-        <UtilityDialog title={automationHubTitle()} onClose={onClose} maxWidth={uiDialog.workspaceWidth} testID="scheduled-routines-dialog">
-            <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: viewMode === 'crew' || viewMode === 'missions' || viewMode === 'specialists' || viewMode === 'liaison' ? 10 : 0 }}>
-                {/* Seven tabs are wider than a phone: labels stay whole and the strip scrolls. */}
-                <ScrollView ref={tabStripRef} horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ flexGrow: 1 }}>
-                    <View style={{ flexGrow: 1 }}>
-                        <MissionSegmented
-                            testID="routines-scope"
-                            fit
-                            value={viewMode}
-                            onChange={setViewMode}
-                            options={[
-                                { value: 'crew', label: t('lmc.crew.tab') },
-                                { value: 'missions', label: t('lmc.missions.tabMissions'), badge: pendingApprovals },
-                                { value: 'specialists', label: t('lmc.specialists.tab'), badge: specialistsPending },
-                                { value: 'mine', label: t('lmc.missions.tabRoutines', { count: routines.length }) },
-                                { value: 'reviews', label: reviewsTabLabel(), badge: openReviews },
-                                ...(canUseTeamLiaison ? [{ value: 'liaison' as const, label: t('lmc.liaison.tab'), badge: liaisonPending }] : []),
-                                ...(canViewTeam ? [{ value: 'team' as const, label: t('lmc.missions.tabTeam') }] : []),
-                            ]}
-                        />
-                    </View>
-                </ScrollView>
-            </View>
+        <AutomationHubShell
+            groups={groups}
+            value={viewMode}
+            onChange={openSection}
+            counts={{
+                reviews: { count: openReviews, waiting: true },
+                mine: { count: routines.length },
+                missions: { count: pendingApprovals, waiting: true },
+                specialists: { count: specialistsPending, waiting: true },
+                liaison: { count: liaisonPending, waiting: true },
+            }}
+            action={action}
+            notice={notice}
+            onClose={onClose}
+            maxWidth={uiDialog.workspaceWidth}
+            maxHeight={uiDialog.workspaceHeight}
+        >
             {viewMode === 'crew' ? (
                 <DigitalCrewOverviewPane
                     missions={missions}
@@ -479,10 +500,9 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                         navigateToSession(sessionId);
                     }}
                     onOpenMission={(id) => { setMissionTarget({ id }); setViewMode('missions'); }}
-                    onOpenRoutines={() => setViewMode('mine')}
+                    onOpenRoutine={(id) => { setFocusRoutineId(id); setViewMode('mine'); }}
                     onOpenSpecialists={(runId) => { setSpecialistRunId(runId); setViewMode('specialists'); }}
                     onNewRoutine={(preset) => { openCreate(preset); setViewMode('mine'); }}
-                    onNewMission={() => { setMissionTarget({ create: true }); setViewMode('missions'); }}
                     onTagRoutine={tagRoutine}
                     onTagMission={tagMission}
                 />
@@ -508,66 +528,14 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
             ) : viewMode === 'reviews' ? (
                 <ReviewQueueContent onClose={onClose} />
             ) : (
-                <>
-            <View style={{ paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: theme.colors.divider, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                {!canViewTeam && (
-                    <Text style={{ fontSize: 12.5, color: theme.colors.textSecondary, flex: 1, ...Typography.default() }}>
-                        {notice ?? `${routines.length} · ${t('lmc.workspace.routinesSaved')}`}
-                    </Text>
-                )}
-                {canViewTeam && (
-                    <Text style={{ fontSize: 12, color: theme.colors.textSecondary, flex: 1, ...Typography.default() }}>
-                        {notice ?? (viewMode === 'team'
-                            ? (teamSummary ? `共 ${teamSummary.totalAccounts} 个账号 · ${teamSummary.totalEnabled}/${teamSummary.totalRoutines} 条启用中` : (teamLoading ? '正在加载全员定时任务…' : '按账号汇总展示'))
-                            : `${routines.filter((r) => r.enabled).length}/${routines.length} 条启用 · 服务端持久化`)}
-                    </Text>
-                )}
-                {viewMode === 'team' && canViewTeam ? (
-                    <Pressable
-                        testID="routines-team-refresh"
-                        onPress={() => void loadTeamSummary()}
-                        style={({ pressed }) => ({
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 5,
-                            paddingHorizontal: 11,
-                            paddingVertical: 6,
-                            borderRadius: 10,
-                            borderWidth: 1,
-                            borderColor: colors.border,
-                            backgroundColor: theme.colors.surface,
-                            opacity: pressed || teamLoading ? 0.65 : 1,
-                        })}
-                    >
-                        <Ionicons name="refresh" size={14} color={theme.colors.textSecondary} />
-                        <Text style={{ fontSize: 12.5, color: theme.colors.text, ...Typography.default('semiBold') }}>刷新</Text>
-                    </Pressable>
-                ) : (
-                    <Pressable
-                        testID="routines-new-button"
-                        onPress={() => openCreate()}
-                        style={({ pressed }) => ({
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 6,
-                            paddingHorizontal: 12,
-                            paddingVertical: 7,
-                            borderRadius: 10,
-                            backgroundColor: colors.brand,
-                            opacity: pressed ? 0.8 : 1,
-                        })}
-                    >
-                        <Ionicons name="add" size={16} color={colors.onBrand} />
-                        <Text style={{ fontSize: 13, color: colors.onBrand, ...Typography.default('semiBold') }}>
-                            {t('lmc.workspace.routinesNew')}
-                        </Text>
-                    </Pressable>
-                )}
-            </View>
-
-            <ScrollView style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]} contentContainerStyle={{ padding: 16, gap: 14 }}>
+            <ScrollView ref={listRef} style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]} contentContainerStyle={{ padding: 16, paddingTop: 12, gap: 12 }}>
                 {canViewTeam && viewMode === 'team' ? (
                     <View testID="routines-team-summary-list" style={{ gap: 12 }}>
+                        {teamSummary ? (
+                            <Text style={caption}>
+                                {isZh() ? `共 ${teamSummary.totalAccounts} 个账号` : `${teamSummary.totalAccounts} accounts`} · {t('lmc.automation.enabledCount', { shown: teamSummary.totalEnabled, total: teamSummary.totalRoutines })}
+                            </Text>
+                        ) : null}
                         {teamLoading && !teamSummary ? (
                             <Text style={{ fontSize: 13, color: theme.colors.textSecondary, textAlign: 'center', paddingVertical: 20, ...Typography.default() }}>
                                 正在汇总全员持久化定时任务…
@@ -958,7 +926,9 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                     </Text>
                 )}
 
-                {routines.map((routine) => {
+                {routines.length > 0 ? <Text testID="routines-enabled-count" style={caption}>{t('lmc.automation.enabledCount', { shown: routines.filter((item) => item.enabled).length, total: routines.length })}</Text> : null}
+
+                {orderedRoutines.map((routine) => {
                     const session = sessionMap.get(routine.sessionId);
                     const sessionName = session ? getSessionName(session) : routine.sessionId;
                     const lastRunText = routine.lastRunAt
@@ -971,7 +941,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                             style={{
                                 borderRadius: 14,
                                 borderWidth: 1,
-                                borderColor: colors.border,
+                                borderColor: routine.id === focusRoutineId ? colors.brandBorder : colors.border,
                                 backgroundColor: theme.colors.surfaceHigh,
                                 padding: 14,
                                 gap: 8,
@@ -997,7 +967,8 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                     </Text>
                                 </Pressable>
                             </View>
-                            <CrewTagRow item={routine} onSave={(persona) => tagRoutine(routine.id, persona)} testID={`routine-tag-${routine.id}`} />
+                            {/* Without a tag there is nothing to show; the edit form has the fields. */}
+                            {hasPersona(routine) ? <CrewTagRow item={routine} onSave={(persona) => tagRoutine(routine.id, persona)} testID={`routine-tag-${routine.id}`} /> : null}
                             <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
                                 {sessionName} · {routine.executionMode === 'isolated_worker'
                                     ? (isChineseLanguage(getCurrentLanguage()) ? '独立子节点' : 'Isolated worker')
@@ -1017,13 +988,13 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                                 </Text>
                             )}
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 2 }}>
-                                <Text style={{ flex: 1, fontSize: 11.5, color: colors.tertiary, ...Typography.default() }}>{lastRunText}</Text>
+                                <Text style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>{lastRunText}</Text>
                                 <Pressable
                                     testID="routine-run-now"
                                     onPress={() => runNow(routine)}
-                                    style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: colors.brand }}
+                                    style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, borderWidth: 1, borderColor: colors.brandBorder, backgroundColor: colors.brandSoft }}
                                 >
-                                    <Text style={{ fontSize: 12, color: colors.onBrand, ...Typography.default('semiBold') }}>
+                                    <Text style={{ fontSize: 12, color: colors.brandInk, ...Typography.default('semiBold') }}>
                                         {t('lmc.workspace.routinesRunNow')}
                                     </Text>
                                 </Pressable>
@@ -1087,13 +1058,12 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                     </>
                 )}
             </ScrollView>
-                </>
             )}
-        </UtilityDialog>
+        </AutomationHubShell>
     );
 });
 
-/** The one automation button: on the tab that needs a look, otherwise on the electronic employees. */
+/** The one automation button: on the section that needs a look, otherwise on the overview. */
 export function openAutomationHub() {
     Modal.show({
         component: ScheduledRoutinesDialog,
@@ -1102,7 +1072,7 @@ export function openAutomationHub() {
     });
 }
 
-/** Opens on the electronic employees, or on just those still without a tag. */
+/** Opens on the overview, on everything or on one kind. */
 export function openCrewHub(filter?: CrewFilter) {
     Modal.show({
         component: ScheduledRoutinesDialog,

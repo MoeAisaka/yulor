@@ -10,7 +10,7 @@ export function getLoadedUIFontStatus(font: AssetFont): UIFontLoadStatus | null 
 }
 
 /** Raised when a font file that was once missing ships: some servers answered that 404 as immutable for a year. */
-const FONT_REVISION = 2;
+const FONT_REVISION = 3;
 
 function loadStylesheet(name: string, version = 'v1') {
     const url = `/fonts/personalization-${version}/${name}.css?r=${FONT_REVISION}`;

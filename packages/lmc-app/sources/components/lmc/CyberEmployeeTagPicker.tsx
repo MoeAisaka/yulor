@@ -173,10 +173,9 @@ export function CrewTagPill({ item, testID, compact }: { item: CrewTagged; testI
     );
 }
 
-/** On a task's own card: the tag, or the invitation to give it one. Either opens the editor below. */
+/** On a task's own card: the tag, or a quiet way to give it one. Either opens the editor below. */
 export function CrewTagRow({ item, onSave, testID, readOnly }: { item: CrewTagged; onSave: (persona: CrewPersona) => Promise<boolean>; testID: string; readOnly?: boolean }) {
     const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
     const [editing, setEditing] = React.useState(false);
     const tagged = hasPersona(item);
     if (readOnly) return <CrewTagPill item={item} testID={`${testID}-pill`} />;
@@ -191,12 +190,12 @@ export function CrewTagRow({ item, onSave, testID, readOnly }: { item: CrewTagge
             {...touchTarget(24, 8)}
             style={tagged
                 ? { alignSelf: 'flex-start', maxWidth: '100%', borderRadius: uiRadius.pill }
-                : { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 4, height: 24, paddingHorizontal: 9, borderRadius: uiRadius.pill, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.brandBorder }}
+                : { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 5, height: 24, marginLeft: -6, paddingHorizontal: 6, borderRadius: uiRadius.tag }}
         >
             {tagged ? <CrewTagPill item={item} testID={`${testID}-pill`} /> : (
                 <>
-                    <Ionicons name="add" size={13} color={colors.brandInk} />
-                    <Text style={{ ...uiFont.caption, color: colors.brandInk, ...Typography.default('semiBold') }}>{t('lmc.crew.tag')}</Text>
+                    <Ionicons name="id-card-outline" size={13} color={theme.colors.textSecondary} />
+                    <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.crew.tag')}</Text>
                 </>
             )}
         </Pressable>

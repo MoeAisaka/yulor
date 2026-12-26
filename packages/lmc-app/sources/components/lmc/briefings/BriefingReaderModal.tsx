@@ -13,7 +13,7 @@ import { IssueCover } from './IssueCover';
 import { AskCapsule, LoungeButton } from './loungeControls';
 import { KpiGrid } from './LoungeSections';
 import { Appear, ProgressLine, installLoungeStyle, play, useScrollProgress, type LoungeMotion } from './loungeMotion';
-import { isWeb, isZh, serif, useBriefingImage, useLoungePalette, webData, webStyle } from './loungeTheme';
+import { isWeb, isZh, serif, useBriefingImage, useLoungePalette, useLoungeSerifFont, webData, webStyle } from './loungeTheme';
 import { useDesktopPane } from '../desktopShell';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
@@ -31,6 +31,7 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
     onClose: () => void;
 }) {
     const c = useLoungePalette();
+    useLoungeSerifFont();
     const zh = isZh();
     const { height } = useWindowDimensions();
     const { width } = useDesktopPane();

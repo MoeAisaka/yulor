@@ -24,7 +24,7 @@ import { AskCapsule, LoungeButton } from './loungeControls';
 import type { SpecialistDeliverable } from '@/sync/apiSpecialists';
 import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, LiveSpecialistsLedger, ProductionBand, StaffWall } from './LoungeSections';
 import { ProgressLine, installLoungeStyle, motionAllowed, play, useScrollProgress } from './loungeMotion';
-import { isWeb, isZh, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
+import { isWeb, isZh, serif, useLoungePalette, useLoungeSerifFont, webData, webStyle } from './loungeTheme';
 import { useDesktopPane } from '../desktopShell';
 import { useLoungeExit } from './ExecutiveLoungeExit';
 import { useExecutiveAsk } from './useExecutiveAsk';
@@ -39,6 +39,7 @@ const openPublisher = () => Modal.show({ component: BriefingPublisherDialog, pro
 
 export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const c = useLoungePalette();
+    useLoungeSerifFont();
     const zh = isZh();
     const router = useRouter();
     const insets = useSafeAreaInsets();
