@@ -20,7 +20,8 @@ import { canRouteForward, canUseRouteBack, getNavigatorCanGoBack } from '@/navig
 import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
 import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
 import { DesktopNavRail, RAIL_LOGO_OFFSET } from './lmc/DesktopNavRail';
-import { DESKTOP_LOGO_TOP, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './lmc/desktopShell';
+import { DesktopBrandLogo } from './lmc/DesktopBrandLogo';
+import { DESKTOP_LOGO_TOP, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_SIDEBAR_EDGE, useDesktopShell, useInert, useSidebarCollapse } from './lmc/desktopShell';
 import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
@@ -33,6 +34,15 @@ const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
 /** The Mac shell draws its window buttons over the page's top-left corner. */
 const isMacTauriShell = () => isTauri() && typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
 
+const MOTION = 'var(--lmc-motion-duration, 220ms)';
+const MOTION_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+/**
+ * The drawer slides, its content does not: `left` gives back exactly what the drawer's margin takes, on
+ * the same clock and both in layout, so the sidebar stands still while the drawer's edge passes over it
+ * and nothing is dragged behind the logo. It is gone before the rail's icons come (`sidebarMotion.web.ts`),
+ * then hidden, so Tab goes to the rail and not through an invisible list.
+ */
 const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
     const { collapsed } = useSidebarCollapse();
     const ref = React.useRef<View>(null);
@@ -40,7 +50,15 @@ const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
     return (
         <View
             ref={ref}
-            style={{ flex: 1, width }}
+            style={[{ flex: 1, width: width - DESKTOP_SIDEBAR_EDGE }, Platform.OS === 'web' ? ({
+                left: collapsed ? width - DESKTOP_NAV_RAIL_WIDTH : 0,
+                opacity: collapsed ? 0 : 1,
+                visibility: collapsed ? 'hidden' : 'visible',
+                transitionProperty: 'left, opacity, visibility',
+                transitionDuration: `${MOTION}, calc(${MOTION} * ${collapsed ? 0.45 : 0.75}), 0ms`,
+                transitionDelay: `0ms, calc(${MOTION} * ${collapsed ? 0 : 0.2}), ${collapsed ? MOTION : '0ms'}`,
+                transitionTimingFunction: `${MOTION_EASE}, ease, linear`,
+            } as object) : null]}
             aria-hidden={collapsed}
             pointerEvents={collapsed ? 'none' : 'auto'}
             {...(Platform.OS === 'web'
@@ -108,14 +126,11 @@ export const SidebarNavigator = React.memo(() => {
                 width: fullDrawerWidth,
                 flexShrink: 0,
                 marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth,
-                opacity: showSidebar ? 1 : 0,
                 pointerEvents: (showSidebar ? 'auto' : 'none') as 'auto' | 'none',
-                // Hidden once it has faded, so Tab goes to the rail and not through an invisible list.
-                visibility: (showSidebar ? 'visible' : 'hidden') as 'visible' | 'hidden',
-                transitionProperty: 'margin-left, opacity, visibility',
-                transitionDuration: 'var(--lmc-motion-duration, 220ms)',
-                transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                willChange: 'margin-left, opacity',
+                transitionProperty: 'margin-left',
+                transitionDuration: MOTION,
+                transitionTimingFunction: MOTION_EASE,
+                willChange: 'margin-left',
             }
             : {
                 width: drawerWidth,
@@ -127,7 +142,9 @@ export const SidebarNavigator = React.memo(() => {
             drawerType: 'permanent' as const,
             drawerStyle: {
                 backgroundColor: theme.colors.groupped.background,
-                borderRightWidth: 0,
+                // Collapsed, the strip of drawer left on screen is the web rail's own ground, so this one line is the edge of both.
+                borderRightWidth: DESKTOP_SIDEBAR_EDGE,
+                borderRightColor: theme.colors.divider,
                 overflow: 'hidden' as const,
                 ...webLockstepDrawerStyle,
             } as any,
@@ -137,7 +154,10 @@ export const SidebarNavigator = React.memo(() => {
             drawerItemStyle: { display: 'none' as const },
             drawerLabelStyle: { display: 'none' as const },
         };
-    }, [isDesktopLayout, fullDrawerWidth, drawerWidth, showSidebar, theme.colors.groupped.background]);
+    }, [isDesktopLayout, fullDrawerWidth, drawerWidth, showSidebar, theme.colors.groupped.background, theme.colors.divider]);
+
+    const webTopInset = Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top;
+    const railTopInset = webTopInset + (isMacTauriShell() ? DESKTOP_HEADER_HEIGHT : DESKTOP_LOGO_TOP - RAIL_LOGO_OFFSET);
 
     const drawerContent = React.useCallback(
         () => <DesktopSidebarSlot width={fullDrawerWidth} />,
@@ -153,9 +173,12 @@ export const SidebarNavigator = React.memo(() => {
             {isDesktopLayout && (
                 <DesktopNavRail
                     visible={!showSidebar}
-                    topInset={(Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top) + (isMacTauriShell() ? DESKTOP_HEADER_HEIGHT : DESKTOP_LOGO_TOP - RAIL_LOGO_OFFSET)}
+                    topInset={railTopInset}
                     bottomInset={safeArea.bottom}
                 />
+            )}
+            {isDesktopLayout && Platform.OS === 'web' && (
+                <DesktopBrandLogo collapsed={!showSidebar} top={showSidebar ? webTopInset + DESKTOP_LOGO_TOP : railTopInset + RAIL_LOGO_OFFSET} />
             )}
             <Drawer
                 screenOptions={drawerNavigationOptions}

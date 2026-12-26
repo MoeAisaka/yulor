@@ -45,7 +45,7 @@ const renderAvatars = (tiers: Tier[], extra: Record<string, unknown> = {}) => {
             key: tier + i,
             size: 30,
             fallbackInitial: 'Y',
-            fallbackBg: '#4C55ED',
+            fallbackBg: '#0060F0',
             tier,
             hasCompanionUpdate: true,
             testID: `av-${tier}-${i}`,
@@ -271,7 +271,7 @@ describe('TierAvatar full-year holiday frames', () => {
         let tree: any;
         act(() => {
             tree = create(React.createElement(React.Fragment, null, ...SEASONAL_SKINS.flatMap((skin) => (['basic', 'pro'] as const).map((tier) =>
-                React.createElement(TierAvatar, { key: skin + tier, size: 30, fallbackInitial: 'Y', fallbackBg: '#4C55ED', tier, seasonalSkin: skin })))));
+                React.createElement(TierAvatar, { key: skin + tier, size: 30, fallbackInitial: 'Y', fallbackBg: '#0060F0', tier, seasonalSkin: skin })))));
         });
         const ids = tree.root.findAll((n: any) => typeof n.type === 'string' && typeof n.props.id === 'string').map((n: any) => n.props.id);
         expect(ids.length).toBeGreaterThan(24);

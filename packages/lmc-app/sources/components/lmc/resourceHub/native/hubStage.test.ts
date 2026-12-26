@@ -57,7 +57,7 @@ import { HubBatchBar, HubUndoBanner } from './HubBatchBar';
 import { HubInlineText, saveInline } from './HubInlineText';
 import { HubOpening, Marked, Tick } from './HubOpening';
 import { HubWhen } from './HubWhen';
-import { HUB_MODEL_FILTERS } from './hubTheme';
+import { HUB_MODEL_FILTERS, useHubPalette } from './hubTheme';
 import { HubTurntable, turnStep } from './HubTurntable.web';
 import { modelOf } from './hubWhiteModels';
 import { useStageKeys } from './useStageKeys';
@@ -190,7 +190,7 @@ describe('two ways in', () => {
                 const mark = host.querySelector('mark')!;
                 expect(mark.style.background).toContain('rgba(');
                 const paper: [number, number, number] = dark ? [33, 33, 33] : [255, 255, 255];
-                const selectedRow = dark ? over('rgba(255,255,255,0.055)', paper) : ([243, 243, 241] as [number, number, number]);
+                const selectedRow = dark ? over('rgba(255,255,255,0.055)', paper) : ([246, 246, 247] as [number, number, number]);
                 for (const surface of [paper, selectedRow]) {
                     const markBg = over(mark.style.background, surface);
                     const markFg = over(mark.style.color, markBg);
@@ -199,6 +199,24 @@ describe('two ways in', () => {
                 expect(host.querySelector('img')!.style.filter).toBe(HUB_MODEL_FILTERS[accent]);
             }
         }
+    });
+});
+
+describe('the light gallery beside the light sidebar', () => {
+    it('is a neutral ground one step from the sidebar, with AA text on it and on every fill', () => {
+        state.theme = { dark: false, colors: { textLink: accentColors.blue.light }, personalization: { accent: 'blue' } };
+        let c!: ReturnType<typeof useHubPalette>;
+        const Probe = () => { c = useHubPalette(); return null; };
+        show(React.createElement(Probe));
+        const rgb = (color: string) => color.match(/\d+/g)!.map(Number);
+        const lum = (color: string) => rgb(color).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        for (const ground of [c.canvas, c.fill, c.fill2]) {
+            const [r, g, b] = rgb(ground);
+            expect(r === g && b >= r && b - r <= 3, `${ground} is neutral, never warm`).toBe(true);
+            for (const text of [c.ink, c.sub, c.mute]) expect((lum(ground) + 0.05) / (lum(text) + 0.05), `${text} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+        }
+        // #F6F6F7 is the sidebar.
+        expect(Math.abs(rgb(c.canvas)[0] - 0xf6)).toBeLessThanOrEqual(6);
     });
 });
 

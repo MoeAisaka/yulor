@@ -82,6 +82,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         // Seasonal logo decorations (e.g. the Christmas Santa hat) hang past the logo box.
         overflow: 'visible',
     },
+    brandLogo: { width: DESKTOP_LOGO_SIZE, height: DESKTOP_LOGO_SIZE, overflow: 'visible' },
     brandIdentity: {
         flex: 1,
         minWidth: 0,
@@ -187,8 +188,9 @@ export const SidebarView = React.memo(() => {
                 {/* The chat's status card lines up with this part, whatever the rows below add. */}
                 <View style={styles.headerLead} onLayout={(event) => setHeaderCardHeight(event.nativeEvent.layout.height + HEADER_CARD_CHROME)}>
                     <View style={styles.brandRow}>
-                        <View {...(Platform.OS === 'web' ? { dataSet: { lmcBrandLogo: 'true' } } : {})}>
-                            <YulorLogoEasterEgg size={DESKTOP_LOGO_SIZE} borderRadius={8} />
+                        {/* On the web this is only the logo's place: DesktopBrandLogo stands over it in both states. */}
+                        <View style={styles.brandLogo}>
+                            {Platform.OS === 'web' ? null : <YulorLogoEasterEgg size={DESKTOP_LOGO_SIZE} borderRadius={8} />}
                         </View>
                         <View style={styles.brandIdentity}>
                             <Text numberOfLines={1} style={styles.brandText}>{APP_NAME}</Text>

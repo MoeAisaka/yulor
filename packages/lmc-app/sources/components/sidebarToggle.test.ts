@@ -27,7 +27,7 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(navigatorSrc).not.toContain('testID="sidebar-toggle-button"');
         expect(navigatorSrc).toContain("lmcSidebarPanel: collapsed ? 'collapsed' : 'open'");
         expect(navigatorSrc).toContain('marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth');
-        expect(navigatorSrc).toContain("transitionProperty: 'margin-left, opacity, visibility'");
+        expect(navigatorSrc).toContain("transitionProperty: 'margin-left',");
         expect(navigatorSrc).toContain('useInert(ref, collapsed)');
         expect(navigatorSrc).toContain("lmcSidebarShell: 'true'");
         expect(navigatorSrc).toContain('left: DESKTOP_NAV_RAIL_WIDTH');
@@ -46,7 +46,7 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect([...rest.matchAll(/<SidebarNavRow testID="([^"]+)"/g)].map((match) => match[1])).toEqual(['sidebar-reflect-button', 'sidebar-wiki-button']);
     });
 
-    it('puts the logo on one spot in both states, and never slides the rail', () => {
+    it('keeps one logo on one spot in both states, and never slides the rail', () => {
         const sidebar = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
         const navigator = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
         const rail = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
@@ -55,7 +55,38 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(navigator).toContain('DESKTOP_LOGO_TOP - RAIL_LOGO_OFFSET');
         expect(rail).not.toContain('borderRightWidth');
         for (const rule of SIDEBAR_MOTION_CSS.match(/\[data-lmc-nav-rail[^\]]*\]\{[^}]*\}/g)!) expect(rule).not.toContain('transform');
-        expect(SIDEBAR_MOTION_CSS).toContain('[data-lmc-sidebar-panel="collapsed"] [data-lmc-brand-logo]{visibility:hidden');
+        // On the web the sidebar and the rail only leave room for it, so there is no second logo to swap in.
+        expect(navigator.match(/<DesktopBrandLogo /g)).toHaveLength(1);
+        expect(sidebar).toMatch(/Platform\.OS === 'web' \? null : <YulorLogoEasterEgg/);
+        expect(rail).toContain("Platform.OS === 'web' ? null : <RailLogo />");
+        expect(navigator).toContain('top={showSidebar ? webTopInset + DESKTOP_LOGO_TOP : railTopInset + RAIL_LOGO_OFFSET}');
+        expect(SIDEBAR_MOTION_CSS).not.toMatch(/brand-logo|rail-logo/);
+        for (const rule of SIDEBAR_MOTION_CSS.match(/[^}]*\[data-lmc-desktop-logo[^{]*\{[^}]*\}/g)!) expect(rule).not.toMatch(/visibility|delay/);
+    });
+
+    it('lets the panel icon replace the logo only while the rail is on screen', () => {
+        const givesWay = SIDEBAR_MOTION_CSS.split('\n').filter((line) => line.includes('[data-lmc-desktop-logo="rail"]'));
+        expect(givesWay).toHaveLength(2);
+        for (const line of givesWay) expect(line).toMatch(/\[data-lmc-nav-rail="open"\]:has\([^{]*~ \[data-lmc-desktop-logo="rail"\]\{opacity:0;transform:scale\(\.8\)\}/);
+        for (const rule of SIDEBAR_MOTION_CSS.match(/[^{}]*\[data-lmc-rail-toggle-icon\]\{opacity:1[^}]*\}/g)!) expect(rule).toContain('[data-lmc-nav-rail="open"]');
+    });
+
+    it('slides the edge over a sidebar that stands still, with the hairline of the rail on it', () => {
+        const navigator = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
+        const rail = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
+        // What the drawer's margin takes, the content's `left` gives back.
+        expect(navigator).toContain('marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth');
+        expect(navigator).toContain('left: collapsed ? width - DESKTOP_NAV_RAIL_WIDTH : 0');
+        expect(navigator).toContain("transitionProperty: 'left, opacity, visibility'");
+        expect(navigator).toContain('transitionDuration: `${MOTION}, calc(');
+        expect(navigator).toContain('transitionDuration: MOTION,');
+        expect(navigator).toContain('borderRightWidth: DESKTOP_SIDEBAR_EDGE');
+        expect(navigator).toContain('borderRightColor: theme.colors.divider');
+        expect(navigator).toContain('width: width - DESKTOP_SIDEBAR_EDGE');
+        expect(rail).toMatch(/testID="rail-hairline"[^>]*width: DESKTOP_SIDEBAR_EDGE, backgroundColor: theme\.colors\.divider/);
+        // The edge keeps its full strength on the way and stays as the web rail's own: only the content fades and hides.
+        expect(navigator).not.toMatch(/(opacity|visibility): \(?showSidebar/);
+        expect(rail).toMatch(/Platform\.OS === 'web' \? null : <View pointerEvents="none" style=[^\n]*\n\s*<View testID="rail-hairline"/);
     });
 
     it('gives the phone drawer to phones only', () => {

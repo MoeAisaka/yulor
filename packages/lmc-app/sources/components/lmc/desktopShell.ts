@@ -16,6 +16,8 @@ export const DESKTOP_LOGO_SIZE = 26;
 /** The logo stands on this one spot, from the window's left edge and the top safe area, whether the sidebar is open or not. */
 export const DESKTOP_LOGO_LEFT = (DESKTOP_NAV_RAIL_WIDTH - DESKTOP_LOGO_SIZE) / 2;
 export const DESKTOP_LOGO_TOP = 22;
+/** The line between the sidebar and the page, inside the width of either: it stays on screen from one state to the other. */
+export const DESKTOP_SIDEBAR_EDGE = 1;
 const NATIVE_SIDEBAR_WIDTH = 360;
 
 interface DesktopShellState {

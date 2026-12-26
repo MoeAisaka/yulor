@@ -6,7 +6,7 @@
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",
-  "theme_color": "#147de2",
+  "theme_color": "#0060f0",
   "icons": [
     {
       "src": "/yulor-icon-192.png",

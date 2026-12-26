@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 import React from 'react';
 // @ts-expect-error local renderer has no declarations
 import { act, create } from 'react-test-renderer';
@@ -47,6 +49,7 @@ vi.mock('@/text', () => ({
 import { brandLogoPalettes, type Personalization } from '@/sync/personalization';
 import { YulorLogo, buildYulorLogoSvgString, resolveBrandLogoPalette } from './YulorLogo';
 import { YulorLogoEasterEgg, nextLogoEasterEggCount } from './YulorLogoEasterEgg';
+import { MARK_JOIN_PATH, MARK_RX, MARK_STEM_PATH } from './yulorMark';
 import { resetFavicon, setFaviconAccent, updateFaviconWithNotification } from '@/utils/web/faviconGenerator';
 import { CHRISTMAS_SKIN_PALETTE, CHRISTMAS_SPARK_OFFSETS, HOLIDAY_SKIN_PALETTES, SEASONAL_SKINS } from '@/utils/lmc/seasonalSkin';
 import { EXTENDED_HOLIDAY_SKINS } from './holidaySkinArt';
@@ -99,8 +102,17 @@ describe('YulorLogo dynamic Personalization accent', () => {
         const stops = tree.root.findAllByType('stop');
         expect(stops[0].props.stopColor).toBe(brandLogoPalettes.purple.start);
         expect(stops[1].props.stopColor).toBe(brandLogoPalettes.purple.end);
-        const dot = tree.root.findByType('circle');
-        expect(dot.props.fill).toBe(brandLogoPalettes.purple.dot);
+        // Two strokes and nothing else: the one that joins is tinted, the one that runs through is white.
+        expect(tree.root.findAllByType('circle')).toHaveLength(0);
+        expect(tree.root.findAllByType('path').map((n: any) => [n.props.d, n.props.fill])).toEqual([
+            [MARK_JOIN_PATH, brandLogoPalettes.purple.dot],
+            [MARK_STEM_PATH, '#FFFFFF'],
+        ]);
+        // The rim of light follows the corner the caller asked for.
+        const [surface, rim] = tree.root.findAllByType('rect');
+        expect(surface.props.rx).toBeCloseTo((11 / 42) * 64, 1);
+        expect(rim.props.rx).toBeCloseTo(surface.props.rx - 0.5, 5);
+        expect(rim.props.stroke).toBe(`url(#${tree.root.findAllByType('linearGradient')[1].props.id})`);
         tree.unmount();
 
         // Explicit accent prop overrides theme accent; missing personalization safely falls back to blue.
@@ -120,7 +132,7 @@ describe('YulorLogo dynamic Personalization accent', () => {
         expect(svgs[0].props['data-yulor-logo']).toBe('blue');
         expect(svgs[1].props['data-yulor-logo']).toBe('rose');
         const grads = tree.root.findAllByType('linearGradient');
-        expect(grads[0].props.id).not.toBe(grads[1].props.id);
+        expect(new Set(grads.map((n: any) => n.props.id)).size).toBe(4);
         tree.unmount();
     });
 
@@ -158,6 +170,45 @@ describe('YulorLogo dynamic Personalization accent', () => {
         expect(link.href.startsWith('/yulor-favicon.ico?t=')).toBe(true);
 
         expect(buildYulorLogoSvgString('amber', { activeBadge: true })).toContain(brandLogoPalettes.amber.start);
+    });
+});
+
+describe('one logo on every surface', () => {
+    const app = resolve(__dirname, '../../..');
+    const read = (file: string) => readFileSync(resolve(app, file), 'utf8');
+    const pngSize = (bytes: Buffer) => [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+
+    it('draws the static icon from the numbers the component uses', () => {
+        const svg = read('public/yulor-icon.svg');
+        for (const part of [MARK_JOIN_PATH, MARK_STEM_PATH, `rx="${MARK_RX}"`, ...Object.values(brandLogoPalettes.blue)]) expect(svg).toContain(part);
+        expect(svg.replace(/ role="img"[^>]*><title[^>]*>Yulor<\/title>/, '>').trim()).toBe(buildYulorLogoSvgString('blue'));
+    });
+
+    it('leaves none of the old blue-purple mark behind', () => {
+        for (const file of ['public/yulor-icon.svg', 'public/yulor.webmanifest', 'public/index.html', 'sources/app/+html.tsx', 'sources/sync/personalization.ts', 'sources/components/lmc/YulorLogo.tsx', 'sources/components/lmc/yulorMark.ts', 'app.config.js']) {
+            expect(read(file), file).not.toMatch(/4c55ed|147de2|8df3dc|yulor2/i);
+        }
+        for (const file of ['public/index.html', 'sources/app/+html.tsx']) expect(read(file).match(/\?v=yulor3/g), file).toHaveLength(2);
+    });
+
+    it('keeps both names of every icon file the same picture, at its size', () => {
+        const bytes = (file: string) => readFileSync(resolve(app, file));
+        for (const [a, b] of [['yulor-favicon.ico', 'favicon.ico'], ['yulor-favicon-active.ico', 'favicon-active.ico'], ['yulor-apple-touch-icon.png', 'apple-touch-icon.png'], ['yulor-icon-192.png', 'lmc-icon-192.png'], ['yulor-icon-512.png', 'lmc-icon-512.png']]) {
+            expect(bytes(`public/${a}`).equals(bytes(`public/${b}`)), a).toBe(true);
+        }
+        expect(pngSize(bytes('public/yulor-apple-touch-icon.png'))).toEqual([180, 180]);
+        const sizes: Record<string, number> = { 'yulor-icon.png': 1024, 'yulor-adaptive.png': 1024, 'yulor-monochrome.png': 256, 'yulor-splash.png': 512, 'yulor-favicon.png': 48, 'yulor-logo.png': 256, 'yulor-logo@2x.png': 512, 'yulor-logo@3x.png': 768 };
+        expect(readdirSync(resolve(app, 'sources/assets/images')).filter((name) => name.startsWith('yulor-')).sort()).toEqual(Object.keys(sizes).sort());
+        for (const [name, size] of Object.entries(sizes)) expect(pngSize(bytes(`sources/assets/images/${name}`)), name).toEqual([size, size]);
+        const ico = bytes('public/yulor-favicon.ico');
+        expect(Array.from({ length: ico.readUInt16LE(4) }, (_, i) => ico[6 + i * 16] || 256)).toEqual([16, 32, 48, 64, 128, 256]);
+    });
+
+    it('cuts the notification badge out of the mark, with no white ring for dark tab bars', () => {
+        const svg = buildYulorLogoSvgString('rose', { activeBadge: true });
+        expect(svg).toMatch(/<g mask="url\(#m\)">.*<\/g><circle [^>]*fill="#FF3B30"\/><\/svg>$/);
+        expect(svg).not.toContain('stroke="#FFFFFF"');
+        expect(buildYulorLogoSvgString('rose')).not.toContain('mask');
     });
 });
 

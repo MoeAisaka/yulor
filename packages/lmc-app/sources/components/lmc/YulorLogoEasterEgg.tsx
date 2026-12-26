@@ -34,6 +34,19 @@ export interface LogoEasterEggBurst {
     driftX: number;
 }
 
+/** Above every card, badge, drawer edge and dialog of the page. */
+const TOP_LAYER_Z = 99999;
+
+/** The page's top layer; null on native, on the server and in a page that has no body yet. */
+function topLayerHost(): HTMLElement | null {
+    return Platform.OS === 'web' && typeof document !== 'undefined' ? document.body ?? null : null;
+}
+
+function portalToTopLayer(node: React.ReactElement, host: HTMLElement): React.ReactNode {
+    const reactDom = require('react-dom') as typeof import('react-dom');
+    return reactDom.createPortal(node, host);
+}
+
 const SPARK_OFFSETS: ReadonlyArray<{ x: number; y: number; scale: number }> = [
     { x: -16, y: -16, scale: 1 },
     { x: 18, y: -18, scale: 1.1 },
@@ -119,6 +132,10 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
     const [bursts, setBursts] = React.useState<LogoEasterEggBurst[]>([]);
     const [sparkKey, setSparkKey] = React.useState(0);
 
+    // Where the logo stood at the press: what flies off it is drawn from there, in the page's top layer.
+    const wrapperRef = React.useRef<View>(null);
+    const [anchor, setAnchor] = React.useState<{ left: number; top: number } | null>(null);
+
     const countRef = React.useRef(0);
     const lastClickAtRef = React.useRef(0);
     const seqRef = React.useRef(0);
@@ -142,6 +159,11 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
     }, []);
 
     const handlePress = React.useCallback(() => {
+        const wrapper = wrapperRef.current as unknown as HTMLElement | null;
+        if (topLayerHost() && typeof wrapper?.getBoundingClientRect === 'function') {
+            const { left, top } = wrapper.getBoundingClientRect();
+            setAnchor((prev) => (prev?.left === left && prev.top === top ? prev : { left, top }));
+        }
         const now = Date.now();
         const elapsed = lastClickAtRef.current > 0 ? now - lastClickAtRef.current : Number.POSITIVE_INFINITY;
         const nextCount = nextLogoEasterEggCount(countRef.current, elapsed);
@@ -182,32 +204,8 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
     const pillBg = theme.dark ? '#1C1E26' : '#FFFFFF';
     const pillBorder = theme.colors.divider;
 
-    return (
-        <View style={{ position: 'relative', overflow: 'visible', zIndex: 20 }}>
-            <Pressable
-                testID={testID}
-                interaction="none"
-                accessibilityRole="button"
-                accessibilityLabel="Yulor"
-                onPress={handlePress}
-                hitSlop={4}
-                style={{
-                    borderRadius,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    ...(Platform.OS === 'web' ? ({ cursor: 'pointer', userSelect: 'none' } as any) : {}),
-                }}
-            >
-                <View
-                    {...(Platform.OS === 'web' && boopState !== 'idle'
-                        ? { dataSet: { yulorLogoBoop: boopState } }
-                        : {})}
-                    style={{ borderRadius }}
-                >
-                    <YulorLogo size={size} borderRadius={borderRadius} accent={accent} style={style} seasonalSkin={skin} />
-                </View>
-            </Pressable>
-
+    const flying = (
+        <>
             {/* Subtle accent micro-sparkles strictly on the 10-click Thanks! milestone */}
             {Platform.OS === 'web' && sparkKey > 0 && bursts.some((b) => b.isThanks) && (
                 <View
@@ -337,6 +335,52 @@ export const YulorLogoEasterEgg = React.memo(function YulorLogoEasterEgg({
                     ))}
                 </View>
             )}
+        </>
+    );
+    const host = topLayerHost();
+    const effects = bursts.length === 0
+        ? null
+        : host && anchor
+            ? portalToTopLayer(
+                <View
+                    testID="yulor-logo-easter-layer"
+                    aria-hidden
+                    pointerEvents="none"
+                    style={{ position: 'fixed' as 'absolute', left: anchor.left, top: anchor.top, width: 0, height: 0, overflow: 'visible', zIndex: TOP_LAYER_Z }}
+                >
+                    {flying}
+                </View>,
+                host,
+            )
+            : flying;
+
+    return (
+        <View ref={wrapperRef} style={{ position: 'relative', overflow: 'visible', zIndex: 20 }}>
+            <Pressable
+                testID={testID}
+                interaction="none"
+                accessibilityRole="button"
+                accessibilityLabel="Yulor"
+                onPress={handlePress}
+                hitSlop={4}
+                style={{
+                    borderRadius,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    ...(Platform.OS === 'web' ? ({ cursor: 'pointer', userSelect: 'none' } as any) : {}),
+                }}
+            >
+                <View
+                    {...(Platform.OS === 'web' && boopState !== 'idle'
+                        ? { dataSet: { yulorLogoBoop: boopState } }
+                        : {})}
+                    style={{ borderRadius }}
+                >
+                    <YulorLogo size={size} borderRadius={borderRadius} accent={accent} style={style} seasonalSkin={skin} />
+                </View>
+            </Pressable>
+
+            {effects}
         </View>
     );
 });

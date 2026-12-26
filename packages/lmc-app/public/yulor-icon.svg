@@ -1,7 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
-  <title id="title">Yulor</title>
-  <defs><linearGradient id="blue" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#4c55ed"/><stop offset="1" stop-color="#147de2"/></linearGradient></defs>
-  <rect width="64" height="64" rx="17" fill="url(#blue)"/>
-  <path d="M18 18 28.5 29.5Q32 33.5 35.5 29.5L46 18M32 32V47" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="32" cy="47" r="3.75" fill="#8df3dc"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title"><title id="title">Yulor</title><defs><linearGradient id="g" x1="0.15" y1="0" x2="0.85" y2="1"><stop stop-color="#2F7DFF"/><stop offset="1" stop-color="#0050D6"/></linearGradient><linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/><stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.04"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#g)"/><rect x="0.5" y="0.5" width="63" height="63" rx="15.5" fill="none" stroke="url(#r)" stroke-width="1"/><path d="M12.83 16.97Q11.8 15.5 13.6 15.5L20.9 15.5Q22.7 15.5 23.73 16.97L30.41 26.52Q30.7 26.93 30.41 27.34L25.77 33.98Q25.25 34.71 24.73 33.98Z" fill="#BCD5FF"/><path d="M40.27 16.97Q41.3 15.5 43.1 15.5L50.4 15.5Q52.2 15.5 51.17 16.97L37.9 35.92Q37.1 37.07 37.1 38.47L37.1 47.7Q37.1 49.5 35.3 49.5L28.7 49.5Q26.9 49.5 26.9 47.7L26.9 36.97Q26.9 36.07 27.42 35.33Z" fill="#FFFFFF"/></svg>

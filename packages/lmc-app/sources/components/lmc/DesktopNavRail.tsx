@@ -18,7 +18,7 @@ import { AutomationCrewPopover, CREW_POPOVER_REPLACES_TOOLTIP } from './Automati
 import { openResourceCenter } from './resourceHub/resourceHubController';
 import { useAutomationAttention } from './automationHub';
 import { useBriefings } from './briefings/briefingsStore';
-import { DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useInert, useSidebarCollapse } from './desktopShell';
+import { DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_SIDEBAR_EDGE, useDesktopShell, useInert, useSidebarCollapse } from './desktopShell';
 import { lmcColors } from './lmcColors';
 import { NavCountBadge, NavDot } from './NavBadge';
 import { openNotificationInbox } from './NotificationInboxDialog';
@@ -138,14 +138,15 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
                 Platform.OS !== 'web' && !visible ? { display: 'none' } : null,
             ]}
         >
-            {/* The hairline takes no width, so the middle of the rail is the middle of its icons. */}
-            <View pointerEvents="none" {...data({ lmcRailFade: 'true' })} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.groupped.background }}>
-                <View testID="rail-hairline" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: 1, backgroundColor: theme.colors.divider }} />
-            </View>
+            {/* On the web the rail stands on the drawer, whose edge never leaves the screen (SidebarNavigator); native needs its own ground.
+                The hairline takes no width, so the middle of the rail is the middle of its icons. */}
+            {Platform.OS === 'web' ? null : <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: theme.colors.groupped.background }}>
+                <View testID="rail-hairline" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: DESKTOP_SIDEBAR_EDGE, backgroundColor: theme.colors.divider }} />
+            </View>}
             <View accessibilityRole="toolbar" style={{ gap: GAP, alignItems: 'center' }}>
-                {/* The logo is only a picture here: the button over it has the press, the name and the Tab stop. */}
+                {/* On the web the logo over this button is DesktopBrandLogo; native draws its own, only a picture. The button has the press, the name and the Tab stop. */}
                 <View {...data({ lmcRailToggle: 'true' })} style={{ width: BUTTON, height: BUTTON, alignItems: 'center', justifyContent: 'center' }}>
-                    <RailLogo />
+                    {Platform.OS === 'web' ? null : <RailLogo />}
                     <Pressable
                         testID="sidebar-toggle-button"
                         accessibilityRole="button"
@@ -210,11 +211,8 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
 });
 
 const RailLogo = React.memo(function RailLogo() {
-    const ref = React.useRef<View>(null);
-    // The logo brings a button of its own, which here must not take the Tab key.
-    useInert(ref, true);
     return (
-        <View ref={ref} aria-hidden pointerEvents="none" {...data({ lmcRailLogo: 'true' })}>
+        <View aria-hidden pointerEvents="none">
             <YulorLogoEasterEgg size={DESKTOP_LOGO_SIZE} borderRadius={8} testID="rail-logo" />
         </View>
     );

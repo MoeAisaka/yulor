@@ -8,7 +8,10 @@ const sharp = createRequire(path.join(root, 'packages/lmc-app/package.json'))('s
 
 async function main() {
   const source = await fs.readFile(path.join(__dirname, 'yulor-mark.svg'), 'utf8');
-  const foreground = source.replace(/<rect\b[^>]*\/>/, '');
+  const fullBleed = source.replace(/rx="16"/, 'rx="0"').replace(/<rect x="0\.5"[^>]*\/>/, '');
+  const paths = source.match(/<path\b[^>]*\/>/g) || [];
+  const foreground = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g transform="translate(32 32) scale(0.74) translate(-32 -32)">${paths.join('')}</g></svg>`;
+  const monochrome = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g transform="translate(32 32) scale(0.74) translate(-32 -32)">${paths.map(p => p.replace(/fill="[^"]*"/g, 'fill="#FFFFFF"')).join('')}</g></svg>`;
   const png = (size, svg = source) => sharp(Buffer.from(svg)).resize(size, size).png().toBuffer();
   const write = async (rel, bytes) => {
     const file = path.join(root, rel);
@@ -21,10 +24,12 @@ async function main() {
   for (const [rel, size, svg] of [
     [image + 'yulor-logo.png', 256], [image + 'yulor-logo@2x.png', 512], [image + 'yulor-logo@3x.png', 768],
     [image + 'yulor-icon.png', 1024], [image + 'yulor-favicon.png', 48],
-    [image + 'yulor-adaptive.png', 1024, foreground], [image + 'yulor-monochrome.png', 256, foreground.replace('#8df3dc', '#fff')],
-    [image + 'yulor-splash.png', 512],
+    [image + 'favicon.png', 48],
+    [image + 'yulor-adaptive.png', 1024, foreground], [image + 'yulor-monochrome.png', 256, monochrome],
+    [image + 'yulor-splash.png', 512], [image + 'lmc-logo.png', 128, fullBleed],
     [pub + 'yulor-icon-192.png', 192], [pub + 'yulor-icon-512.png', 512],
-    [pub + 'yulor-apple-touch-icon.png', 180],
+    [pub + 'lmc-icon-192.png', 192], [pub + 'lmc-icon-512.png', 512],
+    [pub + 'yulor-apple-touch-icon.png', 180, fullBleed], [pub + 'apple-touch-icon.png', 180, fullBleed],
     [desktop + '32x32.png', 32], [desktop + '128x128.png', 128], [desktop + '128x128@2x.png', 256],
   ]) await write(rel, await png(size, svg));
   // Modern ICO entries may embed PNGs, preserving alpha at every size.
@@ -44,9 +49,15 @@ async function main() {
     return Buffer.concat([header, ...images]);
   };
   const normal = await ico(source);
-  const active = source.replace('</svg>', '<circle cx="51" cy="13" r="8" fill="#fa5252" stroke="#fff" stroke-width="2"/></svg>');
+  const inner = source.replace(/^[\s\S]*?<\/defs>/, '').replace(/<\/svg>\s*$/, '');
+  const active = source
+    .replace('</defs>', '<mask id="m"><rect width="64" height="64" fill="#FFFFFF"/><circle cx="51" cy="13" r="15" fill="#000000"/></mask></defs>')
+    .replace(inner, `<g mask="url(#m)">${inner}</g><circle cx="51" cy="13" r="11.5" fill="#FF3B30"/>`);
   await write(pub + 'yulor-favicon.ico', normal);
+  await write(pub + 'favicon.ico', normal);
   await write(pub + 'yulor-favicon-active.ico', await ico(active));
+  await write(pub + 'favicon-active.ico', await ico(active));
+  await write(image + 'favicon-active.png', await png(64, active));
   await write(desktop + 'icon.ico', normal);
   const chunks = [];
   for (const [type, size] of [['icp5', 32], ['icp6', 64], ['ic07', 128], ['ic08', 256], ['ic09', 512], ['ic10', 1024]]) {

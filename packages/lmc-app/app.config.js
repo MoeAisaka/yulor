@@ -53,7 +53,7 @@ export default {
     expo: {
         name,
         slug: "happy",
-        version: "2.10.169",
+        version: "2.10.170",
         runtimeVersion: "21",
         orientation: "default",
         icon: "./sources/assets/images/yulor-icon.png",
@@ -89,7 +89,7 @@ export default {
             adaptiveIcon: {
                 foregroundImage: "./sources/assets/images/yulor-adaptive.png",
                 monochromeImage: "./sources/assets/images/yulor-monochrome.png",
-                backgroundColor: "#147de2"
+                backgroundColor: "#0060F0"
             },
             permissions: [
                 "android.permission.RECORD_AUDIO",

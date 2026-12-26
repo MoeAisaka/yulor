@@ -6,6 +6,7 @@ import { christmasSkinColors, holidaySkinColors, newYearSkinColors, type Seasona
 import { CHRISTMAS_HAT_VIEWBOX, renderChristmasHat, resolveSvgFactory } from './christmasSkinArt';
 import { NEW_YEAR_CROWN_VIEWBOX, renderNewYearCrown } from './newYearSkinArt';
 import { HOLIDAY_TOPPER_VIEWBOX, isExtendedHolidaySkin, renderHolidayTopper } from './holidaySkinArt';
+import { buildMarkSvg, MARK_GRADIENT, MARK_JOIN_PATH, MARK_RIM_STOPS, MARK_RIM_WIDTH, MARK_RX, MARK_STEM_PATH, MARK_VIEWBOX, markRimRect } from './yulorMark';
 
 export type BrandLogoAccent = Personalization['accent'];
 
@@ -24,9 +25,8 @@ export interface YulorLogoProps {
     seasonalSkin?: SeasonalSkin | null;
 }
 
-const VIEWBOX_SIZE = 64;
-const DEFAULT_RX = 17;
-const Y_STROKE_PATH = 'M18 18 28.5 29.5Q32 33.5 35.5 29.5L46 18M32 32V47';
+const VIEWBOX_SIZE = MARK_VIEWBOX;
+const DEFAULT_RX = MARK_RX;
 
 export function resolveBrandLogoPalette(accent?: string | null): {
     accent: BrandLogoAccent;
@@ -44,19 +44,7 @@ export function buildYulorLogoSvgString(
     accent?: string | null,
     options?: { activeBadge?: boolean },
 ): string {
-    const palette = resolveBrandLogoPalette(accent);
-    const badge = options?.activeBadge
-        ? '<circle cx="52" cy="12" r="9" fill="#FF3B30" stroke="#FFFFFF" stroke-width="2.5"/>'
-        : '';
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">`
-        + `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">`
-        + `<stop stop-color="${palette.start}"/><stop offset="1" stop-color="${palette.end}"/>`
-        + `</linearGradient></defs>`
-        + `<rect width="64" height="64" rx="${DEFAULT_RX}" fill="url(#g)"/>`
-        + `<path d="${Y_STROKE_PATH}" fill="none" stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>`
-        + `<circle cx="32" cy="47" r="3.75" fill="${palette.dot}"/>`
-        + badge
-        + `</svg>`;
+    return buildMarkSvg(resolveBrandLogoPalette(accent), options);
 }
 
 type NativeSvgLib = typeof import('react-native-svg');
@@ -84,8 +72,8 @@ function flattenWebStyle(style?: StyleProp<ViewStyle>): Record<string, unknown> 
 }
 
 /**
- * Dynamic vector Yulor brand mark that follows the active Personalization accent color
- * (while keeping the signature squircle + white Y + luminous terminal dot geometry).
+ * Dynamic vector Yulor brand mark that follows the active Personalization accent color:
+ * a calm tonal squircle with a hairline of light at its edge, and two strokes that meet in one stem.
  */
 export const YulorLogo = React.memo(function YulorLogo({
     size = 28,
@@ -104,6 +92,8 @@ export const YulorLogo = React.memo(function YulorLogo({
     const rx = borderRadius != null && size > 0
         ? Math.min(VIEWBOX_SIZE / 2, Math.max(0, Number(((borderRadius / size) * VIEWBOX_SIZE).toFixed(2))))
         : DEFAULT_RX;
+    const rimId = `${gradId}-rim`;
+    const rim = markRimRect(rx);
     const holidaySkin = isExtendedHolidaySkin(seasonalSkin) ? seasonalSkin : null;
     const skinFactory = seasonalSkin === 'christmas' || seasonalSkin === 'newyear' || holidaySkin ? resolveSvgFactory() : null;
     const skinDark = Boolean((theme as { dark?: boolean } | undefined)?.dark);
@@ -165,21 +155,20 @@ export const YulorLogo = React.memo(function YulorLogo({
                 null,
                 React.createElement(
                     'linearGradient',
-                    { id: gradId, x1: '0', y1: '0', x2: '1', y2: '1' },
+                    { id: gradId, ...MARK_GRADIENT },
                     React.createElement('stop', { offset: '0%', stopColor: palette.start }),
                     React.createElement('stop', { offset: '100%', stopColor: palette.end }),
                 ),
+                React.createElement(
+                    'linearGradient',
+                    { id: rimId, x1: '0', y1: '0', x2: '0', y2: '1' },
+                    ...MARK_RIM_STOPS.map((stop) => React.createElement('stop', { key: stop.offset, offset: stop.offset, stopColor: '#FFFFFF', stopOpacity: stop.opacity })),
+                ),
             ),
             React.createElement('rect', { width: VIEWBOX_SIZE, height: VIEWBOX_SIZE, rx, fill: `url(#${gradId})` }),
-            React.createElement('path', {
-                d: Y_STROKE_PATH,
-                fill: 'none',
-                stroke: '#FFFFFF',
-                strokeWidth: 7.5,
-                strokeLinecap: 'round',
-                strokeLinejoin: 'round',
-            }),
-            React.createElement('circle', { cx: 32, cy: 47, r: 3.75, fill: palette.dot }),
+            React.createElement('rect', { ...rim, fill: 'none', stroke: `url(#${rimId})`, strokeWidth: MARK_RIM_WIDTH }),
+            React.createElement('path', { d: MARK_JOIN_PATH, fill: palette.dot }),
+            React.createElement('path', { d: MARK_STEM_PATH, fill: '#FFFFFF' }),
         );
         if (!hatOverlay) return mark;
         // Exact `size × size` layout box; the hat overlay hangs outside it without shifting layout.
@@ -213,7 +202,7 @@ export const YulorLogo = React.memo(function YulorLogo({
     }
 
     const SvgRoot = rnSvg.default ?? (rnSvg as unknown as { Svg: React.ComponentType<any> }).Svg;
-    const { Defs, LinearGradient, Stop, Rect, Path, Circle } = rnSvg;
+    const { Defs, LinearGradient, Stop, Rect, Path } = rnSvg;
 
     const nativeMark = React.createElement(
         SvgRoot,
@@ -230,21 +219,20 @@ export const YulorLogo = React.memo(function YulorLogo({
             null,
             React.createElement(
                 LinearGradient,
-                { id: gradId, x1: '0', y1: '0', x2: '1', y2: '1' },
+                { id: gradId, ...MARK_GRADIENT },
                 React.createElement(Stop, { offset: '0%', stopColor: palette.start }),
                 React.createElement(Stop, { offset: '100%', stopColor: palette.end }),
             ),
+            React.createElement(
+                LinearGradient,
+                { id: rimId, x1: '0', y1: '0', x2: '0', y2: '1' },
+                ...MARK_RIM_STOPS.map((stop) => React.createElement(Stop, { key: stop.offset, offset: stop.offset, stopColor: '#FFFFFF', stopOpacity: stop.opacity })),
+            ),
         ),
         React.createElement(Rect, { width: VIEWBOX_SIZE, height: VIEWBOX_SIZE, rx, fill: `url(#${gradId})` }),
-        React.createElement(Path, {
-            d: Y_STROKE_PATH,
-            fill: 'none',
-            stroke: '#FFFFFF',
-            strokeWidth: 7.5,
-            strokeLinecap: 'round',
-            strokeLinejoin: 'round',
-        }),
-        React.createElement(Circle, { cx: 32, cy: 47, r: 3.75, fill: palette.dot }),
+        React.createElement(Rect, { ...rim, fill: 'none', stroke: `url(#${rimId})`, strokeWidth: MARK_RIM_WIDTH }),
+        React.createElement(Path, { d: MARK_JOIN_PATH, fill: palette.dot }),
+        React.createElement(Path, { d: MARK_STEM_PATH, fill: '#FFFFFF' }),
     );
     if (!hatOverlay) return nativeMark;
     return React.createElement(
