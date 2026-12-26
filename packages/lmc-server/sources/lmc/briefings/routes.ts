@@ -18,6 +18,12 @@ import {
 } from './store';
 
 import type { LiveReadingRoomSpecialist } from '../specialists/types';
+import {
+    SHARED_KNOWLEDGE_UNIT_TYPES,
+    type SharedKnowledgeOverview,
+    type SharedKnowledgeQueryResult,
+    type SharedKnowledgeUnitType,
+} from './sharedKnowledge';
 
 export interface BriefingRouteDeps {
     origin?: string;
@@ -26,6 +32,13 @@ export interface BriefingRouteDeps {
     isExecutiveBriefingEnabled: (accountId: string) => boolean;
     listMemberNames?: () => Promise<Record<string, string>>;
     listLiveSpecialists?: () => LiveReadingRoomSpecialist[];
+    getSharedKnowledgeOverview?: () => Promise<SharedKnowledgeOverview>;
+    querySharedKnowledge?: (opts: {
+        q?: string;
+        unitType?: SharedKnowledgeUnitType;
+        limit?: number;
+        forceRefresh?: boolean;
+    }) => Promise<SharedKnowledgeQueryResult>;
 }
 
 interface BriefingActor {
@@ -70,6 +83,32 @@ function bearer(req: FastifyRequest): string | null {
 const UploadAssetBodySchema = z.object({
     dataUrl: z.string().min(16).max(MAX_BRIEFING_ASSET_BASE64_LEN),
 }).strict();
+
+const KnowledgeQuerySchema = z.object({
+    q: z.string().max(120).optional(),
+    unitType: z.enum(SHARED_KNOWLEDGE_UNIT_TYPES).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    refresh: z.enum(['0', '1', 'false', 'true']).optional(),
+});
+
+const EMPTY_SHARED_KNOWLEDGE_OVERVIEW: SharedKnowledgeOverview = {
+    enabled: false,
+    degraded: false,
+    totalCount: 0,
+    updatedAt: null,
+    unitTypes: [],
+    featured: [],
+};
+
+const EMPTY_SHARED_KNOWLEDGE_RESULT: SharedKnowledgeQueryResult = {
+    enabled: false,
+    degraded: false,
+    totalCount: 0,
+    matchedCount: 0,
+    updatedAt: null,
+    unitTypes: [],
+    items: [],
+};
 
 export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>, deps: BriefingRouteDeps): void {
     const checkRateLimit = createRateLimiter();
@@ -163,6 +202,9 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             const latestPublished = issues.find((it) => it.status === 'published') ?? issues[0] ?? null;
             const unreadCount = briefingStore.countUnread(actor.id, actor.canManage);
             const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
+            const sharedKnowledge = deps.getSharedKnowledgeOverview
+                ? await deps.getSharedKnowledgeOverview().catch(() => EMPTY_SHARED_KNOWLEDGE_OVERVIEW)
+                : EMPTY_SHARED_KNOWLEDGE_OVERVIEW;
             return {
                 canView: actor.canView,
                 canManage: actor.canManage,
@@ -171,7 +213,28 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 latestIssue: latestPublished,
                 issues,
                 liveSpecialists,
+                sharedKnowledge,
             };
+        });
+
+        scope.get('/v1/lmc/briefings/knowledge', async (req, reply) => {
+            const actor = await requireViewer(req);
+            checkRateLimit(`knowledge:${actor.id}`, 60);
+            reply.header('Cache-Control', 'no-store');
+            const parsed = KnowledgeQuerySchema.parse(req.query ?? {});
+            const wantRefresh = actor.canManage && (parsed.refresh === '1' || parsed.refresh === 'true');
+            if (wantRefresh) {
+                checkRateLimit(`knowledge-refresh:${actor.id}`, 10);
+            }
+            if (!deps.querySharedKnowledge) {
+                return EMPTY_SHARED_KNOWLEDGE_RESULT;
+            }
+            return deps.querySharedKnowledge({
+                q: parsed.q,
+                unitType: parsed.unitType,
+                limit: parsed.limit,
+                forceRefresh: wantRefresh,
+            });
         });
 
         scope.get('/v1/lmc/briefings/issues/:id', async (req, reply) => {

@@ -64,6 +64,11 @@ describe('who the guide is for', () => {
         }
     });
 
+    it('mentions shared knowledge with the Reading Room', () => {
+        const { tips } = WIKI_ARTICLES.find(({ id }) => id === 'reading-room')!;
+        expect([tips!.zh.join('').includes('知识结晶'), tips!.en.join('').includes('Knowledge section')]).toEqual([true, true]);
+    });
+
     it('explains digital specialists to everyone, with their triggers, limits and approvals', () => {
         for (const who of [account(), account({ accountId: null, role: null })]) expect(visible(who)).toContain('digital-specialists');
         const article = WIKI_ARTICLES.find(({ id }) => id === 'digital-specialists')!;

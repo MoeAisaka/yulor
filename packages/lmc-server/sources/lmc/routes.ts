@@ -113,6 +113,7 @@ import { prismaOidcRepo } from './access/oidc/repo';
 import { createOidcService } from './access/oidc/service';
 import { registerOidcRoutes } from './access/oidc/routes';
 import { registerBriefingRoutes } from './briefings/routes';
+import { defaultSharedKnowledgeClient } from './briefings/sharedKnowledge';
 
 const digest = (s:string)=>createHash('sha256').update(s).digest('hex');
 function safeHexEqual(a: string, b: string): boolean {
@@ -841,6 +842,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             return map;
         },
         listLiveSpecialists: () => specialistStore.listLiveReadingRoomSpecialists(),
+        getSharedKnowledgeOverview: () => defaultSharedKnowledgeClient.getOverview(),
+        querySharedKnowledge: (opts) => defaultSharedKnowledgeClient.query(opts),
     });
     const callMachineHostNetworkRpc = async (
         actorUserId: string,
@@ -1849,7 +1852,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 const full = [a.firstName, a.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
                 return [a.id, full || a.username?.trim() || a.id.slice(0, 8)];
             }));
-            return raw.map((item) => ({
+            const marketplaceHits = raw.map((item) => ({
                 id: item.id,
                 kind: item.kind,
                 name: item.name,
@@ -1858,6 +1861,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 usageCount: item.usageCount,
                 scope: item.scope,
             }));
+            const crystalHits = await defaultSharedKnowledgeClient.listExecutiveHits().catch(() => []);
+            return [...crystalHits, ...marketplaceHits];
         },
         listTeamRoutineRecaps: async (viewer) => {
             const kvRows = await db.userKVStore.findMany({

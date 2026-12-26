@@ -66,6 +66,8 @@ export interface ExecutiveKnowledgeHit {
     kind: string;
     name: string;
     description: string;
+    /** Optional full-text field used strictly for server-side search matching (never returned in JSON). */
+    searchText?: string;
     authorName: string | null;
     usageCount: number;
     scope: string;
@@ -893,18 +895,33 @@ export function registerLiaisonAndExecutiveRoutes(
             ]);
             const memberById = new Map(members.map((m) => [m.accountId, m]));
 
-            // Source 1: Team Knowledge & Shared Capabilities (audience-filtered & scrubbed)
-            const knowledgeItems = want('knowledge')
+            // Source 1: Team Knowledge & Shared Capabilities (audience-filtered & scrubbed BEFORE matching;
+            // fairly balance curated shared-knowledge crystals alongside Marketplace capabilities)
+            const matchedKnowledge = want('knowledge')
                 ? rawKnowledge
                     .map((item) => ({
                         ...item,
                         name: scrubLiaisonText(item.name, 120, false),
                         description: scrubLiaisonText(item.description, 320, false),
                     }))
-                    .filter((item) => matchesSearch(q, [item.name, item.description, item.authorName, item.kind]))
-                    .sort((a, b) => b.usageCount - a.usageCount)
-                    .slice(0, limit)
+                    .filter((item) => matchesSearch(q, [item.name, item.description, item.searchText, item.authorName, item.kind]))
+                    .map(({ searchText: _ignored, ...item }) => item)
                 : [];
+            const crystalHits = matchedKnowledge.filter((item) => item.kind === 'crystal').sort((a, b) => b.usageCount - a.usageCount);
+            const capabilityHits = matchedKnowledge.filter((item) => item.kind !== 'crystal').sort((a, b) => b.usageCount - a.usageCount);
+            const knowledgeItems = (() => {
+                if (crystalHits.length === 0) return capabilityHits.slice(0, limit);
+                if (capabilityHits.length === 0) return crystalHits.slice(0, limit);
+                const crystalQuota = Math.min(crystalHits.length, Math.max(1, Math.ceil(limit / 2)));
+                const capQuota = Math.min(capabilityHits.length, limit - crystalQuota);
+                const remaining = limit - crystalQuota - capQuota;
+                const extraCrystals = Math.min(crystalHits.length - crystalQuota, remaining);
+                const extraCaps = Math.min(capabilityHits.length - capQuota, remaining - extraCrystals);
+                return [
+                    ...crystalHits.slice(0, crystalQuota + extraCrystals),
+                    ...capabilityHits.slice(0, capQuota + extraCaps),
+                ];
+            })();
 
             // Source 2: Published Briefings & Opted-in Team Scheduled Routine Recaps (all text + kpis scrubbed)
             const briefingItems = want('briefings_routines')
@@ -1064,7 +1081,9 @@ export function registerLiaisonAndExecutiveRoutes(
                 sources: {
                     knowledge: {
                         label: '团队能力与知识沉淀',
-                        sharedAllHint: '如当前会话已挂载 Nowledge Mem 团队共享空间，可一并检索 shared-all 团队知识沉淀。',
+                        sharedAllHint: crystalHits.length > 0
+                            ? '已同步接入团队共享知识结晶，支持直接检索与在阅览室展开全文。'
+                            : '如当前会话已挂载 Nowledge Mem 团队共享空间，可一并检索 shared-all 团队知识沉淀。',
                         items: knowledgeItems,
                     },
                     briefingsRoutines: {

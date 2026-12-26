@@ -19,7 +19,7 @@ import { isWeb, serif, useLoungePalette, webData, webStyle } from './loungeTheme
 import type { ExecutiveAsk } from './useExecutiveAsk';
 
 export type IntelFilter = 'all' | IntelSource;
-export type IntelRow = { key: string; title: string; detail: string | null; meta: string; open: { kind: 'briefing' | 'session' | 'plaza' | 'feedback' | 'specialist'; id: string } | null };
+export type IntelRow = { key: string; /** What sort of thing it is, where one source mixes several. */ tag?: string; title: string; detail: string | null; meta: string; open: { kind: 'briefing' | 'session' | 'plaza' | 'feedback' | 'specialist' | 'crystal'; id: string } | null };
 export type IntelGroup = { source: IntelSource; rows: IntelRow[] };
 
 /** Typing pauses this long before a search goes out; the server allows sixty in a quarter of an hour. */
@@ -46,7 +46,11 @@ export function intelGroups(response: ExecutiveIntelResponse, sessionTitle: (id:
     const { knowledge, briefingsRoutines, communityFeedback, sharedSessions, openWorkDigests, specialists } = response.sources;
     const ago = (at: number | null) => (at ? formatRelativeShort(at, now) : null);
     const rows: Record<IntelSource, IntelRow[]> = {
-        knowledge: (knowledge?.items ?? []).map((item) => ({ key: item.id, title: item.name, detail: item.description || null, meta: line(item.authorName, item.usageCount > 0 && t('lmc.intel.uses', { count: item.usageCount })), open: null })),
+        knowledge: (knowledge?.items ?? []).map((item): IntelRow => (item.kind === 'crystal' ? {
+            // The server puts the importance where other entries count their uses.
+            key: item.id, tag: t('lmc.crystals.crystal'), title: item.name, detail: item.description || null,
+            meta: line(item.authorName, item.usageCount > 0 && t('lmc.crystals.importance', { percent: Math.min(100, item.usageCount) })), open: { kind: 'crystal', id: item.id.replace(/^nmem:/, '') },
+        } : { key: item.id, title: item.name, detail: item.description || null, meta: line(item.authorName, item.usageCount > 0 && t('lmc.intel.uses', { count: item.usageCount })), open: null })),
         briefingsRoutines: [
             ...(briefingsRoutines?.briefings ?? []).map((item): IntelRow => ({
                 key: `briefing-${item.id}`, title: item.title,
@@ -85,7 +89,7 @@ export function composeIntelAsk(query: string, groups: readonly IntelGroup[]): s
     outer: for (const group of groups) {
         const heading = `\n### ${intelSourceLabel(group.source)}`;
         for (const [index, row] of group.rows.entries()) {
-            const text = `- ${[row.title, row.detail, row.meta].filter(Boolean).join(' — ').replace(/\s+/g, ' ')}`;
+            const text = `- ${[row.tag ? `[${row.tag}] ${row.title}` : row.title, row.detail, row.meta].filter(Boolean).join(' — ').replace(/\s+/g, ' ')}`;
             const next = index === 0 ? [heading, text] : [text];
             const cost = next.join('\n').length + 1;
             if (cost > left) break outer;
@@ -157,8 +161,9 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
     const shown = idle || failed ? [] : groups;
     const total = shown.reduce((sum, group) => sum + group.rows.length, 0);
 
-    const open = (target: NonNullable<IntelRow['open']>) => {
-        if (target.kind === 'briefing') router.push({ pathname: '/briefings/[id]', params: { id: target.id } });
+    const open = (target: NonNullable<IntelRow['open']>, title: string) => {
+        if (target.kind === 'crystal') void import('./KnowledgeCrystalModal').then((m) => m.openKnowledgeCrystalHit({ id: target.id, title }, ask)).catch(() => {});
+        else if (target.kind === 'briefing') router.push({ pathname: '/briefings/[id]', params: { id: target.id } });
         else if (target.kind === 'specialist') void import('../ScheduledRoutinesDialog').then((m) => m.openSpecialistsHub()).catch(() => {});
         else if (target.kind === 'session') router.push({ pathname: '/session/[id]', params: { id: target.id } });
         else void import('../FeedbackDialog').then((m) => m.openFeedback({ initialSegment: target.kind === 'plaza' ? 'plaza' : 'feedback', initialItemId: target.id })).catch(() => {});
@@ -231,7 +236,7 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
                         <View key={group.source} testID={`intel-group-${group.source}`} style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 32 : 6, borderTopWidth: 1, borderTopColor: c.line, paddingTop: 16 }}>
                             <Text accessibilityRole="header" style={{ width: wide ? 180 : undefined, fontSize: 18, lineHeight: 26, color: c.ink, ...serif }}>{intelSourceLabel(group.source)}</Text>
                             <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 4, marginTop: wide ? -7 : 0 }}>
-                                {group.rows.map((row) => <ResultRow key={row.key} row={row} onOpen={row.open ? () => open(row.open!) : null} />)}
+                                {group.rows.map((row) => <ResultRow key={row.key} row={row} onOpen={row.open ? () => open(row.open!, row.title) : null} />)}
                             </View>
                         </View>
                     ))}
@@ -248,7 +253,12 @@ function ResultRow({ row, onOpen }: { row: IntelRow; onOpen: (() => void) | null
             <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <Text numberOfLines={2} style={{ fontSize: 15, lineHeight: 22, color: c.ink, ...Typography.default('semiBold') }}>{row.title}</Text>
                 {row.detail ? <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 21, color: c.sub }}>{row.detail}</Text> : null}
-                {row.meta ? <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{row.meta}</Text> : null}
+                {row.tag || row.meta ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        {row.tag ? <View style={{ flexShrink: 0, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 1, backgroundColor: c.soft }}><Text style={{ fontSize: 12, lineHeight: 18, color: c.accent, ...Typography.default('semiBold') }}>{row.tag}</Text></View> : null}
+                        {row.meta ? <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, lineHeight: 18, color: c.mute }}>{row.meta}</Text> : null}
+                    </View>
+                ) : null}
             </View>
             {onOpen ? <Ionicons name="chevron-forward" size={15} color={c.mute} /> : null}
         </>

@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-    can: true, fetch: vi.fn(), push: vi.fn(), feedback: vi.fn(), ask: vi.fn(async (_question: string, _key: string) => true),
+    can: true, fetch: vi.fn(), push: vi.fn(), feedback: vi.fn(), crystal: vi.fn(), ask: vi.fn(async (_question: string, _key: string) => true),
     sessions: { s1: { name: 'Shared plan' }, s2: { name: 'Private title' } } as Record<string, any>,
 }));
 const el = vi.hoisted(() => (tag: string) => ({ children, testID, onPress, accessibilityLabel, accessibilityState, disabled }: any) => {
@@ -29,6 +29,7 @@ vi.mock('@/utils/lmc/briefingsViewModel', () => ({ formatIssueNumber: (number: s
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
 vi.mock('@/utils/sessionUtils', () => ({ getSessionName: (session: any) => session.name }));
 vi.mock('../FeedbackDialog', () => ({ openFeedback: state.feedback }));
+vi.mock('./KnowledgeCrystalModal', () => ({ openKnowledgeCrystalHit: state.crystal }));
 vi.mock('./loungeControls', () => ({ LoungeButton: ({ label, onPress, testID, disabled }: any) => React.createElement('button', { 'data-testid': testID, onClick: onPress, disabled }, label), SectionHeading: ({ title }: any) => React.createElement('h2', {}, title) }));
 vi.mock('./loungeTheme', () => ({ isWeb: true, serif: {}, useLoungePalette: () => ({}), webData: () => ({}), webStyle: () => ({}) }));
 
@@ -96,6 +97,20 @@ describe('ExecutiveIntelPanel', () => {
         expect($('intel-group-openWorkDigests')).toBeNull();
         expect($('intel-results')!.textContent).toContain('results:7');
         expect($('intel-group-specialists')!.textContent).toContain('Checker · QAChecksstatusRunning · weekStats:4,3 · 2m');
+    });
+
+    it('tells a knowledge crystal from a shared skill, shows its importance, and opens it whole', async () => {
+        const crystal = { id: 'nmem:c1', kind: 'crystal', name: 'Rollback plan', description: 'Before a release', authorName: null, usageCount: 90, scope: 'shared_knowledge' };
+        const mixed = { ...response, sources: { knowledge: { ...response.sources.knowledge, items: [crystal, ...response.sources.knowledge.items] } } };
+        const [group] = intelGroups(mixed, () => null, 0);
+        expect(group.rows.map(({ tag, meta, open }) => [tag, meta, open])).toEqual([['crystal', 'importance:90', { kind: 'crystal', id: 'c1' }], [undefined, 'Ada · uses:3', null]]);
+        expect(composeIntelAsk('', [group])).toContain('- [crystal] Rollback plan — Before a release');
+        state.fetch.mockResolvedValue(mixed);
+        await render();
+        await press('intel-source-knowledge');
+        await vi.waitFor(() => expect($('intel-row-nmem:c1')).toBeTruthy());
+        await press('intel-row-nmem:c1');
+        await vi.waitFor(() => expect(state.crystal).toHaveBeenCalledWith({ id: 'c1', title: 'Rollback plan' }, state.ask));
     });
 
     it('narrows to one source at once, shows its latest without words, and remembers answers', async () => {

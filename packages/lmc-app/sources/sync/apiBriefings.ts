@@ -98,6 +98,45 @@ export interface BriefingIssue {
     readers?: BriefingReader[];
 }
 
+export type SharedKnowledgeUnitType = 'procedure' | 'fact' | 'decision' | 'insight' | 'plan' | 'learning' | 'event' | 'context';
+
+/** One entry of the team's shared knowledge, read-only here. */
+export interface SharedKnowledgeItem {
+    id: string;
+    title: string;
+    summary: string;
+    content: string;
+    unitType: SharedKnowledgeUnitType;
+    /** 0 to 1. */
+    importance: number;
+    createdAt: number | null;
+    updatedAt: number | null;
+}
+
+export interface SharedKnowledgeUnitCount {
+    id: SharedKnowledgeUnitType;
+    count: number;
+}
+
+export interface SharedKnowledgeOverview {
+    /** Off unless the server is connected to a shared knowledge space. */
+    enabled: boolean;
+    /** The knowledge service did not answer: what is here is an earlier copy, or nothing. */
+    degraded: boolean;
+    totalCount: number;
+    updatedAt: number | null;
+    unitTypes: SharedKnowledgeUnitCount[];
+    featured: SharedKnowledgeItem[];
+}
+
+export interface SharedKnowledgeQueryResult extends Omit<SharedKnowledgeOverview, 'featured'> {
+    matchedCount: number;
+    items: SharedKnowledgeItem[];
+}
+
+/** Limits the server enforces. */
+export const SHARED_KNOWLEDGE_LIMITS = { query: 120, items: 100 } as const;
+
 export interface BriefingsOverviewResponse {
     canView: boolean;
     canManage: boolean;
@@ -107,6 +146,8 @@ export interface BriefingsOverviewResponse {
     issues: BriefingIssue[];
     /** Specialists on duty now, apart from what an issue prints. Absent on older servers. */
     liveSpecialists?: LiveReadingRoomSpecialist[];
+    /** Absent on older servers, `enabled: false` where no knowledge space is connected. */
+    sharedKnowledge?: SharedKnowledgeOverview;
 }
 
 export interface BriefingIssueUpsertInput {
@@ -143,6 +184,18 @@ export const fetchBriefingsOverview = (signal?: AbortSignal) =>
 
 export const fetchBriefingIssue = (id: string, signal?: AbortSignal) =>
     accountRequest<{ issue: BriefingIssue }>(`${BRIEFINGS_BASE}/issues/${encodeURIComponent(id)}`, signal ? { signal } : undefined);
+
+/** `refresh` skips the server's cache and only counts for those who manage the Reading Room. */
+export function fetchBriefingKnowledge(query: { q?: string; unitType?: SharedKnowledgeUnitType; limit?: number; refresh?: boolean } = {}, signal?: AbortSignal) {
+    const params = new URLSearchParams();
+    const q = query.q?.trim().slice(0, SHARED_KNOWLEDGE_LIMITS.query);
+    if (q) params.set('q', q);
+    if (query.unitType) params.set('unitType', query.unitType);
+    if (query.limit !== undefined) params.set('limit', String(Math.max(1, Math.min(SHARED_KNOWLEDGE_LIMITS.items, Math.floor(query.limit)))));
+    if (query.refresh) params.set('refresh', '1');
+    const search = params.toString();
+    return accountRequest<SharedKnowledgeQueryResult>(`${BRIEFINGS_BASE}/knowledge${search ? `?${search}` : ''}`, signal ? { signal } : undefined);
+}
 
 export const markBriefingIssueRead = (id: string) =>
     accountRequest<{ ok: true; readAt: number; openCount: number; unreadCount: number }>(

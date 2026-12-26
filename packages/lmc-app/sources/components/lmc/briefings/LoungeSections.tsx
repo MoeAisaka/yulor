@@ -32,7 +32,7 @@ export function Figure({ value, unit, size, color, unitColor }: { value: string;
 }
 
 /** A deeper shadow and a darker edge, drawn once and faded in under a card the pointer is on. */
-function CardGlow() {
+export function CardGlow() {
     const c = useLoungePalette();
     if (!isWeb) return null;
     return (

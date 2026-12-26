@@ -10,7 +10,8 @@ import { useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import type { BriefingIssue } from '@/sync/apiBriefings';
+import type { BriefingIssue, SharedKnowledgeItem } from '@/sync/apiBriefings';
+import { t } from '@/text';
 import { composeBriefingAsk, formatIssueNumber, highlightAsk, holdsSection, loungeGreeting, shelfIssues, staffAsk, staffOnDuty } from '@/utils/lmc/briefingsViewModel';
 import { openSessionDrawer } from '../sessionDrawerStore';
 import { YulorLogo } from '../YulorLogo';
@@ -18,6 +19,7 @@ import { BriefingPublisherDialog } from './BriefingPublisherDialog';
 import { loadBriefings, useBriefings } from './briefingsStore';
 import { ExecutiveIntelPanel } from './ExecutiveIntelPanel';
 import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
+import { KnowledgeCrystalsSection } from './KnowledgeCrystalsSection';
 import { AskCapsule, LoungeButton } from './loungeControls';
 import type { SpecialistDeliverable } from '@/sync/apiSpecialists';
 import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, LiveSpecialistsLedger, ProductionBand, StaffWall } from './LoungeSections';
@@ -27,7 +29,7 @@ import { useDesktopPane } from '../desktopShell';
 import { useLoungeExit } from './ExecutiveLoungeExit';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
-type SectionKey = 'overview' | 'shelf' | 'staff' | 'impact';
+type SectionKey = 'overview' | 'shelf' | 'knowledge' | 'staff' | 'impact';
 const MASTHEAD = 68;
 const TAB_PADDING = 14;
 /** Longer than the browser takes to scroll the page from one end to the other. */
@@ -50,7 +52,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const [section, setSection] = React.useState<SectionKey>('overview');
     const scrollRef = React.useRef<ScrollView | null>(null);
     const askRef = React.useRef<TextInput>(null);
-    const offsets = React.useRef<Partial<Record<SectionKey, number>>>({});
+    const anchors = React.useRef<Partial<Record<SectionKey, { node: View | null; y: number }>>>({});
     const travelling = React.useRef<{ y: number; until: number } | null>(null);
     const pageRef = React.useRef<View>(null);
     const progress = useScrollProgress();
@@ -64,6 +66,8 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const issues = React.useMemo(() => shelfIssues(overview?.issues ?? []), [overview]);
     const latest = issues[0] ?? null;
     const live = overview?.liveSpecialists ?? [];
+    // Off, or an older server: no tab, no band and no request.
+    const knowledge = overview?.sharedKnowledge?.enabled === true ? overview.sharedKnowledge : null;
     const printedStaff = latest && latest.digitalStaff.length > 0 ? latest.digitalStaff : null;
     const wide = windowWidth >= 1000;
     const width = Math.min(1200, windowWidth - (windowWidth >= 700 ? 96 : 40));
@@ -72,12 +76,19 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const sections = [
         { key: 'overview' as const, label: zh ? '全景总览' : 'Overview', shown: true },
         { key: 'shelf' as const, label: zh ? '报刊杂志架' : 'Magazine rack', shown: issues.length > 0 },
+        { key: 'knowledge' as const, label: t('lmc.crystals.tab'), shown: knowledge !== null },
         { key: 'staff' as const, label: zh ? '数字员工' : 'Digital staff', shown: live.length > 0 || printedStaff !== null },
         { key: 'impact' as const, label: zh ? '提效精选' : 'Highlights', shown: Boolean(latest && (latest.highlights.length > 0 || latest.adoption)) },
     ].filter((item) => item.shown);
     const tabs = useSlidingThumb(wide ? section : null, sections.map((item) => item.label).join(' '));
+    /** Read when needed: a band above that grows moves this one without a layout event of its own. */
+    const sectionTop = (key: SectionKey): number | undefined => {
+        const held = anchors.current[key];
+        const node = held?.node as unknown as { offsetTop?: number } | null | undefined;
+        return isWeb && typeof node?.offsetTop === 'number' ? node.offsetTop : held?.y;
+    };
     const goTo = (key: SectionKey) => {
-        const y = key === 'overview' ? 0 : Math.max(0, (offsets.current[key] ?? 0) - 32);
+        const y = key === 'overview' ? 0 : Math.max(0, (sectionTop(key) ?? 0) - 32);
         travelling.current = { y, until: Date.now() + TRAVEL_MS };
         setSection(key);
         scrollRef.current?.scrollTo({ y, animated: !isWeb || motionAllowed() });
@@ -88,17 +99,30 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
         travelling.current = null;
         const atEnd = contentOffset.y + layoutMeasurement.height >= contentSize.height - 8;
         const line = contentOffset.y + layoutMeasurement.height * 0.35;
-        const reached = sections.filter((item) => item.key === 'overview' || (offsets.current[item.key] ?? Infinity) <= line);
+        const reached = sections.filter((item) => item.key === 'overview' || (sectionTop(item.key) ?? Infinity) <= line);
         const next = (atEnd && contentOffset.y > 0 ? sections.at(-1) : reached.at(-1))?.key ?? 'overview';
         setSection((current) => (current === next ? current : next));
     };
-    const anchor = (key: SectionKey) => (event: { nativeEvent: { layout: { y: number } } }) => { offsets.current[key] = event.nativeEvent.layout.y; };
+    const anchor = (key: SectionKey) => {
+        const held = anchors.current[key] ??= { node: null, y: Infinity };
+        return {
+            ref: (node: View | null) => { held.node = node; },
+            onLayout: (event: { nativeEvent: { layout: { y: number } } }) => { held.y = event.nativeEvent.layout.y; },
+        };
+    };
 
     const read = React.useCallback((issue: BriefingIssue) => router.push({ pathname: '/briefings/[id]', params: { id: issue.id } }), [router]);
     const openSpecialists = () => { void import('../ScheduledRoutinesDialog').then((m) => m.openSpecialistsHub()).catch(() => {}); };
     const openSpecialistDeliverable = (item: SpecialistDeliverable) => {
         void import('../specialists/openDeliverable').then((m) => m.openDeliverable(item, (id) => router.push({ pathname: '/session/[id]', params: { id } }))).catch(() => {});
     };
+    // The reader stays open while computers come and go: it asks with whatever is there by then.
+    const latestAsk = React.useRef(ask);
+    latestAsk.current = ask;
+    const openCrystal = React.useCallback((item: SharedKnowledgeItem) => {
+        void import('./KnowledgeCrystalModal').then((m) => m.openKnowledgeCrystal(item, (question, key) => latestAsk.current(question, key))).catch(() => {});
+    }, []);
+    const reload = React.useCallback(() => void loadBriefings(true), []);
     const askAboutIssue = () => {
         setAboutIssue(true);
         scrollRef.current?.scrollTo({ y: 0, animated: true });
@@ -194,10 +218,11 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                         {overview.canManage ? <LoungeButton kind="outline" label={zh ? '发布第一期' : 'Publish the first issue'} onPress={openPublisher} style={{ marginTop: 8 }} /> : null}
                     </View>
                 )}
-                {issues.length > 0 ? <View onLayout={anchor('shelf')}><IssueShelf issues={issues} width={width} onOpen={read} /></View> : null}
+                {issues.length > 0 ? <View {...anchor('shelf')}><IssueShelf issues={issues} width={width} onOpen={read} /></View> : null}
                 {latest?.productionLine ? <ProductionBand line={latest.productionLine} width={width} /> : null}
+                {knowledge ? <View {...anchor('knowledge')}><KnowledgeCrystalsSection knowledge={knowledge} width={width} canManage={overview.canManage} onOpen={openCrystal} onGone={reload} /></View> : null}
                 {live.length > 0 || printedStaff ? (
-                    <View onLayout={anchor('staff')} style={{ gap }}>
+                    <View {...anchor('staff')} style={{ gap }}>
                         {live.length > 0 ? <LiveSpecialistsLedger specialists={live} width={width} onOpenHub={openSpecialists} onOpenDeliverable={openSpecialistDeliverable} /> : null}
                         {latest && printedStaff ? <StaffWall staff={printedStaff} width={width} pending={pending} onAsk={(member) => {
                             const { question, about } = staffAsk(member, zh);
@@ -206,7 +231,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     </View>
                 ) : null}
                 {latest && (latest.highlights.length > 0 || latest.adoption) ? (
-                    <View onLayout={anchor('impact')} style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 64 : gap }}>
+                    <View {...anchor('impact')} style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 64 : gap }}>
                         {latest.highlights.length > 0 ? (
                             <HighlightGrid highlights={latest.highlights} width={impactWidth} pending={pending} onAsk={(item) => {
                                 const { question, about } = highlightAsk(item, zh);

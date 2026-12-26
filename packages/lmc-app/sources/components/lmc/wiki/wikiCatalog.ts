@@ -290,8 +290,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             en: ['Administrators and granted executives can open Yulor Reading Room from the 64px left rail; executive accounts also land there by default.', 'Ask a question from the top bar to start a chat right away, browse or filter editions by month and keyword below, and open any issue in the fullscreen zoom reader.', 'Press Exit reading in the top right anytime to return to your previous page or latest active chat.'],
         },
         tips: {
-            zh: ['管理员可在阅览室顶部的「发布与管理」上传封面与多页长图、管理草稿与查看已读名单，并在成员治理里为指定高管开启阅览室权限。'],
-            en: ['Admins can upload covers and multi-page spreads, manage drafts, and check reader lists under Publish & manage, and grant Reading Room access to executives in member governance.'],
+            zh: ['管理员可在阅览室顶部的「发布与管理」上传封面与多页长图、管理草稿与查看已读名单，并在成员治理里为指定高管开启阅览室权限。', '服务端接入团队共享知识空间后，阅览室会多出「知识结晶」栏目：可按类型筛选、搜索、打开全文，并就某一条直接提问。内容只读，未接入时不显示。'],
+            en: ['Admins can upload covers and multi-page spreads, manage drafts, and check reader lists under Publish & manage, and grant Reading Room access to executives in member governance.', 'When the server is connected to a shared team knowledge space, a Knowledge section appears: filter by type, search, open the full text and ask about an entry. It is read-only, and hidden when nothing is connected.'],
         },
     },
     {

@@ -20,6 +20,8 @@ const state = vi.hoisted(() => ({
     show: vi.fn(),
     fetch: vi.fn(),
     hub: vi.fn(),
+    knowledge: vi.fn(),
+    crystal: vi.fn(),
     deliverable: vi.fn(),
     read: vi.fn(async (_id: string) => ({ ok: true, readAt: 5, openCount: 1, unreadCount: 0 })),
 }));
@@ -62,12 +64,14 @@ vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'test' }
 vi.mock('@/sync/apiBriefings', () => ({
     fetchBriefingsOverview: () => { state.fetch(); return state.overview ? Promise.resolve(state.overview) : Promise.reject(Object.assign(new Error('off'), { status: 500 })); },
     markBriefingIssueRead: state.read,
+    fetchBriefingKnowledge: state.knowledge, SHARED_KNOWLEDGE_LIMITS: { query: 120, items: 100 },
     useBriefingAssetUrl: (url: string | null) => url ?? null, isBriefingAssetUrl: () => false, resolveBriefingAssetBlobUrl: async (url: string) => url,
 }));
 vi.mock('../sessionDrawerStore', () => ({ openSessionDrawer: state.drawer }));
 vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: state.width, desktop: state.desktop, leftInset: 0 }) }));
 vi.mock('../YulorLogo', () => ({ YulorLogo: dom('i') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
+vi.mock('./KnowledgeCrystalModal', () => ({ openKnowledgeCrystal: state.crystal }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: dom('div') }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: ({ ask, pending, width }: any) => React.createElement('div', { 'data-testid': 'executive-intel', 'data-ready': String(ask === state.ask && pending === null && width > 0) }) }));
 vi.mock('./useExecutiveAsk', () => ({ useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
@@ -136,6 +140,33 @@ describe('ExecutiveLounge', () => {
         await vi.waitFor(() => expect(state.hub).toHaveBeenCalledWith());
         await act(async () => { useBriefingsStore.setState({ overview: overview({ liveSpecialists: [live], issues: [], latestIssue: null }) as any }); });
         expect([$('lounge-live-specialists') !== null, $('lounge-staff')]).toEqual([true, null]);
+    });
+
+    it('has no trace of shared knowledge, and asks for none, unless the server has it', async () => {
+        const off = { enabled: false, degraded: false, totalCount: 0, updatedAt: null, unitTypes: [], featured: [] };
+        await lounge();
+        for (const sharedKnowledge of [undefined, off]) {
+            await act(async () => { useBriefingsStore.setState({ overview: overview({ sharedKnowledge }) as any }); });
+            expect([$('lounge-knowledge'), $('lounge-tab-knowledge')]).toEqual([null, null]);
+        }
+        expect(state.knowledge).not.toHaveBeenCalled();
+    });
+
+    it('gives shared knowledge a tab and a band, with or without an issue, and opens an entry with the way to ask', async () => {
+        const item = { id: 'k1', title: 'Rollback plan', summary: 'Before a release', content: 'Text', unitType: 'procedure', importance: 0.9, createdAt: 1, updatedAt: 2 };
+        const sharedKnowledge = { enabled: true, degraded: false, totalCount: 1, updatedAt: 2, unitTypes: [{ id: 'procedure', count: 1 }], featured: [item] };
+        state.overview = overview({ sharedKnowledge });
+        await lounge();
+        const order = [...host.querySelectorAll('[role="tab"],[data-testid^="lounge-tab-"]')].map((node) => (node as HTMLElement).dataset.testid).filter((id) => id !== 'lounge-tab-ink');
+        expect(order).toEqual(['lounge-tab-overview', 'lounge-tab-shelf', 'lounge-tab-knowledge', 'lounge-tab-staff', 'lounge-tab-impact']);
+        await press('knowledge-card-k1');
+        await vi.waitFor(() => expect(state.crystal).toHaveBeenCalledWith(item, expect.any(Function)));
+        await state.crystal.mock.calls[0][1]('Why?', 'crystal-k1');
+        expect(state.ask).toHaveBeenCalledWith('Why?', 'crystal-k1');
+        expect(state.knowledge).not.toHaveBeenCalled();
+        expect(host.querySelectorAll('button button')).toHaveLength(0);
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ sharedKnowledge, issues: [], latestIssue: null }) as any }); });
+        expect($('lounge-knowledge')).toBeTruthy();
     });
 
     it('offers the cross-team search with the same way to start a chat', async () => {
