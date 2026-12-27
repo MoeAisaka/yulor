@@ -673,6 +673,7 @@ export const zhMO: TranslationStructure = {
         enterToSendDisabled: "Enter 鍵換行",
         inputPrediction: "輸入框內容預測",
         inputPredictionEnabled: "回覆結束後在輸入框提示下一句，按 Tab 填入，按 Esc 略過",
+        inputPredictionEnabledLlm: "回覆結束後提示下一句（Tab 填入、Esc 略過）；本機規則未命中時會將最近幾輪訊息傳送至伺服器設定的快速模型產生建議",
         inputPredictionDisabled: "輸入框保持空白，不做提示",
         commandPalette: "命令面板",
         commandPaletteEnabled: "按 ⌘K 開啟",

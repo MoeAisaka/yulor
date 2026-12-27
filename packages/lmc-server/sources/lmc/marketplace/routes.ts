@@ -35,6 +35,10 @@ import {
     PromptOptimizeInputSchema,
 } from './promptHelper';
 import {
+    ComposerPredictInputSchema,
+    predictComposerNextMessage,
+} from './composerPredict';
+import {
     AdminAudiencePatchSchema,
     AdminPolicyPatchSchema,
     AiPersonalizationPatchSchema,
@@ -172,6 +176,34 @@ const memberSecretParamsSchema = z.object({
 const PROBE_RATE_WINDOW_MS = 60_000;
 const PROBE_RATE_MAX_REQUESTS = 20;
 const probeRateBuckets = new Map<string, number[]>();
+
+const COMPOSER_PREDICT_RATE_WINDOW_MS = 60_000;
+const COMPOSER_PREDICT_RATE_MAX_REQUESTS = 24;
+const composerPredictRateBuckets = new Map<string, number[]>();
+
+function consumeComposerPredictRateLimit(accountId: string, now = Date.now()): boolean {
+    const cutoff = now - COMPOSER_PREDICT_RATE_WINDOW_MS;
+    const prev = composerPredictRateBuckets.get(accountId);
+    const active = prev ? prev.filter((ts) => ts > cutoff) : [];
+    if (active.length >= COMPOSER_PREDICT_RATE_MAX_REQUESTS) {
+        composerPredictRateBuckets.set(accountId, active);
+        return false;
+    }
+    active.push(now);
+    composerPredictRateBuckets.set(accountId, active);
+    if (composerPredictRateBuckets.size > 512) {
+        for (const [key, entries] of composerPredictRateBuckets) {
+            if (entries.every((ts) => ts <= cutoff)) {
+                composerPredictRateBuckets.delete(key);
+            }
+        }
+    }
+    return true;
+}
+
+export function resetComposerPredictRateLimitForTests(): void {
+    composerPredictRateBuckets.clear();
+}
 
 function assertProbeRateLimit(accountId: string, now = Date.now()): void {
     const cutoff = now - PROBE_RATE_WINDOW_MS;
@@ -1417,6 +1449,24 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             await requireAuth(req, ['web', 'device', 'session']);
             const input = parse(PromptOptimizeInputSchema, req.body);
             return optimizePrompt(input);
+        });
+
+        scope.post('/v1/lmc/marketplace/composer-predict', { bodyLimit: 32 * 1024 }, async (req, reply) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            const input = parse(ComposerPredictInputSchema, req.body);
+            if (!consumeComposerPredictRateLimit(actor.id)) {
+                return { prediction: null, source: 'rate_limited' as const };
+            }
+            const controller = new AbortController();
+            const onResponseClose = () => {
+                if (!reply.raw.writableEnded) controller.abort();
+            };
+            reply.raw.once('close', onResponseClose);
+            try {
+                return await predictComposerNextMessage(input, { signal: controller.signal });
+            } finally {
+                reply.raw.removeListener('close', onResponseClose);
+            }
         });
 
         // ── Admin & Co-Admin Team Catalog & Policy APIs ──────────────────────

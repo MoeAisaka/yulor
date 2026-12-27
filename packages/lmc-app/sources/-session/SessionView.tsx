@@ -103,7 +103,7 @@ import { claimWebTabTitleOwner, releaseWebTabSessionTitle, setWebTabSessionTitle
 import { isRunningOnMac } from '@/utils/platform';
 import { useDeviceType, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
 import { resolveStatusBarGitBranch } from '@/utils/sessionStatusBar';
-import { canPredictComposerInput, predictComposerInput } from '@/utils/lmc/composerInputPrediction';
+import { useComposerPrediction } from '@/hooks/useComposerPrediction';
 import { visibleRigGitLineChanges } from '@/utils/rigGitLineChanges';
 import { FilesSidebar, SidebarMode } from '@/components/FilesSidebar';
 import { SessionPreviewDialog } from '@/components/lmc/SessionPreviewDialog';
@@ -2784,13 +2784,15 @@ export function SessionViewLoaded({
         </>
     ) : null;
 
-    const canPredict = canPredictComposerInput({
+    const prediction = useComposerPrediction({
         enabled: composerInputPrediction,
         state: sessionStatus.state,
         canSend: sharedCanSend,
         busy: inFlightSendCount > 0 || hasWorkingHubWorkers,
+        sessionId,
+        messages,
+        llmEnabled: currentAccount.composerPredictionLlm,
     });
-    const prediction = React.useMemo(() => (canPredict ? predictComposerInput(messages) : null), [canPredict, messages]);
 
     const composer = (
         <View

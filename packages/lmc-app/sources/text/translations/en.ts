@@ -372,6 +372,7 @@ export const en: TranslationStructure = {
         enterToSendDisabled: 'Press ⌘+Enter to send messages',
         inputPrediction: "Input suggestions",
         inputPredictionEnabled: "Suggests your next message in the box after a reply. Press Tab to use it, Esc to hide it",
+        inputPredictionEnabledLlm: "Suggests your next message after a reply (Tab to use, Esc to hide). Unmatched turns send recent messages to this server's configured fast model",
         inputPredictionDisabled: "The input box stays empty until you type",
         commandPalette: 'Command Palette',
         commandPaletteEnabled: 'Press ⌘K to open',

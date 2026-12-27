@@ -673,6 +673,7 @@ export const de: TranslationStructure = {
         enterToSendDisabled: "Eingabetaste fügt neue Zeile ein",
         inputPrediction: "Eingabevorschläge",
         inputPredictionEnabled: "Schlägt nach einer Antwort die nächste Nachricht vor. Tab übernimmt, Esc blendet aus",
+        inputPredictionEnabledLlm: "Schlägt nach einer Antwort die nächste Nachricht vor (Tab übernimmt, Esc blendet aus). Ohne lokale Regel werden letzte Nachrichten an das konfigurierte Server-Modell gesendet",
         inputPredictionDisabled: "Das Eingabefeld bleibt leer, bis Sie tippen",
         commandPalette: "Befehlspalette",
         commandPaletteEnabled: "Mit ⌘K öffnen",

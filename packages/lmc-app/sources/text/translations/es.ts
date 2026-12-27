@@ -673,6 +673,7 @@ export const es: TranslationStructure = {
         enterToSendDisabled: "Enter inserta una nueva línea",
         inputPrediction: "Sugerencias de entrada",
         inputPredictionEnabled: "Tras una respuesta sugiere tu próximo mensaje. Tab lo usa, Esc lo oculta",
+        inputPredictionEnabledLlm: "Sugiere tu próximo mensaje tras una respuesta (Tab acepta, Esc oculta). Si no aplica una regla local, envía los mensajes recientes al modelo rápido del servidor",
         inputPredictionDisabled: "El campo queda vacío hasta que escribas",
         commandPalette: "Paleta de comandos",
         commandPaletteEnabled: "Presione ⌘K para abrir",

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, 
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { AccessError } from '../access/policy';
+import { COMMON_SECRET_SCRUB_PATTERNS, LOCAL_PATH_SCRUB_PATTERN, stripPemKeyBlocksLinear } from '../access/secretScrub';
 
 /**
  * Atomic 0600 store (`DATA_DIR/lmc-liaison.json`) for:
@@ -165,46 +166,9 @@ function emptyFile(): StoredLiaisonFile {
     };
 }
 
-const SECRET_KEY_CORE = '(?:api[_-]?key|app[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|access[_-]?key|secret[_-]?key|password|passwd|pwd|secret|token)';
-
 const SECRET_SCRUB_PATTERNS: ReadonlyArray<{ re: RegExp; repl: string }> = [
-    // URI credentials: mysql://user:pass@host, https://user:pass@host, redis://:pass@host
-    { re: /\b([a-z][a-z0-9+.-]{1,15}:\/\/)[^/\s:@]*:[^/\s@]+@/gi, repl: '$1[REDACTED]@' },
-    // Bare JWTs (3 base64url segments starting with eyJ)
-    { re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, repl: '[REDACTED]' },
-    // Common API key prefixes
-    { re: /\bsk-[A-Za-z0-9_-]{12,}\b/g, repl: '[REDACTED]' },
-    { re: /\bBearer\s+[A-Za-z0-9._-]{12,}\b/gi, repl: 'Bearer [REDACTED]' },
-    { re: /\bAKIA[0-9A-Z]{16}\b/g, repl: '[REDACTED]' },
-    { re: /\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g, repl: '[REDACTED]' },
-    // JSON, single-quoted dict, numeric JSON, & escaped-JSON values for secret-like keys
-    {
-        re: new RegExp(`"([A-Za-z0-9_-]*${SECRET_KEY_CORE}[A-Za-z0-9_-]*)"\\s*:\\s*(?:"(?:[^"\\\\]|\\\\.)+"|[0-9]{4,})`, 'gi'),
-        repl: '"$1":"[REDACTED]"',
-    },
-    {
-        re: new RegExp(`\\\\"([A-Za-z0-9_-]*${SECRET_KEY_CORE}[A-Za-z0-9_-]*)\\\\"\\s*:\\s*\\\\"(?:[^"\\\\]|\\\\(?!").)+\\\\"`, 'gi'),
-        repl: '\\"$1\\":\\"[REDACTED]\\"',
-    },
-    {
-        re: new RegExp(`'([A-Za-z0-9_-]*${SECRET_KEY_CORE}[A-Za-z0-9_-]*)'\\s*:\\s*'(?:[^'\\\\]|\\\\.)+'`, 'gi'),
-        repl: "'$1':'[REDACTED]'",
-    },
-    // Env / KV / query-string credentials: quoted multi-word values (including truncated quote at EOL) & unquoted values (including Chinese colon)
-    {
-        re: new RegExp(`(^|[\\s"'(\\[{,;?&])([A-Za-z0-9_-]*${SECRET_KEY_CORE}[A-Za-z0-9_-]*)\\s*[:：=]\\s*(?:"(?:[^"\\\\]|\\\\.)+(?:"|$)|'(?:[^'\\\\]|\\\\.)+(?:'|$)|[^\\s"',;&}\\]]{3,})`, 'gi'),
-        repl: '$1$2=[REDACTED]',
-    },
-    // Chinese-labeled secrets: 密码：xxx / 密码是 xxx / 密码是hunter22 / 密码为Abc@123 (avoids over-redacting "密码是否...")
-    {
-        re: /(密码|口令|密钥|秘钥|令牌|私钥|访问凭证)(?:\s*[:：=]\s*|\s*(?:是|为)(?!否)(?:\s+|(?=[A-Za-z0-9@!#$%^&*_-]{4,})))["'「『]?[^\s"',;，。；」』]{3,}["'」』]?/g,
-        repl: '$1：[REDACTED]',
-    },
-    // Local filesystem paths: file:///..., ~/..., Unix /Users/... (even after ASCII colon or CJK like 路径:/Users/a/b or 见/Users/...), Windows D:\... or D:/...
-    {
-        re: /(?:file:\/\/\/[^\s"'<>)\],;，。；]+|(?<![A-Za-z0-9._/-])(?:~\/[^\s"'<>)\],;，。；]+|\/(?:Users|home|Volumes|etc|var|opt|root|data|srv|tmp|private|mnt|usr|Library)\/[^\s"'<>)\],;，。；]+|[A-Za-z]:[\\/][^\s"'<>)\],;，。；]+))/g,
-        repl: '[path-redacted]',
-    },
+    ...COMMON_SECRET_SCRUB_PATTERNS,
+    LOCAL_PATH_SCRUB_PATTERN,
 ];
 
 /** Scrubs accidental tokens, credentials, bare JWTs, URI passwords, local disk paths, and control chars. */
@@ -214,7 +178,7 @@ export function scrubLiaisonText(raw: unknown, maxChars: number, allowNewlines =
     // triggers quadratic backtracking on the event loop while preserving headroom for redaction.
     const preCap = Math.max(Math.min(maxChars * 4, 32_000), 4_096);
     const bounded = raw.length > preCap ? raw.slice(0, preCap) : raw;
-    let text = bounded.replace(/\r\n?/g, '\n');
+    let text = stripPemKeyBlocksLinear(bounded.replace(/\r\n?/g, '\n'));
     if (!allowNewlines) {
         text = text.replace(/[\n\t]+/g, ' ');
     }

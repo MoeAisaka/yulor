@@ -83,6 +83,7 @@ import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/
 import { registerDingtalkForwardRoutes } from './access/dingtalk/forwardRoutes';
 import { isNativeResourceHubEnabled, isResourceHubConfigured } from './resourceHub/config';
 import { extractReadableTextFromHtml, readNativeHtmlAsset } from './resourceHub/nativeHtmlAssets';
+import { isComposerPredictLlmConfigured } from './marketplace/composerPredict';
 import { nativeResourceHubStore } from './resourceHub/nativeStore';
 import { registerResourceHubRoutes } from './resourceHub/routes';
 import { registerLiaisonAndExecutiveRoutes } from './liaison/routes';
@@ -422,6 +423,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             ...(multiAccountEnabled() ? { teamLiaison: true as const } : {}),
             ...(isResourceHubConfigured() || isNativeResourceHubEnabled() ? { resourceHub: true as const } : {}),
             ...(isNativeResourceHubEnabled() ? { nativeResourceHub: true as const } : {}),
+            ...(isComposerPredictLlmConfigured() ? { composerPredictionLlm: true as const } : {}),
             ...(oidc.active() ? { oidcLogin: true as const } : {}),
         }),
     });

@@ -1386,8 +1386,22 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const [suggestions, selected, moveUp, moveDown] = useActiveSuggestions(dismissed ? null : activeWord, props.autocompleteSuggestions, SUGGESTION_OPTIONS);
 
     // Escape puts the prediction away until the next reply brings another.
+    // If an async upgrade arrives for the same turn while the user is already typing along with the
+    // previous ghost text, hold the in-progress text steady so the suffix never vanishes mid-keystroke.
     const [dismissedTurn, setDismissedTurn] = React.useState<string | null>(null);
-    const prediction = props.prediction && props.prediction.turnId !== dismissedTurn && !props.isSendDisabled ? props.prediction : null;
+    const activePredictionRef = React.useRef<ComposerPrediction | null>(null);
+    const rawPrediction = props.prediction && props.prediction.turnId !== dismissedTurn && !props.isSendDisabled ? props.prediction : null;
+    const prevPrediction = activePredictionRef.current;
+    const liveTypedForPrediction = inputState.current.text;
+    const prediction = (
+        rawPrediction
+        && prevPrediction
+        && prevPrediction.turnId === rawPrediction.turnId
+        && prevPrediction.text !== rawPrediction.text
+        && liveTypedForPrediction.length > 0
+        && continuePrediction(prevPrediction.text, liveTypedForPrediction) !== null
+    ) ? prevPrediction : rawPrediction;
+    activePredictionRef.current = prediction;
     const acceptPrediction = React.useCallback(() => {
         if (!prediction) return;
         hapticsLight();

@@ -6,6 +6,7 @@ import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Switch } from '@/components/Switch';
 import { useSettingMutable } from '@/sync/storage';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useUpdates } from '@/hooks/useUpdates';
 import { SettingsMenuHost, SettingsSelect, type SelectOption } from '@/components/lmc/SettingsSelect';
 import { getV280CopyA } from '@/utils/lmc/v280CopyA';
@@ -27,6 +28,7 @@ export default function GeneralSettingsScreen() {
     const [groupSessionsByEngine, setGroupSessionsByEngine] = useSettingMutable('sessionListGroupByEngine');
     const [agentInputEnterToSend, setAgentInputEnterToSend] = useSettingMutable('agentInputEnterToSend');
     const [composerInputPrediction, setComposerInputPrediction] = useSettingMutable('composerInputPrediction');
+    const { composerPredictionLlm } = useCurrentLmcAccount();
     const [fileDiffsSidebar, setFileDiffsSidebar] = useSettingMutable('fileDiffsSidebar');
     const [groupToolCalls, setGroupToolCalls] = useSettingMutable('groupToolCalls');
     const [workspaceViewMode, setWorkspaceViewMode] = useSettingMutable('workspaceViewMode');
@@ -105,7 +107,9 @@ export default function GeneralSettingsScreen() {
                     <Item
                         title={t('settingsFeatures.inputPrediction')}
                         subtitle={composerInputPrediction
-                            ? t('settingsFeatures.inputPredictionEnabled')
+                            ? (composerPredictionLlm
+                                ? t('settingsFeatures.inputPredictionEnabledLlm')
+                                : t('settingsFeatures.inputPredictionEnabled'))
                             : t('settingsFeatures.inputPredictionDisabled')}
                         icon={<SettingsRowIcon name="sparkles-outline" />}
                         rightElement={

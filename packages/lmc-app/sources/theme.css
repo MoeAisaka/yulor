@@ -53,7 +53,7 @@ html, body {
 .lmc-composer-ghost { overflow: hidden; pointer-events: none; user-select: none; }
 .lmc-composer-ghost[hidden] { display: none; }
 .lmc-composer-ghost-typed { visibility: hidden; }
-.lmc-composer-ghost-rest { opacity: 0.72; }
+.lmc-composer-ghost-rest { opacity: 0.86; }
 .lmc-composer-ghost > button {
     display: inline-block;
     vertical-align: middle;

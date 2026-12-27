@@ -673,6 +673,7 @@ export const ru: TranslationStructure = {
         enterToSendDisabled: "Enter вставляет новую строку",
         inputPrediction: "Подсказки ввода",
         inputPredictionEnabled: "После ответа предлагает следующее сообщение. Tab принимает, Esc скрывает",
+        inputPredictionEnabledLlm: "Предлагает следующее сообщение после ответа (Tab принимает, Esc скрывает). При отсутствии локального правила последние сообщения отправляются быстрой модели сервера",
         inputPredictionDisabled: "Поле остаётся пустым, пока вы не начнёте печатать",
         commandPalette: "Палитра команд",
         commandPaletteEnabled: "Нажмите ⌘K для открытия",

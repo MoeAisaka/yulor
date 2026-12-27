@@ -945,6 +945,25 @@ export const optimizePromptApi = (body: {
         body: JSON.stringify(body),
     });
 
+export interface ComposerPredictApiResult {
+    prediction: string | null;
+    source: 'llm' | 'unconfigured' | 'fallback' | 'rate_limited';
+}
+
+export const predictComposerInputApi = (
+    body: {
+        turns: Array<{ role: 'user' | 'assistant'; text: string }>;
+        toolSummary?: { edited?: boolean; tests?: 'none' | 'passed' | 'failed' };
+        language?: 'zh' | 'en';
+    },
+    options?: { signal?: AbortSignal },
+) =>
+    accountRequest<ComposerPredictApiResult>('/v1/lmc/marketplace/composer-predict', {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal: options?.signal,
+    });
+
 export const revokeMemberManagedSecret = (accountId: string, key: string) =>
     accountRequest<{ success: boolean; removed: boolean }>(
         `/v1/lmc/accounts/${encodeURIComponent(accountId)}/marketplace-managed/secrets/${encodeURIComponent(key)}`,

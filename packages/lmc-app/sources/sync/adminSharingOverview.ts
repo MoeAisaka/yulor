@@ -41,6 +41,8 @@ export interface AdminSharingOverviewState {
     resourceHub: boolean;
     /** The hub is this server's own, with its pages at /resources. */
     nativeResourceHub: boolean;
+    /** True when the server configures an optional fast LLM endpoint for composer next-message prediction. */
+    composerPredictionLlm: boolean;
     /** True only while an admin has OpenID Connect sign-in switched on. */
     oidcLogin: boolean;
     /** Signed in but waiting for an administrator to assign permissions (server refuses everything else). */
@@ -69,6 +71,7 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     canUseTeamLiaison: false,
     resourceHub: false,
     nativeResourceHub: false,
+    composerPredictionLlm: false,
     oidcLogin: false,
     approvalPending: false,
     hasOtherAccounts: false,
@@ -185,6 +188,7 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
             canUseTeamLiaison: meRes.capabilities?.teamLiaison === true && normalizedPolicy?.teamLiaisonEnabled !== false,
             resourceHub: meRes.capabilities?.resourceHub === true,
             nativeResourceHub: meRes.capabilities?.nativeResourceHub === true,
+            composerPredictionLlm: meRes.capabilities?.composerPredictionLlm === true,
             oidcLogin: meRes.capabilities?.oidcLogin === true,
             approvalPending: me.role !== 'admin' && me.approvalPending === true,
             hasOtherAccounts,
@@ -327,6 +331,7 @@ export function useCurrentLmcAccount() {
         canUseTeamLiaison: overview.canUseTeamLiaison,
         resourceHub: overview.resourceHub,
         nativeResourceHub: overview.nativeResourceHub,
+        composerPredictionLlm: overview.composerPredictionLlm,
         oidcLogin: overview.oidcLogin,
         approvalPending: overview.approvalPending,
         showQuota,
