@@ -114,7 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.174` 里程碑新特性（`Agent 1.2.347`）**：**五大重型模組獨立整頁與無割裂統一畫布**（`/usage`、`/marketplace`、`/settings`、`/leaderboard`、`/community` 與資源中心/閱覽室統一採用預設收起 64px 窄軌的無邊框整頁，支援護眼綠/暖紙色等自訂背景全站無縫跟隨、全新柔潤圓角雙筆 Yulor 標識與單層零跳變側欄 Logo 動效、全站左側彩色豎條清零與預設彈窗退場動效）、**三維白模資源中心與雙屏高階主管閱覽室閉環**（原生 `/resources` 內建 49 份隨全域 5 套強調色聯動的 3D 白模與黑曜石互動轉盤、批次按組授權與 10 分鐘撤銷、全員「團隊週報」書架與全鏈路讀寫 `resource_hub_sync` MCP；`/briefings` 兩屏收口與常駐預設提問、右上角自訂羽化品牌背景、獨立隔離預熱懸浮快問與外部取數 MCP 等待計時、`briefingsAdmin`/`resourceHubAdmin` 模組管理員分權、登入後原路回跳與釘釘圖文單條合發及外部瀏覽器直開）、**賽博員工掛繩工牌名片與零延遲輸入框預測**（值班牆與專員花名冊/台帳整合帶確定性工號與 Code 39 條碼的 Yulor 電子工牌，聊天輸入框支援本機雙語灰字續寫預測、`Tab`/右方向鍵採納與高風險指令防誤觸），以及 **全盤深度安全加固與 Agent `1.2.347`**（PostgreSQL/MySQL 分方言唯讀 SQL 守衛、Claude OAuth 上游核驗防 8 小時掉登、POSIX/Windows SSH 與 Companion `argv-allowlist` 加固、Codex `0.180` 審批鎖與進度回顯、Gemini Neon Medium 預設路由、超大日誌串流防爆與叢集臨期額度 20% 權重排程）。
+> **`v2.10.183` 里程碑新特性（`Agent 1.2.350`）**：**任務休眠「∞ Sleeping」三層膠囊、巡檢喚醒折疊與語意排程工具**（`lmc-wire` 新增 `AgentSleepStateSchema` 與線性脫敏 `sanitizeSleepLabel`；`Agent 1.2.350` 升級 Antigravity 與 Claude 原生排程追蹤，相容自主喚醒引號參數、`ScheduleWakeup`/單次 `CronCreate`、失敗回滾與全路徑子程序退場清零；聊天底部輕量 `∞ Sleeping` 倒數膠囊獨立秒級更新且背景自動停表；巡檢與自主任務喚醒折疊為置中細線膠囊，全 12 套語系同步排程工具語意展示）、**三層內嵌輸入框預測與抗壓縮穩定性升級**（主模型末行零額外延遲附帶預測並無閃爍剝離、手機端觸控空白鍵一鍵採納、伺服端可選快模型補位、Antigravity/Codex/Gemini 抗壓縮單行提醒、靜默零錯誤排程回執含複合零值欄位不蓋掉人工建議，以及高風險破壞/正式環境操作防誤觸守衛）、**成員合併週額度看板加固**（單卡呈現已授權付費池 Gemini/Claude/Codex 合併週餘量，精準過濾未訂閱 free 帳號並保留就緒 Antigravity 池、納入已授權僅 Worker 引擎、週末 72 小時寬限與開關即時生效），以及 **資源中心單期週報桌面寬螢幕展陳**（單期公開週報自適應鋪滿書架並依寬度顯示 2 至 4 項核心指標，無縫跟隨預設明暗與自訂畫布配色）。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
