@@ -77,7 +77,7 @@ import { AsyncLock } from '@/utils/lock';
 import { Message } from './typesMessage';
 import { EncryptionCache } from './encryption/encryptionCache';
 import { systemPrompt } from './prompt/systemPrompt';
-import { interactiveAnswersPrompt } from 'lmc-wire';
+import { composerPredictionPrompt, interactiveAnswersPrompt } from 'lmc-wire';
 import { fetchArtifact, fetchArtifacts, createArtifact, updateArtifact } from './apiArtifacts';
 import { DecryptedArtifact, Artifact, ArtifactCreateRequest, ArtifactUpdateRequest } from './artifactTypes';
 import { ArtifactEncryption } from './encryption/artifactEncryption';
@@ -1184,6 +1184,13 @@ class Sync {
             void setSessionPeerCollaborationLocked(sessionId, true).catch(() => {});
         }
         const outboundPeerMeta = resolveOutboundPeerMeta(session, currentSettings);
+        const sessionMetaObj = session.metadata as Record<string, unknown> | null | undefined;
+        const isQuickAskTarget = (sessionMetaObj?.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask';
+        const allowComposerPrediction = Boolean(
+            currentSettings.composerInputPrediction
+            && !isQuickAskTarget
+            && session.metadata?.orchestration?.role !== 'worker',
+        );
 
         // Create user message content with metadata
         const content: RawRecord = {
@@ -1202,6 +1209,7 @@ class Sync {
                 appendSystemPrompt: [
                     systemPrompt,
                     interactiveAnswersPrompt(currentSettings.interactiveAnswers),
+                    composerPredictionPrompt(allowComposerPrediction),
                     '# Inline Image Previews\nWhen referencing a generated image, chart, or screenshot for the user to inspect, embed it directly with Markdown image syntax (`![brief caption](/absolute/path/to/image.png)` or an HTTPS/saved-file URL) so the client displays an inline preview automatically.',
                 ].filter(Boolean).join('\n\n'),
                 ...(modeMeta.permissionMode !== undefined ? { permissionMode: modeMeta.permissionMode } : {}),

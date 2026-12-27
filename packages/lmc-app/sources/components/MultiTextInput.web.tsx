@@ -5,7 +5,7 @@ import { continuePrediction } from '@/utils/lmc/composerInputPrediction';
 import { usesNativeWebKitKeyboardPan } from '@/utils/browserLayoutViewport';
 import { KEYBOARD_EXPECTED_EVENT } from '@/utils/webComposerViewport';
 
-export type SupportedKey = 'Enter' | 'Escape' | 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Tab';
+export type SupportedKey = 'Enter' | 'Escape' | 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Tab' | ' ';
 
 export interface KeyPressEvent {
     key: SupportedKey;
@@ -60,6 +60,8 @@ interface MultiTextInputProps {
     /** Takes the prediction; the chip after the ghost text calls it. */
     onAcceptPrediction?: () => void;
     predictionLabel?: string;
+    /** On touch/mobile layouts, pressing Space on an empty field accepts the prediction. */
+    acceptOnEmptySpace?: boolean;
 }
 
 export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, MultiTextInputProps>((props, ref) => {
@@ -83,6 +85,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
     const ghostRef = React.useRef<HTMLDivElement>(null);
     const composingRef = React.useRef(false);
     const lastCompositionEndAtRef = React.useRef(0);
+    const prevValueRef = React.useRef<string>(value ?? defaultValue ?? '');
     const touchRef = React.useRef<{ id: number; x: number; y: number } | null>(null);
     const [nativeSizing] = React.useState(() => typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content'));
     const maxRows = Math.floor(maxHeight / lineHeight);
@@ -108,7 +111,10 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
         ghost.children[1].textContent = rest ?? '';
         ghost.scrollTop = node.scrollTop;
     }, [prediction]);
-    React.useLayoutEffect(updateGhost, [value, defaultValue, updateGhost]);
+    React.useLayoutEffect(() => {
+        prevValueRef.current = textareaRef.current?.value ?? '';
+        updateGhost();
+    }, [value, defaultValue, updateGhost]);
 
     const focusWithoutScroll = React.useCallback((node: HTMLTextAreaElement) => {
         if (!editable) return;
@@ -162,6 +168,10 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
             case 'Tab':
                 normalizedKey = 'Tab';
                 break;
+            case ' ':
+            case 'Spacebar':
+                normalizedKey = ' ';
+                break;
         }
 
         if (normalizedKey) {
@@ -182,6 +192,14 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
 
     const handleChange = React.useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
         const text = e.target.value;
+        const prevText = prevValueRef.current;
+        // Mobile virtual keyboards (Android Gboard / iOS IME) often emit Space only through input/change
+        // without a distinguishable keydown event: accept the ghost prediction cleanly when the box was empty.
+        if (props.acceptOnEmptySpace && prediction && !composingRef.current && prevText === '' && text === ' ') {
+            props.onAcceptPrediction?.();
+            return;
+        }
+        prevValueRef.current = text;
         const selection = {
             start: e.target.selectionStart,
             end: e.target.selectionEnd
@@ -196,7 +214,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
         if (onSelectionChange) {
             onSelectionChange(selection);
         }
-    }, [onChangeText, onStateChange, onSelectionChange, updateMirror, updateGhost]);
+    }, [props.acceptOnEmptySpace, props.onAcceptPrediction, prediction, onChangeText, onStateChange, onSelectionChange, updateMirror, updateGhost]);
 
     const handleSelect = React.useCallback((e: React.SyntheticEvent<HTMLTextAreaElement>) => {
         const target = e.target as HTMLTextAreaElement;
@@ -224,6 +242,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
                 // memoization skips a render after inserting/clearing a draft.
                 const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
                 setter.call(node, text);
+                prevValueRef.current = text;
                 node.setSelectionRange(selection.start, selection.end);
                 if (changed) {
                     node.dispatchEvent(new Event('input', { bubbles: true }));

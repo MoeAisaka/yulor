@@ -4,7 +4,7 @@ import { TextInput, Platform, View, NativeSyntheticEvent, TextInputKeyPressEvent
 import { useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 
-export type SupportedKey = 'Enter' | 'Escape' | 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Tab';
+export type SupportedKey = 'Enter' | 'Escape' | 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Tab' | ' ';
 
 export interface KeyPressEvent {
     key: SupportedKey;
@@ -65,6 +65,8 @@ interface MultiTextInputProps {
     /** Takes the prediction; the chip after the ghost text calls it. */
     onAcceptPrediction?: () => void;
     predictionLabel?: string;
+    /** On touch/mobile layouts, pressing Space on an empty field accepts the prediction. */
+    acceptOnEmptySpace?: boolean;
 }
 
 export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, MultiTextInputProps>((props, ref) => {
@@ -186,6 +188,10 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
     }, [editable, onKeyPress]);
 
     const handleTextChange = React.useCallback((text: string) => {
+        if (props.acceptOnEmptySpace && props.prediction && props.onAcceptPrediction && latestTextRef.current === '' && text === ' ') {
+            props.onAcceptPrediction();
+            return;
+        }
         latestTextRef.current = text;
         if (!isControlledRef.current) {
             setUncontrolledText(text);
@@ -202,7 +208,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
         if (onSelectionChange) {
             onSelectionChange(selection);
         }
-    }, [onChangeText, onStateChange, onSelectionChange]);
+    }, [props.acceptOnEmptySpace, props.prediction, props.onAcceptPrediction, onChangeText, onStateChange, onSelectionChange]);
 
     const handleSelectionChange = React.useCallback((e: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
         if (e.nativeEvent.selection) {

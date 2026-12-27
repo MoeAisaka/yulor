@@ -7,6 +7,7 @@ import {
     hasRiskyClosing,
     predictComposerInput,
     resolvePredictionKey,
+    shouldAcceptPredictionOnEmptySpace,
 } from './composerInputPrediction';
 
 let at = 0;
@@ -175,6 +176,54 @@ describe('what the user may answer next', () => {
         const long = said(`需要我${'继续整理这一部分的内容'.repeat(12)}吗？`)!;
         expect(long).toBe('好，就按你说的做');
     });
+
+    it('uses inline main-model <!-- yulor-next: ... --> predictions as Tier 1 while enforcing safety guards', () => {
+        // Natural conversational reply with no rule match picks up the inline main-model prediction
+        expect(after(
+            user('chat建国是谁'),
+            agent('你是不是在玩“灭建国”的梗？\n\n那我妈是不是叫 Chat桂芬？\n<!-- yulor-next: 那奥特曼是你什么人 -->'),
+        )).toMatchObject({ rule: 'inline', text: '那奥特曼是你什么人' });
+
+        // Inline tag is stripped before extracting fallback context
+        const u = user('看下结果');
+        const a = agent('报告已整理完毕。\n<!-- yulor-next: 帮我导出一份摘要 -->');
+        expect(extractComposerPredictionContext([a, u])?.turns[1]?.text).toBe('报告已整理完毕');
+
+        // Risky/destructive or production-release closings and risky listed options NEVER accept an inline tag
+        expect(said('我会先删除生产库里的旧订单表，确认后我就执行。\n<!-- yulor-next: 好的，开始吧 -->')).toBeNull();
+        expect(said('现在可以上线吗？\n<!-- yulor-next: 可以，直接上线 -->')).toBeNull();
+        expect(said('有两种做法：\n1. 删除旧表（推荐）\n2. 保留旧表\n说明第一点\n说明第二点\n说明第三点\n说明第四点\n你选哪个？\n<!-- yulor-next: 按方案 1 来 -->')).toBeNull();
+
+        // Inline payload proposing irreversible/external actions, assistant voice, placeholder echo, or HTML is rejected
+        for (const badPayload of [
+            '帮我强制推送并清空生产库',
+            '合并到 main 吧',
+            'git push origin main',
+            '部署上去吧',
+            'Publish it to npm',
+            'Yes, nuke the old records',
+            '好的，付款吧',
+            '可以，直接发给客户',
+            '请问还有什么我可以帮你的吗？',
+            '需要我继续帮你优化吗？',
+            '要不要我顺手补个测试？',
+            'Would you like me to add tests?',
+            "I'll add tests now",
+            "one short likely next message in the user's first-person voice",
+            '<b>好的</b>',
+        ]) {
+            expect(said(`排查完了。\n<!-- yulor-next: ${badPayload} -->`), badPayload).toBeNull();
+        }
+
+        // Rejected inline payload falls back cleanly to Tier 2 local rules when safe
+        expect(after(
+            user('排查完了吗'),
+            agent('根因是缓存键缺少版本号。\n<!-- yulor-next: 我可以继续帮你处理 -->'),
+        )).toMatchObject({ rule: 'fix-cause' });
+
+        // Fenced example tag is ignored as Tier 1
+        expect(said('示例：\n```html\n<!-- yulor-next: 示例预测 -->\n```')).toBeNull();
+    });
 });
 
 describe('when it is offered at all', () => {
@@ -209,5 +258,29 @@ describe('typing towards it', () => {
             expect(press(key, { text: 'Stop', selection: { start: 4, end: 4 } })).toBeNull();
         }
         expect(press('Tab', {}, { shiftKey: true })).toBeNull();
+    });
+
+    it('supports mobile Space-to-accept strictly when the composer is empty and acceptOnEmptySpace is enabled', () => {
+        const emptyMobile = {
+            prediction: '那奥特曼是你什么人',
+            text: '',
+            selection: { start: 0, end: 0 },
+            menuOpen: false,
+            acceptOnEmptySpace: true,
+        };
+        expect(resolvePredictionKey({ key: ' ' }, emptyMobile)).toBe('accept');
+        // Modifier held, non-empty draft, menu open, or desktop (acceptOnEmptySpace false) must NOT hijack Space
+        expect(resolvePredictionKey({ key: ' ', ctrlKey: true }, emptyMobile)).toBeNull();
+        expect(resolvePredictionKey({ key: ' ' }, { ...emptyMobile, text: '那', selection: { start: 1, end: 1 } })).toBeNull();
+        expect(resolvePredictionKey({ key: ' ' }, { ...emptyMobile, menuOpen: true })).toBeNull();
+        expect(resolvePredictionKey({ key: ' ' }, { ...emptyMobile, acceptOnEmptySpace: false })).toBeNull();
+
+        // Phone web/PWA (coarse pointer <= 768px) and phone native enable Space-to-accept; narrow desktop mouse does not
+        expect(shouldAcceptPredictionOnEmptySpace({ platformOS: 'web', runningOnMac: false, screenWidth: 390, hasCoarsePointer: true })).toBe(true);
+        expect(shouldAcceptPredictionOnEmptySpace({ platformOS: 'web', runningOnMac: false, screenWidth: 390, hasCoarsePointer: false })).toBe(false);
+        expect(shouldAcceptPredictionOnEmptySpace({ platformOS: 'web', runningOnMac: false, screenWidth: 1280, hasCoarsePointer: true })).toBe(false);
+        expect(shouldAcceptPredictionOnEmptySpace({ platformOS: 'ios', runningOnMac: false, screenWidth: 390 })).toBe(true);
+        expect(shouldAcceptPredictionOnEmptySpace({ platformOS: 'ios', runningOnMac: true, screenWidth: 500 })).toBe(false);
+        expect(shouldAcceptPredictionOnEmptySpace({ platformOS: 'ios', runningOnMac: false, screenWidth: 1024 })).toBe(false);
     });
 });

@@ -1,3 +1,4 @@
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import * as React from 'react';
 import { ActivityIndicator, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -32,7 +33,8 @@ function extractLatestAssistantText(messages: readonly Message[]): string {
     for (let i = 0; i < messages.length; i++) {
         const msg = messages[i];
         if (msg?.kind === 'agent-text' && typeof msg.text === 'string' && msg.text.trim()) {
-            return msg.text;
+            const cleaned = stripInlineComposerPrediction(msg.text);
+            if (cleaned.trim()) return cleaned;
         }
     }
     return '';

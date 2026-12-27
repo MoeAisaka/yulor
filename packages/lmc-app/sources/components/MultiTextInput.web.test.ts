@@ -176,4 +176,53 @@ describe('the predicted next message', () => {
         expect(down.defaultPrevented).toBe(true);
         expect(accept).toHaveBeenCalledTimes(1);
     });
+
+    it('accepts on empty-box virtual-keyboard Space when acceptOnEmptySpace is enabled, and leaves non-empty or desktop Space alone', () => {
+        const onChangeText = vi.fn();
+        act(() => root.render(createElement(MultiTextInput, {
+            defaultValue: '',
+            placeholder: 'Message',
+            prediction: '那奥特曼是你什么人',
+            predictionLabel: '按空格键接受',
+            onAcceptPrediction: accept,
+            acceptOnEmptySpace: true,
+            onChangeText,
+        })));
+        // Virtual keyboards (Android/iOS) often deliver a single space via input/onChange without keydown ' '
+        type(' ');
+        expect(accept).toHaveBeenCalledTimes(1);
+        expect(onChangeText).not.toHaveBeenCalled();
+
+        // Typing text first, then adding a space must NOT accept the prediction
+        accept.mockClear();
+        onChangeText.mockClear();
+        act(() => root.render(createElement(MultiTextInput, {
+            defaultValue: 'Run',
+            placeholder: 'Message',
+            prediction: 'Run the tests',
+            predictionLabel: '按空格键接受',
+            onAcceptPrediction: accept,
+            acceptOnEmptySpace: true,
+            onChangeText,
+        })));
+        type('Run ');
+        expect(accept).not.toHaveBeenCalled();
+        expect(onChangeText).toHaveBeenCalledWith('Run ');
+
+        // Desktop (acceptOnEmptySpace=false) must NOT hijack empty-box Space
+        accept.mockClear();
+        onChangeText.mockClear();
+        act(() => root.render(createElement(MultiTextInput, {
+            defaultValue: '',
+            placeholder: 'Message',
+            prediction: 'Run the tests',
+            predictionLabel: 'Tab',
+            onAcceptPrediction: accept,
+            acceptOnEmptySpace: false,
+            onChangeText,
+        })));
+        type(' ');
+        expect(accept).not.toHaveBeenCalled();
+        expect(onChangeText).toHaveBeenCalledWith(' ');
+    });
 });

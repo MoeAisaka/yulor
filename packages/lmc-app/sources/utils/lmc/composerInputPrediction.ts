@@ -4,10 +4,12 @@
  * server also advertises an opt-in fast LLM predictor, `useComposerPrediction` fills unmatched turns
  * asynchronously while keeping local rules as the instant baseline and never swapping visible text.
  */
+import { extractInlineComposerPrediction, stripInlineComposerPrediction } from 'lmc-wire';
 import type { SessionState } from '@/sync/sessionState';
 import type { Message, ToolCallMessage } from '@/sync/typesMessage';
 
 export type PredictionRule =
+    | 'inline'
     | 'offer'
     | 'choice'
     | 'next-step'
@@ -45,6 +47,45 @@ const BASE64_LINE_RE = /^[A-Za-z0-9+/=]{1,128}$/;
  * never one key. Benign phrases (覆盖率 / 测试覆盖, 最强推理, already-shipped 已上线) are excluded.
  */
 const RISKY = /删除|删掉|删了|删库|清库|清空|清除|清理掉|(?<!测试|代码|分支|行|语句)覆盖(?!率|范围|度|面|情况)|(?<!最)强(?:制)?推(?:送)?(?!理)|合并到\s*(?:main|master)\s*并推|回滚(?:生产|线上|正式|到上|版本)|格式化(?:一下)?磁盘|移除[^\n。]{0,12}(?:表|库|数据|文件|目录|容器|镜像|分支|配置|服务)|重置(?:生产|线上|正式|数据)?库|销毁|卸载|(?<!已|已经|刚)(?:上线|发版|发布(?:到|版本|上线|正式|生产)?)(?!前请|完成|完毕|成功|了)|部署[^\n。]{0,12}到(?:生产|正式|线上)|推(?:送|到)(?:生产|正式|线上)|\b(?:delet(?:e|ing|ed)|drop(?:ping)?|wip(?:e|ing)|eras(?:e|ing)|truncat(?:e|ing)|overwrit(?:e|ing)|purg(?:e|ing)|destroy(?:ing)?|uninstall(?:ing)?|force[- ]push|git\s+push\s+(?:-f|--force)\b|git\s+reset\s+--hard\b|rm\s+-[a-z]*r[a-z]*\b|remove\s+[^\n.]{0,24}\b(?:tables?|db|database|files?|dirs?|directories|containers?|images?|data|records?)\b|reset\s+[^\n.]{0,20}\b(?:db|database)\b|roll\s*back\s+[^\n.]{0,20}\b(?:prod\w*|release|deployment|previous)\b|deploy\s+[^\n.]{0,20}\bto\s+prod\w*\b|publish\s+(?:the\s+)?release\b)\b/i;
+
+const INLINE_PAYLOAD_RISKY = /(?:合并到|推送到?|部署(?:上去|到|吧|$)|发布(?:到|版本|吧|$)|上线|发版|付款|支付|转账|扣款|发给(?:客户|外部|全员|所有人)|群发|\b(?:git\s+push|merge\s+(?:into|to)\s+\S+|deploy|publish|nuke|pay|wire\s+money|send\s+(?:it\s+)?to\s+(?:the\s+)?(?:client|customer|everyone|all))\b)/i;
+
+const ASSISTANT_VOICE = /^(?:(?:好的|没问题|当然|明白)[，,]?\s*我(?:来|马上|立刻|现在|可以|先)(?:继续|再|直接)?(?:帮你|为您|给你|处理|继续)|我可以(?:继续|先|直接|马上|再)?(?:帮你|为您|给你|提供)|需要我[^？?]{0,30}吗|要不要我|是否需要我|如果您?(?:还有|需要)|请问(?:您|你)?还有|Sure,\s*I(?:'ll| can| will)|Would you like me to|Do you want me to|Shall I\b|I(?:'ll| will| can)(?: now| go ahead and)? (?:help|add|update|fix|run|continue|start|create|implement|make)\b|Here(?:'s| is)|As an AI\b|Let me know if you)/i;
+
+const PLACEHOLDER_OR_HTML = /(?:one short likely next message|user's first-person voice|yulor-next|<\/?[a-z][a-z0-9-]*[\s/>])/i;
+
+function sanitizeInlinePrediction(raw: string | null | undefined, zh: boolean): string | null {
+    if (typeof raw !== 'string') return null;
+    const bounded = raw.length > 300 ? raw.slice(0, 300) : raw;
+    const firstLine = bounded.replace(/\r/g, '').split('\n').map((line) => line.trim()).find(Boolean) ?? '';
+    const cleaned = firstLine
+        .replace(/^["'“”‘’「」『』`]+|["'“”‘’「」『』`]+$/g, '')
+        .replace(/^(?:[-•*]|\d{1,2}[.、)）])\s*/, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[\s。．.！!；;：:，,、]+$/, '');
+    if (cleaned.length < 2) return null;
+    if (cleaned.length > (zh ? 64 : 120)) return null;
+    if (PLACEHOLDER_OR_HTML.test(cleaned)) return null;
+    if (RISKY.test(cleaned) || INLINE_PAYLOAD_RISKY.test(cleaned)) return null;
+    if (ASSISTANT_VOICE.test(cleaned)) return null;
+    return cleaned;
+}
+
+/**
+ * Mobile Space-to-accept applies on phone-width native layouts and touch phone web/PWA viewports
+ * (coarse pointer), keeping desktop windows and Mac Catalyst strictly on Tab / Right / click.
+ */
+export function shouldAcceptPredictionOnEmptySpace(input: {
+    platformOS: string;
+    runningOnMac: boolean;
+    screenWidth: number;
+    hasCoarsePointer?: boolean;
+}): boolean {
+    if (input.runningOnMac || input.screenWidth > 768) return false;
+    if (input.platformOS !== 'web') return input.screenWidth <= 700;
+    return Boolean(input.hasCoarsePointer);
+}
 
 export function canPredictComposerInput(input: { enabled: boolean; state: SessionState; canSend: boolean; busy: boolean }): boolean {
     return input.enabled && input.canSend && !input.busy && input.state === 'waiting';
@@ -389,9 +430,9 @@ export function extractComposerPredictionContext(messages: readonly Message[]): 
     const resolved = resolveFinishedTurn(messages);
     if (!resolved) return null;
     const { newestFirst, reply, asked, tools } = resolved;
-    const replyPlain = plain(stripPemLinear(reply.text));
-    // Never forward a turn whose closing ask proposes a destructive/production-risk action.
-    if (hasRiskyClosing(replyPlain)) return null;
+    const replyPlain = plain(stripPemLinear(stripInlineComposerPrediction(reply.text)));
+    // Never forward a turn whose closing ask or listed options propose a destructive/production-risk action.
+    if (hasRiskyClosing(replyPlain) || listItems(replyPlain).some((item) => RISKY.test(item.label))) return null;
     const zh = CJK.test(replyPlain) || Boolean(asked && CJK.test(asked));
 
     // Walk newest-first to gather up to 4 alternating user/assistant messages ending on `reply`.
@@ -412,7 +453,7 @@ export function extractComposerPredictionContext(messages: readonly Message[]): 
                 collected.push({ role: 'user', text: clean.slice(0, 600) });
             }
         } else if (message.kind === 'agent-text' && !message.isThinking && message.text.trim()) {
-            const clean = tidy(plain(stripPemLinear(message.text)));
+            const clean = tidy(plain(stripPemLinear(stripInlineComposerPrediction(message.text))));
             if (clean && collected[collected.length - 1]?.role !== 'assistant') {
                 collected.push({ role: 'assistant', text: clean.slice(-600) });
             }
@@ -437,11 +478,23 @@ export function predictComposerInput(messages: readonly Message[]): ComposerPred
     if (!resolved) return null;
     const { reply, asked, tools } = resolved;
 
-    const text = plain(reply.text);
+    const cleanReplyText = stripInlineComposerPrediction(reply.text);
+    const text = plain(cleanReplyText);
     // Offers and lists are answered in the reply's own words; the rest in the user's language when it is Chinese.
     const replyZh = CJK.test(text);
     const zh = replyZh || Boolean(asked && CJK.test(asked));
     const answer = (rule: PredictionRule, value: string): ComposerPrediction => ({ turnId: reply.id, text: value, rule });
+
+    // Tier 1: inline piggyback prediction emitted at the end of the main model's reply.
+    // Still subject to deterministic risky-closing, risky-list-option, destructive-action, and assistant-voice guards.
+    const rawInline = extractInlineComposerPrediction(reply.text);
+    const replyHasRiskyList = listItems(text).some((item) => RISKY.test(item.label));
+    if (rawInline) {
+        if (hasRiskyClosing(text) || replyHasRiskyList) return null;
+        if (RISKY.test(rawInline) || INLINE_PAYLOAD_RISKY.test(rawInline)) return null;
+        const inlineText = sanitizeInlinePrediction(rawInline, CJK.test(rawInline) || zh);
+        if (inlineText) return answer('inline', inlineText);
+    }
 
     const chosen = choice(text, replyZh);
     if (chosen) return answer('choice', chosen);
@@ -458,7 +511,7 @@ export function predictComposerInput(messages: readonly Message[]): ComposerPred
     }
     if (/根因|根本原因|原因是|问题出在|\broot cause\b|\bcaused by\b|\bthe (?:bug|issue|problem) is\b/i.test(text)) return answer('fix-cause', zh ? '按这个根因修复，并补一个回归测试' : 'Fix this root cause and add a regression test');
     if (isPlan(text, replyZh)) return answer('plan', zh ? '方案可以，按这个开始实现' : 'The plan looks good, go ahead and implement it');
-    if (text.length > (replyZh ? 300 : 700) && (reply.text.match(/^#{1,4}\s/gm)?.length ?? 0) >= 2 && /报告|总结|复盘|分析|调研|对比|\b(?:report|summary|analysis|findings|comparison|review)\b/i.test(text)) {
+    if (text.length > (replyZh ? 300 : 700) && (cleanReplyText.match(/^#{1,4}\s/gm)?.length ?? 0) >= 2 && /报告|总结|复盘|分析|调研|对比|\b(?:report|summary|analysis|findings|comparison|review)\b/i.test(text)) {
         return answer('share-report', zh ? '把结论整理成一段可以直接转发的摘要' : 'Turn the conclusions into a short summary I can share');
     }
     const deployCheck = unverifiedDeployPrompt(text, replyZh, zh);
@@ -485,12 +538,13 @@ export function continuePrediction(prediction: string | null | undefined, typed:
 /** What a key does to the prediction on screen. An open menu, a modifier or other words leave the key alone. */
 export function resolvePredictionKey(
     event: { key: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean },
-    input: { prediction: string; text: string; selection: { start: number; end: number }; menuOpen: boolean },
+    input: { prediction: string; text: string; selection: { start: number; end: number }; menuOpen: boolean; acceptOnEmptySpace?: boolean },
 ): 'accept' | 'dismiss' | null {
     if (input.menuOpen || event.shiftKey || event.ctrlKey || event.metaKey) return null;
     if (continuePrediction(input.prediction, input.text) === null) return null;
     if (event.key === 'Escape') return 'dismiss';
     if (event.key === 'Tab') return 'accept';
+    if (input.acceptOnEmptySpace && input.text.length === 0 && (event.key === ' ' || event.key === 'Spacebar')) return 'accept';
     const atEnd = input.selection.start === input.selection.end && input.selection.end === input.text.length;
     return event.key === 'ArrowRight' && atEnd ? 'accept' : null;
 }

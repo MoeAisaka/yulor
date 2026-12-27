@@ -5,6 +5,7 @@ import { storage } from '@/sync/storage';
 import { launchResourceHubSso, loadResourceHubConfig, readSessionResourceHubPublications, setResourceHubAutoSync, type ResourceHubPublication } from '@/sync/apiResourceHub';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { t } from '@/text';
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import { buildAgentTurnCopyTextByMessageId } from '@/utils/agentTurnCopy';
 import { isTauri } from '@/utils/isTauri';
 import { openExternalUrl } from '@/utils/openExternalUrl';
@@ -44,7 +45,8 @@ export function hubTargetsOf(sessionId: string, messageId: string, text: string)
 function replyText(sessionId: string, messageId: string): string {
     const messages = messagesOf(sessionId);
     const message = messages.find((item) => item.id === messageId);
-    return buildAgentTurnCopyTextByMessageId(messages, { currentTurnComplete: true }).get(messageId) ?? (message?.kind === 'agent-text' ? message.text : '');
+    return buildAgentTurnCopyTextByMessageId(messages, { currentTurnComplete: true }).get(messageId)
+        ?? (message?.kind === 'agent-text' ? stripInlineComposerPrediction(message.text) : '');
 }
 
 export function openResourceHubForMessage(sessionId: string, messageId: string, text?: string): void {

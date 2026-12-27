@@ -621,6 +621,7 @@ export const en: TranslationStructure = {
 
     agentInput: {
         usePrediction: "Use this suggestion",
+        usePredictionSpace: "Space to accept",
         permissionMode: {
             title: 'PERMISSION MODE',
             auto: 'asks when unsure',

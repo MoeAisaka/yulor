@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { createAgyTurnQueue, resolveAgyTurnMode, type AgyTurnMode } from './turnQueue';
+import { composerPredictionPrompt } from 'lmc-wire';
+import { createAgyAppendSystemPromptTracker, createAgyTurnQueue, resolveAgyTurnMode, type AgyTurnMode } from './turnQueue';
 import { parseAgyModels } from './modelDiscovery';
 import { attachQueuePublisher, registerQueueControlHandlers } from '@/utils/sessionQueueControl';
 import { buildAgyArgs } from './cliArgs';
@@ -61,6 +62,32 @@ describe('Antigravity queue', () => {
         expect((await f.queue.waitForMessagesAndGetAsString())?.message).toBe('a\nb');
         expect(f.session.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['a','b'] });
     });
+    it('tracks appendSystemPrompt once per distinct value, stays cache-safe, and emits a disable notice when turned off mid-session', () => {
+        const predPrompt = composerPredictionPrompt(true);
+        const withPred = resolveAgyTurnMode({ appendSystemPrompt: `# Interactive\n\n${predPrompt}` }, initial, catalog);
+        expect(withPred.appendSystemPrompt).toContain('# Next-Reply Prediction');
+
+        const tracker = createAgyAppendSystemPromptTracker();
+        // Ineligible turns (slash/routine/worker/group/quick-ask) never inject or mutate state.
+        expect(tracker.plan({ appendSystemPrompt: withPred.appendSystemPrompt, eligible: false })).toBeNull();
+
+        const first = tracker.plan({ appendSystemPrompt: withPred.appendSystemPrompt, eligible: true });
+        expect(first?.block).toContain('<!-- yulor-next:');
+        // Uncommitted retry still yields the same plan if send failed.
+        expect(tracker.plan({ appendSystemPrompt: withPred.appendSystemPrompt, eligible: true })).toEqual(first);
+        tracker.commit(first!.nextState);
+        // Repeat turns with identical prompt emit nothing (preserves prompt cache).
+        expect(tracker.plan({ appendSystemPrompt: withPred.appendSystemPrompt, eligible: true })).toBeNull();
+
+        // Turning off composerInputPrediction mid-session emits a concise disable notice once.
+        const withoutPred = resolveAgyTurnMode({ appendSystemPrompt: '# Interactive' }, withPred, catalog);
+        const disablePlan = tracker.plan({ appendSystemPrompt: withoutPred.appendSystemPrompt, eligible: true });
+        expect(disablePlan?.block).toContain('# Interactive');
+        expect(disablePlan?.block).toContain('Disabled by the user');
+        tracker.commit(disablePlan!.nextState);
+        expect(tracker.plan({ appendSystemPrompt: withoutPred.appendSystemPrompt, eligible: true })).toBeNull();
+    });
+
     it('registers session.onUserMessage strictly after startAgentMail in runAgy to prevent TDZ drops on initial messages', () => {
         const src = readFileSync(new URL('./runAgy.ts', import.meta.url), 'utf8');
         const agentMailPos = src.indexOf('const agentMail = startAgentMail(');

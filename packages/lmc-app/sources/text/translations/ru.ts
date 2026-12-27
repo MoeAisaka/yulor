@@ -928,6 +928,7 @@ export const ru: TranslationStructure = {
     },
     agentInput: {
         usePrediction: "Принять подсказку",
+        usePredictionSpace: "Пробел — принять",
         permissionMode: {
             title: "РЕЖИМ РАЗРЕШЕНИЙ",
             auto: "решает сам, спрашивает при сомнении",

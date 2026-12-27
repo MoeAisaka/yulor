@@ -25,7 +25,7 @@ import type { SessionEnvelope } from 'lmc-wire';
 import { logger } from '@/ui/logger';
 import { attachQueuePublisher, applyQueueModeRequest, bindQueuedReportConsumer, registerQueueControlHandlers } from '@/utils/sessionQueueControl';
 import { readMessageIntent } from '@/utils/queueControlRequest';
-import { createAgyTurnQueue, resolveAgyTurnMode } from './turnQueue';
+import { createAgyAppendSystemPromptTracker, createAgyTurnQueue, resolveAgyTurnMode } from './turnQueue';
 import { Credentials, readSettings } from '@/persistence';
 import { initialMachineMetadata } from '@/daemon/run';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
@@ -664,6 +664,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const boundLanWorkspaceTracker = createBoundLanWorkspacePromptTracker();
   let currentPeerAwareness = true;
   let currentPeerExcludedSessionIds: string[] = [];
+  let currentAppendSystemPrompt: string | undefined;
+  const appendSystemPromptTracker = createAgyAppendSystemPromptTracker();
   const agyIsolation = policyAccountId
     ? prepareAgySharedAccountIsolation({
         accountId: policyAccountId,
@@ -1263,7 +1265,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     } else if (message.meta && Array.isArray(message.meta.peerExcludedSessionIds)) {
       currentPeerExcludedSessionIds = normalizeExcludedSessionIds(message.meta.peerExcludedSessionIds);
     }
-    const rawMode = resolveAgyTurnMode(message.meta, { model: displayedModel, effort: currentEffort, permissionMode }, currentCatalog());
+    const rawMode = resolveAgyTurnMode(
+      message.meta,
+      { model: displayedModel, effort: currentEffort, permissionMode, appendSystemPrompt: currentAppendSystemPrompt },
+      currentCatalog(),
+    );
     const mode = specialistBirth
       ? { ...rawMode, permissionMode: clampSpecialistRuntimePermissionMode('agy', rawMode.permissionMode, specialistBirth) }
       : rawMode;
@@ -1277,6 +1283,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     displayedModel = mode.model;
     currentEffort = mode.effort;
     permissionMode = mode.permissionMode;
+    currentAppendSystemPrompt = mode.appendSystemPrompt;
     messageBuffer.addMessage(message.content.text, 'user');
     const intent = readMessageIntent(message.meta);
     const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(parts.text);
@@ -1514,7 +1521,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                 });
                 marketplaceCatalogInjected = false;
                 marketplaceNeedsRecovery = false;
-                if (!activeConversationId) peerSessionTracker.reset();
+                if (!activeConversationId) {
+                  peerSessionTracker.reset();
+                  appendSystemPromptTracker.reset();
+                }
                 marketplaceFreshness?.syncKnownBundle(recovered.bundle);
                 void publishMarketplaceSummaryToSession(session, recovered.bundle);
               } else if (sharedRuntime) {
@@ -1591,6 +1601,19 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
             inheritedHandoff: Boolean(inherited),
           }),
         );
+        const appendPromptPlan = appendSystemPromptTracker.plan({
+          appendSystemPrompt: batch.mode.appendSystemPrompt,
+          eligible: !isSlashCommand
+            && !isRoutineTurn
+            && marketplaceBundle?.groupSafeOnly !== true
+            && !isQuickAskSession
+            && !liveMissionRuntime
+            && dynamicMission?.isMissionGateActiveForCurrentTurn() !== true
+            && session.getMetadata()?.orchestration?.role !== 'worker',
+        });
+        if (appendPromptPlan) {
+          systemBlocks.push(appendPromptPlan.block);
+        }
         if (shouldPrependAutoTitle) {
           systemBlocks.push(buildAutoTitleInstruction('agy'));
         }
@@ -1599,6 +1622,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           : batch.message;
         await backend.sendPrompt(process.cwd(), promptToSend);
         if (shouldPrependMarketplace) marketplaceCatalogInjected = true;
+        if (appendPromptPlan) appendSystemPromptTracker.commit(appendPromptPlan.nextState);
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));
         await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);

@@ -928,6 +928,7 @@ export const de: TranslationStructure = {
     },
     agentInput: {
         usePrediction: "Vorschlag übernehmen",
+        usePredictionSpace: "Leertaste zum Übernehmen",
         permissionMode: {
             title: "BERECHTIGUNGSMODUS",
             auto: "fragt bei Unsicherheit",

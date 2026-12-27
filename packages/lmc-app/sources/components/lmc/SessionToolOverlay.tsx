@@ -1,3 +1,4 @@
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import * as React from 'react';
 import { ActivityIndicator, Platform, ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -117,7 +118,9 @@ export const SessionToolOverlay = React.memo(({ sessionId, messageId, filePath, 
                         <ToolFullView tool={message.tool} messages={message.children} active={active} compact />
                     ) : message.kind === 'agent-text' || message.kind === 'user-text' ? (
                         <ScrollView contentContainerStyle={{ padding: 16 }}>
-                            <Text style={{ fontSize: 16, lineHeight: 28, color: theme.colors.text, ...Typography.default() }}>{message.text}</Text>
+                            <Text style={{ fontSize: 16, lineHeight: 28, color: theme.colors.text, ...Typography.default() }}>
+                                {message.kind === 'agent-text' ? stripInlineComposerPrediction(message.text) : message.text}
+                            </Text>
                         </ScrollView>
                     ) : (
                         <Text style={styles.missing}>{t('lmc.dialogs.noExpandableDetails')}</Text>

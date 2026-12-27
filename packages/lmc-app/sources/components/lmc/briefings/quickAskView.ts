@@ -1,4 +1,5 @@
 /** What the Quick Ask card shows of a chat: questions, answers and one word on where it stands. */
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import { isBlankUserText } from '@/components/parseLocalCommandMessage';
 import type { QuickAskMcpHint } from '@/sync/apiBriefings';
 import { isEngineSwitchRequest } from '@/sync/engineSwitchProgress';
@@ -46,7 +47,8 @@ export function quickAskRows(messages: Message[], displayQuestion: string, hasMo
             rows.push(first ? { id: 'asked', kind: 'user', text: displayQuestion } : { id: message.id, kind: 'user', text: message.displayText ?? message.text });
             first = false;
         } else if (message.kind === 'agent-text' && !message.isThinking && message.text.trim()) {
-            rows.push({ id: message.id, kind: 'answer', text: message.text });
+            const cleaned = stripInlineComposerPrediction(message.text);
+            if (cleaned.trim()) rows.push({ id: message.id, kind: 'answer', text: cleaned });
         }
     }
     // Until the first message reaches the store, the question is already on the card.

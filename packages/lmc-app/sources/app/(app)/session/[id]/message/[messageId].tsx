@@ -8,6 +8,7 @@ import { Deferred } from "@/components/Deferred";
 import { ToolFullView } from '@/components/tools/ToolFullView';
 import { ToolHeader } from '@/components/tools/ToolHeader';
 import { ToolStatusIndicator } from '@/components/tools/ToolStatusIndicator';
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import { Message } from '@/sync/typesMessage';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
@@ -112,7 +113,7 @@ function FullView(props: { message: Message; focusFile?: string; active?: boolea
     if (props.message.kind === 'agent-text') {
         return (
             <View style={styles.fullViewContainer}>
-                <Text style={styles.messageText}>{props.message.text}</Text>
+                <Text style={styles.messageText}>{stripInlineComposerPrediction(props.message.text)}</Text>
             </View>
         )
     }

@@ -928,6 +928,7 @@ export const es: TranslationStructure = {
     },
     agentInput: {
         usePrediction: "Usar sugerencia",
+        usePredictionSpace: "Espacio para aceptar",
         permissionMode: {
             title: "MODO DE PERMISOS",
             auto: "decide por sí mismo, pregunta si duda",

@@ -1,3 +1,5 @@
+import { stripInlineComposerPrediction } from 'lmc-wire';
+
 export type AgentTurnCopyMessage = {
     id: string;
     kind: string;
@@ -36,7 +38,8 @@ export function buildAgentTurnCopyTextByMessageId(
         const finalMessage = turnMessagesNewestFirst[0];
         const copyText = [...turnMessagesNewestFirst]
             .reverse()
-            .map((message) => message.text!.trim())
+            .map((message) => stripInlineComposerPrediction(message.text!).trim())
+            .filter(Boolean)
             .join('\n\n');
         if (finalMessage && copyText) {
             result.set(finalMessage.id, copyText);

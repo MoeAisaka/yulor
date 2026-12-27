@@ -151,6 +151,29 @@ describe('dingtalk forward formatting & zip packaging', () => {
         const hints = detectSensitiveForwardHints('本文件为内部绝密薪资明细，手机号 13800138000', ['营收明细.xlsx']);
         expect(hints.length).toBeGreaterThanOrEqual(3);
     });
+
+    it('strips complete and streaming inline composer prediction tags from forwards and bot replies while keeping fenced examples', () => {
+        const md = [
+            '已经完成分析。',
+            '```html',
+            '<!-- yulor-next: 代码示例保留 -->',
+            '```',
+            '<!-- yulor-next: 帮我同步到团队 -->',
+        ].join('\n');
+        const forwarded = formatMarkdownForDingtalk({
+            markdown: md,
+            senderName: '张敏',
+        });
+        expect(forwarded.chunks[0]).toContain('<!-- yulor-next: 代码示例保留 -->');
+        expect(forwarded.chunks[0]).not.toContain('帮我同步到团队');
+
+        const botFinal = sanitizeBotReplyMarkdownForDingtalk(md, { streaming: false });
+        expect(botFinal).toContain('<!-- yulor-next: 代码示例保留 -->');
+        expect(botFinal).not.toContain('帮我同步到团队');
+
+        expect(sanitizeBotReplyMarkdownForDingtalk('正在总结中。\n<!-- yulor-next: 帮我继续', { streaming: true })).toBe('正在总结中。');
+        expect(sanitizeBotReplyMarkdownForDingtalk('正在总结中。\n<!-', { streaming: true })).toBe('正在总结中。');
+    });
 });
 
 describe('botReply media upload and group proactive messaging', () => {

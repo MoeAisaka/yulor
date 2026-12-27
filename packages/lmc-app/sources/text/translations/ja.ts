@@ -928,6 +928,7 @@ export const ja: TranslationStructure = {
     },
     agentInput: {
         usePrediction: "この提案を使う",
+        usePredictionSpace: "スペースで採用",
         permissionMode: {
             title: "権限モード",
             auto: "自分で判断し、迷ったら確認します",

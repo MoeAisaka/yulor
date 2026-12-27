@@ -27,7 +27,7 @@ import { EffortLevel } from './modelModeOptions';
 import { hapticsLight, hapticsError } from './haptics';
 import { Shaker, ShakeInstance } from './Shaker';
 import { StatusDot } from './StatusDot';
-import { continuePrediction, resolvePredictionKey, type ComposerPrediction } from '@/utils/lmc/composerInputPrediction';
+import { continuePrediction, resolvePredictionKey, shouldAcceptPredictionOnEmptySpace, type ComposerPrediction } from '@/utils/lmc/composerInputPrediction';
 import { useComposerInputState } from './autocomplete/useComposerInputState';
 import { useActiveSuggestions, type ActiveSuggestion } from './autocomplete/useActiveSuggestions';
 import { parseSkillTrigger } from './autocomplete/findActiveWord';
@@ -1159,6 +1159,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // existing composer affordances rather than inheriting it.
     const runningOnMac = isRunningOnMac();
     const compactMobileComposer = Platform.OS !== 'web' && !runningOnMac && screenWidth <= 700;
+    const hasCoarseWebPointer = Platform.OS === 'web'
+        && typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(pointer: coarse)').matches;
+    const acceptPredictionOnEmptySpace = shouldAcceptPredictionOnEmptySpace({
+        platformOS: Platform.OS,
+        runningOnMac,
+        screenWidth,
+        hasCoarsePointer: hasCoarseWebPointer,
+    });
     // Phone-width web keeps the desktop action row but not room for two more
     // pills: 补充 / 打断 move behind a long-press on Send there, as on native (D14 ④).
     // iOS only. On Android the settings/model/effort triggers are React Native
@@ -1809,9 +1819,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             }
         }
 
-        // The prediction comes after the menu: Tab, or Right at the very end, takes it, and Escape puts it away.
+        // The prediction comes after the menu: Tab, Right at the end, or Space on an empty mobile field takes it; Escape puts it away.
         const predictionKey = prediction ? resolvePredictionKey(event, {
-            prediction: prediction.text, text: getLiveComposerText(), selection: inputState.current.selection, menuOpen: suggestions.length > 0,
+            prediction: prediction.text,
+            text: getLiveComposerText(),
+            selection: inputState.current.selection,
+            menuOpen: suggestions.length > 0,
+            acceptOnEmptySpace: acceptPredictionOnEmptySpace,
         }) : null;
         if (prediction && predictionKey) {
             if (predictionKey === 'accept') acceptPrediction();
@@ -1869,7 +1883,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
         }
         return false; // Key was not handled
-    }, [prediction, acceptPrediction, getLiveComposerText, inputState, suggestions, activeWord, moveUp, moveDown, selected, handleSuggestionSelect, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasStructuredExtras]);
+    }, [prediction, acceptPrediction, acceptPredictionOnEmptySpace, getLiveComposerText, inputState, suggestions, activeWord, moveUp, moveDown, selected, handleSuggestionSelect, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasStructuredExtras]);
 
     const desktopActionControls = (
         <View style={styles.actionButtonsContainer}>
@@ -2322,7 +2336,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             onChangeText={handleTextChange}
                             placeholder={props.placeholder}
                             prediction={prediction?.text}
-                            predictionLabel={t('agentInput.usePrediction')}
+                            predictionLabel={acceptPredictionOnEmptySpace ? t('agentInput.usePredictionSpace') : t('agentInput.usePrediction')}
+                            acceptOnEmptySpace={acceptPredictionOnEmptySpace}
                             onAcceptPrediction={acceptPrediction}
                             onKeyPress={handleKeyPress}
                             onStateChange={handleInputStateChange}
@@ -2337,10 +2352,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 onPress={acceptPrediction}
                                 hitSlop={8}
                                 accessibilityRole="button"
-                                accessibilityLabel={`${t('agentInput.usePrediction')} ${prediction.text}`}
+                                accessibilityLabel={`${acceptPredictionOnEmptySpace ? t('agentInput.usePredictionSpace') : t('agentInput.usePrediction')} ${prediction.text}`}
                                 style={styles.predictionChip}
                             >
-                                <Text style={styles.predictionChipText}>{t('agentInput.usePrediction')}</Text>
+                                <Text style={styles.predictionChipText}>{acceptPredictionOnEmptySpace ? t('agentInput.usePredictionSpace') : t('agentInput.usePrediction')}</Text>
                             </BubblePressable>
                         ) : null}
                     </View>

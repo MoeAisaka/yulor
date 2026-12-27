@@ -62,6 +62,7 @@ import { hasActiveStageForSession, openInActiveStage } from '@/components/lmc/st
 import { isNewTabGesture } from '@/utils/lmc/openInNewTab';
 import { isTauri } from '@/utils/isTauri';
 import { canOpenSessionFileExternally, copySessionFilePreviewLink, isHtmlFilePath, openSessionFileInNewTab } from '@/utils/lmc/sessionFileUrl';
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import { toSessionRelativePath } from '@/utils/lmc/sessionRelativePath';
 import { FileLinkContextMenu, type FileLinkContextAction, type FileLinkContextMenuState } from './FileLinkContextMenu';
 
@@ -109,9 +110,14 @@ export const MarkdownView = React.memo((props: {
     allowHtmlImg?: boolean;
     /** Override semantic tone spans (defaults to presentation !== 'plain'). */
     allowTones?: boolean;
+    /** True while the assistant reply is actively streaming so partial hidden tags stay invisible. */
+    streaming?: boolean;
 }) => {
     const blocks = React.useMemo(() => {
-        const parsed = parseMarkdown(props.markdown, {
+        const displayMarkdown = props.presentation === 'plain'
+            ? props.markdown
+            : stripInlineComposerPrediction(props.markdown, { streaming: props.streaming });
+        const parsed = parseMarkdown(displayMarkdown, {
             followups: props.inferOptions,
             allowHtmlImg: props.allowHtmlImg ?? props.presentation !== 'plain',
             allowTones: props.allowTones ?? props.presentation !== 'plain',
@@ -119,7 +125,7 @@ export const MarkdownView = React.memo((props: {
             allowRecommendations: props.allowRecommendations ?? false,
         });
         return props.inferOptions ? inferQuestionOptions(parsed) : parsed;
-    }, [props.markdown, props.inferOptions, props.presentation, props.allowHtmlImg, props.allowTones, props.allowInteractive, props.allowRecommendations]);
+    }, [props.markdown, props.streaming, props.inferOptions, props.presentation, props.allowHtmlImg, props.allowTones, props.allowInteractive, props.allowRecommendations]);
 
     // A message owns one ledger of which file cards are drawn; nested bodies inherit their message's.
     const inheritedSavedFiles = React.useContext(TurnSavedFilesContext);

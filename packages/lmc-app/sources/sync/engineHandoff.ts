@@ -1,3 +1,4 @@
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import type { Message } from './typesMessage';
 
 /**
@@ -149,7 +150,10 @@ export function compileHandoff(messages: Message[]): EngineHandoff {
     const goal = userTexts.length > 0 ? clampText(userTexts[0].text, HANDOFF_LIMITS.text) : '';
     const recent = [...userTexts.slice(-RECENT_TURNS), ...agentTexts.slice(-RECENT_TURNS)]
         .sort((left, right) => left.createdAt - right.createdAt)
-        .map((message) => `${message.kind === 'user-text' ? 'User' : 'Agent'}: ${clampText(message.text, HANDOFF_LIMITS.item)}`);
+        .map((message) => {
+            const rawText = message.kind === 'agent-text' ? stripInlineComposerPrediction(message.text) : message.text;
+            return `${message.kind === 'user-text' ? 'User' : 'Agent'}: ${clampText(rawText, HANDOFF_LIMITS.item)}`;
+        });
 
     return {
         goal,

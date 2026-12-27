@@ -1,4 +1,5 @@
 import type { Machine, Session } from '@/sync/storageTypes';
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import type { Message } from '@/sync/typesMessage';
 
 function resolveSessionTitle(session: Session): string {
@@ -73,7 +74,8 @@ function cleanExcerpt(raw: string, maxLen = 140): string {
 function extractLatestHighlight(session: Session, messages: readonly Message[]): string {
     for (const msg of messages) {
         if (msg.kind === 'agent-text' && !msg.isThinking && msg.text.trim()) {
-            return cleanExcerpt(msg.text);
+            const cleaned = stripInlineComposerPrediction(msg.text);
+            if (cleaned.trim()) return cleanExcerpt(cleaned);
         }
     }
     for (const msg of messages) {

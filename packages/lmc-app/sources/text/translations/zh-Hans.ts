@@ -608,6 +608,7 @@ export const zhHans: TranslationStructure = {
 
     agentInput: {
         usePrediction: "填入建议",
+        usePredictionSpace: "按空格键接受",
         permissionMode: {
             title: '权限模式',
             auto: '自行判断，不确定时询问',

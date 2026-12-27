@@ -928,6 +928,7 @@ export const zhMO: TranslationStructure = {
     },
     agentInput: {
         usePrediction: "填入建議",
+        usePredictionSpace: "按空白鍵接受",
         permissionMode: {
             title: "權限模式",
             auto: "自行判斷，不確定時詢問",

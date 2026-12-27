@@ -36,4 +36,19 @@ describe('buildAgentTurnCopyTextByMessageId', () => {
             new Map([['previous-final', 'Previous answer']]),
         );
     });
+
+    it('strips inline composer prediction tags while keeping fenced code examples intact', () => {
+        const messages: AgentTurnCopyMessage[] = [
+            {
+                kind: 'agent-text',
+                id: 'final',
+                text: '已完成处理。\n```html\n<!-- yulor-next: kept-in-code -->\n```\n<!-- yulor-next: 帮我验证一下 -->',
+            },
+            { kind: 'user-text', id: 'user', text: '处理一下' },
+        ];
+
+        expect(buildAgentTurnCopyTextByMessageId(messages, { currentTurnComplete: true })).toEqual(
+            new Map([['final', '已完成处理。\n```html\n<!-- yulor-next: kept-in-code -->\n```']]),
+        );
+    });
 });

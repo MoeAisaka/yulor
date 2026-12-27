@@ -1,3 +1,4 @@
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import type { Message } from '@/sync/typesMessage';
 import type { Metadata } from '@/sync/storageTypes';
 
@@ -86,7 +87,7 @@ export function buildHandoffSummaryPrompt(
             if (!text) continue;
             turns.push(`**用户**：${text.slice(0, 600)}`);
         } else if (msg.kind === 'agent-text' && !msg.isThinking) {
-            const text = (msg.text || '').trim();
+            const text = stripInlineComposerPrediction(msg.text || '').trim();
             if (!text) continue;
             turns.push(`**助手**：${text.slice(0, 800)}`);
         }

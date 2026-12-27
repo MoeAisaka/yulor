@@ -18,6 +18,7 @@ export * from './delegationLedger';
 export * from './usageAnalytics';
 export * from './quotaHistory';
 export * from './interactiveUi';
+export * from './composerPrediction';
 export * from './fileAssets';
 export * from './permissionModes';
 

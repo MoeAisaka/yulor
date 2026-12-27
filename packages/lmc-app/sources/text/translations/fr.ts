@@ -928,6 +928,7 @@ export const fr: TranslationStructure = {
     },
     agentInput: {
         usePrediction: "Utiliser la suggestion",
+        usePredictionSpace: "Espace pour accepter",
         permissionMode: {
             title: "MODE D’AUTORISATION",
             auto: "demande en cas de doute",

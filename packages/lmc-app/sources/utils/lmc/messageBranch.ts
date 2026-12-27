@@ -1,3 +1,4 @@
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import type { Message } from '@/sync/typesMessage';
 import { normalizeChronologicalMessages } from './contextHealth';
 
@@ -27,7 +28,7 @@ export function buildBranchContextPrompt(
             const text = (msg.displayText || msg.text || '').trim();
             if (text) entries.push(`### 用户\n${text.slice(0, 1200)}`);
         } else if (msg.kind === 'agent-text' && !msg.isThinking) {
-            const text = (msg.text || '').trim();
+            const text = stripInlineComposerPrediction(msg.text || '').trim();
             if (text) entries.push(`### 助手\n${text.slice(0, 1600)}`);
         }
     }

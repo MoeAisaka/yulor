@@ -700,7 +700,7 @@ function AgentTextBlock(props: {
         : {})}
       style={styles.agentMessageContainer}
     >
-      <MarkdownView markdown={props.message.text} inferOptions allowRecommendations onOptionPress={handleOptionPress} sessionId={props.sessionId} messageId={props.message.id} savedFiles={savedFiles} />
+      <MarkdownView markdown={props.message.text} streaming={isStreaming} inferOptions allowRecommendations onOptionPress={handleOptionPress} sessionId={props.sessionId} messageId={props.message.id} savedFiles={savedFiles} />
       {props.copyText ? <View
         testID="message-response-actions"
         {...(Platform.OS === 'web' ? { dataSet: { lmcCopyIgnore: 'true', imageExportIgnore: 'true' } } : {})}

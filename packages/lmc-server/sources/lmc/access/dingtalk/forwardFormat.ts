@@ -12,6 +12,7 @@
 
 import { promisify } from 'node:util';
 import { deflateRaw, deflateRawSync } from 'node:zlib';
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import { detectBotMediaMime, sanitizeBotMediaFileName } from './botMedia';
 
 const deflateRawAsync = promisify(deflateRaw);
@@ -1253,7 +1254,8 @@ function sanitizeSpecialBlocksForDingtalk(
         if (file.assetId) byAssetId.set(file.assetId.toLowerCase(), file);
     }
 
-    const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+    const cleanedInput = stripInlineComposerPrediction(markdown);
+    const lines = cleanedInput.replace(/\r\n?/g, '\n').split('\n');
     const segments: string[] = [];
     let proseLines: string[] = [];
     let fenceLines: string[] = [];
@@ -1580,7 +1582,7 @@ function unwrapToneSpansLinear(input: string, streaming: boolean, isTail: boolea
     return out.join('');
 }
 
-const BOT_SPECIAL_SYNTAX_RE = /```|~~~|<span|<details|<options|<\/?s(?:p(?:a)?)?$/i;
+const BOT_SPECIAL_SYNTAX_RE = /```|~~~|<span|<details|<options|<!--|<\/?s(?:p(?:a)?)?$|<!-?$|(?:\n|^)[ \t]*<[ \t]*$/i;
 
 /**
  * Parses a CommonMark-compliant opening code fence line (optionally inside a blockquote prefix).
@@ -1624,12 +1626,14 @@ export function sanitizeBotReplyMarkdownForDingtalk(
     const bounded = markdown.length > BOT_SANITIZE_MAX_CHARS ? markdown.slice(0, BOT_SANITIZE_MAX_CHARS) : markdown;
     if (!BOT_SPECIAL_SYNTAX_RE.test(bounded)) return bounded;
     const streaming = options?.streaming === true;
+    const stripped = stripInlineComposerPrediction(bounded, { streaming });
+    if (!BOT_SPECIAL_SYNTAX_RE.test(stripped)) return stripped;
     const isGroup = options?.isGroup === true;
     const uiPlaceholder = isGroup
         ? '> [交互式可视化面板已略]'
         : '> [交互式可视化面板已略，请在 Yulor 中查看]';
 
-    const lines = bounded.replace(/\r\n?/g, '\n').split('\n');
+    const lines = stripped.replace(/\r\n?/g, '\n').split('\n');
     const segments: Array<{ kind: 'prose' | 'code' | 'replacement'; text: string }> = [];
     let proseLines: string[] = [];
     let fenceLines: string[] = [];

@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { stripInlineComposerPrediction } from 'lmc-wire';
 import { Modal } from '@/modal';
 import { storage } from '@/sync/storage';
 import type { DingtalkForwardReceipt } from '@/sync/apiDingtalkForward';
@@ -24,7 +25,7 @@ export function resolveForwardSource(sessionId: string, messageId: string): { fu
     const messages = storage.getState().sessionMessages[sessionId]?.messages ?? [];
     const message = messages.find((m) => m.id === messageId);
     const fullText = buildAgentTurnCopyTextByMessageId(messages, { currentTurnComplete: true }).get(messageId)
-        ?? (message?.kind === 'agent-text' ? message.text : '');
+        ?? (message?.kind === 'agent-text' ? stripInlineComposerPrediction(message.text) : '');
     const savedFiles = new Map<string, SavedFileMeta>();
     for (const files of buildTurnSavedFilesIndex(messages).byMessageId.values()) {
         for (const [id, meta] of files) if (fullText.toLowerCase().includes(id.toLowerCase())) savedFiles.set(id, meta);
