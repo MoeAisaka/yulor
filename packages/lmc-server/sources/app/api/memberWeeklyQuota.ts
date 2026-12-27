@@ -49,13 +49,26 @@ export interface MemberWeeklyQuotaResolution {
 
 const DISPLAY_ENGINE_ORDER: readonly MemberWeeklyQuotaEngineId[] = ['gemini', 'claude', 'codex'];
 const MAX_FRESH_SAMPLE_AGE_MS = 15 * 60_000;
-const MAX_STALE_SAMPLE_AGE_MS = 24 * 60 * 60_000;
+const MAX_STALE_SAMPLE_AGE_WITHOUT_RESET_MS = 24 * 60 * 60_000;
+const MAX_STALE_SAMPLE_AGE_WITH_RESET_MS = 72 * 60 * 60_000;
 const UNUSABLE_AGY_STATUSES = new Set([
     'not_installed',
     'unavailable',
     'sign_in_required',
     'region_restricted',
 ]);
+const UNSUBSCRIBED_FREE_PLAN_RE = /^(?:(?:chatgpt|codex|claude|gemini|agy|antigravity|google|openai|anthropic)\s+)?(?:free(?:\s+(?:tier|plan|account|user))?|none|unsubscribed|no\s+(?:subscription|plan))$/;
+
+/**
+ * Excludes explicit unsubscribed/free-tier plans (e.g. Codex `plan: "free"` or Claude free tier)
+ * while keeping `null`/`undefined` intact because Antigravity (`agy`) reports `plan: null` on paid ready accounts.
+ */
+export function isUnsubscribedFreePlan(plan: string | null | undefined): boolean {
+    if (typeof plan !== 'string') return false;
+    const normalized = plan.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+    if (!normalized) return false;
+    return UNSUBSCRIBED_FREE_PLAN_RE.test(normalized);
+}
 
 export function classifyWeeklyQuotaStatus(remainingPct: number): MemberWeeklyQuotaStatus {
     if (remainingPct >= 50) return 'plenty';
@@ -85,6 +98,7 @@ function extractWeeklyWindow(provider: AccountQuotaProvider, now: number): {
     fresh: boolean;
     capturedAt: number;
 } | null {
+    if (isUnsubscribedFreePlan(provider.plan)) return null;
     if (provider.engine === 'agy') {
         if (provider.status && UNUSABLE_AGY_STATUSES.has(provider.status)) return null;
         const geminiGroup = provider.groups?.find((g) => g.id === 'gemini');
@@ -137,15 +151,19 @@ export function buildMemberWeeklyQuotaSummary(input: {
     for (const provider of mergedSnapshot.providers) {
         const extracted = extractWeeklyWindow(provider, now);
         if (!extracted || !visibleSet.has(extracted.displayEngine)) continue;
-        // Skip ancient stale pools (e.g. disconnected free-tier accounts from weeks ago).
-        if (!extracted.fresh && (!extracted.capturedAt || now - extracted.capturedAt > MAX_STALE_SAMPLE_AGE_MS)) {
-            continue;
-        }
         const rawResetsAt = typeof extracted.window.resetsAt === 'number' && Number.isFinite(extracted.window.resetsAt)
             ? extracted.window.resetsAt
             : null;
         // Drop stale samples whose weekly reset boundary has already passed so replenished pools do not read as tight.
         if (!extracted.fresh && rawResetsAt !== null && rawResetsAt <= now) {
+            continue;
+        }
+        // Skip ancient stale pools: allow up to 72h when the weekly reset boundary is still ahead
+        // (e.g. an idle weekend where no live CLI run refreshed OAuth tokens), and 24h when reset time is unknown.
+        const maxStaleAgeMs = rawResetsAt !== null && rawResetsAt > now
+            ? MAX_STALE_SAMPLE_AGE_WITH_RESET_MS
+            : MAX_STALE_SAMPLE_AGE_WITHOUT_RESET_MS;
+        if (!extracted.fresh && (!extracted.capturedAt || now - extracted.capturedAt > maxStaleAgeMs)) {
             continue;
         }
         const remaining = Math.max(0, Math.min(100, extracted.window.remaining as number));
@@ -191,10 +209,9 @@ function addEngines(
     map: Map<string, Set<SharedMachineEngine>>,
     machineId: string,
     engines: readonly SharedMachineEngine[],
-    workerOnly: ReadonlySet<string>,
 ): void {
     for (const eng of engines) {
-        if (!SHARED_MACHINE_ENGINES.includes(eng) || workerOnly.has(eng)) continue;
+        if (!SHARED_MACHINE_ENGINES.includes(eng)) continue;
         let set = map.get(machineId);
         if (!set) {
             set = new Set<SharedMachineEngine>();
@@ -250,10 +267,11 @@ export async function resolveMemberWeeklyQuotaForAccount(
         }
 
         const policy = resolveEffectiveMemberPolicy(accountId, role);
-        const workerOnly = new Set<string>(policy.modelPolicy.workerOnlyEngines);
         const enginesByMachine = new Map<string, Set<SharedMachineEngine>>();
 
         // 1. Cluster-mode compute nodes in this member's authorized compute pool(s) (strict fail-closed).
+        // Note: `workerOnlyEngines` remains authorized for worker delegation and is intentionally kept visible
+        // whenever the engine is granted in `clusterAccess.engines` or direct machine grants.
         if (policy.clusterAccess.enabled && policy.clusterAccess.engines.length > 0) {
             const clusterMachines = liveMachines.filter(
                 (m) => typeof clusterStore?.getMachineMode === 'function' && clusterStore.getMachineMode(m.id) === 'cluster',
@@ -278,7 +296,7 @@ export async function resolveMemberWeeklyQuotaForAccount(
                     }
                 }
                 for (const m of allowedClusterMachines) {
-                    addEngines(enginesByMachine, m.id, policy.clusterAccess.engines, workerOnly);
+                    addEngines(enginesByMachine, m.id, policy.clusterAccess.engines);
                 }
             }
         }
@@ -300,7 +318,7 @@ export async function resolveMemberWeeklyQuotaForAccount(
                             ? grant.actions.filter((a): a is string => typeof a === 'string')
                             : [];
                         const grantedEngines = resolveAllowedMachineEngines(rawActions);
-                        addEngines(enginesByMachine, mp.resourceId, grantedEngines, workerOnly);
+                        addEngines(enginesByMachine, mp.resourceId, grantedEngines);
                     }
                 }
             } catch {

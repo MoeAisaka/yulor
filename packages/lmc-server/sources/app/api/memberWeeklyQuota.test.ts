@@ -67,6 +67,7 @@ vi.mock('@/lmc/access/dingtalk/departments', () => ({
 import {
     buildMemberWeeklyQuotaSummary,
     classifyWeeklyQuotaStatus,
+    isUnsubscribedFreePlan,
     resolveMemberWeeklyQuotaForAccount,
 } from './memberWeeklyQuota';
 
@@ -282,6 +283,150 @@ describe('buildMemberWeeklyQuotaSummary', () => {
         });
     });
 
+    it('excludes explicit free/unsubscribed plans without dropping Antigravity plan: null or diluting paid pools', () => {
+        expect(isUnsubscribedFreePlan('free')).toBe(true);
+        expect(isUnsubscribedFreePlan('FREE_TIER')).toBe(true);
+        expect(isUnsubscribedFreePlan('free-plan')).toBe(true);
+        expect(isUnsubscribedFreePlan('chatgpt_free')).toBe(true);
+        expect(isUnsubscribedFreePlan('none')).toBe(true);
+        expect(isUnsubscribedFreePlan('unsubscribed')).toBe(true);
+        expect(isUnsubscribedFreePlan('no_subscription')).toBe(true);
+        expect(isUnsubscribedFreePlan(null)).toBe(false);
+        expect(isUnsubscribedFreePlan(undefined)).toBe(false);
+        expect(isUnsubscribedFreePlan('')).toBe(false);
+        expect(isUnsubscribedFreePlan('pro')).toBe(false);
+        expect(isUnsubscribedFreePlan('max')).toBe(false);
+        expect(isUnsubscribedFreePlan('plus')).toBe(false);
+        expect(isUnsubscribedFreePlan('team')).toBe(false);
+
+        const entries: MachineQuotaSourceEntry[] = [
+            {
+                machineId: 'm-1',
+                snapshot: {
+                    providers: [
+                        // Antigravity legitimately reports plan: null on paid ready accounts
+                        agyProvider({ poolId: 'agy-1', plan: null, sevenDayRemaining: 96.35 }),
+                        // Paid Claude max pool
+                        nativeProvider('claude', 84, { poolId: 'claude-paid', plan: 'max' }),
+                        // Unsubscribed free Claude pool on another slot must NOT dilute paid Claude
+                        nativeProvider('claude', 0, { poolId: 'claude-free', plan: 'free_tier' }),
+                        // Fresh unsubscribed free Codex must be completely hidden
+                        nativeProvider('codex', 100, { poolId: 'codex-free', plan: 'free' }),
+                    ],
+                },
+            },
+            {
+                machineId: 'm-2',
+                snapshot: {
+                    providers: [
+                        agyProvider({ poolId: 'agy-2', plan: null, sevenDayRemaining: 68.11 }),
+                    ],
+                },
+            },
+        ];
+
+        const summary = buildMemberWeeklyQuotaSummary({
+            entries,
+            allowedEngines: ['agy', 'claude', 'codex'],
+            now: NOW,
+        });
+        expect(summary).toEqual({
+            overallStatus: 'plenty',
+            updatedAt: NOW - 30_000,
+            engines: [
+                { engine: 'gemini', remainingPct: 82, status: 'plenty', nextResetAt: NOW + 3600_000 },
+                { engine: 'claude', remainingPct: 84, status: 'plenty', nextResetAt: NOW + 86_400_000 },
+            ],
+        });
+
+        // When a paid Codex pool IS subscribed, all three display in Gemini -> Claude -> Codex order
+        const withPaidCodex = buildMemberWeeklyQuotaSummary({
+            entries: [
+                ...entries,
+                {
+                    machineId: 'm-3',
+                    snapshot: {
+                        providers: [
+                            nativeProvider('codex', 52, { poolId: 'codex-pro', plan: 'pro' }),
+                        ],
+                    },
+                },
+            ],
+            allowedEngines: ['agy', 'claude', 'codex'],
+            now: NOW,
+        });
+        expect(withPaidCodex?.engines.map((e) => [e.engine, e.remainingPct])).toEqual([
+            ['gemini', 82],
+            ['claude', 84],
+            ['codex', 52],
+        ]);
+
+        // If every authorized pool is free, returns null cleanly
+        const onlyFree = buildMemberWeeklyQuotaSummary({
+            entries: [{
+                machineId: 'm-free',
+                snapshot: {
+                    providers: [
+                        nativeProvider('codex', 100, { poolId: 'codex-free', plan: 'free' }),
+                        nativeProvider('claude', 50, { poolId: 'claude-free', plan: 'free' }),
+                    ],
+                },
+            }],
+            allowedEngines: ['claude', 'codex'],
+            now: NOW,
+        });
+        expect(onlyFree).toBeNull();
+    });
+
+    it('retains a weekend-idle stale reading up to 72h when resetsAt is still ahead, but drops unknown-reset >24h or >72h samples', () => {
+        const futureReset = NOW + 48 * 3600_000;
+        const entries: MachineQuotaSourceEntry[] = [
+            {
+                machineId: 'm-1',
+                snapshot: {
+                    providers: [
+                        // 36h stale paid Claude whose weekly reset is still 48h in the future -> kept
+                        nativeProvider('claude', 83, {
+                            poolId: 'claude-weekend',
+                            plan: 'max',
+                            stale: true,
+                            capturedAt: NOW - 36 * 3600_000,
+                        }, futureReset),
+                        // 30h stale with unknown reset (null) -> dropped (>24h without reset)
+                        nativeProvider('codex', 40, {
+                            poolId: 'codex-unknown-reset',
+                            plan: 'pro',
+                            stale: true,
+                            capturedAt: NOW - 30 * 3600_000,
+                        }, null),
+                        // 80h stale even with future reset -> dropped (>72h)
+                        agyProvider({
+                            poolId: 'agy-ancient',
+                            plan: null,
+                            stale: true,
+                            capturedAt: NOW - 80 * 3600_000,
+                            sevenDayRemaining: 20,
+                            sevenDayResetsAt: futureReset,
+                        }),
+                    ],
+                },
+            },
+        ];
+
+        const summary = buildMemberWeeklyQuotaSummary({
+            entries,
+            allowedEngines: ['agy', 'claude', 'codex'],
+            now: NOW,
+        });
+        expect(summary).toEqual({
+            overallStatus: 'plenty',
+            updatedAt: NOW - 36 * 3600_000,
+            engines: [
+                { engine: 'claude', remainingPct: 83, status: 'plenty', nextResetAt: futureReset },
+            ],
+        });
+    });
+
     it('returns null when no authorized engine has a usable weekly reading', () => {
         const entries: MachineQuotaSourceEntry[] = [
             {
@@ -343,10 +488,10 @@ describe('resolveMemberWeeklyQuotaForAccount authorization & fail-closed scoping
         });
     });
 
-    it('excludes pinned non-cluster admin hosts and workerOnlyEngines for cluster members', async () => {
+    it('excludes pinned non-cluster admin hosts while keeping workerOnlyEngines that are authorized in clusterAccess.engines and hiding free plans', async () => {
         mocks.effectivePolicy = {
             clusterAccess: { enabled: true, engines: ['agy', 'claude', 'codex'], poolId: null, extraPoolIds: [], multiPoolMode: null },
-            modelPolicy: { workerOnlyEngines: ['codex'] },
+            modelPolicy: { workerOnlyEngines: ['claude'] },
         };
         mocks.machineModes.set('m-cluster', 'cluster');
         mocks.machineModes.set('m-pinned', 'pinned');
@@ -357,8 +502,9 @@ describe('resolveMemberWeeklyQuotaForAccount authorization & fail-closed scoping
                     name: 'ClusterNode',
                     snapshot: {
                         providers: [
-                            agyProvider({ poolId: 'agy-cluster', sevenDayRemaining: 62 }),
-                            nativeProvider('codex', 90, { poolId: 'codex-cluster' }),
+                            agyProvider({ poolId: 'agy-cluster', plan: null, sevenDayRemaining: 62 }),
+                            nativeProvider('claude', 83, { poolId: 'claude-cluster', plan: 'max' }),
+                            nativeProvider('codex', 90, { poolId: 'codex-cluster', plan: 'free' }),
                         ],
                     },
                 },
@@ -378,6 +524,7 @@ describe('resolveMemberWeeklyQuotaForAccount authorization & fail-closed scoping
         const res = await resolveMemberWeeklyQuotaForAccount('member-1', { now: NOW });
         expect(res.summary?.engines).toEqual([
             { engine: 'gemini', remainingPct: 62, status: 'plenty', nextResetAt: NOW + 3600_000 },
+            { engine: 'claude', remainingPct: 83, status: 'plenty', nextResetAt: NOW + 86_400_000 },
         ]);
     });
 

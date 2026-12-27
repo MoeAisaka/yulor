@@ -974,7 +974,7 @@ export interface MemberResourceCardResponse {
 const ME_RESOURCE_CARD_WINDOW_HOURS = 72;
 const ME_RESOURCE_CARD_CACHE_TTL_MS = 15_000;
 const ME_RESOURCE_CARD_MAX_ROWS = 200_000;
-const meResourceCardCache = new Map<string, { value: MemberResourceCardResponse; fetchedAt: number }>();
+const meResourceCardCache = new Map<string, { value: MemberResourceCardResponse; fetchedAt: number; weeklyQuotaEnabled: boolean }>();
 
 export function resetUsageAnalyticsCachesForTests(): void {
     collectedSinceCache.clear();
@@ -1855,7 +1855,12 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const now = Date.now();
         const weeklyQuotaEnabled = honorStore.getCommunityConfig().memberWeeklyQuotaEnabled;
         const cached = meResourceCardCache.get(accountId);
-        if (!force && cached && now - cached.fetchedAt < ME_RESOURCE_CARD_CACHE_TTL_MS) {
+        if (
+            !force
+            && cached
+            && now - cached.fetchedAt < ME_RESOURCE_CARD_CACHE_TTL_MS
+            && (!weeklyQuotaEnabled || cached.weeklyQuotaEnabled)
+        ) {
             if (!weeklyQuotaEnabled && cached.value.weeklyQuota) {
                 const { weeklyQuota: _stripped, ...rest } = cached.value;
                 return rest;
@@ -2018,7 +2023,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         };
 
         if (!(weeklyQuotaResult.timedOut && !weeklyQuota)) {
-            meResourceCardCache.set(accountId, { value: response, fetchedAt: now });
+            meResourceCardCache.set(accountId, { value: response, fetchedAt: now, weeklyQuotaEnabled });
         }
         return response;
     });
