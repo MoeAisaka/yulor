@@ -647,6 +647,19 @@ describe('scheduled routine non-overwrite and reminder placeholder guard', () =>
             '3 项失败 0 项成功。',
             '巡检失败\n0 个容器在线',
             '服务异常 0/3 节点存活',
+            '发现 2 处异常跳过 0',
+            '发现两处异常跳过 0',
+            '发现 2 处严重异常跳过 0',
+            '发现 ２ 处异常跳过 0',
+            '巡检异常，跳过 0 个文件',
+            '异常跳过 10',
+            '未能修复错误',
+            '同步超时，请排查网络',
+            '令牌已过期',
+            '未触发超时重试导致丢数',
+            '无过期提醒导致令牌失效',
+            '未发生告警但磁盘满',
+            '2 failed 0 passed',
         ]) {
             const routineAlert = [
                 ...humanTurn,
@@ -656,11 +669,17 @@ describe('scheduled routine non-overwrite and reminder placeholder guard', () =>
             expect(predictComposerInput(routineAlert), alertReply).toBeNull();
         }
 
-        // Clean zero-error routine receipts (including reversed forms) still recover the human turn's suggestion.
+        // Clean zero-error routine receipts (including reversed and compound label forms) still recover the human turn's suggestion.
         for (const cleanReply of [
             '每日同步完成，0 失败，无异常，blocked === 0，零写入幂等通过。',
             '同步完成，0 个错误，0 failures，未出现异常，没有新增告警。',
             '巡检完毕，失败 0，异常 0，失败 0 项，failed: 0。',
+            '同步完成：成功 28 失败 0',
+            '同步完成：成功 3 个 失败 0 个',
+            '新增 3 份 失败 0',
+            '10:32 失败 0',
+            '| 公司端总数 | 条目 51 份，含托管 28 份与目录 23 份；专题 7 个；异常跳过 0 |',
+            '同步完毕：异常跳过：0 份，失败数 0，错误条数 0，告警次数 0，未见异常，未报错，超时 0，未过期，skippedBroken: 0，failedCount: 0。',
         ]) {
             const zeroErrorReceipt = [
                 ...humanTurn,

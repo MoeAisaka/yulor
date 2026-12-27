@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.182 — 任务休眠等待「∞ Sleeping」实时胶囊、巡检唤醒分隔线折叠与定时工具语义化展示（Agent 1.2.350）",
+  "latestTitle": "Yulor 2.10.183 — 修复静默定时巡检回执中复合零值字段（如「异常跳过 0」）误拦输入框预测",
   "entries": [
+    {
+      "title": "Yulor 2.10.183 — 修复静默定时巡检回执中复合零值字段（如「异常跳过 0」）误拦输入框预测",
+      "summary": "2026-12-27 · 前端输入框预测精度修复（零服务端运行时变更、零 Agent CLI 改动、零数据库迁移）：修复定时巡检或同步回执出现「异常跳过 0」「异常跳过：0 份」「失败数 0」「未见异常」「未报错」「超时 0」「未过期」「skippedBroken: 0」等复合零值/无异常表述时，被 `ROUTINE_CLEAN_ZERO_RE` 漏剥而误判为巡检告警，进而阻断回溯上一轮人工对话预测的问题；同时保留「成功 28 失败 0」等常见数字后置零值回执的静默回溯，并对非零前置数字与带后缀风险语句（如「发现两处异常跳过 0」「未触发超时重试导致丢数」「无过期提醒导致令牌失效」）施加严格边界守卫，确保真实告警绝不被误吞且 200k 极端文本保持线性毫秒级耗时。",
+      "markdown": "- **定时巡检静默零值识别加固（`lmc-app/sources/utils/lmc/{composerInputPrediction.ts,composerInputPrediction.test.ts}`）**：\n  - 扩展 `ROUTINE_CLEAN_ZERO_RE` 支持中英文复合零值字段与单位（如「异常跳过 0」「异常跳过：0 份」「失败数 0」「错误条数 0」「告警次数 0」「超时 0」「未见异常」「未报错」「未过期」「skippedBroken: 0」「failedCount: 0」），解决定时同步回执表格中的 `异常跳过 0` 误触发告警判定、导致上一轮人工对话预测被清空的问题。\n  - 仅对 `X跳过` 与新增词施加含全角/中文数字及「严重/新增」的前置计数守卫，保留「成功 28 失败 0」「新增 3 份 失败 0」等常见洁净回执的正常回溯，并对新增否定词要求尾部标点/连词/行尾边界，严防「未触发超时重试导致丢数」「未发生告警但磁盘满」等真实告警被误判为静默。\n- **验证**：独立跨模型 Claude Opus 5.6 Code Review 复核并采纳全部 P2 边界收口方案、`lmc-app` `tsc --noEmit` 与预测套件（42/42）、真实会话回放探针、200k 文本线性耗时核验（<= 8ms）及纯 MIT 隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.182 — 任务休眠等待「∞ Sleeping」实时胶囊、巡检唤醒分隔线折叠与定时工具语义化展示（Agent 1.2.350）",
       "summary": "2026-12-27 · 同步升级协议层、Agent CLI（`lmc-cli 1.2.350`）与前端（零服务端运行时变更、零数据库迁移），将任务过程中的等待休眠、周期巡检与自动唤醒统一收口为克制无打扰的三层视觉交互：（1）协议层与 CLI 实时休眠状态上报（`lmc-wire` + `lmc-cli 1.2.350`）：新增 `AgentSleepStateSchema` 与线性脱敏摘要函数 `sanitizeSleepLabel`，升级 `createNativeScheduleTracker` 统一追踪 Antigravity `schedule`/`manage_task`（含自主唤醒轮次的字符串与 JSON 引号参数）及 Claude `ScheduleWakeup`/`CronCreate`/`CronDelete`（含 `stop: true` 停止循环、一次性 Cron、`tool_result` 失败回滚与按返回 ID 精准取消），实时同步 `agentState.sleepState`，并在重连启动、ACP 子进程退出/协议中止/stdin 断流及会话退出时自动清零，杜绝幽灵休眠状态；（2）聊天底部「∞ Sleeping」轻量实时倒计时胶囊（`lmc-app`）：新增 `SessionSleepPill` 与统一优先级解析器 `sessionSleep.ts`，仅在会话空闲等待时按「原生 CLI 休眠 → 自主任务等待 → 临近/短周期定时巡检」顺序在底部展示圆角轻量胶囊与独立 1 秒数字重绘（页面隐藏自动停表、零消息列表重绘、全主题与自定义底色对比度 >= 5.68），点击平滑展开唤醒时间、原因与直达入口，日常长周期定时任务不常驻刷屏；（3）自动巡检唤醒折叠与定时工具语义化（`lmc-app`）：将 `routineId`、自主任务派发及远端中继巡检消息折叠为居中细线胶囊（`PatrolWakeupDivider`，默认收起、点开可复制原文、带附件或真人输入原样保留气泡、不影响回合分组与输入框预测），并将 `schedule`/`ScheduleWakeup`/`CronCreate`/`manage_routines`/`manage_task` 在时间线与活动行统一语义化为「休眠等待 · 3分钟」「创建定时巡检 · 早报」等自然短句且绝不泄露提示词正文，同步补齐全部 12 套多语言文案。",
