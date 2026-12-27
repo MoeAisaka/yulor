@@ -1888,6 +1888,7 @@ export class AgyAcpSession {
 
     if (proc) {
       this.proc = null;
+      this.emit({ type: 'event', name: 'acp-process-exit', payload: { gen: proc.gen } });
       this.retireProcessHandle(proc, sessionId);
     }
 
@@ -2608,6 +2609,7 @@ export class AgyAcpSession {
       this.lastExitCode = code;
       this.proc = null;
       this.resetSessionState();
+      this.emit({ type: 'event', name: 'acp-process-exit', payload: { gen: proc.gen } });
     }
     if (proc.pendingRpcs.size > 0) {
       const stderrError = extractAgyStderrError(
@@ -2654,6 +2656,7 @@ export class AgyAcpSession {
     if (this.proc === proc) {
       this.proc = null;
       this.resetSessionState();
+      this.emit({ type: 'event', name: 'acp-process-exit', payload: { gen: proc.gen } });
     }
     this.rejectProcPendingRpcs(proc, err);
     void this.retireProcessHandle(proc, sessionId);
@@ -5684,6 +5687,7 @@ export class AgyAcpSession {
     if (this.proc === proc) {
       this.proc = null;
       this.resetSessionState();
+      this.emit({ type: 'event', name: 'acp-process-exit', payload: { gen: proc.gen } });
     }
     this.rejectProcPendingRpcs(proc, closedErr);
     void this.retireProcessHandle(proc, null);

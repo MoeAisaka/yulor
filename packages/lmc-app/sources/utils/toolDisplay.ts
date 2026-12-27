@@ -68,6 +68,12 @@ const TASK_TOOL_NAMES = new Set([
     'TaskOutput',
     'TaskStop',
     'TaskUpdate',
+    'ScheduleWakeup',
+    'CronCreate',
+    'CronDelete',
+    'CronList',
+    'ManageRoutines',
+    'manage_routines',
     'Workflow',
     'archive_workspace',
     'create_goal',
@@ -220,7 +226,7 @@ export function getToolActivityLabel(tool: Pick<ToolCall, 'name' | 'input' | 'de
         return providerDescription;
     }
 
-    const action = getToolActivityAction(getToolSummaryCategory(tool.name), tool.name);
+    const action = getToolActivityAction(getToolSummaryCategory(tool.name), tool.name, tool.input);
     if (!detail || normalizeActivityText(detail) === normalizeActivityText(action)) {
         return action;
     }
@@ -229,6 +235,78 @@ export function getToolActivityLabel(tool: Pick<ToolCall, 'name' | 'input' | 'de
 
 function isZhLocale(): boolean {
     return typeof isChineseLanguage === 'function' ? isChineseLanguage() : false;
+}
+
+const unwrapEncodedScalar = (value: unknown): unknown => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+        try { return JSON.parse(trimmed); } catch { return value; }
+    }
+    return value;
+};
+
+const shortText = (value: unknown, max = 40): string => {
+    const raw = unwrapEncodedScalar(value);
+    const line = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+    const letters = Array.from(line);
+    return letters.length > max ? `${letters.slice(0, max - 1).join('').trimEnd()}…` : line;
+};
+
+function shortDuration(value: unknown, isZh: boolean): string {
+    const raw = unwrapEncodedScalar(value);
+    const seconds = Math.round(Number(raw));
+    if (raw == null || raw === '' || !Number.isFinite(seconds) || seconds <= 0) return '';
+    const [day, hour, minute, second] = isZh ? ['天', '小时', '分钟', '秒'] : ['d', 'h', 'm', 's'];
+    const parts: Array<[number, string]> = [
+        [Math.floor(seconds / 86_400), day], [Math.floor(seconds / 3600) % 24, hour], [Math.floor(seconds / 60) % 60, minute], [seconds % 60, second],
+    ];
+    return parts.filter(([amount]) => amount > 0).slice(0, 2).map(([amount, unit]) => `${amount}${unit}`).join(' ');
+}
+
+const SCHEDULE_TOOLS = new Set(['schedule', 'ScheduleWakeup', 'CronCreate', 'CronDelete', 'CronList', 'manage_task']);
+
+/** Waiting and waking in plain words. The prompt a timer carries stays out of the title. */
+function getScheduleToolLabel(base: string, input: unknown, isZh: boolean): string | null {
+    const args = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+    const say = (zh: string, en: string, detail = '') => (detail ? `${isZh ? zh : en} · ${detail}` : isZh ? zh : en);
+    const action = shortText(args.Action ?? args.action, 32).toLowerCase();
+    const stopVal = unwrapEncodedScalar(args.stop);
+    const isStop = stopVal === true || (typeof stopVal === 'string' && stopVal.trim().toLowerCase() === 'true');
+    switch (base) {
+        case 'schedule':
+        case 'ScheduleWakeup': {
+            if (isStop) return say('结束循环唤醒', 'Stop waking up');
+            const cron = shortText(args.CronExpression ?? args.cronExpression ?? args.cron);
+            if (cron) return say('设置循环唤醒', 'Wake up on a schedule', cron);
+            const wait = shortDuration(args.DurationSeconds ?? args.durationSeconds ?? args.delaySeconds, isZh);
+            return wait ? say('休眠等待', 'Sleep', wait) : say('设置定时唤醒', 'Set a wakeup');
+        }
+        case 'CronCreate': return say('创建定时任务', 'Create scheduled task', shortText(args.cron ?? args.CronExpression ?? args.cronExpression));
+        case 'CronDelete': return say('删除定时任务', 'Delete scheduled task');
+        case 'CronList': return say('查看定时任务', 'List scheduled tasks');
+        case 'manage_task':
+            if (action === 'kill' || action === 'cancel') return say('停止后台任务', 'Stop background task');
+            if (action === 'list') return say('查看后台任务', 'List background tasks');
+            if (action === 'status') return say('查看后台任务进度', 'Check background task');
+            return say('管理后台任务', 'Manage background task');
+        case 'manage_routines':
+        case 'ManageRoutines': {
+            const title = shortText(args.title);
+            switch (action) {
+                case 'list': return say('查看定时巡检', 'List routines');
+                case 'delete': return say('删除定时巡检', 'Delete routine', title);
+                case 'run_now': return say('立即运行巡检', 'Run routine now', title);
+                case 'toggle': return args.enabled === false ? say('停用定时巡检', 'Turn off routine', title)
+                    : args.enabled === true ? say('启用定时巡检', 'Turn on routine', title) : say('切换定时巡检', 'Toggle routine', title);
+                case 'upsert':
+                    if (args.last_summary && !args.prompt && !title) return say('记录巡检结果', 'Record routine result');
+                    return args.id ? say('更新定时巡检', 'Update routine', title) : say('创建定时巡检', 'Create routine', title);
+                default: return say('管理定时巡检', 'Manage routines', title);
+            }
+        }
+        default: return null;
+    }
 }
 
 function getKnownShortToolLabel(toolName: string, input?: unknown): string | null {
@@ -250,7 +328,9 @@ function getKnownShortToolLabel(toolName: string, input?: unknown): string | nul
     if (base === 'review_report') {
         return isZh ? '验收节点汇报' : 'Review worker report';
     }
-    return null;
+    // `schedule` and the like are the engine's own only by their bare name; some other server's tool may be called that too.
+    if (SCHEDULE_TOOLS.has(base) && base !== toolName) return null;
+    return getScheduleToolLabel(base, input, isZh);
 }
 
 /** Timeline titles deliberately exclude raw arguments, paths and output. */
@@ -291,7 +371,7 @@ export function getTimelineToolLabel(tool: Pick<ToolCall, 'name' | 'input' | 'de
         try { target = new URL(tool.input?.url).hostname; } catch { /* No reliable host. */ }
     }
     const action = category === 'other' || category === 'task'
-        ? getToolActivityAction(category, tool.name)
+        ? getToolActivityAction(category, tool.name, tool.input)
         : t(`toolGroup.timeline.${category}Action`);
     return target ? `${action} · ${target}` : action;
 }
@@ -374,8 +454,8 @@ function getProviderActivityDescription(
     return description;
 }
 
-function getToolActivityAction(category: ToolSummaryCategory, toolName: string): string {
-    const knownLabel = getKnownShortToolLabel(toolName);
+function getToolActivityAction(category: ToolSummaryCategory, toolName: string, input?: unknown): string {
+    const knownLabel = getKnownShortToolLabel(toolName, input);
     if (knownLabel) return knownLabel;
     switch (category) {
         case 'terminal':

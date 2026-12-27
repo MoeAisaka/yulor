@@ -445,3 +445,37 @@ describe('the sender avatar beside a user bubble', () => {
         act(() => tree.unmount());
     });
 });
+
+describe('MessageView patrol wakeups', () => {
+    const mount = (extra: Record<string, unknown>, props: Record<string, unknown> = {}) => {
+        let tree: any;
+        act(() => { tree = create(React.createElement(MessageView, { message: { kind: 'user-text', id: 'u1', localId: 'l1', createdAt: new Date(2026, 11, 27, 9, 5).getTime(), ...extra } as any, metadata: null, sessionId: 's1', ...props })); });
+        return tree;
+    };
+    const routine = { text: 'Check the logs', displayText: '[定时巡检 · 早报] Check the logs', meta: { routineId: 'r1', sentFrom: 'web' } };
+    const texts = (tree: any) => tree.root.findAllByType('Text').map((n: any) => n.props.children);
+
+    it('folds a routine into a divider that opens to its prompt', () => {
+        const tree = mount(routine);
+        expect(host(tree, 'user-bubble')).toHaveLength(0);
+        expect(texts(tree)).toEqual(['lmc.sleep.patrolWakeup', '· 早报', '· 09:05']);
+        expect(tree.root.findAllByType('CopyButton')).toHaveLength(0);
+        act(() => host(tree, 'patrol-wakeup-toggle')[0].props.onPress());
+        const body = tree.root.findAllByType('Text').find((n: any) => n.props.children === 'Check the logs');
+        expect(body.props.selectable).toBe(true);
+        expect(tree.root.findByType('CopyButton').props.text).toBe('Check the logs');
+        act(() => tree.unmount());
+    });
+    it('names a mission as one', () => {
+        const tree = mount({ text: 'Next', displayText: '[Autopilot · Ship it]', meta: { missionDispatch: true } });
+        expect(texts(tree)).toEqual(['lmc.sleep.autopilotWakeup', '· Ship it', '· 09:05']);
+        act(() => tree.unmount());
+    });
+    it('leaves a bubble with files, and a person\'s own words, as they are', () => {
+        for (const tree of [mount(routine, { attachedFiles: [{ id: 'f' }] }), mount({ text: '[定时巡检 · 早报] 为什么没跑？', meta: { sentFrom: 'web' } })]) {
+            expect(host(tree, 'patrol-wakeup')).toHaveLength(0);
+            expect(host(tree, 'user-bubble')).toHaveLength(1);
+            act(() => tree.unmount());
+        }
+    });
+});

@@ -1,4 +1,4 @@
-import { CliAccountsMetadataSchema, ModelCatalogsSchema, EngineDiagnosticsSchema, MachineSystemDiagnosticsSchema } from 'lmc-wire';
+import { AgentSleepStateSchema, CliAccountsMetadataSchema, ModelCatalogsSchema, EngineDiagnosticsSchema, MachineSystemDiagnosticsSchema } from 'lmc-wire';
 import { z } from "zod";
 
 //
@@ -654,6 +654,7 @@ export const AgentStateSchema = z.object({
         answers: z.record(z.string(), z.string()).nullish()
     })).nullish(),
     agentGoalStatus: AgentGoalStatusSchema.optional(),
+    sleepState: AgentSleepStateSchema.nullish().catch(undefined),
     // Prompts waiting for the engine, in order, published by the CLI. Keys
     // echo the localKey the app sent so entries match the messages it shows.
     queue: z.array(z.object({ key: z.string(), preview: z.string(), createdAt: z.number(), editing: z.boolean().optional(), coalesceKey: z.string().optional() })).nullish(),

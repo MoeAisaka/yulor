@@ -57,6 +57,8 @@ import { parseConcurrencyLimitError } from '@/utils/lmc/sessionConcurrency';
 import { openConcurrencyLimitDialog } from './lmc/ConcurrencyLimitDialog';
 import { parseTurnErrorNotice } from '@/utils/lmc/parseTurnErrorNotice';
 import { TurnErrorCallout } from './lmc/TurnErrorCallout';
+import { resolvePatrolWakeup, type PatrolWakeup } from '@/utils/lmc/patrolWakeup';
+import { quietPillTones } from './lmc/quietPill';
 
 
 /**
@@ -302,6 +304,11 @@ function UserTextBlockBody(props: {
   // framing; drawn as a card that names the sender, not as the user's bubble.
   if (isMailDelivery(props.message.text)) {
     return <MailBlock text={props.message.text} sessionId={props.sessionId} />;
+  }
+  // Sent by a routine or a mission: a line across the transcript, not something the user said.
+  const patrol = props.attachedFiles?.length ? null : resolvePatrolWakeup(props.message);
+  if (patrol) {
+    return <PatrolWakeupDivider patrol={patrol} createdAt={props.message.createdAt} />;
   }
 
   const parsed = parseLocalCommandMessage(props.message.displayText || props.message.text);
@@ -724,6 +731,48 @@ function AgentTextBlock(props: {
   );
 }
 
+/** Where the chat woke by itself. It opens to show the prompt it was woken with. */
+const PatrolWakeupDivider = React.memo(function PatrolWakeupDivider({ patrol, createdAt }: { patrol: PatrolWakeup; createdAt: number }) {
+  const { theme } = useUnistyles();
+  const [open, setOpen] = React.useState(false);
+  const tones = quietPillTones(theme);
+  const date = new Date(createdAt);
+  const time = Number.isFinite(date.getTime()) ? date.toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : null;
+  const kind = t(patrol.kind === 'autopilot' ? 'lmc.sleep.autopilotWakeup' : 'lmc.sleep.patrolWakeup');
+  const ink = { fontSize: 12, lineHeight: 18, color: tones.mute, ...Typography.default() };
+  return (
+    <View testID="patrol-wakeup" style={styles.handoffContainer}>
+      <View style={styles.patrolRow}>
+        <View style={[styles.patrolRule, { backgroundColor: tones.line }]} />
+        <Pressable
+          testID="patrol-wakeup-toggle"
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          aria-expanded={open}
+          accessibilityLabel={[kind, patrol.title, time].filter(Boolean).join(' · ')}
+          disabled={!patrol.prompt}
+          hitSlop={{ top: 8, bottom: 8 }}
+          onPress={() => setOpen((current) => !current)}
+          style={({ pressed }) => [styles.patrolPill, { borderColor: tones.line, backgroundColor: tones.fill, opacity: pressed ? 0.75 : 1 }]}
+        >
+          <Ionicons name="infinite-outline" size={15} color={tones.mute} />
+          <Text numberOfLines={1} style={[ink, { flexShrink: 0 }]}>{kind}</Text>
+          {patrol.title ? <Text testID="patrol-wakeup-title" numberOfLines={1} style={[ink, { flexShrink: 1, minWidth: 0, color: tones.ink }]}>{`· ${patrol.title}`}</Text> : null}
+          {time ? <Text numberOfLines={1} style={[ink, { flexShrink: 0, fontVariant: ['tabular-nums'] }]}>{`· ${time}`}</Text> : null}
+          {patrol.prompt ? <SmoothChevron expanded={open} mode="down-up" size={12} color={tones.mute} /> : null}
+        </Pressable>
+        <View style={[styles.patrolRule, { backgroundColor: tones.line }]} />
+      </View>
+      <SmoothCollapsible expanded={open} unmountWhenCollapsed>
+        <View testID="patrol-wakeup-body" style={[styles.patrolBody, { borderColor: tones.line, backgroundColor: tones.fill }]}>
+          <Text selectable style={[styles.patrolText, { color: tones.ink }]}>{patrol.prompt}</Text>
+          <MessageCopyButton compact text={patrol.prompt} style={{ alignSelf: 'flex-start' }} />
+        </View>
+      </SmoothCollapsible>
+    </View>
+  );
+});
+
 /**
  * Where one engine handed the session to another.
  *
@@ -1047,6 +1096,12 @@ const styles = StyleSheet.create((theme) => ({
   handoffLabel: { color: theme.colors.agentEventText, fontSize: 12, flexShrink: 1, textAlign: 'center' },
   handoffBody: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12 },
   handoffText: { color: theme.colors.agentEventText, fontSize: 12, lineHeight: 18 },
+  patrolRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  patrolRule: { flex: 1, minWidth: 12, height: StyleSheet.hairlineWidth },
+  // Grows with its words and gives way before the rules do.
+  patrolPill: { flexShrink: 1, minWidth: 0, maxWidth: '86%', minHeight: 28, paddingHorizontal: 11, borderRadius: 14, borderWidth: Platform.select({ web: 1, default: StyleSheet.hairlineWidth }), flexDirection: 'row', alignItems: 'center', gap: 5 },
+  patrolBody: { borderWidth: Platform.select({ web: 1, default: StyleSheet.hairlineWidth }), borderRadius: 12, paddingVertical: 10, paddingLeft: 14, paddingRight: 8, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  patrolText: { flex: 1, minWidth: 0, fontSize: 13, lineHeight: 21, ...Typography.default(), ...Platform.select({ web: { overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' } as any }) },
   toolContainer: {
     marginHorizontal: 16,
     maxWidth: '100%',

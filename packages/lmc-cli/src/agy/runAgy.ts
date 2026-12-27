@@ -865,7 +865,26 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
   };
 
-  const nativeSchedules = createNativeScheduleTracker();
+  let lastPublishedSleepJson = 'null';
+  const publishSleepState = (next: import('lmc-wire').AgentSleepState | null) => {
+    const serialized = JSON.stringify(next ?? null);
+    if (serialized === lastPublishedSleepJson) return;
+    lastPublishedSleepJson = serialized;
+    try {
+      void session.updateAgentState((current) => ({ ...current, sleepState: next ?? null }));
+    } catch {
+      // Ignore best-effort agentState publish failures during shutdown
+    }
+  };
+  const nativeSchedules = createNativeScheduleTracker({ onChange: publishSleepState });
+  // On reconnect or tag-resume after a crash/restart, clear any persisted sleepState from the previous process.
+  if (reconnectId || response?.agentState?.sleepState != null) {
+    try {
+      void session.updateAgentState((current) => ({ ...current, sleepState: null }));
+    } catch {
+      // Best-effort clear on reconnect
+    }
+  }
   const agyTaskMeter = createTaskMeter();
   const turnNotifications = createAgyTurnNotificationCoordinator({
     getSession: () => session,
@@ -883,6 +902,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     if (msg.type === 'tool-call') {
       nativeSchedules.observeToolCall(msg.toolName, msg.args, msg.callId);
       turnNotifications.observeToolCall(msg.toolName, msg.callId);
+    }
+    if (msg.type === 'tool-result') {
+      nativeSchedules.observeToolResult(msg.callId, msg.result);
     }
 
     if (msg.type === 'token-count' && msg.scope === 'step' && typeof msg.usageKey === 'string') {
@@ -965,6 +987,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (reconciled) sendEnvelopes([reconciled]);
       return;
     }
+    if (msg.type === 'event' && msg.name === 'acp-process-exit') {
+      nativeSchedules.clear();
+      return;
+    }
     if (msg.type === 'event' && msg.name === 'acp-available-commands') {
       const payload =
         msg.payload && typeof msg.payload === 'object'
@@ -1028,6 +1054,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       if (msg.status === 'running' && !turnActive && !autonomousTurnActive) {
         hadUserInteraction = true;
         clearIdleAcpHibernateTimer();
+        nativeSchedules.onAutonomousWakeup();
         turnNotifications.onTurnStarted();
         lastTurnAssistantText = '';
         autonomousTurnActive = true;
@@ -1064,6 +1091,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           void unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
         }
         turnNotifications.onTurnSettled(endStatus);
+        nativeSchedules.refresh();
         session.sendSessionEvent({ type: 'ready' });
         notifyAutonomousTurnSettled();
         void refresh.drain();
@@ -1662,6 +1690,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       session.keepAlive(false, 'remote');
       session.sendSessionEvent({ type: 'ready' });
       turnActive = false;
+      nativeSchedules.refresh();
       await refresh.drain();
       agentMail.autoArchive.touchActivity();
       scheduleIdleAcpHibernate();
@@ -1678,6 +1707,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       process.off('unhandledRejection', onUnhandledRejection);
     }
     refresh.dispose();
+    nativeSchedules.dispose();
     turnNotifications.stop();
     progressMonitor.stop();
     clearIdleAcpHibernateTimer();

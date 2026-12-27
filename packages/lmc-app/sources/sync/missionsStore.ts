@@ -164,6 +164,15 @@ export function useSessionMission(sessionId: string, enabled: boolean): Autopilo
     return mission;
 }
 
+/**
+ * The same mission for a part of the chat that only shows it. Never asks the server: the chat around it
+ * already does, and a second poll would double the traffic.
+ */
+export function useKnownSessionMission(sessionId: string): AutopilotMission | null {
+    const read = () => selectSessionMission(snapshot.missions, sessionId);
+    return React.useSyncExternalStore(subscribe, read, read);
+}
+
 /** Asks again when a turn ends: the agent may just have proposed a mission in its reply. */
 export function useRefreshMissionAfterTurn(sessionId: string, running: boolean): void {
     const previous = React.useRef({ sessionId, running });

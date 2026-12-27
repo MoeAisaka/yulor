@@ -5823,4 +5823,57 @@ describe('AgyBackend persistent ACP mode', () => {
     expect(formatAgyStatusMessageText('Antigravity: already prefixed')).toBe('\nAntigravity: already prefixed\n');
     expect(formatAgyStatusMessageText('Connection reset by peer')).toBe('\nAntigravity: Connection reset by peer\n');
   });
+
+  it('emits acp-process-exit once on malformed stdout JSON and broken stdin EPIPE so native schedules clear', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'agy-acp-exit-events-'));
+    const procs: MockAcpProcess[] = [];
+
+    const spawnFn = ((() => {
+      const proc = createMockAcpProcess((msg, self) => {
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/new' || msg.method === 'session/resume') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('acp-exit-conv') });
+        } else if (msg.method === 'session/set_mode' || msg.method === 'session/set_model') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else if (msg.method === 'session/prompt') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        }
+      });
+      procs.push(proc);
+      return proc;
+    }) as unknown) as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: workDir,
+      permissionMode: 'default',
+      autonomousPollMs: 0,
+      spawnFn,
+    });
+    const exitEvents: unknown[] = [];
+    backend.onMessage((msg) => {
+      if (msg.type === 'event' && msg.name === 'acp-process-exit') exitEvents.push(msg);
+    });
+
+    try {
+      await backend.startSession();
+      await backend.sendPrompt(workDir, 'first turn');
+      expect(exitEvents).toHaveLength(0);
+
+      // 1. Malformed JSON line triggers abortProtocolOnProcess -> exactly 1 exit event (not duplicated on later close)
+      procs[0].stdout.emit('data', '{not-valid-json\n');
+      procs[0].emit('close', 1, null);
+      expect(exitEvents).toHaveLength(1);
+
+      // 2. Respawn on next turn, then broken stdin EPIPE triggers handleBrokenStdin -> exactly 1 more exit event
+      await backend.sendPrompt(workDir, 'second turn');
+      expect(procs.length).toBe(2);
+      procs[1].stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      procs[1].emit('close', 1, null);
+      expect(exitEvents).toHaveLength(2);
+    } finally {
+      await backend.dispose();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
 });

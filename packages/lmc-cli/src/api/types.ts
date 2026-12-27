@@ -1,4 +1,4 @@
-import { AccountQuotaExternalHostConcurrencyListSchema, CliAccountsMetadataSchema, HostConcurrencyKeySchema, ModelCatalogsSchema, MachineSystemDiagnosticsSchema, type ModelCatalogs, type EngineDiagnostics, type AgentMailInbox } from 'lmc-wire';
+import { AccountQuotaExternalHostConcurrencyListSchema, CliAccountsMetadataSchema, HostConcurrencyKeySchema, ModelCatalogsSchema, MachineSystemDiagnosticsSchema, type ModelCatalogs, type EngineDiagnostics, type AgentMailInbox, type AgentSleepState } from 'lmc-wire';
 import type { CodexServiceTier } from '@/codex/serviceTier';
 import type { CodexContextLimits } from '@/codex/contextLimits';
 import { z } from 'zod'
@@ -883,6 +883,8 @@ export type AgentState = {
     }
   }
   agentGoalStatus?: AgentGoalStatus
+  /** Ephemeral sleep / scheduled wait state published while holding an active native timer or cron. */
+  sleepState?: AgentSleepState | null
   // Prompts waiting for the engine, in order. Keys echo the app's localKey
   // when it sent one. Absent on CLIs that predate the queue strip.
   queue?: Array<{ key: string; preview: string; createdAt: number; editing?: boolean; coalesceKey?: string }>

@@ -230,3 +230,44 @@ describe('D24 factual timeline titles', () => {
         mockChinese = false;
     });
 });
+
+describe('sleeping and scheduling tools', () => {
+    const label = (name: string, input: unknown = {}, zh = false) => {
+        mockChinese = zh;
+        try { return getTimelineToolLabel(tool(name, input)); } finally { mockChinese = false; }
+    };
+    it('are tasks', () => {
+        for (const name of ['schedule', 'ScheduleWakeup', 'CronCreate', 'CronDelete', 'CronList', 'manage_routines', 'ManageRoutines', 'manage_task']) expect(getToolSummaryCategory(name)).toBe('task');
+    });
+    it('say how long, or how often, and never the prompt', () => {
+        expect(label('schedule', { DurationSeconds: '180', Prompt: 'secret plan' }, true)).toBe('休眠等待 · 3分钟');
+        expect(label('ScheduleWakeup', { delaySeconds: 5_430, reason: 'x', prompt: 'secret plan' })).toBe('Sleep · 1h 30m');
+        expect(label('schedule', { CronExpression: '*/10 * * * *', Prompt: 'secret plan' })).toBe('Wake up on a schedule · */10 * * * *');
+        expect(label('schedule')).toBe('Set a wakeup');
+        expect(label('ScheduleWakeup', { stop: true }, true)).toBe('结束循环唤醒');
+        expect(label('CronCreate', { cron: '0 9 * * *', prompt: 'secret plan' }, true)).toBe('创建定时任务 · 0 9 * * *');
+        expect([label('CronDelete', { id: 'x' }), label('CronList')]).toEqual(['Delete scheduled task', 'List scheduled tasks']);
+        expect([label('manage_task', { Action: 'kill' }), label('manage_task', { Action: 'list' }), label('manage_task', { Action: 'status' }), label('manage_task')])
+            .toEqual(['Stop background task', 'List background tasks', 'Check background task', 'Manage background task']);
+    });
+    it('name the routine, however the tool is reached', () => {
+        expect(label('mcp__lmc__manage_routines', { action: 'upsert', title: '早报', prompt: 'secret plan' }, true)).toBe('创建定时巡检 · 早报');
+        expect(label('manage_routines', { action: 'upsert', id: 'r1', last_summary: 'ok' })).toBe('Record routine result');
+        expect(label('ManageRoutines', { action: 'toggle', id: 'r1', enabled: false })).toBe('Turn off routine');
+        expect(label('call_mcp_tool', { ServerName: 'lmc', ToolName: 'manage_routines', Arguments: { action: 'list' } })).toBe('List routines');
+        expect(label('manage_routines')).toBe('Manage routines');
+    });
+    it('read the same in the activity row', () => {
+        expect(getToolActivityLabel(tool('schedule', { DurationSeconds: 45 }))).toBe('Sleep · 45s');
+        expect(getToolActivityLabel(tool('manage_routines', { action: 'delete', title: 'Morning' }))).toBe('Delete routine · Morning');
+    });
+    it('leave another server\'s tool of the same name alone', () => {
+        expect(label('mcp__calendar__schedule', { DurationSeconds: 60 })).toBe('MCP: Calendar Schedule');
+    });
+    it('unwraps JSON-quoted Antigravity autonomous transcript args cleanly', () => {
+        expect(label('schedule', { DurationSeconds: '"90"', Prompt: '"secret"' }, true)).toBe('休眠等待 · 1分钟 30秒');
+        expect(label('schedule', { CronExpression: '"*/5 * * * *"' })).toBe('Wake up on a schedule · */5 * * * *');
+        expect(label('manage_task', { Action: '"kill"' }, true)).toBe('停止后台任务');
+        expect(label('ScheduleWakeup', { stop: 'true' }, true)).toBe('结束循环唤醒');
+    });
+});

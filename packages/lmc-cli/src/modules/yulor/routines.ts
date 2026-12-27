@@ -224,6 +224,43 @@ export function cronMatchesParts(parsed: ParsedCronExpression, parts: ZonedDateP
     return domMatch && dowMatch;
 }
 
+function cronDayMatches(parsed: ParsedCronExpression, parts: ZonedDateParts): boolean {
+    if (!parsed.month.has(parts.month)) return false;
+    const domMatch = parsed.dom.has(parts.day);
+    const dowMatch = parsed.dow.has(parts.dow);
+    if (!parsed.domWildcard && !parsed.dowWildcard) {
+        return domMatch || dowMatch;
+    }
+    return domMatch && dowMatch;
+}
+
+/** Fast forward scan (skipping unmatched days/hours) to locate the next cron trigger timestamp. */
+export function findNextCronRunMs(expr: string | undefined, fromMs: number, timeZone?: string | null): number | null {
+    const parsed = parseCronExpression(expr);
+    if (!parsed) return null;
+    const tz = timeZone?.trim() || undefined;
+    if (tz && !isValidTimeZone(tz)) return null;
+    let cursor = (Math.floor(fromMs / 60_000) + 1) * 60_000;
+    const limitMs = cursor + 366 * 24 * 60 * 60_000;
+    while (cursor <= limitMs) {
+        const parts = getZonedDateParts(cursor, tz);
+        if (!cronDayMatches(parsed, parts)) {
+            const minsLeftToday = (23 - parts.hour) * 60 + (60 - parts.minute);
+            cursor += Math.max(1, minsLeftToday) * 60_000;
+            continue;
+        }
+        if (!parsed.hour.has(parts.hour)) {
+            cursor += Math.max(1, 60 - parts.minute) * 60_000;
+            continue;
+        }
+        if (parsed.minute.has(parts.minute)) {
+            return cursor;
+        }
+        cursor += 60_000;
+    }
+    return null;
+}
+
 export function parseTimeOfDay(timeOfDay?: string | null): { hour: number; minute: number } {
     const match = typeof timeOfDay === 'string' ? timeOfDay.match(/^(\d{2}):(\d{2})$/) : null;
     if (!match) return { hour: 9, minute: 0 };

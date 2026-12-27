@@ -38,6 +38,8 @@ import type { ContentBlockParam } from '@anthropic-ai/sdk/resources';
 import { saveAttachmentsToInbox, formatInboxNote } from '@/modules/common/attachmentInbox';
 import { shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
 import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig';
+import { createNativeScheduleTracker } from '@/modules/orchestration/workerAutoArchive';
+import type { AgentSleepState } from 'lmc-wire';
 import { normalizeRemotePermissionMode } from './utils/permissionMode';
 import { nativeTransportAvailable } from './native/interactiveProcess';
 import { nativeResumeIdentity } from './native/policy';
@@ -185,6 +187,25 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     const messageQueue = new OutgoingMessageQueue(
         (logMessage) => session.client.sendClaudeSessionMessage(logMessage)
     );
+
+    let lastPublishedSleepJson = 'null';
+    const publishSleepState = (next: AgentSleepState | null) => {
+        const serialized = JSON.stringify(next ?? null);
+        if (serialized === lastPublishedSleepJson) return;
+        lastPublishedSleepJson = serialized;
+        try {
+            void session.client.updateAgentState((current) => ({ ...current, sleepState: next ?? null }));
+        } catch {
+            // Best-effort agentState publish during shutdown
+        }
+    };
+    const nativeSchedules = createNativeScheduleTracker({ onChange: publishSleepState });
+    // Clear any stale sleepState persisted by a previous crashed/restarted CLI process.
+    try {
+        void session.client.updateAgentState((current) => ({ ...current, sleepState: null }));
+    } catch {
+        // Best-effort clear on startup
+    }
 
     // Held between the request and the relaunch, which are separated by however
     // long the current turn takes to finish.
@@ -434,6 +455,9 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     if (c.type === 'tool_use') {
                         logger.debug('[remote]: detected tool use ' + c.id! + ' parent: ' + umessage.parent_tool_use_id);
                         ongoingToolCalls.set(c.id!, { parentToolCallId: umessage.parent_tool_use_id ?? null });
+                        if (typeof (c as any).name === 'string') {
+                            nativeSchedules.observeToolCall((c as any).name, (c as any).input, c.id);
+                        }
                     } else if (c.type === 'text' && typeof (c as any).text === 'string') {
                         textParts.push((c as any).text);
                     }
@@ -469,12 +493,20 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 for (let c of umessage.message.content) {
                     if (c.type === 'tool_result' && c.tool_use_id) {
                         ongoingToolCalls.delete(c.tool_use_id);
+                        nativeSchedules.observeToolResult(
+                            c.tool_use_id,
+                            (c as any).content,
+                            (c as any).is_error === true,
+                        );
 
                         // When tool result received, release any delayed messages for this tool call
                         messageQueue.releaseToolCall(c.tool_use_id);
                     }
                 }
             }
+        }
+        if (message.type === 'result') {
+            nativeSchedules.refresh();
         }
 
         // Convert SDK message to log format and send to client
@@ -876,6 +908,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     }
                 }
                 ongoingToolCalls.clear();
+                nativeSchedules.clear();
 
                 // Flush any remaining messages in the queue
                 logger.debug('[remote]: flushing message queue');
@@ -905,6 +938,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             ...(refresh.pending ? { sessionConfigState: 'error' as const, sessionConfigError: '已切换至本地终端，取消待执行刷新', sessionConfigUpdatedAt: Date.now() } : {}),
         }));
         refresh.dispose();
+        nativeSchedules.dispose();
         // Clean up permission handler
         permissionHandler.reset();
         attention.stop();

@@ -1,7 +1,8 @@
 import axios from 'axios';
+import { sanitizeSleepLabel, type AgentSleepState } from 'lmc-wire';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { Metadata } from '@/api/types';
-import { createHttpKvClient, readRoutinesFromKv } from '@/modules/yulor/routines';
+import { createHttpKvClient, findNextCronRunMs, readRoutinesFromKv } from '@/modules/yulor/routines';
 import { boardOf } from './board';
 import { logger } from '@/ui/logger';
 
@@ -37,77 +38,480 @@ function readEnvMs(name: string, fallback: number): number {
     return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : fallback;
 }
 
+export interface NativeScheduleTrackerOptions {
+    now?: () => number;
+    onChange?: (state: AgentSleepState | null) => void;
+}
+
 export interface NativeScheduleTracker {
     /** Observe a CLI tool call to track active native timers / cron jobs inside this session. */
     observeToolCall: (toolName: string, input: unknown, callId?: string) => void;
+    /** Observe a CLI tool result to roll back failed schedule calls or bind returned task IDs. */
+    observeToolResult: (callId: string | undefined, result: unknown, isError?: boolean) => void;
+    /** Notify that an autonomous wakeup turn started (consumes fired or conditionally cancelled one-shot timers). */
+    onAutonomousWakeup: () => void;
+    /** Re-evaluate active timers/crons (prunes expired timers, advances cron nextWakeAt, and notifies if changed). */
+    refresh: () => void;
+    /** Returns the highest-priority active sleep/wait summary for UI capsule rendering, or null when not sleeping. */
+    getSleepState: () => AgentSleepState | null;
     /** Returns true while this session holds at least one active native cron or unexpired timer. */
     hasActiveSchedules: () => boolean;
+    /** Clears tracked in-memory schedules (e.g. when a backend subprocess restarts) without disposing the tracker. */
+    clear: () => void;
+    /** Clears internal timers and emits null sleep state on shutdown. */
+    dispose: () => void;
 }
 
 const NATIVE_SCHEDULE_CREATE_RE = /(?:^|__)(?:schedule|croncreate|schedulewakeup)$/i;
 const NATIVE_SCHEDULE_CANCEL_RE = /(?:^|__)(?:manage_task|crondelete)$/i;
+const MAX_TRACKED_SCHEDULES = 64;
+const MAX_TIMER_DURATION_SEC = 30 * 24 * 60 * 60;
+const KEEP_ALIVE_AFTER_WAKE_MS = 10_000;
+const MAX_NODE_TIMEOUT_MS = 2_147_483_000;
+const TASK_ID_EXTRACT_RE = /\b(?:task[_-]?id|job[_-]?id|schedule[_-]?id|id)\s*[:=]\s*["']?([A-Za-z0-9._:/-]{3,80})["']?/i;
+const CLAUDE_CRON_ID_EXTRACT_RE = /\bScheduled (?:recurring job|one-shot task) ([A-Za-z0-9_-]{3,80})\b/i;
+const NUMERIC_STRING_RE = /^\d+(?:\.\d+)?$/;
+
+function unwrapEncodedArg(value: unknown): unknown {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+        try {
+            return JSON.parse(trimmed);
+        } catch {
+            return value;
+        }
+    }
+    return value;
+}
+
+function asArgString(value: unknown): string | undefined {
+    const unwrapped = unwrapEncodedArg(value);
+    if (typeof unwrapped !== 'string') return undefined;
+    const trimmed = unwrapped.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function asArgPositiveNumber(value: unknown): number | null {
+    const unwrapped = unwrapEncodedArg(value);
+    if (typeof unwrapped === 'number') {
+        return Number.isFinite(unwrapped) && unwrapped > 0 ? unwrapped : null;
+    }
+    if (typeof unwrapped === 'string') {
+        const trimmed = unwrapped.trim();
+        if (NUMERIC_STRING_RE.test(trimmed)) {
+            const parsed = Number(trimmed);
+            return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+        }
+    }
+    return null;
+}
+
+function asArgBoolean(value: unknown): boolean | undefined {
+    const unwrapped = unwrapEncodedArg(value);
+    if (typeof unwrapped === 'boolean') return unwrapped;
+    if (typeof unwrapped === 'string') {
+        const lower = unwrapped.trim().toLowerCase();
+        if (lower === 'true') return true;
+        if (lower === 'false') return false;
+    }
+    return undefined;
+}
+
+interface TrackedScheduleEntry {
+    callId: string | null;
+    taskId: string | null;
+    kind: 'timer' | 'cron' | 'wakeup';
+    startedAt: number;
+    wakeAt: number | null;
+    keepAliveUntil: number | null;
+    cronExpression?: string;
+    label?: string;
+    hasEarlyCancelCondition: boolean;
+}
+
+function isErrorToolResult(result: unknown, isError?: boolean): boolean {
+    if (isError === true) return true;
+    if (typeof result === 'string') {
+        return /^(?:error|failed|invalid)\s*[:：]/i.test(result.trim());
+    }
+    if (result && typeof result === 'object') {
+        const rec = result as Record<string, unknown>;
+        if (rec.isError === true || rec.is_error === true) return true;
+        if (typeof rec.error === 'string' && rec.error.trim().length > 0) return true;
+    }
+    return false;
+}
+
+function extractTaskIdFromString(text: string): string | null {
+    const claudeMatch = CLAUDE_CRON_ID_EXTRACT_RE.exec(text);
+    if (claudeMatch?.[1]) return claudeMatch[1];
+    const genericMatch = TASK_ID_EXTRACT_RE.exec(text);
+    return genericMatch?.[1] ?? null;
+}
+
+function extractReturnedTaskId(result: unknown): string | null {
+    if (typeof result === 'string') {
+        return extractTaskIdFromString(result);
+    }
+    if (Array.isArray(result)) {
+        for (const item of result) {
+            if (typeof item === 'string') {
+                const hit = extractTaskIdFromString(item);
+                if (hit) return hit;
+            } else if (item && typeof item === 'object') {
+                const rec = item as Record<string, unknown>;
+                if (typeof rec.text === 'string') {
+                    const hit = extractTaskIdFromString(rec.text);
+                    if (hit) return hit;
+                }
+            }
+        }
+        return null;
+    }
+    if (result && typeof result === 'object') {
+        const rec = result as Record<string, unknown>;
+        for (const key of ['taskId', 'TaskId', 'jobId', 'id']) {
+            if (typeof rec[key] === 'string' && rec[key].trim().length >= 2 && rec[key].trim().length <= 80) {
+                return rec[key].trim();
+            }
+        }
+        for (const key of ['output', 'text', 'message']) {
+            if (typeof rec[key] === 'string') {
+                const hit = extractTaskIdFromString(rec[key]);
+                if (hit) return hit;
+            }
+        }
+    }
+    return null;
+}
 
 /**
  * Lightweight tracker for native CLI in-session timers & cron schedules
- * (Antigravity `schedule`/`manage_task`, Claude `CronCreate`/`CronDelete`) so
- * workers hosting active timers/crons are kept online automatically.
+ * (Antigravity `schedule`/`manage_task`, Claude `ScheduleWakeup`/`CronCreate`/`CronDelete`) so
+ * workers hosting active timers/crons are kept online automatically and the UI can
+ * render a calm live `∞ Sleeping` countdown capsule.
  */
-export function createNativeScheduleTracker(now: () => number = () => Date.now()): NativeScheduleTracker {
-    let activeCronCount = 0;
-    const activeTimerExpirations: number[] = [];
+export function createNativeScheduleTracker(
+    nowOrOptions: (() => number) | NativeScheduleTrackerOptions = () => Date.now(),
+): NativeScheduleTracker {
+    const now = typeof nowOrOptions === 'function' ? nowOrOptions : (nowOrOptions.now ?? (() => Date.now()));
+    const onChange = typeof nowOrOptions === 'function' ? undefined : nowOrOptions.onChange;
 
-    const pruneExpiredTimers = () => {
-        const current = now();
-        for (let i = activeTimerExpirations.length - 1; i >= 0; i--) {
-            if (activeTimerExpirations[i] <= current) {
-                activeTimerExpirations.splice(i, 1);
+    const entries: TrackedScheduleEntry[] = [];
+    let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastEmittedJson = 'null';
+    let disposed = false;
+
+    const clearExpiryTimer = () => {
+        if (expiryTimer !== null) {
+            clearTimeout(expiryTimer);
+            expiryTimer = null;
+        }
+    };
+
+    const pruneEntries = (current: number) => {
+        for (let i = entries.length - 1; i >= 0; i--) {
+            const entry = entries[i];
+            if (entry.keepAliveUntil !== null && entry.keepAliveUntil <= current) {
+                entries.splice(i, 1);
+                continue;
+            }
+            if (entry.kind === 'cron' && entry.cronExpression && entry.wakeAt !== null && entry.wakeAt <= current) {
+                entry.wakeAt = findNextCronRunMs(entry.cronExpression, current);
             }
         }
     };
 
+    const computeSleepState = (current: number): AgentSleepState | null => {
+        // Active entries eligible for UI sleep pill (unexpired one-shot timers/wakeups or active crons)
+        const visible: TrackedScheduleEntry[] = [];
+        for (const entry of entries) {
+            if (entry.kind === 'cron') {
+                visible.push(entry);
+            } else if (entry.wakeAt !== null && entry.wakeAt > current) {
+                visible.push(entry);
+            }
+        }
+        if (visible.length === 0) return null;
+
+        // Prefer the entry waking soonest; tie-break by most recently scheduled.
+        let chosen = visible[0];
+        for (let i = 1; i < visible.length; i++) {
+            const cand = visible[i];
+            const chosenWake = chosen.wakeAt ?? Number.POSITIVE_INFINITY;
+            const candWake = cand.wakeAt ?? Number.POSITIVE_INFINITY;
+            if (candWake < chosenWake || (candWake === chosenWake && cand.startedAt >= chosen.startedAt)) {
+                chosen = cand;
+            }
+        }
+
+        return {
+            kind: chosen.kind,
+            startedAt: chosen.startedAt,
+            wakeAt: chosen.wakeAt,
+            ...(chosen.label ? { label: chosen.label } : {}),
+            ...(chosen.cronExpression ? { cronExpression: chosen.cronExpression } : {}),
+            count: Math.min(visible.length, MAX_TRACKED_SCHEDULES),
+        };
+    };
+
+    const rearmExpiryTimer = (current: number) => {
+        clearExpiryTimer();
+        if (disposed || !onChange) return;
+        let nextCheckAt = Number.POSITIVE_INFINITY;
+        for (const entry of entries) {
+            if (entry.kind !== 'cron' && entry.wakeAt !== null && entry.wakeAt > current) {
+                nextCheckAt = Math.min(nextCheckAt, entry.wakeAt + 150);
+            } else if (entry.kind === 'cron' && entry.wakeAt !== null && entry.wakeAt > current) {
+                nextCheckAt = Math.min(nextCheckAt, entry.wakeAt + 1_500);
+            }
+        }
+        if (!Number.isFinite(nextCheckAt)) return;
+        const delayMs = Math.max(50, Math.min(MAX_NODE_TIMEOUT_MS, nextCheckAt - current));
+        expiryTimer = setTimeout(() => {
+            expiryTimer = null;
+            if (disposed) return;
+            const t = now();
+            pruneEntries(t);
+            emitIfChanged(t);
+            rearmExpiryTimer(t);
+        }, delayMs);
+        expiryTimer.unref?.();
+    };
+
+    const emitIfChanged = (current: number) => {
+        if (!onChange) return;
+        const next = disposed ? null : computeSleepState(current);
+        const serialized = JSON.stringify(next ?? null);
+        if (serialized === lastEmittedJson) return;
+        lastEmittedJson = serialized;
+        onChange(next);
+    };
+
+    const syncAfterMutation = () => {
+        const current = now();
+        pruneEntries(current);
+        emitIfChanged(current);
+        rearmExpiryTimer(current);
+    };
+
     return {
-        observeToolCall(toolName: string, input: unknown) {
+        observeToolCall(toolName: string, input: unknown, callId?: string) {
+            if (disposed) return;
             const name = toolName.trim();
             if (!name) return;
             const obj = input && typeof input === 'object' ? (input as Record<string, unknown>) : null;
             if (NATIVE_SCHEDULE_CREATE_RE.test(name)) {
-                if (!obj) {
-                    activeCronCount += 1;
-                    return;
+                const current = now();
+                const isWakeupTool = /schedulewakeup$/i.test(name);
+                const rawLabel = obj ? asArgString(obj.Prompt ?? obj.prompt ?? obj.reason ?? obj.label) : undefined;
+                const label = sanitizeSleepLabel(rawLabel);
+                const fullCronExpr = obj ? asArgString(obj.CronExpression ?? obj.cronExpression ?? obj.cron ?? obj.schedule) : undefined;
+                const publishedCronExpr = fullCronExpr ? fullCronExpr.slice(0, 64) : undefined;
+                const isDaemon = asArgBoolean(obj?.IsDaemon ?? obj?.isDaemon) === true;
+                const recurring = asArgBoolean(obj?.recurring);
+                const rawDuration = asArgPositiveNumber(obj?.DurationSeconds ?? obj?.durationSeconds ?? obj?.delaySeconds);
+                const durationSec = rawDuration !== null ? Math.min(rawDuration, MAX_TIMER_DURATION_SEC) : null;
+                const condStr = asArgString(obj?.TimerCondition ?? obj?.timerCondition)?.toLowerCase() ?? '';
+                const hasEarlyCancelCondition = condStr.length > 0 && condStr !== 'never';
+
+                // Claude `ScheduleWakeup`: re-arming replaces any pending wakeup, and `stop: true`
+                // (or an empty wakeup without a positive delay) ends the self-paced sleep loop.
+                if (isWakeupTool) {
+                    for (let i = entries.length - 1; i >= 0; i--) {
+                        if (entries[i].kind === 'wakeup') entries.splice(i, 1);
+                    }
+                    if (asArgBoolean(obj?.stop) === true || durationSec === null) {
+                        syncAfterMutation();
+                        return;
+                    }
                 }
-                const cronExpr = obj.CronExpression ?? obj.cronExpression ?? obj.cron ?? obj.schedule;
-                const isDaemon = obj.IsDaemon === true || obj.isDaemon === true;
-                const durationSec = typeof obj.DurationSeconds === 'number'
-                    ? obj.DurationSeconds
-                    : typeof obj.durationSeconds === 'number'
-                        ? obj.durationSeconds
-                        : typeof obj.delaySeconds === 'number'
-                            ? obj.delaySeconds
-                            : null;
-                if ((typeof cronExpr === 'string' && cronExpr.trim().length > 0) || isDaemon) {
-                    activeCronCount += 1;
-                } else if (durationSec !== null && Number.isFinite(durationSec) && durationSec > 0) {
-                    // Add a 10s buffer after the timer's scheduled fire time so the wakeup turn starts cleanly.
-                    activeTimerExpirations.push(now() + Math.trunc(durationSec * 1000) + 10_000);
+
+                let entry: TrackedScheduleEntry;
+                if (fullCronExpr) {
+                    const nextWakeAt = findNextCronRunMs(fullCronExpr, current);
+                    if (nextWakeAt === null) {
+                        // Invalid or impossible cron (e.g. Feb 30): never pin a permanent empty sleep state.
+                        syncAfterMutation();
+                        return;
+                    }
+                    if (recurring === false) {
+                        entry = {
+                            callId: callId ?? null,
+                            taskId: null,
+                            kind: 'timer',
+                            startedAt: current,
+                            wakeAt: nextWakeAt,
+                            keepAliveUntil: nextWakeAt + KEEP_ALIVE_AFTER_WAKE_MS,
+                            ...(publishedCronExpr ? { cronExpression: publishedCronExpr } : {}),
+                            ...(label ? { label } : {}),
+                            hasEarlyCancelCondition: false,
+                        };
+                    } else {
+                        entry = {
+                            callId: callId ?? null,
+                            taskId: null,
+                            kind: 'cron',
+                            startedAt: current,
+                            wakeAt: nextWakeAt,
+                            keepAliveUntil: null,
+                            ...(publishedCronExpr ? { cronExpression: publishedCronExpr } : {}),
+                            ...(label ? { label } : {}),
+                            hasEarlyCancelCondition: false,
+                        };
+                    }
+                } else if (isDaemon) {
+                    entry = {
+                        callId: callId ?? null,
+                        taskId: null,
+                        kind: 'cron',
+                        startedAt: current,
+                        wakeAt: null,
+                        keepAliveUntil: null,
+                        ...(label ? { label } : {}),
+                        hasEarlyCancelCondition: false,
+                    };
+                } else if (durationSec !== null) {
+                    const wakeAt = current + Math.trunc(durationSec * 1000);
+                    entry = {
+                        callId: callId ?? null,
+                        taskId: null,
+                        kind: isWakeupTool ? 'wakeup' : 'timer',
+                        startedAt: current,
+                        wakeAt,
+                        keepAliveUntil: wakeAt + KEEP_ALIVE_AFTER_WAKE_MS,
+                        ...(label ? { label } : {}),
+                        hasEarlyCancelCondition,
+                    };
                 } else {
-                    activeCronCount += 1;
+                    entry = {
+                        callId: callId ?? null,
+                        taskId: null,
+                        kind: 'cron',
+                        startedAt: current,
+                        wakeAt: null,
+                        keepAliveUntil: null,
+                        ...(label ? { label } : {}),
+                        hasEarlyCancelCondition: false,
+                    };
                 }
+
+                // Replace duplicate callId if observed twice, and bound total list size.
+                if (callId) {
+                    const existingIdx = entries.findIndex((e) => e.callId === callId);
+                    if (existingIdx >= 0) entries.splice(existingIdx, 1);
+                }
+                entries.push(entry);
+                if (entries.length > MAX_TRACKED_SCHEDULES) {
+                    entries.splice(0, entries.length - MAX_TRACKED_SCHEDULES);
+                }
+                syncAfterMutation();
                 return;
             }
             if (NATIVE_SCHEDULE_CANCEL_RE.test(name)) {
-                const action = typeof obj?.Action === 'string' ? obj.Action.toLowerCase() : typeof obj?.action === 'string' ? obj.action.toLowerCase() : '';
+                const action = asArgString(obj?.Action ?? obj?.action)?.toLowerCase() ?? '';
                 if (/crondelete$/i.test(name) || action === 'kill' || action === 'cancel') {
-                    if (activeCronCount > 0) {
-                        activeCronCount -= 1;
-                    } else if (activeTimerExpirations.length > 0) {
-                        activeTimerExpirations.pop();
+                    const targetId = asArgString(obj?.TaskId ?? obj?.taskId ?? obj?.id) ?? '';
+                    let removed = false;
+                    if (targetId) {
+                        const idx = entries.findIndex((e) => e.taskId === targetId || e.callId === targetId);
+                        if (idx >= 0) {
+                            entries.splice(idx, 1);
+                            removed = true;
+                        } else {
+                            // Unmatched explicit targetId: only fall back to a cron whose taskId was never captured
+                            // (never remove a schedule with a different known taskId or pop an unrelated one-shot timer).
+                            for (let i = entries.length - 1; i >= 0; i--) {
+                                if (entries[i].kind === 'cron' && entries[i].taskId === null) {
+                                    entries.splice(i, 1);
+                                    removed = true;
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        // No targetId supplied: remove latest cron first, else latest timer.
+                        let cronIdx = -1;
+                        for (let i = entries.length - 1; i >= 0; i--) {
+                            if (entries[i].kind === 'cron') {
+                                cronIdx = i;
+                                break;
+                            }
+                        }
+                        if (cronIdx >= 0) {
+                            entries.splice(cronIdx, 1);
+                            removed = true;
+                        } else if (entries.length > 0) {
+                            entries.pop();
+                            removed = true;
+                        }
+                    }
+                    if (removed) {
+                        syncAfterMutation();
                     }
                 }
             }
         },
+        observeToolResult(callId: string | undefined, result: unknown, isError?: boolean) {
+            if (disposed || !callId) return;
+            const idx = entries.findIndex((e) => e.callId === callId);
+            if (idx < 0) return;
+            if (isErrorToolResult(result, isError)) {
+                entries.splice(idx, 1);
+                syncAfterMutation();
+                return;
+            }
+            const returnedId = extractReturnedTaskId(result);
+            if (returnedId) {
+                entries[idx].taskId = returnedId;
+            }
+        },
+        onAutonomousWakeup() {
+            if (disposed) return;
+            const current = now();
+            for (let i = entries.length - 1; i >= 0; i--) {
+                const entry = entries[i];
+                if (entry.kind === 'cron') {
+                    if (entry.cronExpression && entry.wakeAt !== null && entry.wakeAt <= current + 60_000) {
+                        entry.wakeAt = findNextCronRunMs(entry.cronExpression, current);
+                    }
+                    continue;
+                }
+                if (entry.hasEarlyCancelCondition || (entry.wakeAt !== null && entry.wakeAt <= current + 5_000)) {
+                    entries.splice(i, 1);
+                }
+            }
+            syncAfterMutation();
+        },
+        refresh() {
+            if (disposed) return;
+            syncAfterMutation();
+        },
+        getSleepState() {
+            if (disposed) return null;
+            const current = now();
+            pruneEntries(current);
+            return computeSleepState(current);
+        },
         hasActiveSchedules() {
-            pruneExpiredTimers();
-            return activeCronCount > 0 || activeTimerExpirations.length > 0;
+            if (disposed) return false;
+            const current = now();
+            pruneEntries(current);
+            return entries.length > 0;
+        },
+        clear() {
+            if (disposed) return;
+            clearExpiryTimer();
+            entries.length = 0;
+            emitIfChanged(now());
+        },
+        dispose() {
+            if (disposed) return;
+            disposed = true;
+            clearExpiryTimer();
+            entries.length = 0;
+            emitIfChanged(now());
         },
     };
 }

@@ -204,6 +204,159 @@ describe('workerAutoArchive', () => {
         ctrl.stop();
     });
 
+    it('publishes structured sleepState for timers, wakeups, and crons, handles error rollback, task-id cancel, autonomous wakeup, and expiry', async () => {
+        let nowMs = Date.UTC(2026, 11, 27, 13, 0, 0);
+        const emitted: Array<unknown> = [];
+        const tracker = createNativeScheduleTracker({
+            now: () => nowMs,
+            onChange: (state) => emitted.push(state),
+        });
+
+        // 1. One-shot timer emits structured sleepState with sanitized label and earliest wakeAt
+        tracker.observeToolCall('schedule', {
+            DurationSeconds: 180,
+            Prompt: '检查 CI 构建状态 https://example.com/run?token=secret123456\n第二行明细',
+            TimerCondition: 'any',
+        }, 'call-timer-1');
+        expect(tracker.getSleepState()).toEqual({
+            kind: 'timer',
+            startedAt: nowMs,
+            wakeAt: nowMs + 180_000,
+            label: '检查 CI 构建状态',
+            count: 1,
+        });
+        expect(emitted).toHaveLength(1);
+
+        // 2. Failed tool-result rolls back phantom schedule immediately
+        tracker.observeToolCall('ScheduleWakeup', { delaySeconds: 60, reason: '等待测试结束' }, 'call-fail');
+        expect(tracker.getSleepState()?.kind).toBe('wakeup');
+        expect(tracker.getSleepState()?.count).toBe(2);
+        tracker.observeToolResult('call-fail', { error: 'invalid delay' }, true);
+        expect(tracker.getSleepState()).toMatchObject({ kind: 'timer', count: 1 });
+
+        // 3. Returned taskId enables targeted cancel via manage_task(kill)
+        tracker.observeToolCall('schedule', { CronExpression: '*/10 * * * *', Prompt: '定时巡检节点' }, 'call-cron-1');
+        tracker.observeToolResult('call-cron-1', 'Scheduled task_id=sched-cron-42');
+        expect(tracker.getSleepState()?.count).toBe(2);
+        // Earliest wakeAt is still the 3m timer (13:03) over the 10m cron (13:10)
+        expect(tracker.getSleepState()?.kind).toBe('timer');
+
+        // 4. Autonomous wakeup consumes the conditional one-shot timer, leaving the cron active
+        nowMs += 30_000;
+        tracker.onAutonomousWakeup();
+        expect(tracker.getSleepState()).toMatchObject({
+            kind: 'cron',
+            cronExpression: '*/10 * * * *',
+            label: '定时巡检节点',
+            count: 1,
+        });
+        expect(tracker.getSleepState()?.wakeAt).toBe(Date.UTC(2026, 11, 27, 13, 10, 0));
+
+        // 5. Targeted kill removes the matching cron and emits null
+        tracker.observeToolCall('manage_task', { Action: 'kill', TaskId: 'sched-cron-42' });
+        expect(tracker.getSleepState()).toBeNull();
+        expect(emitted[emitted.length - 1]).toBeNull();
+
+        // 6. Auto-expiry timer clears sleepState right after wakeAt without polling
+        tracker.observeToolCall('schedule', { DurationSeconds: 10, Prompt: '短等待' }, 'call-short');
+        expect(tracker.getSleepState()?.wakeAt).toBe(nowMs + 10_000);
+        nowMs += 10_200;
+        await vi.advanceTimersByTimeAsync(10_200);
+        expect(tracker.getSleepState()).toBeNull();
+        // Worker keep-alive grace (+10s) still holds briefly while wakeup turn begins, then drops cleanly
+        expect(tracker.hasActiveSchedules()).toBe(true);
+        nowMs += 10_000;
+        expect(tracker.hasActiveSchedules()).toBe(false);
+
+        // 7. clear() clears without disposing; dispose() emits null and ignores future calls
+        tracker.observeToolCall('CronCreate', { cron: '*/5 * * * *', prompt: 'patrol' }, 'call-c2');
+        expect(tracker.getSleepState()?.kind).toBe('cron');
+        tracker.clear();
+        expect(tracker.getSleepState()).toBeNull();
+        tracker.observeToolCall('ScheduleWakeup', { delaySeconds: 60 }, 'call-w2');
+        expect(tracker.getSleepState()?.kind).toBe('wakeup');
+        tracker.dispose();
+        expect(tracker.getSleepState()).toBeNull();
+        tracker.observeToolCall('ScheduleWakeup', { delaySeconds: 60 }, 'call-w3');
+        expect(tracker.getSleepState()).toBeNull();
+    });
+
+    it('handles Antigravity stringified/quoted args, ScheduleWakeup stop/re-arm, one-shot CronCreate, Claude CronDelete targeting, and impossible crons', () => {
+        let nowMs = Date.UTC(2026, 11, 27, 13, 0, 0);
+        const tracker = createNativeScheduleTracker({ now: () => nowMs });
+
+        // P1-1: Antigravity autonomous transcript stringified/JSON-quoted args
+        tracker.observeToolCall('schedule', {
+            DurationSeconds: '90',
+            Prompt: '"检查构建\\n第二行"',
+        }, 'agy-str-1');
+        expect(tracker.getSleepState()).toEqual({
+            kind: 'timer',
+            startedAt: nowMs,
+            wakeAt: nowMs + 90_000,
+            label: '检查构建',
+            count: 1,
+        });
+
+        // Quoted CronExpression + quoted Action '"kill"'
+        tracker.observeToolCall('schedule', {
+            CronExpression: '"*/5 * * * *"',
+            Prompt: '"每5分钟巡检"',
+        }, 'agy-str-cron');
+        tracker.observeToolResult('agy-str-cron', 'task_id=agy-cron-1');
+        expect(tracker.getSleepState()?.count).toBe(2);
+        // Unrelated shell kill must NOT remove known-id cron or one-shot timer
+        tracker.observeToolCall('manage_task', { Action: '"kill"', TaskId: '"bg-shell-99"' });
+        expect(tracker.getSleepState()?.count).toBe(2);
+        // Matching quoted kill removes the cron cleanly
+        tracker.observeToolCall('manage_task', { Action: '"kill"', TaskId: '"agy-cron-1"' });
+        expect(tracker.getSleepState()).toMatchObject({ kind: 'timer', count: 1 });
+        tracker.clear();
+
+        // P1-2: Claude ScheduleWakeup re-arms (replaces prior wakeup) and stop:true clears it
+        tracker.observeToolCall('ScheduleWakeup', { delaySeconds: 120, reason: '第一次等待' }, 'w-1');
+        expect(tracker.getSleepState()).toMatchObject({ kind: 'wakeup', wakeAt: nowMs + 120_000, count: 1 });
+        tracker.observeToolCall('ScheduleWakeup', { delaySeconds: 300, reason: '重新等待' }, 'w-2');
+        expect(tracker.getSleepState()).toMatchObject({ kind: 'wakeup', wakeAt: nowMs + 300_000, label: '重新等待', count: 1 });
+        tracker.observeToolCall('ScheduleWakeup', { stop: true }, 'w-stop');
+        expect(tracker.getSleepState()).toBeNull();
+        expect(tracker.hasActiveSchedules()).toBe(false);
+
+        // P2-1: CronCreate recurring:false is one-shot and expires after firing
+        tracker.observeToolCall('CronCreate', { cron: '10 13 * * *', recurring: false, prompt: '一次性触发' }, 'c-once');
+        expect(tracker.getSleepState()).toMatchObject({
+            kind: 'timer',
+            wakeAt: Date.UTC(2026, 11, 27, 13, 10, 0),
+            cronExpression: '10 13 * * *',
+            count: 1,
+        });
+        nowMs = Date.UTC(2026, 11, 27, 13, 10, 15);
+        expect(tracker.getSleepState()).toBeNull();
+        expect(tracker.hasActiveSchedules()).toBe(false);
+
+        // P2-2: Claude CronCreate array content task ID extraction & targeted CronDelete
+        nowMs = Date.UTC(2026, 11, 27, 13, 0, 0);
+        tracker.observeToolCall('CronCreate', { cron: '*/5 * * * *', prompt: 'Job A' }, 'c-a');
+        tracker.observeToolResult('c-a', [{ type: 'text', text: 'Scheduled recurring job job_alpha (every 5m)' }]);
+        tracker.observeToolCall('CronCreate', { cron: '*/10 * * * *', prompt: 'Job B' }, 'c-b');
+        tracker.observeToolResult('c-b', [{ type: 'text', text: 'Scheduled recurring job job_beta (every 10m)' }]);
+        expect(tracker.getSleepState()?.count).toBe(2);
+        tracker.observeToolCall('CronDelete', { id: 'job_alpha' });
+        expect(tracker.getSleepState()).toMatchObject({ kind: 'cron', label: 'Job B', count: 1 });
+        tracker.observeToolCall('CronDelete', { id: 'job_beta' });
+        expect(tracker.getSleepState()).toBeNull();
+
+        // P3-2 & P3-3: Impossible cron (Feb 30) does not pin empty sleep; >64-char valid cron computes wakeAt before truncating
+        tracker.observeToolCall('CronCreate', { cron: '0 0 30 2 *', prompt: 'impossible' }, 'c-imp');
+        expect(tracker.getSleepState()).toBeNull();
+        const longValidCron = '0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25 * * * *';
+        expect(longValidCron.length).toBeGreaterThan(64);
+        tracker.observeToolCall('CronCreate', { cron: longValidCron, prompt: 'long cron' }, 'c-long');
+        expect(tracker.getSleepState()?.wakeAt).toBe(Date.UTC(2026, 11, 27, 13, 1, 0));
+        expect(tracker.getSleepState()?.cronExpression?.length).toBe(64);
+        tracker.dispose();
+    });
+
     it('fails safe when routine KV lookup throws transiently', async () => {
         const session = makeSession({
             orchestration: {
