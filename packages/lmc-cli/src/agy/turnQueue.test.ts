@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { composerPredictionPrompt } from 'lmc-wire';
+import { composerPredictionPrompt, composerPredictionTurnReminder } from 'lmc-wire';
 import { createAgyAppendSystemPromptTracker, createAgyTurnQueue, resolveAgyTurnMode, type AgyTurnMode } from './turnQueue';
 import { parseAgyModels } from './modelDiscovery';
 import { attachQueuePublisher, registerQueueControlHandlers } from '@/utils/sessionQueueControl';
@@ -76,8 +76,14 @@ describe('Antigravity queue', () => {
         // Uncommitted retry still yields the same plan if send failed.
         expect(tracker.plan({ appendSystemPrompt: withPred.appendSystemPrompt, eligible: true })).toEqual(first);
         tracker.commit(first!.nextState);
-        // Repeat turns with identical prompt emit nothing (preserves prompt cache).
-        expect(tracker.plan({ appendSystemPrompt: withPred.appendSystemPrompt, eligible: true })).toBeNull();
+        // Repeat turns with identical prompt emit only the compact single-line prediction reminder
+        // (survives compaction/drift without resending the full appendSystemPrompt or busting prefix cache).
+        const repeat = tracker.plan({ appendSystemPrompt: withPred.appendSystemPrompt, eligible: true });
+        expect(repeat).toEqual({ block: composerPredictionTurnReminder(), nextState: withPred.appendSystemPrompt });
+        expect(repeat?.block).not.toContain('# Interactive');
+        // Ineligible turns still stay completely quiet and never drop the tracked state.
+        expect(tracker.plan({ appendSystemPrompt: withPred.appendSystemPrompt, eligible: false })).toBeNull();
+        expect(tracker.plan({ appendSystemPrompt: withPred.appendSystemPrompt, eligible: true })).toEqual(repeat);
 
         // Turning off composerInputPrediction mid-session emits a concise disable notice once.
         const withoutPred = resolveAgyTurnMode({ appendSystemPrompt: '# Interactive' }, withPred, catalog);
@@ -85,6 +91,7 @@ describe('Antigravity queue', () => {
         expect(disablePlan?.block).toContain('# Interactive');
         expect(disablePlan?.block).toContain('Disabled by the user');
         tracker.commit(disablePlan!.nextState);
+        // Once disabled, repeat turns emit nothing at all.
         expect(tracker.plan({ appendSystemPrompt: withoutPred.appendSystemPrompt, eligible: true })).toBeNull();
     });
 

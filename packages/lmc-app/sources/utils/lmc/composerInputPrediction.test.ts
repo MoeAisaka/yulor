@@ -483,3 +483,226 @@ describe('typing towards it', () => {
         expect(shouldAcceptPredictionOnEmptySpace({ platformOS: 'ios', runningOnMac: false, screenWidth: 1024 })).toBe(false);
     });
 });
+
+describe('scheduled routine non-overwrite and reminder placeholder guard', () => {
+    const msg = (partial: Record<string, unknown>) => ({ localId: null, ...partial } as any);
+
+    it('preserves the previous human turn prediction when quiet scheduled routines run after it', () => {
+        const messages = [
+            msg({ kind: 'user-text', id: 'u1', createdAt: 1, text: '检查一下资源中心周报书架显示效果' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 2, text: '已完成核验。\n\n<!-- yulor-next: 把桌面端单期周报书架补齐副标题 -->' }),
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '执行资源中心同步任务', meta: { routineId: 'rt_sync_1' } }),
+            msg({ kind: 'agent-text', id: 'a2', createdAt: 4, text: '资源中心单向同步已执行，RESOURCE_HUB_SYNC_OK，零写入幂等通过。' }),
+            msg({ kind: 'user-text', id: 'u3', createdAt: 5, text: '执行能力市场同步', displayText: '[定时巡检 · 能力市场同步] 执行能力市场同步' }),
+            msg({ kind: 'agent-text', id: 'a3', createdAt: 6, text: '能力市场零变更幂等通过。' }),
+        ];
+
+        expect(predictComposerInput(messages)).toEqual({
+            turnId: 'a1',
+            text: '把桌面端单期周报书架补齐副标题',
+            rule: 'inline',
+        });
+        expect(extractComposerPredictionContext(messages)?.turnId).toBe('a1');
+    });
+
+    it('never skips past an in-flight routine, an unanswered routine, or a suppressed risky human turn', () => {
+        // Running tool in the trailing routine blocks all predictions.
+        const runningRoutine = [
+            msg({ kind: 'user-text', id: 'u1', createdAt: 1, text: '看下效果' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 2, text: '已完成。\n<!-- yulor-next: 继续优化样式 -->' }),
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '定时同步', meta: { routineId: 'rt_1' } }),
+            msg({ kind: 'tool-call', id: 't1', createdAt: 4, tool: { name: 'Bash', state: 'running', input: {} }, children: [] }),
+        ];
+        expect(predictComposerInput(runningRoutine)).toBeNull();
+
+        // Unanswered routine turn blocks predictions until the reply arrives.
+        const unansweredRoutine = [
+            msg({ kind: 'user-text', id: 'u1', createdAt: 1, text: '看下效果' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 2, text: '已完成。\n<!-- yulor-next: 继续优化样式 -->' }),
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '定时同步', meta: { routineId: 'rt_1' } }),
+        ];
+        expect(predictComposerInput(unansweredRoutine)).toBeNull();
+
+        // Stops at the first human turn: never leaps past a suppressed risky human turn to an older safe human turn.
+        const riskyHumanThenRoutine = [
+            msg({ kind: 'user-text', id: 'u0', createdAt: 1, text: '先看一下' }),
+            msg({ kind: 'agent-text', id: 'a0', createdAt: 2, text: '看好了。\n<!-- yulor-next: 检查日志 -->' }),
+            msg({ kind: 'user-text', id: 'u1', createdAt: 3, text: '清理旧库' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 4, text: '要不要我现在清空生产库？' }),
+            msg({ kind: 'user-text', id: 'u2', createdAt: 5, text: '定时同步', meta: { routineId: 'rt_1' } }),
+            msg({ kind: 'agent-text', id: 'a2', createdAt: 6, text: '同步完成，零变更。' }),
+        ];
+        expect(predictComposerInput(riskyHumanThenRoutine)).toBeNull();
+        expect(extractComposerPredictionContext(riskyHumanThenRoutine)).toBeNull();
+    });
+
+    it('keeps failed-test routine alerts visible and suppresses Tier 3 LLM context on routine-only sessions', () => {
+        const failedRoutine = [
+            msg({ kind: 'user-text', id: 'u1', createdAt: 1, text: '看下效果' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 2, text: '已完成。\n<!-- yulor-next: 继续优化样式 -->' }),
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '每日巡检', meta: { routineId: 'rt_check' } }),
+            msg({ kind: 'tool-call', id: 't1', createdAt: 4, tool: { name: 'Bash', state: 'error', input: { command: 'npx vitest run' }, result: { exitCode: 1, stderr: '1 failed' } }, children: [] }),
+            msg({ kind: 'agent-text', id: 'a2', createdAt: 5, text: '巡检发现 1 项回归失败。' }),
+        ];
+        expect(predictComposerInput(failedRoutine)).toEqual({
+            turnId: 'a2',
+            text: '修复失败的测试，然后重新跑一遍',
+            rule: 'failed-tests',
+        });
+
+        const routineOnly = [
+            msg({ kind: 'user-text', id: 'u1', createdAt: 1, text: '[scheduled routine · daily sync]\nrun sync' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 2, text: '同步完成，零变更。' }),
+        ];
+        expect(predictComposerInput(routineOnly)).toBeNull();
+        expect(extractComposerPredictionContext(routineOnly)).toBeNull();
+    });
+
+    it('rejects echoed single-line reminder placeholder text', () => {
+        const echoed = [
+            msg({ kind: 'user-text', id: 'u1', createdAt: 1, text: '看下效果' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 2, text: '已完成。\n<!-- yulor-next: short user-voice next message -->' }),
+        ];
+        expect(predictComposerInput(echoed)).toBeNull();
+    });
+
+    it('never leaks an older human consent suggestion under a risky routine ask or interleaved risky reply', () => {
+        const humanConsent = [
+            msg({ kind: 'user-text', id: 'u1', createdAt: 1, text: '出个方案' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 2, text: '方案写好了。\n<!-- yulor-next: 好，开始吧 -->' }),
+        ];
+
+        for (const riskyReply of [
+            '巡检发现旧表还在。要不要我现在删除旧表？',
+            '要不要我现在清空生产库？',
+            '确认后我就部署到生产环境。',
+            'Shall I drop the old table?',
+            '下一步：\n1. 清空生产库',
+        ]) {
+            const messages = [
+                ...humanConsent,
+                msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '巡检任务', meta: { routineId: 'rt_risk' } }),
+                msg({ kind: 'agent-text', id: 'a2', createdAt: 4, text: riskyReply }),
+            ];
+            expect(predictComposerInput(messages), riskyReply).toBeNull();
+            expect(extractComposerPredictionContext(messages), riskyReply).toBeNull();
+        }
+
+        // Risky routine followed by a quiet routine must still stay null (never leap over the risky routine).
+        const riskyThenQuiet = [
+            ...humanConsent,
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '巡检任务', meta: { routineId: 'rt_risk' } }),
+            msg({ kind: 'agent-text', id: 'a2', createdAt: 4, text: '要不要我现在删除旧表？' }),
+            msg({ kind: 'user-text', id: 'u3', createdAt: 5, text: '同步任务', meta: { routineId: 'rt_sync' } }),
+            msg({ kind: 'agent-text', id: 'a3', createdAt: 6, text: '同步完成，0 失败，无异常。' }),
+        ];
+        expect(predictComposerInput(riskyThenQuiet)).toBeNull();
+        expect(extractComposerPredictionContext(riskyThenQuiet)).toBeNull();
+
+        // Interleaved queued routine: human's risky final reply arrives inside the routine segment before "同步完成".
+        const interleaved = [
+            msg({ kind: 'user-text', id: 'u1', createdAt: 1, text: '排查一下' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 2, text: '根因是旧缓存未失效，正在继续核查。' }),
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '定时同步', meta: { routineId: 'rt_sync' } }),
+            msg({ kind: 'agent-text', id: 'a2', createdAt: 4, text: '要不要我现在清空生产库？' }),
+            msg({ kind: 'agent-text', id: 'a3', createdAt: 5, text: '同步完成，零写入幂等通过。' }),
+        ];
+        expect(predictComposerInput(interleaved)).toBeNull();
+        expect(extractComposerPredictionContext(interleaved)).toBeNull();
+    });
+
+    it('keeps actionable routine questions, choices, root-cause findings, and failure reports on top while ignoring zero-error receipts', () => {
+        const humanTurn = [
+            msg({ kind: 'user-text', id: 'u1', createdAt: 1, text: '看下效果' }),
+            msg({ kind: 'agent-text', id: 'a1', createdAt: 2, text: '已完成。\n<!-- yulor-next: 继续优化样式 -->' }),
+        ];
+
+        // Safe routine offer stays on top.
+        const routineOffer = [
+            ...humanTurn,
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '巡检', meta: { routineId: 'rt_1' } }),
+            msg({ kind: 'agent-text', id: 'a2', createdAt: 4, text: '巡检完成，要不要我补一个索引说明？' }),
+        ];
+        expect(predictComposerInput(routineOffer)).toMatchObject({ turnId: 'a2', rule: 'offer' });
+
+        // Routine root-cause finding stays on top.
+        const routineCause = [
+            ...humanTurn,
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '巡检', meta: { routineId: 'rt_1' } }),
+            msg({ kind: 'agent-text', id: 'a2', createdAt: 4, text: '巡检发现缓存穿透，根因是缓存键缺少版本号。' }),
+        ];
+        expect(predictComposerInput(routineCause)).toMatchObject({ turnId: 'a2', rule: 'fix-cause' });
+
+        // Plain routine failure / multi-digit error alerts stop falling back to stale human suggestion.
+        for (const alertReply of [
+            '巡检失败：3 个容器未启动。',
+            '巡检完成：10 个失败。',
+            '共 20 项异常',
+            '30 次失败',
+            '发现 100 条错误',
+            '10 errors found in nightly check.',
+            '3 containers are down.',
+            '服务不可用，请尽快处理。',
+            '2 个失败 0 个成功',
+            '3 项失败 0 项成功。',
+            '巡检失败\n0 个容器在线',
+            '服务异常 0/3 节点存活',
+        ]) {
+            const routineAlert = [
+                ...humanTurn,
+                msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '巡检', meta: { routineId: 'rt_1' } }),
+                msg({ kind: 'agent-text', id: 'a2', createdAt: 4, text: alertReply }),
+            ];
+            expect(predictComposerInput(routineAlert), alertReply).toBeNull();
+        }
+
+        // Clean zero-error routine receipts (including reversed forms) still recover the human turn's suggestion.
+        for (const cleanReply of [
+            '每日同步完成，0 失败，无异常，blocked === 0，零写入幂等通过。',
+            '同步完成，0 个错误，0 failures，未出现异常，没有新增告警。',
+            '巡检完毕，失败 0，异常 0，失败 0 项，failed: 0。',
+        ]) {
+            const zeroErrorReceipt = [
+                ...humanTurn,
+                msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '蒸馏', meta: { routineId: 'rt_distill' } }),
+                msg({ kind: 'agent-text', id: 'a2', createdAt: 4, text: cleanReply }),
+            ];
+            expect(predictComposerInput(zeroErrorReceipt), cleanReply).toEqual({
+                turnId: 'a1',
+                text: '继续优化样式',
+                rule: 'inline',
+            });
+        }
+
+        // Quiet routine segment exceeding the reply inspection cap blocks conservatively rather than leaping past unseen text,
+        // while a long routine whose own final reply has failed tests / offer / inline tag still surfaces its own suggestion.
+        const overflowingQuietRoutine = [
+            ...humanTurn,
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '巡检', meta: { routineId: 'rt_1' } }),
+            ...Array.from({ length: 10 }, (_, idx) =>
+                msg({ kind: 'agent-text', id: `r_${idx}`, createdAt: 4 + idx, text: `进度 ${idx}` }),
+            ),
+        ];
+        expect(predictComposerInput(overflowingQuietRoutine)).toBeNull();
+
+        const overflowingOfferRoutine = [
+            ...humanTurn,
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '巡检', meta: { routineId: 'rt_1' } }),
+            ...Array.from({ length: 9 }, (_, idx) =>
+                msg({ kind: 'agent-text', id: `ro_${idx}`, createdAt: 4 + idx, text: `进度 ${idx}` }),
+            ),
+            msg({ kind: 'agent-text', id: 'ro_final', createdAt: 20, text: '巡检完成，要不要我补一份索引说明？' }),
+        ];
+        expect(predictComposerInput(overflowingOfferRoutine)).toMatchObject({ turnId: 'ro_final', rule: 'offer' });
+
+        const overflowingFailedRoutine = [
+            ...humanTurn,
+            msg({ kind: 'user-text', id: 'u2', createdAt: 3, text: '巡检', meta: { routineId: 'rt_1' } }),
+            msg({ kind: 'tool-call', id: 'tf_1', createdAt: 4, tool: { name: 'Bash', state: 'error', input: { command: 'npx vitest run' } }, children: [] }),
+            ...Array.from({ length: 10 }, (_, idx) =>
+                msg({ kind: 'agent-text', id: `rf_${idx}`, createdAt: 5 + idx, text: `进度 ${idx}` }),
+            ),
+        ];
+        expect(predictComposerInput(overflowingFailedRoutine)).toMatchObject({ turnId: 'rf_9', rule: 'failed-tests' });
+    });
+});

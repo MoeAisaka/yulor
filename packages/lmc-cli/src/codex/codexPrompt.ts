@@ -1,3 +1,8 @@
+import {
+    COMPOSER_PREDICTION_PROMPT_HEADER,
+    composerPredictionDisabledNotice,
+    composerPredictionTurnReminder,
+} from 'lmc-wire';
 import type { PermissionMode } from '@/api/types';
 import { CHANGE_TITLE_INSTRUCTION } from '@/gemini/constants';
 import { hashObject } from '@/utils/deterministicJson';
@@ -68,6 +73,38 @@ export function stripLmcSystemBlocks(text: string): string {
     ).trim();
 }
 
+/**
+ * Plans the optional `<happy-system>` prediction block for a Codex turn:
+ * - First-turn full `appendSystemPrompt` already carries the full rule block (no duplicate reminder).
+ * - Subsequent eligible interactive turns (or resumed older threads) get a compact single-line
+ *   reminder so compaction and long conversations never drop inline predictions.
+ * - Turning predictions off mid-session emits one concise disable override, then stays quiet.
+ */
+export function planCodexComposerPredictionBlock(input: {
+    appendSystemPrompt?: string;
+    includeAppendSystemPrompt: boolean;
+    eligible: boolean;
+    lastEnabled: boolean | null;
+}): { block?: string; nextLastEnabled: boolean | null } {
+    if (!input.eligible) {
+        return { nextLastEnabled: input.lastEnabled };
+    }
+    const hasHeader = Boolean(input.appendSystemPrompt?.includes(COMPOSER_PREDICTION_PROMPT_HEADER));
+    if (hasHeader) {
+        return {
+            block: input.includeAppendSystemPrompt ? undefined : composerPredictionTurnReminder(),
+            nextLastEnabled: true,
+        };
+    }
+    if (input.lastEnabled === true) {
+        return {
+            block: composerPredictionDisabledNotice(),
+            nextLastEnabled: false,
+        };
+    }
+    return { nextLastEnabled: false };
+}
+
 export function buildCodexTurnPrompt(opts: {
     message: string;
     mode: Pick<CodexEnhancedMode, 'appendSystemPrompt'>;
@@ -75,6 +112,7 @@ export function buildCodexTurnPrompt(opts: {
     includeTitleInstruction: boolean;
     includeFileDeliveryInstructions?: boolean;
     marketplaceCatalogPrompt?: string;
+    composerPredictionBlock?: string;
 }): string {
     const parts: string[] = [];
 
@@ -94,6 +132,10 @@ export function buildCodexTurnPrompt(opts: {
 
     if (opts.includeTitleInstruction) {
         parts.push(wrapHappySystem(CHANGE_TITLE_INSTRUCTION));
+    }
+
+    if (opts.composerPredictionBlock?.trim()) {
+        parts.push(wrapHappySystem(opts.composerPredictionBlock.trim()));
     }
 
     return parts.join('\n\n');

@@ -39,6 +39,13 @@ import { GeminiReasoningProcessor } from '@/gemini/utils/reasoningProcessor';
 import { GeminiDiffProcessor } from '@/gemini/utils/diffProcessor';
 import type { GeminiMode, CodexMessagePayload } from '@/gemini/types';
 import type { PermissionMode } from '@/api/types';
+import {
+  COMPOSER_PREDICTION_PROMPT_HEADER,
+  composerPredictionDisabledNotice,
+  composerPredictionTurnReminder,
+} from 'lmc-wire';
+import { deriveRoutineCoalesceKey } from '@/modules/yulor/routines';
+import { shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
 import { GEMINI_MODEL_ENV, DEFAULT_GEMINI_MODEL, CHANGE_TITLE_INSTRUCTION } from '@/gemini/constants';
 import {
   readGeminiLocalConfig,
@@ -266,26 +273,17 @@ export async function runGemini(opts: {
       // If message.meta.model is undefined, keep currentModel
     }
 
-    // Build the full prompt with appendSystemPrompt if provided
-    // Only include system prompt for the first message to avoid forcing tool usage on every message
     const originalUserMessage = message.content.text;
-    let fullPrompt = originalUserMessage;
-    if (isFirstMessage && message.meta?.appendSystemPrompt) {
-      // Prepend system prompt to user message only for first message
-      // Also add change_title instruction (like Codex does)
-      // Use EXACT same format as Codex: add instruction AFTER user message
-      // This matches Codex's approach exactly - instruction comes after user message
-      // Codex format: system prompt + user message + change_title instruction
-      fullPrompt = message.meta.appendSystemPrompt + '\n\n' + originalUserMessage + '\n\n' + CHANGE_TITLE_INSTRUCTION;
-      isFirstMessage = false;
-    }
+    const isRoutineTurn = Boolean(deriveRoutineCoalesceKey(message.meta, originalUserMessage));
 
     const mode: GeminiMode = {
       permissionMode: messagePermissionMode || 'default',
       model: messageModel,
       originalUserMessage, // Store original message separately
+      ...(message.meta?.appendSystemPrompt ? { appendSystemPrompt: message.meta.appendSystemPrompt } : {}),
+      ...(isRoutineTurn ? { isRoutineTurn: true } : {}),
     };
-    messageQueue.push(fullPrompt, mode);
+    messageQueue.push(originalUserMessage, mode);
     
     // Record user message in conversation history for context preservation
     conversationHistory.addUserMessage(originalUserMessage);
@@ -299,6 +297,8 @@ export async function runGemini(opts: {
 
   // Track if this is the first message to include system prompt only once
   let isFirstMessage = true;
+  let titleInstructionSent = false;
+  let lastComposerPredictionEnabled: boolean | null = null;
 
   const sendReady = () => {
     session.sendSessionEvent({ type: 'ready' });
@@ -953,6 +953,8 @@ export async function runGemini(opts: {
         // Reset permission handler and reasoning processor on mode change (like Codex)
         permissionHandler.reset();
         reasoningProcessor.abort();
+        isFirstMessage = true;
+        lastComposerPredictionEnabled = null;
         
         // Dispose old backend and create new one with new model
         if (geminiBackend) {
@@ -1068,19 +1070,48 @@ export async function runGemini(opts: {
         hadToolCallInTurn = false;
         taskStartedSent = false; // Reset so new turn can send task_started
         
+        // Assemble system prompt / prediction reminder at send time so aborted/queued messages never
+        // corrupt tracker state or duplicate reminders when multiple queued messages are joined.
+        const isSlashCommand = message.message.trimStart().startsWith('/');
+        const isRoutineTurn = message.mode?.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, message.message));
+        const predictionEligible = !isSlashCommand
+          && !isRoutineTurn
+          && session.getMetadata()?.orchestration?.role !== 'worker';
+        const appendPrompt = message.mode?.appendSystemPrompt?.trim() || undefined;
+        const hasPredictionHeader = Boolean(appendPrompt?.includes(COMPOSER_PREDICTION_PROMPT_HEADER));
+        let promptToSend = message.message;
+        let markFirstMessageSent = false;
+        let markTitleInstructionSent = false;
+        let nextComposerPredictionEnabled: boolean | null = lastComposerPredictionEnabled;
+        if (isFirstMessage && appendPrompt && !isSlashCommand && !isRoutineTurn) {
+          const shouldAttachTitle = !titleInstructionSent && shouldAutoTitleSession(session.getMetadata());
+          promptToSend = shouldAttachTitle
+            ? appendPrompt + '\n\n' + message.message + '\n\n' + CHANGE_TITLE_INSTRUCTION
+            : appendPrompt + '\n\n' + message.message;
+          markFirstMessageSent = true;
+          markTitleInstructionSent = shouldAttachTitle;
+          if (predictionEligible) {
+            nextComposerPredictionEnabled = hasPredictionHeader;
+          }
+        } else if (predictionEligible) {
+          if (hasPredictionHeader) {
+            promptToSend = message.message + '\n\n' + composerPredictionTurnReminder();
+            nextComposerPredictionEnabled = true;
+          } else if (lastComposerPredictionEnabled === true) {
+            promptToSend = message.message + '\n\n' + composerPredictionDisabledNotice();
+            nextComposerPredictionEnabled = false;
+          }
+        }
+
         // Track if this prompt contains change_title instruction
         // If so, don't send task_complete until change_title is completed
-        pendingChangeTitle = message.message.includes('change_title') || 
-                             message.message.includes('happy__change_title');
+        pendingChangeTitle = promptToSend.includes('change_title') ||
+                             promptToSend.includes('happy__change_title');
         changeTitleCompleted = false;
-        
+
         if (!geminiBackend || !acpSessionId) {
           throw new Error('Gemini backend or session not initialized');
         }
-        
-        // The prompt already includes system prompt and change_title instruction (added in onUserMessage handler)
-        // This is done in the message queue, so message.message already contains everything
-        let promptToSend = message.message;
         
         // Inject conversation history context if model was just changed
         if (injectHistoryContext && conversationHistory.hasHistory()) {
@@ -1102,6 +1133,13 @@ export async function runGemini(opts: {
           try {
             await geminiBackend.sendPrompt(acpSessionId, promptToSend);
             logger.debug('[gemini] Prompt sent successfully');
+            if (markFirstMessageSent) {
+              isFirstMessage = false;
+            }
+            if (markTitleInstructionSent) {
+              titleInstructionSent = true;
+            }
+            lastComposerPredictionEnabled = nextComposerPredictionEnabled;
             
             // Wait for Gemini to finish responding (all chunks received + final idle)
             // This ensures we don't send task_complete until response is truly done

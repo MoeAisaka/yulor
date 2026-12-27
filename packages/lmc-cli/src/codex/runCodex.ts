@@ -85,10 +85,14 @@ import { prepareCodexImageInputItems } from './utils/imageInput';
 import { steerCodexPrompt } from './steerPrompt';
 import { createSerialAsyncHandler } from './utils/serialAsyncHandler';
 import { buildCodexThreadBackfillEnvelopes } from './utils/threadImageBackfill';
-import { threadHasLmcSystemBlock } from './utils/threadHasLmcSystem';
+import {
+    threadHasAppendedSystemPrompt,
+    threadHasComposerPredictionRule,
+} from './utils/threadHasLmcSystem';
 import {
     buildCodexTurnPrompt,
     hashCodexEnhancedMode,
+    planCodexComposerPredictionBlock,
     type CodexEnhancedMode,
 } from './codexPrompt';
 import { discoverCodexSkillCommands } from './codexSkills';
@@ -1890,6 +1894,7 @@ export async function runCodex(opts: {
     let threadToolsKey = JSON.stringify(mcpServersForRole().happy.tools);
     let first = true;
     let appendSystemPromptInjected = false;
+    let lastComposerPredictionEnabled: boolean | null = null;
     // Resume can contain the old LMC scaffold without the file delivery policy.
     // Inject it once per running thread, independently of browser options text.
     let fileDeliveryInstructionsInjected = false;
@@ -2007,9 +2012,10 @@ export async function runCodex(opts: {
                     threadId: effectiveResumeThreadId,
                     includeTurns: true,
                 });
-                appendSystemPromptInjected = threadHasLmcSystemBlock(thread);
+                appendSystemPromptInjected = threadHasAppendedSystemPrompt(thread);
+                lastComposerPredictionEnabled = threadHasComposerPredictionRule(thread);
                 if (!appendSystemPromptInjected) {
-                    logger.debug('[codex]: resumed thread carries no happy-system block; will inject on the next turn');
+                    logger.debug('[codex]: resumed thread carries no appended system prompt block; will inject on the next turn');
                 }
             } catch (error) {
                 // Reading the thread is a check, not a requirement. If it fails,
@@ -2017,6 +2023,7 @@ export async function runCodex(opts: {
                 // duplicate costs nothing, while skipping loses chips entirely.
                 logger.debug('[codex]: could not read resumed thread, will inject instructions:', error);
                 appendSystemPromptInjected = false;
+                lastComposerPredictionEnabled = null;
                 fileDeliveryInstructionsInjected = false;
                 marketplaceCatalogInjected = false;
                 boundLanWorkspaceTracker.reset();
@@ -2221,6 +2228,7 @@ export async function runCodex(opts: {
                 reasoningProcessor.abort();
                 diffProcessor.reset();
                 appendSystemPromptInjected = false;
+                lastComposerPredictionEnabled = null;
                 fileDeliveryInstructionsInjected = false;
                 marketplaceCatalogInjected = false;
                 boundLanWorkspaceTracker.reset();
@@ -2315,9 +2323,6 @@ export async function runCodex(opts: {
 
                 const automaticGoalText = message.message;
                 const automaticGoalPermissionMode = message.mode.permissionMode;
-                const includeAppendSystemPrompt = Boolean(
-                    message.mode.appendSystemPrompt && !appendSystemPromptInjected,
-                );
                 const savedFiles = await saveAttachmentsToInbox(message.attachments ?? [], { projectPath: process.cwd(), sessionId: session.sessionId });
                 if (savedFiles.length > 0) message = { ...message, message: message.message + formatInboxNote(savedFiles) };
                 const imageInputs = await prepareCodexImageInputItems(message.attachments, {
@@ -2338,6 +2343,22 @@ export async function runCodex(opts: {
                     continue;
                 }
                 const isSlashCommand = message.message.trimStart().startsWith('/');
+                const isRoutineTurn = message.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, message.message));
+                const includeAppendSystemPrompt = Boolean(
+                    !isSlashCommand && !isRoutineTurn && message.mode.appendSystemPrompt && !appendSystemPromptInjected,
+                );
+                const predictionPlan = planCodexComposerPredictionBlock({
+                    appendSystemPrompt: message.mode.appendSystemPrompt,
+                    includeAppendSystemPrompt,
+                    eligible: !isSlashCommand
+                        && !isRoutineTurn
+                        && marketplaceBundle?.groupSafeOnly !== true
+                        && !isQuickAskSession
+                        && !liveMissionRuntime
+                        && dynamicMission?.isMissionGateActiveForCurrentTurn() !== true
+                        && session.getMetadata()?.orchestration?.role !== 'worker',
+                    lastEnabled: lastComposerPredictionEnabled,
+                });
                 const shouldInjectInitialCatalog = Boolean(!isSlashCommand && !marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
                 const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(session.getMetadata()?.boundLanWorkspace, {
                     allowPromptNotice: !isSlashCommand,
@@ -2350,7 +2371,7 @@ export async function runCodex(opts: {
                         }) ?? Promise.resolve(null)),
                     peerSessionTracker.consumeTurnNotice({
                         allowPromptNotice: !isSlashCommand,
-                        isRoutineTurn: message.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, message.message)),
+                        isRoutineTurn,
                         enabled: currentPeerAwareness,
                         metadata: session.getMetadata(),
                         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
@@ -2372,6 +2393,7 @@ export async function runCodex(opts: {
                     }),
                     includeFileDeliveryInstructions: !fileDeliveryInstructionsInjected,
                     marketplaceCatalogPrompt: combinedPromptParts.length > 0 ? combinedPromptParts.join('\n\n') : undefined,
+                    composerPredictionBlock: predictionPlan.block,
                 });
 
                 const effectiveTurnModel = reconciledImplicitDefault && message.mode.model === initialModel
@@ -2417,6 +2439,7 @@ export async function runCodex(opts: {
                 if (includeAppendSystemPrompt) {
                     appendSystemPromptInjected = true;
                 }
+                lastComposerPredictionEnabled = predictionPlan.nextLastEnabled;
 
                 if (result.aborted) {
                     // Turn was aborted (user abort or permission cancel).

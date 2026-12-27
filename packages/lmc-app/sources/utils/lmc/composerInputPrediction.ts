@@ -157,7 +157,7 @@ export function hasRiskyProposal(text: string): boolean {
 
 const ASSISTANT_VOICE = /^(?:(?:好的|没问题|当然|明白)[，,]?\s*我(?:来|马上|立刻|现在|可以|先)(?:继续|再|直接)?(?:帮你|为您|给你|处理|继续)|我可以(?:继续|先|直接|马上|再)?(?:帮你|为您|给你|提供)|需要我[^？?]{0,30}吗|要不要我|是否需要我|如果您?(?:还有|需要)|请问(?:您|你)?还有|Sure,\s*I(?:'ll| can| will)|Would you like me to|Do you want me to|Shall I\b|I(?:'ll| will| can)(?: now| go ahead and)? (?:help|add|update|fix|run|continue|start|create|implement|make)\b|Here(?:'s| is)|As an AI\b|Let me know if you)/i;
 
-const PLACEHOLDER_OR_HTML = /(?:one short likely next message|user's first-person voice|yulor-next|<\/?[a-z][a-z0-9-]*[\s/>])/i;
+const PLACEHOLDER_OR_HTML = /(?:one short likely next message|short user-voice next message|user's first-person voice|yulor-next|<\/?[a-z][a-z0-9-]*[\s/>])/i;
 
 function sanitizeInlinePrediction(raw: string | null | undefined, zh: boolean): string | null {
     if (typeof raw !== 'string') return null;
@@ -496,20 +496,48 @@ function unverifiedDeployPrompt(text: string, replyZh: boolean, zh: boolean): st
     return zh ? '帮我核验一下线上实际效果' : 'Verify the live result';
 }
 
+const MAX_SKIPPED_ROUTINE_TURNS = 10;
+const MAX_ROUTINE_REPLIES_INSPECTED = 8;
+const ROUTINE_DISPLAY_HEADER_RE = /^\[(?:定时巡检|Scheduled Routine)\s*·\s*[^\]]+\]/;
+const ROUTINE_MAIL_HEADER_RE = /^\[scheduled routine\s*·\s*[^\]]+\]/;
+const ROUTINE_CLEAN_ZERO_RE = /(?:(?<![\d.])(?:0|零)\s*(?:(?:个|项|条|处|次)\s*)?(?:失败|报错|异常|错误|告警|故障|阻断|blocked)|(?:失败|报错|异常|错误|告警|故障|阻断)[ \t]*(?:(?:===|=|:|：)[ \t]*)?0(?![\d./])(?=[ \t]*(?:(?:个|项|条|处|次)[ \t]*)?(?:[，,。；;、|)）\n]|$))|(?:无|未发现|未出现|没有新增|没有|并未|暂未|零)\s*(?:发现|出现|新增)?(?:任何)?(?:异常|报错|错误|失败|告警|故障|根因|问题)|\b(?:0|zero|no)\s+(?:failed|failures?|errors?|exceptions?|alerts?|incidents?|issues?|problems?)\b|\b(?:blocked|failed|failures?|errors?|exceptions?|alerts?|incidents?)[ \t]*(?:(?:===|=|:)[ \t]*)?0(?![\d./])(?=[ \t]*(?:[，,。.;；、|)）\n]|$)))/gi;
+const ROUTINE_ALERT_OR_FINDING_RE = /(?:根因|根本原因|原因是|问题出在|失败|报错|错误|异常|告警|中断|超时|未启动|故障|崩溃|宕机|不可用|不可达|挂了|拒绝|过期|尽快处理|\b(?:root cause|caused by|failed|failures?|errors?|exceptions?|alerts?|incidents?|unhealthy|crashed|timeout|timed out|down|unavailable|refused)\b)/i;
+
+function isRoutineUserMessage(message: Extract<Message, { kind: 'user-text' }>): boolean {
+    if (typeof message.meta?.routineId === 'string' && message.meta.routineId.trim().length > 0) {
+        return true;
+    }
+    const display = (message.displayText ?? message.meta?.displayText ?? '').trimStart();
+    if (display && ROUTINE_DISPLAY_HEADER_RE.test(display)) return true;
+    const raw = message.text.trimStart();
+    return Boolean(raw && ROUTINE_MAIL_HEADER_RE.test(raw));
+}
+
 interface ResolvedFinishedTurn {
     newestFirst: readonly Message[];
     reply: Extract<Message, { kind: 'agent-text' }>;
     asked: string | null;
     tools: ToolCallMessage[];
+    isRoutine: boolean;
 }
 
-function resolveFinishedTurn(messages: readonly Message[]): ResolvedFinishedTurn | null {
-    if (messages.length === 0) return null;
-    const newestFirst = messages[0].createdAt >= messages[messages.length - 1].createdAt ? messages : [...messages].reverse();
+interface ParsedFinishedTurn extends ResolvedFinishedTurn {
+    replies: string[];
+    repliesTruncated: boolean;
+    nextStartIdx: number;
+}
+
+function parseFinishedTurnAt(newestFirst: readonly Message[], startIdx: number): ParsedFinishedTurn | null {
     const turn: Message[] = [];
-    let asked: string | null = null;
-    for (const message of newestFirst) {
-        if (message.kind === 'user-text') { asked = message.displayText ?? message.text; break; }
+    let userMsg: Extract<Message, { kind: 'user-text' }> | null = null;
+    let nextStartIdx = newestFirst.length;
+    for (let i = startIdx; i < newestFirst.length; i += 1) {
+        const message = newestFirst[i];
+        if (message.kind === 'user-text') {
+            userMsg = message;
+            nextStartIdx = i + 1;
+            break;
+        }
         if (message.kind === 'agent-event' || (message.kind === 'agent-text' && (message.isThinking || !message.text.trim()))) continue;
         turn.push(message);
     }
@@ -530,7 +558,87 @@ function resolveFinishedTurn(messages: readonly Message[]): ResolvedFinishedTurn
         return null;
     }
     if (!reply) return null;
-    return { newestFirst, reply, asked, tools };
+    const replies: string[] = [];
+    let repliesTruncated = false;
+    for (const item of turn) {
+        if (item.kind === 'agent-text') {
+            if (replies.length >= MAX_ROUTINE_REPLIES_INSPECTED) {
+                repliesTruncated = true;
+                break;
+            }
+            replies.push(item.text);
+        }
+    }
+    return {
+        newestFirst,
+        reply,
+        replies,
+        repliesTruncated,
+        asked: userMsg ? (userMsg.displayText ?? userMsg.text) : null,
+        tools,
+        isRoutine: userMsg ? isRoutineUserMessage(userMsg) : false,
+        nextStartIdx,
+    };
+}
+
+/**
+ * Inspects a completed routine turn to decide whether it requires user attention (so we must NOT
+ * skip past it to an older human turn). Returns:
+ * - `'block'` when an interleaved earlier reply inside the segment contains a risky closing/list
+ *   (or the segment exceeded the bounded reply inspection cap), so NO suggestion may show.
+ * - `'keep'` when the routine itself has an inline tag, failed tests, a risky closing/list, an
+ *   offer/question/choice, or an alert/failure/root-cause finding (so the routine stays on top).
+ * - `'quiet'` when it is a clean routine status receipt that may safely defer to the prior human turn.
+ */
+function classifyRoutineTurn(turn: ParsedFinishedTurn): 'block' | 'keep' | 'quiet' {
+    let keep = toolSignals(turn.tools).tests === 'failed';
+    for (let i = 0; i < turn.replies.length; i += 1) {
+        const raw = turn.replies[i];
+        const stripped = stripInlineComposerPrediction(raw);
+        const text = plain(stripPemLinear(stripped));
+        const hasRisk = hasRiskyClosing(text) || listItems(text).some((item) => RISKY.test(item.label));
+        if (hasRisk) {
+            // An earlier interleaved reply carrying a destructive/release ask must block all suggestions
+            // even if the newest message in the segment is a benign "sync ok" line.
+            if (i > 0) return 'block';
+            keep = true;
+            continue;
+        }
+        if (keep) continue;
+        if (
+            extractInlineComposerPrediction(raw)
+            || CLAUSE_PROPOSAL_OR_QUESTION_RE.test(closingTail(text))
+            || ROUTINE_ALERT_OR_FINDING_RE.test(text.replace(ROUTINE_CLEAN_ZERO_RE, ' '))
+        ) {
+            keep = true;
+        }
+    }
+    if (keep) return 'keep';
+    return turn.repliesTruncated ? 'block' : 'quiet';
+}
+
+function resolveFinishedTurn(messages: readonly Message[]): ResolvedFinishedTurn | null {
+    if (messages.length === 0) return null;
+    const newestFirst = messages[0].createdAt >= messages[messages.length - 1].createdAt ? messages : [...messages].reverse();
+    const latest = parseFinishedTurnAt(newestFirst, 0);
+    if (!latest) return null;
+    if (!latest.isRoutine) return latest;
+
+    const latestKind = classifyRoutineTurn(latest);
+    if (latestKind === 'block') return null;
+    if (latestKind === 'keep') return latest;
+
+    let cursor = latest.nextStartIdx;
+    for (let skipped = 0; skipped < MAX_SKIPPED_ROUTINE_TURNS && cursor < newestFirst.length; skipped += 1) {
+        const prev = parseFinishedTurnAt(newestFirst, cursor);
+        if (!prev) break;
+        if (!prev.isRoutine) return prev;
+        const prevKind = classifyRoutineTurn(prev);
+        if (prevKind === 'block') return null;
+        if (prevKind === 'keep') return prev;
+        cursor = prev.nextStartIdx;
+    }
+    return latest;
 }
 
 const PROPOSED_ACTION_LIST_HEADING_RE = /(?:^[ \t]*(?:#{1,4}[ \t]*)?(?:建议的?)?(?:下一步|后续(?:步骤|工作|建议|计划)?|待办|剩余(?:工作|事项)?)(?:建议|计划|可以|可做|事项)?[^\n]{0,12}[：:]?[ \t]*$|^[ \t]*(?:#{1,4}[ \t]*)?[^\n。]{0,16}(?:实施|执行|实现|改造|迁移|开发)?(?:方案|计划|步骤(?!记录|日志|结果))[^\n。]{0,10}[：:]?[ \t]*$|^[ \t]*(?:#{1,4}[ \t]*)?(?:suggested |recommended |possible )?(?:next steps?|follow[- ]?ups?|remaining(?: work)?|to ?dos?|what's next)\b[^\n]{0,20}:?[ \t]*$|^[ \t]*(?:#{1,4}[ \t]*)?[^\n.]{0,24}\b(?:plan|approach|steps)\b[^\n.]{0,16}:?[ \t]*$)/im;
@@ -551,7 +659,7 @@ function hasRiskyProposedActionList(text: string): boolean {
 /** Extracts compact recent context for the optional server-side LLM predictor when a turn has cleanly finished. */
 export function extractComposerPredictionContext(messages: readonly Message[]): ComposerPredictionContext | null {
     const resolved = resolveFinishedTurn(messages);
-    if (!resolved) return null;
+    if (!resolved || resolved.isRoutine) return null;
     const { newestFirst, reply, asked, tools } = resolved;
     const replyPlain = plain(stripPemLinear(stripInlineComposerPrediction(reply.text)));
     // Never forward a turn whose closing ask or listed options involve a destructive/production-risk term.

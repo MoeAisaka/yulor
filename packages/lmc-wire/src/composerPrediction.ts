@@ -32,13 +32,22 @@ export function composerPredictionPrompt(enabled: boolean): string {
     if (!enabled) return '';
     return [
         COMPOSER_PREDICTION_PROMPT_HEADER,
-        'When your reply naturally invites a likely next message from the user (and agreeing would NOT trigger a destructive, irreversible, or production-release action), append one hidden HTML comment on its own final line at the very end of your reply:',
+        'At the very end of every normal interactive reply (including explanations, diagnostics, status summaries, reports, completed work, questions, choices, and plans), append one hidden HTML comment on its own final line:',
         '<!-- yulor-next: one short likely next message in the user\'s first-person voice -->',
         'Rules:',
-        '- Write strictly from the user\'s perspective, matching their language and conversational tone (<= 40 Chinese chars or <= 85 English chars, single line, no quotes, no markdown).',
-        '- Omit the comment completely if no follow-up is needed (greetings, thanks, closed facts) or if the reply asks to delete, wipe, overwrite, reset, force-push, roll back, or deploy to production.',
+        '- Default to emitting it so the user gets a useful one-tap follow-up or next step in their own first-person voice, matching their language and tone (<= 40 Chinese chars or <= 85 English chars, single line, no quotes, no markdown).',
+        '- Omit the comment ONLY when the reply is a bare greeting/thanks/goodbye with nothing actionable, OR when agreeing would trigger a destructive, irreversible, or production-release action (delete, wipe, overwrite, reset, force-push, roll back, or deploy to production).',
         '- Never mention or explain this comment in your reply.',
     ].join('\n');
+}
+
+/**
+ * Compact single-line reminder appended to follow-up interactive turns in stateful CLIs
+ * (Antigravity, Codex, Gemini) so context compaction, backend restarts, and long conversations
+ * never drop the inline prediction rule while leaving earlier prefix caches completely intact.
+ */
+export function composerPredictionTurnReminder(): string {
+    return `${COMPOSER_PREDICTION_PROMPT_HEADER}: end with one final line <!-- ${COMPOSER_PREDICTION_TAG}: short user-voice next message --> (<=40 ZH / <=85 EN chars, no quotes/markdown; omit only for bare greetings or destructive/prod-release asks; never mention).`;
 }
 
 /**

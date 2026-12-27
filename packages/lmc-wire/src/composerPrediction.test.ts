@@ -3,16 +3,26 @@ import {
     COMPOSER_PREDICTION_PROMPT_HEADER,
     composerPredictionDisabledNotice,
     composerPredictionPrompt,
+    composerPredictionTurnReminder,
     extractInlineComposerPrediction,
     stripInlineComposerPrediction,
 } from './composerPrediction';
 
 describe('composerPrediction wire protocol', () => {
-    it('builds prompt only when enabled and produces a concise disable override', () => {
+    it('builds default-on prompt, single-line turn reminder, and concise disable override', () => {
         expect(composerPredictionPrompt(false)).toBe('');
         const prompt = composerPredictionPrompt(true);
         expect(prompt).toContain(COMPOSER_PREDICTION_PROMPT_HEADER);
         expect(prompt).toContain('<!-- yulor-next:');
+        expect(prompt).toContain('Default to emitting it');
+
+        const reminder = composerPredictionTurnReminder();
+        expect(reminder).toContain(COMPOSER_PREDICTION_PROMPT_HEADER);
+        expect(reminder).toContain('<!-- yulor-next:');
+        expect(reminder).not.toContain('\n');
+        expect(reminder).not.toContain('`');
+        expect(reminder.length).toBeLessThan(260);
+
         expect(composerPredictionDisabledNotice()).toContain('Disabled');
     });
 

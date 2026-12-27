@@ -1,6 +1,7 @@
 import {
     COMPOSER_PREDICTION_PROMPT_HEADER,
     composerPredictionDisabledNotice,
+    composerPredictionTurnReminder,
     type EngineModelCatalog,
 } from 'lmc-wire';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
@@ -43,8 +44,11 @@ export function createAgyTurnQueue() {
 
 /**
  * Cache-safe per-session tracker for client `meta.appendSystemPrompt` blocks in Antigravity:
- * injects once per distinct prompt value (only committing after delivery succeeds) and emits a
- * compact disable override if the user switches off inline composer predictions mid-session.
+ * - Injects the full `appendSystemPrompt` once per distinct value (committing only after delivery).
+ * - On subsequent eligible human turns with inline prediction still enabled, emits only a compact
+ *   single-line reminder inside the new turn's system header so context compaction and long threads
+ *   never lose the rule while leaving earlier prefix caches untouched.
+ * - Emits a concise disable override once if the user switches off predictions mid-session.
  */
 export function createAgyAppendSystemPromptTracker() {
     let lastInjected: string | null = null;
@@ -52,7 +56,12 @@ export function createAgyAppendSystemPromptTracker() {
         plan(input: { appendSystemPrompt?: string; eligible: boolean }): { block: string; nextState: string | null } | null {
             if (!input.eligible) return null;
             const next = input.appendSystemPrompt?.trim() || null;
-            if (next === lastInjected) return null;
+            if (next === lastInjected) {
+                if (next?.includes(COMPOSER_PREDICTION_PROMPT_HEADER)) {
+                    return { block: composerPredictionTurnReminder(), nextState: lastInjected };
+                }
+                return null;
+            }
             if (next) {
                 const hadPrediction = Boolean(lastInjected?.includes(COMPOSER_PREDICTION_PROMPT_HEADER));
                 const hasPrediction = next.includes(COMPOSER_PREDICTION_PROMPT_HEADER);

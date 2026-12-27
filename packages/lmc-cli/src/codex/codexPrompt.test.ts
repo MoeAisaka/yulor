@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import {
+    composerPredictionDisabledNotice,
+    composerPredictionPrompt,
+    composerPredictionTurnReminder,
+} from 'lmc-wire';
 
 import { CHANGE_TITLE_INSTRUCTION } from '@/gemini/constants';
 import { FILE_DELIVERY_INSTRUCTIONS } from '@/modules/common/fileDelivery';
 import {
     buildCodexTurnPrompt,
     hashCodexEnhancedMode,
+    planCodexComposerPredictionBlock,
     stripLmcSystemBlocks,
     type CodexEnhancedMode,
 } from './codexPrompt';
@@ -66,6 +72,70 @@ describe('buildCodexTurnPrompt', () => {
         });
 
         expect(prompt).toBe(`${wrapped(APPEND)}\n\n${wrapped(FILE_DELIVERY_INSTRUCTIONS)}\n\nstart fresh`);
+    });
+
+    it('appends wrapped per-turn composer prediction reminder and strips it cleanly on backfill', () => {
+        const reminder = composerPredictionTurnReminder();
+        const prompt = buildCodexTurnPrompt({
+            message: 'check status',
+            mode: { appendSystemPrompt: `${APPEND}\n\n${composerPredictionPrompt(true)}` },
+            includeAppendSystemPrompt: false,
+            includeTitleInstruction: false,
+            composerPredictionBlock: reminder,
+        });
+
+        expect(prompt).toBe(`check status\n\n${wrapped(reminder)}`);
+        expect(stripLmcSystemBlocks(prompt)).toBe('check status');
+    });
+});
+
+describe('planCodexComposerPredictionBlock', () => {
+    const withPred = `${APPEND}\n\n${composerPredictionPrompt(true)}`;
+
+    it('avoids duplicate reminder on first turn, emits compact reminder on follow-ups, and respects disable/ineligible turns', () => {
+        // First turn already injects full appendSystemPrompt -> no extra reminder block.
+        const first = planCodexComposerPredictionBlock({
+            appendSystemPrompt: withPred,
+            includeAppendSystemPrompt: true,
+            eligible: true,
+            lastEnabled: null,
+        });
+        expect(first).toEqual({ block: undefined, nextLastEnabled: true });
+
+        // Follow-up human turn (or resumed legacy thread) receives the 1-line tail reminder.
+        const followUp = planCodexComposerPredictionBlock({
+            appendSystemPrompt: withPred,
+            includeAppendSystemPrompt: false,
+            eligible: true,
+            lastEnabled: first.nextLastEnabled,
+        });
+        expect(followUp).toEqual({ block: composerPredictionTurnReminder(), nextLastEnabled: true });
+
+        // Routine / slash / worker / group / quick-ask turns stay quiet and preserve state.
+        const routine = planCodexComposerPredictionBlock({
+            appendSystemPrompt: withPred,
+            includeAppendSystemPrompt: false,
+            eligible: false,
+            lastEnabled: followUp.nextLastEnabled,
+        });
+        expect(routine).toEqual({ nextLastEnabled: true });
+
+        // Disabling mid-session emits one disable override, then stays quiet.
+        const disabled = planCodexComposerPredictionBlock({
+            appendSystemPrompt: APPEND,
+            includeAppendSystemPrompt: false,
+            eligible: true,
+            lastEnabled: routine.nextLastEnabled,
+        });
+        expect(disabled).toEqual({ block: composerPredictionDisabledNotice(), nextLastEnabled: false });
+
+        const afterDisabled = planCodexComposerPredictionBlock({
+            appendSystemPrompt: APPEND,
+            includeAppendSystemPrompt: false,
+            eligible: true,
+            lastEnabled: disabled.nextLastEnabled,
+        });
+        expect(afterDisabled).toEqual({ nextLastEnabled: false });
     });
 });
 
