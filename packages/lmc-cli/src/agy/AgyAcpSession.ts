@@ -3606,19 +3606,33 @@ export class AgyAcpSession {
         this.autonomousSkipPartialFirstLine = false;
       }
       while (this.autonomousTranscriptOffset < totalSize) {
-        const toRead = Math.min(
-          totalSize - this.autonomousTranscriptOffset,
-          Math.max(AUTONOMOUS_TRANSCRIPT_READ_CHUNK_BYTES, 512 * 1024),
-        );
-        const buf = Buffer.allocUnsafe(toRead);
-        const bytesRead = readSync(fd, buf, 0, toRead, this.autonomousTranscriptOffset);
+        const remaining = totalSize - this.autonomousTranscriptOffset;
+        let chunkLimit = Math.max(AUTONOMOUS_TRANSCRIPT_READ_CHUNK_BYTES, 512 * 1024);
+        let bytesRead = 0;
+        let slice = Buffer.alloc(0);
+        let lastNl = -1;
+        while (true) {
+          const toRead = Math.min(remaining, chunkLimit);
+          const buf = Buffer.allocUnsafe(toRead);
+          bytesRead = readSync(fd, buf, 0, toRead, this.autonomousTranscriptOffset);
+          if (bytesRead <= 0) break;
+          slice = buf.subarray(0, bytesRead);
+          lastNl = slice.lastIndexOf(0x0a);
+          if (lastNl >= 0) break;
+          // If more bytes exist beyond our current chunk, expand up to MAX_ACP_LINE_BYTES
+          // so a single long line (>512 KiB) never permanently stalls transcript tailing.
+          if (bytesRead < remaining && chunkLimit < MAX_ACP_LINE_BYTES) {
+            chunkLimit = Math.min(MAX_ACP_LINE_BYTES, chunkLimit * 2);
+            continue;
+          }
+          break;
+        }
         if (bytesRead <= 0) break;
-        const slice = buf.subarray(0, bytesRead);
-        const lastNl = slice.lastIndexOf(0x0a);
         if (lastNl < 0) {
           if (bytesRead >= MAX_ACP_LINE_BYTES) {
             this.autonomousTranscriptOffset += bytesRead;
             this.autonomousSkipPartialFirstLine = true;
+            continue;
           }
           break;
         }
@@ -3638,7 +3652,7 @@ export class AgyAcpSession {
           if (!line || !line.startsWith('{')) continue;
           this.processAutonomousTranscriptLine(line);
         }
-        if (lastNl + 1 < bytesRead) {
+        if (lastNl + 1 < bytesRead && bytesRead === remaining) {
           // Remaining bytes after `lastNl` belong to an incomplete trailing line at EOF.
           break;
         }
@@ -3844,19 +3858,31 @@ export class AgyAcpSession {
         turn.errorWatchSkipPartialFirstLine = false;
       }
       while (turn.errorWatchOffset < totalSize) {
-        const toRead = Math.min(
-          totalSize - turn.errorWatchOffset,
-          Math.max(AUTONOMOUS_TRANSCRIPT_READ_CHUNK_BYTES, 256 * 1024),
-        );
-        const buf = Buffer.allocUnsafe(toRead);
-        const bytesRead = readSync(fd, buf, 0, toRead, turn.errorWatchOffset);
+        const remaining = totalSize - turn.errorWatchOffset;
+        let chunkLimit = Math.max(AUTONOMOUS_TRANSCRIPT_READ_CHUNK_BYTES, 256 * 1024);
+        let bytesRead = 0;
+        let slice = Buffer.alloc(0);
+        let lastNl = -1;
+        while (true) {
+          const toRead = Math.min(remaining, chunkLimit);
+          const buf = Buffer.allocUnsafe(toRead);
+          bytesRead = readSync(fd, buf, 0, toRead, turn.errorWatchOffset);
+          if (bytesRead <= 0) break;
+          slice = buf.subarray(0, bytesRead);
+          lastNl = slice.lastIndexOf(0x0a);
+          if (lastNl >= 0) break;
+          if (bytesRead < remaining && chunkLimit < MAX_ACP_LINE_BYTES) {
+            chunkLimit = Math.min(MAX_ACP_LINE_BYTES, chunkLimit * 2);
+            continue;
+          }
+          break;
+        }
         if (bytesRead <= 0) break;
-        const slice = buf.subarray(0, bytesRead);
-        const lastNl = slice.lastIndexOf(0x0a);
         if (lastNl < 0) {
           if (bytesRead >= MAX_ACP_LINE_BYTES) {
             turn.errorWatchOffset += bytesRead;
             turn.errorWatchSkipPartialFirstLine = true;
+            continue;
           }
           break;
         }

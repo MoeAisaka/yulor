@@ -51,7 +51,7 @@ vi.mock('@/brand', () => ({
 vi.mock('@/components/lmc/SponsorDialog', () => ({ openSponsorDialog: vi.fn(), SponsorDialog: 'SponsorDialog', SponsorOverlay: () => null }));
 vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/settings' }));
 vi.mock('react-native-unistyles', () => ({
     StyleSheet: {
         hairlineWidth: 1,

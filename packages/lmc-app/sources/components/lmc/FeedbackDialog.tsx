@@ -1,43 +1,37 @@
 import React from 'react';
 import { Platform } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
-import { Modal } from '@/modal';
 import { openChangelog } from './ChangelogDialog';
 import { CommunityPanel, type CommunitySegment } from './community/CommunityPanel';
-import { UtilityDialog } from './UtilityDialog';
+import { StandalonePage, StandaloneRedirect, useStandaloneRequest } from './StandalonePage';
+import { openStandalonePage } from './standaloneNavigation';
 import { lmcColors } from './lmcColors';
-import { uiDialog } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
+import { useCommunityFeatures } from '@/sync/useMemberHonors';
 import { t } from '@/text';
+import { idParam, knownParam } from '@/utils/lmc/standalonePages';
 
 export interface OpenFeedbackOptions {
     initialSegment?: CommunitySegment;
     initialItemId?: string;
 }
 
-let activeFeedbackModalId: string | null = null;
-let activeFeedbackInstance = 0;
+const SEGMENTS: readonly CommunitySegment[] = ['all', 'plaza', 'feedback', 'featured', 'mine'];
 
-export function FeedbackDialog({
-    onClose,
-    initialSegment,
-    initialItemId,
-}: OpenFeedbackOptions & { onClose?: () => void }) {
+/** The community plaza with product feedback, at `/community?segment=…&item=…`. */
+export const CommunityPage = React.memo(function CommunityPage() {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const instanceRef = React.useRef(activeFeedbackInstance);
-    const release = React.useCallback(() => {
-        if (activeFeedbackInstance === instanceRef.current) activeFeedbackModalId = null;
-    }, []);
-    const handleClose = React.useCallback(() => {
-        release();
-        onClose?.();
-    }, [onClose, release]);
-
-    React.useEffect(() => release, [release]);
+    const params = useLocalSearchParams<{ segment?: string; item?: string }>();
+    const segment = knownParam(params.segment, SEGMENTS);
+    const item = idParam(params.item);
+    const request = useStandaloneRequest('/community');
+    const { communityPlazaEnabled, feedbackBoardEnabled } = useCommunityFeatures();
+    if (!communityPlazaEnabled && !feedbackBoardEnabled) return <StandaloneRedirect />;
 
     const changelogButton = (
         <Pressable
@@ -76,35 +70,13 @@ export function FeedbackDialog({
     );
 
     return (
-        <UtilityDialog
-            title={t('lmc.feedback.dialogTitle')}
-            onClose={handleClose}
-            headerRight={changelogButton}
-            maxWidth={uiDialog.workspaceWidth}
-            testID="feedback-dialog"
-        >
+        <StandalonePage title={t('lmc.feedback.dialogTitle')} headerRight={changelogButton} testID="community-page">
             {/* Each board owns its scrolling: list, detail and composer stack when narrow, split when wide. */}
-            <CommunityPanel initialSegment={initialSegment} initialItemId={initialItemId} />
-        </UtilityDialog>
+            <CommunityPanel key={`${request}:${segment ?? ''}:${item ?? ''}`} initialSegment={segment} initialItemId={item} />
+        </StandalonePage>
     );
-}
+});
 
 export function openFeedback(options?: OpenFeedbackOptions) {
-    if (activeFeedbackModalId) {
-        Modal.hide(activeFeedbackModalId);
-        activeFeedbackModalId = null;
-    }
-    activeFeedbackInstance += 1;
-    const props: OpenFeedbackOptions = options
-        ? {
-            ...(options.initialSegment ? { initialSegment: options.initialSegment } : {}),
-            ...(options.initialItemId ? { initialItemId: options.initialItemId } : {}),
-        }
-        : {};
-    activeFeedbackModalId = Modal.show({
-        component: FeedbackDialog,
-        props,
-        staticWebPresentation: true,
-        animateExit: true,
-    });
+    openStandalonePage('/community', { segment: options?.initialSegment, item: options?.initialItemId });
 }

@@ -982,6 +982,8 @@ export interface RuntimeMcpServerSpec {
     serverRelay?: boolean;
     /** Optional short display name surfaced while Reading Room Quick Ask waits on this MCP. */
     quickAskWaitLabel?: string;
+    /** True when admin explicitly approved this team MCP / direct SQL server for Reading Room Quick Ask. */
+    quickAskAllowed?: boolean;
     /** Normalized 64-hex leaf certificate SHA-256 fingerprint for pinned HTTPS MCP endpoints (admin-managed team MCPs only). */
     tlsPinSha256?: string;
     /** True when this MCP server is authenticated with a server-managed OAuth 2.0 Bearer token. */

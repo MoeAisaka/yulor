@@ -7,6 +7,8 @@ import { Typography } from '@/constants/Typography';
 import type { LiveReadingRoomSpecialist, SpecialistDeliverable } from '@/sync/apiSpecialists';
 import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
+import { CyberEmployeeBadgeCard, openCyberEmployeeBadge } from '../specialists/CyberEmployeeBadgeCard';
+import { badgeOfLive, badgeOfStaff } from '../specialists/cyberBadgeModel';
 import { specialistIcon } from '../specialists/specialistIcons';
 import { liveStatusLabel } from './liveSpecialists';
 import type { BriefingAdoption, BriefingDigitalStaff, BriefingHighlight, BriefingIssue, BriefingKpi, BriefingProductionLine } from '@/sync/apiBriefings';
@@ -16,7 +18,7 @@ import {
 import { IssueCover } from './IssueCover';
 import { LoungeButton, SectionHeading } from './loungeControls';
 import { Reveal, play } from './loungeMotion';
-import { figures, isWeb, isZh, print, serif, useBriefingImage, useLoungePalette, webData, webStyle, type LoungePalette } from './loungeTheme';
+import { figures, isWeb, isZh, print, serif, useLoungePalette, webData, webStyle, type LoungePalette } from './loungeTheme';
 
 function kpiInk(c: LoungePalette, accent: BriefingKpi['accent']): string {
     return accent === 'brand' ? c.accent : accent === 'success' ? c.live : c.ink;
@@ -236,23 +238,6 @@ export function ProductionBand({ line, width }: { line: BriefingProductionLine; 
     );
 }
 
-function Portrait({ member, size }: { member: BriefingDigitalStaff; size: number }) {
-    const c = useLoungePalette();
-    const image = useBriefingImage(member.avatarUrl);
-    // The drawings are ink on white, so they keep a light ground in the dark theme too.
-    return (
-        <View style={{ width: size, height: size, borderRadius: size / 2, overflow: 'hidden', borderWidth: 1, borderColor: c.line, backgroundColor: print.paper, alignItems: 'center', justifyContent: 'center' }}>
-            {image.src ? <View {...webData({ lmcLoungeZoom: 'true' })}><Image source={{ uri: image.src }} accessibilityLabel={member.name} style={{ width: size, height: size }} /></View>
-                : <Text style={{ fontSize: Math.round(size * 0.4), lineHeight: Math.round(size * 0.55), color: print.ink, ...serif }}>{[...member.name.trim()].at(-1) ?? ''}</Text>}
-        </View>
-    );
-}
-
-function StatusDot({ status }: { status: BriefingDigitalStaff['status'] }) {
-    const c = useLoungePalette();
-    return <Dot color={status === 'active' ? c.live : status === 'scheduled' ? c.accent : c.mute} breathing={status === 'active'} />;
-}
-
 export function Dot({ color, breathing }: { color: string; breathing: boolean }) {
     return (
         <View style={{ width: 8, height: 8 }}>
@@ -273,29 +258,22 @@ export function StaffWall({ staff, width, pending, onAsk }: { staff: BriefingDig
         <View testID="lounge-staff" style={{ gap: 28 }}>
             <Reveal><SectionHeading title={zh ? '数字员工值班墙' : 'Digital staff on duty'} aside={zh ? `${staff.length} 位员工，${onDuty} 位值守中` : `${onDuty} of ${staff.length} on duty`} /></Reveal>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap }}>
-                {staff.map((member, index) => (
-                    <Reveal key={member.id} order={index % columns} style={{ width: cardWidth }}><View testID={`lounge-staff-${member.id}`} {...webData({ lmcLoungeCard: 'true' })} style={{ flexGrow: 1, borderRadius: 14, padding: 22, gap: 16, backgroundColor: c.paper, borderWidth: 1, borderColor: c.line }}>
-                        <CardGlow />
-                        <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' }}>
-                            <Portrait member={member} size={76} />
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, height: 24 }}>
-                                <StatusDot status={member.status} />
-                                <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{staffStatusLabel(member.status, zh)}</Text>
-                            </View>
-                        </View>
-                        <View style={{ gap: 8, flexGrow: 1 }}>
-                            <Text style={{ fontSize: 22, lineHeight: 30, color: c.ink, ...serif }}>{member.name}</Text>
-                            <View style={{ alignSelf: 'flex-start', maxWidth: '100%', borderRadius: 11, paddingHorizontal: 10, paddingVertical: 2, backgroundColor: c.soft }}>
-                                <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{member.role}</Text>
-                            </View>
-                            <Text style={{ fontSize: 14, lineHeight: 22, color: c.sub }}>{member.duty}</Text>
-                        </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 14, borderTopWidth: 1, borderTopColor: c.line }}>
-                            <Figure value={member.metricValue} unit={member.metricUnit} size={34} color={c.ink} unitColor={c.sub} />
-                            <LoungeButton testID={`lounge-staff-ask-${member.id}`} kind="outline" size={36} label={zh ? '问问 TA' : 'Ask'} busy={pending === `staff-${member.id}`} disabled={pending !== null && pending !== `staff-${member.id}`} onPress={() => onAsk(member)} trail style={{ paddingHorizontal: 14 }} />
-                        </View>
-                    </View></Reveal>
-                ))}
+                {staff.map((member, index) => {
+                    const ask = { label: zh ? '问问 TA' : 'Ask', onPress: () => onAsk(member) };
+                    const badge = badgeOfStaff(member, staffStatusLabel(member.status, zh));
+                    // The figure is set large in the foot, so the hanging badge does not print it twice.
+                    const hanging = { ...badge, facts: badge.facts.slice(0, 1) };
+                    return (
+                        <Reveal key={member.id} order={index % columns} style={{ width: cardWidth }}><View testID={`lounge-staff-${member.id}`} {...webData({ lmcLoungeCard: 'true' })} style={{ flexGrow: 1, borderRadius: 22 }}>
+                            <CyberEmployeeBadgeCard testID={`lounge-badge-${member.id}`} badge={hanging} width={cardWidth} brief onOpen={() => openCyberEmployeeBadge(badge, { ...ask, icon: 'chatbubble-ellipses-outline' })}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                    <Figure value={member.metricValue} unit={member.metricUnit} size={28} color={c.ink} unitColor={c.sub} />
+                                    <LoungeButton testID={`lounge-staff-ask-${member.id}`} kind="outline" size={36} label={ask.label} busy={pending === `staff-${member.id}`} disabled={pending !== null && pending !== `staff-${member.id}`} onPress={ask.onPress} trail style={{ paddingHorizontal: 14 }} />
+                                </View>
+                            </CyberEmployeeBadgeCard>
+                        </View></Reveal>
+                    );
+                })}
             </View>
         </View>
     );
@@ -314,7 +292,7 @@ export function LiveSpecialistsLedger({ specialists, width, onOpenHub, onOpenDel
                 const deliverable = item.latestDeliverable;
                 return (
                     <Reveal key={item.id} order={Math.min(index, 3)}><View testID={`lounge-live-${item.id}`} style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'center' : 'stretch', gap: wide ? 32 : 12, paddingVertical: 20, borderBottomWidth: 1, borderBottomColor: c.line }}>
-                        <View style={{ width: wide ? 280 : undefined, flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                        <Pressable testID={`lounge-live-badge-${item.id}`} accessibilityRole="button" accessibilityLabel={t('lmc.staffBadge.open', { name: item.name })} onPress={() => openCyberEmployeeBadge(badgeOfLive(item, liveStatusLabel(item.status)), { label: t('lmc.specialists.liveOpen'), icon: 'arrow-forward', onPress: onOpenHub })} style={({ pressed }) => ({ width: wide ? 280 : undefined, flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 12, opacity: pressed ? 0.75 : 1 })}>
                             <View style={{ width: 44, height: 44, borderRadius: 22, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: c.line, backgroundColor: c.paper }}>
                                 <Ionicons name={specialistIcon(item.icon)} size={19} color={c.ink} />
                             </View>
@@ -322,7 +300,7 @@ export function LiveSpecialistsLedger({ specialists, width, onOpenHub, onOpenDel
                                 <Text style={{ fontSize: 20, lineHeight: 28, color: c.ink, ...serif }}>{item.name}</Text>
                                 <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{item.role}</Text>
                             </View>
-                        </View>
+                        </Pressable>
                         <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 6 }}>
                             <Text numberOfLines={3} style={{ fontSize: 14, lineHeight: 22, color: c.sub }}>{item.lastSummary || item.duty}</Text>
                             {deliverable ? (

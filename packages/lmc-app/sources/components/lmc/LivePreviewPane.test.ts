@@ -77,7 +77,7 @@ vi.mock('./Toast', () => ({ showToast: vi.fn() }));
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn() } }));
 vi.mock('./UtilityDialog', () => ({ UtilityDialog: ({ children }: any) => React.createElement('div', {}, children) }));
 
-import { LivePreviewPane } from './LivePreviewPane';
+import { isOwnOriginPreview, LivePreviewPane } from './LivePreviewPane';
 
 describe('LivePreviewPane iframe sandboxing', () => {
     let container: HTMLDivElement;
@@ -113,5 +113,23 @@ describe('LivePreviewPane iframe sandboxing', () => {
         expect(iframe!.getAttribute('src')).toBe('http://127.0.0.1:3000/');
         expect(iframe!.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-same-origin allow-modals allow-downloads');
         expect(iframe!.getAttribute('referrerpolicy')).toBe('no-referrer');
+    });
+
+    it('never frames a page of this very site', async () => {
+        const preview = mocks.session.metadata.livePreview;
+        const local = preview.url;
+        preview.url = `${window.location.origin}/session/a`;
+        try {
+            await act(async () => { root.render(React.createElement(LivePreviewPane, { sessionId: 'sess-preview' })); });
+            await act(async () => { Array.from(container.querySelectorAll('button')).find((btn) => btn.textContent?.includes('lmc.workspace.previewModeInspect'))!.click(); });
+            expect(container.querySelector('iframe')).toBeNull();
+            expect(container.querySelector('[data-testid="live-preview-own-origin"]')?.textContent).toContain('lmc.workspace.previewOwnOrigin');
+        } finally { preview.url = local; }
+    });
+
+    it('compares origins the way a browser does', () => {
+        const own = 'https://app.example';
+        for (const url of ['https://app.example/x', 'HTTPS://APP.EXAMPLE:443', 'https://u:p@app.example/', 'https://app.example\\@evil.example/']) expect(isOwnOriginPreview(url, own), url).toBe(true);
+        for (const url of ['http://app.example/', 'https://app.example:8443/', 'https://app.example.evil.example/', 'https://app.example@evil.example/', 'about:blank', '']) expect(isOwnOriginPreview(url, own), url).toBe(false);
     });
 });

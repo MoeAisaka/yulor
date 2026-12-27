@@ -736,7 +736,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                         {listColumn}
                     </ScrollView>
                     {profile ? (
-                        <ScrollView testID="leaderboard-profile-pane" style={[styles.profilePane, { borderColor: theme.colors.divider }, gutter]} contentContainerStyle={styles.paneContent} showsVerticalScrollIndicator>
+                        <ScrollView testID="leaderboard-profile-pane" style={[styles.profilePane, gutter]} contentContainerStyle={styles.paneContent} showsVerticalScrollIndicator>
                             {profile}
                         </ScrollView>
                     ) : null}
@@ -771,7 +771,7 @@ const styles = StyleSheet.create(() => ({
     splitRoot: { flex: 1, minHeight: 0, flexDirection: 'row', width: '100%' },
     pane: { flex: 1, minHeight: 0, minWidth: 0 },
     paneContent: { padding: 20, paddingBottom: 28 },
-    profilePane: { width: PROFILE_WIDTH + 40, flexGrow: 0, flexShrink: 0, minHeight: 0, borderLeftWidth: StyleSheet.hairlineWidth },
+    profilePane: { width: PROFILE_WIDTH + 40, flexGrow: 0, flexShrink: 0, minHeight: 0 },
     column: { gap: 16, width: '100%', maxWidth: '100%' },
     topBar: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
     segmented: { flexDirection: 'row', borderRadius: 10, padding: 2, gap: 2, height: 32 },

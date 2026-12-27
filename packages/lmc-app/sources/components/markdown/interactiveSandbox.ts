@@ -51,11 +51,14 @@ const BASE = `<style>:root{color-scheme:light dark}html,body{margin:0}body{font-
  */
 const FIXED = `<style>html{overflow:hidden!important;overscroll-behavior:none}</style>`;
 
+/** A page may say any height; the block believes it only this far. */
+export const SANDBOX_MAX_HEIGHT = 12_000;
+
 export function wrapForSandbox(html: string, scrolls = false): string {
     const head = shim(scrolls) + BASE + (scrolls ? '' : FIXED);
-    const at = html.search(/<head[^>]*>/i);
+    const at = html.search(/<head(?:\s[^>]*)?>/i);
     if (at >= 0) { const end = html.indexOf('>', at) + 1; return html.slice(0, end) + head + html.slice(end); }
-    const htmlTag = html.search(/<html[^>]*>/i);
+    const htmlTag = html.search(/<html(?:\s[^>]*)?>/i);
     if (htmlTag >= 0) { const end = html.indexOf('>', htmlTag) + 1; return html.slice(0, end) + '<head>' + head + '</head>' + html.slice(end); }
     return head + html;
 }
@@ -83,7 +86,7 @@ export type SandboxEvent =
 export function parseSandboxEvent(data: unknown): SandboxEvent | null {
     const value = data as { channel?: unknown; type?: unknown; height?: unknown; message?: unknown; action?: unknown; label?: unknown; payload?: unknown };
     if (!value || value.channel !== SANDBOX_CHANNEL || typeof value.type !== 'string') return null;
-    if (value.type === 'size') return typeof value.height === 'number' && Number.isFinite(value.height) ? { type: 'size', height: Math.max(0, value.height) } : null;
+    if (value.type === 'size') return typeof value.height === 'number' && Number.isFinite(value.height) ? { type: 'size', height: Math.min(SANDBOX_MAX_HEIGHT, Math.max(0, value.height)) } : null;
     if (value.type === 'error') return { type: 'error', message: typeof value.message === 'string' ? value.message : 'error' };
     if (value.type === 'wheel') { const { deltaX, deltaY } = data as { deltaX?: unknown; deltaY?: unknown }; return typeof deltaX === 'number' && typeof deltaY === 'number' && Number.isFinite(deltaX) && Number.isFinite(deltaY) ? { type: 'wheel', deltaX, deltaY } : null; }
     if (value.type === 'network' || value.type === 'ready') return { type: value.type };

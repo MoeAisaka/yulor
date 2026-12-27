@@ -2235,6 +2235,7 @@ function resolveRuntimeMcpServer(
                 transport: 'sql',
                 sqlDialect,
                 adminManaged: isAdminAuthorized,
+                ...(entry.mcp?.quickAskAllowed === true ? { quickAskAllowed: true } : {}),
                 locked: isLocked,
                 blindProxy: true,
                 url: resolvedUrl,

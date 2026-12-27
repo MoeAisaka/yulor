@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
-import { useRouter } from 'expo-router';
+import { useNavigation, useRouter } from 'expo-router';
 import { fetchHubResource, findHubResource, loadHubLibrary, useNativeHubStore } from '@/sync/apiNativeHub';
 import type { ResourceHubError } from '@/sync/apiResourceHub';
 import { t } from '@/text';
@@ -20,6 +20,7 @@ export const HubEntryPage = React.memo(function HubEntryPage({ id }: { id: strin
     const c = useLoungePalette();
     useLoungeSerifFont();
     const router = useRouter();
+    const navigation = useNavigation();
     const focused = useIsFocused();
     const state = useNativeHubStore();
     const [fetched, setFetched] = React.useState<{ id: string; failed: 'gone' | 'network' | null } | null>(null);
@@ -40,7 +41,12 @@ export const HubEntryPage = React.memo(function HubEntryPage({ id }: { id: strin
     }, [id, attempt]);
     const resource = findHubResource(state, id);
     const list = React.useMemo(() => hubDays(filterHubResources(state.library?.resources ?? [], EVERYTHING, null)).flatMap((day) => day.items), [state.library]);
-    const close = () => { if (router.canGoBack()) router.back(); else router.replace('/resources'); };
+    const close = () => {
+        // A link opened directly has the landing page beneath it, and that only leads on to a new chat.
+        const history = navigation.getState();
+        const beneath = history?.routes[history.index - 1]?.name;
+        if (router.canGoBack() && beneath !== 'index') router.back(); else router.replace('/resources');
+    };
 
     if (!resource && fetched?.id === id && fetched.failed === 'gone') return <Notice title={t('lmc.hub.goneTitle')} body={t('lmc.hub.gone')} action={t('lmc.hub.title')} onPress={() => router.replace('/resources')} />;
     if (!resource && fetched?.id === id && fetched.failed === 'network') return <Notice title={t('lmc.hub.unreachable')} body={t('lmc.hub.unreachableBody')} action={t('common.retry')} onPress={() => setAttempt((count) => count + 1)} />;

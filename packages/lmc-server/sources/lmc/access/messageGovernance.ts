@@ -91,6 +91,9 @@ export async function enforceEncryptedUserMessageGovernance(
                 ? rawMeta.effortLevel
                 : null;
             const storedIsWorker = isStoredSessionWorker(rawMeta);
+            const MAX_GUARDRAIL_TEXT_PER_SURFACE = 200_000;
+            const MAX_GUARDRAIL_TEXT_PER_REQUEST = 400_000;
+            let totalScannedChars = 0;
 
             for (const ciphertext of input.ciphertexts) {
                 let decrypted: unknown;
@@ -177,6 +180,10 @@ export async function enforceEncryptedUserMessageGovernance(
                 }
 
                 for (const text of textSurfaces) {
+                    totalScannedChars += text.length;
+                    if (text.length > MAX_GUARDRAIL_TEXT_PER_SURFACE || totalScannedChars > MAX_GUARDRAIL_TEXT_PER_REQUEST) {
+                        throw new AccessError(413, 'message_too_large', '消息文本超过安全审查长度上限，请拆分为多条发送或以附件上传');
+                    }
                     const decision = evaluatePromptGuardrails({
                         text,
                         level: policy.promptReviewLevel,

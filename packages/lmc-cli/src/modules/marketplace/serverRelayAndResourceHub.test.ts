@@ -87,7 +87,7 @@ describe('CLI blindMcpProxy serverRelay & tlsPinSha256 + resource_hub_sync tool'
                 locked: false,
                 blindProxy: true,
                 serverRelay: true,
-                url: 'https://192.168.1.137:18481/mcp',
+                url: 'https://198.51.100.10:18481/mcp',
             }],
         });
         expect(proxy).not.toBeNull();
@@ -145,7 +145,7 @@ describe('CLI blindMcpProxy serverRelay & tlsPinSha256 + resource_hub_sync tool'
                 locked: false,
                 blindProxy: true,
                 serverRelay: true,
-                url: 'https://192.168.1.137:18481/mcp',
+                url: 'https://198.51.100.10:18481/mcp',
             }]));
             const res2 = await fetch(mount.url!, {
                 method: 'POST',

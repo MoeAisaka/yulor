@@ -27,6 +27,7 @@ import { EffortLevel } from './modelModeOptions';
 import { hapticsLight, hapticsError } from './haptics';
 import { Shaker, ShakeInstance } from './Shaker';
 import { StatusDot } from './StatusDot';
+import { continuePrediction, resolvePredictionKey, type ComposerPrediction } from '@/utils/lmc/composerInputPrediction';
 import { useComposerInputState } from './autocomplete/useComposerInputState';
 import { useActiveSuggestions, type ActiveSuggestion } from './autocomplete/useActiveSuggestions';
 import { parseSkillTrigger } from './autocomplete/findActiveWord';
@@ -111,6 +112,8 @@ interface AgentInputProps {
     // Fires on every keystroke so the parent can sync derived state (drafts,
     // hasText) — typically wrapped in startTransition / debounce by the caller.
     onChangeText?: (text: string) => void;
+    /** The likely next message for the turn that just ended; null while there is none to offer. */
+    prediction?: ComposerPrediction | null;
     sessionId?: string;
     onSend: () => void;
     sendIcon?: React.ReactNode;
@@ -399,6 +402,21 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
 
     // Overlay styles
+    predictionChip: {
+        flexShrink: 0,
+        marginLeft: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 3,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: theme.colors.divider,
+    },
+    predictionChipText: {
+        fontSize: 12,
+        lineHeight: 18,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
+    },
     autocompleteOverlay: {
         position: 'absolute',
         bottom: '100%',
@@ -1367,6 +1385,17 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     React.useEffect(() => { if (!dismissed) setDismissedWord(null); }, [dismissed]);
     const [suggestions, selected, moveUp, moveDown] = useActiveSuggestions(dismissed ? null : activeWord, props.autocompleteSuggestions, SUGGESTION_OPTIONS);
 
+    // Escape puts the prediction away until the next reply brings another.
+    const [dismissedTurn, setDismissedTurn] = React.useState<string | null>(null);
+    const prediction = props.prediction && props.prediction.turnId !== dismissedTurn && !props.isSendDisabled ? props.prediction : null;
+    const acceptPrediction = React.useCallback(() => {
+        if (!prediction) return;
+        hapticsLight();
+        const typed = getLiveComposerText();
+        const rest = continuePrediction(prediction.text, typed);
+        replaceComposerText(rest !== null ? `${typed}${rest}` : prediction.text);
+    }, [prediction, getLiveComposerText, replaceComposerText]);
+
     // Debug logging
     // React.useEffect(() => {
     //     console.log('🔍 Autocomplete Debug:', JSON.stringify({
@@ -1766,6 +1795,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             }
         }
 
+        // The prediction comes after the menu: Tab, or Right at the very end, takes it, and Escape puts it away.
+        const predictionKey = prediction ? resolvePredictionKey(event, {
+            prediction: prediction.text, text: getLiveComposerText(), selection: inputState.current.selection, menuOpen: suggestions.length > 0,
+        }) : null;
+        if (prediction && predictionKey) {
+            if (predictionKey === 'accept') acceptPrediction();
+            else setDismissedTurn(prediction.turnId);
+            return true;
+        }
+
         // Handle Escape for abort when no suggestions are visible
         if (event.key === 'Escape' && props.showAbortButton && props.onAbort && !isAborting) {
             handleAbortPress();
@@ -1816,7 +1855,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
         }
         return false; // Key was not handled
-    }, [suggestions, activeWord, moveUp, moveDown, selected, handleSuggestionSelect, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasStructuredExtras]);
+    }, [prediction, acceptPrediction, getLiveComposerText, inputState, suggestions, activeWord, moveUp, moveDown, selected, handleSuggestionSelect, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasStructuredExtras]);
 
     const desktopActionControls = (
         <View style={styles.actionButtonsContainer}>
@@ -2268,11 +2307,28 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 : Platform.OS === 'web' ? 10 : 8}
                             onChangeText={handleTextChange}
                             placeholder={props.placeholder}
+                            prediction={prediction?.text}
+                            predictionLabel={t('agentInput.usePrediction')}
+                            onAcceptPrediction={acceptPrediction}
                             onKeyPress={handleKeyPress}
                             onStateChange={handleInputStateChange}
                             maxHeight={Platform.OS === 'web' ? 480 : MOBILE_COMPOSER_METRICS.inputMaxHeight}
                             lineHeight={compactMobileComposer ? MOBILE_COMPOSER_METRICS.inputLineHeight : undefined}
                         />
+                        {/* The web field draws its own chip after the ghost text; a native one shows the prediction as its placeholder. */}
+                        {Platform.OS !== 'web' && prediction && !hasText ? (
+                            <BubblePressable
+                                interaction="control"
+                                testID="composer-prediction-accept"
+                                onPress={acceptPrediction}
+                                hitSlop={8}
+                                accessibilityRole="button"
+                                accessibilityLabel={`${t('agentInput.usePrediction')} ${prediction.text}`}
+                                style={styles.predictionChip}
+                            >
+                                <Text style={styles.predictionChipText}>{t('agentInput.usePrediction')}</Text>
+                            </BubblePressable>
+                        ) : null}
                     </View>
 
                     {compactMobileComposer ? (

@@ -124,6 +124,22 @@ export default function RootLayout() {
                 options={{ headerShown: false, headerTitle: '' }}
             />
             <Stack.Screen
+                name="usage"
+                options={{ headerShown: false, headerTitle: '' }}
+            />
+            <Stack.Screen
+                name="marketplace"
+                options={{ headerShown: false, headerTitle: '' }}
+            />
+            <Stack.Screen
+                name="leaderboard"
+                options={{ headerShown: false, headerTitle: '' }}
+            />
+            <Stack.Screen
+                name="community"
+                options={{ headerShown: false, headerTitle: '' }}
+            />
+            <Stack.Screen
                 name="inbox/index"
                 options={{
                     headerShown: false,
@@ -133,16 +149,7 @@ export default function RootLayout() {
             />
             <Stack.Screen
                 name="settings/index"
-                options={{
-                    headerShown: true,
-                    header: createPlainHeader,
-                    headerTitle: t('settings.title'),
-                    headerBackTitle: t('common.home'),
-                    headerTransparent: Platform.OS === 'ios',
-                    headerStyle: {
-                        backgroundColor: isDesktop ? theme.colors.header.background : theme.colors.groupped.background,
-                    },
-                }}
+                options={{ headerShown: false, headerTitle: '' }}
             />
             <Stack.Screen
                 name="session/[id]"

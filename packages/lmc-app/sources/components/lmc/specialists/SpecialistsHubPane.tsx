@@ -19,6 +19,8 @@ import { MissionBadge, MissionButton, MissionField, MissionNotice } from '../mis
 import { SettingsSegmentedControl } from '../settings/settingsPrimitives';
 import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 import { showToast } from '../Toast';
+import { openCyberEmployeeBadge } from './CyberEmployeeBadgeCard';
+import { badgeOfSpecialist, type BadgeTone } from './cyberBadgeModel';
 import { deliverableIcon, openDeliverable, openRunSession } from './openDeliverable';
 import { openSpecialistDispatch } from './SpecialistDispatchDialog';
 import { openSpecialistEditor } from './SpecialistEditorDialog';
@@ -79,11 +81,13 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
     const { stats, execution } = specialist;
     const waiting = stats.pendingApprovals > 0;
     const working = stats.activeRuns > stats.pendingApprovals;
-    const state = !specialist.enabled ? { label: t('lmc.specialists.paused'), color: theme.colors.status.disconnected }
-        : waiting ? { label: t('lmc.specialists.waitingCount', { count: stats.pendingApprovals }), color: tones.warning.fg }
-            : working ? { label: t('lmc.specialists.workingCount', { count: stats.activeRuns }), color: colors.brandInk }
-                : { label: t('lmc.specialists.standby'), color: theme.colors.status.connected };
+    const state: { label: string; color: string; tone: BadgeTone } = !specialist.enabled ? { tone: 'idle', label: t('lmc.specialists.paused'), color: theme.colors.status.disconnected }
+        : waiting ? { tone: 'attention', label: t('lmc.specialists.waitingCount', { count: stats.pendingApprovals }), color: tones.warning.fg }
+            : working ? { tone: 'active', label: t('lmc.specialists.workingCount', { count: stats.activeRuns }), color: colors.brandInk }
+                : { tone: 'scheduled', label: t('lmc.specialists.standby'), color: theme.colors.status.connected };
     const triggers = activeTriggers(specialist);
+    const canOrder = specialist.triggers.manualEnabled && specialist.canDispatch;
+    const showBadge = () => openCyberEmployeeBadge(badgeOfSpecialist(specialist, { tone: state.tone, label: state.label }, triggers), canOrder ? { label: t('lmc.specialists.dispatch'), icon: 'paper-plane-outline', onPress: () => openSpecialistDispatch(specialist, onRun) } : null);
 
     const runNow = async () => {
         if (busy) return;
@@ -112,6 +116,9 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
                 <View testID={`specialist-state-${specialist.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 22 }}>
                     <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: state.color }} />
                     <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{state.label}</Text>
+                    <Pressable testID={`specialist-badge-${specialist.id}`} accessibilityRole="button" accessibilityLabel={t('lmc.staffBadge.open', { name: specialist.name })} tooltip={t('lmc.staffBadge.title')} onPress={showBadge} hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }} style={({ pressed }) => ({ width: 32, height: 32, marginVertical: -5, marginRight: -6, alignItems: 'center', justifyContent: 'center', borderRadius: uiRadius.control, opacity: pressed ? 0.75 : 1 })}>
+                        <Ionicons name="id-card-outline" size={18} color={theme.colors.textSecondary} />
+                    </Pressable>
                 </View>
             </View>
             <Text style={{ ...uiFont.bodySm, lineHeight: 21, color: theme.colors.text, ...Typography.default() }}>{specialist.duty}</Text>

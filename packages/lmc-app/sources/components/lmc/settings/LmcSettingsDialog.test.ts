@@ -116,6 +116,12 @@ vi.mock('expo-router', () => ({
     useLocalSearchParams: () => ({}),
     Stack: { Screen: 'StackScreen' },
 }));
+vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ desktop: mockWindow.width >= 680, width: mockWindow.width }) }));
+vi.mock('../standaloneNavigation', () => ({ openStandalonePage: vi.fn() }));
+vi.mock('../StandalonePage', () => ({
+    useLeaveStandalone: () => vi.fn(),
+    StandalonePage: ({ title, testID, headerRight, children }: any) => React.createElement('View', { testID }, React.createElement('Text', { testID: 'standalone-title' }, title), headerRight, children),
+}));
 vi.mock('react-native-safe-area-context', () => ({
     useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
@@ -416,7 +422,7 @@ vi.mock('@/text', () => ({
         }[key] ?? key),
 }));
 
-import { LMC_SETTINGS_SECTIONS, LmcSettingsDialog } from './LmcSettingsDialog';
+import { LMC_SETTINGS_SECTIONS, LmcSettingsView } from './LmcSettingsDialog';
 import { preloadSettingsPanes } from './lazySettingsPanes';
 import { useSettingsNavigation } from './settingsNavigation';
 import { UtilityDialog } from '../UtilityDialog';
@@ -501,7 +507,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         const onClose = vi.fn();
         let tree: any;
         await act(async () => {
-            tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose }));
+            tree = create(React.createElement(LmcSettingsView, { section: 'about', onLeave: onClose }));
         });
 
         expect(tree.root.findAllByProps({ testID: 'settings-subpage-header' })).toHaveLength(0);
@@ -516,7 +522,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
 
         expect(modalShow).not.toHaveBeenCalled();
         expect(onClose).not.toHaveBeenCalled();
-        expect(tree.root.findAllByProps({ testID: 'lmc-settings-dialog' })).toHaveLength(1);
+        expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'lmc-settings-page')).toHaveLength(1);
         expect(tree.root.findByProps({ testID: 'settings-subpage-header' })).toBeDefined();
         expect(tree.root.findByProps({ testID: 'changelog-dialog' })).toBeDefined();
         expect(tree.root.findByProps({ testID: 'changelog-screen-body' })).toBeDefined();
@@ -540,7 +546,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         const onClose = vi.fn();
         let tree: any;
         await act(async () => {
-            tree = create(React.createElement(LmcSettingsDialog, { section: 'devices', onClose }));
+            tree = create(React.createElement(LmcSettingsView, { section: 'devices', onLeave: onClose }));
         });
 
         const devicesScroll = tree.root.findByProps({ testID: 'settings-root-pane' }).findByType('ScrollView');
@@ -610,7 +616,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         const onClose = vi.fn();
         let tree: any;
         await act(async () => {
-            tree = create(React.createElement(LmcSettingsDialog, { section: 'account', onClose }));
+            tree = create(React.createElement(LmcSettingsView, { section: 'account', onLeave: onClose }));
             await Promise.resolve();
         });
 
@@ -701,7 +707,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
     it('has a multi-device access section, reachable as its own tab', async () => {
         let tree: any;
         await act(async () => {
-            tree = create(React.createElement(LmcSettingsDialog, { section: 'access', onClose: vi.fn() }));
+            tree = create(React.createElement(LmcSettingsView, { section: 'access', onLeave: vi.fn() }));
         });
         expect(tree.root.findByProps({ testID: 'settings-tab-access' }).props.accessibilityState).toMatchObject({ selected: true });
         expect(tree.root.findAll((n: any) => n.type === 'MultiAccessPane')).toHaveLength(1);
@@ -718,7 +724,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
             let tree: any;
             try {
                 await act(async () => {
-                    tree = create(React.createElement(LmcSettingsDialog, { section: 'conversation', onClose: vi.fn() }));
+                    tree = create(React.createElement(LmcSettingsView, { section: 'conversation', onLeave: vi.fn() }));
                 });
                 expect(tabIds(tree)).toHaveLength(count);
                 expect(tabIds(tree)).not.toContain('settings-tab-conversation');
@@ -737,7 +743,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
 
         let tree: any;
         await act(async () => {
-            tree = create(React.createElement(LmcSettingsDialog, { section: 'general', onClose: vi.fn() }));
+            tree = create(React.createElement(LmcSettingsView, { section: 'general', onLeave: vi.fn() }));
         });
         const adminTabs = tabIds(tree);
         expect(adminTabs).toContain('settings-tab-members');
@@ -749,7 +755,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         try {
             // Asking for the admin-only section as a co-admin lands on General, with no Members tab anywhere.
             await act(async () => {
-                tree = create(React.createElement(LmcSettingsDialog, { section: 'members', onClose: vi.fn() }));
+                tree = create(React.createElement(LmcSettingsView, { section: 'members', onLeave: vi.fn() }));
             });
             expect(tabIds(tree).some((id: string) => id === 'settings-tab-members')).toBe(false);
             expect(tree.root.findAllByProps({ testID: 'members-dialog' })).toHaveLength(0);
@@ -764,12 +770,11 @@ describe('LmcSettingsDialog single-window navigation', () => {
         const flat = (style: any) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
         const open = async (section: any) => {
             let tree: any;
-            await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section, onClose: vi.fn() })); });
+            await act(async () => { tree = create(React.createElement(LmcSettingsView, { section, onLeave: vi.fn() })); });
             const root = tree.root.findByProps({ testID: 'settings-root-pane' });
             const scrollers = root.findAll((n: any) => n.type === 'ScrollView' && !n.props.horizontal);
             const drawn = [...root.findAllByType('Text'), ...root.findAllByType('ItemList')];
             const result = {
-                size: flat(tree.root.findByProps({ testID: 'lmc-settings-dialog' }).props.style),
                 selected: tree.root.findByProps({ testID: `settings-tab-${section}` }).props.accessibilityState.selected,
                 fill: drawn.map((n: any) => n.props.paneFill),
                 inset: drawn.map((n: any) => n.props.paneInset),
@@ -791,12 +796,8 @@ describe('LmcSettingsDialog single-window navigation', () => {
                 expect(new Set(result.inset), at).toEqual(new Set([inset]));
                 expect(result.caps, at).toEqual([]);
                 expect(result.gutters.every((gutter: any) => gutter === 'stable'), at).toBe(true);
-                if (width === 1440) expect(result.size, at).toMatchObject({ width: 1100, height: 840 });
             }
         }
-        // Below the cap the window keeps its margin.
-        mockWindow.width = 1000;
-        expect((await open('general')).size.width).toBe(976);
         mockWindow.width = 1280;
         mockWindow.height = 900;
         vi.unstubAllGlobals();
@@ -806,7 +807,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         const flat = (style: any) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
         const search = async () => {
             let tree: any;
-            await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section: 'general', onClose: vi.fn() })); });
+            await act(async () => { tree = create(React.createElement(LmcSettingsView, { section: 'general', onLeave: vi.fn() })); });
             if (mockWindow.width < 680) await act(async () => { tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'settings-mobile-search-toggle')[0].props.onPress(); });
             await act(async () => { tree.root.findByType('TextInput').props.onChangeText('SSH'); });
             const pane = tree.root.findByProps({ testID: 'settings-pane' });
@@ -829,7 +830,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
     it.each(['zh-Hans', 'en'])('opens the Community wardrobe for Holiday Frames (%s)', async (code) => {
         mockLanguage.current = code;
         let tree: any;
-        await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section: 'appearance', onClose: vi.fn() })); });
+        await act(async () => { tree = create(React.createElement(LmcSettingsView, { section: 'appearance', onLeave: vi.fn() })); });
         await act(async () => tree.root.findByType('Open').props.onPress());
         expect(tree.root.findByProps({ testID: 'settings-tab-community' }).props.accessibilityState.selected).toBe(true);
         expect(tree.root.findAll((n: any) => n.props.testID === 'community-pane' && n.type === 'View')).toHaveLength(1);
@@ -841,7 +842,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
 
     it('finds Holiday Frames under both Personalization and Account, in either language', async () => {
         let tree: any;
-        await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose: vi.fn() })); });
+        await act(async () => { tree = create(React.createElement(LmcSettingsView, { section: 'about', onLeave: vi.fn() })); });
         for (const term of ['节日头像框', '头像框', '节日装扮', '春节', '中秋', '圣诞', 'holiday frames', 'Avatar Frame', 'seasonal']) {
             await act(async () => tree.root.findByType('TextInput').props.onChangeText(term));
             const results = tree.root.findByProps({ testID: 'settings-pane' }).findAll((n: any) => n.type === 'Text').map((n: any) => n.children.join(''));
@@ -862,7 +863,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
             expect(community.keywords.toLowerCase()).toContain('custom avatar');
             expect(account.keywords).not.toContain('自定义头像');
             expect(account.keywords.toLowerCase()).toContain('custom avatar');
-            await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose: vi.fn() })); });
+            await act(async () => { tree = create(React.createElement(LmcSettingsView, { section: 'about', onLeave: vi.fn() })); });
             for (const term of ['头像', '自定义头像', '更换头像', 'avatar', 'custom avatar', 'change avatar']) {
                 await act(async () => tree.root.findByType('TextInput').props.onChangeText(term));
                 const results = tree.root.findByProps({ testID: 'settings-pane' }).findAll((n: any) => n.type === 'Text').map((n: any) => n.children.join(''));
@@ -903,7 +904,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
             mockLanguage.current = lang;
             let tree: any;
             await act(async () => {
-                tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose: vi.fn() }));
+                tree = create(React.createElement(LmcSettingsView, { section: 'about', onLeave: vi.fn() }));
             });
             const sponsorItems = tree.root.findAllByProps({ title: '请我喝杯咖啡' });
             expect(sponsorItems).toHaveLength(1);
@@ -913,14 +914,14 @@ describe('LmcSettingsDialog single-window navigation', () => {
                     sponsorItems[0].props.onPress();
                 });
                 expect(modalShow).not.toHaveBeenCalled();
-                expect(tree.root.findAllByProps({ testID: 'lmc-settings-dialog' })).toHaveLength(1);
+                expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'lmc-settings-page')).toHaveLength(1);
                 const overlay = tree.root.findByProps({ testID: 'sponsor-dialog' });
                 expect(overlay).toBeDefined();
                 await act(async () => {
                     overlay.props.onClose();
                 });
                 expect(tree.root.findAllByProps({ testID: 'sponsor-dialog' })).toHaveLength(0);
-                expect(tree.root.findAllByProps({ testID: 'lmc-settings-dialog' })).toHaveLength(1);
+                expect(tree.root.findAll((n: any) => n.type === 'View' && n.props.testID === 'lmc-settings-page')).toHaveLength(1);
             }
             const searchInput = tree.root.findByType('TextInput');
             await act(async () => {
@@ -938,7 +939,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
             mockLanguage.current = lang;
             let tree: any;
             await act(async () => {
-                tree = create(React.createElement(LmcSettingsDialog, { section: 'about', onClose: vi.fn() }));
+                tree = create(React.createElement(LmcSettingsView, { section: 'about', onLeave: vi.fn() }));
             });
             expect(tree.root.findAllByProps({ title: '请我喝杯咖啡' })).toHaveLength(0);
             // Searching "coffee" should also not surface the About section for non-Chinese locales
@@ -970,7 +971,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         const onClose = vi.fn();
         let tree: any;
         await act(async () => {
-            tree = create(React.createElement(LmcSettingsDialog, { section: 'devices', onClose }));
+            tree = create(React.createElement(LmcSettingsView, { section: 'devices', onLeave: onClose }));
         });
 
         // Header shows plain "设备" rather than "设备与 Agent 升级"
@@ -1042,7 +1043,7 @@ describe('LmcSettingsDialog single-window navigation', () => {
         };
         let tree: any;
         await act(async () => {
-            tree = create(React.createElement(LmcSettingsDialog, { section: 'devices', onClose: vi.fn() }));
+            tree = create(React.createElement(LmcSettingsView, { section: 'devices', onLeave: vi.fn() }));
         });
         const headers = tree.root
             .findAllByProps({ accessibilityRole: 'header' })
@@ -1077,7 +1078,7 @@ describe('LmcSettingsDialog on phones', () => {
 
     async function mount(section: any) {
         let tree: any;
-        await act(async () => { tree = create(React.createElement(LmcSettingsDialog, { section })); });
+        await act(async () => { tree = create(React.createElement(LmcSettingsView, { section })); });
         return tree;
     }
 
@@ -1085,7 +1086,7 @@ describe('LmcSettingsDialog on phones', () => {
         const shape = async (section: string) => {
             const tree = await mount(section);
             const result = {
-                title: textOf(host(tree, 'settings-mobile-title')[0]),
+                title: textOf(host(tree, 'standalone-title')[0]),
                 toggles: host(tree, 'settings-mobile-search-toggle').length,
                 permanentSearch: tree.root.findAll((n: any) => n.type === 'TextInput').length,
                 largeTitles: host(tree, 'settings-mobile-large-title').length,
@@ -1105,19 +1106,13 @@ describe('LmcSettingsDialog on phones', () => {
         expect(toggle().props.hitSlop).toBeTruthy();
         expect(toggle().props.accessibilityState).toEqual({ expanded: false });
         expect(host(tree, 'settings-mobile-search-input')).toHaveLength(0);
-        // Both header icons reach 44px and their areas meet in the gap without overlapping.
-        const close = tree.root.findAll((n: any) => n.props?.accessibilityLabel === 'lmc.settings.close' || n.props?.accessibilityLabel === '关闭设置').filter((n: any) => typeof n.type === 'string')[0];
         expect(34 + toggle().props.hitSlop * 2).toBe(44);
-        let row = toggle().parent;
-        while (typeof row.type !== 'string') row = row.parent;
-        expect(flat(row.props.style).gap).toBeGreaterThanOrEqual(toggle().props.hitSlop + close.props.hitSlop);
         // Every way of reaching for a tab warms its pane before the press lands.
         const marketplace = host(tree, 'settings-tab-marketplace')[0];
         for (const intent of ['onHoverIn', 'onFocus', 'onPressIn']) expect(typeof marketplace.props[intent]).toBe('function');
 
         await act(async () => { toggle().props.onPress(); });
         expect(host(tree, 'settings-mobile-search-input')[0].props.autoFocus).toBe(true);
-        expect(host(tree, 'settings-mobile-title')).toHaveLength(0);
         expect(toggle().props.accessibilityState).toEqual({ expanded: true });
 
         await act(async () => { host(tree, 'settings-mobile-search-input')[0].props.onChangeText('MCP'); });
@@ -1154,6 +1149,20 @@ describe('LmcSettingsDialog on phones', () => {
         // A taller tab (larger text) moves the indicator with it.
         await act(async () => { tab('general').props.onLayout({ nativeEvent: { layout: { x: 12, y: 10, width: 96, height: 36 } } }); });
         expect(indicator()).toMatchObject({ top: 10, height: 36, width: 96 });
+        await act(async () => tree.unmount());
+    });
+
+    it('follows its address, and tells it where a tab leads', async () => {
+        const onSectionChange = vi.fn();
+        let tree: any;
+        const draw = (section: any) => React.createElement(LmcSettingsView, { section, onSectionChange });
+        await act(async () => { tree = create(draw('general')); });
+        await act(async () => { host(tree, 'settings-tab-about')[0].props.onPress(); });
+        expect(onSectionChange).toHaveBeenLastCalledWith('about');
+        await act(async () => { tree.update(draw('about')); });
+        expect(onSectionChange).toHaveBeenCalledTimes(1);
+        await act(async () => { tree.update(draw('marketplace')); });
+        expect(host(tree, 'settings-tab-marketplace')[0].props.accessibilityState).toMatchObject({ selected: true });
         await act(async () => tree.unmount());
     });
 });

@@ -96,4 +96,16 @@ describe('interactive sandbox', () => {
         expect(resolveInteractiveRef(messages, 'other')).toBeNull();
         expect(resolveInteractiveRef(undefined, 'plan')).toBeNull();
     });
+
+    it('does not take a header for a head, nor a longer name for html', () => {
+        expect(wrapForSandbox('<header>top</header><p>x</p>')).toMatch(/^(?!<header>).*<script>.*<header>top<\/header><p>x<\/p>/s);
+        expect(wrapForSandbox('<html><body><header class="a">top</header></body></html>')).toMatch(/^<html><head><script>/);
+        expect(wrapForSandbox('<html-view>x</html-view>')).not.toMatch(/^<html-view><head>/);
+        expect(wrapForSandbox('<html><HEAD data-a="1"><title>t</title></HEAD></html>')).toMatch(/^<html><HEAD data-a="1"><script>/);
+    });
+
+    it('believes a reported height only up to a limit', () => {
+        const height = (value: number) => (parseSandboxEvent({ channel: SANDBOX_CHANNEL, type: 'size', height: value }) as { height: number } | null)?.height;
+        expect([height(300), height(12_000), height(9e9), height(-5)]).toEqual([300, 12_000, 12_000, 0]);
+    });
 });

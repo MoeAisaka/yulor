@@ -85,4 +85,19 @@ describe('the page asked for before signing in', () => {
         at('/');
         expect(takeReturnPath()).toBeNull();
     });
+    it.each(['/usage', '/marketplace?tab=skill&item=weekly', '/settings?section=devices', '/leaderboard', '/community?segment=feedback&item=fb_1'])('leads back to %s', (path) => {
+        at(path);
+        expect(loginReturnPath()).toBe(path);
+        rememberReturnPath();
+        at('/');
+        expect(takeReturnPath()).toBe(path);
+    });
+    it.each(['/v1/lmc', '/v2/usage', '/V3/sessions', '/files/a.html', '/socket', '/socket.io/?x=1'])('never leads to %s, which the server answers', (path) => {
+        sessionStorage.setItem('yulor.login.returnPath', JSON.stringify({ path, at: Date.now() }));
+        expect(takeReturnPath()).toBeNull();
+    });
+    it.each(['/v10', '/filesystem', '/sockets'])('leaves %s alone', (path) => {
+        sessionStorage.setItem('yulor.login.returnPath', JSON.stringify({ path, at: Date.now() }));
+        expect(takeReturnPath()).toBe(path);
+    });
 });

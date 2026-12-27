@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fastify from 'fastify';
@@ -255,6 +255,127 @@ describe('botTriggerRoutes', () => {
             headers: { authorization: 'Bearer admin-token' },
         });
         expect(delRes.statusCode).toBe(200);
+
+        await app.close();
+    });
+
+    it('preserves concurrent delete and secret rotation across an in-flight webhook dispatch, fails closed on corrupt JSON, and masks secrets to last 4 chars', async () => {
+        const dataDir = mkdtempSync(join(tmpdir(), 'yulor-bot-triggers-race-'));
+        tempDirs.push(dataDir);
+        const app = fastify();
+
+        const dispatchGate: { started: (() => void) | null; release: (() => void) | null } = {
+            started: null,
+            release: null,
+        };
+        const dispatchSpy = vi.fn(async () => {
+            dispatchGate.started?.();
+            await new Promise<void>((resolve) => {
+                dispatchGate.release = resolve;
+            });
+            return { ok: true, sessionId: 'sess_race_1' };
+        });
+
+        registerBotTriggerRoutes(app, {
+            origin: 'https://yulor.example.com',
+            dataDir,
+            verifyToken: async (tok) => (tok === 'admin-token' ? { userId: 'u_admin', kind: 'web' } : null),
+            loadAccount: async (id) => (id === 'u_admin' ? { id, role: 'admin', enabled: true } : null),
+            dispatchTrigger: dispatchSpy,
+        });
+
+        // 1. Secret mask reveals last 4 chars only (not prefix)
+        const createA = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/bot-triggers',
+            headers: { authorization: 'Bearer admin-token' },
+            payload: { name: 'Race Delete', provider: 'generic', machineId: 'm-1', directory: '/work/demo', agent: 'agy' },
+        });
+        expect(createA.statusCode).toBe(201);
+        const { trigger: trigA, secret: secretA } = createA.json();
+        expect(trigA.secretPreview).toBe(`••••${secretA.slice(-4)}`);
+
+        // 2. Concurrent DELETE during in-flight dispatch must NOT resurrect the deleted trigger
+        const startedA = new Promise<void>((r) => { dispatchGate.started = r; });
+        const hookPromiseA = app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${trigA.id}`,
+            headers: { authorization: `Bearer ${secretA}` },
+            payload: { text: 'run task A' },
+        });
+        await startedA;
+        const delDuringHook = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/bot-triggers/${trigA.id}`,
+            headers: { authorization: 'Bearer admin-token' },
+        });
+        expect(delDuringHook.statusCode).toBe(200);
+        dispatchGate.release?.();
+        const hookResA = await hookPromiseA;
+        expect(hookResA.statusCode).toBe(202);
+
+        const listAfterDel = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/bot-triggers',
+            headers: { authorization: 'Bearer admin-token' },
+        });
+        expect(listAfterDel.json().triggers).toHaveLength(0);
+
+        // 3. Concurrent secret rotation during in-flight dispatch must NOT restore the revoked old secret
+        const createB = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/bot-triggers',
+            headers: { authorization: 'Bearer admin-token' },
+            payload: { name: 'Race Rotate', provider: 'generic', machineId: 'm-1', directory: '/work/demo', agent: 'agy' },
+        });
+        const { trigger: trigB, secret: oldSecret } = createB.json();
+
+        const startedB = new Promise<void>((r) => { dispatchGate.started = r; });
+        const hookPromiseB = app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${trigB.id}`,
+            headers: { authorization: `Bearer ${oldSecret}` },
+            payload: { text: 'run task B' },
+        });
+        await startedB;
+        const rotateRes = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/bot-triggers/${trigB.id}`,
+            headers: { authorization: 'Bearer admin-token' },
+            payload: { rotateSecret: true },
+        });
+        expect(rotateRes.statusCode).toBe(200);
+        const newSecret = rotateRes.json().secret;
+        expect(newSecret).not.toBe(oldSecret);
+        dispatchGate.release?.();
+        expect((await hookPromiseB).statusCode).toBe(202);
+
+        // Old secret is now 401; new secret succeeds (202)
+        const oldRetry = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${trigB.id}`,
+            headers: { authorization: `Bearer ${oldSecret}` },
+            payload: { text: 'stale secret attempt' },
+        });
+        expect(oldRetry.statusCode).toBe(401);
+
+        dispatchSpy.mockImplementationOnce(async () => ({ ok: true, sessionId: 'sess_race_2' }));
+        const newRetry = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/hooks/${trigB.id}`,
+            headers: { authorization: `Bearer ${newSecret}` },
+            payload: { text: 'fresh secret attempt' },
+        });
+        expect(newRetry.statusCode).toBe(202);
+
+        // 4. Corrupt store JSON fails closed with 500 instead of silently resetting to empty
+        writeFileSync(join(dataDir, 'bot-triggers.json'), '{broken json!!!', 'utf8');
+        const corruptList = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/bot-triggers',
+            headers: { authorization: 'Bearer admin-token' },
+        });
+        expect(corruptList.statusCode).toBe(500);
 
         await app.close();
     });

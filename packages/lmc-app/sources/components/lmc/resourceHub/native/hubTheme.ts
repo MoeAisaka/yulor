@@ -9,7 +9,7 @@ import { Typography } from '@/constants/Typography';
 import { accentColors, type Personalization } from '@/sync/personalization';
 import { webStyle } from '../../briefings/loungeTheme';
 import { contrastTextColor, lmcColors, withAlpha } from '../../lmcColors';
-import { HUB_CANVAS } from '../../shellCanvas';
+import { HUB_CANVAS, customRoomTones } from '../../shellCanvas';
 
 /**
  * Per-accent Web CSS filters tuned to rotate the lime marker on the 3D white-model webp
@@ -48,7 +48,10 @@ export function useHubPalette() {
     const stageAccent = accentColors[accentKey].dark;
     const onStageAccent = contrastTextColor(stageAccent);
     const lightBrand = theme?.colors?.textLink ? colors.brand : accentColors[accentKey].light;
-    const accent = dark ? stageAccent : lightBrand;
+    // The user's own background, when there is one; the stage stays obsidian.
+    const own = customRoomTones(theme);
+    const roomAccent = dark ? stageAccent : lightBrand;
+    const accent = own ? own.readable(roomAccent) : roomAccent;
     const onAccent = contrastTextColor(accent);
     const accentInk = accent;
     const accentSoft = withAlpha(accentInk, dark ? 0.20 : 0.11);
@@ -64,16 +67,16 @@ export function useHubPalette() {
         onStageAccent,
         modelFilter,
         modelImageStyle: webStyle({ filter: modelFilter }) as ImageStyle | undefined,
-        canvas: HUB_CANVAS[dark ? 'dark' : 'light'],
-        paper: dark ? 'rgb(33,33,33)' : 'rgb(255,255,255)',
-        raised: dark ? 'rgb(40,40,41)' : 'rgb(255,255,255)',
-        ink: dark ? 'rgb(244,244,241)' : 'rgb(20,20,22)',
+        canvas: own?.canvas ?? HUB_CANVAS[dark ? 'dark' : 'light'],
+        paper: own?.paper ?? (dark ? 'rgb(33,33,33)' : 'rgb(255,255,255)'),
+        raised: own?.raised ?? (dark ? 'rgb(40,40,41)' : 'rgb(255,255,255)'),
+        ink: own?.ink ?? (dark ? 'rgb(244,244,241)' : 'rgb(20,20,22)'),
         onInk: dark ? 'rgb(20,20,20)' : 'rgb(255,255,255)',
-        sub: dark ? 'rgb(190,190,184)' : 'rgb(82,82,88)',
-        mute: dark ? 'rgb(163,163,157)' : 'rgb(98,98,105)',
-        line: dark ? 'rgba(255,255,255,0.1)' : 'rgba(20,20,24,0.09)',
-        fill: dark ? 'rgba(255,255,255,0.055)' : 'rgb(246,246,247)',
-        fill2: dark ? 'rgba(255,255,255,0.11)' : 'rgb(233,233,236)',
+        sub: own?.sub ?? (dark ? 'rgb(190,190,184)' : 'rgb(82,82,88)'),
+        mute: own?.mute ?? (dark ? 'rgb(163,163,157)' : 'rgb(98,98,105)'),
+        line: own?.line ?? (dark ? 'rgba(255,255,255,0.1)' : 'rgba(20,20,24,0.09)'),
+        fill: own?.fill ?? (dark ? 'rgba(255,255,255,0.055)' : 'rgb(246,246,247)'),
+        fill2: own?.fill2 ?? (dark ? 'rgba(255,255,255,0.11)' : 'rgb(233,233,236)'),
         shadow: dark ? '0 18px 48px -12px rgba(0,0,0,.7)' : '0 0 0 1px rgba(20,20,24,.06), 0 14px 44px -10px rgba(20,20,24,.18)',
     };
 }

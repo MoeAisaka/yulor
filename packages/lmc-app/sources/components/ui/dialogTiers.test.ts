@@ -15,12 +15,17 @@ describe('secondary window widths', () => {
     });
 
     it.each([
-        'SavedFileDialog', 'SavedFilesDialog', 'lmc/SessionToolOverlay', 'lmc/SessionChangesDialog', 'lmc/UsageDialog',
-        'lmc/LeaderboardDialog', 'lmc/ScheduledRoutinesDialog', 'lmc/ReflectDialog', 'lmc/SessionInfoDialog', 'lmc/MembersDialog',
-        'lmc/FeedbackDialog',
+        'SavedFileDialog', 'SavedFilesDialog', 'lmc/SessionToolOverlay', 'lmc/SessionChangesDialog',
+        'lmc/ScheduledRoutinesDialog', 'lmc/ReflectDialog', 'lmc/SessionInfoDialog', 'lmc/MembersDialog',
     ])('%s is a workspace', (file) => {
         expect(read(file)).toContain('uiDialog.workspaceWidth');
         expect(read(file)).not.toMatch(/<UtilityDialog[^>]*maxWidth=\{\d/);
+    });
+
+    it.each(['lmc/UsageDialog', 'lmc/LeaderboardDialog', 'lmc/FeedbackDialog', 'lmc/MarketplaceDialog', 'lmc/settings/LmcSettingsDialog'])('%s is a page, not a window', (file) => {
+        expect(read(file)).toContain('<StandalonePage');
+        expect(read(file)).toContain('openStandalonePage(');
+        expect(read(file)).not.toMatch(/<UtilityDialog|Modal\.show/);
     });
 
     it.each(['lmc/SessionFilesDialog', 'lmc/SessionPreviewDialog'])('%s widens only when split', (file) => {

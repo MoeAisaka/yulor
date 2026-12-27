@@ -60,6 +60,11 @@ interface MultiTextInputProps {
     onSelectionChange?: (selection: { start: number; end: number }) => void;
     onStateChange?: (state: TextInputState) => void;
     onFocusChange?: (focused: boolean) => void;
+    /** The likely next message, shown as muted text after the caret while what is typed still leads to it. */
+    prediction?: string | null;
+    /** Takes the prediction; the chip after the ghost text calls it. */
+    onAcceptPrediction?: () => void;
+    predictionLabel?: string;
 }
 
 export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, MultiTextInputProps>((props, ref) => {
@@ -261,7 +266,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
                 <TextInput
                     ref={inputRef}
                     style={textStyle}
-                    placeholder={placeholder}
+                    placeholder={props.prediction ?? placeholder}
                     placeholderTextColor={theme.colors.input.placeholder}
                     value={text}
                     editable={editable}
@@ -290,7 +295,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
                             },
                         ]}
                     >
-                        {displayText || placeholder || ' '}
+                        {displayText || props.prediction || placeholder || ' '}
                     </Text>
                 </View>
             )}

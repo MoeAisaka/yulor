@@ -210,7 +210,11 @@ const SECRET_SCRUB_PATTERNS: ReadonlyArray<{ re: RegExp; repl: string }> = [
 /** Scrubs accidental tokens, credentials, bare JWTs, URI passwords, local disk paths, and control chars. */
 export function scrubLiaisonText(raw: unknown, maxChars: number, allowNewlines = false): string {
     if (typeof raw !== 'string') return '';
-    let text = raw.replace(/\r\n?/g, '\n');
+    // Cap input length before regex scrubbing so oversized operator-supplied knowledge never
+    // triggers quadratic backtracking on the event loop while preserving headroom for redaction.
+    const preCap = Math.max(Math.min(maxChars * 4, 32_000), 4_096);
+    const bounded = raw.length > preCap ? raw.slice(0, preCap) : raw;
+    let text = bounded.replace(/\r\n?/g, '\n');
     if (!allowNewlines) {
         text = text.replace(/[\n\t]+/g, ' ');
     }

@@ -23,6 +23,15 @@ import { showToast } from './Toast';
 import { Modal } from '@/modal';
 import { UtilityDialog } from './UtilityDialog';
 
+/**
+ * A page of this very site must not run in the preview: with scripts and its own origin it could
+ * reach the signed-in app around it.
+ */
+export function isOwnOriginPreview(url: string, own = typeof window === 'undefined' ? undefined : window.location?.origin): boolean {
+    if (!own) return false;
+    try { return new URL(url).origin === new URL(own).origin; } catch { return false; }
+}
+
 export const LivePreviewPane = React.memo(function LivePreviewPane({
     sessionId,
     onClose,
@@ -320,6 +329,13 @@ export const LivePreviewPane = React.memo(function LivePreviewPane({
                         <Ionicons name="globe-outline" size={28} color={theme.colors.textSecondary} />
                         <Text style={{ ...Typography.default(), fontSize: 13, color: theme.colors.textSecondary, textAlign: 'center' }}>
                             {t('lmc.workspace.previewEmpty')}
+                        </Text>
+                    </View>
+                ) : viewMode === 'iframe' && Platform.OS === 'web' && isOwnOriginPreview(activeUrl) ? (
+                    <View testID="live-preview-own-origin" style={{ paddingVertical: 36, alignItems: 'center', gap: 8, paddingHorizontal: 16 }}>
+                        <Ionicons name="shield-outline" size={28} color={theme.colors.textSecondary} />
+                        <Text style={{ ...Typography.default(), fontSize: 13, color: theme.colors.textSecondary, textAlign: 'center' }}>
+                            {t('lmc.workspace.previewOwnOrigin')}
                         </Text>
                     </View>
                 ) : viewMode === 'iframe' && Platform.OS === 'web' ? (

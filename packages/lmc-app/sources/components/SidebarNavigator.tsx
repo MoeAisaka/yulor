@@ -27,6 +27,7 @@ import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
 import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
 import { isStandaloneFilePreviewParams } from '@/utils/lmc/sessionFileUrl';
 
 const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
@@ -82,7 +83,8 @@ export const SidebarNavigator = React.memo(() => {
         typeof window !== 'undefined' ? window.location.search : undefined,
     );
     const isTablet = useIsTablet();
-    const { collapsed, inLounge } = useSidebarCollapse();
+    const { collapsed, standalone } = useSidebarCollapse();
+    const inLounge = isBriefingsPath(pathname);
     const canvas = useDesktopShellCanvas();
     const currentAccount = useCurrentLmcAccount();
     // An account awaiting admin approval sees only the waiting screen: no sidebar, drawer or account menu.
@@ -90,8 +92,8 @@ export const SidebarNavigator = React.memo(() => {
     const workspaceReady = auth.isAuthenticated && !pendingApproval;
     const isDesktopLayout = workspaceReady && isTablet && !isStandalonePreview;
     const showSidebar = isDesktopLayout && !collapsed;
-    // The reading room opens on the rail every time, so what was opened there ends with the visit.
-    React.useEffect(() => { if (!inLounge) useDesktopShell.getState().setLoungeExpanded(false); }, [inLounge]);
+    // Standalone pages open on the rail every time, so what was opened there ends with the visit.
+    React.useEffect(() => { if (!standalone) useDesktopShell.getState().setStandaloneExpanded(false); }, [standalone]);
     const { width: windowWidth } = useLayoutWindowDimensions();
     const safeArea = useSafeAreaInsets();
 

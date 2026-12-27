@@ -13,6 +13,7 @@ import { configuration } from '@/configuration';
 export const CLAUDE_USAGE_HOST = 'api.anthropic.com';
 export const CLAUDE_USAGE_PORT = 443;
 export const CLAUDE_USAGE_PATH = '/api/oauth/usage';
+export const CLAUDE_PROFILE_PATH = '/api/oauth/profile';
 export const CLAUDE_OAUTH_BETA = 'oauth-2025-04-20';
 const CLAUDE_KEYCHAIN_SERVICE = 'Claude Code-credentials';
 
@@ -303,6 +304,7 @@ function requestOverSocketOrDirect(
     headers: Record<string, string>,
     timeoutMs: number,
     tlsSocket?: tls.TLSSocket,
+    requestPath = CLAUDE_USAGE_PATH,
 ): Promise<ClaudeHttpUsageResponse> {
     return new Promise((resolve, reject) => {
         let settled = false;
@@ -320,7 +322,7 @@ function requestOverSocketOrDirect(
             {
                 host: CLAUDE_USAGE_HOST,
                 port: CLAUDE_USAGE_PORT,
-                path: CLAUDE_USAGE_PATH,
+                path: requestPath,
                 method: 'GET',
                 headers,
                 timeout: timeoutMs,
@@ -368,6 +370,7 @@ function fetchViaHttpProxy(
     proxyUrl: string,
     headers: Record<string, string>,
     timeoutMs: number,
+    requestPath = CLAUDE_USAGE_PATH,
 ): Promise<ClaudeHttpUsageResponse> {
     let parsed: URL;
     try {
@@ -444,7 +447,7 @@ function fetchViaHttpProxy(
             if (leftover.length > 0) rawSocket!.unshift(leftover);
 
             tlsSocket = tls.connect({ socket: rawSocket!, servername: CLAUDE_USAGE_HOST }, () => {
-                requestOverSocketOrDirect(headers, timeoutMs, tlsSocket!).then(succeed, (err) => {
+                requestOverSocketOrDirect(headers, timeoutMs, tlsSocket!, requestPath).then(succeed, (err) => {
                     fail(err instanceof Error ? err.message : 'request_failed');
                 });
             });
@@ -463,6 +466,7 @@ function fetchViaSocksProxy(
     proxyUrl: string,
     accessToken: string,
     timeoutMs: number,
+    requestPath = CLAUDE_USAGE_PATH,
 ): Promise<ClaudeHttpUsageResponse> {
     const escapedProxy = proxyUrl.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const escapedToken = accessToken.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -481,7 +485,7 @@ function fetchViaSocksProxy(
                 String(maxTimeSecs),
                 '-K',
                 '-',
-                `https://${CLAUDE_USAGE_HOST}${CLAUDE_USAGE_PATH}`,
+                `https://${CLAUDE_USAGE_HOST}${requestPath}`,
             ],
             { timeout: timeoutMs + 1500, maxBuffer: MAX_RESPONSE_BYTES + MAX_HEADER_BYTES, windowsHide: true },
             (err, stdout) => {
@@ -527,8 +531,9 @@ function fetchViaSocksProxy(
     });
 }
 
-export async function fetchClaudeUsageDirect(
-    credential: ClaudeOAuthCredential,
+export async function fetchClaudeOAuthEndpointDirect(
+    accessToken: string,
+    requestPath: string,
     proxyUrl?: string | null,
     timeoutMs = CLAUDE_HTTP_TIMEOUT_MS,
 ): Promise<ClaudeHttpUsageResponse> {
@@ -540,18 +545,26 @@ export async function fetchClaudeUsageDirect(
             lmcHomeDir: configuration.lmcHomeDir,
         });
     const headers: Record<string, string> = {
-        Authorization: `Bearer ${credential.accessToken}`,
+        Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',
         'User-Agent': 'yulor-agent/1.2',
         'anthropic-beta': CLAUDE_OAUTH_BETA,
     };
     if (!resolvedProxy) {
-        return requestOverSocketOrDirect(headers, timeoutMs);
+        return requestOverSocketOrDirect(headers, timeoutMs, undefined, requestPath);
     }
     if (/^socks5h?:/i.test(resolvedProxy)) {
-        return fetchViaSocksProxy(resolvedProxy, credential.accessToken, timeoutMs);
+        return fetchViaSocksProxy(resolvedProxy, accessToken, timeoutMs, requestPath);
     }
-    return fetchViaHttpProxy(resolvedProxy, headers, timeoutMs);
+    return fetchViaHttpProxy(resolvedProxy, headers, timeoutMs, requestPath);
+}
+
+export async function fetchClaudeUsageDirect(
+    credential: ClaudeOAuthCredential,
+    proxyUrl?: string | null,
+    timeoutMs = CLAUDE_HTTP_TIMEOUT_MS,
+): Promise<ClaudeHttpUsageResponse> {
+    return fetchClaudeOAuthEndpointDirect(credential.accessToken, CLAUDE_USAGE_PATH, proxyUrl, timeoutMs);
 }
 
 function defaultHostCachePath(homeDir = os.homedir()): string {

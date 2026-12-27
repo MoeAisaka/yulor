@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { contextSessionId } from '@/components/lmc/standaloneNavigation';
 import {
     ActivityIndicator,
     Linking,
@@ -636,7 +637,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     }, [clearProbe, refresh, zh]);
 
     const handleInsertWorkflowPrompt = React.useCallback((prompt: string) => {
-        const currentSessionId = storage.getState().currentViewingSessionId;
+        const currentSessionId = contextSessionId();
         if (currentSessionId) {
             useWorkspaceBus.getState().insertIntoComposer(currentSessionId, prompt);
             onCloseSettings?.();
@@ -649,7 +650,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     }, [onCloseSettings, zh]);
 
     const storeSnapshot = storage.getState?.();
-    const activeSessionId = storeSnapshot?.currentViewingSessionId ?? null;
+    const activeSessionId = contextSessionId();
     const activeSession = activeSessionId ? (storeSnapshot?.sessions?.[activeSessionId] ?? null) : null;
     const configSync = resolveConfigSyncState({ session: activeSession, localChange, revision: data?.revision, mcpRevision });
 
@@ -1237,8 +1238,6 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         paddingHorizontal: sideInset,
                         paddingVertical: 10,
                         gap: 10,
-                        borderBottomWidth: 1,
-                        borderBottomColor: hairlineColor,
                     }}
                 >
                     <View

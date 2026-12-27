@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -512,5 +512,64 @@ describe('memberPolicies', () => {
         expect(() => memberPolicyStore.set('acct_cap', {
             workerMaxEffort: 'low',
         } as any, 'acct_admin')).toThrow();
+    });
+
+    it('strips unknown future schema keys on read without dropping restrictions, and fails closed while preserving corrupt records on disk', () => {
+        memberPolicyStore.set('acct_future', {
+            promptReviewLevel: 'strict',
+            modelPolicy: {
+                allowedModels: { claude: ['claude-sonnet-5-5'] },
+                allowFastMode: false,
+            },
+            teamLiaison: { enabled: false },
+        }, 'acct_admin');
+        memberPolicyStore.setApprovalPending('acct_future', true, 'acct_admin');
+        memberPolicyStore.set('acct_corrupt', {
+            promptReviewLevel: 'strict',
+        }, 'acct_admin');
+        memberPolicyStore.setApprovalPending('acct_corrupt', true, 'acct_admin');
+
+        // Inject an unknown future key into acct_future (rollback scenario) and corrupt acct_corrupt's field type.
+        const storeFile = join(tempDir, 'lmc-member-policies.json');
+        const rawStore = JSON.parse(readFileSync(storeFile, 'utf8'));
+        rawStore.accounts.acct_future.futureFlagV99 = { nested: true };
+        rawStore.accounts.acct_corrupt.promptReviewLevel = 12345;
+        writeFileSync(storeFile, JSON.stringify(rawStore, null, 2));
+
+        // 1. Unknown key stripped cleanly; all restrictions remain intact!
+        expect(memberPolicyStore.isApprovalPending('acct_future')).toBe(true);
+        const futureEffective = resolveEffectiveMemberPolicy('acct_future', 'member');
+        expect(futureEffective.modelPolicy.allowedModels.claude).toEqual(['claude-sonnet-5-5']);
+        expect(futureEffective.modelPolicy.allowFastMode).toBe(false);
+        expect(memberPolicyStore.getTeamLiaisonPolicy('acct_future')?.enabled).toBe(false);
+
+        // 2. Corrupt entry fails closed (pending + strict + no cluster/liaison/fastMode)
+        expect(memberPolicyStore.isApprovalPending('acct_corrupt')).toBe(true);
+        const corruptEffective = resolveEffectiveMemberPolicy('acct_corrupt', 'member');
+        expect(corruptEffective.promptReviewLevel).toBe('strict');
+        expect(corruptEffective.modelPolicy.allowFastMode).toBe(false);
+        expect(memberPolicyStore.getTeamLiaisonPolicy('acct_corrupt')?.enabled).toBe(false);
+        expect(memberPolicyStore.getClusterAccess('acct_corrupt').enabled).toBe(false);
+
+        // 3. Unrelated write to another member MUST NOT erase the corrupt raw entry or unknown top-level keys on disk.
+        rawStore.futureTopLevelMeta = { schemaMinor: 9 };
+        rawStore.accounts.acct_corrupt.runtimeUsername = 'alice_orig';
+        writeFileSync(storeFile, JSON.stringify(rawStore, null, 2));
+
+        memberPolicyStore.setAdminNote('acct_other', 'safe note', 'acct_admin');
+        const afterDisk = JSON.parse(readFileSync(storeFile, 'utf8'));
+        expect(afterDisk.accounts.acct_corrupt).toEqual(rawStore.accounts.acct_corrupt);
+        expect(afterDisk.futureTopLevelMeta).toEqual({ schemaMinor: 9 });
+        expect(memberPolicyStore.getRuntimeUsername('acct_corrupt')).toBe('alice_orig');
+
+        // 4. R11: a completely corrupt policy file fails CLOSED for non-admins (never fails open).
+        writeFileSync(storeFile, '{corrupt json!!!', 'utf8');
+        expect(memberPolicyStore.isApprovalPending('acct_any_member')).toBe(true);
+        const fullyCorruptMember = resolveEffectiveMemberPolicy('acct_any_member', 'member');
+        expect(fullyCorruptMember.promptReviewLevel).toBe('strict');
+        expect(fullyCorruptMember.modelPolicy.allowFastMode).toBe(false);
+        expect(fullyCorruptMember.teamLiaisonEnabled).toBe(false);
+        expect(fullyCorruptMember.clusterAccess.enabled).toBe(false);
+        expect(() => memberPolicyStore.setAdminNote('acct_other', 'should fail', 'acct_admin')).toThrow();
     });
 });

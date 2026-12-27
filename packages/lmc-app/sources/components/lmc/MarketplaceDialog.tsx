@@ -1,48 +1,33 @@
-import React from 'react';
-import { Modal } from '@/modal';
-import { uiDialog } from '@/components/ui/tokens';
+import * as React from 'react';
+import { useLocalSearchParams } from 'expo-router';
 import { t } from '@/text';
-import { UtilityDialog } from './UtilityDialog';
+import { idParam, knownParam } from '@/utils/lmc/standalonePages';
 import { LazyMarketplacePane } from './settings/lazySettingsPanes';
+import { StandalonePage, useLeaveStandalone, useStandaloneRequest } from './StandalonePage';
+import { openStandalonePage } from './standaloneNavigation';
+
+const TABS = ['discover', 'mcp', 'skill', 'workflow', 'context'] as const;
 
 export interface OpenMarketplaceOptions {
-    initialTab?: 'discover' | 'mcp' | 'skill' | 'workflow' | 'context';
+    initialTab?: (typeof TABS)[number];
     /** Opens this capability's details right away. */
     initialItemId?: string;
 }
 
-let activeMarketplaceModalId: string | null = null;
-let activeInstance = 0;
-
-export function MarketplaceDialog({ onClose, initialTab = 'discover', initialItemId, instance = 0 }: OpenMarketplaceOptions & {
-    onClose?: () => void;
-    /** Which opening this is: an old window leaving must not forget the one that replaced it. */
-    instance?: number;
-}) {
-    const release = React.useCallback(() => {
-        if (activeInstance === instance) activeMarketplaceModalId = null;
-    }, [instance]);
-    const handleClose = React.useCallback(() => {
-        release();
-        onClose?.();
-    }, [onClose, release]);
-    React.useEffect(() => release, [release]);
-
+/** The store at `/marketplace?tab=…&item=…`. Settings keeps the same pane for administration. */
+export const MarketplacePage = React.memo(function MarketplacePage() {
+    const params = useLocalSearchParams<{ tab?: string; item?: string }>();
+    const tab = knownParam(params.tab, TABS) ?? 'discover';
+    const item = idParam(params.item);
+    const request = useStandaloneRequest('/marketplace');
+    const leave = useLeaveStandalone();
     return (
-        <UtilityDialog title={t('lmc.settings.marketplace')} onClose={handleClose} maxWidth={uiDialog.workspaceWidth} testID="marketplace-dialog">
-            <LazyMarketplacePane layout="dialog" initialTab={initialTab} initialItemId={initialItemId} onCloseSettings={handleClose} />
-        </UtilityDialog>
+        <StandalonePage title={t('lmc.settings.marketplace')} testID="marketplace-page">
+            <LazyMarketplacePane key={`${request}:${tab}:${item ?? ''}`} layout="dialog" initialTab={tab} initialItemId={item} onCloseSettings={leave} />
+        </StandalonePage>
     );
-}
+});
 
-/** The store in its own wide window. Settings keeps the same pane for administration. */
 export function openMarketplace(options?: OpenMarketplaceOptions) {
-    if (activeMarketplaceModalId) Modal.hide(activeMarketplaceModalId);
-    activeInstance += 1;
-    activeMarketplaceModalId = Modal.show({
-        component: MarketplaceDialog,
-        props: { initialTab: options?.initialTab, initialItemId: options?.initialItemId, instance: activeInstance },
-        staticWebPresentation: true,
-        animateExit: true,
-    });
+    openStandalonePage('/marketplace', { tab: options?.initialTab, item: options?.initialItemId });
 }

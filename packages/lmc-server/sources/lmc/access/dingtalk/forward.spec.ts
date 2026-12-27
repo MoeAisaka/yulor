@@ -304,7 +304,7 @@ describe('dingtalk forward routes end-to-end', () => {
             getAppToken: async () => 'pers-token',
             allowGroup: true,
             allowedGroups: [
-                { conversationId: 'cidPERSGRP01', label: '诗雨专属项目群' },
+                { conversationId: 'cidPERSGRP01', label: '成员专属项目群' },
             ],
         };
 
@@ -606,6 +606,28 @@ describe('dingtalk forward routes end-to-end', () => {
         const t1 = performance.now();
         formatMarkdownForDingtalk({ markdown: repeatedOpen, senderName: '李明' });
         expect(performance.now() - t1).toBeLessThan(50);
+
+        // O(n) safety on 30k repeated unclosed '[' and 10k unclosed '<span data-tone="accent"' (230KB)
+        const repeatedBrackets = '['.repeat(30_000);
+        const tBrackets = performance.now();
+        formatMarkdownForDingtalk({ markdown: repeatedBrackets, senderName: '李明' });
+        expect(performance.now() - tBrackets).toBeLessThan(250);
+
+        const repeatedSpans = '<span data-tone="accent"'.repeat(10_000);
+        const tSpans = performance.now();
+        formatMarkdownForDingtalk({ markdown: repeatedSpans, senderName: '李明' });
+        expect(performance.now() - tSpans).toBeLessThan(250);
+
+        // R2: saved-file URLs glued right after CJK text, colon, or quotes must replace the full origin without leaking internal host
+        const gluedUuid = '11111111-2222-3333-4444-555555555555';
+        const glued = formatMarkdownForDingtalk({
+            markdown: `详情见https://intranet.example/saved-files/${gluedUuid}\n参考：https://intranet.example/saved-files/${gluedUuid}\n"https://intranet.example/saved-files/${gluedUuid}"`,
+            senderName: '李明',
+        });
+        expect(glued.chunks[0]).not.toContain('intranet.example');
+        expect(glued.chunks[0]).toContain('详情见📎 附件');
+        expect(glued.chunks[0]).toContain('参考：📎 附件');
+        expect(glued.chunks[0]).toContain('"📎 附件');
 
         // P3-4 & P3-5: balanced code fences across chunk splits + truncated flag
         const longCode = '```ts\n' + 'const line = 1234567890;\n'.repeat(120) + '```';

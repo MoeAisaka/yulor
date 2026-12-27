@@ -3,6 +3,8 @@ import * as React from 'react';
 import { View, Platform } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
+import { usePathname } from 'expo-router';
+import { standalonePageOf } from '@/utils/lmc/standalonePages';
 import { openAccountMenu } from './AccountMenu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
@@ -59,6 +61,8 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
 }) => {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
+    // One of the pages its menu leads to is open.
+    const active = standalonePageOf(usePathname()) !== null;
     const rowRef = React.useRef<View>(null);
     const profile = useProfile();
     const machines = useAllMachines({ includeOffline: true });
@@ -180,10 +184,12 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
                 }
                 onNavigate?.(); openLmcSettings();
             }}
+            aria-current={active ? 'page' : undefined}
             onLayout={(e) => setRowWidth(e.nativeEvent.layout.width)}
             style={({ pressed }) => [
                 styles.row,
                 Platform.OS === 'web' && ({ cursor: 'pointer', userSelect: 'none' } as any),
+                active && { backgroundColor: colors.rowSelected },
                 Platform.OS !== 'web' && pressed && styles.rowPressed,
             ]}
         >

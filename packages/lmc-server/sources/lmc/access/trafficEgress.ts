@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
+import { AccessError } from './policy';
 
 export const TRAFFIC_EGRESS_MODES = ['label', 'proxy', 'clash'] as const;
 export type TrafficEgressMode = (typeof TRAFFIC_EGRESS_MODES)[number];
@@ -153,13 +154,22 @@ function safeTrim(raw: unknown, maxLen: number): string | undefined {
     return trimmed.slice(0, maxLen);
 }
 
-function readState(): StoredTrafficEgressFile {
+function readState(forMutation = false): StoredTrafficEgressFile {
     const filePath = storePath();
     if (!existsSync(filePath)) {
         return { schemaVersion: 1, egresses: {}, bindings: {} };
     }
     try {
         const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new Error('Root JSON value is not an object');
+        }
+        if (raw.egresses !== undefined && (!raw.egresses || typeof raw.egresses !== 'object' || Array.isArray(raw.egresses))) {
+            throw new Error('egresses must be an object');
+        }
+        if (raw.bindings !== undefined && (!raw.bindings || typeof raw.bindings !== 'object' || Array.isArray(raw.bindings))) {
+            throw new Error('bindings must be an object');
+        }
         const egresses: Record<string, StoredTrafficEgressProfile> = {};
         if (raw?.egresses && typeof raw.egresses === 'object' && !Array.isArray(raw.egresses)) {
             for (const [id, entry] of Object.entries(raw.egresses)) {
@@ -221,8 +231,13 @@ function readState(): StoredTrafficEgressFile {
             }
         }
         return { schemaVersion: 1, egresses, bindings };
-    } catch {
-        return { schemaVersion: 1, egresses: {}, bindings: {} };
+    } catch (error) {
+        if (!forMutation) {
+            console.error('[trafficEgress] Corrupt store file; degrading read to empty without overwriting:', error instanceof Error ? error.message : String(error));
+            return { schemaVersion: 1, egresses: {}, bindings: {} };
+        }
+        if (error instanceof AccessError) throw error;
+        throw new AccessError(500, 'traffic_egress_store_corrupt', '出口路由配置文件损坏，已拒绝覆盖写入');
     }
 }
 
@@ -289,7 +304,7 @@ export const trafficEgressStore = {
     },
 
     createEgress(input: TrafficEgressMutationInput, updatedBy?: string): StoredTrafficEgressProfile {
-        const state = readState();
+        const state = readState(true);
         if (Object.keys(state.egresses).length >= MAX_EGRESS_PROFILES) {
             throw new Error(`Maximum ${MAX_EGRESS_PROFILES} traffic egress profiles reached`);
         }
@@ -317,7 +332,7 @@ export const trafficEgressStore = {
 
     updateEgress(id: string, input: TrafficEgressMutationInput, updatedBy?: string): StoredTrafficEgressProfile | null {
         if (!SAFE_ID_RE.test(id)) return null;
-        const state = readState();
+        const state = readState(true);
         const existing = state.egresses[id];
         if (!existing) return null;
         const nextSecret = input.clearClashSecret
@@ -347,7 +362,7 @@ export const trafficEgressStore = {
 
     deleteEgress(id: string): { deleted: boolean; unboundMachineIds: string[] } {
         if (!SAFE_ID_RE.test(id)) return { deleted: false, unboundMachineIds: [] };
-        const state = readState();
+        const state = readState(true);
         if (!state.egresses[id]) return { deleted: false, unboundMachineIds: [] };
         delete state.egresses[id];
         const unboundMachineIds: string[] = [];
@@ -383,7 +398,7 @@ export const trafficEgressStore = {
         if (!SAFE_MACHINE_ID_RE.test(machineId)) {
             throw new Error('Invalid machineId');
         }
-        const state = readState();
+        const state = readState(true);
         if (!state.egresses[egressId]) {
             throw new Error('Traffic egress profile not found');
         }
@@ -402,7 +417,7 @@ export const trafficEgressStore = {
 
     deleteBinding(machineId: string): MachineTrafficEgressBinding | null {
         if (!SAFE_MACHINE_ID_RE.test(machineId)) return null;
-        const state = readState();
+        const state = readState(true);
         const prev = state.bindings[machineId] ?? null;
         if (!prev) return null;
         delete state.bindings[machineId];

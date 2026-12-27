@@ -226,7 +226,8 @@ export const MemberGovernancePolicySchema = z
         updatedAt: z.number().int().nonnegative().optional(),
         updatedBy: z.string().regex(SAFE_ID).optional(),
     })
-    .strict();
+    // Strip unknown future keys on read so version rollbacks never silently drop member restrictions.
+    .strip();
 
 export const MemberAdminNotePatchSchema = z
     .object({
@@ -381,25 +382,73 @@ export function normalizeModelPolicy(raw?: MemberModelPolicy): MemberModelPolicy
     };
 }
 
-function readStateChecked(): { ok: true; state: StoredMemberPolicies } | { ok: false } {
+interface ReadMemberPoliciesResult {
+    ok: true;
+    state: StoredMemberPolicies;
+    /** Raw entries that failed validation; kept intact on unrelated writes and treated fail-closed as pending/restricted. */
+    unparseableAccounts: Record<string, unknown>;
+    /** Unknown top-level keys from newer versions preserved across writes. */
+    extraTopLevel: Record<string, unknown>;
+}
+
+const FAIL_CLOSED_UNPARSEABLE_POLICY: MemberGovernancePolicy = {
+    approvalPending: true,
+    promptReviewLevel: 'strict',
+    modelPolicy: { allowFastMode: false },
+    clusterAccess: { enabled: false, engines: [] },
+    dingtalkBotAccess: { companyBot: false, personalBot: false },
+    teamLiaison: { enabled: false },
+    executiveBriefing: false,
+    briefingsAdmin: false,
+    resourceHubAdmin: false,
+};
+
+function readStateChecked(): ReadMemberPoliciesResult | { ok: false } {
     const filePath = storePath();
     if (!existsSync(filePath)) {
-        return { ok: true, state: { schemaVersion: 1, accounts: {} } };
+        return { ok: true, state: { schemaVersion: 1, accounts: {} }, unparseableAccounts: {}, extraTopLevel: {} };
     }
     try {
         const raw = JSON.parse(readFileSync(filePath, 'utf8'));
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
             return { ok: false };
         }
-        const accounts: Record<string, MemberGovernancePolicy> = {};
-        if (raw.accounts && typeof raw.accounts === 'object' && !Array.isArray(raw.accounts)) {
-            for (const [id, entry] of Object.entries(raw.accounts)) {
-                if (!SAFE_ID.test(id)) continue;
-                const parsed = MemberGovernancePolicySchema.safeParse(entry);
-                if (parsed.success) accounts[id] = parsed.data;
+        const rawObj = raw as Record<string, unknown>;
+        if (rawObj.accounts !== undefined && (!rawObj.accounts || typeof rawObj.accounts !== 'object' || Array.isArray(rawObj.accounts))) {
+            return { ok: false };
+        }
+        const extraTopLevel: Record<string, unknown> = {};
+        for (const [key, val] of Object.entries(rawObj)) {
+            if (key !== 'schemaVersion' && key !== 'accounts') {
+                extraTopLevel[key] = val;
             }
         }
-        return { ok: true, state: { schemaVersion: 1, accounts } };
+        const accounts: Record<string, MemberGovernancePolicy> = {};
+        const unparseableAccounts: Record<string, unknown> = {};
+        if (rawObj.accounts && typeof rawObj.accounts === 'object' && !Array.isArray(rawObj.accounts)) {
+            for (const [id, entry] of Object.entries(rawObj.accounts as Record<string, unknown>)) {
+                if (!SAFE_ID.test(id)) continue;
+                const parsed = MemberGovernancePolicySchema.safeParse(entry);
+                if (parsed.success) {
+                    accounts[id] = parsed.data;
+                } else {
+                    unparseableAccounts[id] = entry;
+                    const rec = entry && typeof entry === 'object' && !Array.isArray(entry)
+                        ? (entry as Record<string, unknown>)
+                        : null;
+                    const recoveredRuntime =
+                        typeof rec?.runtimeUsername === 'string' && rec.runtimeUsername.trim().length > 0 && rec.runtimeUsername.trim().length <= 128
+                            ? rec.runtimeUsername.trim()
+                            : undefined;
+                    accounts[id] = {
+                        ...FAIL_CLOSED_UNPARSEABLE_POLICY,
+                        ...(recoveredRuntime ? { runtimeUsername: recoveredRuntime } : {}),
+                    };
+                    console.warn(`[memberPolicies] Unparseable policy for account ${id}; failing closed and preserving raw entry`);
+                }
+            }
+        }
+        return { ok: true, state: { schemaVersion: 1, accounts }, unparseableAccounts, extraTopLevel };
     } catch {
         return { ok: false };
     }
@@ -410,20 +459,61 @@ function readState(): StoredMemberPolicies {
     return checked.ok ? checked.state : { schemaVersion: 1, accounts: {} };
 }
 
-function readStateForMutation(): StoredMemberPolicies {
+function readStateForMutation(): StoredMemberPolicies & {
+    __unparseableAccounts?: Record<string, unknown>;
+    __extraTopLevel?: Record<string, unknown>;
+} {
     const checked = readStateChecked();
     if (!checked.ok) {
         throw new AccessError(500, 'member_policy_store_corrupt', '成员策略文件损坏，已拒绝覆盖写入');
     }
-    return checked.state;
+    const result: StoredMemberPolicies & {
+        __unparseableAccounts?: Record<string, unknown>;
+        __extraTopLevel?: Record<string, unknown>;
+    } = checked.state;
+    if (Object.keys(checked.unparseableAccounts).length > 0) {
+        Object.defineProperty(result, '__unparseableAccounts', {
+            value: checked.unparseableAccounts,
+            enumerable: false,
+            configurable: true,
+        });
+    }
+    if (Object.keys(checked.extraTopLevel).length > 0) {
+        Object.defineProperty(result, '__extraTopLevel', {
+            value: checked.extraTopLevel,
+            enumerable: false,
+            configurable: true,
+        });
+    }
+    return result;
 }
 
-function writeState(state: StoredMemberPolicies): void {
+function writeState(state: StoredMemberPolicies & {
+    __unparseableAccounts?: Record<string, unknown>;
+    __extraTopLevel?: Record<string, unknown>;
+}): void {
     const filePath = storePath();
     mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    const preserved = state.__unparseableAccounts;
+    const serializedAccounts: Record<string, unknown> = { ...state.accounts };
+    if (preserved) {
+        for (const [id, rawEntry] of Object.entries(preserved)) {
+            const cur = state.accounts[id];
+            // If an unrelated account was mutated, preserve the corrupt account's raw disk entry
+            // instead of silently erasing it or overwriting it with synthetic fail-closed defaults.
+            if (cur && cur.updatedAt === undefined && cur.updatedBy === undefined && cur.approvalPending === true) {
+                serializedAccounts[id] = rawEntry;
+            }
+        }
+    }
+    const payload: Record<string, unknown> = {
+        ...(state.__extraTopLevel ?? {}),
+        schemaVersion: state.schemaVersion,
+        accounts: serializedAccounts,
+    };
     const tmp = `${filePath}.${randomUUID()}.tmp`;
     try {
-        writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx' });
+        writeFileSync(tmp, JSON.stringify(payload, null, 2), { mode: 0o600, flag: 'wx' });
         renameSync(tmp, filePath);
     } finally {
         pendingCache = null;
@@ -440,9 +530,9 @@ function writeState(state: StoredMemberPolicies): void {
  * Keyed by file path + mtime + size so it follows DATA_DIR switches in tests and writes made
  * by another process, and is dropped on every local write.
  */
-let pendingCache: { path: string; mtimeMs: number; size: number; pending: Map<string, number | null> } | null = null;
+let pendingCache: { path: string; mtimeMs: number; size: number; pending: Map<string, number | null>; corruptFailClosed?: boolean } | null = null;
 
-function pendingIndex(): Map<string, number | null> {
+function pendingIndex(): { pending: Map<string, number | null>; corruptFailClosed: boolean } {
     const filePath = storePath();
     let mtimeMs = -1;
     let size = -1;
@@ -454,24 +544,22 @@ function pendingIndex(): Map<string, number | null> {
         // Missing file: nobody is pending.
     }
     if (pendingCache && pendingCache.path === filePath && pendingCache.mtimeMs === mtimeMs && pendingCache.size === size) {
-        return pendingCache.pending;
+        return { pending: pendingCache.pending, corruptFailClosed: pendingCache.corruptFailClosed === true };
     }
     const pending = new Map<string, number | null>();
     if (size >= 0) {
         const checked = readStateChecked();
         if (!checked.ok) {
-            // Preserve the last known pending index for this file path instead of failing open on transient corruption.
-            if (pendingCache && pendingCache.path === filePath) {
-                return pendingCache.pending;
-            }
-            return pending;
+            console.error('[memberPolicies] Policy store file is corrupt; failing closed for all non-admin members');
+            pendingCache = { path: filePath, mtimeMs, size, pending, corruptFailClosed: true };
+            return { pending, corruptFailClosed: true };
         }
         for (const [id, entry] of Object.entries(checked.state.accounts)) {
             if (entry.approvalPending === true) pending.set(id, entry.approvalRequestedAt ?? null);
         }
     }
-    pendingCache = { path: filePath, mtimeMs, size, pending };
-    return pending;
+    pendingCache = { path: filePath, mtimeMs, size, pending, corruptFailClosed: false };
+    return { pending, corruptFailClosed: false };
 }
 
 export interface ApprovalState {
@@ -484,7 +572,17 @@ export function resolveEffectiveMemberPolicy(
     role: AccountRole,
     stored?: MemberGovernancePolicy | null,
 ): EffectiveMemberPolicy {
-    const record = stored !== undefined ? stored : memberPolicyStore.get(accountId);
+    let record: MemberGovernancePolicy | null;
+    if (stored !== undefined) {
+        record = stored;
+    } else {
+        const checked = readStateChecked();
+        if (!checked.ok) {
+            record = role === 'admin' ? null : { ...FAIL_CLOSED_UNPARSEABLE_POLICY };
+        } else {
+            record = SAFE_ID.test(accountId) ? (checked.state.accounts[accountId] ?? null) : null;
+        }
+    }
     const defaultPromptLevel: PromptReviewLevel = role === 'admin' ? 'none' : 'strict';
     const promptReviewLevel = record?.promptReviewLevel ?? defaultPromptLevel;
     const normalizedModel = normalizeModelPolicy(record?.modelPolicy);
@@ -841,16 +939,21 @@ export const memberPolicyStore = {
     /** Cheap cached lookup used by the HTTP/socket guards. */
     isApprovalPending(accountId: string): boolean {
         if (!SAFE_ID.test(accountId)) return false;
-        return pendingIndex().has(accountId);
+        const idx = pendingIndex();
+        return idx.corruptFailClosed || idx.pending.has(accountId);
     },
     hasAnyApprovalPending(): boolean {
-        return pendingIndex().size > 0;
+        const idx = pendingIndex();
+        return idx.corruptFailClosed || idx.pending.size > 0;
     },
     getApprovalState(accountId: string): ApprovalState {
         if (!SAFE_ID.test(accountId)) return { pending: false, requestedAt: null };
-        const index = pendingIndex();
-        return index.has(accountId)
-            ? { pending: true, requestedAt: index.get(accountId) ?? null }
+        const idx = pendingIndex();
+        if (idx.corruptFailClosed) {
+            return { pending: true, requestedAt: null };
+        }
+        return idx.pending.has(accountId)
+            ? { pending: true, requestedAt: idx.pending.get(accountId) ?? null }
             : { pending: false, requestedAt: null };
     },
     /**
@@ -1024,12 +1127,16 @@ export const memberPolicyStore = {
     /** Raw stored robot permissions; use `resolveDingtalkBotAccess(role, ...)` for the effective answer. */
     getDingtalkBotAccess(accountId: string): MemberDingtalkBotAccess | null {
         if (!SAFE_ID.test(accountId)) return null;
-        return readState().accounts[accountId]?.dingtalkBotAccess ?? null;
+        const checked = readStateChecked();
+        if (!checked.ok) return { companyBot: false, personalBot: false };
+        return checked.state.accounts[accountId]?.dingtalkBotAccess ?? null;
     },
     /** Whether this account is allowed by admin policy to participate in Team Colleague AI Liaison. */
     getTeamLiaisonPolicy(accountId: string): MemberTeamLiaisonPolicy | null {
         if (!SAFE_ID.test(accountId)) return null;
-        return readState().accounts[accountId]?.teamLiaison ?? null;
+        const checked = readStateChecked();
+        if (!checked.ok) return { enabled: false };
+        return checked.state.accounts[accountId]?.teamLiaison ?? null;
     },
     /** Whether an administrator explicitly granted this account the Executive Briefing Room landing & shelf. */
     getExecutiveBriefing(accountId: string): boolean {

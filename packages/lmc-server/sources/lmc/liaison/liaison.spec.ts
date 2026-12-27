@@ -691,4 +691,12 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
         }
         expect(teamLiaisonStore.getRequest(unresolved.id)).not.toBeNull();
     });
+
+    it('caps scrubLiaisonText input before regex scrubbing so 120k repeated token prefixes stay fast', () => {
+        const hostile = 'token '.repeat(20_000);
+        const t0 = performance.now();
+        const scrubbed = scrubLiaisonText(hostile, 400);
+        expect(performance.now() - t0).toBeLessThan(50);
+        expect(scrubbed.length).toBeLessThanOrEqual(401);
+    });
 });

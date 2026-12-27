@@ -4,6 +4,7 @@ import { chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, u
 import os from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { logger } from '@/ui/logger';
+import { CLAUDE_PROFILE_PATH, fetchClaudeOAuthEndpointDirect } from './claudeQuota';
 import { assertSafeSharedAccountId } from './sharedAccountIsolation';
 
 function isPathInsideDirectory(candidatePath: string, directoryPath: string): boolean {
@@ -68,6 +69,86 @@ interface ClaudeCredentialSyncSidecar {
     updatedAt: number;
 }
 
+export type ClaudeTokenIdentityVerifyResult =
+    | { status: 'verified'; accountUuid: string | null; organizationUuid: string | null }
+    | { status: 'invalid' }
+    | { status: 'unreachable' };
+
+export type ClaudeTokenIdentityVerifier = (accessToken: string) => Promise<ClaudeTokenIdentityVerifyResult>;
+
+const VERIFY_PROFILE_TIMEOUT_MS = 4_000;
+const VERIFY_CACHE_MAX = 64;
+const VERIFY_CACHE_VERIFIED_TTL_MS = 5 * 60 * 1000;
+const VERIFY_CACHE_INVALID_TTL_MS = 60 * 1000;
+const verifiedTokenCache = new Map<string, { result: ClaudeTokenIdentityVerifyResult; expiresAt: number }>();
+
+function readVerifiedTokenCache(accessHash: string, now: number): ClaudeTokenIdentityVerifyResult | null {
+    const hit = verifiedTokenCache.get(accessHash);
+    if (!hit) return null;
+    if (hit.expiresAt <= now) {
+        verifiedTokenCache.delete(accessHash);
+        return null;
+    }
+    return hit.result;
+}
+
+function writeVerifiedTokenCache(accessHash: string, result: ClaudeTokenIdentityVerifyResult, now: number): void {
+    if (result.status === 'unreachable') return;
+    if (verifiedTokenCache.size >= VERIFY_CACHE_MAX) {
+        const oldest = verifiedTokenCache.keys().next().value;
+        if (oldest !== undefined) verifiedTokenCache.delete(oldest);
+    }
+    const ttl = result.status === 'verified' ? VERIFY_CACHE_VERIFIED_TTL_MS : VERIFY_CACHE_INVALID_TTL_MS;
+    verifiedTokenCache.set(accessHash, { result, expiresAt: now + ttl });
+}
+
+export async function verifyClaudeOAuthProfileIdentity(accessToken: string): Promise<ClaudeTokenIdentityVerifyResult> {
+    if (!accessToken || /[\r\n\0]/.test(accessToken)) return { status: 'invalid' };
+    try {
+        const res = await fetchClaudeOAuthEndpointDirect(accessToken, CLAUDE_PROFILE_PATH, undefined, VERIFY_PROFILE_TIMEOUT_MS);
+        // Only an explicit 401 on an unexpired token marks the token invalid; 403 may come from
+        // a proxy, region/WAF block, or OAuth scope gate and must never destroy a newer refresh token.
+        if (res.statusCode === 401) {
+            return { status: 'invalid' };
+        }
+        if (res.statusCode !== 200 || !res.body || typeof res.body !== 'object' || Array.isArray(res.body)) {
+            return { status: 'unreachable' };
+        }
+        const obj = res.body as Record<string, unknown>;
+        const acct = obj.account && typeof obj.account === 'object' && !Array.isArray(obj.account)
+            ? (obj.account as Record<string, unknown>)
+            : null;
+        const org = obj.organization && typeof obj.organization === 'object' && !Array.isArray(obj.organization)
+            ? (obj.organization as Record<string, unknown>)
+            : null;
+        const accountUuid = (typeof acct?.uuid === 'string' ? acct.uuid.trim() : '')
+            || (typeof obj.account_uuid === 'string' ? obj.account_uuid.trim() : '')
+            || null;
+        const organizationUuid = (typeof org?.uuid === 'string' ? org.uuid.trim() : '')
+            || (typeof obj.organization_uuid === 'string' ? obj.organization_uuid.trim() : '')
+            || null;
+        return { status: 'verified', accountUuid, organizationUuid };
+    } catch {
+        return { status: 'unreachable' };
+    }
+}
+
+function matchesProviderVerifiedIdentity(
+    hostOauth: NormalizedClaudeOAuth,
+    verified: Extract<ClaudeTokenIdentityVerifyResult, { status: 'verified' }>,
+): boolean {
+    let checked = false;
+    if (hostOauth.accountUuid) {
+        if (!verified.accountUuid || verified.accountUuid !== hostOauth.accountUuid) return false;
+        checked = true;
+    }
+    if (hostOauth.organizationUuid) {
+        if (!verified.organizationUuid || verified.organizationUuid !== hostOauth.organizationUuid) return false;
+        checked = true;
+    }
+    return checked;
+}
+
 export interface SyncClaudeCredentialsOptions {
     lmcHomeDir: string;
     hostHomeDir?: string;
@@ -75,6 +156,14 @@ export interface SyncClaudeCredentialsOptions {
     hostClaudeConfigDir: string;
     /** Optional subset of profile claude-home directories (e.g. single session profile prep / post-turn). */
     targetProfileDirs?: string[];
+    /**
+     * Skip live provider verification during profile -> host promotion (for explicit trusted/offline tests).
+     * When false (default), a fresher same-account profile token is promoted ONLY after provider verification
+     * confirms the token genuinely belongs to the host's accountUuid/organizationUuid.
+     */
+    allowProfilePromotion?: boolean;
+    /** Injectable provider verifier (defaults to Anthropic `/api/oauth/profile`). */
+    verifyProfileToken?: ClaudeTokenIdentityVerifier;
     /**
      * Only pass on genuine login completion (`onExit(true)` or `recheck` during active `waiting` login).
      * NEVER pass on `checkOnly` / `autoCheck` probes.
@@ -1097,12 +1186,20 @@ export async function syncClaudeCredentialsOnce(opts: SyncClaudeCredentialsOptio
             };
         }
 
-        // 3. Normal bidirectional election: host is present & valid.
+        // 3. Provider-verified credential election (P1-3 + R1 hardening):
+        // Shared-account profiles are writable by member sessions, so self-reported UUIDs inside
+        // a profile `.credentials.json` are NEVER trusted by themselves. When a shared profile holds
+        // a fresher same-account refresh token (e.g. Claude's 8-hour OAuth rotation), the daemon
+        // verifies the candidate accessToken directly against Anthropic's `/api/oauth/profile`:
+        //   - verified + exact host account/org UUID match -> promote to host & fan out (prevents 8h sign-out)
+        //   - invalid (401 on unexpired token) or mismatched UUID -> reject & overwrite poisoned profile back to host
+        //   - unreachable / 403 / 429 / 5xx / already-expired candidate -> do NOT promote to host, and do NOT overwrite or retire the profile
         const hostOauth = hostSnapshot.oauth;
         const maxAllowedUpstreamExpiry = now + MAX_UPSTREAM_EXPIRY_AHEAD_MS;
 
-        const eligibleProfiles = profileSnapshots.filter((prof) => {
+        const candidateProfiles = profileSnapshots.filter((prof) => {
             if (!prof.oauth || prof.isLegacyHostSymlink) return false;
+            if (isSameClaudeOAuth(hostOauth, prof.oauth)) return false;
             if (!prof.oauth.refreshToken) return false;
             if (prof.oauth.expiresAt > maxAllowedUpstreamExpiry) return false;
             return hasIdentityMatchForUpstreamPush(hostOauth, prof.oauth);
@@ -1116,6 +1213,48 @@ export async function syncClaudeCredentialsOnce(opts: SyncClaudeCredentialsOptio
                 || (sidecar.organizationUuid && hostOauth.organizationUuid && sidecar.organizationUuid !== hostOauth.organizationUuid)),
         );
 
+        const protectedUnverifiedProfiles = new Set<string>();
+        const verifyToken = opts.verifyProfileToken ?? verifyClaudeOAuthProfileIdentity;
+        let sawProviderUnreachable = false;
+        const verifyProfileForPromotion = async (prof: ParsedCredentialSnapshot): Promise<'promote' | 'preserve' | 'reject'> => {
+            if (opts.allowProfilePromotion === true) return 'promote';
+            const oauth = prof.oauth!;
+            // An already-expired access token will naturally get 401 from /api/oauth/profile even when its
+            // refresh token is completely valid — preserve it without calling the network or retiring it.
+            if (oauth.expiresAt <= now) {
+                protectedUnverifiedProfiles.add(prof.realPath);
+                return 'preserve';
+            }
+            // Stop issuing further network calls in this sweep after the first unreachable result so
+            // sequential 4s timeouts never overrun the 15s cross-daemon lock TTL.
+            if (sawProviderUnreachable) {
+                protectedUnverifiedProfiles.add(prof.realPath);
+                return 'preserve';
+            }
+            let result = opts.verifyProfileToken
+                ? await verifyToken(oauth.accessToken)
+                : readVerifiedTokenCache(oauth.accessHash, now);
+            if (!result) {
+                result = await verifyToken(oauth.accessToken);
+                writeVerifiedTokenCache(oauth.accessHash, result, now);
+            }
+            if (result.status === 'verified') {
+                if (matchesProviderVerifiedIdentity(hostOauth, result)) {
+                    return 'promote';
+                }
+                logger.warn(`[claudeCredentialSync] Rejected profile ${prof.accountId ?? 'unknown'} promotion: provider identity mismatch`);
+                return 'reject';
+            }
+            if (result.status === 'invalid') {
+                logger.warn(`[claudeCredentialSync] Rejected profile ${prof.accountId ?? 'unknown'} promotion: invalid token`);
+                return 'reject';
+            }
+            // Provider unreachable: never promote unverified token to host, but never clobber or retire a fresher same-account token either.
+            sawProviderUnreachable = true;
+            protectedUnverifiedProfiles.add(prof.realPath);
+            return 'preserve';
+        };
+
         if (sidecarHadDifferentAccount) {
             // Owner switched host Anthropic account -> host always wins unconditionally.
             winnerSnap = hostSnapshot;
@@ -1127,29 +1266,37 @@ export async function syncClaudeCredentialsOnce(opts: SyncClaudeCredentialsOptio
                 s.oauth!.refreshHash !== sidecar.lastRefreshHash || s.oauth!.accessHash !== sidecar.lastAccessHash;
 
             const hostChanged = isChangedFromSidecar(hostSnapshot);
-            const changedProfiles = eligibleProfiles.filter((prof) => {
+            const changedProfiles = candidateProfiles.filter((prof) => {
                 if (!isChangedFromSidecar(prof)) return false;
                 if (retiredSet.has(prof.oauth!.refreshHash)) return false;
                 if (prof.oauth!.expiresAt > hostOauth.expiresAt) return true;
                 return prof.oauth!.expiresAt > now && prof.mtimeMs > hostSnapshot.mtimeMs;
             });
 
-            if (hostChanged && changedProfiles.length === 0) {
-                winnerSnap = hostSnapshot;
-            } else if (!hostChanged && changedProfiles.length > 0) {
+            if (!hostChanged && changedProfiles.length > 0) {
                 changedProfiles.sort((a, b) => compareOAuthByFreshness(b, a));
-                winnerSnap = changedProfiles[0];
-            } else if (hostChanged && changedProfiles.length > 0) {
-                // Both host and profile(s) changed since last sync -> host wins (protects manual terminal re-login).
-                winnerSnap = hostSnapshot;
+                for (const prof of changedProfiles) {
+                    const verdict = await verifyProfileForPromotion(prof);
+                    if (verdict === 'promote') {
+                        winnerSnap = prof;
+                        break;
+                    }
+                }
             } else {
                 winnerSnap = hostSnapshot;
             }
         } else {
-            // Cold start (no matching sidecar yet): pick freshest among host + verified same-account profiles.
-            const allCandidates = [hostSnapshot, ...eligibleProfiles];
-            allCandidates.sort((a, b) => compareOAuthByFreshness(b, a));
-            winnerSnap = allCandidates[0];
+            // Cold start (no matching sidecar yet): pick freshest among host + provider-verified same-account profiles.
+            const fresherProfiles = candidateProfiles
+                .filter((prof) => compareOAuthByFreshness(prof, hostSnapshot) > 0)
+                .sort((a, b) => compareOAuthByFreshness(b, a));
+            for (const prof of fresherProfiles) {
+                const verdict = await verifyProfileForPromotion(prof);
+                if (verdict === 'promote') {
+                    winnerSnap = prof;
+                    break;
+                }
+            }
         }
 
         const winnerOauth = winnerSnap.oauth!;
@@ -1194,15 +1341,16 @@ export async function syncClaudeCredentialsOnce(opts: SyncClaudeCredentialsOptio
         const nextMigrated = { ...(sidecar?.migratedProfiles ?? {}) };
         const hostLacksAccountIdentity = !hostOauth.accountUuid && !hostOauth.organizationUuid;
         const priorRetiredSet = new Set<string>(sidecar?.retiredRefreshHashes ?? []);
-        const isProtectedUnidentifiedProfile = (prof: ParsedCredentialSnapshot): boolean => Boolean(
-            hostLacksAccountIdentity
-            && prof.oauth
-            && !prof.oauth.accountUuid
-            && !prof.oauth.organizationUuid
-            && sidecar?.lastRefreshHash
-            && prof.oauth.refreshHash !== sidecar.lastRefreshHash
-            && !priorRetiredSet.has(prof.oauth.refreshHash)
-            && prof.oauth.expiresAt > winnerOauth.expiresAt,
+        const isProtectedProfile = (prof: ParsedCredentialSnapshot): boolean => Boolean(
+            protectedUnverifiedProfiles.has(prof.realPath)
+            || (hostLacksAccountIdentity
+                && prof.oauth
+                && !prof.oauth.accountUuid
+                && !prof.oauth.organizationUuid
+                && sidecar?.lastRefreshHash
+                && prof.oauth.refreshHash !== sidecar.lastRefreshHash
+                && !priorRetiredSet.has(prof.oauth.refreshHash)
+                && prof.oauth.expiresAt > winnerOauth.expiresAt),
         );
         const nextRetiredSet = new Set<string>(sidecar?.retiredRefreshHashes ?? []);
         if (sidecar?.lastRefreshHash && sidecar.lastRefreshHash !== winnerOauth.refreshHash) {
@@ -1212,7 +1360,7 @@ export async function syncClaudeCredentialsOnce(opts: SyncClaudeCredentialsOptio
             nextRetiredSet.add(hostOauth.refreshHash);
         }
         for (const prof of profileSnapshots) {
-            if (prof.oauth && prof.oauth.refreshHash !== winnerOauth.refreshHash && !isProtectedUnidentifiedProfile(prof)) {
+            if (prof.oauth && prof.oauth.refreshHash !== winnerOauth.refreshHash && !isProtectedProfile(prof)) {
                 nextRetiredSet.add(prof.oauth.refreshHash);
             }
         }
@@ -1230,9 +1378,8 @@ export async function syncClaudeCredentialsOnce(opts: SyncClaudeCredentialsOptio
 
         for (const prof of profileSnapshots) {
             if (!prof.writable || !prof.accountId) continue;
-            // Fable P2-1: when neither host nor profile carries account/org UUIDs, avoid clobbering a profile
-            // that appears to have refreshed newer than host since the last synced token.
-            if (isProtectedUnidentifiedProfile(prof)) {
+            // Never clobber an offline-unverified fresher same-account profile or an unidentified refreshed profile.
+            if (isProtectedProfile(prof)) {
                 continue;
             }
             const alreadyMigrated = Boolean(nextMigrated[prof.accountId]);

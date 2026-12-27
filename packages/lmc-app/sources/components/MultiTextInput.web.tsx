@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
+import { continuePrediction } from '@/utils/lmc/composerInputPrediction';
 import { usesNativeWebKitKeyboardPan } from '@/utils/browserLayoutViewport';
 import { KEYBOARD_EXPECTED_EVENT } from '@/utils/webComposerViewport';
 
@@ -54,6 +55,11 @@ interface MultiTextInputProps {
     onStateChange?: (state: TextInputState) => void;
     /** Focus/blur of the underlying field; the composer collapses to a pill when unfocused and empty. */
     onFocusChange?: (focused: boolean) => void;
+    /** The likely next message, shown as muted text after the caret while what is typed still leads to it. */
+    prediction?: string | null;
+    /** Takes the prediction; the chip after the ghost text calls it. */
+    onAcceptPrediction?: () => void;
+    predictionLabel?: string;
 }
 
 export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, MultiTextInputProps>((props, ref) => {
@@ -74,6 +80,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
     const { theme } = useUnistyles();
     const textareaRef = React.useRef<HTMLTextAreaElement>(null);
     const mirrorRef = React.useRef<HTMLDivElement>(null);
+    const ghostRef = React.useRef<HTMLDivElement>(null);
     const composingRef = React.useRef(false);
     const lastCompositionEndAtRef = React.useRef(0);
     const touchRef = React.useRef<{ id: number; x: number; y: number } | null>(null);
@@ -89,6 +96,19 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
         }
     }, [placeholder]);
     React.useLayoutEffect(() => { updateMirror(textareaRef.current?.value ?? ''); }, [value, defaultValue, updateMirror]);
+    // The ghost follows each key straight in the DOM, like the mirror, so typing never waits for a render.
+    const { prediction } = props;
+    const updateGhost = React.useCallback(() => {
+        const ghost = ghostRef.current;
+        const node = textareaRef.current;
+        if (!ghost || !node) return;
+        const rest = composingRef.current ? null : continuePrediction(prediction, node.value);
+        ghost.hidden = rest === null;
+        ghost.children[0].textContent = rest === null ? '' : node.value;
+        ghost.children[1].textContent = rest ?? '';
+        ghost.scrollTop = node.scrollTop;
+    }, [prediction]);
+    React.useLayoutEffect(updateGhost, [value, defaultValue, updateGhost]);
 
     const focusWithoutScroll = React.useCallback((node: HTMLTextAreaElement) => {
         if (!editable) return;
@@ -167,6 +187,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
             end: e.target.selectionEnd
         };
         updateMirror(text);
+        updateGhost();
         onChangeText?.(text);
 
         if (onStateChange) {
@@ -175,7 +196,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
         if (onSelectionChange) {
             onSelectionChange(selection);
         }
-    }, [onChangeText, onStateChange, onSelectionChange, updateMirror]);
+    }, [onChangeText, onStateChange, onSelectionChange, updateMirror, updateGhost]);
 
     const handleSelect = React.useCallback((e: React.SyntheticEvent<HTMLTextAreaElement>) => {
         const target = e.target as HTMLTextAreaElement;
@@ -244,16 +265,19 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
                     color: theme.colors.input.text,
                     ...(!editable ? { opacity: 0.62, cursor: 'default' } : {}),
                 }}
-                placeholder={placeholder}
+                placeholder={prediction ? undefined : placeholder}
+                aria-placeholder={prediction ? placeholder : undefined}
                 {...(isControlled ? { value } : { defaultValue })}
                 onChange={handleChange}
                 onSelect={handleSelect}
                 onKeyDown={handleKeyDown}
-                onCompositionStart={() => { composingRef.current = true; }}
+                onCompositionStart={() => { composingRef.current = true; updateGhost(); }}
                 onCompositionEnd={() => {
                     composingRef.current = false;
                     lastCompositionEndAtRef.current = Date.now();
+                    updateGhost();
                 }}
+                onScroll={prediction ? updateGhost : undefined}
                 onTouchStart={(event) => {
                     const touch = event.touches[0];
                     // Also track a tap on the focused field while the keyboard
@@ -320,6 +344,25 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
                 autoCorrect="on"
                 autoComplete="off"
             />
+            {prediction ? (
+                <div ref={ghostRef} className="lmc-composer-ghost" data-testid="composer-ghost" hidden>
+                    <span aria-hidden="true" className="lmc-composer-ghost-typed" />
+                    <span aria-hidden="true" style={{ color: theme.colors.input.placeholder }} className="lmc-composer-ghost-rest" />
+                    <button
+                        type="button"
+                        tabIndex={-1}
+                        data-testid="composer-ghost-accept"
+                        aria-label={`${props.predictionLabel ?? ''} ${prediction}`.trim()}
+                        title={props.predictionLabel}
+                        style={{ color: theme.colors.input.placeholder }}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={props.onAcceptPrediction}
+                    >
+                        <span className="lmc-composer-ghost-key">Tab</span>
+                        <span className="lmc-composer-ghost-tap">{props.predictionLabel}</span>
+                    </button>
+                </div>
+            ) : null}
         </div>
     );
 }));

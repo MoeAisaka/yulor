@@ -211,7 +211,7 @@ const BUILTIN_DANGEROUS_COMMAND_RULES = [
   { id: 'credential_access', label: 'Direct access to SSH private keys, authorized_keys, cloud/AI credentials, or Windows SAM/vault', re: /(?:\\.ssh\\/(?:id_[^\\s/]+|authorized_keys)|administrators_authorized_keys|\\.aws\\/credentials|\\.codex\\/auth\\.json|\\.claude\\/\\.credentials\\.json|\\.lmc\\/agent\\/(?:access|agent)\\.key|reg\\s+save\\s+hklm\\\\(?:sam|system|security)|cmdkey\\s+\\/list)/i },
 ];
 
-const SELF_TAMPER_RE = /(?:\\.yulor-companion(?:[\\\\/]|$)|yulor-companion\\.mjs|YULOR_COMPANION_HOME)/i;
+const SELF_TAMPER_RE = /(?:\\.yulor-companion(?:[\\\\/\\s'"\`;|&]|$)|(?:^|[\\\\/\\s'"\`])\\.(?:y[*?\\[\\]{}]|yu[a-z0-9_-]*[*?\\[\\]{}])|yulor-companion\\.mjs|yulor-comp[*?\\[\\]{}]|YULOR_COMPANION_HOME)/i;
 const SAFE_EXEC_BINARY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/;
 const DEFAULT_ALLOWED_EXEC_BINARIES = new Set([
   'git', 'rg', 'grep', 'find', 'fd', 'ag', 'tree', 'ls', 'dir', 'cat', 'head', 'tail', 'wc', 'sort', 'uniq', 'diff',
@@ -842,19 +842,38 @@ function prepareAllowlistedArgv(command, cwd, policy) {
       reason: 'Executable "' + rawBin + '" is not in the argv-allowlist (add it to allowedExecBinaries or switch execMode to shell).',
     };
   }
-  if (canonicalName === 'find') {
-    for (const arg of restArgs) {
-      if (FIND_EXEC_FLAGS.has(String(arg).toLowerCase())) {
+  if (canonicalName === 'find' || canonicalName === 'fd') {
+    for (const rawArg of restArgs) {
+      const arg = String(rawArg);
+      if (arg === '--') break;
+      const lower = arg.toLowerCase();
+      if (canonicalName === 'find' && FIND_EXEC_FLAGS.has(lower)) {
         return {
           ok: false,
           ruleId: 'argv_syntax_blocked',
           reason: 'find -exec/-execdir/-ok/-okdir is disabled in argv-allowlist mode.',
         };
       }
+      if (
+        canonicalName === 'fd' && (
+          lower === '-x' || lower === '--exec' || lower.startsWith('--exec=') ||
+          lower === '--exec-batch' || lower.startsWith('--exec-batch=') ||
+          (!arg.startsWith('--') && arg.startsWith('-') && /[xX]/.test(arg.slice(1)))
+        )
+      ) {
+        return {
+          ok: false,
+          ruleId: 'argv_code_exec_blocked',
+          reason: 'fd -x/-X/--exec execution is disabled in argv-allowlist mode.',
+        };
+      }
     }
   }
-  if (canonicalName === 'node' || canonicalName === 'nodejs' || canonicalName === 'bun' || canonicalName === 'deno') {
-    const firstArg = restArgs[0] || '';
+  if (canonicalName === 'node' || canonicalName === 'nodejs' || canonicalName === 'bun' || canonicalName === 'deno' || canonicalName === 'tsx') {
+    const effectiveArgs = (canonicalName === 'tsx' && String(restArgs[0] || '').toLowerCase() === 'watch')
+      ? restArgs.slice(1)
+      : restArgs;
+    const firstArg = effectiveArgs[0] || '';
     if (canonicalName === 'deno' && firstArg.toLowerCase() === 'eval') {
       return {
         ok: false,
@@ -864,7 +883,7 @@ function prepareAllowlistedArgv(command, cwd, policy) {
     }
     const scanAll = firstArg.startsWith('-') || canonicalName === 'deno';
     if (scanAll) {
-      for (const rawArg of restArgs) {
+      for (const rawArg of effectiveArgs) {
         const arg = String(rawArg);
         if (arg === '--') break;
         const lower = arg.toLowerCase();
@@ -939,16 +958,24 @@ function prepareAllowlistedArgv(command, cwd, policy) {
       return SAFE_GIT_CONFIG_KEYS.has(key) || key.startsWith('advice.');
     };
     let seenSubcmd = false;
+    let gitSubcmd = '';
     let skipNextGlobalVal = false;
     for (let i = 0; i < restArgs.length; i += 1) {
       const arg = String(restArgs[i]);
       if (arg === '--') break;
       const lower = arg.toLowerCase();
       if (
-        lower === '--config-env' || lower.startsWith('--config-env=') ||
-        lower === '--upload-pack' || lower.startsWith('--upload-pack=') ||
-        lower === '--receive-pack' || lower.startsWith('--receive-pack=') ||
-        lower === '--exec-path' || lower.startsWith('--exec-path=')
+        lower.startsWith('--config-e') ||
+        lower.startsWith('--upl') ||
+        lower.startsWith('--rece') ||
+        lower.startsWith('--exe') ||
+        lower.startsWith('--op') ||
+        lower === '--ext-diff' ||
+        (gitSubcmd === 'grep' && !arg.startsWith('--') && arg.startsWith('-') && arg.slice(1).includes('O')) ||
+        (gitSubcmd === 'clone' && !arg.startsWith('--') && arg.startsWith('-') && arg.slice(1).includes('u')) ||
+        (gitSubcmd === 'rebase' && !arg.startsWith('--') && arg.startsWith('-') && arg.slice(1).includes('x')) ||
+        (gitSubcmd === 'bisect' && lower === 'run') ||
+        (gitSubcmd === 'submodule' && lower === 'foreach')
       ) {
         return {
           ok: false,
@@ -982,6 +1009,14 @@ function prepareAllowlistedArgv(command, cwd, policy) {
         }
         if (!arg.startsWith('-')) {
           seenSubcmd = true;
+          gitSubcmd = lower;
+          if (gitSubcmd === 'difftool' || gitSubcmd === 'mergetool') {
+            return {
+              ok: false,
+              ruleId: 'argv_code_exec_blocked',
+              reason: 'git ' + gitSubcmd + ' arbitrary tool launch is disabled in argv-allowlist mode.',
+            };
+          }
         }
       } else {
         const nextArg = i + 1 < restArgs.length ? String(restArgs[i + 1]) : '';
@@ -1043,6 +1078,161 @@ function prepareAllowlistedArgv(command, cwd, policy) {
             reason: canonicalName + ' ' + lower + ' is disabled in argv-allowlist mode.',
           };
         }
+      }
+    }
+  }
+  if (canonicalName === 'rg') {
+    for (const rawArg of restArgs) {
+      const arg = String(rawArg);
+      if (arg === '--') break;
+      const lower = arg.toLowerCase();
+      if (
+        lower === '--pre' || lower.startsWith('--pre=') ||
+        lower === '--pre-glob' || lower.startsWith('--pre-glob=') ||
+        lower === '--hostname-bin' || lower.startsWith('--hostname-bin=') || lower.startsWith('--hostname-b')
+      ) {
+        return {
+          ok: false,
+          ruleId: 'argv_code_exec_blocked',
+          reason: 'rg external command option (' + arg + ') is disabled in argv-allowlist mode.',
+        };
+      }
+    }
+  }
+  if (canonicalName === 'sort') {
+    for (const rawArg of restArgs) {
+      const arg = String(rawArg);
+      if (arg === '--') break;
+      const lower = arg.toLowerCase();
+      if (lower.startsWith('--co')) {
+        return {
+          ok: false,
+          ruleId: 'argv_code_exec_blocked',
+          reason: 'sort --compress-program execution is disabled in argv-allowlist mode.',
+        };
+      }
+    }
+  }
+  if (canonicalName === 'uv' || canonicalName === 'uvx') {
+    if (canonicalName === 'uvx') {
+      return {
+        ok: false,
+        ruleId: 'argv_code_exec_blocked',
+        reason: 'uvx arbitrary tool execution is disabled in argv-allowlist mode.',
+      };
+    }
+    const UV_GLOBAL_VAL_FLAGS = new Set([
+      '-C', '--directory', '--project', '--python', '--cache-dir', '--config-file',
+      '--env-file', '--index', '--default-index', '--color', '--python-preference', '--python-fetch',
+      '--allow-insecure-host', '--find-links', '-f', '--extra-index-url', '--index-url', '-i',
+      '--link-mode', '--resolution', '--prerelease', '--exclude-newer',
+    ]);
+    let skipUvVal = false;
+    let uvSub = '';
+    for (const rawArg of restArgs) {
+      const arg = String(rawArg);
+      if (skipUvVal) {
+        skipUvVal = false;
+        continue;
+      }
+      if (arg === '--') continue;
+      if (UV_GLOBAL_VAL_FLAGS.has(arg)) {
+        skipUvVal = true;
+        continue;
+      }
+      if (arg.startsWith('-')) continue;
+      uvSub = arg.toLowerCase();
+      break;
+    }
+    if (uvSub === 'run' || uvSub === 'tool' || uvSub === 'python' || uvSub === 'x') {
+      return {
+        ok: false,
+        ruleId: 'argv_code_exec_blocked',
+        reason: 'uv ' + uvSub + ' arbitrary execution is disabled in argv-allowlist mode.',
+      };
+    }
+  }
+  if (canonicalName === 'docker') {
+    const DOCKER_GLOBAL_VAL_FLAGS = new Set([
+      '-H', '--host', '-l', '--log-level', '-c', '--context', '--config',
+      '--tlscacert', '--tlscert', '--tlskey',
+    ]);
+    const DOCKER_SAFE_READ_SUBCMDS = new Set(['ps', 'images', 'logs', 'inspect', 'stats', 'top', 'version', 'info', 'port', 'diff', 'history']);
+    const DOCKER_NESTED_READ_SUBCMDS = {
+      container: new Set(['ls', 'list', 'inspect', 'logs', 'top', 'stats', 'port', 'diff']),
+      image: new Set(['ls', 'list', 'inspect', 'history']),
+      network: new Set(['ls', 'list', 'inspect']),
+      volume: new Set(['ls', 'list', 'inspect']),
+      compose: new Set(['ps', 'logs', 'config', 'images', 'ls', 'top', 'version']),
+    };
+    const COMPOSE_VAL_FLAGS = new Set(['-f', '--file', '-p', '--project-name', '--project-directory', '--env-file', '--profile', '--ansi', '--progress']);
+    let skipDockerVal = false;
+    let firstSubIdx = -1;
+    let firstSub = '';
+    for (let i = 0; i < restArgs.length; i += 1) {
+      const arg = String(restArgs[i]);
+      if (skipDockerVal) {
+        skipDockerVal = false;
+        continue;
+      }
+      if (arg === '--') continue;
+      if (DOCKER_GLOBAL_VAL_FLAGS.has(arg)) {
+        skipDockerVal = true;
+        continue;
+      }
+      if (arg.startsWith('-')) continue;
+      firstSubIdx = i;
+      firstSub = arg.toLowerCase();
+      break;
+    }
+    if (firstSub && !DOCKER_SAFE_READ_SUBCMDS.has(firstSub)) {
+      const nestedAllowed = DOCKER_NESTED_READ_SUBCMDS[firstSub];
+      if (!nestedAllowed) {
+        return {
+          ok: false,
+          ruleId: 'argv_code_exec_blocked',
+          reason: 'docker ' + firstSub + ' is disabled in argv-allowlist mode (switch execMode to shell if container execution is required).',
+        };
+      }
+      let nestedSub = '';
+      let skipNestedVal = false;
+      for (let i = firstSubIdx + 1; i < restArgs.length; i += 1) {
+        const arg = String(restArgs[i]);
+        if (skipNestedVal) {
+          skipNestedVal = false;
+          continue;
+        }
+        if (arg === '--') continue;
+        if (firstSub === 'compose' && COMPOSE_VAL_FLAGS.has(arg)) {
+          skipNestedVal = true;
+          continue;
+        }
+        if (arg.startsWith('-')) continue;
+        nestedSub = arg.toLowerCase();
+        break;
+      }
+      if (!nestedSub || !nestedAllowed.has(nestedSub)) {
+        return {
+          ok: false,
+          ruleId: 'argv_code_exec_blocked',
+          reason: 'docker ' + firstSub + ' ' + (nestedSub || '(missing subcommand)') + ' is disabled in argv-allowlist mode.',
+        };
+      }
+    }
+    for (const rawArg of restArgs) {
+      const arg = String(rawArg);
+      const lower = arg.toLowerCase();
+      if (
+        lower === '-v' || (arg.startsWith('-v') && arg !== '-v' && !arg.startsWith('--')) ||
+        lower === '--volume' || lower.startsWith('--volume=') ||
+        lower === '--mount' || lower.startsWith('--mount=') || lower === '--privileged' ||
+        lower === '--pid=host' || lower === '--net=host' || lower === '--network=host'
+      ) {
+        return {
+          ok: false,
+          ruleId: 'argv_code_exec_blocked',
+          reason: 'Privileged or host-mount docker option (' + rawArg + ') is disabled in argv-allowlist mode.',
+        };
       }
     }
   }
@@ -9607,6 +9797,7 @@ async function ensureCompanionSshTunnel(opts: {
     userSshDir: string;
     device: SharedLanDeviceEntry;
     remoteCompanionPort: number;
+    resolvedHostIp?: string;
     platform?: NodeJS.Platform;
 }): Promise<{ ok: true; localPort: number; tunnel: ActiveCompanionTunnel } | { ok: false; error: string }> {
     registerTunnelExitHook();
@@ -9637,9 +9828,17 @@ async function ensureCompanionSshTunnel(opts: {
         const privateKeyPath = join(opts.userSshDir, 'id_ed25519');
         const knownHostsPath = join(opts.userSshDir, 'known_hosts');
         const baseArgs = buildIsolatedOpenSshBaseArgs({ privateKeyPath, knownHostsPath }, opts.device);
-        const remoteTarget = `${opts.device.username}@${opts.device.host}`;
+        const dialHost = opts.resolvedHostIp?.trim() || opts.device.host;
+        const remoteTarget = `${opts.device.username}@${dialHost}`;
+        const hostKeyAlias = opts.device.port !== 22
+            ? `[${opts.device.host}]:${opts.device.port}`
+            : opts.device.host;
+        const hostKeyAliasArgs = opts.resolvedHostIp && opts.resolvedHostIp.trim() && opts.resolvedHostIp.trim() !== opts.device.host
+            ? ['-o', `HostKeyAlias=${hostKeyAlias}`]
+            : [];
         const args = [
             ...baseArgs,
+            ...hostKeyAliasArgs,
             '-N',
             '-T',
             '-o', 'ExitOnForwardFailure=yes',
@@ -9731,6 +9930,7 @@ async function resolveCompanionBaseUrl(opts: {
             userSshDir: opts.userSshDir,
             device: opts.device,
             remoteCompanionPort: opts.companionPort,
+            resolvedHostIp: opts.resolvedHostIp,
             platform: opts.platform,
         });
         if (!tunnel.ok) return tunnel;
@@ -9754,6 +9954,7 @@ async function pollCompanionHealth(
             const res = await fetch(url, {
                 method: 'GET',
                 headers: { Authorization: `Bearer ${authToken}` },
+                redirect: 'error',
                 signal: AbortSignal.timeout(2500),
             });
             const data = await res.json().catch(() => null) as Record<string, unknown> | null;
@@ -10923,6 +11124,7 @@ export async function invokeLanCompanionAction(opts: {
             const res = await fetch(`${baseUrl}/health`, {
                 method: 'GET',
                 headers: { Authorization: headers.Authorization },
+                redirect: 'error',
                 signal: AbortSignal.timeout(Math.min(timeoutMs, 8000)),
             });
             const data = await res.json().catch(() => null) as Record<string, unknown> | null;
@@ -10956,6 +11158,7 @@ export async function invokeLanCompanionAction(opts: {
                 method: 'POST',
                 headers,
                 body: JSON.stringify({ path: remotePath, encoding: 'base64' }),
+                redirect: 'error',
                 signal: AbortSignal.timeout(timeoutMs),
             });
             const data = await res.json().catch(() => null) as Record<string, unknown> | null;
@@ -11017,6 +11220,7 @@ export async function invokeLanCompanionAction(opts: {
                     content: buf.toString('base64'),
                     encoding: 'base64',
                 }),
+                redirect: 'error',
                 signal: AbortSignal.timeout(Math.max(timeoutMs, 30_000)),
             });
             const data = await res.json().catch(() => null) as Record<string, unknown> | null;
@@ -11042,6 +11246,7 @@ export async function invokeLanCompanionAction(opts: {
                 body: JSON.stringify({
                     requests: batchReqs.map((r) => ({ action: r.action, params: r.params })),
                 }),
+                redirect: 'error',
                 signal: AbortSignal.timeout(timeoutMs),
             });
             if (res.status !== 404) {
@@ -11070,6 +11275,7 @@ export async function invokeLanCompanionAction(opts: {
                             method: 'POST',
                             headers,
                             body: JSON.stringify(item.params),
+                            redirect: 'error',
                             signal: AbortSignal.timeout(timeoutMs),
                         });
                         const subData = await subRes.json().catch(() => null) as Record<string, unknown> | null;
@@ -11124,6 +11330,7 @@ export async function invokeLanCompanionAction(opts: {
             method: 'POST',
             headers,
             body: JSON.stringify(opts.params ?? {}),
+            redirect: 'error',
             signal: AbortSignal.timeout(timeoutMs),
         });
         const data = await res.json().catch(() => null) as Record<string, unknown> | null;

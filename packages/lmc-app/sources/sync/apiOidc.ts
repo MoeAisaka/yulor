@@ -1,5 +1,6 @@
 import { accountRequest } from './apiAccounts';
 import { getServerUrl } from './serverConfig';
+import { settlePendingSignOut } from '@/auth/lmcAuth';
 import { currentReturnPath, loginReturnPath } from '@/auth/returnPath';
 import { getCurrentLanguage } from '@/text';
 import { getOidcCopy, isKnownOidcCode, oidcMessageFor } from '@/utils/lmc/oidcCopy';
@@ -174,6 +175,7 @@ export async function startOidcBind(): Promise<void> {
 
 /** Starts sign-in (no account yet) and leaves the page for the identity provider. */
 export async function startOidcLogin(): Promise<void> {
+    await settlePendingSignOut();
     const response = await fetch(`${getServerUrl()}/v1/lmc/auth/oidc/login/start`, {
         method: 'POST',
         credentials: 'same-origin',

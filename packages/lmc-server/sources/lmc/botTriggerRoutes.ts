@@ -158,14 +158,25 @@ function loadStore(filePath: string): BotTriggerStoreFile {
         return { version: 1, triggers: [], receipts: [] };
     }
     try {
-        const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<BotTriggerStoreFile>;
+        const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new Error('Root JSON value is not an object');
+        }
+        const parsed = raw as Partial<BotTriggerStoreFile>;
+        if (parsed.triggers !== undefined && !Array.isArray(parsed.triggers)) {
+            throw new Error('triggers must be an array');
+        }
+        if (parsed.receipts !== undefined && !Array.isArray(parsed.receipts)) {
+            throw new Error('receipts must be an array');
+        }
         return {
             version: 1,
             triggers: Array.isArray(parsed.triggers) ? parsed.triggers : [],
             receipts: Array.isArray(parsed.receipts) ? parsed.receipts : [],
         };
-    } catch {
-        return { version: 1, triggers: [], receipts: [] };
+    } catch (error) {
+        if (error instanceof AccessError) throw error;
+        throw new AccessError(500, 'bot_trigger_store_corrupt', '事件触发器配置文件损坏，已拒绝覆盖写入');
     }
 }
 
@@ -178,7 +189,7 @@ function saveStore(filePath: string, data: BotTriggerStoreFile): void {
 
 function maskSecret(secret: string): string {
     if (secret.length <= 8) return '••••••••';
-    return `${secret.slice(0, 4)}••••${secret.slice(-4)}`;
+    return `••••${secret.slice(-4)}`;
 }
 
 export function sanitizeTrigger(trigger: BotTriggerStored, origin: string): SanitizedBotTrigger {
@@ -630,26 +641,33 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
                 return { ok: true, dryRun: true, renderedPrompt, receipt };
             }
 
-            const dispatched = await deps.dispatchTrigger({ trigger, prompt: renderedPrompt, event: sampleEvent });
+            const triggerSnapshot: BotTriggerStored = { ...trigger };
+            const dispatched = await deps.dispatchTrigger({ trigger: triggerSnapshot, prompt: renderedPrompt, event: sampleEvent });
+            const now = Date.now();
             const receipt: BotTriggerExecutionReceipt = {
                 id: `rc_${randomBytes(6).toString('hex')}`,
-                triggerId: trigger.id,
-                triggerName: trigger.name,
-                provider: trigger.provider,
+                triggerId: triggerSnapshot.id,
+                triggerName: triggerSnapshot.name,
+                provider: triggerSnapshot.provider,
                 status: dispatched.ok ? 'dispatched' : 'failed',
                 event: sampleEvent.event,
                 sender: sampleEvent.sender,
                 title: sampleEvent.title,
                 ...(dispatched.sessionId ? { sessionId: dispatched.sessionId } : {}),
                 ...(dispatched.error ? { error: dispatched.error } : {}),
-                createdAt: Date.now(),
+                createdAt: now,
             };
-            appendReceipt(store, receipt);
+            // Reload after await so concurrent deletes, disables, or secret rotations are never clobbered.
+            const freshStore = loadStore(storePath);
+            appendReceipt(freshStore, receipt);
             if (dispatched.ok) {
-                trigger.lastTriggeredAt = Date.now();
-                trigger.triggerCount += 1;
+                const liveTrigger = freshStore.triggers.find((t) => t.id === triggerSnapshot.id);
+                if (liveTrigger) {
+                    liveTrigger.lastTriggeredAt = now;
+                    liveTrigger.triggerCount += 1;
+                }
             }
-            saveStore(storePath, store);
+            saveStore(storePath, freshStore);
             return { ok: dispatched.ok, dryRun: false, renderedPrompt, receipt };
         });
 
@@ -699,18 +717,19 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
                 return reply.code(409).send({ error: 'Duplicate webhook delivery (replay rejected)' });
             }
 
-            const event = normalizeWebhookPayload(trigger.provider, payloadObj, req.headers as Record<string, unknown>);
-            const prompt = renderTriggerPrompt(trigger.promptTemplate, event);
+            const triggerSnapshot: BotTriggerStored = { ...trigger };
+            const event = normalizeWebhookPayload(triggerSnapshot.provider, payloadObj, req.headers as Record<string, unknown>);
+            const prompt = renderTriggerPrompt(triggerSnapshot.promptTemplate, event);
             const dispatched = deps.dispatchTrigger
-                ? await deps.dispatchTrigger({ trigger, prompt, event })
+                ? await deps.dispatchTrigger({ trigger: triggerSnapshot, prompt, event })
                 : { ok: true as const, sessionId: undefined as string | undefined, error: undefined as string | undefined };
 
             const now = Date.now();
             const receipt: BotTriggerExecutionReceipt = {
                 id: `rc_${randomBytes(6).toString('hex')}`,
-                triggerId: trigger.id,
-                triggerName: trigger.name,
-                provider: trigger.provider,
+                triggerId: triggerSnapshot.id,
+                triggerName: triggerSnapshot.name,
+                provider: triggerSnapshot.provider,
                 status: dispatched.ok ? 'dispatched' : 'failed',
                 event: event.event,
                 sender: event.sender,
@@ -719,12 +738,17 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
                 ...(dispatched.error ? { error: dispatched.error } : {}),
                 createdAt: now,
             };
-            appendReceipt(store, receipt);
+            // Reload after await so concurrent deletes, disables, or secret rotations are never clobbered.
+            const freshStore = loadStore(storePath);
+            appendReceipt(freshStore, receipt);
             if (dispatched.ok) {
-                trigger.lastTriggeredAt = now;
-                trigger.triggerCount += 1;
+                const liveTrigger = freshStore.triggers.find((t) => t.id === triggerSnapshot.id);
+                if (liveTrigger) {
+                    liveTrigger.lastTriggeredAt = now;
+                    liveTrigger.triggerCount += 1;
+                }
             }
-            saveStore(storePath, store);
+            saveStore(storePath, freshStore);
 
             const sessionUrl = dispatched.sessionId
                 ? `${deps.origin.replace(/\/+$/, '')}/session/${dispatched.sessionId}`

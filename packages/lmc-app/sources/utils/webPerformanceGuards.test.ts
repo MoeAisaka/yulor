@@ -180,8 +180,7 @@ describe('Web GPU / CPU performance guards without background/blur freeze', () =
         expect(rainbowCss).not.toContain('steps(');
 
         const usageRoute = stripComments(src('app/(app)/settings/usage.tsx'));
-        expect(usageRoute).toContain("router.replace('/')");
-        expect(usageRoute).toContain('openUsage(');
+        expect(usageRoute).toContain('<Redirect href="/usage" />');
         expect(usageRoute).not.toContain('Stack.Screen');
 
         const usageDialog = stripComments(src('components/lmc/UsageDialog.tsx'));

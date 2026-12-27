@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { transferProvenanceStore } from './transferProvenance';
@@ -42,5 +42,20 @@ describe('transferProvenanceStore', () => {
 
         // Wrong target account cannot read provenance
         expect(transferProvenanceStore.getForTarget('sess_1', 'acct_other')).toBeNull();
+    });
+
+    it('degrades reads gracefully on corrupt or non-object JSON while refusing mutations so the file is never wiped', () => {
+        const storeFile = join(tempDir, 'lmc-transfer-provenance.json');
+        for (const badContent of ['{corrupt json', 'null', '[]']) {
+            writeFileSync(storeFile, badContent, 'utf8');
+            expect(transferProvenanceStore.get('sess_1')).toBeNull();
+            expect(transferProvenanceStore.getForTarget('sess_1', 'acct_member')).toBeNull();
+            expect(() => transferProvenanceStore.record({
+                sessionId: 'sess_2',
+                sourceAccountId: 'acct_host',
+                targetAccountId: 'acct_member',
+                sourceIsHostOwner: true,
+            })).toThrow(/损坏/);
+        }
     });
 });

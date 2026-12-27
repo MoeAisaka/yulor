@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { contextSessionId } from '@/components/lmc/standaloneNavigation';
 import { ActivityIndicator, Platform, TextInput, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { Item } from '@/components/Item';
@@ -232,7 +233,7 @@ export const AiPersonalizationPane = React.memo(function AiPersonalizationPane({
     }, [applyPatch, zh]);
 
     const storeSnapshot = storage.getState?.();
-    const activeSessionId = storeSnapshot?.currentViewingSessionId ?? null;
+    const activeSessionId = contextSessionId();
     const activeSession = activeSessionId ? (storeSnapshot?.sessions?.[activeSessionId] ?? null) : null;
     const configSync = resolveConfigSyncState({
         session: activeSession,

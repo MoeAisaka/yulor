@@ -165,7 +165,14 @@ async function withMysqlReadOnlyConnection<T>(
         user: dsn.username || undefined,
         password: dsn.password || undefined,
         database: dsn.database || undefined,
-        ssl: dsn.ssl ? (typeof dsn.ssl === 'object' ? dsn.ssl : { rejectUnauthorized: false }) : undefined,
+        ssl: dsn.ssl
+            ? (typeof dsn.ssl === 'object'
+                ? {
+                    rejectUnauthorized: dsn.ssl.rejectUnauthorized,
+                    ...(dsn.ssl.verifyIdentity !== undefined ? { verifyIdentity: dsn.ssl.verifyIdentity } : {}),
+                }
+                : { rejectUnauthorized: false })
+            : undefined,
         ...(access.adminManaged ? {} : {
             stream: () => {
                 const socket = net.connect(dsn.port, pinned.connectHost);
@@ -186,6 +193,8 @@ async function withMysqlReadOnlyConnection<T>(
             (async () => {
                 await conn.connect();
                 await conn.query('SET SESSION TRANSACTION READ ONLY');
+                // Pin an explicit session sql_mode so global ANSI / ANSI_QUOTES / NO_BACKSLASH_ESCAPES cannot create lexer differentials.
+                await conn.query("SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'");
                 try {
                     await conn.query(`SET SESSION max_execution_time = ${Math.floor(timeoutMs)}`);
                 } catch {
@@ -226,8 +235,12 @@ async function withPgReadOnlyConnection<T>(
 ): Promise<T> {
     const pinned = await resolveAndPinDirectSqlHost(dsn.host, access);
     // pg dials `host`; pin it to the validated address and keep TLS verifying the original name.
-    const pgSsl = dsn.ssl && typeof dsn.ssl === 'object' && pinned.servername && pinned.connectHost !== dsn.host
-        ? { ...dsn.ssl, servername: pinned.servername }
+    const pgSsl = dsn.ssl && typeof dsn.ssl === 'object'
+        ? {
+            rejectUnauthorized: dsn.ssl.rejectUnauthorized,
+            ...(dsn.ssl.verifyIdentity === false ? { checkServerIdentity: () => undefined } : {}),
+            ...(pinned.servername && pinned.connectHost !== dsn.host ? { servername: pinned.servername } : {}),
+        }
         : dsn.ssl;
     const client = new PgClient({
         host: pinned.connectHost,
@@ -687,7 +700,7 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec, opts: { hostL
 
         async query(args) {
             const startedAt = Date.now();
-            const validated = validateReadOnlySql(args.sql);
+            const validated = validateReadOnlySql(args.sql, dsn.dialect);
             const limit = clampInt(args.limit, DEFAULT_SQL_ROW_LIMIT, 1, MAX_SQL_ROW_LIMIT);
             const timeoutMs = clampInt(args.timeout_ms, DEFAULT_SQL_TIMEOUT_MS, 1000, MAX_SQL_TIMEOUT_MS);
 
@@ -729,15 +742,26 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec, opts: { hostL
                 return await withPgReadOnlyConnection(dsn, hostAccess, timeoutMs, async (client) => {
                     let rawRows: Record<string, unknown>[];
                     if (validated.statementKind === 'SELECT' || validated.statementKind === 'WITH') {
-                        await client.query(`DECLARE _yulor_ro_cur NO SCROLL CURSOR FOR ${validated.normalizedSql}`);
+                        // Force PostgreSQL Extended Query Protocol so the server strictly enforces
+                        // single-statement execution at the wire level (cannot smuggle `; COMMIT; ...`).
+                        await client.query({
+                            text: `DECLARE _yulor_ro_cur NO SCROLL CURSOR FOR ${validated.normalizedSql}`,
+                            queryMode: 'extended',
+                        } as any);
                         try {
-                            const fetched = await client.query(`FETCH ${limit + 1} FROM _yulor_ro_cur`);
+                            const fetched = await client.query({
+                                text: `FETCH ${limit + 1} FROM _yulor_ro_cur`,
+                                queryMode: 'extended',
+                            } as any);
                             rawRows = fetched.rows as Record<string, unknown>[];
                         } finally {
                             await client.query('CLOSE _yulor_ro_cur').catch(() => {});
                         }
                     } else {
-                        const res = await client.query(validated.normalizedSql);
+                        const res = await client.query({
+                            text: validated.normalizedSql,
+                            queryMode: 'extended',
+                        } as any);
                         rawRows = res.rows as Record<string, unknown>[];
                     }
                     const formatted = normalizeRowsWithPayloadBudget(rawRows, limit);
@@ -760,7 +784,7 @@ export function createDirectSqlExecutor(spec: DirectSqlServerSpec, opts: { hostL
         },
 
         async explain(args) {
-            const validated = validateReadOnlySql(args.sql);
+            const validated = validateReadOnlySql(args.sql, dsn.dialect);
             const explainSql = validated.statementKind === 'EXPLAIN'
                 ? validated.normalizedSql
                 : `EXPLAIN ${validated.normalizedSql}`;

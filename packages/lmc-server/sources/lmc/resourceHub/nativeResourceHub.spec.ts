@@ -669,7 +669,7 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(surrogateDisp).toContain('.html"');
 
         // P3-2: malformed external config fails closed instead of falling back to native
-        process.env.LMC_RESOURCE_HUB_CONFIG_JSON = JSON.stringify({ webUrl: 'http://192.168.1.137:18481', mcpUrl: 'https://192.168.1.137:18481/mcp', tlsPinSha256: 'bad-pin' });
+        process.env.LMC_RESOURCE_HUB_CONFIG_JSON = JSON.stringify({ webUrl: 'http://198.51.100.10:18481', mcpUrl: 'https://198.51.100.10:18481/mcp', tlsPinSha256: 'bad-pin' });
         expect(isNativeResourceHubEnabled()).toBe(false);
         process.env.LMC_RESOURCE_HUB_CONFIG_JSON = JSON.stringify({ mode: 'native' });
         expect(isNativeResourceHubEnabled()).toBe(true);

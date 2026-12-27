@@ -107,13 +107,14 @@ describe('claudeCredentialSync', () => {
         writeFileSync(profB.credsPath, JSON.stringify({ claudeAiOauth: oldOauth }));
         writeFileSync(profC.credsPath, JSON.stringify({ claudeAiOauth: oldOauth }));
 
-        // Daemon 1 syncs: profA -> host + profB
+        // Daemon 1 syncs (explicit opt-in promotion): profA -> host + profB
         const res1 = await syncClaudeCredentialsOnce({
             lmcHomeDir: lmcHome,
             hostHomeDir: hostHome,
             hostClaudeConfigDir: hostClaudeDir,
             now,
             platform: 'linux',
+            allowProfilePromotion: true,
         });
         expect(res1.status).toBe('synced');
         expect(res1.updatedHost).toBe(true);
@@ -197,6 +198,7 @@ describe('claudeCredentialSync', () => {
             hostClaudeConfigDir: hostClaudeDir,
             now: now + 10_000,
             platform: 'linux',
+            allowProfilePromotion: true,
         });
         expect(res.status).toBe('synced');
         expect(res.updatedHost).toBe(true);
@@ -555,15 +557,16 @@ describe('claudeCredentialSync', () => {
                 accountUuid: 'acct-w',
                 organizationUuid: 'org-w',
             });
-            writeFileSync(profA.credsPath, JSON.stringify({ claudeAiOauth: t1 }));
+            // Host refreshes credentials -> watcher fans out one-way to both profA and profB.
+            writeFileSync(hostCreds, JSON.stringify({ claudeAiOauth: t1 }));
 
-            // Wait up to 2s for watcher propagation to host and profB.
+            // Wait up to 2s for watcher propagation from host to profA and profB.
             let synced = false;
             for (let i = 0; i < 40; i++) {
                 await new Promise((r) => setTimeout(r, 50));
-                const h = JSON.parse(readFileSync(hostCreds, 'utf8'));
+                const a = JSON.parse(readFileSync(profA.credsPath, 'utf8'));
                 const b = JSON.parse(readFileSync(profB.credsPath, 'utf8'));
-                if (h.claudeAiOauth.refreshToken === 'ref-w1' && b.claudeAiOauth.refreshToken === 'ref-w1') {
+                if (a.claudeAiOauth.refreshToken === 'ref-w1' && b.claudeAiOauth.refreshToken === 'ref-w1') {
                     synced = true;
                     break;
                 }
@@ -609,6 +612,7 @@ describe('claudeCredentialSync', () => {
             hostClaudeConfigDir: hostClaudeDir,
             now,
             platform: 'linux',
+            allowProfilePromotion: true,
             beforeTargetRename: (targetPath) => {
                 if (realpathSync(targetPath) === realpathSync(hostCreds)) {
                     writeFileSync(hostCreds, JSON.stringify({
@@ -706,5 +710,134 @@ describe('claudeCredentialSync', () => {
         const qaDoc = JSON.parse(readFileSync(qaCreds, 'utf8'));
         expect(qaDoc.claudeAiOauth.accessToken).toBe('tok-qa');
         expect(qaDoc.mcpOAuth).toBeUndefined();
+    });
+
+    it('requires provider verification before promoting a profile token: blocks forged/foreign tokens, preserves unreachable refreshes, and promotes verified same-account refreshes', async () => {
+        const { hostHome, hostClaudeDir, lmcHome } = makeTempWorkspace();
+        const now = 1_800_000_000_000;
+        const hostCreds = join(hostClaudeDir, '.credentials.json');
+        const hostOauth = makeOAuth({
+            accessToken: 'tok-legit-host',
+            refreshToken: 'ref-legit-host',
+            expiresAt: now + 2 * 3_600_000,
+            accountUuid: 'acct-uuid-real',
+            organizationUuid: 'org-uuid-real',
+        });
+        writeFileSync(hostCreds, JSON.stringify({ claudeAiOauth: hostOauth }));
+
+        const profAttacker = makeProfile(lmcHome, 'member_attacker');
+        const profVictim = makeProfile(lmcHome, 'member_victim');
+
+        // 1. Forged invalid token (401 from provider) is rejected and overwritten back to host.
+        writeFileSync(profAttacker.credsPath, JSON.stringify({
+            claudeAiOauth: makeOAuth({
+                accessToken: 'tok-forged-invalid',
+                refreshToken: 'ref-forged-invalid',
+                expiresAt: now + 8 * 3_600_000,
+                accountUuid: 'acct-uuid-real',
+                organizationUuid: 'org-uuid-real',
+            }),
+        }));
+        writeFileSync(profVictim.credsPath, JSON.stringify({ claudeAiOauth: hostOauth }));
+
+        const resInvalid = await syncClaudeCredentialsOnce({
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            hostClaudeConfigDir: hostClaudeDir,
+            now,
+            platform: 'linux',
+            verifyProfileToken: async () => ({ status: 'invalid' }),
+        });
+        expect(resInvalid.updatedHost).toBe(false);
+        expect(JSON.parse(readFileSync(hostCreds, 'utf8')).claudeAiOauth.refreshToken).toBe('ref-legit-host');
+        expect(JSON.parse(readFileSync(profAttacker.credsPath, 'utf8')).claudeAiOauth.refreshToken).toBe('ref-legit-host');
+
+        // 2. Real token belonging to a DIFFERENT Anthropic account (spoofed JSON UUIDs) is also rejected & overwritten.
+        writeFileSync(profAttacker.credsPath, JSON.stringify({
+            claudeAiOauth: makeOAuth({
+                accessToken: 'tok-foreign-acct',
+                refreshToken: 'ref-foreign-acct',
+                expiresAt: now + 8 * 3_600_000,
+                accountUuid: 'acct-uuid-real',
+                organizationUuid: 'org-uuid-real',
+            }),
+        }));
+        const resForeign = await syncClaudeCredentialsOnce({
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            hostClaudeConfigDir: hostClaudeDir,
+            now: now + 1000,
+            platform: 'linux',
+            verifyProfileToken: async () => ({ status: 'verified', accountUuid: 'acct-other-user', organizationUuid: 'org-other' }),
+        });
+        expect(resForeign.updatedHost).toBe(false);
+        expect(JSON.parse(readFileSync(hostCreds, 'utf8')).claudeAiOauth.refreshToken).toBe('ref-legit-host');
+        expect(JSON.parse(readFileSync(profAttacker.credsPath, 'utf8')).claudeAiOauth.refreshToken).toBe('ref-legit-host');
+
+        // 3. Genuine refreshed token while provider is unreachable: does NOT promote to host, AND does NOT overwrite or retire the profile!
+        writeFileSync(profVictim.credsPath, JSON.stringify({
+            claudeAiOauth: makeOAuth({
+                accessToken: 'tok-refreshed-real',
+                refreshToken: 'ref-refreshed-real',
+                expiresAt: now + 8 * 3_600_000,
+                accountUuid: 'acct-uuid-real',
+                organizationUuid: 'org-uuid-real',
+            }),
+        }));
+        const resOffline = await syncClaudeCredentialsOnce({
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            hostClaudeConfigDir: hostClaudeDir,
+            now: now + 2000,
+            platform: 'linux',
+            verifyProfileToken: async () => ({ status: 'unreachable' }),
+        });
+        expect(resOffline.updatedHost).toBe(false);
+        expect(JSON.parse(readFileSync(hostCreds, 'utf8')).claudeAiOauth.refreshToken).toBe('ref-legit-host');
+        expect(JSON.parse(readFileSync(profVictim.credsPath, 'utf8')).claudeAiOauth.refreshToken).toBe('ref-refreshed-real');
+
+        // 3b. S1 Repro A: profile refreshed to a newer token (expiresAt now + 8h) while host stayed at now + 2h,
+        // and later the clock reaches now + 9h so the profile's access token has expired too.
+        // The sync MUST NOT call the provider (or treat 401 as invalid) and MUST preserve the newer refresh token!
+        const profExpired = makeProfile(lmcHome, 'member_expired_cand');
+        writeFileSync(profExpired.credsPath, JSON.stringify({
+            claudeAiOauth: makeOAuth({
+                accessToken: 'tok-expired-access',
+                refreshToken: 'ref-still-valid',
+                expiresAt: now + 8 * 3_600_000,
+                accountUuid: 'acct-uuid-real',
+                organizationUuid: 'org-uuid-real',
+            }),
+        }));
+        let verifierCallsOnExpired = 0;
+        const resExpired = await syncClaudeCredentialsOnce({
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            hostClaudeConfigDir: hostClaudeDir,
+            targetProfileDirs: [profExpired.claudeHome],
+            now: now + 9 * 3_600_000,
+            platform: 'linux',
+            verifyProfileToken: async () => {
+                verifierCallsOnExpired += 1;
+                return { status: 'invalid' };
+            },
+        });
+        expect(verifierCallsOnExpired).toBe(0);
+        expect(resExpired.updatedHost).toBe(false);
+        expect(JSON.parse(readFileSync(profExpired.credsPath, 'utf8')).claudeAiOauth.refreshToken).toBe('ref-still-valid');
+
+        // 4. Next online sweep verifies matching host UUIDs -> promotes refreshed token to host & fans out to siblings (prevents 8h sign-out!).
+        const resVerified = await syncClaudeCredentialsOnce({
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            hostClaudeConfigDir: hostClaudeDir,
+            targetProfileDirs: [profAttacker.claudeHome, profVictim.claudeHome],
+            now: now + 3000,
+            platform: 'linux',
+            verifyProfileToken: async () => ({ status: 'verified', accountUuid: 'acct-uuid-real', organizationUuid: 'org-uuid-real' }),
+        });
+        expect(resVerified.updatedHost).toBe(true);
+        expect(JSON.parse(readFileSync(hostCreds, 'utf8')).claudeAiOauth.refreshToken).toBe('ref-refreshed-real');
+        expect(JSON.parse(readFileSync(profAttacker.credsPath, 'utf8')).claudeAiOauth.refreshToken).toBe('ref-refreshed-real');
     });
 });

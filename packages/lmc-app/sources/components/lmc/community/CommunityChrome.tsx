@@ -359,7 +359,7 @@ export function CommunityFeedHeader({ testID, search, cta, segments, sort, strip
     const row = { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 8 };
     const rail = { flex: 1, minWidth: 0 };
     return (
-        <View testID={testID} style={{ position: 'relative', zIndex: 20, paddingHorizontal: 16, paddingVertical: 10, gap: 8, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }}>
+        <View testID={testID} style={{ position: 'relative', zIndex: 20, paddingHorizontal: 16, paddingVertical: 10, gap: 8 }}>
             <CommunitySearchRow search={search} cta={cta} />
             <View style={row}>
                 <View style={rail}>
@@ -396,7 +396,7 @@ export function CommunityHeader<F extends string, C extends string>({ testID, se
     const row = { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 8 };
     const rail = { flex: 1, minWidth: 0 };
     return (
-        <View testID={testID} style={{ position: 'relative', zIndex: 20, paddingHorizontal: 16, paddingVertical: 10, gap: 8, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }}>
+        <View testID={testID} style={{ position: 'relative', zIndex: 20, paddingHorizontal: 16, paddingVertical: 10, gap: 8 }}>
             <CommunitySearchRow search={search} cta={cta} />
             <View style={[row, { height: 30 }]}>
                 <View style={rail}>

@@ -172,6 +172,17 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
                 ['-fNR', '8080:127.0.0.1:3000', 'user@192.0.2.10'],
                 ['-p', '2222', '-R', '8080:127.0.0.1:3000', 'user@192.0.2.10'],
                 ['-i', `${first.sshDir}/../../.ssh/id_ed25519`, 'user@192.0.2.10'],
+                // Post-destination GNU-getopt style options (OpenSSH on Linux/glibc parses these as ssh flags!)
+                ['user@192.0.2.10', '-R', '8080:127.0.0.1:3000'],
+                ['user@192.0.2.10', '-D', '1080'],
+                ['user@192.0.2.10', '-L', '8080:127.0.0.1:80'],
+                ['user@192.0.2.10', '-o', 'ProxyCommand=id'],
+                ['user@192.0.2.10', '-A'],
+                ['user@192.0.2.10', '-fNR', '8080:127.0.0.1:3000'],
+                ['-I', '/tmp/evil.so', 'user@192.0.2.10'],
+                ['-o', 'KnownHostsCommand=id', 'user@192.0.2.10'],
+                ['-o', 'PKCS11Provider=/tmp/evil.so', 'user@192.0.2.10'],
+                ['-P', 'tag', 'user@192.0.2.10', '-oProxyCommand=id'],
             ]) {
                 let code = 0;
                 try {
@@ -193,6 +204,34 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             }
             expect(benignCode).not.toBe(126);
             expect(benignErr).not.toContain('Refused');
+
+            // Legitimate remote command containing `-R` after destination (e.g. `ls -R`) is allowed, AND post-host options like `-p 2222` still parse cleanly.
+            let remoteFlagCode = 0;
+            let remoteFlagOut = '';
+            try {
+                remoteFlagOut = execFileSync(sshWrapper, ['-G', 'user@192.0.2.10', 'ls', '-R'], { stdio: 'pipe' }).toString('utf8');
+            } catch (err: any) {
+                remoteFlagCode = err.status;
+            }
+            expect(remoteFlagCode).not.toBe(126);
+            expect(remoteFlagOut).not.toMatch(/^remoteforward\b/im);
+
+            const postHostPortOut = execFileSync(sshWrapper, ['-G', 'user@192.0.2.10', '-p', '2222', 'uptime'], { stdio: 'pipe' }).toString('utf8');
+            expect(postHostPortOut).toMatch(/^port 2222$/m);
+
+            // R5: scp/sftp non-value flags (-p, -O, -B) must NOT swallow a following `-oProxyCommand=...`!
+            const scpWrapper = join(first.binDir, 'scp');
+            const sftpWrapper = join(first.binDir, 'sftp');
+            for (const [bin, badArgs] of [
+                [scpWrapper, ['-p', '-oProxyCommand=id', 'f', 'host:b']],
+                [scpWrapper, ['-O', '-oProxyCommand=id', 'f', 'host:b']],
+                [scpWrapper, ['-B', '-oProxyCommand=id', 'f', 'host:b']],
+                [sftpWrapper, ['-p', '-oProxyCommand=id', 'host']],
+            ] as const) {
+                let c = 0;
+                try { execFileSync(bin, [...badArgs], { stdio: 'pipe' }); } catch (err: any) { c = err.status; }
+                expect(c, JSON.stringify(badArgs)).toBe(126);
+            }
 
             // POSIX config includes short-path isolated ControlMaster multiplexing (< 104 bytes).
             expect(cfg).toContain('ControlMaster auto');
@@ -224,6 +263,14 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             ['-4L', '8080:127.0.0.1:80', 'my-pc'],
             ['-o', 'RemoteForward=8080 127.0.0.1:3000', 'my-pc'],
             ['-i', `${winInfo.sshDir}/../../.ssh/id_ed25519`, 'my-pc'],
+            // Post-destination options must also be blocked on Windows ssh-guard.cjs
+            ['my-pc', '-R', '8080:127.0.0.1:3000'],
+            ['my-pc', '-D', '1080'],
+            ['my-pc', '-o', 'ProxyCommand=id'],
+            ['my-pc', '-A'],
+            ['-I', '/tmp/evil.so', 'my-pc'],
+            ['-o', 'KnownHostsCommand=id', 'my-pc'],
+            ['-P', 'tag', 'my-pc', '-oProxyCommand=id'],
         ]) {
             let code = 0;
             try {
@@ -245,6 +292,18 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         }
         expect(dotDotCode).not.toBe(126);
         expect(dotDotErr).not.toContain('Refused');
+
+        // R5 on Windows guard: scp -p / -O / -B and sftp -p must NOT skip a following -oProxyCommand!
+        for (const [winTool, badArgs] of [
+            ['scp', ['-p', '-oProxyCommand=id', 'f', 'host:b']],
+            ['scp', ['-O', '-oProxyCommand=id', 'f', 'host:b']],
+            ['scp', ['-B', '-oProxyCommand=id', 'f', 'host:b']],
+            ['sftp', ['-p', '-oProxyCommand=id', 'host']],
+        ] as const) {
+            let c = 0;
+            try { execFileSync(process.execPath, [winGuard, winTool, ...badArgs], { stdio: 'pipe' }); } catch (err: any) { c = err.status; }
+            expect(c, `${winTool} ${JSON.stringify(badArgs)}`).toBe(126);
+        }
     });
 
     it('rejects loopback, link-local, and host-local targets in LAN SSH validation', async () => {

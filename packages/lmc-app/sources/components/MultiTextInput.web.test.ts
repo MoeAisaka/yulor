@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => ({ View: ({ children }: { children: React.ReactNode }) => createElement('div', null, children) }));
-vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { colors: { input: { text: '#000' } } } }) }));
+vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { colors: { input: { text: '#000', placeholder: '#777' } } } }) }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({ fontFamily: 'sans-serif' }) } }));
 import { MultiTextInput, type MultiTextInputHandle } from './MultiTextInput.web';
 
@@ -110,5 +110,70 @@ describe('web composer Enter and IME', () => {
         expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
         expect(document.activeElement).toBe(input);
         focus.mockRestore();
+    });
+});
+
+describe('the predicted next message', () => {
+    let root: Root;
+    let container: HTMLDivElement;
+    const accept = vi.fn();
+    const $ = (selector: string) => container.querySelector<HTMLElement>(selector)!;
+    const input = () => $('textarea') as unknown as HTMLTextAreaElement;
+    const ghost = () => ($('.lmc-composer-ghost')?.hidden === false ? [$('.lmc-composer-ghost-typed').textContent, $('.lmc-composer-ghost-rest').textContent] : null);
+    const show = (prediction: string | null, defaultValue = '') => act(() => root.render(createElement(MultiTextInput, { defaultValue, placeholder: 'Message', prediction, predictionLabel: 'Use it', onAcceptPrediction: accept })));
+    const type = (text: string) => act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), text);
+        input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    beforeEach(() => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); accept.mockClear();
+        container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
+    });
+    afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
+
+    it('takes the place of the placeholder, and gives it back', () => {
+        show('Run the tests');
+        expect([ghost(), input().placeholder]).toEqual([['', 'Run the tests'], '']);
+        show(null);
+        expect([ghost(), input().placeholder]).toEqual([null, 'Message']);
+    });
+
+    it('runs on from what is typed, and goes when the words turn away', () => {
+        show('Run the tests');
+        type('run');
+        expect(ghost()).toEqual(['run', ' the tests']);
+        type('running');
+        expect(ghost()).toBeNull();
+        type('');
+        expect(ghost()).toEqual(['', 'Run the tests']);
+    });
+
+    it('starts from a saved draft that leads to it, and stays away from any other', () => {
+        show('Run the tests', 'Run the');
+        expect(ghost()).toEqual(['Run the', ' tests']);
+        act(() => root.render(null));
+        show('Run the tests', 'Stop');
+        expect(ghost()).toBeNull();
+    });
+
+    it('is out of sight while an input method is composing', () => {
+        show('继续补测试');
+        act(() => { input().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); });
+        expect(ghost()).toBeNull();
+        type('ji');
+        expect(ghost()).toBeNull();
+        type('继续');
+        act(() => { input().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '继续' })); });
+        expect(ghost()).toEqual(['继续', '补测试']);
+    });
+
+    it('is taken by a press on its chip, which keeps the caret in the field and is not a Tab stop', () => {
+        show('Run the tests');
+        const chip = $('[data-testid="composer-ghost-accept"]') as HTMLButtonElement;
+        expect([chip.tabIndex, chip.getAttribute('aria-label')]).toEqual([-1, 'Use it Run the tests']);
+        const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+        act(() => { chip.dispatchEvent(down); chip.click(); });
+        expect(down.defaultPrevented).toBe(true);
+        expect(accept).toHaveBeenCalledTimes(1);
     });
 });

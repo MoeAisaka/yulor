@@ -10,6 +10,9 @@ const BASE = 'http://placeholder.invalid';
 /** Left in the address by a sign-in or a setup link; they say nothing about where to go. */
 const TRANSIENT = ['dingtalk', 'oidc', 'setup', 'lang'];
 
+/** Answered by the server, never a page. */
+const SERVER_PATHS = /^\/(?:v[123]|files|socket(?:\.io)?)(?:\/|$)/i;
+
 /** A path of this app other than its front page, or null. Never a scheme, a host, an API route or a way up. */
 export function safeReturnPath(raw: unknown): string | null {
     if (typeof raw !== 'string' || !raw.startsWith('/') || raw.length > MAX_LENGTH || /[\\\s\u0000-\u001f\u007f]/.test(raw)) return null;
@@ -17,7 +20,7 @@ export function safeReturnPath(raw: unknown): string | null {
         // Looked at before the URL parser folds dot segments away, and as the router will decode it.
         const written = decodeURIComponent(raw.split(/[?#]/, 1)[0]);
         if (/[\\\u0000-\u001f\u007f]/.test(written) || written.includes('//') || written.split('/').some((part) => part === '.' || part === '..')) return null;
-        if (written === '/' || /^\/v1(?:\/|$)/i.test(written)) return null;
+        if (written === '/' || SERVER_PATHS.test(written)) return null;
         const url = new URL(raw, BASE);
         if (url.origin !== BASE) return null;
         for (const name of TRANSIENT) if (url.searchParams.has(name)) url.searchParams.delete(name);

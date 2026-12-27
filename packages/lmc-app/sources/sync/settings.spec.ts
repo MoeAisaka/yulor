@@ -192,6 +192,7 @@ describe('settings', () => {
                 experiments: false,
                 alwaysShowContextSize: false,
                 agentInputEnterToSend: true,
+                composerInputPrediction: true,
                 sessionListGrouping: 'flat',
                 userMessageBubbleColor: 'blue',
                 showUserMessageAvatar: true,

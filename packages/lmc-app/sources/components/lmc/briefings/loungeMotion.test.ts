@@ -28,12 +28,15 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: {} } }) }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
+vi.mock('react-native-svg', () => ({ default: host('i'), Circle: host('i'), Defs: host('i'), LinearGradient: host('i'), Path: host('i'), Rect: host('i'), Stop: host('i') }));
+vi.mock('../missionUi', () => ({ MissionButton: host('button') }));
+vi.mock('../UtilityDialog', () => ({ UtilityDialog: host('div') }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('./ExecutiveLoungeExit', () => ({ useLoungeExit: () => vi.fn() }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: host('i') }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: host('button') }));
 vi.mock('@/components/StyledText', () => ({ Text: host('span') }));
-vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
+vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
 vi.mock('@/components/ui/tokens', () => ({ lmcColors: () => ({ brandInk: 'blue', brand: 'blue', onBrand: 'white' }) }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
 vi.mock('@/text', () => ({ t: (key: string, args?: Record<string, unknown>) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : ''), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));

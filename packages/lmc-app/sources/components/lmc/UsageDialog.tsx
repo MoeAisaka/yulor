@@ -1,37 +1,22 @@
-import React from 'react';
-import { Modal } from '@/modal';
+import * as React from 'react';
 import { UsageAnalyticsPanel } from '@/components/usage/UsageAnalyticsPanel';
-import { getAdminSharingOverviewSnapshot } from '@/sync/adminSharingOverview';
-import { UtilityDialog } from './UtilityDialog';
-import { uiDialog } from '@/components/ui/tokens';
+import { getAdminSharingOverviewSnapshot, useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { t } from '@/text';
+import { StandalonePage, StandaloneRedirect } from './StandalonePage';
+import { openStandalonePage } from './standaloneNavigation';
 
-let activeUsageModalId: string | null = null;
-
-export function UsageDialog({ onClose }: { onClose?: () => void }) {
-    const handleClose = React.useCallback(() => { onClose?.(); }, [onClose]);
-
-    if (getAdminSharingOverviewSnapshot().accountRole === 'member') {
-        return null;
-    }
-
+/** The dashboard at `/usage`. Members have none. */
+export const UsagePage = React.memo(function UsagePage() {
+    const account = useCurrentLmcAccount();
+    if (account.loaded && account.role === 'member') return <StandaloneRedirect />;
     return (
-        <UtilityDialog title={t('lmc.dialogs.usage')} onClose={handleClose} maxWidth={uiDialog.workspaceWidth} testID="usage-dialog">
-            <UsageAnalyticsPanel onClose={handleClose} />
-        </UtilityDialog>
+        <StandalonePage title={t('lmc.dialogs.usage')} testID="usage-page">
+            {account.loaded ? <UsageAnalyticsPanel /> : null}
+        </StandalonePage>
     );
-}
+});
 
 export function openUsage() {
-    if (getAdminSharingOverviewSnapshot().accountRole === 'member') {
-        return;
-    }
-    // Hiding one that is already closed does nothing. The id is never cleared by the dialog itself:
-    // the old one unmounts after the new one has its id.
-    if (activeUsageModalId) Modal.hide(activeUsageModalId);
-    activeUsageModalId = Modal.show({
-        component: UsageDialog,
-        props: {},
-        staticWebPresentation: true,
-    });
+    if (getAdminSharingOverviewSnapshot().accountRole === 'member') return;
+    openStandalonePage('/usage');
 }

@@ -11,7 +11,7 @@ export interface ParsedDirectSqlDsn {
     database: string;
     username: string;
     password: string;
-    ssl: boolean | { rejectUnauthorized: boolean };
+    ssl: boolean | { rejectUnauthorized: boolean; verifyIdentity?: boolean };
     rawDsn: string;
     secretsToRedact: string[];
 }
@@ -23,6 +23,7 @@ export interface DirectSqlServerSpec {
     url: string;
     sqlDialect?: DirectSqlDialect;
     adminManaged?: boolean;
+    quickAskAllowed?: boolean;
 }
 
 const MAX_SQL_LENGTH = 64 * 1024;
@@ -96,6 +97,8 @@ const FORBIDDEN_KEYWORDS = new Set([
 
 const FORBIDDEN_FUNCTION_NAMES = new Set([
     'LOAD_FILE',
+    'SYS_EXEC',
+    'SYS_EVAL',
     'PG_READ_FILE',
     'PG_READ_BINARY_FILE',
     'PG_LS_DIR',
@@ -107,17 +110,34 @@ const FORBIDDEN_FUNCTION_NAMES = new Set([
     'DBLINK',
     'DBLINK_CONNECT',
     'DBLINK_EXEC',
+    'DBLINK_SEND_QUERY',
+    'DBLINK_OPEN',
     'PG_TERMINATE_BACKEND',
     'PG_CANCEL_BACKEND',
     'PG_RELOAD_CONF',
     'PG_ROTATE_LOGFILE',
     'PG_SLEEP',
+    'PG_SLEEP_FOR',
+    'PG_SLEEP_UNTIL',
     'SLEEP',
     'BENCHMARK',
     'GET_LOCK',
     'RELEASE_LOCK',
     'PG_ADVISORY_LOCK',
     'PG_ADVISORY_XACT_LOCK',
+    'PG_ADVISORY_LOCK_SHARED',
+    'PG_ADVISORY_XACT_LOCK_SHARED',
+    'PG_TRY_ADVISORY_LOCK',
+    'PG_TRY_ADVISORY_XACT_LOCK',
+    'PG_TRY_ADVISORY_LOCK_SHARED',
+    'PG_TRY_ADVISORY_XACT_LOCK_SHARED',
+    'QUERY_TO_XML',
+    'QUERY_TO_XML_AND_XMLSCHEMA',
+    'QUERY_TO_XMLSCHEMA',
+    'TABLE_TO_XML',
+    'DATABASE_TO_XML',
+    'SCHEMA_TO_XML',
+    'CURSOR_TO_XML',
 ]);
 
 const FORBIDDEN_KEYWORD_SEQUENCES: readonly (readonly string[])[] = [
@@ -255,12 +275,49 @@ export function parseDirectSqlDsn(
     const password = decodeURIComponent(parsed.password || '');
     const database = decodeURIComponent((parsed.pathname || '').replace(/^\/+/, ''));
 
-    const sslParam = (parsed.searchParams.get('sslmode') ?? parsed.searchParams.get('ssl') ?? '').trim().toLowerCase();
-    let ssl: boolean | { rejectUnauthorized: boolean } = false;
-    if (sslParam === 'require' || sslParam === 'true' || sslParam === '1' || sslParam === 'prefer') {
-        ssl = { rejectUnauthorized: false };
-    } else if (sslParam === 'verify-full' || sslParam === 'verify-ca') {
-        ssl = { rejectUnauthorized: true };
+    const tlsParamKeys = new Set(['sslmode', 'ssl-mode', 'ssl_mode', 'ssl', 'usessl']);
+    const tlsValues: Array<{ key: string; value: string }> = [];
+    for (const [k, v] of parsed.searchParams.entries()) {
+        if (tlsParamKeys.has(k.toLowerCase())) {
+            const cleaned = v.trim().toLowerCase();
+            if (cleaned) tlsValues.push({ key: k, value: cleaned });
+        }
+    }
+    let ssl: boolean | { rejectUnauthorized: boolean; verifyIdentity?: boolean } = false;
+    const parseTlsValue = (key: string, val: string): boolean | { rejectUnauthorized: boolean; verifyIdentity?: boolean } => {
+        if (val === 'disable' || val === 'disabled' || val === 'false' || val === '0' || val === 'off' || val === 'no') {
+            return false;
+        }
+        if (
+            val === 'allow'
+            || val === 'prefer'
+            || val === 'preferred'
+            || val === 'require'
+            || val === 'required'
+            || val === 'true'
+            || val === '1'
+            || val === 'yes'
+            || val === 'on'
+        ) {
+            return { rejectUnauthorized: false };
+        }
+        if (val === 'verify-ca' || val === 'verify_ca') {
+            return { rejectUnauthorized: true, verifyIdentity: false };
+        }
+        if (val === 'verify-full' || val === 'verify_full' || val === 'verify-identity' || val === 'verify_identity') {
+            return { rejectUnauthorized: true, verifyIdentity: true };
+        }
+        throw new Error(`Unsupported database TLS parameter "${key}=${val}"`);
+    };
+    if (tlsValues.length > 0) {
+        const parsedTls = tlsValues.map((entry) => parseTlsValue(entry.key, entry.value));
+        const firstJson = JSON.stringify(parsedTls[0]);
+        for (let idx = 1; idx < parsedTls.length; idx += 1) {
+            if (JSON.stringify(parsedTls[idx]) !== firstJson) {
+                throw new Error('Conflicting database TLS parameters in connection URL');
+            }
+        }
+        ssl = parsedTls[0];
     }
 
     const secretsToRedact: string[] = [trimmed];
@@ -299,60 +356,137 @@ export interface ValidatedReadOnlySql {
 }
 
 interface SqlWordToken {
-    kind: 'word' | 'lparen' | 'semicolon' | 'other';
+    kind: 'word' | 'ident' | 'lparen' | 'semicolon' | 'other';
     upper: string;
 }
 
 /**
- * Lexes SQL outside strings/quoted identifiers/comments so keyword checks cannot be
- * bypassed by comments or triggered falsely by values inside string literals.
- * Rejects MySQL versioned executable comments and multi-statement semicolons.
+ * Lexes SQL outside strings/quoted identifiers/comments using dialect-accurate rules so
+ * comment/escape differentials cannot smuggle extra statements or bypass keyword/function checks.
+ * Rejects MySQL/MariaDB executable comments, nested block comments, and unterminated literals.
  */
-function tokenizeSqlOutsideLiterals(sql: string): { tokens: SqlWordToken[]; strippedSql: string } {
+function tokenizeSqlOutsideLiterals(
+    sql: string,
+    dialect: DirectSqlDialect,
+    opts: { backslashEscapes?: boolean } = {},
+): { tokens: SqlWordToken[]; strippedSql: string } {
     const tokens: SqlWordToken[] = [];
     let stripped = '';
     const len = sql.length;
+    const isMysql = dialect === 'mysql';
+    const allowBackslashInQuoted = opts.backslashEscapes ?? isMysql;
     let i = 0;
+
+    // PostgreSQL treats EVERY non-ASCII byte (>= 0x80) as an identifier char (including U+00A0/U+3000),
+    // whereas MySQL/MariaDB treat Unicode whitespace outside ASCII as non-identifier separators.
+    const isNonAsciiIdentChar = (c: string): boolean =>
+        !isMysql
+            ? c.charCodeAt(0) >= 0x80
+            : (c.charCodeAt(0) >= 0x80 && !/[\s\u00a0\u1680\u2000-\u200f\u2028-\u202f\u205f\u3000\ufeff]/.test(c));
+    const isIdentStart = (c: string): boolean => /[A-Za-z_]/.test(c) || isNonAsciiIdentChar(c);
+    const isIdentPart = (c: string): boolean => /[A-Za-z0-9_$]/.test(c) || isNonAsciiIdentChar(c);
 
     while (i < len) {
         const ch = sql[i];
         const next = i + 1 < len ? sql[i + 1] : '';
 
         // Single-line comment: -- ...
+        // In MySQL/MariaDB, `--` starts a comment ONLY when followed by ASCII space/control char (<= 0x20 or 0x7f) or EOF.
+        // In PostgreSQL, `--` ends at `\r` OR `\n`.
         if (ch === '-' && next === '-') {
-            i += 2;
-            while (i < len && sql[i] !== '\n') i += 1;
-            stripped += ' ';
+            const after = i + 2 < len ? sql[i + 2] : '';
+            const afterCode = after ? after.charCodeAt(0) : -1;
+            const isMysqlCommentSpace = after === '' || afterCode === 0x20 || afterCode === 0x7f || (afterCode >= 0 && afterCode < 0x20);
+            if (!isMysql || isMysqlCommentSpace) {
+                i += 2;
+                while (i < len && sql[i] !== '\n' && (isMysql || sql[i] !== '\r')) i += 1;
+                stripped += ' ';
+                continue;
+            }
+            tokens.push({ kind: 'other', upper: '' });
+            stripped += '-';
+            i += 1;
             continue;
         }
 
-        // MySQL hash line comment: # ...
-        if (ch === '#') {
+        // MySQL-only hash line comment: # ... (in PostgreSQL `#` is an operator, never a comment)
+        if (ch === '#' && isMysql) {
             i += 1;
             while (i < len && sql[i] !== '\n') i += 1;
             stripped += ' ';
             continue;
         }
 
-        // Block comment: /* ... */ (reject MySQL executable comments /*! ... */)
+        // Block comment: /* ... */ (reject MySQL /*! and MariaDB /*M! executable comments, and nested /*)
         if (ch === '/' && next === '*') {
-            if (i + 2 < len && sql[i + 2] === '!') {
-                throw new Error('MySQL executable versioned comments (/*! ... */) are not allowed in read-only SQL');
+            const c2 = i + 2 < len ? sql[i + 2] : '';
+            const c3 = i + 3 < len ? sql[i + 3] : '';
+            if (c2 === '!' || ((c2 === 'M' || c2 === 'm') && c3 === '!')) {
+                throw new Error('Executable versioned comments (/*! ... */ or /*M! ... */) are not allowed in read-only SQL');
             }
             const end = sql.indexOf('*/', i + 2);
             if (end === -1) {
                 throw new Error('Unterminated block comment in SQL');
+            }
+            const nested = sql.indexOf('/*', i + 2);
+            if (nested !== -1 && nested < end) {
+                throw new Error('Nested block comments are not allowed in read-only SQL');
             }
             i = end + 2;
             stripped += ' ';
             continue;
         }
 
+        // Reject PostgreSQL Unicode-escaped identifiers/strings (`U&"..."` / `U&'...'`) which can hide denylisted function names.
+        if (!isMysql && (ch === 'U' || ch === 'u') && next === '&') {
+            const prevCh = i > 0 ? sql[i - 1] : '';
+            const c2 = i + 2 < len ? sql[i + 2] : '';
+            const prevIsIdent = Boolean(prevCh) && isIdentPart(prevCh);
+            if (!prevIsIdent && (c2 === '"' || c2 === '\'')) {
+                throw new Error('PostgreSQL Unicode-escaped identifiers/strings (U&"..." / U&\'...\') are not allowed in read-only SQL');
+            }
+        }
+
+        // PostgreSQL escape string literal: E'...' / e'...'
+        if (!isMysql && (ch === 'E' || ch === 'e') && next === '\'') {
+            const prevCh = i > 0 ? sql[i - 1] : '';
+            const prevIsIdent = Boolean(prevCh) && isIdentPart(prevCh);
+            if (!prevIsIdent) {
+                let j = i + 2;
+                let closed = false;
+                while (j < len) {
+                    if (sql[j] === '\\' && j + 1 < len) {
+                        j += 2;
+                        continue;
+                    }
+                    if (sql[j] === '\'') {
+                        if (j + 1 < len && sql[j + 1] === '\'') {
+                            j += 2;
+                            continue;
+                        }
+                        j += 1;
+                        closed = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if (!closed) {
+                    throw new Error('Unterminated escape string literal in SQL');
+                }
+                stripped += sql.slice(i, j);
+                tokens.push({ kind: 'other', upper: '' });
+                i = j;
+                continue;
+            }
+        }
+
         // Single-quoted string literal: '...'
+        // In PostgreSQL (standard_conforming_strings=on), backslash is literal inside plain '...'.
         if (ch === '\'') {
             let j = i + 1;
+            let closed = false;
             while (j < len) {
-                if (sql[j] === '\\' && j + 1 < len) {
+                if (allowBackslashInQuoted && sql[j] === '\\' && j + 1 < len) {
                     j += 2;
                     continue;
                 }
@@ -362,9 +496,13 @@ function tokenizeSqlOutsideLiterals(sql: string): { tokens: SqlWordToken[]; stri
                         continue;
                     }
                     j += 1;
+                    closed = true;
                     break;
                 }
                 j += 1;
+            }
+            if (!closed) {
+                throw new Error('Unterminated string literal in SQL');
             }
             stripped += sql.slice(i, j);
             tokens.push({ kind: 'other', upper: '' });
@@ -372,22 +510,35 @@ function tokenizeSqlOutsideLiterals(sql: string): { tokens: SqlWordToken[]; stri
             continue;
         }
 
-        // Double-quoted identifier: "..."
+        // Double-quoted identifier (PG / ANSI_QUOTES) or string (MySQL default): "..."
         if (ch === '"') {
             let j = i + 1;
+            let closed = false;
+            let content = '';
             while (j < len) {
-                if (sql[j] === '"' && j + 1 < len && sql[j + 1] === '"') {
+                if (allowBackslashInQuoted && sql[j] === '\\' && j + 1 < len) {
+                    content += sql[j + 1];
                     j += 2;
                     continue;
                 }
                 if (sql[j] === '"') {
+                    if (j + 1 < len && sql[j + 1] === '"') {
+                        content += '"';
+                        j += 2;
+                        continue;
+                    }
                     j += 1;
+                    closed = true;
                     break;
                 }
+                content += sql[j];
                 j += 1;
             }
+            if (!closed) {
+                throw new Error('Unterminated double-quoted literal or identifier in SQL');
+            }
             stripped += sql.slice(i, j);
-            tokens.push({ kind: 'other', upper: '' });
+            tokens.push({ kind: 'ident', upper: content.trim().toUpperCase() });
             i = j;
             continue;
         }
@@ -395,26 +546,34 @@ function tokenizeSqlOutsideLiterals(sql: string): { tokens: SqlWordToken[]; stri
         // Backtick-quoted identifier: `...`
         if (ch === '`') {
             let j = i + 1;
+            let closed = false;
+            let content = '';
             while (j < len) {
                 if (sql[j] === '`' && j + 1 < len && sql[j + 1] === '`') {
+                    content += '`';
                     j += 2;
                     continue;
                 }
                 if (sql[j] === '`') {
                     j += 1;
+                    closed = true;
                     break;
                 }
+                content += sql[j];
                 j += 1;
             }
+            if (!closed) {
+                throw new Error('Unterminated backtick-quoted identifier in SQL');
+            }
             stripped += sql.slice(i, j);
-            tokens.push({ kind: 'other', upper: '' });
+            tokens.push({ kind: 'ident', upper: content.trim().toUpperCase() });
             i = j;
             continue;
         }
 
-        // PostgreSQL dollar-quoted string: $tag$...$tag$
-        if (ch === '$') {
-            const match = sql.slice(i).match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/);
+        // PostgreSQL dollar-quoted string: $tag$...$tag$ (supports non-ASCII tag chars; never starts mid-identifier)
+        if (!isMysql && ch === '$') {
+            const match = sql.slice(i).match(/^\$(?:(?:[A-Za-z_]|[^\x00-\x7f])(?:[A-Za-z0-9_]|[^\x00-\x7f])*)?\$/);
             if (match) {
                 const tag = match[0];
                 const closeIdx = sql.indexOf(tag, i + tag.length);
@@ -443,9 +602,9 @@ function tokenizeSqlOutsideLiterals(sql: string): { tokens: SqlWordToken[]; stri
             continue;
         }
 
-        if (/[A-Za-z_]/.test(ch)) {
+        if (isIdentStart(ch)) {
             let j = i + 1;
-            while (j < len && /[A-Za-z0-9_$]/.test(sql[j])) j += 1;
+            while (j < len && isIdentPart(sql[j])) j += 1;
             const rawWord = sql.slice(i, j);
             tokens.push({ kind: 'word', upper: rawWord.toUpperCase() });
             stripped += rawWord;
@@ -460,16 +619,7 @@ function tokenizeSqlOutsideLiterals(sql: string): { tokens: SqlWordToken[]; stri
     return { tokens, strippedSql: stripped.trim() };
 }
 
-export function validateReadOnlySql(rawSql: string): ValidatedReadOnlySql {
-    const trimmed = String(rawSql ?? '').trim();
-    if (!trimmed) {
-        throw new Error('SQL query is empty');
-    }
-    if (trimmed.length > MAX_SQL_LENGTH) {
-        throw new Error(`SQL query exceeds maximum length of ${MAX_SQL_LENGTH} characters`);
-    }
-
-    const { tokens } = tokenizeSqlOutsideLiterals(trimmed);
+function validateTokenizedReadOnlySql(tokens: SqlWordToken[]): ValidatedReadOnlySql['statementKind'] {
     if (tokens.length === 0) {
         throw new Error('SQL query contains no executable statement');
     }
@@ -495,16 +645,16 @@ export function validateReadOnlySql(rawSql: string): ValidatedReadOnlySql {
 
     for (let idx = 0; idx < effectiveTokens.length; idx += 1) {
         const tok = effectiveTokens[idx];
-        if (tok.kind !== 'word') continue;
-
-        if (FORBIDDEN_KEYWORDS.has(tok.upper)) {
+        if (tok.kind === 'word' && FORBIDDEN_KEYWORDS.has(tok.upper)) {
             throw new Error(`Keyword "${tok.upper}" is not allowed in read-only SQL mode`);
         }
 
-        // Check dangerous function calls: word followed by '('
-        const nextTok = effectiveTokens[idx + 1];
-        if (nextTok?.kind === 'lparen' && FORBIDDEN_FUNCTION_NAMES.has(tok.upper)) {
-            throw new Error(`Function "${tok.upper}()" is not allowed in read-only SQL mode`);
+        // Check dangerous function calls: both unquoted word and quoted identifier followed by '('
+        if (tok.kind === 'word' || tok.kind === 'ident') {
+            const nextTok = effectiveTokens[idx + 1];
+            if (nextTok?.kind === 'lparen' && FORBIDDEN_FUNCTION_NAMES.has(tok.upper)) {
+                throw new Error(`Function "${tok.upper}()" is not allowed in read-only SQL mode`);
+            }
         }
     }
 
@@ -529,10 +679,37 @@ export function validateReadOnlySql(rawSql: string): ValidatedReadOnlySql {
         throw new Error('WITH CTE queries must contain a SELECT statement');
     }
 
+    return first.upper === 'DESC' ? 'DESCRIBE' : (first.upper as ValidatedReadOnlySql['statementKind']);
+}
+
+export function validateReadOnlySql(rawSql: string, dialect?: DirectSqlDialect): ValidatedReadOnlySql {
+    const trimmed = String(rawSql ?? '').trim();
+    if (!trimmed) {
+        throw new Error('SQL query is empty');
+    }
+    if (trimmed.length > MAX_SQL_LENGTH) {
+        throw new Error(`SQL query exceeds maximum length of ${MAX_SQL_LENGTH} characters`);
+    }
+
+    let statementKind: ValidatedReadOnlySql['statementKind'];
+    if (dialect === 'postgresql') {
+        const { tokens } = tokenizeSqlOutsideLiterals(trimmed, 'postgresql', { backslashEscapes: false });
+        statementKind = validateTokenizedReadOnlySql(tokens);
+    } else if (dialect === 'mysql') {
+        // MySQL executor pins session sql_mode without NO_BACKSLASH_ESCAPES / ANSI_QUOTES,
+        // so standard MySQL backslash-escape lexing matches the server 1:1 without false-rejecting `\'`.
+        const { tokens } = tokenizeSqlOutsideLiterals(trimmed, 'mysql', { backslashEscapes: true });
+        statementKind = validateTokenizedReadOnlySql(tokens);
+    } else {
+        // Dialect-agnostic call: query must be valid and safe under BOTH PostgreSQL and MySQL lexers.
+        const { tokens: pgTokens } = tokenizeSqlOutsideLiterals(trimmed, 'postgresql', { backslashEscapes: false });
+        statementKind = validateTokenizedReadOnlySql(pgTokens);
+        const { tokens: myTokens } = tokenizeSqlOutsideLiterals(trimmed, 'mysql', { backslashEscapes: true });
+        validateTokenizedReadOnlySql(myTokens);
+    }
+
     // Strip a single trailing semicolon cleanly for execution (safe inside PG cursor / MySQL query)
     const normalizedSql = trimmed.replace(/;\s*$/, '').trim();
-    const statementKind: ValidatedReadOnlySql['statementKind'] =
-        first.upper === 'DESC' ? 'DESCRIBE' : (first.upper as ValidatedReadOnlySql['statementKind']);
 
     return {
         normalizedSql,

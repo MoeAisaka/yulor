@@ -1,6 +1,6 @@
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
-import { scriptJson } from './scriptJson';
+import { MERMAID_CDN_URL, nativeMermaidHtml } from './mermaidNative';
 import { View, Platform } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -17,7 +17,6 @@ import { openMermaidPreview } from './MermaidPreviewModal';
 const MAX_DIAGRAM_HEIGHT = 600;
 
 const MERMAID_VENDOR_URL = '/vendor/mermaid-11.min.js';
-const MERMAID_CDN_FALLBACK_URL = 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';
 
 let webMermaidPromise: Promise<any> | null = null;
 
@@ -66,7 +65,7 @@ function loadWebMermaid(): Promise<any> {
     }
     if (!webMermaidPromise) {
         webMermaidPromise = injectScriptOnce(MERMAID_VENDOR_URL)
-            .catch(() => injectScriptOnce(MERMAID_CDN_FALLBACK_URL))
+            .catch(() => injectScriptOnce(MERMAID_CDN_URL))
             .catch((err) => {
                 webMermaidPromise = null;
                 throw err;
@@ -259,84 +258,7 @@ function MermaidNativeRenderer(props: { content: string }) {
     }, []);
 
     // For iOS/Android, use WebView
-    // Pass mermaid content via JSON to prevent XSS from HTML interpolation
-    const mermaidContent = scriptJson(props.content);
-    const html = `
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-            <style>
-                body {
-                    margin: 0;
-                    padding: 16px;
-                    background-color: ${theme.colors.surfaceHighest};
-                }
-                #mermaid-container {
-                    display: flex;
-                    justify-content: center;
-                    align-items: center;
-                    width: 100%;
-                }
-                #mermaid-container svg {
-                    max-width: 100%;
-                    height: auto;
-                }
-                .error {
-                    color: #ff6b6b;
-                    font-family: monospace;
-                    white-space: pre-wrap;
-                }
-            </style>
-        </head>
-        <body>
-            <div id="mermaid-container"></div>
-            <script>
-                function reportHeight() {
-                    const height = Math.max(
-                        document.body.scrollHeight,
-                        document.documentElement.scrollHeight
-                    );
-                    if (window.ReactNativeWebView) {
-                        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'dimensions', height: height }));
-                    }
-                }
-
-                (async function() {
-                    const content = ${mermaidContent};
-                    const container = document.getElementById('mermaid-container');
-
-                    try {
-                        mermaid.initialize({
-                            startOnLoad: false,
-                            securityLevel: 'strict',
-                            maxTextSize: 50000,
-                            maxEdges: 500,
-                            secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges'],
-                            theme: '${theme.dark ? 'dark' : 'default'}'
-                        });
-
-                        const { svg } = await mermaid.render('mermaid-diagram', content);
-                        container.innerHTML = svg;
-                        container.querySelectorAll('script,iframe,object,embed,base,meta,link').forEach(function(n){ n.remove(); });
-                    } catch (error) {
-                        container.innerHTML = '<div class="error">Diagram error: ' +
-                            (error.message || String(error)).replace(/</g, '&lt;').replace(/>/g, '&gt;') +
-                            '</div>';
-                    }
-
-                    // SVG sizing can settle asynchronously, so report again after a delay
-                    requestAnimationFrame(() => {
-                        reportHeight();
-                        setTimeout(reportHeight, 200);
-                    });
-                })();
-            </script>
-        </body>
-        </html>
-    `;
+    const html = nativeMermaidHtml({ content: props.content, background: theme.colors.surfaceHighest, dark: Boolean(theme.dark) });
 
     return (
         <View style={style.container} onLayout={onLayout}>

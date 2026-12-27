@@ -123,6 +123,8 @@ export interface RuntimeMcpServerSpec {
     blindProxy: boolean;
     /** True when this team HTTP/SSE MCP is relayed via Yulor Server `/v1/lmc/marketplace/mcp-relay/:itemId`. */
     serverRelay?: boolean;
+    /** True when admin explicitly approved this team MCP / direct SQL server for Reading Room Quick Ask. */
+    quickAskAllowed?: boolean;
     /** Optional 64-hex leaf certificate SHA-256 fingerprint for self-signed internal HTTPS MCP endpoints. */
     tlsPinSha256?: string;
     /** True when authenticated via server-managed remote MCP OAuth 2.0 Bearer token. */

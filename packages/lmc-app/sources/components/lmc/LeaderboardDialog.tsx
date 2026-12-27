@@ -2,27 +2,25 @@ import React from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
-import { Modal } from '@/modal';
 import { LeaderboardPanel } from '@/components/usage/LeaderboardPanel';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { UtilityDialog } from './UtilityDialog';
+import { StandalonePage, StandaloneRedirect } from './StandalonePage';
+import { openStandalonePage } from './standaloneNavigation';
 import { honorCopy } from './honors/honorCopy';
 import { LazyCommunityFeaturesPane } from './settings/lazySettingsPanes';
-import { refreshMyHonors } from '@/sync/useMemberHonors';
-import { uiDialog } from '@/components/ui/tokens';
+import { refreshMyHonors, useCommunityFeatures } from '@/sync/useMemberHonors';
 import { t } from '@/text';
-
-let activeLeaderboardModalId: string | null = null;
 
 /** The community pane, member side only: admin settings stay under Settings. */
 const CommunityPane = LazyCommunityFeaturesPane as React.ComponentType<{ initialTab: 'shop' | 'wardrobe'; showAdminTab: boolean }>;
 
-export function LeaderboardDialog({ onClose }: { onClose?: () => void }) {
+/** The leaderboard with the honors, the shop and the wardrobe, at `/leaderboard`. */
+export const LeaderboardPage = React.memo(function LeaderboardPage() {
     const { theme } = useUnistyles();
     const [view, setView] = React.useState<'leaderboard' | 'shop' | 'wardrobe'>('leaderboard');
-    const handleClose = React.useCallback(() => { onClose?.(); }, [onClose]);
+    const { leaderboardEnabled } = useCommunityFeatures();
 
     // The balance on the ladder's shop entry must not go stale, so each switch reads it again.
     React.useEffect(() => { void refreshMyHonors(); }, [view]);
@@ -32,12 +30,12 @@ export function LeaderboardDialog({ onClose }: { onClose?: () => void }) {
     const compact = useWindowDimensions().width < 520;
     const copy = honorCopy();
 
+    if (!leaderboardEnabled) return <StandaloneRedirect />;
+
     return (
-        <UtilityDialog
+        <StandalonePage
             title={inShop ? copy.shopDialogTitle : t('lmc.leaderboard.tab')}
-            onClose={handleClose}
-            maxWidth={uiDialog.workspaceWidth}
-            testID="leaderboard-dialog"
+            testID="leaderboard-page"
             headerRight={inShop ? (
                 <Pressable
                     testID="leaderboard-back"
@@ -56,17 +54,10 @@ export function LeaderboardDialog({ onClose }: { onClose?: () => void }) {
                 <LeaderboardPanel layout="dialog" onOpenCommunity={setView} />
             </View>
             {view !== 'leaderboard' ? <CommunityPane initialTab={view} showAdminTab={false} /> : null}
-        </UtilityDialog>
+        </StandalonePage>
     );
-}
+});
 
 export function openLeaderboard() {
-    // Never cleared by the dialog itself: an old one unmounts after the new one has its id.
-    if (activeLeaderboardModalId) Modal.hide(activeLeaderboardModalId);
-    activeLeaderboardModalId = Modal.show({
-        component: LeaderboardDialog,
-        props: {},
-        staticWebPresentation: true,
-        animateExit: true,
-    });
+    openStandalonePage('/leaderboard');
 }

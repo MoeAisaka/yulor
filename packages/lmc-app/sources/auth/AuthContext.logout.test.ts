@@ -17,9 +17,17 @@ vi.mock('./accountBroadcast', () => ({ broadcastAccountChange: vi.fn(), watchAcc
 const invitation = vi.hoisted(() => ({ value: null as string | null }));
 vi.mock('./invitation', () => ({ currentInvitation: () => invitation.value }));
 const lmcLogout = vi.hoisted(() => vi.fn());
-vi.mock('./lmcAuth', () => ({ lmcLogout }));
+const rememberPendingSignOut = vi.hoisted(() => vi.fn());
+vi.mock('./lmcAuth', () => ({ lmcLogout, rememberPendingSignOut }));
+const forgetReturnPath = vi.hoisted(() => vi.fn());
+vi.mock('./returnPath', () => ({ forgetReturnPath }));
 
 import { AuthProvider, useAuth } from './AuthContext';
+import { TokenStorage } from '@/auth/tokenStorage';
+import { openLoungeQuickAsk, useLoungeQuickAskStore } from '@/components/lmc/briefings/loungeQuickAskStore';
+import { apiSocket } from '@/sync/apiSocket';
+import { clearPersistence } from '@/sync/persistence';
+import { broadcastAccountChange } from './accountBroadcast';
 
 let replaced: string[] = [];
 let logout: () => Promise<void>;
@@ -79,5 +87,33 @@ describe('web logout redirect', () => {
         lmcLogout.mockResolvedValue({ logoutUrl: 'https://idp.example.com/logout' });
         await signOut();
         expect(replaced).toEqual(['/#lmc-invite=invite-token']);
+    });
+});
+
+describe('what a sign-out leaves behind', () => {
+    beforeEach(() => { vi.clearAllMocks(); });
+    const cleaned = () => {
+        for (const step of [apiSocket.disconnect, broadcastAccountChange, clearPersistence, forgetReturnPath, TokenStorage.removeCredentials]) expect(step).toHaveBeenCalledOnce();
+        expect(useLoungeQuickAskStore.getState()).toMatchObject({ sessionId: null, open: false, displayQuestion: '' });
+        expect(replaced).toEqual(['/']);
+    };
+
+    it('is nothing when the server cannot be reached, and the server is still told later', async () => {
+        openLoungeQuickAsk({ sessionId: 's1', displayQuestion: 'Private?' });
+        lmcLogout.mockRejectedValue(new TypeError('Failed to fetch'));
+        await signOut();
+        cleaned();
+        expect(rememberPendingSignOut).toHaveBeenCalledOnce();
+    });
+
+    it('is nothing when a step on the way fails', async () => {
+        openLoungeQuickAsk({ sessionId: 's1', displayQuestion: 'Private?' });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        lmcLogout.mockResolvedValue({});
+        vi.mocked(apiSocket.disconnect).mockImplementationOnce(() => { throw new Error('closed'); });
+        vi.mocked(clearPersistence).mockImplementationOnce(() => { throw new Error('blocked'); });
+        await signOut();
+        cleaned();
+        expect(rememberPendingSignOut).not.toHaveBeenCalled();
     });
 });

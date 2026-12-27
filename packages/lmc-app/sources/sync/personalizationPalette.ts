@@ -32,7 +32,7 @@ function mixRgb(a: Rgb, b: Rgb, ratio: number): Rgb {
     ];
 }
 
-function mixHex(aHex: string, bHex: string, ratio: number): string {
+export function mixHex(aHex: string, bHex: string, ratio: number): string {
     const a = parseHex(aHex);
     const b = parseHex(bHex);
     if (!a || !b) return aHex;
@@ -97,7 +97,7 @@ export function resolveModeSafeBackground(rawHex: string | null | undefined, dar
     return { hex: toHex(mixRgb(rgb, anchor, hi)), clamped: true };
 }
 
-function ensureMinContrast(
+export function ensureMinContrast(
     inkHex: string,
     surfaces: readonly string[],
     dark: boolean,
@@ -267,7 +267,7 @@ export function personalizationPalette(base: Theme, value: Personalization): The
 // Semantic surfaces only: images, charts, status rings and hit targets keep
 // their geometry. This is a visual style, with no shell or command behavior.
 export const terminalChromeStyles = `
-html[data-lmc-chrome="terminal"] :is([data-lmc-surface="panel"], [data-testid="lmc-settings-dialog"], [data-testid="settings-select-menu"]) {
+html[data-lmc-chrome="terminal"] :is([data-lmc-surface="panel"], [data-testid="settings-select-menu"]) {
     border-radius: 2px !important;
     border: 1px solid var(--lmc-terminal-border) !important;
     box-shadow: none !important;

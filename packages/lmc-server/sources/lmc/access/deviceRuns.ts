@@ -4047,6 +4047,16 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     { accountId: actor.userId, ownerKey: sourceSession.dataEncryptionKey, keyMode: 'sealed' },
                     key => decryptResourceJson(key, sourceSession.metadata),
                 ) as Record<string, unknown> | null;
+                const botMarker = sourceMeta?.dingtalkBot && typeof sourceMeta.dingtalkBot === 'object' && !Array.isArray(sourceMeta.dingtalkBot)
+                    ? (sourceMeta.dingtalkBot as Record<string, unknown>)
+                    : null;
+                const isGroupBotSource = botMarker?.mode === 'group' || botMarker?.botMode === 'group';
+                const isQuickAskSource = Boolean(
+                    sourceMeta?.loungeQuickAsk && typeof sourceMeta.loungeQuickAsk === 'object' && !Array.isArray(sourceMeta.loungeQuickAsk),
+                );
+                if (isGroupBotSource || isQuickAskSource) {
+                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人或阅览室快问等隔离会话不支持分叉为普通会话');
+                }
                 const directory = typeof sourceMeta?.path === 'string' ? sourceMeta.path.trim() : '';
                 if (!directory) {
                     throw new AccessError(409, 'fork_metadata_missing', '原会话缺少工作目录信息，无法读取回溯点');
@@ -4163,6 +4173,16 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     { accountId: actor.userId, ownerKey: sourceSession.dataEncryptionKey, keyMode: 'sealed' },
                     key => decryptResourceJson(key, sourceSession.metadata),
                 ) as Record<string, unknown> | null;
+                const botMarker = sourceMeta?.dingtalkBot && typeof sourceMeta.dingtalkBot === 'object' && !Array.isArray(sourceMeta.dingtalkBot)
+                    ? (sourceMeta.dingtalkBot as Record<string, unknown>)
+                    : null;
+                const isGroupBotSource = botMarker?.mode === 'group' || botMarker?.botMode === 'group';
+                const isQuickAskSource = Boolean(
+                    sourceMeta?.loungeQuickAsk && typeof sourceMeta.loungeQuickAsk === 'object' && !Array.isArray(sourceMeta.loungeQuickAsk),
+                );
+                if (isGroupBotSource || isQuickAskSource) {
+                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人或阅览室快问等隔离会话不支持分叉为普通会话');
+                }
                 const directory = typeof sourceMeta?.path === 'string' ? sourceMeta.path.trim() : '';
                 if (!directory) {
                     throw new AccessError(409, 'fork_metadata_missing', '原会话缺少工作目录信息，无法分叉');

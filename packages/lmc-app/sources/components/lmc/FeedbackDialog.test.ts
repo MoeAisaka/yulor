@@ -5,6 +5,8 @@ import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+    open: vi.fn(),
+    params: {} as Record<string, string>,
     modalShow: vi.fn(),
     modalHide: vi.fn(),
     modalAlert: vi.fn(),
@@ -56,7 +58,9 @@ vi.mock('@/text', () => ({
     getCurrentLanguage: () => 'en',
 }));
 vi.mock('@/sync/storage', () => ({ storage: { getState: () => ({ profile: { id: 'acc-1' } }) } }));
-vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
+vi.mock('expo-router', () => ({ useLocalSearchParams: () => mocks.params }));
+vi.mock('./StandalonePage', () => ({ StandalonePage: 'StandalonePage', StandaloneRedirect: 'StandaloneRedirect', useStandaloneRequest: () => 0 }));
+vi.mock('./standaloneNavigation', () => ({ openStandalonePage: mocks.open }));
 vi.mock('./ChangelogDialog', () => ({ openChangelog: mocks.openChangelog }));
 vi.mock('./lmcColors', async (importOriginal) => ({
     ...(await importOriginal<typeof import('./lmcColors')>()),
@@ -108,7 +112,7 @@ vi.mock('@/sync/apiFeedback', async (importOriginal) => {
     };
 });
 
-import { FeedbackDialog, openFeedback } from './FeedbackDialog';
+import { CommunityPage, openFeedback } from './FeedbackDialog';
 import { FEEDBACK_WIDE_BREAKPOINT, FeedbackPanel, feedbackFilterQuery, feedbackRelativeTime } from './FeedbackPanel';
 import type { FeedbackItemView, FeedbackListResponse } from '@/sync/apiFeedback';
 
@@ -176,40 +180,26 @@ describe('FeedbackDialog', () => {
         vi.unstubAllGlobals();
     });
 
-    it('renders the feedback board inside a workspace-width UtilityDialog', async () => {
-        const onClose = vi.fn();
-        let tree: any;
-        await act(async () => {
-            tree = create(React.createElement(FeedbackDialog, { onClose }));
-        });
-        await flush();
-        const dialog = tree.root.findByType('UtilityDialog');
-        expect(dialog.props.title).toBe('lmc.feedback.dialogTitle');
-        expect(dialog.props.maxWidth).toBe(1100);
-        expect(dialog.props.testID).toBe('feedback-dialog');
-        expect(tree.root.findAllByType('CommunityPanel')).toHaveLength(1);
-        dialog.props.onClose();
-        expect(onClose).toHaveBeenCalledTimes(1);
-        await act(async () => tree.unmount());
-    });
-
-    it('deduplicates openFeedback modal instances instead of stacking duplicates', () => {
-        openFeedback();
-        expect(mocks.modalShow).toHaveBeenCalledTimes(1);
-        expect(mocks.modalShow).toHaveBeenLastCalledWith({ component: FeedbackDialog, props: {}, staticWebPresentation: true, animateExit: true });
-        openFeedback();
-        expect(mocks.modalHide).toHaveBeenCalledWith('modal-1');
-        expect(mocks.modalShow).toHaveBeenCalledTimes(2);
+    it('renders the community on a page of its own, where its address says', async () => {
+        const at = async (params: Record<string, string>) => {
+            mocks.params = params;
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(CommunityPage)); });
+            return tree.root;
+        };
+        const page = (await at({})).findByType('StandalonePage');
+        expect(page.props).toMatchObject({ title: 'lmc.feedback.dialogTitle', testID: 'community-page' });
+        expect(page.findByType('CommunityPanel').props).toEqual({ initialSegment: undefined, initialItemId: undefined });
+        expect((await at({ segment: 'feedback', item: 'fb_2284bc79aaf1' })).findByType('CommunityPanel').props).toEqual({ initialSegment: 'feedback', initialItemId: 'fb_2284bc79aaf1' });
+        expect((await at({ segment: 'other' })).findByType('CommunityPanel').props.initialSegment).toBeUndefined();
+        community.flags.feedbackBoardEnabled = false;
+        try { expect((await at({})).findAllByType('StandaloneRedirect')).toHaveLength(1); } finally { community.flags.feedbackBoardEnabled = true; }
     });
 
     it('forwards initialSegment and initialItemId options when opened from inbox notifications', () => {
+        openFeedback();
         openFeedback({ initialSegment: 'feedback', initialItemId: 'fb_2284bc79aaf1' });
-        expect(mocks.modalShow).toHaveBeenLastCalledWith({
-            component: FeedbackDialog,
-            props: { initialSegment: 'feedback', initialItemId: 'fb_2284bc79aaf1' },
-            staticWebPresentation: true,
-            animateExit: true,
-        });
+        expect(mocks.open.mock.calls).toEqual([['/community', { segment: undefined, item: undefined }], ['/community', { segment: 'feedback', item: 'fb_2284bc79aaf1' }]]);
     });
 
     it('formats epoch-millisecond server timestamps (never Date.parse on numbers)', () => {
@@ -513,11 +503,11 @@ describe('FeedbackDialog', () => {
         await act(async () => tree.unmount());
     });
 
-    it('provides a one-click Changelog launcher button in the dialog header', async () => {
+    it('provides a one-click Changelog launcher button in the page header', async () => {
         mocks.fetchFeedbackList.mockResolvedValue(list([]));
         let tree: any;
-        await act(async () => { tree = create(React.createElement(FeedbackDialog, {})); });
-        const dialog = tree.root.findByType('UtilityDialog');
+        await act(async () => { tree = create(React.createElement(CommunityPage)); });
+        const dialog = tree.root.findByType('StandalonePage');
         const headerRight = dialog.props.headerRight;
         expect(headerRight).toBeTruthy();
         expect(headerRight.props.testID).toBe('feedback-open-changelog');

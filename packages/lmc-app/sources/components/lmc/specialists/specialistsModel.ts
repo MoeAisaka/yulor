@@ -6,6 +6,7 @@ import {
 } from '@/sync/apiSpecialists';
 import type { UiTone } from '@/components/ui/tokens';
 import { t } from '@/text';
+import { triggerLabel } from './specialistIcons';
 
 export const AGENT_NAMES: Record<SpecialistAgent, string> = { agy: 'Antigravity', claude: 'Claude', codex: 'Codex' };
 
@@ -41,13 +42,7 @@ export function runStatusView(status: SpecialistRunStatus): { label: string; ton
     }
 }
 
-export function triggerLabel(kind: SpecialistTriggerKind): string {
-    switch (kind) {
-        case 'manual': return t('lmc.specialists.triggerManual');
-        case 'schedule': return t('lmc.specialists.triggerSchedule');
-        case 'webhook': return t('lmc.specialists.triggerWebhook');
-    }
-}
+export { triggerLabel };
 export const triggerIcon = (kind: SpecialistTriggerKind) => (kind === 'manual' ? 'person-outline' : kind === 'schedule' ? 'time-outline' : 'flash-outline');
 
 /** The ways in that are switched on. */

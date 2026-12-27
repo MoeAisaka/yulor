@@ -1,4 +1,6 @@
 import { openUsage } from '@/components/lmc/UsageDialog';
+import { usePathname } from 'expo-router';
+import { standalonePageOf, type StandalonePage } from '@/utils/lmc/standalonePages';
 import { openLeaderboard } from '@/components/lmc/LeaderboardDialog';
 import { openMarketplace } from '@/components/lmc/MarketplaceDialog';
 import { openFeedback } from '@/components/lmc/FeedbackDialog';
@@ -76,6 +78,7 @@ const AccountMenuItem = React.memo(function AccountMenuItem({
     destructive,
     tourAnchor,
     badgeCount,
+    page,
 }: {
     icon: keyof typeof Ionicons.glyphMap;
     label: string;
@@ -84,15 +87,19 @@ const AccountMenuItem = React.memo(function AccountMenuItem({
     tourAnchor?: string;
     /** Compact right-aligned count pill (hidden at 0, capped at 99+). */
     badgeCount?: number;
+    /** The page it leads to, marked while that is open. */
+    page?: StandalonePage;
 }) {
     const { theme } = useUnistyles();
+    const active = standalonePageOf(usePathname()) === page && page !== undefined;
     const badgeTone = uiTones(theme).danger;
     return (
         <Pressable
             {...(Platform.OS === 'web' && tourAnchor ? { dataSet: { lmcTourAnchor: tourAnchor } } : {})}
             accessibilityRole="button"
+            aria-current={active ? 'page' : undefined}
             onPress={onPress}
-            style={({ pressed }) => [styles.item, Platform.OS !== 'web' && pressed && { backgroundColor: theme.colors.surfacePressed }]}
+            style={({ pressed }) => [styles.item, active && { backgroundColor: lmcColors(theme).rowSelected }, Platform.OS !== 'web' && pressed && { backgroundColor: theme.colors.surfacePressed }]}
         >
             <Ionicons name={icon} size={18} color={destructive ? theme.colors.textDestructive : theme.colors.textSecondary} />
             <Text style={[styles.itemText, destructive && { color: theme.colors.textDestructive }, badgeCount ? { flex: 1 } : null]}>{label}</Text>
@@ -287,18 +294,18 @@ export function AccountMenu({
                     onPress={go(() => { setTimeout(() => openYulorTierDialog(), 0); })}
                 />
                 {canOpenDashboard && (
-                    <AccountMenuItem icon="analytics-outline" label={t('lmc.menu.usage')} onPress={go(() => openUsage())} />
+                    <AccountMenuItem icon="analytics-outline" label={t('lmc.menu.usage')} onPress={go(() => openUsage())} page="/usage" />
                 )}
                 {canOpenLeaderboard && (
-                    <AccountMenuItem icon="trophy-outline" label={t('lmc.leaderboard.tab')} onPress={go(() => openLeaderboard())} />
+                    <AccountMenuItem icon="trophy-outline" label={t('lmc.leaderboard.tab')} onPress={go(() => openLeaderboard())} page="/leaderboard" />
                 )}
                 <AccountMenuItem icon="book-outline" label="Yulor Wiki" onPress={go(() => openWiki())} />
                 <AccountMenuItem icon="sparkles-outline" label={t('lmc.workspace.reflectTitle')} onPress={go(() => openReflectDialog())} />
                 {(community.communityPlazaEnabled || community.feedbackBoardEnabled) && (
-                    <AccountMenuItem icon="chatbubbles-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} />
+                    <AccountMenuItem icon="chatbubbles-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} page="/community" />
                 )}
-                <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={go(() => openMarketplace())} />
-                <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" />
+                <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={go(() => openMarketplace())} page="/marketplace" />
+                <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" page="/settings" />
                 <View style={styles.divider} />
                 <AccountMenuItem icon="log-out-outline" label={t('lmc.menu.signOut')} onPress={logout} destructive />
                 </ScrollView>

@@ -591,9 +591,12 @@ export function createMcpServer(
         if (offered('browser_inspect_diagnostics')) mcp.registerTool('browser_inspect_diagnostics', WORKSPACE_TOOL_DEFS.browser_inspect_diagnostics, (args) => wrapWs(() => workspace.browserInspectDiagnostics(args as any))());
     }
 
-    if (actorOptions?.directSqlServers && actorOptions.directSqlServers.length > 0) {
-        registerDirectSqlToolsOnMcpServer(mcp, actorOptions.directSqlServers, {
-            auditLog: actorOptions.directSqlAuditLog,
+    const allowedDirectSqlServers = quickAsk
+        ? (actorOptions?.directSqlServers ?? []).filter((server) => server.quickAskAllowed === true)
+        : (actorOptions?.directSqlServers ?? []);
+    if (allowedDirectSqlServers.length > 0) {
+        registerDirectSqlToolsOnMcpServer(mcp, allowedDirectSqlServers, {
+            auditLog: actorOptions?.directSqlAuditLog,
         });
     }
 
@@ -1070,8 +1073,13 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         }
     });
 
-    const baseUrl = await new Promise<URL>((resolve) => {
+    const baseUrl = await new Promise<URL>((resolve, reject) => {
+        const onError = (err: Error) => {
+            reject(err);
+        };
+        server.once('error', onError);
         server.listen(0, "127.0.0.1", () => {
+            server.off('error', onError);
             const addr = server.address() as AddressInfo;
             resolve(new URL(`http://127.0.0.1:${addr.port}`));
         });

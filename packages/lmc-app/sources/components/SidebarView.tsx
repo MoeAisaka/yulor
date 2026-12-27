@@ -15,7 +15,7 @@ import { NavCountBadge, NavDot } from './lmc/NavBadge';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useUnreadInboxCount } from '@/sync/apiInbox';
 import { openResourceCenter } from '@/components/lmc/resourceHub/resourceHubController';
-import { isResourcesPath } from '@/utils/lmc/briefingsViewModel';
+import { isBriefingsPath, isResourcesPath } from '@/utils/lmc/briefingsViewModel';
 import { useBriefings } from './lmc/briefings/briefingsStore';
 import { openNotificationInbox } from './lmc/NotificationInboxDialog';
 import { SidebarNavRow } from './lmc/SidebarNavRow';
@@ -168,7 +168,9 @@ export const SidebarView = React.memo(() => {
     const router = useRouter();
     const zh = isChineseLanguage(getCurrentLanguage());
     const { canViewBriefings, resourceHub, nativeResourceHub } = useCurrentLmcAccount();
-    const inResources = isResourcesPath(usePathname());
+    const pathname = usePathname();
+    const inResources = isResourcesPath(pathname);
+    const inLounge = isBriefingsPath(pathname);
     const { overview } = useBriefings(canViewBriefings);
     const unreadIssue = (overview?.unreadCount ?? 0) > 0;
     const readingRoom = zh ? 'Yulor 阅览室' : 'Yulor Reading Room';
@@ -176,7 +178,7 @@ export const SidebarView = React.memo(() => {
     const unreadMessages = useUnreadInboxCount(true);
     const inboxLabel = zh ? '消息盒子' : 'Message Box';
     const collapseLabel = zh ? '收起侧边栏' : 'Collapse sidebar';
-    const { inLounge, setCollapsed } = useSidebarCollapse();
+    const { setCollapsed } = useSidebarCollapse();
     const searchRequests = useDesktopShell((state) => state.searchRequests);
     const setHeaderCardHeight = useSidebarMetrics((state) => state.setHeaderCardHeight);
 

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
+import { AccessError } from './policy';
 
 export const MACHINE_DEVICE_ROLES = ['personal', 'work', 'shared'] as const;
 export type MachineDeviceRole = (typeof MACHINE_DEVICE_ROLES)[number];
@@ -20,15 +21,21 @@ function storePath(): string {
     return join(dataDir, 'lmc-machine-roles.json');
 }
 
-function readState(): StoredMachineRolesFile {
+function readState(forMutation = false): StoredMachineRolesFile {
     const filePath = storePath();
     if (!existsSync(filePath)) {
         return { schemaVersion: 1, roles: {} };
     }
     try {
         const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new Error('Root JSON value is not an object');
+        }
+        if (raw.roles !== undefined && (!raw.roles || typeof raw.roles !== 'object' || Array.isArray(raw.roles))) {
+            throw new Error('roles must be an object');
+        }
         const roles: StoredMachineRolesFile['roles'] = {};
-        if (raw?.roles && typeof raw.roles === 'object' && !Array.isArray(raw.roles)) {
+        if (raw.roles && typeof raw.roles === 'object' && !Array.isArray(raw.roles)) {
             for (const [id, entry] of Object.entries(raw.roles)) {
                 if (!SAFE_MACHINE_ID_RE.test(id)) continue;
                 if (typeof entry === 'string') {
@@ -52,8 +59,13 @@ function readState(): StoredMachineRolesFile {
             }
         }
         return { schemaVersion: 1, roles };
-    } catch {
-        return { schemaVersion: 1, roles: {} };
+    } catch (error) {
+        if (!forMutation) {
+            console.error('[machineRoles] Corrupt store file; degrading read to empty without overwriting:', error instanceof Error ? error.message : String(error));
+            return { schemaVersion: 1, roles: {} };
+        }
+        if (error instanceof AccessError) throw error;
+        throw new AccessError(500, 'machine_roles_store_corrupt', '节点角色配置文件损坏，已拒绝覆盖写入');
     }
 }
 
@@ -111,7 +123,7 @@ export const machineRoleStore = {
             throw new Error('Invalid machineId');
         }
         const parsed = MachineDeviceRoleSchema.parse(role);
-        const state = readState();
+        const state = readState(true);
         state.roles[machineId] = {
             role: parsed,
             updatedAt: new Date().toISOString(),
@@ -122,7 +134,7 @@ export const machineRoleStore = {
     },
     deleteRole(machineId: string): void {
         if (!SAFE_MACHINE_ID_RE.test(machineId)) return;
-        const state = readState();
+        const state = readState(true);
         if (!(machineId in state.roles)) return;
         delete state.roles[machineId];
         writeState(state);

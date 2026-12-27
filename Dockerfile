@@ -30,6 +30,7 @@ RUN SKIP_LMC_WIRE_BUILD=1 pnpm install --frozen-lockfile --filter lmc-app... --f
 
 COPY packages/lmc-wire ./packages/lmc-wire
 COPY packages/lmc-app ./packages/lmc-app
+COPY deploy/lmc/publish-web.mjs ./deploy/lmc/publish-web.mjs
 COPY THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
 
 # Optional LGPL-3.0 standalone dynamic HEIF/HEIC decoder plugin (default 0 = pure MIT build)
@@ -38,7 +39,9 @@ ARG LMC_ENABLE_LGPL_HEIF=0
 RUN pnpm --filter lmc-wire --fail-if-no-match build
 RUN LMC_ENABLE_LGPL_HEIF="${LMC_ENABLE_LGPL_HEIF}" node packages/lmc-app/sources/scripts/prepareWebVendor.mjs --strict \
     && APP_ENV=production EXPO_PUBLIC_DISABLE_ANALYTICS=1 \
-    pnpm --filter lmc-app exec expo export --platform web --output-dir /srv/web --clear --max-workers 2 \
+    pnpm --filter lmc-app exec expo export --platform web --output-dir /tmp/web-export --clear --max-workers 2 \
+    && node deploy/lmc/publish-web.mjs /tmp/web-export /srv/web \
+    && rm -rf /tmp/web-export \
     && cp THIRD_PARTY_NOTICES.md /srv/web/THIRD_PARTY_NOTICES.md \
     && test -f /srv/web/index.html \
     && node -e 'const fs=require("fs"),m=JSON.parse(fs.readFileSync("packages/lmc-app/.cache/vendor-manifest.json","utf8"));for(const f of m.requiredFiles){const p="/srv/web/vendor/"+f;if(!fs.existsSync(p)){console.error("Missing vendor asset:",p);process.exit(1);}}console.log("Verified",m.requiredFiles.length,"vendor assets");'

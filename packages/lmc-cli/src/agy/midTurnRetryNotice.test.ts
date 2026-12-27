@@ -198,6 +198,35 @@ describe('Agy mid-turn upstream retry error visibility', () => {
     // Must not pollute model-output mid-turn.
     expect(emitted.filter((m) => m.type === 'model-output')).toHaveLength(0);
 
+    // An oversized (>512 KiB) JSONL line must NOT permanently stall transcript tailing.
+    appendFileSync(
+      transcriptPath,
+      [
+        JSON.stringify({
+          step_index: 81,
+          source: 'MODEL',
+          type: 'TOOL_OUTPUT',
+          status: 'DONE',
+          content: 'x'.repeat(700 * 1024),
+        }),
+        JSON.stringify({
+          step_index: 82,
+          source: 'SYSTEM',
+          type: 'ERROR_MESSAGE',
+          status: 'DONE',
+          error: 'API error (attempt 3): recovered after 700KiB line',
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    const retryEventsAfterLarge = emitted.filter(
+      (m): m is Extract<AgentMessage, { type: 'event' }> =>
+        m.type === 'event' && m.name === 'upstream-retry-error',
+    );
+    expect(retryEventsAfterLarge).toHaveLength(3);
+    expect((retryEventsAfterLarge[2].payload as any).stepIndex).toBe(82);
+
     // Finish the turn cleanly.
     child.sendJson({
       jsonrpc: '2.0',
@@ -211,7 +240,7 @@ describe('Agy mid-turn upstream retry error visibility', () => {
     appendFileSync(
       transcriptPath,
       `${JSON.stringify({
-        step_index: 9,
+        step_index: 90,
         source: 'SYSTEM',
         type: 'ERROR_MESSAGE',
         status: 'DONE',
@@ -223,7 +252,7 @@ describe('Agy mid-turn upstream retry error visibility', () => {
     const retryEventsAfter = emitted.filter(
       (m) => m.type === 'event' && m.name === 'upstream-retry-error',
     );
-    expect(retryEventsAfter).toHaveLength(2);
+    expect(retryEventsAfter).toHaveLength(3);
 
     await acp.closeProcess({ dispose: true });
   });

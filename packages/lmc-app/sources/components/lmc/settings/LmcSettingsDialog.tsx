@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { Keyboard, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
+import { Keyboard, Platform, ScrollView, TextInput, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { YulorIcon, type YulorIconName } from '../YulorIcon';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { Modal } from '@/modal';
 import GeneralSettingsScreen from '@/app/(app)/settings/general';
 import AppearanceSettingsScreen from '@/app/(app)/settings/appearance';
 import AgentsSettingsScreen from '@/app/(app)/settings/agents';
@@ -28,7 +28,7 @@ import { AboutPane } from './AboutPane';
 import { lmcColors } from '../lmcColors';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useSetting } from '@/sync/storage';
-import { lmcElevation, lmcSurfaceBorder, touchSlop, uiDialog, uiFont, uiHeight, uiMotion, uiRadius, uiSpace, uiStableGutter, uiSettingsFont } from '@/components/ui/tokens';
+import { touchSlop, uiFont, uiHeight, uiMotion, uiRadius, uiSpace, uiStableGutter, uiSettingsFont } from '@/components/ui/tokens';
 import { FlatSettingsContext, PaneFillContext, PaneInsetContext } from './flatSettings';
 import {
     SettingsNavigationContext,
@@ -36,7 +36,10 @@ import {
     type SettingsSubpageInput,
 } from './settingsNavigation';
 import { getCurrentLanguage, isChineseLanguage, SUPPORTED_LANGUAGES, t } from '@/text';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { idParam } from '@/utils/lmc/standalonePages';
+import { useDesktopPane } from '../desktopShell';
+import { StandalonePage, useLeaveStandalone } from '../StandalonePage';
+import { openStandalonePage } from '../standaloneNavigation';
 
 export type LmcSettingsSection = 'general' | 'appearance' | 'notifications' | 'access' | 'devices' | 'agents' | 'marketplace' | 'community' | 'members' | 'account' | 'about';
 
@@ -74,7 +77,6 @@ const SETTINGS_GROUPS: Array<{ key: string; sections: LmcSettingsSection[] }> = 
 
 const HOLIDAY_FRAME_TERMS = ['节日头像框', '头像框', '节日装扮', '春节', '中秋', '圣诞', 'Holiday Frames', 'Avatar Frame', 'Seasonal'];
 
-const webDialog = Platform.OS === 'web' ? { dataSet: { lmcDialog: 'true' } } : {};
 const webGutter = Platform.OS === 'web' ? uiStableGutter : undefined;
 
 const HEADER_ICON_SIZE = 34;
@@ -82,18 +84,14 @@ const NAV_PADDING_Y = uiSpace.sm;
 const NAV_ITEM_HEIGHT = uiHeight.md;
 
 const styles = StyleSheet.create((theme) => ({
-    dialog: { borderRadius: 20, overflow: 'hidden', backgroundColor: theme.colors.surface, ...lmcElevation(theme, 3), ...lmcSurfaceBorder(theme) },
     splitShell: { flex: 1, flexDirection: 'row', minHeight: 0 },
     sidebar: {
         width: 220,
         flexShrink: 0,
-        borderRightWidth: StyleSheet.hairlineWidth,
-        borderRightColor: theme.colors.divider,
-        backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.022)' : 'rgba(15, 23, 42, 0.018)',
-        paddingTop: 16,
+        marginLeft: 12,
+        paddingTop: 8,
         paddingBottom: 12,
     },
-    sidebarTitle: { fontSize: 16, lineHeight: 24, color: theme.colors.text, paddingHorizontal: 16, paddingBottom: 10, ...Typography.default('semiBold') },
     sidebarSearch: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -121,19 +119,14 @@ const styles = StyleSheet.create((theme) => ({
         gap: 8,
         paddingLeft: 20,
         paddingRight: 10,
-        minHeight: 52,
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.divider,
+        minHeight: 48,
     },
     contentHeaderTitle: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
-    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 10, minHeight: 50 },
-    headerScrolled: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
-    title: { fontSize: 16, lineHeight: 24, color: theme.colors.text, ...Typography.default('semiBold') },
     paneLargeTitle: { ...uiSettingsFont.pageLarge, color: theme.colors.text, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 4, letterSpacing: -0.3, ...Typography.default('semiBold') },
     close: { width: HEADER_ICON_SIZE, height: HEADER_ICON_SIZE, borderRadius: uiRadius.pill, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     // 16px text keeps iOS Safari from zooming the whole dialog on focus.
     mobileSearchInput: { flex: 1, minWidth: 0, height: HEADER_ICON_SIZE, fontSize: uiFont.title.fontSize, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
-    nav: { flexGrow: 0, flexShrink: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider },
+    nav: { flexGrow: 0, flexShrink: 0 },
     navContent: { position: 'relative', alignItems: 'center', gap: uiSpace.xs, paddingHorizontal: uiSpace.md, paddingVertical: NAV_PADDING_Y },
     navItem: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: uiSpace.md, height: NAV_ITEM_HEIGHT, borderRadius: uiRadius.control },
     navLabel: { fontSize: 14, lineHeight: 20, color: theme.colors.text, ...Typography.default() },
@@ -185,18 +178,30 @@ interface MountedSubpage {
     render: () => React.ReactNode;
 }
 
+const isSection = (raw: string | undefined): raw is LmcSettingsSectionRequest => raw === 'conversation' || LMC_SETTINGS_SECTIONS.some(({ key }) => key === raw);
+
+/** The settings at `/settings?section=…`; the address follows the section that is open. */
+export const LmcSettingsPage = React.memo(function LmcSettingsPage() {
+    const router = useRouter();
+    const requested = idParam(useLocalSearchParams<{ section?: string }>().section);
+    const leave = useLeaveStandalone();
+    const follow = React.useCallback((section: LmcSettingsSection) => router.setParams({ section }), [router]);
+    return <LmcSettingsView section={isSection(requested) ? requested : 'general'} onSectionChange={follow} onLeave={leave} />;
+});
+
 /**
  * One settings surface on phones and desktop. Only the content pane scrolls
- * vertically; search, categories and the close action remain in reach.
+ * vertically; search and the categories remain in reach.
  */
-export function LmcSettingsDialog({
+export function LmcSettingsView({
     section: initial = 'general',
     onSectionChange,
-    onClose,
+    onLeave,
 }: {
     section?: LmcSettingsSectionRequest;
     onSectionChange?: (section: LmcSettingsSection) => void;
-    onClose?: () => void;
+    /** A pane is done and its result is somewhere else. */
+    onLeave?: () => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -207,8 +212,7 @@ export function LmcSettingsDialog({
         ? preferredLanguage
         : getCurrentLanguage();
     const showSponsor = isChineseLanguage(activeLanguage);
-    const { width, height } = useWindowDimensions();
-    const insets = useSafeAreaInsets();
+    const { width } = useDesktopPane();
     const [requestedSection, setSection] = React.useState<LmcSettingsSection>(resolveSection(initial));
     // Members is admin-only; anyone else (or a not-yet-loaded account) lands on General.
     const section: LmcSettingsSection = requestedSection === 'members' && !currentAccount.isAdmin ? 'general' : requestedSection;
@@ -299,7 +303,7 @@ export function LmcSettingsDialog({
         item.key === 'devices' && !canManageDevices ? `${t('lmc.lanSsh.title')} SSH` : item.keywords;
     const visible = LMC_SETTINGS_SECTIONS.filter((s) => isSectionAvailable(s.key) && [sectionLabel(s), sectionKeywords(s), ...terms[s.key]].some(text => text.toLowerCase().includes(q)));
     const current = LMC_SETTINGS_SECTIONS.find((s) => s.key === section)!;
-    const close = React.useCallback(() => onClose?.(), [onClose]);
+    const close = React.useCallback(() => onLeave?.(), [onLeave]);
     const pushSubpage = React.useCallback((entry: SettingsSubpageInput) => {
         Keyboard.dismiss();
         setWentBack(false);
@@ -409,6 +413,14 @@ export function LmcSettingsDialog({
         setMobileSearchOpen(false);
     }, [isWide, onSectionChange]);
     selectRef.current = select;
+    // Asked for another section while the page is open, or gone back to one in the address.
+    const asked = resolveSection(initial);
+    const shown = React.useRef(asked);
+    React.useEffect(() => {
+        if (shown.current === asked) return;
+        shown.current = asked;
+        if (asked !== requestedSection) select(asked);
+    }, [asked, requestedSection, select]);
     // The open section's own pages, so drilling in does not wait on the network.
     React.useEffect(() => { prefetchSettingsSection(section); }, [section]);
     React.useEffect(() => {
@@ -436,7 +448,6 @@ export function LmcSettingsDialog({
         setQuery('');
         setMobileSearchOpen((open) => !open);
     }, []);
-    const availableHeight = Math.max(0, height - insets.top - insets.bottom);
     const tabLabel = (item: typeof current) => item.key === 'devices' ? t('settings.machines')
         : item.key === 'account' ? t('settings.account') : item.label;
     const activeSubpage = subpages[subpages.length - 1];
@@ -566,18 +577,11 @@ export function LmcSettingsDialog({
         return () => host.removeEventListener('scroll', onScroll, true);
     }, [section, subpages.length, q]);
 
-    const closeButtonNode = (
-        <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.settings.close')} hitSlop={touchSlop(HEADER_ICON_SIZE)} dataSet={{ yulorHit: 'icon' }} onPress={close} style={({ pressed }) => [styles.close, pressed && { backgroundColor: colors.rowSelected }]}>
-            <YulorIcon name="x" size={18} color={theme.colors.text} />
-        </Pressable>
-    );
-
     if (isWide) {
         return (
-            <View testID="lmc-settings-dialog" {...webDialog} style={[styles.dialog, { width: Math.min(uiDialog.workspaceWidth, width - insets.left - insets.right - 24), height: Math.min(uiDialog.workspaceHeight, availableHeight * 0.88) }]}>
+            <StandalonePage title={t('settings.title')} testID="lmc-settings-page">
                 <View style={styles.splitShell}>
                     <View style={styles.sidebar}>
-                        <Text accessibilityRole="header" style={styles.sidebarTitle}>{t('settings.title')}</Text>
                         <View {...(Platform.OS === 'web' ? { dataSet: { lmcChromeSurface: 'true' } } : {})} style={styles.sidebarSearch}>
                             <YulorIcon name="search" size={14} color={colors.tertiary} />
                             <TextInput
@@ -667,7 +671,7 @@ export function LmcSettingsDialog({
                         </ScrollView>
                     </View>
                     <View style={styles.contentCol}>
-                        <View style={[styles.contentHeader, paneScrolled && { borderBottomColor: theme.colors.divider }]}>
+                        <View style={styles.contentHeader}>
                             {!q && activeSubpage ? (
                                 <View testID="settings-subpage-header" style={styles.subpageHeaderInline}>
                                     {subpageHeaderInner}
@@ -677,22 +681,37 @@ export function LmcSettingsDialog({
                                     {q ? t('lmc.settings.search') : sectionLabel(current)}
                                 </Text>
                             )}
-                            {closeButtonNode}
                         </View>
                         <View ref={paneHostRef} style={styles.pane} testID="settings-pane">
                             {q ? searchResultsNode : mountedPaneNode}
                         </View>
                     </View>
                 </View>
-            </View>
+            </StandalonePage>
         );
     }
 
     return (
-        <View testID="lmc-settings-dialog" {...webDialog} style={[styles.dialog, { width: Math.min(820, width - insets.left - insets.right - 16), height: Math.min(780, availableHeight * 0.92), borderRadius: 22 }]}>
-            <View style={[styles.header, paneScrolled && styles.headerScrolled]}>
-                {mobileSearchOpen ? (
-                    // Takes the title's place, so opening search never moves the tabs or the pane.
+        <StandalonePage
+            title={paneScrolled && !activeSubpage && !mobileSearchOpen ? sectionLabel(current) : t('settings.title')}
+            testID="lmc-settings-page"
+            headerRight={(
+                <Pressable
+                    testID="settings-mobile-search-toggle"
+                    accessibilityRole="button"
+                    accessibilityLabel={mobileSearchOpen ? t('lmc.list.closeSearch') : t('lmc.settings.search')}
+                    accessibilityState={{ expanded: mobileSearchOpen }}
+                    hitSlop={touchSlop(HEADER_ICON_SIZE)}
+                    dataSet={{ yulorHit: 'icon' }}
+                    onPress={toggleMobileSearch}
+                    style={({ pressed }) => [styles.close, (pressed || mobileSearchOpen) && { backgroundColor: colors.rowSelected }]}
+                >
+                    <YulorIcon name="search" size={18} color={theme.colors.text} />
+                </Pressable>
+            )}
+        >
+            {mobileSearchOpen ? (
+                <View style={{ paddingHorizontal: 16 }}>
                     <TextInput
                         testID="settings-mobile-search-input"
                         accessibilityLabel={t('lmc.settings.search')}
@@ -706,28 +725,8 @@ export function LmcSettingsDialog({
                         returnKeyType="search"
                         style={styles.mobileSearchInput}
                     />
-                ) : (
-                    <Text testID="settings-mobile-title" accessibilityRole="header" numberOfLines={1} style={[styles.title, { flex: 1, minWidth: 0 }]}>
-                        {paneScrolled && !activeSubpage ? sectionLabel(current) : t('settings.title')}
-                    </Text>
-                )}
-                {/* The gap is exactly both touch margins, so the two hit areas meet and never overlap. */}
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: touchSlop(HEADER_ICON_SIZE) * 2, flexShrink: 0 }}>
-                    <Pressable
-                        testID="settings-mobile-search-toggle"
-                        accessibilityRole="button"
-                        accessibilityLabel={mobileSearchOpen ? t('lmc.list.closeSearch') : t('lmc.settings.search')}
-                        accessibilityState={{ expanded: mobileSearchOpen }}
-                        hitSlop={touchSlop(HEADER_ICON_SIZE)}
-                        dataSet={{ yulorHit: 'icon' }}
-                        onPress={toggleMobileSearch}
-                        style={({ pressed }) => [styles.close, (pressed || mobileSearchOpen) && { backgroundColor: colors.rowSelected }]}
-                    >
-                        <YulorIcon name="search" size={18} color={theme.colors.text} />
-                    </Pressable>
-                    {closeButtonNode}
                 </View>
-            </View>
+            ) : null}
             <ScrollView ref={nav} horizontal showsHorizontalScrollIndicator={false} style={styles.nav} contentContainerStyle={styles.navContent} keyboardShouldPersistTaps="handled">
                 {Platform.OS === 'web' && !q && activeHorizontalTabRect && (
                     <div
@@ -810,14 +809,11 @@ export function LmcSettingsDialog({
                     {mountedPaneNode}
                 </>}
             </View>
-        </View>
+        </StandalonePage>
     );
 }
 
+/** `conversation` still arrives from old callers. */
 export function openLmcSettings(requested: LmcSettingsSectionRequest = 'general') {
-    const props = {
-        section: resolveSection(requested),
-        onSectionChange: (next: LmcSettingsSection) => { props.section = next; },
-    };
-    Modal.show({ component: LmcSettingsDialog, props, blurBackdrop: true, animateExit: true });
+    openStandalonePage('/settings', { section: resolveSection(requested) });
 }

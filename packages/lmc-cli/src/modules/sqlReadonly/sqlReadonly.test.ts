@@ -496,4 +496,65 @@ describe('sqlReadonly guardrails and built-in MCP bridge', () => {
             expect(edgeScript).not.toMatch(/(?:^|\n)DROP TABLE orders;/);
         });
     });
+
+    describe('dialect-aware SQL lexer & strict TLS verification hardening', () => {
+        it('blocks PostgreSQL # operator injection, backslash escape bypasses, and quoted dangerous function names', () => {
+            const pgBlocked = [
+                'SELECT 1 # 1; COMMIT; DELETE FROM t WHERE id=1',
+                "SELECT '\\'; COMMIT; DELETE FROM t WHERE id=2; --'",
+                'SELECT "pg_read_file"(\'PG_VERSION\')',
+                'SELECT pg_catalog."pg_read_file"(\'PG_VERSION\')',
+                'SELECT "pg_sleep"(5)',
+                'SELECT 1 --\r, pg_sleep(1.2)',
+                'SELECT U&"pg_read\\005ffile"(\'postgresql.conf\')',
+                'SELECT 1 AS é$$, pg_sleep(1.2) AS é$$',
+                'SELECT 1 AS \u00a0$$, pg_sleep(1.2) AS \u00a0$$',
+                "SELECT pg_sleep_for('1s')",
+                "SELECT pg_sleep_until(now() + interval '1 second')",
+                'SELECT pg_try_advisory_lock(1)',
+                'SELECT pg_try_advisory_lock_shared(1)',
+                "SELECT query_to_xml('SELECT pg_sleep(1.2)', true, true, '')",
+                "SELECT dblink_send_query('conn', 'SELECT 1')",
+                'SELECT /* outer /* nested */ still comment */ 1',
+                "SELECT 'unterminated string",
+            ];
+            for (const sql of pgBlocked) {
+                expect(() => validateReadOnlySql(sql, 'postgresql'), sql).toThrow();
+            }
+            // Legitimate PostgreSQL JSON `#>` / `#>>` operators and doubled-quote string escaping remain allowed.
+            expect(validateReadOnlySql("SELECT payload #>> '{a,b}' AS val FROM events WHERE note = 'it''s ok'", 'postgresql').statementKind).toBe('SELECT');
+        });
+
+        it('blocks MySQL backslash/NO_BACKSLASH_ESCAPES ambiguity, --1 comment edge, MariaDB /*M!, and backticked dangerous functions', () => {
+            const mysqlBlocked = [
+                'SELECT "\\"" INTO OUTFILE \'/tmp/x\'',
+                'SELECT 1--1 INTO OUTFILE \'/tmp/x\'',
+                "SELECT 1 --\x7f ' \n, sleep(1.2) -- '",
+                'SELECT 1 --\u00a0sleep(1)',
+                'SELECT /*M!100100 SLEEP(5) */ 1',
+                'SELECT `load_file`(\'/etc/passwd\')',
+                'SELECT `sys_exec`(\'id\')',
+                "SELECT 'a\\' ; DROP TABLE t",
+            ];
+            for (const sql of mysqlBlocked) {
+                expect(() => validateReadOnlySql(sql, 'mysql'), sql).toThrow();
+            }
+            // Legitimate MySQL single-line `#` comment, `-- ` comment, and escaped apostrophe `\'` remain allowed.
+            expect(validateReadOnlySql('SELECT 1 # trailing mysql comment\nFROM dual', 'mysql').statementKind).toBe('SELECT');
+            expect(validateReadOnlySql('SELECT 1 -- trailing comment\nFROM dual', 'mysql').statementKind).toBe('SELECT');
+            expect(validateReadOnlySql("SELECT 'it\\'s ok' AS note FROM dual", 'mysql').statementKind).toBe('SELECT');
+        });
+
+        it('enforces strict TLS query parameters without silently downgrading ssl-mode=REQUIRED or unknown params', () => {
+            expect(parseDirectSqlDsn('mysql://u:p@10.0.0.5:3306/db?ssl-mode=REQUIRED').ssl).toEqual({ rejectUnauthorized: false });
+            expect(parseDirectSqlDsn('mysql://u:p@10.0.0.5:3306/db?ssl-mode=VERIFY_IDENTITY').ssl).toEqual({ rejectUnauthorized: true, verifyIdentity: true });
+            expect(parseDirectSqlDsn('mysql://u:p@10.0.0.5:3306/db?sslmode=verify_ca').ssl).toEqual({ rejectUnauthorized: true, verifyIdentity: false });
+            expect(parseDirectSqlDsn('mysql://u:p@10.0.0.5:3306/db?useSSL=true').ssl).toEqual({ rejectUnauthorized: false });
+            expect(parseDirectSqlDsn('mysql://u:p@10.0.0.5:3306/db?useSSL=false').ssl).toBe(false);
+            expect(parseDirectSqlDsn('postgresql://u:p@10.0.0.5:5432/db?sslmode=verify-full').ssl).toEqual({ rejectUnauthorized: true, verifyIdentity: true });
+            expect(() => parseDirectSqlDsn('mysql://u:p@10.0.0.5:3306/db?ssl-mode=UNKNOWN_MODE')).toThrow(/Unsupported database TLS/);
+            expect(() => parseDirectSqlDsn('postgresql://u:p@10.0.0.5:5432/db?sslmode=bogus')).toThrow(/Unsupported database TLS/);
+            expect(() => parseDirectSqlDsn('mysql://u:p@10.0.0.5:3306/db?sslmode=verify-full&useSSL=false')).toThrow(/Conflicting database TLS/);
+        });
+    });
 });

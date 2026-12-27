@@ -4,7 +4,7 @@ import { Image, Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { lmcColors } from '@/components/ui/tokens';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
-import { LOUNGE_CANVAS } from '../shellCanvas';
+import { LOUNGE_CANVAS, customRoomTones } from '../shellCanvas';
 import { isBriefingAssetUrl, resolveBriefingAssetBlobUrl, useBriefingAssetUrl } from '@/sync/apiBriefings';
 import { loadUIFont } from '@/utils/personalizationFontAssets';
 
@@ -18,24 +18,27 @@ export function useLoungePalette() {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const dark = Boolean(theme.dark);
+    // The user's own background, when there is one; the printed parts and the band stay as they are.
+    const own = customRoomTones(theme);
+    const live = dark ? '#4ADE80' : '#15803D';
     return {
         dark,
-        canvas: LOUNGE_CANVAS[dark ? 'dark' : 'light'],
-        paper: dark ? '#27272A' : '#FFFFFF',
-        ink: dark ? '#F5F5F5' : '#18181B',
-        sub: dark ? '#BBBBBB' : '#575757',
-        mute: dark ? '#A1A1AA' : '#666666',
-        line: dark ? 'rgba(255,255,255,0.13)' : 'rgba(24,24,27,0.13)',
-        soft: dark ? 'rgba(255,255,255,0.06)' : 'rgba(24,24,27,0.045)',
+        canvas: own?.canvas ?? LOUNGE_CANVAS[dark ? 'dark' : 'light'],
+        paper: own?.paper ?? (dark ? '#27272A' : '#FFFFFF'),
+        ink: own?.ink ?? (dark ? '#F5F5F5' : '#18181B'),
+        sub: own?.sub ?? (dark ? '#BBBBBB' : '#575757'),
+        mute: own?.mute ?? (dark ? '#A1A1AA' : '#666666'),
+        line: own?.line ?? (dark ? 'rgba(255,255,255,0.13)' : 'rgba(24,24,27,0.13)'),
+        soft: own?.fill ?? (dark ? 'rgba(255,255,255,0.06)' : 'rgba(24,24,27,0.045)'),
         /** The production band stays ink in both themes. */
         band: dark ? '#09090B' : '#18181B',
         onBand: '#FAFAFA',
         onBandSub: '#BBBBBB',
         bandLine: 'rgba(255,255,255,0.18)',
-        accent: colors.brandInk,
+        accent: own ? own.readable(colors.brandInk) : colors.brandInk,
         brand: colors.brand,
         onBrand: colors.onBrand,
-        live: dark ? '#4ADE80' : '#15803D',
+        live: own ? own.readable(live) : live,
         theme,
     };
 }

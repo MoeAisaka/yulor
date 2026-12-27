@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
+import { AccessError } from './policy';
 import {
     MemberGovernancePolicyPatchSchema,
     POLICY_ENGINES,
@@ -173,16 +174,22 @@ function storePath(): string {
     return join(dataDir, 'lmc-onboarding.json');
 }
 
-function readState(): StoredOnboardingState {
+function readState(forMutation = false): StoredOnboardingState {
     const filePath = storePath();
     if (!existsSync(filePath)) {
         return { schemaVersion: 1, defaultPreset: { machines: [], extensions: [] }, invitations: {} };
     }
     try {
         const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-        const defaultPreset = OnboardingPresetSchema.safeParse(raw?.defaultPreset);
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new Error('Root JSON value is not an object');
+        }
+        if (raw.invitations !== undefined && (!raw.invitations || typeof raw.invitations !== 'object' || Array.isArray(raw.invitations))) {
+            throw new Error('invitations must be an object');
+        }
+        const defaultPreset = OnboardingPresetSchema.safeParse(raw.defaultPreset);
         const invitations: Record<string, OnboardingPreset> = {};
-        if (raw?.invitations && typeof raw.invitations === 'object' && !Array.isArray(raw.invitations)) {
+        if (raw.invitations && typeof raw.invitations === 'object' && !Array.isArray(raw.invitations)) {
             for (const [id, entry] of Object.entries(raw.invitations)) {
                 if (!SAFE_ID.test(id)) continue;
                 const parsed = OnboardingPresetSchema.safeParse(entry);
@@ -194,8 +201,13 @@ function readState(): StoredOnboardingState {
             defaultPreset: defaultPreset.success ? defaultPreset.data : { machines: [], extensions: [] },
             invitations,
         };
-    } catch {
-        return { schemaVersion: 1, defaultPreset: { machines: [], extensions: [] }, invitations: {} };
+    } catch (error) {
+        if (!forMutation) {
+            console.error('[onboarding] Corrupt store file; degrading read to empty without overwriting:', error instanceof Error ? error.message : String(error));
+            return { schemaVersion: 1, defaultPreset: { machines: [], extensions: [] }, invitations: {} };
+        }
+        if (error instanceof AccessError) throw error;
+        throw new AccessError(500, 'onboarding_store_corrupt', '入职预设配置文件损坏，已拒绝覆盖写入');
     }
 }
 
@@ -223,7 +235,7 @@ export const onboardingStore = {
     },
     setDefaultPreset(preset: OnboardingPreset): OnboardingPreset {
         const normalized = normalizeOnboardingPreset(preset);
-        const state = readState();
+        const state = readState(true);
         state.defaultPreset = normalized;
         writeState(state);
         return normalized;
@@ -235,7 +247,7 @@ export const onboardingStore = {
     setInvitationPreset(invitationId: string, preset: OnboardingPreset): void {
         if (!SAFE_ID.test(invitationId)) return;
         const normalized = normalizeOnboardingPreset(preset);
-        const state = readState();
+        const state = readState(true);
         if (isPresetEmpty(normalized)) {
             delete state.invitations[invitationId];
         } else {
@@ -245,7 +257,7 @@ export const onboardingStore = {
     },
     deleteInvitationPreset(invitationId: string): void {
         if (!SAFE_ID.test(invitationId)) return;
-        const state = readState();
+        const state = readState(true);
         if (!(invitationId in state.invitations)) return;
         delete state.invitations[invitationId];
         writeState(state);
@@ -270,7 +282,7 @@ export const onboardingStore = {
         if (consensusModelIds.length === 0) {
             return { defaultUpdated: false, invitationsUpdated: 0, upgrades: [] };
         }
-        const state = readState();
+        const state = readState(true);
         let defaultUpdated = false;
         let invitationsUpdated = 0;
         const upgradesByPair = new Map<string, ModelUpgradeChange>();

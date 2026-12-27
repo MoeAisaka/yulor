@@ -106,20 +106,20 @@ describe('resourceHub tlsPin & config', () => {
 
     it('fails closed when LMC_RESOURCE_HUB_CONFIG_JSON has a malformed tlsPinSha256', () => {
         expect(parseResourceHubConfig(JSON.stringify({
-            webUrl: 'http://192.168.1.137:18481',
-            mcpUrl: 'https://192.168.1.137:18481/mcp',
+            webUrl: 'http://198.51.100.10:18481',
+            mcpUrl: 'https://198.51.100.10:18481/mcp',
             tlsPinSha256: 'not-a-valid-pin',
         }))).toBeNull();
         const valid = parseResourceHubConfig(JSON.stringify({
             name: 'Team Hub',
-            webUrl: 'http://192.168.1.137:18481/',
-            mcpUrl: 'https://192.168.1.137:18481/mcp',
+            webUrl: 'http://198.51.100.10:18481/',
+            mcpUrl: 'https://198.51.100.10:18481/mcp',
             tlsPinSha256: formatTlsPinSha256Colon(certPinHex),
             projects: ['通用', '国内'],
             types: ['分析报告', '常用链接'],
         }));
         expect(valid?.tlsPinSha256).toBe(certPinHex);
-        expect(valid?.webUrl).toBe('http://192.168.1.137:18481');
+        expect(valid?.webUrl).toBe('http://198.51.100.10:18481');
     });
 });
 

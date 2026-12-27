@@ -11,7 +11,7 @@ import { startEgressHealth } from './egressHealth';
 import { reportClusterHealthSignal } from './clusterTurnDeltaSync';
 import { startIsolatedBrowserIdleReaper } from './sharedBrowserManager';
 import { refreshExistingSharedUserSshWrappers } from './sharedUserEnv';
-import { reapOrphanedPreviewCdpBrowsers } from '@/utils/killProcessTree';
+import { killProcessTreeAsync, reapOrphanedPreviewCdpBrowsers } from '@/utils/killProcessTree';
 import { getActiveSharedAccountIds, getInFlightSharedSessionCount, unregisterActiveSharedSession } from './sharedRuntime';
 import { formatConcurrencyLimitError, readConcurrencyLimits, writeConcurrencyLimits } from './concurrencyLimits';
 import { startModelDiscovery } from '@/runtime/modelDiscovery';
@@ -235,15 +235,16 @@ export async function startDaemon(): Promise<void> {
       shuttingDown = true;
       logger.debug(`[DAEMON RUN] Requesting shutdown (source: ${source}, errorMessage: ${errorMessage})`);
 
-      // Fallback - in case startup malfunctions - we will force exit the process with code 1
-      setTimeout(async () => {
-        logger.debug('[DAEMON RUN] Startup malfunctioned, forcing exit with code 1');
+      // Fallback - in case shutdown hangs - force exit with code 1 after graceful window
+      const shutdownWatchdog = setTimeout(async () => {
+        logger.debug('[DAEMON RUN] Shutdown timed out, forcing exit with code 1');
 
         // Give time for logs to be flushed
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await new Promise(resolve => setTimeout(resolve, 100));
 
         process.exit(1);
-      }, 1_000);
+      }, 4_000);
+      shutdownWatchdog.unref?.();
 
       // Start graceful shutdown
       resolve({ source, errorMessage });
@@ -1289,50 +1290,76 @@ export async function startDaemon(): Promise<void> {
           (sessionId.startsWith('PID-') && pid === parseInt(sessionId.replace('PID-', '')))) {
           if (session.happySessionId) forgetActiveSession(session.happySessionId, pid);
 
+          const finalizeStopCleanup = () => {
+            if (pidToTrackedSession.get(pid) === session) {
+              pidToTrackedSession.delete(pid);
+            }
+            unregisterActiveSharedSession(sessionId);
+            notifyCapabilitiesChanged();
+          };
+
           if (session.startedBy === 'daemon' && session.childProcess) {
-            // Signal the whole process group, not just the LMC CLI parent.
-            // The harness runs its own backend as a grandchild — Codex spawns
-            // `codex app-server` (codexAppServerClient.ts:647) and only kills it
-            // from its own disconnect path, which a bare SIGTERM to the parent
-            // never reaches. Killing the parent alone therefore left the agent
-            // running, reparented and invisible. The daemon spawns with
-            // `detached: true` (see spawnSession above), which makes the parent
-            // a group leader, so the negative pid covers every descendant.
-            let signalled = false;
-            if (process.platform !== 'win32') {
+            const child = session.childProcess;
+            const alreadyExited = child.exitCode !== null || child.signalCode !== null;
+            if (alreadyExited) {
+              finalizeStopCleanup();
+            } else if (process.platform === 'win32') {
+              // On Windows, child.kill('SIGTERM') only terminates the outer wrapper PID and orphans
+              // engine/MCP descendants. Kill the full process tree and clear tracking once done.
+              void killProcessTreeAsync(pid, { timeoutMs: 4_000 })
+                .catch((error) => {
+                  logger.debug(`[DAEMON RUN] Windows tree kill failed for session ${sessionId}:`, error);
+                  try { child.kill('SIGKILL'); } catch { /* ignore */ }
+                })
+                .finally(() => {
+                  finalizeStopCleanup();
+                });
+            } else {
+              // Signal the whole process group on POSIX; escalate to SIGKILL if it ignores SIGTERM.
+              let groupSignalled = false;
               try {
                 process.kill(-pid, 'SIGTERM');
-                signalled = true;
+                groupSignalled = true;
                 logger.debug(`[DAEMON RUN] Sent SIGTERM to process group of session ${sessionId}`);
               } catch (error) {
                 logger.debug(`[DAEMON RUN] Group kill failed for session ${sessionId}, falling back:`, error);
               }
-            }
-            // Windows has no process groups to signal, and a group kill can
-            // still fail if the child already exited or never led a group.
-            // Either way the parent is worth killing on its own.
-            if (!signalled) {
-              try {
-                session.childProcess.kill('SIGTERM');
-                logger.debug(`[DAEMON RUN] Sent SIGTERM to daemon-spawned session ${sessionId}`);
-              } catch (error) {
-                logger.debug(`[DAEMON RUN] Failed to kill session ${sessionId}:`, error);
+              if (!groupSignalled) {
+                try {
+                  child.kill('SIGTERM');
+                  logger.debug(`[DAEMON RUN] Sent SIGTERM to daemon-spawned session ${sessionId}`);
+                } catch (error) {
+                  logger.debug(`[DAEMON RUN] Failed to kill session ${sessionId}:`, error);
+                }
               }
+              const escalateTimer = setTimeout(() => {
+                if (child.exitCode === null && child.signalCode === null) {
+                  void killProcessTreeAsync(pid, { signal: 'SIGKILL', detached: groupSignalled }).catch(() => {});
+                }
+                finalizeStopCleanup();
+              }, 3_000);
+              escalateTimer.unref?.();
+              child.once('exit', () => {
+                clearTimeout(escalateTimer);
+                finalizeStopCleanup();
+              });
             }
           } else {
-            // For externally started sessions, try to kill by PID
-            try {
-              process.kill(pid, 'SIGTERM');
-              logger.debug(`[DAEMON RUN] Sent SIGTERM to external session PID ${pid}`);
-            } catch (error) {
-              logger.debug(`[DAEMON RUN] Failed to kill external session PID ${pid}:`, error);
+            // For externally started sessions, terminate the tree/PID cleanly.
+            if (process.platform === 'win32') {
+              void killProcessTreeAsync(pid, { timeoutMs: 4_000 }).finally(() => finalizeStopCleanup());
+            } else {
+              try {
+                process.kill(pid, 'SIGTERM');
+                logger.debug(`[DAEMON RUN] Sent SIGTERM to external session PID ${pid}`);
+              } catch (error) {
+                logger.debug(`[DAEMON RUN] Failed to kill external session PID ${pid}:`, error);
+              }
+              finalizeStopCleanup();
             }
           }
 
-          pidToTrackedSession.delete(pid);
-          unregisterActiveSharedSession(sessionId);
-          logger.debug(`[DAEMON RUN] Removed session ${sessionId} from tracking`);
-          notifyCapabilitiesChanged();
+          logger.debug(`[DAEMON RUN] Initiated stop for session ${sessionId}`);
           return true;
         }
       }
@@ -2079,13 +2106,14 @@ export async function startDaemon(): Promise<void> {
           }
         } catch {}
       }
-      sessionIdToFinishedSession.delete(sessionId);
-      forgetActiveSession(sessionId);
-      // Wait briefly for the released runner to tear down cleanly so Machine B doesn't race its socket.
-      for (let i = 0; i < 20; i++) {
+      // Wait slightly longer than the 3s SIGKILL escalation timer so an unresponsive runner cannot re-insert itself on late exit.
+      for (let i = 0; i < 30; i++) {
         if (!findLiveSession(sessionId)) break;
         await new Promise((r) => setTimeout(r, 125));
       }
+      // Clear finished-session bookkeeping AFTER teardown so onChildExited cannot re-insert it.
+      sessionIdToFinishedSession.delete(sessionId);
+      forgetActiveSession(sessionId);
       return { ok: true, released };
     });
     apiMachine.registerDeviceHandler('adopt-session', async (params: unknown) => {
@@ -2954,13 +2982,16 @@ export async function startDaemon(): Promise<void> {
       clearInterval(autoUpgradeTimer);
       await releaseRetention.stop();
 
-      // Update daemon state before shutting down
-      await apiMachine.updateDaemonState((state: DaemonState | null) => ({
-        ...state,
-        status: 'shutting-down',
-        shutdownRequestedAt: Date.now(),
-        shutdownSource: source
-      }));
+      // Update daemon state before shutting down (bounded so an offline center never blocks local cleanup)
+      await Promise.race([
+        apiMachine.updateDaemonState((state: DaemonState | null) => ({
+          ...state,
+          status: 'shutting-down',
+          shutdownRequestedAt: Date.now(),
+          shutdownSource: source
+        })).catch(() => {}),
+        new Promise(resolve => setTimeout(resolve, 500)),
+      ]);
 
       // Give time for metadata update to send
       await new Promise(resolve => setTimeout(resolve, 100));

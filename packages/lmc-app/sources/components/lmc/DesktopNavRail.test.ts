@@ -11,11 +11,11 @@ const state = vi.hoisted(() => ({
 const inert: string[] = [];
 const layouts: Array<(event: any) => void> = [];
 function dom(tag: string) {
-    return React.forwardRef(({ children, testID, onPress, accessibilityLabel, accessibilityState, dataSet, pointerEvents, onLayout, 'aria-hidden': hidden }: any, ref: any) => {
+    return React.forwardRef(({ children, testID, onPress, accessibilityLabel, accessibilityState, dataSet, pointerEvents, onLayout, 'aria-hidden': hidden, 'aria-current': current }: any, ref: any) => {
     if (onLayout) layouts.push(onLayout);
     React.useImperativeHandle(ref, () => ({ measureInWindow: (done: any) => done(8, 750, 40, 40), toggleAttribute: (name: string, on: boolean) => { inert.push(`${testID ?? tag}:${name}:${on}`); } }));
     return React.createElement(tag, {
-        'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, 'aria-selected': accessibilityState?.selected, 'aria-hidden': hidden, 'data-events': pointerEvents,
+        'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, 'aria-selected': accessibilityState?.selected, 'aria-hidden': hidden, 'aria-current': current, 'data-events': pointerEvents,
         ...Object.fromEntries(Object.entries(dataSet ?? {}).map(([key, value]) => [`data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, value])),
     }, children);
     });
@@ -67,7 +67,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
     Object.assign(state, { path: '/session/a', canViewBriefings: true, resourceHub: true, unreadIssues: 0, unread: 0, attention: { count: 0, running: 0, activeCrewCount: 0, label: 'Automation' } });
-    useDesktopShell.setState({ loungeExpanded: false, searchRequests: 0 });
+    useDesktopShell.setState({ standaloneExpanded: false, searchRequests: 0 });
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
 });
@@ -137,7 +137,7 @@ describe('DesktopNavRail', () => {
         render();
         press('rail-search');
         expect(state.zen).not.toHaveBeenCalled();
-        expect(useDesktopShell.getState()).toMatchObject({ loungeExpanded: true, searchRequests: 2 });
+        expect(useDesktopShell.getState()).toMatchObject({ standaloneExpanded: true, searchRequests: 2 });
     });
 
     it('gives the session thumbnails exactly the room between its two groups of buttons', () => {
@@ -157,7 +157,7 @@ describe('DesktopNavRail', () => {
         state.zen.mockClear();
         act(() => state.stage.onExpand());
         expect(state.zen).not.toHaveBeenCalled();
-        expect(useDesktopShell.getState().loungeExpanded).toBe(true);
+        expect(useDesktopShell.getState().standaloneExpanded).toBe(true);
         render(false);
         expect(state.stage.visible).toBe(false);
     });
@@ -167,5 +167,14 @@ describe('DesktopNavRail', () => {
         expect($('desktop-nav-rail')!.dataset).toMatchObject({ events: 'none', lmcNavRail: 'closed' });
         expect($('desktop-nav-rail')!.getAttribute('aria-hidden')).toBe('true');
         expect(inert.at(-1)).toBe('desktop-nav-rail:inert:true');
+    });
+
+    it.each(['/usage', '/marketplace', '/settings', '/leaderboard', '/community'])('marks the account button while %s is open, which its menu leads to', (path) => {
+        state.path = path;
+        render();
+        expect($('rail-account-button')!.getAttribute('aria-current')).toBe('page');
+        state.path = '/settings/agents';
+        render();
+        expect($('rail-account-button')!.getAttribute('aria-current')).toBeNull();
     });
 });

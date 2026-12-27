@@ -24,12 +24,13 @@ const pkgDir = path.join(stageRoot, 'package');
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(pkgDir, { recursive: true });
 
-function run(cmd, args, cwd = repoRoot) {
+function run(cmd, args, cwd = repoRoot, extraEnv = {}) {
   console.log(`▶ ${cmd} ${args.join(' ')}`);
   const isWinPnpm = process.platform === 'win32' && cmd === 'pnpm';
   cp.execFileSync(isWinPnpm ? 'pnpm.cmd' : cmd, args, {
     cwd,
     stdio: 'inherit',
+    env: { ...process.env, ...extraEnv },
     ...(isWinPnpm ? { shell: true } : {}),
   });
 }
@@ -67,7 +68,7 @@ const latestName = 'yulor-cli.tar.gz';
 const versionedPath = path.join(outDir, versionedName);
 const latestPath = path.join(outDir, latestName);
 
-run('tar', ['-czf', versionedPath, '-C', stageRoot, 'package']);
+run('tar', ['-czf', versionedPath, '-C', stageRoot, 'package'], repoRoot, { COPYFILE_DISABLE: '1' });
 fs.copyFileSync(versionedPath, latestPath);
 fs.rmSync(stageRoot, { recursive: true, force: true });
 

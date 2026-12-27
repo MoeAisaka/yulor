@@ -89,6 +89,7 @@ vi.mock('react-native-unistyles', () => ({
         },
     }),
 }));
+vi.mock('expo-router', () => ({ router: { navigate: vi.fn() } }));
 vi.mock('@/modal', () => ({ Modal: { alert: modalAlertMock, confirm: modalConfirmMock } }));
 vi.mock('@/text', () => ({
     getCurrentLanguage: () => 'zh-Hans',

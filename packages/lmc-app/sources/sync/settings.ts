@@ -83,6 +83,7 @@ export const SettingsSchema = z.object({
     experiments: z.boolean().describe('Enable current experiments: the Rig session file browser and the Usage settings page'),
     alwaysShowContextSize: z.boolean().describe('Always show context size in agent input'),
     agentInputEnterToSend: z.boolean().describe('Whether pressing Enter submits/sends in the agent input (web)'),
+    composerInputPrediction: z.boolean().describe('Whether the composer suggests the next message as ghost text after a reply'),
     // Kept as a free string for cross-version sync; normalized on read by
     // normalizeAvatarStyle so unknown values fall back to brutalist.
     sessionListGrouping: z.enum(SESSION_LIST_GROUPING_MODES).describe('Home session list layout: flat activity list or grouped by project'),
@@ -217,6 +218,7 @@ export const settingsDefaults: Settings = {
     experiments: false,
     alwaysShowContextSize: false,
     agentInputEnterToSend: true,
+    composerInputPrediction: true,
     sessionListGrouping: 'flat',
     userMessageBubbleColor: DEFAULT_USER_MESSAGE_BUBBLE_COLOR,
     showUserMessageAvatar: true,

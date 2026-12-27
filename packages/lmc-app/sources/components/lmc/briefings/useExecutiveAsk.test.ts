@@ -15,11 +15,15 @@ const mocks = vi.hoisted(() => ({
     context: vi.fn(async (_input?: any): Promise<any> => { throw Object.assign(new Error('404'), { status: 404 }); }),
     store: { sessions: {} as Record<string, any>, sessionMessages: {} as Record<string, any> },
     toast: vi.fn(),
+    account: { canViewBriefings: true },
     machine: null as any,
     draft: {
         input: 'prior draft',
         attachments: [{ id: 'a1' }],
         selectedMachineId: null as string | null,
+        selectedPath: null as string | null,
+        sessionType: 'simple',
+        worktreeKey: null as string | null,
         agentType: 'agy',
         setMachineId: vi.fn(),
         setPath: vi.fn(),
@@ -49,7 +53,7 @@ vi.mock('@/hooks/useNewSessionDraft', () => ({
     },
 }));
 vi.mock('@/sync/adminSharingOverview', () => ({
-    useCurrentLmcAccount: () => ({ isAdmin: false, effectivePolicy: { modelPolicy: { workerOnlyEngines: [] } } }),
+    useCurrentLmcAccount: () => ({ canViewBriefings: mocks.account.canViewBriefings, isAdmin: false, effectivePolicy: { modelPolicy: { workerOnlyEngines: [] } } }),
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => `anchor-${++uuid}` }));
 vi.mock('@/sync/apiBriefings', () => ({ warmBriefingQuickAsk: mocks.warm, fetchBriefingQuickAskContext: mocks.context }));
@@ -94,6 +98,8 @@ describe('useExecutiveAsk', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         resetLoungeQuickAsk();
+        mocks.account.canViewBriefings = true;
+        Object.assign(mocks.draft, { selectedMachineId: null, selectedPath: null, sessionType: 'simple', worktreeKey: null });
         uuid = 0;
         mocks.store.sessions = {};
         mocks.store.sessionMessages = {};
@@ -301,6 +307,33 @@ describe('useExecutiveAsk', () => {
             await wait(2_000);
             expect(mocks.warm.mock.calls.length).toBe(before);
             expect([mocks.toast, mocks.push].map((call) => call.mock.calls.length)).toEqual([0, 0]);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it.each([['starts', true], ['does not start', false]])('gives the new-chat page its computer, folder, kind and branch back when the own computer %s', async (_name, starts) => {
+        Object.assign(mocks.draft, { selectedMachineId: 'm9', selectedPath: '/work/app', sessionType: 'worktree', worktreeKey: 'branch-a' });
+        mocks.machine = { id: 'm1', online: true };
+        mocks.startSession.mockImplementation(async (options) => { if (starts) options?.onSessionCreated?.('own-1'); return starts; });
+        await act(async () => { expect(await askFn('Why?', 'hero')).toBe(starts); });
+        const { setMachineId, setPath, setSessionType, setWorktreeKey } = mocks.draft;
+        expect([setMachineId, setPath, setSessionType, setWorktreeKey].map((set) => set.mock.lastCall)).toEqual([['m9'], ['/work/app'], ['worktree'], ['branch-a']]);
+        const order = [setMachineId, setPath, setWorktreeKey].map((set) => set.mock.invocationCallOrder.at(-1)!);
+        expect(order).toEqual([...order].sort((a, b) => a - b));
+    });
+
+    it('does not ask the Reading Room for anything on behalf of somebody it would refuse', async () => {
+        mocks.account.canViewBriefings = false;
+        mocks.createCluster.mockResolvedValue({ sessionId: 'c1' });
+        act(() => { root.render(React.createElement(Harness)); });
+        await act(async () => { expect(await askFn('Why?\n\nContext', 'hub-r1', { displayQuestion: 'Why?' })).toBe(true); });
+        expect([mocks.warm, mocks.context].map((call) => call.mock.calls.length)).toEqual([0, 0]);
+        expect(mocks.sendMessage.mock.lastCall!.slice(0, 2)).toEqual(['c1', 'Why?\n\nContext']);
+        vi.useFakeTimers();
+        try {
+            const Warm = () => { useBriefingQuickAskWarm(true); return null; };
+            await act(async () => { root.render(React.createElement(Warm)); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(mocks.warm).not.toHaveBeenCalled();
         } finally { vi.useRealTimers(); }
     });
 });

@@ -73,6 +73,9 @@ vi.mock('@/sync/apiBriefings', () => ({
 vi.mock('../sessionDrawerStore', () => ({ openSessionDrawer: state.drawer }));
 vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: state.width, desktop: state.desktop, leftInset: 0 }) }));
 vi.mock('../YulorLogo', () => ({ YulorLogo: dom('i') }));
+vi.mock('react-native-svg', () => ({ default: dom('i'), Circle: dom('i'), Defs: dom('i'), LinearGradient: dom('i'), Path: dom('i'), Rect: dom('i'), Stop: dom('i') }));
+vi.mock('../missionUi', () => ({ MissionButton: dom('button') }));
+vi.mock('../UtilityDialog', () => ({ UtilityDialog: dom('div') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./KnowledgeCrystalModal', () => ({ openKnowledgeCrystal: state.crystal }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: dom('div') }));
@@ -161,6 +164,12 @@ describe('ExecutiveLounge', () => {
         await act(async () => { useBriefingsStore.setState({ overview: overview({ liveSpecialists: [live] }) as any }); });
         expect($('lounge-staff-ada')).toBeTruthy();
         expect($('lounge-live-sp_a')!.textContent).toMatch(/Checker.*QA.*Checks.*Report.*statusApproval.*3/);
+        await press('lounge-live-badge-sp_a');
+        expect(state.show.mock.lastCall![0].props).toMatchObject({ badge: { id: 'sp_a', name: 'Checker', role: 'QA', status: { tone: 'attention' } } });
+        state.show.mock.lastCall![0].props.action.onPress();
+        await vi.waitFor(() => expect(state.hub).toHaveBeenCalledTimes(1));
+        await press('lounge-badge-ada-open');
+        expect(state.show.mock.lastCall![0].props).toMatchObject({ badge: { id: 'ada', name: 'Ada', role: 'Tester' }, action: { label: '问问 TA' } });
         await press('lounge-live-deliverable-sp_a');
         await vi.waitFor(() => expect(state.deliverable).toHaveBeenCalledWith(live.latestDeliverable, expect.any(Function)));
         await press('lounge-specialists-open');

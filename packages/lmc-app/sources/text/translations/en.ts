@@ -370,6 +370,9 @@ export const en: TranslationStructure = {
         enterToSend: 'Enter to Send',
         enterToSendEnabled: 'Press Enter to send messages',
         enterToSendDisabled: 'Press ⌘+Enter to send messages',
+        inputPrediction: "Input suggestions",
+        inputPredictionEnabled: "Suggests your next message in the box after a reply. Press Tab to use it, Esc to hide it",
+        inputPredictionDisabled: "The input box stays empty until you type",
         commandPalette: 'Command Palette',
         commandPaletteEnabled: 'Press ⌘K to open',
         commandPaletteDisabled: 'Quick command access disabled',
@@ -616,6 +619,7 @@ export const en: TranslationStructure = {
     },
 
     agentInput: {
+        usePrediction: "Use this suggestion",
         permissionMode: {
             title: 'PERMISSION MODE',
             auto: 'asks when unsure',
@@ -3558,6 +3562,19 @@ export const en: TranslationStructure = {
             errNoAccess: "The resource hub does not accept your account. Ask an administrator.",
             errHubDown: "The resource hub is not responding. Try again shortly.",
         },
+        staffBadge: {
+            title: "Cyber employee badge",
+            center: "AI Staff Center",
+            role: "Role / Title",
+            staffId: "Staff ID",
+            duty: "Duty",
+            output: "Output",
+            orders: "Takes orders",
+            week: "Activity",
+            owner: "Owner",
+            tagline: "Certified and on duty, around the clock",
+            open: ({ name }: { name: string }) => `Open the badge of ${name}`,
+        },
         specialists: {
             tab: "Specialists",
             roster: "On duty",
@@ -4280,6 +4297,7 @@ export const en: TranslationStructure = {
             previewStop: 'Stop',
             previewModeInspect: 'Visual Inspect',
             previewModeIframe: 'Direct Iframe',
+            previewOwnOrigin: "This address belongs to this site, so it cannot run in the embedded view. Use the snapshot view, or open it in a new tab.",
             previewClickHint: 'Click any element on the preview to drop a visual feedback pin for the agent.',
             previewCommentPlaceholder: 'Describe the visual or behavior fix for this element…',
             previewSendFeedback: 'Send Visual Feedback',

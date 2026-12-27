@@ -1,5 +1,6 @@
 import { accountRequest } from './apiAccounts';
 import { getServerUrl } from './serverConfig';
+import { settlePendingSignOut } from '@/auth/lmcAuth';
 import { currentReturnPath, loginReturnPath } from '@/auth/returnPath';
 import { t } from '@/text';
 import { translateLmcServerMessage } from '@/utils/lmc/serverErrorText';
@@ -240,6 +241,7 @@ export async function startDingtalkBind(): Promise<void> {
 
 /** Starts sign-in (no account yet) and leaves the page for DingTalk. */
 export async function startDingtalkLogin(): Promise<void> {
+    await settlePendingSignOut();
     const response = await fetch(`${getServerUrl()}/v1/lmc/dingtalk/login/start`, {
         method: 'POST',
         credentials: 'same-origin',

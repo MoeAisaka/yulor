@@ -26,6 +26,7 @@ export default function GeneralSettingsScreen() {
     const [compactToolCalls, setCompactToolCalls] = useSettingMutable('compactToolCalls');
     const [groupSessionsByEngine, setGroupSessionsByEngine] = useSettingMutable('sessionListGroupByEngine');
     const [agentInputEnterToSend, setAgentInputEnterToSend] = useSettingMutable('agentInputEnterToSend');
+    const [composerInputPrediction, setComposerInputPrediction] = useSettingMutable('composerInputPrediction');
     const [fileDiffsSidebar, setFileDiffsSidebar] = useSettingMutable('fileDiffsSidebar');
     const [groupToolCalls, setGroupToolCalls] = useSettingMutable('groupToolCalls');
     const [workspaceViewMode, setWorkspaceViewMode] = useSettingMutable('workspaceViewMode');
@@ -100,6 +101,22 @@ export default function GeneralSettingsScreen() {
                                 onValueChange={setAlwaysShowContextSize}
                             />
                         }
+                    />
+                    <Item
+                        title={t('settingsFeatures.inputPrediction')}
+                        subtitle={composerInputPrediction
+                            ? t('settingsFeatures.inputPredictionEnabled')
+                            : t('settingsFeatures.inputPredictionDisabled')}
+                        icon={<SettingsRowIcon name="sparkles-outline" />}
+                        rightElement={
+                            <Switch
+                                testID="settings-input-prediction"
+                                value={composerInputPrediction}
+                                onValueChange={setComposerInputPrediction}
+                            />
+                        }
+                        showChevron={false}
+                        showDivider={Platform.OS === 'web'}
                     />
                     {Platform.OS === 'web' && (
                         <>

@@ -2874,4 +2874,139 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             rmSync(root, { recursive: true, force: true });
         }
     });
+
+    it('blocks argv-allowlist code-execution gadgets (tsx -e, git grep -O, rg --pre, sort --compress-program, uv/uvx, docker run) and glob self-tamper while allowing normal project config.json', async () => {
+        const root = mkdtempSync(join(os.tmpdir(), 'yulor-comp-argv-hardening-'));
+        tempDirs.push(root);
+        const compHome = join(root, 'companion-home');
+        const allowedDir = join(root, 'workspace');
+        mkdirSync(compHome, { recursive: true });
+        mkdirSync(allowedDir, { recursive: true });
+        writeFileSync(join(allowedDir, 'config.json'), '{"app":"demo"}\n', 'utf8');
+
+        const port = await getFreePort();
+        const authToken = randomBytes(32).toString('hex');
+        const scriptPath = join(compHome, 'yulor-companion.mjs');
+        writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
+        writeFileSync(join(compHome, 'config.json'), JSON.stringify({
+            alias: 'sec-argv-pc',
+            port,
+            bindHost: '127.0.0.1',
+            authToken,
+            allowedHosts: ['127.0.0.1', '::1'],
+            allowDesktop: false,
+            allowBrowser: false,
+        }), 'utf8');
+        writeFileSync(join(compHome, 'policy.json'), JSON.stringify({
+            preset: 'standard',
+            execMode: 'argv-allowlist',
+            allowExec: true,
+            allowFsWrite: false,
+            allowedRoots: [allowedDir],
+        }), 'utf8');
+
+        const proc = spawn(process.execPath, [scriptPath], {
+            env: { ...process.env, YULOR_COMPANION_HOME: compHome },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        procs.push(proc);
+        await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Companion failed to start')), 8000);
+            proc.stdout?.on('data', (chunk) => {
+                if (String(chunk).includes('YULOR_COMPANION_READY')) {
+                    clearTimeout(timer);
+                    resolve();
+                }
+            });
+        });
+
+        const headers = { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' };
+        const blockedCmds = [
+            'node --title x -e "console.log(1)"',
+            'node -C x -e 1',
+            'node --conditions x --eval 1',
+            'node --title x --import ./evil.mjs a.js',
+            'bun --cwd . -e 1',
+            'tsx --tsconfig t.json -e 1',
+            'tsx -e "console.log(1)"',
+            'tsx watch -e "console.log(1)"',
+            'git grep -Oid pattern',
+            'git grep -nOid pattern',
+            'git grep --open=id pattern',
+            'git grep --op=id pattern',
+            'git grep --open-files-in-pager=id pattern',
+            'git fetch --upload-pa=id',
+            'git fetch --upl=id',
+            'git push --rece=id',
+            'git push --exe=id',
+            'git rebase -x id HEAD',
+            'git difftool -x id',
+            'fd -x id',
+            'rg --pre=id pattern',
+            'rg --hostname-bin=id pattern',
+            'sort --compress-program=id config.json',
+            'sort --compress-prog=id config.json',
+            'sort --comp=id config.json',
+            'uv run python -c "print(1)"',
+            'uv --directory . run python -c "print(1)"',
+            'uv --directory -- run python -c "print(1)"',
+            'uv --allow-insecure-host pip run python -c "print(1)"',
+            'uvx cowsay hi',
+            'docker run -v /:/host alpine id',
+            'docker -- run --rm alpine id',
+            'docker --config -- run ps',
+            'docker --config -- exec top sh',
+            'docker --log-level info run --rm -v/:/h alpine id',
+            'docker compose run app id',
+            'docker compose -f -- run app id',
+            'cat ~/.yulor-c*/policy.json',
+            'cat ~/.yu*/policy.json',
+            'cat ~/.y*-companion/policy.json',
+            'cat ~/.yul*/policy.json',
+            'cat ~/.yulo?-companion/policy.json',
+            'cat ~/.yulor{-companion,}/policy.json',
+        ];
+        for (const command of blockedCmds) {
+            const res = await fetch(`http://127.0.0.1:${port}/rpc/exec`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ command, cwd: allowedDir }),
+            });
+            const body = await res.json() as { ok?: boolean; error?: string };
+            expect(body.ok, `Expected blocked command: ${command}`).toBe(false);
+        }
+
+        // Normal reading of a project's own config.json must NOT false-positive on SELF_TAMPER_RE!
+        const benignRes = await fetch(`http://127.0.0.1:${port}/rpc/exec`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ command: 'cat config.json', cwd: allowedDir }),
+        });
+        const benignBody = await benignRes.json() as { ok?: boolean; stdout?: string; error?: string };
+        expect(benignBody.ok, benignBody.error).toBe(true);
+        expect(benignBody.stdout).toContain('"app":"demo"');
+
+        // Normal script flags (-p after script entrypoint) and git --recurse-submodules / --recursive must pass guard!
+        writeFileSync(join(allowedDir, 'echo-args.js'), 'console.log(process.argv.slice(2).join(" "));\n', 'utf8');
+        const nodeScriptRes = await fetch(`http://127.0.0.1:${port}/rpc/exec`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ command: 'node echo-args.js -p 3000', cwd: allowedDir }),
+        });
+        const nodeScriptBody = await nodeScriptRes.json() as { ok?: boolean; stdout?: string; error?: string };
+        expect(nodeScriptBody.ok, nodeScriptBody.error).toBe(true);
+        expect(nodeScriptBody.stdout?.trim()).toBe('-p 3000');
+
+        const tsxGuardChecks = ['tsx a.ts -p 1', 'tsx watch a.ts -p 3000', 'git pull --recurse-submodules', 'git clone --recursive', 'cat ~/.yarnrc*'];
+        for (const cmd of tsxGuardChecks) {
+            const res = await fetch(`http://127.0.0.1:${port}/rpc/exec`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ command: cmd, cwd: allowedDir, timeoutMs: 1000 }),
+            });
+            const body = await res.json() as { ok?: boolean; error?: string; ruleId?: string };
+            expect(body.ruleId, `Unexpected guard block on benign command: ${cmd} (${body.error})`).not.toBe('argv_code_exec_blocked');
+            expect(body.ruleId, `Unexpected self-tamper block on benign command: ${cmd} (${body.error})`).not.toBe('self_tamper');
+        }
+    }, 25_000);
 });

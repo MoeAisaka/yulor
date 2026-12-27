@@ -6,9 +6,9 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
 import { useSettingMutable } from '@/sync/storage';
 import { useIsTablet } from '@/utils/responsive';
-import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
+import { isStandalonePath } from '@/utils/lmc/standalonePages';
 import { runSidebarTransition } from '@/utils/sidebarMotion';
-import { resolveDesktopShellCanvas } from './shellCanvas';
+import { hasCustomBackground, resolveDesktopShellCanvas } from './shellCanvas';
 import { resolveDesktopSidebarWidth } from './sidebarMetrics';
 
 export { resolveDesktopShellCanvas };
@@ -22,24 +22,24 @@ export const DESKTOP_LOGO_TOP = 22;
 const NATIVE_SIDEBAR_WIDTH = 360;
 
 interface DesktopShellState {
-    /** Only for the reading room, and only until it is left: the chat pages keep their own saved choice. */
-    loungeExpanded: boolean;
-    setLoungeExpanded: (expanded: boolean) => void;
+    /** Only for the standalone pages, and only until they are left: the chat pages keep their own saved choice. */
+    standaloneExpanded: boolean;
+    setStandaloneExpanded: (expanded: boolean) => void;
     /** Goes up by one each time the rail asks the sidebar to open its search field. */
     searchRequests: number;
     requestSearch: () => void;
 }
 
 export const useDesktopShell = create<DesktopShellState>((set) => ({
-    loungeExpanded: false,
-    setLoungeExpanded: (loungeExpanded) => set({ loungeExpanded }),
+    standaloneExpanded: false,
+    setStandaloneExpanded: (standaloneExpanded) => set({ standaloneExpanded }),
     searchRequests: 0,
     requestSearch: () => set((state) => ({ searchRequests: state.searchRequests + 1 })),
 }));
 
-/** The reading room starts on the rail whatever the chat pages were set to. */
-export function resolveSidebarCollapsed(input: { inLounge: boolean; loungeExpanded: boolean; zenMode: boolean }): boolean {
-    return input.inLounge ? !input.loungeExpanded : input.zenMode;
+/** A standalone page starts on the rail whatever the chat pages were set to. */
+export function resolveSidebarCollapsed(input: { standalone: boolean; standaloneExpanded: boolean; zenMode: boolean }): boolean {
+    return input.standalone ? !input.standaloneExpanded : input.zenMode;
 }
 
 /** How much of the window the rail or the sidebar takes from the left of the page. */
@@ -56,24 +56,24 @@ export function useInert(ref: React.RefObject<unknown>, inert: boolean): void {
 }
 
 /** Whether the sidebar is collapsed on this page, and how to change it for this page. */
-export function useSidebarCollapse(): { collapsed: boolean; inLounge: boolean; setCollapsed: (collapsed: boolean) => void } {
-    const inLounge = isBriefingsPath(usePathname());
+export function useSidebarCollapse(): { collapsed: boolean; standalone: boolean; setCollapsed: (collapsed: boolean) => void } {
+    const standalone = isStandalonePath(usePathname());
     const [zenMode, setZenMode] = useSettingMutable('zenMode');
-    const loungeExpanded = useDesktopShell((state) => state.loungeExpanded);
+    const standaloneExpanded = useDesktopShell((state) => state.standaloneExpanded);
     const setCollapsed = React.useCallback((collapsed: boolean) => {
         runSidebarTransition(() => {
-            if (inLounge) useDesktopShell.getState().setLoungeExpanded(!collapsed);
+            if (standalone) useDesktopShell.getState().setStandaloneExpanded(!collapsed);
             else setZenMode(collapsed);
         });
-    }, [inLounge, setZenMode]);
-    return { collapsed: resolveSidebarCollapsed({ inLounge, loungeExpanded, zenMode }), inLounge, setCollapsed };
+    }, [standalone, setZenMode]);
+    return { collapsed: resolveSidebarCollapsed({ standalone, standaloneExpanded, zenMode }), standalone, setCollapsed };
 }
 
 /** The ground the sidebar and the rail share with the page that is open. */
 export function useDesktopShellCanvas(): string {
     const { theme } = useUnistyles();
     const pathname = usePathname();
-    return resolveDesktopShellCanvas({ pathname, dark: Boolean(theme.dark), surface: theme.colors.surface, grouped: theme.colors.groupped.background });
+    return resolveDesktopShellCanvas({ pathname, dark: Boolean(theme.dark), surface: theme.colors.surface, grouped: theme.colors.groupped.background, customBackground: hasCustomBackground(theme) });
 }
 
 /** The room a page really has beside the rail or the sidebar. */

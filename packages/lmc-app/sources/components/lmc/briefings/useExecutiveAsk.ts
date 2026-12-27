@@ -81,7 +81,8 @@ export function warmQuickAsk(): Promise<string | null> {
 /** Once per visit, a moment after the page is there. */
 export function useBriefingQuickAskWarm(ready: boolean): void {
     const cluster = useSharedCluster();
-    const on = ready && cluster?.enabled === true && cluster.onlineNodeCount > 0;
+    const { canViewBriefings } = useCurrentLmcAccount();
+    const on = ready && canViewBriefings && cluster?.enabled === true && cluster.onlineNodeCount > 0;
     const done = React.useRef(false);
     React.useEffect(() => {
         if (!on || done.current) return;
@@ -150,6 +151,8 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
     const machines = useAllMachines({ includeOffline: true });
     const sharedCluster = useSharedCluster();
     const currentAccount = useCurrentLmcAccount();
+    // The server keeps both Quick Ask endpoints for the Reading Room; everybody else would only be refused.
+    const { canViewBriefings } = currentAccount;
     const { startSession, isStarting } = useStartSessionFromDraft();
     const [pending, setPending] = React.useState<string | null>(null);
     const busy = React.useRef(false);
@@ -163,8 +166,23 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
         busy.current = true;
         setPending(key);
         const draft = useNewSessionDraft.getState();
-        const before = { input: draft.input, attachments: draft.attachments };
+        const { input, attachments, selectedMachineId, selectedPath, sessionType, worktreeKey } = draft;
+        const before = { input, attachments };
+        // What the person had set up for a chat of their own; this question only borrows the draft.
+        const setup = { selectedMachineId, selectedPath, sessionType, worktreeKey };
+        let borrowed = false;
+        const giveBack = () => {
+            if (!borrowed) return;
+            borrowed = false;
+            const current = useNewSessionDraft.getState();
+            // In this order: choosing a computer clears the folder, and choosing a folder clears the branch.
+            current.setMachineId(setup.selectedMachineId);
+            current.setPath(setup.selectedPath);
+            current.setSessionType(setup.sessionType);
+            current.setWorktreeKey(setup.worktreeKey);
+        };
         const fallback = () => {
+            giveBack();
             useNewSessionDraft.setState({ attachments: before.attachments });
             useNewSessionDraft.getState().setInput(mergeDraftInput(text, before.input));
             router.push('/new');
@@ -173,8 +191,8 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
         try {
             const clusterOn = sharedCluster?.enabled === true && sharedCluster.onlineNodeCount > 0;
             // On its way while a chat is found for it.
-            const prompt = floating && !options?.complete ? serverPrompt(shown, options ?? {}).then((found) => found ?? text) : Promise.resolve(text);
-            if (floating && clusterOn) {
+            const prompt = floating && !options?.complete && canViewBriefings ? serverPrompt(shown, options ?? {}).then((found) => found ?? text) : Promise.resolve(text);
+            if (floating && clusterOn && canViewBriefings) {
                 // One that is being warmed up right now is for this question.
                 if (warming && !forceNew) await warming;
                 const sessionId = await acquireWarm(forceNew).catch(() => null);
@@ -195,6 +213,7 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
                     await askOnCard(own.sessionId, shown, false)(prompt);
                     return true;
                 }
+                borrowed = true;
                 if (target.choice !== preferred) {
                     draft.setMachineId(target.choice.id);
                     draft.setPath(target.machine.metadata?.defaultWorkspaceDir ?? null);
@@ -217,6 +236,7 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
                     })
                     : startSession());
                 if (!started) return fallback();
+                giveBack();
                 draft.setInput(before.input);
                 draft.setAttachments(before.attachments);
                 await (send as ReturnType<typeof askOnCard> | null)?.(prompt);
@@ -268,7 +288,7 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
             busy.current = false;
             setPending(null);
         }
-    }, [currentAccount.effectivePolicy?.modelPolicy?.workerOnlyEngines, currentAccount.isAdmin, machines, mode, navigateToSession, router, sharedCluster, startSession]);
+    }, [canViewBriefings, currentAccount.effectivePolicy?.modelPolicy?.workerOnlyEngines, currentAccount.isAdmin, machines, mode, navigateToSession, router, sharedCluster, startSession]);
 
     return { ask, pending: pending ?? (isStarting ? 'starting' : null) };
 }

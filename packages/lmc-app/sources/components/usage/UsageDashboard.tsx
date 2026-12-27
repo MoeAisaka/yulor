@@ -617,7 +617,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
     const { egressByMachine } = useTrafficEgresses(activeTab === 'resources' && Boolean(props.aiTraffic));
 
     return (
-        <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surfaceHigh }} contentContainerStyle={{ flexGrow: 1 }}>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }}>
             <View testID="usage-dashboard" onLayout={e => setWidth(e.nativeEvent.layout.width)} style={[styles.page, phone && { padding: 14, gap: 12 }]}>
                 {/* Streamlined top control bar: Scope + Device pill + Period + Refresh */}
                 <View style={styles.spread}>

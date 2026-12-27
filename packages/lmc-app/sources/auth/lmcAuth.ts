@@ -55,6 +55,7 @@ export async function lmcCompleteSetup(username: string, password: string, setup
     });
     const body = await result.json();
     if (!result.ok) throw new Error(translateLmcServerMessage(body.error, body.code) || t('lmc.login.setupFailed'));
+    forgetPendingSignOut();
     return body;
 }
 
@@ -66,9 +67,27 @@ export async function lmcLogin(username: string, password: string): Promise<Auth
         if (body.code === 'oidc_password_login_disabled') throw new Error(oidcMessageFor(getCurrentLanguage(), body.code));
         throw new Error(translateLmcServerMessage(body.error, body.code) || t('lmc.login.retryLater'));
     }
+    forgetPendingSignOut();
     return body;
 }
+const PENDING_SIGN_OUT_KEY = 'lmc.pendingSignOut';
+
+/** Signed out while the server could not be told: its cookie is still good and must not bring anybody back in. */
+export function rememberPendingSignOut(): void {
+    try { localStorage.setItem(PENDING_SIGN_OUT_KEY, '1'); } catch { /* the page still leaves signed out */ }
+}
+function forgetPendingSignOut(): void {
+    try { localStorage.removeItem(PENDING_SIGN_OUT_KEY); } catch { /* nothing was kept */ }
+}
+/** Tells the server now, if it is still owed. True while this browser counts as signed out. Before single sign-on too, or the new session would be the one to end. */
+export async function settlePendingSignOut(): Promise<boolean> {
+    try { if (localStorage.getItem(PENDING_SIGN_OUT_KEY) === null) return false; } catch { return false; }
+    await lmcLogout().then(forgetPendingSignOut, () => {});
+    return true;
+}
+
 export async function lmcRestore(): Promise<AuthCredentials | null> {
+    if (await settlePendingSignOut()) return null;
     const result = await fetch(`${getServerUrl()}/v1/lmc/session`, { credentials:'same-origin', cache:'no-store' });
     if (result.status === 401) return null;
     if (!result.ok) throw new Error(t('lmc.login.unreachable'));
@@ -77,7 +96,7 @@ export async function lmcRestore(): Promise<AuthCredentials | null> {
 /** `logoutUrl` is the provider's end-session address when single sign-on ended this session. */
 export async function lmcLogout(): Promise<{ logoutUrl?: string }> {
     clearCachedLmcIdentity();
-    const result=await fetch(`${getServerUrl()}/v1/lmc/logout`,{method:'POST',credentials:'same-origin'});
+    const result=await fetch(`${getServerUrl()}/v1/lmc/logout`,{method:'POST',credentials:'same-origin',signal:AbortSignal.timeout?.(8_000)});
     if(!result.ok)throw new Error(t('lmc.login.signOutFailed'));
     const body = await result.json().catch(() => null);
     return typeof body?.logoutUrl === 'string' && body.logoutUrl ? { logoutUrl: body.logoutUrl } : {};

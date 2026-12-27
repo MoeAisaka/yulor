@@ -362,8 +362,125 @@ export function convertMarkdownTablesForDingtalk(markdown: string): string {
     return out.join('\n');
 }
 
-const SAVED_FILE_LINK_RE = /(!?)\[([^\]]*)\]\(((?:https?:\/\/[^)\s]+)?\/saved-files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[?#][^)\s]*)?)\)/gi;
-const BARE_SAVED_FILE_URL_RE = /(?:https?:\/\/[^\s<>]+)?\/saved-files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[?#][^\s<>]*)?/gi;
+const SAVED_FILE_PATH_RE = /\/saved-files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
+
+function rewriteSavedFileLinksLinear(
+    text: string,
+    onMarkdownLink: (label: string, uuid: string, offset: number) => string,
+    onBareUrl: (uuid: string, offset: number) => string,
+): string {
+    if (!text.toLowerCase().includes('/saved-files/')) return text;
+    SAVED_FILE_PATH_RE.lastIndex = 0;
+    const out: string[] = [];
+    let cursor = 0;
+    let m: RegExpExecArray | null;
+    while ((m = SAVED_FILE_PATH_RE.exec(text)) !== null) {
+        const pathStart = m.index;
+        if (pathStart < cursor) continue;
+        const uuid = m[1];
+        const pathEnd = pathStart + m[0].length;
+
+        // Scan backwards within [cursor, pathStart) for an optional http(s):// origin prefix,
+        // even when immediately preceded by CJK text or quotes (`详情见https://...`, `"https://..."`).
+        let urlStart = pathStart;
+        let scan = pathStart;
+        while (scan > cursor) {
+            const code = text.charCodeAt(scan - 1);
+            if (code <= 32 || code === 60 /* < */ || code === 62 /* > */ || code === 40 /* ( */ || code === 41 /* ) */) {
+                break;
+            }
+            scan -= 1;
+        }
+        if (scan < pathStart) {
+            const segmentLower = text.slice(scan, pathStart).toLowerCase();
+            const httpsPos = segmentLower.lastIndexOf('https://');
+            const httpPos = segmentLower.lastIndexOf('http://');
+            const schemeRel = Math.max(httpsPos, httpPos);
+            if (schemeRel >= 0) {
+                const schemeLen = schemeRel === httpsPos ? 8 : 7;
+                if (scan + schemeRel + schemeLen < pathStart) {
+                    urlStart = scan + schemeRel;
+                }
+            }
+        }
+
+        // Check if wrapped in Markdown link syntax `(!?)[label](url)`.
+        let matchedMarkdown = false;
+        if (urlStart >= cursor + 2 && text.charCodeAt(urlStart - 1) === 40 /* ( */ && text.charCodeAt(urlStart - 2) === 93 /* ] */) {
+            let linkUrlEnd = pathEnd;
+            if (linkUrlEnd < text.length && (text.charCodeAt(linkUrlEnd) === 63 /* ? */ || text.charCodeAt(linkUrlEnd) === 35 /* # */)) {
+                linkUrlEnd += 1;
+                while (linkUrlEnd < text.length) {
+                    const code = text.charCodeAt(linkUrlEnd);
+                    if (code <= 32 || code === 41 /* ) */) break;
+                    linkUrlEnd += 1;
+                }
+            }
+            if (linkUrlEnd < text.length && text.charCodeAt(linkUrlEnd) === 41 /* ) */) {
+                // Find leftmost `[` in [cursor, urlStart - 2) with no intervening `]`, matching `\[([^\]]*)\]`.
+                let openBracket = -1;
+                for (let j = urlStart - 3; j >= cursor; j -= 1) {
+                    const code = text.charCodeAt(j);
+                    if (code === 93 /* ] */) break;
+                    if (code === 91 /* [ */) openBracket = j;
+                }
+                if (openBracket >= 0) {
+                    const tokenStart =
+                        openBracket > cursor && text.charCodeAt(openBracket - 1) === 33 /* ! */
+                            ? openBracket - 1
+                            : openBracket;
+                    const label = text.slice(openBracket + 1, urlStart - 2);
+                    out.push(text.slice(cursor, tokenStart));
+                    out.push(onMarkdownLink(label, uuid, tokenStart));
+                    cursor = linkUrlEnd + 1;
+                    SAVED_FILE_PATH_RE.lastIndex = cursor;
+                    matchedMarkdown = true;
+                }
+            }
+        }
+        if (matchedMarkdown) continue;
+
+        // Bare saved-file URL `(?:https?://[^\s<>]+)?/saved-files/<uuid>(?:[?#][^\s<>]*)?`.
+        let bareStart = urlStart;
+        if (bareStart === pathStart) {
+            // Re-check allowing `(` / `)` inside non-markdown bare URLs if preceded by http(s)://
+            let bareScan = pathStart;
+            while (bareScan > cursor) {
+                const code = text.charCodeAt(bareScan - 1);
+                if (code <= 32 || code === 60 /* < */ || code === 62 /* > */) break;
+                bareScan -= 1;
+            }
+            if (bareScan < pathStart) {
+                const segLower = text.slice(bareScan, pathStart).toLowerCase();
+                const httpsPos = segLower.lastIndexOf('https://');
+                const httpPos = segLower.lastIndexOf('http://');
+                const schemeRel = Math.max(httpsPos, httpPos);
+                if (schemeRel >= 0) {
+                    const schemeLen = schemeRel === httpsPos ? 8 : 7;
+                    if (bareScan + schemeRel + schemeLen < pathStart) {
+                        bareStart = bareScan + schemeRel;
+                    }
+                }
+            }
+        }
+        let bareEnd = pathEnd;
+        if (bareEnd < text.length && (text.charCodeAt(bareEnd) === 63 /* ? */ || text.charCodeAt(bareEnd) === 35 /* # */)) {
+            bareEnd += 1;
+            while (bareEnd < text.length) {
+                const code = text.charCodeAt(bareEnd);
+                if (code <= 32 || code === 60 /* < */ || code === 62 /* > */) break;
+                bareEnd += 1;
+            }
+        }
+        out.push(text.slice(cursor, bareStart));
+        out.push(onBareUrl(uuid, bareStart));
+        cursor = bareEnd;
+        SAVED_FILE_PATH_RE.lastIndex = cursor;
+    }
+    if (cursor === 0) return text;
+    out.push(text.slice(cursor));
+    return out.join('');
+}
 
 export type ForwardAttachedFileMeta = {
     assetId?: string;
@@ -1075,7 +1192,7 @@ function transformPlainProseSegment(
     let text = unwrapDetailsProseLinear(segment, detailsState);
     text = formatOptionsBlocksLinear(text);
     // Convert restrained tone spans <span data-tone="...">...</span> to Markdown bold.
-    text = text.replace(/<span\s+data-tone="[a-z]+"[^>]*>([^<]*)<\/span>/gi, (_m, inner: string) => {
+    text = text.replace(/<span\s+data-tone="[a-z]+"[^<>]*>([^<]*)<\/span>/gi, (_m, inner: string) => {
         const clean = inner.trim();
         return clean ? `**${clean}**` : '';
     });
@@ -1102,18 +1219,21 @@ function transformPlainProseSegment(
             ? `📎 附件《${display}》（已打包为 ${attached.name} 随消息发送）`
             : `📎 附件《${display}》（已随消息以钉钉文件发送）`;
     };
-    // Rewrite internal /saved-files/<uuid> links so external DingTalk readers never hit dead intranet URLs.
-    text = text.replace(SAVED_FILE_LINK_RE, (_m, _bang: string, label: string, _url: string, uuid: string, offset: number, src: string) => {
-        const attached = byAssetId.get(uuid.toLowerCase());
-        if (attached) return formatAttachedSavedFile(attached, isInsideTableRow(src, offset));
-        const cleanLabel = label.trim() || '文件';
-        return `📎 《${cleanLabel}》（未随本次转发附带，可在 Yulor 内查看）`;
-    });
-    text = text.replace(BARE_SAVED_FILE_URL_RE, (_m, uuid: string, offset: number, src: string) => {
-        const attached = byAssetId.get(uuid.toLowerCase());
-        if (attached) return formatAttachedSavedFile(attached, isInsideTableRow(src, offset));
-        return '📎 附件（可在 Yulor 内查看）';
-    });
+    // Rewrite internal /saved-files/<uuid> links in strict O(n) so external DingTalk readers never hit dead intranet URLs.
+    text = rewriteSavedFileLinksLinear(
+        text,
+        (label, uuid, offset) => {
+            const attached = byAssetId.get(uuid.toLowerCase());
+            if (attached) return formatAttachedSavedFile(attached, isInsideTableRow(text, offset));
+            const cleanLabel = label.trim() || '文件';
+            return `📎 《${cleanLabel}》（未随本次转发附带，可在 Yulor 内查看）`;
+        },
+        (uuid, offset) => {
+            const attached = byAssetId.get(uuid.toLowerCase());
+            if (attached) return formatAttachedSavedFile(attached, isInsideTableRow(text, offset));
+            return '📎 附件（可在 Yulor 内查看）';
+        },
+    );
     return convertMarkdownTablesForDingtalk(text);
 }
 

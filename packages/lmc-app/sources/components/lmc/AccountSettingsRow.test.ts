@@ -34,6 +34,7 @@ const state = vi.hoisted(() => ({
     memberWeeklyQuotaFlag: true,
 }));
 
+vi.mock('expo-router', () => ({ usePathname: () => '/new' }));
 vi.mock('react-native', () => {
     const View = React.forwardRef<HTMLDivElement, any>(({ testID, children, style, pointerEvents, ...rest }, ref) =>
         React.createElement('div', {

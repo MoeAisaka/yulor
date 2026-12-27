@@ -103,6 +103,7 @@ import { claimWebTabTitleOwner, releaseWebTabSessionTitle, setWebTabSessionTitle
 import { isRunningOnMac } from '@/utils/platform';
 import { useDeviceType, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
 import { resolveStatusBarGitBranch } from '@/utils/sessionStatusBar';
+import { canPredictComposerInput, predictComposerInput } from '@/utils/lmc/composerInputPrediction';
 import { visibleRigGitLineChanges } from '@/utils/rigGitLineChanges';
 import { FilesSidebar, SidebarMode } from '@/components/FilesSidebar';
 import { SessionPreviewDialog } from '@/components/lmc/SessionPreviewDialog';
@@ -1945,6 +1946,7 @@ export function SessionViewLoaded({
     const sessionUsage = useSessionUsage(sessionId);
     const gitStatus = useSessionGitStatus(sessionId);
     const alwaysShowContextSize = useSetting('alwaysShowContextSize');
+    const composerInputPrediction = useSetting('composerInputPrediction');
     const experiments = useSetting('experiments');
     const { canResume, resumeSession, resumingSession } = useSessionQuickActions(session);
     const isDisconnected = !sessionStatus.isConnected;
@@ -2782,6 +2784,14 @@ export function SessionViewLoaded({
         </>
     ) : null;
 
+    const canPredict = canPredictComposerInput({
+        enabled: composerInputPrediction,
+        state: sessionStatus.state,
+        canSend: sharedCanSend,
+        busy: inFlightSendCount > 0 || hasWorkingHubWorkers,
+    });
+    const prediction = React.useMemo(() => (canPredict ? predictComposerInput(messages) : null), [canPredict, messages]);
+
     const composer = (
         <View
             onLayout={usesFloatingMobileDock ? handleComposerLayout : undefined}
@@ -2797,6 +2807,7 @@ export function SessionViewLoaded({
             </View>
             <ChatComposer
                 composerHandleRef={composerHandleRef}
+                prediction={prediction}
                 placeholder={!sharedCanSend ? t('lmc.sharing.sharedComposerReadOnlyHint') : t('session.inputPlaceholder')}
                 sessionId={sessionId}
                 marketplaceSummary={session.metadata?.marketplaceSummary ?? null}

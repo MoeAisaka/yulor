@@ -209,10 +209,13 @@ export async function startApi(opts: StartApiOptions = {}) {
             prefix: '/',
             decorateReply: false,
             cacheControl: false,
+            preCompressed: true,
             // SPA fallback — if file not found, serve index.html
             wildcard: true,
             index: false,
             setHeaders: (res, filePath) => {
+                // `preCompressed: true` serves `.br` / `.gz` sidecars; always advertise Vary so shared proxies never mix encodings.
+                res.setHeader('Vary', 'Accept-Encoding');
                 const resolvedFile = (() => {
                     try { return fs.realpathSync(filePath); } catch { return path.resolve(filePath); }
                 })();
@@ -249,7 +252,7 @@ export async function startApi(opts: StartApiOptions = {}) {
             const url = new URL(request.raw.url || '/', 'http://localhost').pathname;
             // Don't fall through for API/socket/files paths
             if (request.method !== 'GET') return reply.code(404).send({ error: 'Not found' });
-            if (url.startsWith('/v1') || url.startsWith('/v3') || url.startsWith('/socket') ||
+            if (url.startsWith('/v1') || url.startsWith('/v2') || url.startsWith('/v3') || url.startsWith('/socket') ||
                 url.startsWith('/files/') || url.startsWith('/_expo/') || url.startsWith('/assets/') || url.startsWith('/vendor/') || path.extname(url) !== '' || url.startsWith('/metrics') || url.startsWith('/health')) {
                 return reply.code(404).send({ error: 'Not found' });
             }

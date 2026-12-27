@@ -12,6 +12,7 @@ import { useProfile } from '@/sync/storage';
 import { useYulorTier } from '@/sync/useYulorTier';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { isBriefingsPath, isResourcesPath } from '@/utils/lmc/briefingsViewModel';
+import { standalonePageOf } from '@/utils/lmc/standalonePages';
 import { isNewTabGesture, NEW_SESSION_PATH, openInNewTab } from '@/utils/lmc/openInNewTab';
 import { openAccountMenu } from './AccountMenu';
 import { AutomationCrewPopover, CREW_POPOVER_REPLACES_TOOLTIP } from './AutomationCrewPopover';
@@ -202,7 +203,7 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
                 <RailButton testID="rail-inbox-button" icon="notifications-outline" label={unread > 0 ? `${inbox} (${unread})` : inbox} tooltip={inbox} onPress={() => openNotificationInbox()}>
                     {unread > 0 ? <NavCountBadge testID="rail-inbox-badge" count={unread} corner /> : null}
                 </RailButton>
-                <RailAccountButton />
+                <RailAccountButton active={standalonePageOf(pathname) !== null} />
             </View>
         </View>
     );
@@ -216,7 +217,7 @@ const RailLogo = React.memo(function RailLogo() {
     );
 });
 
-const RailAccountButton = React.memo(function RailAccountButton() {
+const RailAccountButton = React.memo(function RailAccountButton({ active }: { /** One of the pages its menu leads to is open. */ active: boolean }) {
     const { theme } = useUnistyles();
     const ref = React.useRef<View>(null);
     const profile = useProfile();
@@ -230,6 +231,7 @@ const RailAccountButton = React.memo(function RailAccountButton() {
             testID="rail-account-button"
             accessibilityRole="button"
             accessibilityLabel={label}
+            aria-current={active ? 'page' : undefined}
             tooltip={label}
             tooltipPlacement="right"
             onPress={() => {
@@ -238,7 +240,7 @@ const RailAccountButton = React.memo(function RailAccountButton() {
                     openAccountMenu({ x, y, width: ACCOUNT_MENU_WIDTH, cardRadius: 16, beside: { right: Math.max(x + width, DESKTOP_NAV_RAIL_WIDTH), bottom: y + height } });
                 });
             }}
-            style={({ pressed }) => ({ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', overflow: 'visible', opacity: pressed ? 0.7 : 1 })}
+            style={({ pressed }) => ({ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', overflow: 'visible', backgroundColor: active ? uiTones(theme).accent.bg : 'transparent', opacity: pressed ? 0.7 : 1 })}
         >
             <View pointerEvents="none" style={{ overflow: 'visible' }}>
                 <TierAvatar
