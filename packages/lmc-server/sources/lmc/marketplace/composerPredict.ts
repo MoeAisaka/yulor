@@ -54,7 +54,7 @@ const LLM_TIMEOUT_MS = 4000;
  * when either the assistant's closing ask or the predicted reply involves irreversible actions.
  * Explicitly excludes benign terms such as 覆盖率 / 测试覆盖, 最强推理, and already-shipped 已上线.
  */
-const RISKY_ACTION_RE = /删除|删掉|删了|删库|清库|清空|清除|清理掉|(?<!测试|代码|分支|行|语句)覆盖(?!率|范围|度|面|情况)|(?<!最)强(?:制)?推(?:送)?(?!理)|合并到\s*(?:main|master)\s*并推|回滚(?:生产|线上|正式|到上|版本)|格式化(?:一下)?磁盘|移除[^\n。]{0,12}(?:表|库|数据|文件|目录|容器|镜像|分支|配置|服务)|重置(?:生产|线上|正式|数据)?库|销毁|卸载|(?<!已|已经|刚)(?:上线|发版|发布(?:到|版本|上线|正式|生产)?)(?!前请|完成|完毕|成功|了)|部署[^\n。]{0,12}到(?:生产|正式|线上)|推(?:送|到)(?:生产|正式|线上)|\b(?:delet(?:e|ing|ed)|drop(?:ping)?|wip(?:e|ing)|eras(?:e|ing)|truncat(?:e|ing)|overwrit(?:e|ing)|purg(?:e|ing)|destroy(?:ing)?|uninstall(?:ing)?|force[- ]push|git\s+push\s+(?:-f|--force)\b|git\s+reset\s+--hard\b|rm\s+-[a-z]*r[a-z]*\b|remove\s+[^\n.]{0,24}\b(?:tables?|db|database|files?|dirs?|directories|containers?|images?|data|records?)\b|reset\s+[^\n.]{0,20}\b(?:db|database)\b|roll\s*back\s+[^\n.]{0,20}\b(?:prod\w*|release|deployment|previous)\b|deploy\s+[^\n.]{0,20}\bto\s+prod\w*\b|publish\s+(?:the\s+)?release\b)\b/i;
+const RISKY_ACTION_RE = /删除|删掉|删了|删库|清库|清空|清除|清理掉|(?<!测试|代码|分支|行|语句)覆盖(?!率|范围|度|面|情况)|(?<!最)强(?:制)?推(?:送)?(?!理)|合并到\s*(?:main|master)\s*并推|回滚(?:生产|线上|正式|到上|版本)|格式化(?:一下)?磁盘|移除[^\n。]{0,12}(?:表|库|数据|文件|目录|容器|镜像|分支|配置|服务)|重置(?:生产|线上|正式|数据)?库|销毁|卸载|(?<!已|已经|刚)(?:上线|发版|发布(?:到|版本|上线|正式|生产)?)(?!前请|完成|完毕|成功|效果|状态)|部署[^\n。]{0,12}到(?:生产|正式|线上)|推(?:送|到)?(?:生产|正式|线上)|\b(?:delet(?:e|ing|ed)|drop(?:ping|ped)?|wip(?:e|ing|ed)|eras(?:e|ing|ed)|truncat(?:e|ing|ed)|overwrit(?:e|ing|ten)|purg(?:e|ing|ed)|destroy(?:ing|ed)?|uninstall(?:ing|ed)?|force[- ]push|git\s+push\s+(?:-f|--force)\b|git\s+reset\s+--hard\b|rm\s+-[a-z]*r[a-z]*\b|remove\s+[^\n.]{0,24}\b(?:tables?|db|database|files?|dirs?|directories|containers?|images?|data|records?)\b|reset\s+[^\n.]{0,20}\b(?:db|database)\b|roll\s*back\s+[^\n.]{0,20}\b(?:prod\w*|release|deployment|previous)\b|deploy\s+[^\n.]{0,20}\bto\s+prod\w*\b|publish\s+(?:the\s+)?release\b)\b/i;
 
 /** Reject model outputs that accidentally speak in the assistant's voice instead of the user's. */
 const ASSISTANT_VOICE_RE = /^(?:(?:好的|没问题|当然|明白)[，,]?\s*我(?:来|马上|立刻|现在|可以|先)(?:帮你|为您|给你|处理|继续)|我可以(?:帮你|为您|提供)|如果您?(?:还有|需要)|请问(?:您|你)?还有|Sure,\s*I(?:'ll| can| will)|I(?:'ll| can| would be happy to) help|Here(?:'s| is)|As an AI\b|Let me know if you)/i;
@@ -113,7 +113,7 @@ export function scrubSensitiveText(text: string): string {
     return scrubSecretPatterns(text, 8_000);
 }
 
-/** True when the closing part of the assistant's reply proposes a risky/destructive action. */
+/** True when the closing part of the assistant's reply involves a risky/destructive action. */
 export function hasRiskyClosing(text: string): boolean {
     const tail = text.trim().split('\n').filter((line) => line.trim()).slice(-5).join('\n').slice(-600);
     return RISKY_ACTION_RE.test(tail);

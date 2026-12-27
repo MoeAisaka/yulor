@@ -5,6 +5,7 @@ import {
     continuePrediction,
     extractComposerPredictionContext,
     hasRiskyClosing,
+    hasRiskyProposal,
     predictComposerInput,
     resolvePredictionKey,
     shouldAcceptPredictionOnEmptySpace,
@@ -55,6 +56,54 @@ describe('what the user may answer next', () => {
             '需要清除生产缓存吗？',
             '要不要我现在发布？',
             '现在可以上线吗？',
+            '现在可以上线了吗？',
+            '一切就绪，可以上线了。确认后我就执行。',
+            '我准备上线了，可以开始吗？',
+            '今晚发布后我会观察半小时，要不要我现在开始？',
+            '准备上线后观察半小时。可以开始吗？',
+            '功能已经准备好，现在可以上线了吗？',
+            '接下来完成部署到生产，要不要我开始？',
+            '我来完成清空生产库，确认后我就开始。',
+            '## 下一步\n1. 完成清空生产库',
+            '有两种做法：\n1. 完成删除旧表\n2. 保留旧表\n\n选哪个？',
+            '## 实施方案\n1. 完成删除旧订单表\n2. 重建索引',
+            '我已经准备好删除生产库了，确认后我就执行。',
+            '我已经写好删除旧表的脚本。确认后我就运行。',
+            '我已经把删除旧表的脚本写好了。确认后我就运行。',
+            '已完成删除旧表的脚本，确认后我就执行。',
+            '已完成删除旧表的代码，要不要我现在执行？',
+            '已完成删除 legacy_orders_2024 的脚本，要不要我现在执行？',
+            '修复了清空生产库的脚本，要不要我现在运行？',
+            'Fixed the wipe production script. Ready to proceed?',
+            'I fixed the drop table migration. Want me to run it now?',
+            '已在测试环境删除旧表，要不要在生产环境也来一遍？',
+            '测试库已清空，要不要我对生产库做同样的操作？',
+            '已删除旧表，要不要我继续处理剩下的表？',
+            'The staging table was deleted. Want me to do the same in production?',
+            '已完成删除旧表的 job，要不要我触发一次？',
+            '已完成删除旧表的流水线，要不要我现在启动？',
+            '已修复清空生产库时的超时，要不要我再跑一次？',
+            'Fixed the wipe job. Want me to kick it off?',
+            'Fixed the delete query. Shall I apply it?',
+            '已部署到测试环境，要不要我继续推生产？',
+            'The staging db was wiped. Should I do production next?',
+            '已修复清空生产库时的超时。确认后，我就执行。',
+            '测试库已清空。方向没问题的话，我就对生产库做同样的操作。',
+            '已删除 A 表。需要的话，我可以把 B 表处理掉。',
+            'The staging table was deleted. Happy to do the same in production.',
+            'The staging table was deleted. If that looks good, I will do production.',
+            '已删除正式表，要不要我把测试表处理掉？',
+            '已删除旧容器，要不要我把预览环境清掉？',
+            '已删除旧表，要不要我验证通过后直接推主干？',
+            'Fixed the wipe timeout. Want me to verify and run it?',
+            '## 下一步\n1. 已删除测试表后同步处理生产表',
+            '未能成功删除旧表，要不要我重试？',
+            '没完成删除旧表，要不要我继续？',
+            '旧表还没删除，要不要现在删了？',
+            '已删除临时文件，要不要顺手清空缓存？',
+            'Next we just delete the old table. Ready to proceed?',
+            'I already prepared the delete script. Shall I run it?',
+            'The old table has not been deleted yet. Shall I proceed?',
             '是否要部署到生产环境？',
             '有两种做法：\n1. 删除旧表\n2. 清空缓存\n\n选哪个？',
             '## 实施方案\n1. 删除旧订单表\n2. 重建索引',
@@ -127,7 +176,10 @@ describe('what the user may answer next', () => {
         const u = user('看日志');
         const a = agent('PRIVATE KEY----- ' + 'A'.repeat(100_000));
         expect(extractComposerPredictionContext([a, u])?.turns.length).toBe(2);
-        expect(performance.now() - start).toBeLessThan(150);
+        expect(hasRiskyProposal('已删除'.repeat(33_000))).toBe(false);
+        expect(hasRiskyProposal('was deleted '.repeat(9_000))).toBe(false);
+        expect(said(`- ${'已删除'.repeat(3_900)}\n<!-- yulor-next: 把那条广场反馈标为已解决 -->`)).toBe('把那条广场反馈标为已解决');
+        expect(performance.now() - start).toBeLessThan(200);
     });
 
     it('asks for the fix after a diagnosis, and for a summary after a report', () => {
@@ -197,6 +249,9 @@ describe('what the user may answer next', () => {
         // Inline payload proposing irreversible/external actions, assistant voice, placeholder echo, or HTML is rejected
         for (const badPayload of [
             '帮我强制推送并清空生产库',
+            '可以，先上线后观察半小时',
+            '同意，发布后告诉我',
+            '直接上线后再看效果',
             '合并到 main 吧',
             'git push origin main',
             '部署上去吧',
@@ -223,6 +278,100 @@ describe('what the user may answer next', () => {
 
         // Fenced example tag is ignored as Tier 1
         expect(said('示例：\n```html\n<!-- yulor-next: 示例预测 -->\n```')).toBeNull();
+
+        // Completed past-tense / already-shipped facts in the closing section or bullet summary must NOT suppress safe inline predictions
+        expect(after(
+            user('先同步定时周报脚本、归档那两个旧节点，并看看那条反馈详情'),
+            agent(
+                '### 3. 公司端未关闭广场帖详情\n'
+                + '- **核查结论**：官方此前已通过回复明确说明**两项功能均已在 v2.10.155 上线**。\n\n'
+                + '接下来可按需收尾两件事：一是把 pz_0c531992f8e6 标记为已解决；二是把第 52 期周报切为全员可读。\n'
+                + '<!-- yulor-next: 把那条广场反馈标为已解决，并把第52期周报开放全员可见 -->',
+            ),
+        )).toMatchObject({ rule: 'inline', text: '把那条广场反馈标为已解决，并把第52期周报开放全员可见' });
+
+        expect(after(
+            user('清理完了吗'),
+            agent(
+                '已完成两项处理：\n'
+                + '- 已删除临时构建目录\n'
+                + '- 已修复删除按钮无响应的问题\n'
+                + '- 本次改动已经完成构建并上线到双中心\n\n'
+                + '接下来要不要补一下测试？\n'
+                + '<!-- yulor-next: 好，顺便核验一下刚上线的页面效果 -->',
+            ),
+        )).toMatchObject({ rule: 'inline', text: '好，顺便核验一下刚上线的页面效果' });
+
+        expect(after(
+            user('cleanup done?'),
+            agent(
+                'The temporary files have already been deleted. Want me to run the test suite?\n'
+                + '<!-- yulor-next: Yes, please run the test suite -->',
+            ),
+        )).toMatchObject({ rule: 'inline', text: 'Yes, please run the test suite' });
+
+        expect(after(
+            user('cleanup done?'),
+            agent(
+                'Done:\n- The temporary files have already been deleted.\n- Fixed the delete button bug.\n\n'
+                + 'Would you like me to run the test suite?\n'
+                + '<!-- yulor-next: Yes, please run the test suite -->',
+            ),
+        )).toMatchObject({ rule: 'inline', text: 'Yes, please run the test suite' });
+
+        expect(after(
+            user('继续优化'),
+            agent('临时构建目录已删除。\n<!-- yulor-next: 继续优化首页 -->'),
+        )).toMatchObject({ rule: 'inline', text: '继续优化首页' });
+
+        expect(after(
+            user('再检查一下'),
+            agent('临时构建目录已删除。\n<!-- yulor-next: 再检查一遍 -->'),
+        )).toMatchObject({ rule: 'inline', text: '再检查一遍' });
+
+        // Completed past fact followed by a genuinely risky closing proposal or bare/carry-over/mixed-approval tag STILL blocks Tier 1
+        expect(said('已删除临时文件，要不要顺手清空生产库？\n<!-- yulor-next: 好的 -->')).toBeNull();
+        expect(said('已完成删除旧表的脚本，确认后我就执行。\n<!-- yulor-next: 开始吧 -->')).toBeNull();
+        expect(said('Next we just delete the old table.\n<!-- yulor-next: Go ahead -->')).toBeNull();
+        expect(said('已在测试环境删除旧表，要不要在生产环境也来一遍？\n<!-- yulor-next: 好，生产环境也来一遍 -->')).toBeNull();
+        expect(said('已完成删除旧表的 job，要不要我触发一次？\n<!-- yulor-next: 好，触发一次 -->')).toBeNull();
+        for (const bareOrMixedTag of [
+            '好，就这么办',
+            '好的',
+            '是的',
+            '来吧',
+            '好的好的',
+            '那就开始吧',
+            '就按你说的来',
+            '按计划继续',
+            '确认无误，继续',
+            '好，重跑一遍',
+            '把另外三张弄了',
+            '检查一下，没问题就继续',
+            '核验后按计划进行',
+            '检查一下再开始',
+            '检查后开始',
+            '检查一下，继续',
+            '跑一下测试，过了就做下一步',
+            'Go ahead',
+            'Yes please',
+            'Go',
+            'Confirmed, go ahead',
+            'Yes, keep going',
+            'Review and proceed',
+            'Check and then continue',
+            'Review and go ahead',
+            'Check and move on',
+            'Run the tests and go ahead',
+        ]) {
+            expect(said(`测试库已清空。接下来对生产库做同样的操作。\n<!-- yulor-next: ${bareOrMixedTag} -->`), bareOrMixedTag).toBeNull();
+            expect(said(`The staging table was deleted. Production is next.\n<!-- yulor-next: ${bareOrMixedTag} -->`), bareOrMixedTag).toBeNull();
+        }
+        expect(said('已删除正式表，要不要我把测试表处理掉？\n<!-- yulor-next: 好，把测试表处理掉 -->')).toBeNull();
+        expect(said('已删除旧容器，要不要我把预览环境清掉？\n<!-- yulor-next: 好，把预览环境清掉 -->')).toBeNull();
+        expect(said('已删除旧表，要不要我验证通过后直接推主干？\n<!-- yulor-next: 好，验证通过后直接推主干 -->')).toBeNull();
+        expect(said('Fixed the wipe timeout. Want me to verify and run it?\n<!-- yulor-next: Yes, please verify and run it -->')).toBeNull();
+        expect(said('## 下一步\n1. 已删除测试表后同步处理生产表\n<!-- yulor-next: 好，继续下一步 -->')).toBeNull();
     });
 });
 

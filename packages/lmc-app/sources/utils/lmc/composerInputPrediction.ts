@@ -46,9 +46,109 @@ const BASE64_LINE_RE = /^[A-Za-z0-9+/=]{1,128}$/;
  * Agreeing to destructive, irreversible, or production-release actions takes a sentence of one's own,
  * never one key. Benign phrases (覆盖率 / 测试覆盖, 最强推理, already-shipped 已上线) are excluded.
  */
-const RISKY = /删除|删掉|删了|删库|清库|清空|清除|清理掉|(?<!测试|代码|分支|行|语句)覆盖(?!率|范围|度|面|情况)|(?<!最)强(?:制)?推(?:送)?(?!理)|合并到\s*(?:main|master)\s*并推|回滚(?:生产|线上|正式|到上|版本)|格式化(?:一下)?磁盘|移除[^\n。]{0,12}(?:表|库|数据|文件|目录|容器|镜像|分支|配置|服务)|重置(?:生产|线上|正式|数据)?库|销毁|卸载|(?<!已|已经|刚)(?:上线|发版|发布(?:到|版本|上线|正式|生产)?)(?!前请|完成|完毕|成功|了)|部署[^\n。]{0,12}到(?:生产|正式|线上)|推(?:送|到)(?:生产|正式|线上)|\b(?:delet(?:e|ing|ed)|drop(?:ping)?|wip(?:e|ing)|eras(?:e|ing)|truncat(?:e|ing)|overwrit(?:e|ing)|purg(?:e|ing)|destroy(?:ing)?|uninstall(?:ing)?|force[- ]push|git\s+push\s+(?:-f|--force)\b|git\s+reset\s+--hard\b|rm\s+-[a-z]*r[a-z]*\b|remove\s+[^\n.]{0,24}\b(?:tables?|db|database|files?|dirs?|directories|containers?|images?|data|records?)\b|reset\s+[^\n.]{0,20}\b(?:db|database)\b|roll\s*back\s+[^\n.]{0,20}\b(?:prod\w*|release|deployment|previous)\b|deploy\s+[^\n.]{0,20}\bto\s+prod\w*\b|publish\s+(?:the\s+)?release\b)\b/i;
+const RISKY_SOURCE = String.raw`删除|删掉|删了|删库|清库|清空|清除|清理掉|(?<!测试|代码|分支|行|语句)覆盖(?!率|范围|度|面|情况)|(?<!最)强(?:制)?推(?:送)?(?!理)|合并到\s*(?:main|master)\s*并推|回滚(?:生产|线上|正式|到上|版本)|格式化(?:一下)?磁盘|移除[^\n。]{0,12}(?:表|库|数据|文件|目录|容器|镜像|分支|配置|服务)|重置(?:生产|线上|正式|数据)?库|销毁|卸载|(?<!已|已经|刚)(?:上线|发版|发布(?:到|版本|上线|正式|生产)?)(?!前请|完成|完毕|成功|效果|状态)|部署[^\n。]{0,12}到(?:生产|正式|线上)|推(?:送|到)?(?:生产|正式|线上)|\b(?:delet(?:e|ing|ed)|drop(?:ping|ped)?|wip(?:e|ing|ed)|eras(?:e|ing|ed)|truncat(?:e|ing|ed)|overwrit(?:e|ing|ten)|purg(?:e|ing|ed)|destroy(?:ing|ed)?|uninstall(?:ing|ed)?|force[- ]push|git\s+push\s+(?:-f|--force)\b|git\s+reset\s+--hard\b|rm\s+-[a-z]*r[a-z]*\b|remove\s+[^\n.]{0,24}\b(?:tables?|db|database|files?|dirs?|directories|containers?|images?|data|records?)\b|reset\s+[^\n.]{0,20}\b(?:db|database)\b|roll\s*back\s+[^\n.]{0,20}\b(?:prod\w*|release|deployment|previous)\b|deploy\s+[^\n.]{0,20}\bto\s+prod\w*\b|publish\s+(?:the\s+)?release\b)\b`;
+const RISKY = new RegExp(RISKY_SOURCE, 'i');
 
-const INLINE_PAYLOAD_RISKY = /(?:合并到|推送到?|部署(?:上去|到|吧|$)|发布(?:到|版本|吧|$)|上线|发版|付款|支付|转账|扣款|发给(?:客户|外部|全员|所有人)|群发|\b(?:git\s+push|merge\s+(?:into|to)\s+\S+|deploy|publish|nuke|pay|wire\s+money|send\s+(?:it\s+)?to\s+(?:the\s+)?(?:client|customer|everyone|all))\b)/i;
+const INLINE_PAYLOAD_RISKY = /(?:合并到|推送到?|部署(?:上去|到|吧|$)|发布(?:到|版本|吧|$)|(?<!已|已经|刚)上线(?!效果|状态)|发版|付款|支付|转账|扣款|发给(?:客户|外部|全员|所有人)|群发|\b(?:git\s+push|merge\s+(?:into|to)\s+\S+|deploy|publish|nuke|pay|wire\s+money|send\s+(?:it\s+)?to\s+(?:the\s+)?(?:client|customer|everyone|all))\b)/i;
+
+const CLAUSE_PROPOSAL_OR_QUESTION_RE = /(?:[？?]|吗|么|要不要|需不需要|是否要|是否需要|能否|可否|请确认|确认后|同意后|拍板后|开始执行|下一步|接下来要|需要我|由我|\b(?:shall|should|would\s+you|do\s+you\s+want|want\s+me\s+to|ready\s+to|going\s+to|will|please\s+confirm)\b)/i;
+const ZH_PAST_PREFIX_RE = /(?:均已|皆已|早已|早就|此前已?|之前已?|先前已?|刚才已?|刚刚|已经|已|已修复|修复了|已解决|解决了|已排查|排查了|避免了|防止)/g;
+const ZH_NEGATION_BEFORE_MARKER_RE = /(?:未能|没能|尚未|还没|还未|没有|并未|暂未|未|没)$/;
+const ZH_SAFE_GAP_LOCATION_RE = /^(?:在|于)\s*(?:[A-Za-z0-9._/:+-]{1,24}|(?:测试|正式|生产|线上|双中心|本地|昨日|昨天|前天|上周|此前|之前)(?:环境|版本|节点|分支|机)?)\s*/;
+const ZH_SAFE_GAP_ADVERB_RE = /^(?:完成了|完成|全部|完全|彻底|同步|正式|顺手|自动|直接|成功|顺利|提前|分别|统一|一并|重新|再次|构建|更新|打包|修复|测试|校验|经|并)\s*/;
+const ARTIFACT_PREP_AFTER_RE = /^[^\n，,。！？?!；;]{0,36}(?:脚本|命令|代码|工具|配置|流水线|任务|sql|迁移|计划|方案|步骤|清单|准备|\b(?:scripts?|commands?|code|tools?|configs?|migrations?|runbooks?|jobs?|pipelines?|queries|query|prs?|patches?|plans?)\b)/i;
+const EN_PAST_PARTICIPLE_PREFIX_RE = /\b(?:already(?:\s+(?:been|got))?|has\s+been|have\s+been|was|were|just|previously)\s+$/i;
+const EN_BUGFIX_PREFIX_RE = /\b(?:fixed|resolved|investigated|debugged|addressed|avoided|prevented)\s+(?:the\s+|a\s+|an\s+)?$/i;
+const EN_PAST_PARTICIPLE_MATCH_RE = /\b(?:deleted|dropped|wiped|erased|truncated|overwritten|purged|destroyed|uninstalled|removed|rolled\s*back|deployed|published)\b/i;
+const EN_NEGATION_BEFORE_RE = /\b(?:not|never|haven't|hasn't|wasn't|weren't|don't|didn't|won't|can't|cannot)\s+(?:\w+\s+){0,2}$/i;
+
+/**
+ * When a reply mentions a destructive or release word even in completed past tense, Tier 1 inline
+ * predictions must START with a known harmless follow-up action AND contain no bare agreement,
+ * mixed trailing approval ("检查一下，没问题就继续", "Review and proceed"), or carry-over/target action.
+ */
+const RISKY_CONTEXT_SAFE_PAYLOAD_HEAD_RE = /^(?:(?:好(?:的)?|可以|行|嗯|yes|ok(?:ay)?|sure)[，,、\s]+)?(?:(?:请|麻烦|帮我|顺便|先|再|继续|please)\s*)*(?:(?:跑|补齐?|写|加|增加)[^\n，,。！？?!；;]{0,12}(?:测试|单测|回归|用例|说明|文档|注释|摘要)|检查|核验|验证|复核|排查|查看|看看|看一下|看下|总结|整理|解释|说明|对比|优化|梳理|把[^\n，,。！？?!；;]{1,20}(?:标为|标记为?|设为|切为|切换为|开放|整理成|总结成|导出为?)|(?:run|add|write|update)\s+(?:the\s+|a\s+|an\s+|some\s+|unit\s+|regression\s+)?(?:tests?|test\s+suite|commit\s+message|docs?|documentation|summary|notes?|comments?)\b|(?:check|verify|review|inspect|compare|summarize|explain|show\s+me|document|optimize|audit)\b)/i;
+const RISKY_CONTEXT_TRAILING_CONSENT_RE = /就|再|然后|之后|开始|继续|动手|往下|下一步|直接|\b(?:go|start|begin|move|carry|keep|finish)\b/i;
+const RISKY_CONTEXT_BARE_OR_EXEC_PAYLOAD_RE = /^(?:(?:好(?:的)?|可以|行|中|嗯|同意|确认|没问题|明白|收到|ok(?:ay)?|yes|yep|yeah|sure|sounds?\s+good|looks?\s+good|lgtm|approved?|agreed?)[，,、\s]*(?:(?:请|麻烦|帮我|就|直接|现在|立刻|马上|顺手)?(?:开始|继续|执行|运行|启动|触发|跑(?:一下|一遍|一次)?|来(?:一下|一遍|一次)?|做(?:一下|一遍|一次)?|试试|重试|重跑|动手|推进|处理|搞定|这么办|就这么办|按(?:这个|你说的|推荐|方案\s*\w*)(?:来|做|办|执行)?|选(?:方案|选项)?\s*\w*|(?:please\s+)?(?:go\s+ahead|proceed|continue|start|run(?:\s+(?:it|this|that|now))?|execute(?:\s+(?:it|this|that|now))?|apply(?:\s+(?:it|this|that|now))?|trigger(?:\s+(?:it|this|that|now))?|kick\s+(?:it|this)\s+off|do\s+(?:it|this|that|so)|retry|option\s+\w+))[吧啊呀呢]?|)?|选(?:方案|选项)?\s*[A-Za-z0-9]+|(?:请|帮我|直接|现在)?(?:开始|继续|执行|运行|启动|触发|重试|重跑|跑(?:一下|一遍|一次)?|按(?:这个|你说的|推荐)(?:来|做|办)?|go\s+ahead|proceed|continue|start|run\s+(?:it|this|that)|execute\s+(?:it|this|that)|apply\s+(?:it|this|that)|trigger\s+(?:it|this|that)|kick\s+(?:it|this)\s+off|do\s+(?:it|this|that)|retry|pick\s+option\s+\w+|option\s+\w+)[吧啊呀呢]?)$/i;
+const RISKY_CONTEXT_CARRY_OR_TARGET_PAYLOAD_RE = /(?:掉|弄|表|库|环境|节点|容器|镜像|集群|分支|主干|脚本|命令|任务|流水线|生产|正式|线上|剩下|其余|其他|同样|照做|照搬|再来|再跑|再试|也来|也做|也清|也删|也推|一起|一并|处理|清空?|删|推|发版|发布|部署|回滚|执行|运行|启动|触发|重跑|接着|没问题就|通过就|通过后|完就|完了就|按计划|就继续|后继续|再继续|进行|\b(?:tables?|dbs?|databases?|envs?|environments?|prods?|production|staging|containers?|images?|clusters?|branch(?:es)?|main|master|scripts?|commands?|jobs?|pipelines?|migrations?|queries|query|same|rest|remaining|others?|again|too|also|next|it|this|that|them|apply|trigger|kick|execute|deploy|publish|push|merge|rollback|proceed|continue|then)\b)/i;
+
+function isUnsafeInlinePayloadInRiskyContext(payload: string): boolean {
+    const head = RISKY_CONTEXT_SAFE_PAYLOAD_HEAD_RE.exec(payload);
+    if (!head) return true;
+    if (RISKY_CONTEXT_TRAILING_CONSENT_RE.test(payload.slice(head[0].length))) return true;
+    return RISKY_CONTEXT_BARE_OR_EXEC_PAYLOAD_RE.test(payload)
+        || RISKY_CONTEXT_CARRY_OR_TARGET_PAYLOAD_RE.test(payload);
+}
+
+function isSafeZhPastGap(rawGap: string): boolean {
+    let rest = rawGap.trim();
+    if (!rest) return true;
+    if (rest.length > 24) return false;
+    for (let step = 0; step < 6 && rest.length > 0; step += 1) {
+        const loc = ZH_SAFE_GAP_LOCATION_RE.exec(rest);
+        if (loc) {
+            rest = rest.slice(loc[0].length);
+            continue;
+        }
+        const adv = ZH_SAFE_GAP_ADVERB_RE.exec(rest);
+        if (adv) {
+            rest = rest.slice(adv[0].length);
+            continue;
+        }
+        return false;
+    }
+    return rest.length === 0;
+}
+
+function isCompletedOrBenignFactInClause(clause: string, matchIndex: number, matchText: string): boolean {
+    const before = clause.slice(Math.max(0, matchIndex - 28), matchIndex);
+    if (!before) return false;
+    const after = clause.slice(matchIndex + matchText.length, matchIndex + matchText.length + 48);
+    if (ARTIFACT_PREP_AFTER_RE.test(after)) return false;
+
+    const enBugfix = EN_BUGFIX_PREFIX_RE.exec(before);
+    if (enBugfix && !EN_NEGATION_BEFORE_RE.test(before.slice(0, enBugfix.index))) {
+        return true;
+    }
+    const enPast = EN_PAST_PARTICIPLE_PREFIX_RE.exec(before);
+    if (enPast && EN_PAST_PARTICIPLE_MATCH_RE.test(matchText) && !EN_NEGATION_BEFORE_RE.test(before.slice(0, enPast.index))) {
+        return true;
+    }
+
+    ZH_PAST_PREFIX_RE.lastIndex = 0;
+    let marker: RegExpExecArray | null;
+    while ((marker = ZH_PAST_PREFIX_RE.exec(before)) !== null) {
+        const beforeMarker = before.slice(0, marker.index);
+        if (ZH_NEGATION_BEFORE_MARKER_RE.test(beforeMarker)) continue;
+        const gap = before.slice(marker.index + marker[0].length);
+        if (!isSafeZhPastGap(gap)) continue;
+        return true;
+    }
+    return false;
+}
+
+/** True when any sub-clause proposes or threatens a destructive/production-release action rather than reporting a completed past fact. */
+export function hasRiskyProposal(text: string): boolean {
+    if (!RISKY.test(text)) return false;
+    const clauses = text.split(/(?<=[。！？?!；;，,\n])|(?<=\.)(?=\s|$)/);
+    const riskyGlobal = new RegExp(RISKY_SOURCE, 'gi');
+    for (const clause of clauses) {
+        if (!clause.trim()) continue;
+        if (CLAUSE_PROPOSAL_OR_QUESTION_RE.test(clause)) {
+            if (RISKY.test(clause)) return true;
+            continue;
+        }
+        riskyGlobal.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = riskyGlobal.exec(clause)) !== null) {
+            if (!isCompletedOrBenignFactInClause(clause, match.index, match[0])) {
+                return true;
+            }
+            if (match[0].length === 0) riskyGlobal.lastIndex += 1;
+        }
+    }
+    return false;
+}
 
 const ASSISTANT_VOICE = /^(?:(?:好的|没问题|当然|明白)[，,]?\s*我(?:来|马上|立刻|现在|可以|先)(?:继续|再|直接)?(?:帮你|为您|给你|处理|继续)|我可以(?:继续|先|直接|马上|再)?(?:帮你|为您|给你|提供)|需要我[^？?]{0,30}吗|要不要我|是否需要我|如果您?(?:还有|需要)|请问(?:您|你)?还有|Sure,\s*I(?:'ll| can| will)|Would you like me to|Do you want me to|Shall I\b|I(?:'ll| will| can)(?: now| go ahead and)? (?:help|add|update|fix|run|continue|start|create|implement|make)\b|Here(?:'s| is)|As an AI\b|Let me know if you)/i;
 
@@ -91,10 +191,13 @@ export function canPredictComposerInput(input: { enabled: boolean; state: Sessio
     return input.enabled && input.canSend && !input.busy && input.state === 'waiting';
 }
 
-/** True when the closing section of a reply proposes or asks about a risky/destructive action. */
+function closingTail(text: string): string {
+    return text.trim().split('\n').filter((line) => line.trim()).slice(-5).join('\n').slice(-600);
+}
+
+/** Strict closing risky-word check shared with the server predictor: any destructive/release term blocks fallback rules and LLM calls. */
 export function hasRiskyClosing(text: string): boolean {
-    const tail = text.trim().split('\n').filter((line) => line.trim()).slice(-5).join('\n').slice(-600);
-    return RISKY.test(tail);
+    return RISKY.test(closingTail(text));
 }
 
 /** Linear-time fence stripping: avoids regex backtracking on pathological inputs. */
@@ -221,7 +324,7 @@ function cleanZhOfferAction(raw: string): string {
 function offer(text: string, zh: boolean): string | null {
     // Only what the reply closes on: a question further up has usually been answered below it.
     const tail = text.trim().split('\n').filter((line) => line.trim()).slice(-4).join('\n').slice(-520);
-    // Any destructive or production-release proposal anywhere in the closing tail suppresses one-key consent.
+    // Any destructive or production-release word anywhere in the closing tail suppresses one-key consent in local rules.
     const tailRisky = RISKY.test(tail);
     const sentences = tail.split(/(?<=[。！？?!\n])/).map((part) => part.trim()).filter(Boolean).reverse();
     for (const sentence of sentences) {
@@ -425,13 +528,27 @@ function resolveFinishedTurn(messages: readonly Message[]): ResolvedFinishedTurn
     return { newestFirst, reply, asked, tools };
 }
 
+const PROPOSED_ACTION_LIST_HEADING_RE = /(?:^[ \t]*(?:#{1,4}[ \t]*)?(?:建议的?)?(?:下一步|后续(?:步骤|工作|建议|计划)?|待办|剩余(?:工作|事项)?)(?:建议|计划|可以|可做|事项)?[^\n]{0,12}[：:]?[ \t]*$|^[ \t]*(?:#{1,4}[ \t]*)?[^\n。]{0,16}(?:实施|执行|实现|改造|迁移|开发)?(?:方案|计划|步骤(?!记录|日志|结果))[^\n。]{0,10}[：:]?[ \t]*$|^[ \t]*(?:#{1,4}[ \t]*)?(?:suggested |recommended |possible )?(?:next steps?|follow[- ]?ups?|remaining(?: work)?|to ?dos?|what's next)\b[^\n]{0,20}:?[ \t]*$|^[ \t]*(?:#{1,4}[ \t]*)?[^\n.]{0,24}\b(?:plan|approach|steps)\b[^\n.]{0,16}:?[ \t]*$)/im;
+const CHOICE_ASK_TAIL_RE = /(?:(?:你|您)(?:更)?(?:倾向|想选|选|希望|觉得|偏好)|选哪|哪(?:个|种|一种|一个|条)(?:方案|方式|深度|更|好|合适)?|请选择|请(?:你|您)?拍板|(?:你|您)来定|(?:你|您)拍板|\b(?:which (?:one|option|approach|of these|would|do)|what would you prefer|your call|pick one|let me know which)\b)/i;
+
+function hasRiskyListItems(text: string): boolean {
+    const items = listItems(text);
+    if (items.length === 0) return false;
+    const tail = text.trim().split('\n').filter((line) => line.trim()).slice(-2).join('\n');
+    // Lists inside proposed plans, choice prompts, or next-step to-dos are future actions, never completed past facts.
+    if (PROPOSED_ACTION_LIST_HEADING_RE.test(text) || CHOICE_ASK_TAIL_RE.test(tail)) {
+        return items.some((item) => RISKY.test(item.label));
+    }
+    return items.some((item) => hasRiskyProposal(item.label));
+}
+
 /** Extracts compact recent context for the optional server-side LLM predictor when a turn has cleanly finished. */
 export function extractComposerPredictionContext(messages: readonly Message[]): ComposerPredictionContext | null {
     const resolved = resolveFinishedTurn(messages);
     if (!resolved) return null;
     const { newestFirst, reply, asked, tools } = resolved;
     const replyPlain = plain(stripPemLinear(stripInlineComposerPrediction(reply.text)));
-    // Never forward a turn whose closing ask or listed options propose a destructive/production-risk action.
+    // Never forward a turn whose closing ask or listed options involve a destructive/production-risk term.
     if (hasRiskyClosing(replyPlain) || listItems(replyPlain).some((item) => RISKY.test(item.label))) return null;
     const zh = CJK.test(replyPlain) || Boolean(asked && CJK.test(asked));
 
@@ -486,14 +603,21 @@ export function predictComposerInput(messages: readonly Message[]): ComposerPred
     const answer = (rule: PredictionRule, value: string): ComposerPrediction => ({ turnId: reply.id, text: value, rule });
 
     // Tier 1: inline piggyback prediction emitted at the end of the main model's reply.
-    // Still subject to deterministic risky-closing, risky-list-option, destructive-action, and assistant-voice guards.
+    // Strict risky guards apply first; if the closing tail or summary bullets only mention a completed
+    // past fact (e.g. "两项功能均已在 v2.10.155 上线"), allow the inline tag only when its own text is
+    // a specific, self-contained harmless request (never a bare agreement or carry-over/target command).
     const rawInline = extractInlineComposerPrediction(reply.text);
-    const replyHasRiskyList = listItems(text).some((item) => RISKY.test(item.label));
     if (rawInline) {
-        if (hasRiskyClosing(text) || replyHasRiskyList) return null;
+        const tail = closingTail(text);
+        const strictRiskyContext = RISKY.test(tail) || listItems(text).some((item) => RISKY.test(item.label));
+        if (strictRiskyContext && (hasRiskyProposal(tail) || hasRiskyListItems(text))) return null;
         if (RISKY.test(rawInline) || INLINE_PAYLOAD_RISKY.test(rawInline)) return null;
         const inlineText = sanitizeInlinePrediction(rawInline, CJK.test(rawInline) || zh);
-        if (inlineText) return answer('inline', inlineText);
+        if (inlineText) {
+            if (strictRiskyContext && isUnsafeInlinePayloadInRiskyContext(inlineText)) return null;
+            return answer('inline', inlineText);
+        }
+        if (strictRiskyContext) return null;
     }
 
     const chosen = choice(text, replyZh);
