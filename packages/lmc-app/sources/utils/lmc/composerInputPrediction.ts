@@ -101,10 +101,15 @@ function isSafeZhPastGap(rawGap: string): boolean {
 }
 
 function isCompletedOrBenignFactInClause(clause: string, matchIndex: number, matchText: string): boolean {
-    const before = clause.slice(Math.max(0, matchIndex - 28), matchIndex);
-    if (!before) return false;
     const after = clause.slice(matchIndex + matchText.length, matchIndex + matchText.length + 48);
     if (ARTIFACT_PREP_AFTER_RE.test(after)) return false;
+    // Benign UI component nouns ("删除按钮样式优化") and verification/report headings ("双中心发版核验")
+    // are exempt ONLY inside the Tier 1 tag path (where strict risky-context payload guards still apply).
+    if (/^删除$/.test(matchText) && /^(?:按钮|图标|弹窗|确认框|样式|入口|文案)(?!文件|目录|配置|服务|组件|表|库)/.test(after)) return true;
+    if (/^(?:上线|发版|发布)/.test(matchText) && /^(?:核验|验证|复核|检查|结果|日志|记录|报告|说明|摘要)/.test(after)) return true;
+
+    const before = clause.slice(Math.max(0, matchIndex - 28), matchIndex);
+    if (!before) return false;
 
     const enBugfix = EN_BUGFIX_PREFIX_RE.exec(before);
     if (enBugfix && !EN_NEGATION_BEFORE_RE.test(before.slice(0, enBugfix.index))) {
@@ -324,8 +329,8 @@ function cleanZhOfferAction(raw: string): string {
 function offer(text: string, zh: boolean): string | null {
     // Only what the reply closes on: a question further up has usually been answered below it.
     const tail = text.trim().split('\n').filter((line) => line.trim()).slice(-4).join('\n').slice(-520);
-    // Any destructive or production-release word anywhere in the closing tail suppresses one-key consent in local rules.
-    const tailRisky = RISKY.test(tail);
+    // Any destructive or production-release word anywhere in the closing tail or listed steps suppresses one-key consent in local rules.
+    const tailRisky = RISKY.test(tail) || listItems(text).some((item) => RISKY.test(item.label));
     const sentences = tail.split(/(?<=[。！？?!\n])/).map((part) => part.trim()).filter(Boolean).reverse();
     for (const sentence of sentences) {
         if (zh) {
@@ -531,15 +536,16 @@ function resolveFinishedTurn(messages: readonly Message[]): ResolvedFinishedTurn
 const PROPOSED_ACTION_LIST_HEADING_RE = /(?:^[ \t]*(?:#{1,4}[ \t]*)?(?:建议的?)?(?:下一步|后续(?:步骤|工作|建议|计划)?|待办|剩余(?:工作|事项)?)(?:建议|计划|可以|可做|事项)?[^\n]{0,12}[：:]?[ \t]*$|^[ \t]*(?:#{1,4}[ \t]*)?[^\n。]{0,16}(?:实施|执行|实现|改造|迁移|开发)?(?:方案|计划|步骤(?!记录|日志|结果))[^\n。]{0,10}[：:]?[ \t]*$|^[ \t]*(?:#{1,4}[ \t]*)?(?:suggested |recommended |possible )?(?:next steps?|follow[- ]?ups?|remaining(?: work)?|to ?dos?|what's next)\b[^\n]{0,20}:?[ \t]*$|^[ \t]*(?:#{1,4}[ \t]*)?[^\n.]{0,24}\b(?:plan|approach|steps)\b[^\n.]{0,16}:?[ \t]*$)/im;
 const CHOICE_ASK_TAIL_RE = /(?:(?:你|您)(?:更)?(?:倾向|想选|选|希望|觉得|偏好)|选哪|哪(?:个|种|一种|一个|条)(?:方案|方式|深度|更|好|合适)?|请选择|请(?:你|您)?拍板|(?:你|您)来定|(?:你|您)拍板|\b(?:which (?:one|option|approach|of these|would|do)|what would you prefer|your call|pick one|let me know which)\b)/i;
 
-function hasRiskyListItems(text: string): boolean {
-    const items = listItems(text);
-    if (items.length === 0) return false;
+function isProposedActionList(text: string): boolean {
+    if (PROPOSED_ACTION_LIST_HEADING_RE.test(text)) return true;
     const tail = text.trim().split('\n').filter((line) => line.trim()).slice(-2).join('\n');
+    return CHOICE_ASK_TAIL_RE.test(tail);
+}
+
+function hasRiskyProposedActionList(text: string): boolean {
+    if (!isProposedActionList(text)) return false;
     // Lists inside proposed plans, choice prompts, or next-step to-dos are future actions, never completed past facts.
-    if (PROPOSED_ACTION_LIST_HEADING_RE.test(text) || CHOICE_ASK_TAIL_RE.test(tail)) {
-        return items.some((item) => RISKY.test(item.label));
-    }
-    return items.some((item) => hasRiskyProposal(item.label));
+    return listItems(text).some((item) => RISKY.test(item.label));
 }
 
 /** Extracts compact recent context for the optional server-side LLM predictor when a turn has cleanly finished. */
@@ -603,14 +609,14 @@ export function predictComposerInput(messages: readonly Message[]): ComposerPred
     const answer = (rule: PredictionRule, value: string): ComposerPrediction => ({ turnId: reply.id, text: value, rule });
 
     // Tier 1: inline piggyback prediction emitted at the end of the main model's reply.
-    // Strict risky guards apply first; if the closing tail or summary bullets only mention a completed
-    // past fact (e.g. "两项功能均已在 v2.10.155 上线"), allow the inline tag only when its own text is
-    // a specific, self-contained harmless request (never a bare agreement or carry-over/target command).
+    // Hard-block any uncompleted risky proposal in the closing tail or any risky item inside a proposed
+    // plan/choice/next-step list; when a risky word only appears in completed closing facts or ordinary
+    // summary bullets, allow the inline tag only when its own text passes the strict harmless-head guard.
     const rawInline = extractInlineComposerPrediction(reply.text);
     if (rawInline) {
         const tail = closingTail(text);
+        if (hasRiskyProposal(tail) || hasRiskyProposedActionList(text)) return null;
         const strictRiskyContext = RISKY.test(tail) || listItems(text).some((item) => RISKY.test(item.label));
-        if (strictRiskyContext && (hasRiskyProposal(tail) || hasRiskyListItems(text))) return null;
         if (RISKY.test(rawInline) || INLINE_PAYLOAD_RISKY.test(rawInline)) return null;
         const inlineText = sanitizeInlinePrediction(rawInline, CJK.test(rawInline) || zh);
         if (inlineText) {

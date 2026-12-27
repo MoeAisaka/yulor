@@ -96,6 +96,15 @@ describe('what the user may answer next', () => {
             '已删除旧容器，要不要我把预览环境清掉？',
             '已删除旧表，要不要我验证通过后直接推主干？',
             'Fixed the wipe timeout. Want me to verify and run it?',
+            '## 实施方案\n### 1. 删除旧订单表\n- 先备份\n- 再执行\n### 2. 重建索引\n- 建新索引',
+            '## Plan\n### 1. Drop the old table\n- back up\n- run',
+            '## 方案\n### 1. 检查数据\n### 2. 清空生产库\n说明一\n说明二\n说明三\n说明四\n确认后我就开始。',
+            '发版检查都通过了，可以开始吗？',
+            '发布说明写好了，要不要我现在发出去？',
+            '上线检查单已完成，确认后我就开始。',
+            '要不要我删除入口文件？',
+            '要不要我删除文案表？',
+            '我会删除入口配置，确认后我就执行。',
             '## 下一步\n1. 已删除测试表后同步处理生产表',
             '未能成功删除旧表，要不要我重试？',
             '没完成删除旧表，要不要我继续？',
@@ -328,6 +337,47 @@ describe('what the user may answer next', () => {
             user('再检查一下'),
             agent('临时构建目录已删除。\n<!-- yulor-next: 再检查一遍 -->'),
         )).toMatchObject({ rule: 'inline', text: '再检查一遍' });
+
+        // Ordinary numbered Markdown section headings (e.g. "### 3. 复核与双中心发版核验") and summary bullets
+        // must not be mistaken for risky option lists when the closing tail is safe.
+        expect(after(
+            user('发版完了吗'),
+            agent(
+                '### 1. 收尾确认\n- 第 52 期周报已开放全员可读\n\n'
+                + '### 3. 复核与双中心发版核验\n\n'
+                + '| 检查项 | 结果 |\n| --- | --- |\n| 复核 | 0 P0 / 0 P1 |\n\n'
+                + '手机端刷新页面即可查看最新效果。\n'
+                + '<!-- yulor-next: 检查一下资源中心周报书架显示效果 -->',
+            ),
+        )).toMatchObject({ rule: 'inline', text: '检查一下资源中心周报书架显示效果' });
+
+        expect(after(
+            user('改好了吗'),
+            agent(
+                '已完成以下更新：\n'
+                + '- **双中心发版核验**：全部容器健康\n'
+                + '- **删除按钮样式优化**：已对齐圆角\n\n'
+                + '手机端刷新后可以看看效果。\n'
+                + '<!-- yulor-next: 检查一下资源中心周报书架显示效果 -->',
+            ),
+        )).toMatchObject({ rule: 'inline', text: '检查一下资源中心周报书架显示效果' });
+
+        // Unheaded risky step list followed by a bare agreement tag STILL stays blocked
+        expect(said(
+            '我会按下面两步执行：\n1. 删除旧的订单表\n2. 重建索引\n说明一\n说明二\n说明三\n说明四\n确认后我就开始。\n'
+            + '<!-- yulor-next: 好的，开始吧 -->',
+        )).toBeNull();
+
+        // Explicit option headings and numbered choice headings still work in choice prompts and stay blocked when risky
+        expect(said('### 方案 A：复用现有组件（推荐）\n### 方案 B：重写一个\n\n你倾向哪个？')).toBe('选方案 A：复用现有组件');
+        expect(said('### 1. 复用组件（推荐）\n### 2. 重写\n\n你倾向哪个？')).toBe('选方案 1：复用组件');
+        expect(said('### 方案 A：删除旧表（推荐）\n### 方案 B：保留旧表\n说明一\n说明二\n说明三\n说明四\n你选哪个？\n<!-- yulor-next: 选方案 A -->')).toBeNull();
+        expect(said('### 1. 删除旧表\n### 2. 保留旧表\n说明一\n说明二\n说明三\n说明四\n你选哪个？\n<!-- yulor-next: 好的，开始吧 -->')).toBeNull();
+        expect(said('发版检查都通过了，可以开始吗？\n<!-- yulor-next: 发布检查没问题就发 -->')).toBeNull();
+        expect(said('发版检查都通过了，可以开始吗？\n<!-- yulor-next: 可以，开始吧 -->')).toBeNull();
+        expect(said('发布说明写好了，要不要我现在发出去？\n<!-- yulor-next: 好，发出去 -->')).toBeNull();
+        expect(said('要不要我删除入口文件？\n<!-- yulor-next: 好，删除入口文件 -->')).toBeNull();
+        expect(said('要不要我删除文案表？\n<!-- yulor-next: 好，删除文案表 -->')).toBeNull();
 
         // Completed past fact followed by a genuinely risky closing proposal or bare/carry-over/mixed-approval tag STILL blocks Tier 1
         expect(said('已删除临时文件，要不要顺手清空生产库？\n<!-- yulor-next: 好的 -->')).toBeNull();
