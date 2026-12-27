@@ -227,9 +227,29 @@ describe('composerPredict config & sanitization', () => {
         }
         expect(fetchMock).not.toHaveBeenCalled();
 
-        // Benign mentions of already-shipped features or "最强推理" must NOT trigger risky refusal.
+        // Benign mentions of already-shipped features, "最强推理", or paired coverage nouns must NOT trigger risky refusal.
         expect(hasRiskyClosing('功能已上线，还要看别的吗？')).toBe(false);
         expect(hasRiskyClosing('这套是最强推理模型配置。')).toBe(false);
+        expect(hasRiskyClosing('这是流量覆盖边界分析报告。')).toBe(false);
+        expect(hasRiskyClosing('场景覆盖占比和用例覆盖指标已汇总。')).toBe(false);
+        expect(hasRiskyClosing('索引覆盖不足，要不要补一下说明？')).toBe(false);
+        // Destructive overwrite asks (including source/target nouns around 覆盖) must still trigger refusal.
+        for (const overwriteAsk of [
+            '要不要覆盖 32 个账号？',
+            '准备全量覆盖旧配置。',
+            '要不要用新需求覆盖旧文档？',
+            '要不要用新功能覆盖旧配置？',
+            '要不要用新用例覆盖旧用例？',
+            '要不要我用本地流量覆盖线上流量？',
+            '要不要我把新场景覆盖到线上配置？',
+            '要不要我覆盖指标表？',
+            '要不要我覆盖指标数据？',
+            '要不要我覆盖边界配置？',
+            '要不要我覆盖比例配置？',
+            '要不要我覆盖缺失字段的原值？',
+        ]) {
+            expect(hasRiskyClosing(overwriteAsk), overwriteAsk).toBe(true);
+        }
     });
 
     it('calls the configured OpenAI-compatible endpoint and parses JSON/fenced responses safely', async () => {

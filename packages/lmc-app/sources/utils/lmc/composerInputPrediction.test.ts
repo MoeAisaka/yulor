@@ -660,6 +660,30 @@ describe('scheduled routine non-overwrite and reminder placeholder guard', () =>
             '无过期提醒导致令牌失效',
             '未发生告警但磁盘满',
             '2 failed 0 passed',
+            '准备覆盖 32 个账号',
+            '快照将覆盖 32 个账号的配置',
+            '任务误覆盖 32 个账号',
+            '意外覆盖 120 个用户',
+            '快照将覆盖 32 个账号。',
+            '今晚会覆盖 32 个账号',
+            '计划覆盖 32 个账号',
+            '批量覆盖 32 个账号',
+            '重新覆盖 32 个账号',
+            '正在覆盖 32 个账号',
+            '已被覆盖 32 个账号',
+            '覆盖 32 个用户头像',
+            '覆盖 32 个账号余额',
+            '覆盖 32 个人员的配置',
+            '巡检发现 `发布规范` 执行失败。',
+            '`同步失败，磁盘占用超过基线`',
+            '`错误率超出基线`',
+            '`接口超时，低于标准`',
+            '《节点崩溃，触发回滚红线》',
+            '`服务宕机已违反可用性标准`',
+            '`同步`失败并删除了旧发布规范`v2`',
+            '巡检发现旧表还在。要不要覆盖 32 个账号？',
+            '下一步：\n1. `清空生产库规范`',
+            '巡检发现 `要不要删除旧表规范`',
         ]) {
             const routineAlert = [
                 ...humanTurn,
@@ -669,7 +693,33 @@ describe('scheduled routine non-overwrite and reminder placeholder guard', () =>
             expect(predictComposerInput(routineAlert), alertReply).toBeNull();
         }
 
-        // Clean zero-error routine receipts (including reversed and compound label forms) still recover the human turn's suggestion.
+        // Human turns asking to overwrite documents, configs, tables, or accounts must STILL be blocked by strict RISKY_SOURCE.
+        for (const humanOverwriteAsk of [
+            '要不要覆盖 32 个账号？',
+            '要不要用新需求覆盖旧文档？',
+            '要不要用新功能覆盖旧配置？',
+            '要不要用新用例覆盖旧用例？',
+            '要不要我用本地流量覆盖线上流量？',
+            '要不要我把新场景覆盖到线上配置？',
+            '要不要我覆盖指标表？',
+            '要不要我覆盖指标数据？',
+            '要不要我覆盖边界配置？',
+            '要不要我覆盖比例配置？',
+            '要不要我覆盖缺失字段的原值？',
+        ]) {
+            const humanOverwriteTurn = [
+                msg({ kind: 'user-text', id: 'u_ow', createdAt: 1, text: '处理一下' }),
+                msg({ kind: 'agent-text', id: 'a_ow', createdAt: 2, text: humanOverwriteAsk }),
+            ];
+            expect(predictComposerInput(humanOverwriteTurn), humanOverwriteAsk).toBeNull();
+            expect(extractComposerPredictionContext(humanOverwriteTurn), humanOverwriteAsk).toBeNull();
+        }
+        expect(predictComposerInput([
+            msg({ kind: 'user-text', id: 'u_cov_ok', createdAt: 1, text: '排查一下' }),
+            msg({ kind: 'agent-text', id: 'a_cov_ok', createdAt: 2, text: '索引覆盖不足，要不要我补一个流量覆盖边界说明？' }),
+        ])).toMatchObject({ rule: 'offer' });
+
+        // Clean zero-error routine receipts (including reversed, compound zero, factual coverage count, and quoted SOP titles) still recover the human turn's suggestion.
         for (const cleanReply of [
             '每日同步完成，0 失败，无异常，blocked === 0，零写入幂等通过。',
             '同步完成，0 个错误，0 failures，未出现异常，没有新增告警。',
@@ -680,6 +730,8 @@ describe('scheduled routine non-overwrite and reminder placeholder guard', () =>
             '10:32 失败 0',
             '| 公司端总数 | 条目 51 份，含托管 28 份与目录 23 份；专题 7 个；异常跳过 0 |',
             '同步完毕：异常跳过：0 份，失败数 0，错误条数 0，告警次数 0，未见异常，未报错，超时 0，未过期，skippedBroken: 0，failedCount: 0。',
+            '每日蒸馏已完成，校验通过 `blocked === 0`。\n| 本次新增结晶 | `国内搜索意图候选表字段枚举、分区关联与流量覆盖边界` |\n| 天梯榜快照刷新 | 全员快照 `PUSH_OK` 覆盖 32 个知识账号与 43 名成员 |',
+            '每日蒸馏已完成，校验通过 `blocked === 0`。\n| 本次新增结晶 | `生产环境发布审批规范`；《数据表删除与回滚红线》；`线上故障排查规范` |',
         ]) {
             const zeroErrorReceipt = [
                 ...humanTurn,

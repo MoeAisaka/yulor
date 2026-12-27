@@ -46,7 +46,7 @@ const BASE64_LINE_RE = /^[A-Za-z0-9+/=]{1,128}$/;
  * Agreeing to destructive, irreversible, or production-release actions takes a sentence of one's own,
  * never one key. Benign phrases (覆盖率 / 测试覆盖, 最强推理, already-shipped 已上线) are excluded.
  */
-const RISKY_SOURCE = String.raw`删除|删掉|删了|删库|清库|清空|清除|清理掉|(?<!测试|代码|分支|行|语句)覆盖(?!率|范围|度|面|情况)|(?<!最)强(?:制)?推(?:送)?(?!理)|合并到\s*(?:main|master)\s*并推|回滚(?:生产|线上|正式|到上|版本)|格式化(?:一下)?磁盘|移除[^\n。]{0,12}(?:表|库|数据|文件|目录|容器|镜像|分支|配置|服务)|重置(?:生产|线上|正式|数据)?库|销毁|卸载|(?<!已|已经|刚)(?:上线|发版|发布(?:到|版本|上线|正式|生产)?)(?!前请|完成|完毕|成功|效果|状态)|部署[^\n。]{0,12}到(?:生产|正式|线上)|推(?:送|到)?(?:生产|正式|线上)|\b(?:delet(?:e|ing|ed)|drop(?:ping|ped)?|wip(?:e|ing|ed)|eras(?:e|ing|ed)|truncat(?:e|ing|ed)|overwrit(?:e|ing|ten)|purg(?:e|ing|ed)|destroy(?:ing|ed)?|uninstall(?:ing|ed)?|force[- ]push|git\s+push\s+(?:-f|--force)\b|git\s+reset\s+--hard\b|rm\s+-[a-z]*r[a-z]*\b|remove\s+[^\n.]{0,24}\b(?:tables?|db|database|files?|dirs?|directories|containers?|images?|data|records?)\b|reset\s+[^\n.]{0,20}\b(?:db|database)\b|roll\s*back\s+[^\n.]{0,20}\b(?:prod\w*|release|deployment|previous)\b|deploy\s+[^\n.]{0,20}\bto\s+prod\w*\b|publish\s+(?:the\s+)?release\b)\b`;
+const RISKY_SOURCE = String.raw`删除|删掉|删了|删库|清库|清空|清除|清理掉|(?<!测试|代码|分支|行|语句)覆盖(?!率|范围|度|面|情况|不足|(?<=(?:流量|场景|功能|需求|用例)覆盖)(?:边界|缺失|缺口|占比|比例|指标)(?!表|库|数据|配置|文件|字段|值|记录))|(?<!最)强(?:制)?推(?:送)?(?!理)|合并到\s*(?:main|master)\s*并推|回滚(?:生产|线上|正式|到上|版本)|格式化(?:一下)?磁盘|移除[^\n。]{0,12}(?:表|库|数据|文件|目录|容器|镜像|分支|配置|服务)|重置(?:生产|线上|正式|数据)?库|销毁|卸载|(?<!已|已经|刚)(?:上线|发版|发布(?:到|版本|上线|正式|生产)?)(?!前请|完成|完毕|成功|效果|状态)|部署[^\n。]{0,12}到(?:生产|正式|线上)|推(?:送|到)?(?:生产|正式|线上)|\b(?:delet(?:e|ing|ed)|drop(?:ping|ped)?|wip(?:e|ing|ed)|eras(?:e|ing|ed)|truncat(?:e|ing|ed)|overwrit(?:e|ing|ten)|purg(?:e|ing|ed)|destroy(?:ing|ed)?|uninstall(?:ing|ed)?|force[- ]push|git\s+push\s+(?:-f|--force)\b|git\s+reset\s+--hard\b|rm\s+-[a-z]*r[a-z]*\b|remove\s+[^\n.]{0,24}\b(?:tables?|db|database|files?|dirs?|directories|containers?|images?|data|records?)\b|reset\s+[^\n.]{0,20}\b(?:db|database)\b|roll\s*back\s+[^\n.]{0,20}\b(?:prod\w*|release|deployment|previous)\b|deploy\s+[^\n.]{0,20}\bto\s+prod\w*\b|publish\s+(?:the\s+)?release\b)\b`;
 const RISKY = new RegExp(RISKY_SOURCE, 'i');
 
 const INLINE_PAYLOAD_RISKY = /(?:合并到|推送到?|部署(?:上去|到|吧|$)|发布(?:到|版本|吧|$)|(?<!已|已经|刚)上线(?!效果|状态)|发版|付款|支付|转账|扣款|发给(?:客户|外部|全员|所有人)|群发|\b(?:git\s+push|merge\s+(?:into|to)\s+\S+|deploy|publish|nuke|pay|wire\s+money|send\s+(?:it\s+)?to\s+(?:the\s+)?(?:client|customer|everyone|all))\b)/i;
@@ -581,6 +581,16 @@ function parseFinishedTurnAt(newestFirst: readonly Message[], startIdx: number):
     };
 }
 
+const ROUTINE_QUOTED_DOC_TITLE_RE = /(?:(?<![^\s|；;、，,。：:（(])`(?:(?!超出|超过|低于|高于|违反|触发|已|被)[^`\n。！？?!，,：:；;]){2,72}?(?:规范|红线|标准|口径|边界|手册|准则|策略|原则|基线|SOP)`|《(?:(?!超出|超过|低于|高于|违反|触发|已|被)[^》\n。！？?!，,：:；;]){2,72}?(?:规范|红线|标准|口径|边界|手册|准则|策略|原则|基线|SOP)》)/g;
+const ROUTINE_COVERAGE_COUNT_RE = /(?<![误将会要拟备划算可能被量新接始行制地以去再在外想][ \t]{0,2})覆盖[ \t]{0,2}(?:了[ \t]{0,2})?\d{1,6}[ \t]{0,2}(?:个|名|位|套|类|种)?[ \t]{0,2}(?:知识)?(?:账号|成员|用户|人员|人|部门|团队|场景|用例|语种|语言|人群|流量|类目)(?=[ \t]*(?:[，,。；;、|)）\n]|[与和及][ \t]*\d|$))/g;
+
+function sanitizeRoutineReceiptForCheck(rawStripped: string): string {
+    const withoutDocTitles = rawStripped.replace(ROUTINE_QUOTED_DOC_TITLE_RE, (match) => (
+        CLAUSE_PROPOSAL_OR_QUESTION_RE.test(match) ? match : ' '
+    ));
+    return plain(stripPemLinear(withoutDocTitles)).replace(ROUTINE_COVERAGE_COUNT_RE, ' ');
+}
+
 /**
  * Inspects a completed routine turn to decide whether it requires user attention (so we must NOT
  * skip past it to an older human turn). Returns:
@@ -596,19 +606,30 @@ function classifyRoutineTurn(turn: ParsedFinishedTurn): 'block' | 'keep' | 'quie
         const raw = turn.replies[i];
         const stripped = stripInlineComposerPrediction(raw);
         const text = plain(stripPemLinear(stripped));
-        const hasRisk = hasRiskyClosing(text) || listItems(text).some((item) => RISKY.test(item.label));
-        if (hasRisk) {
-            // An earlier interleaved reply carrying a destructive/release ask must block all suggestions
-            // even if the newest message in the segment is a benign "sync ok" line.
-            if (i > 0) return 'block';
+        const hasRiskyList = listItems(text).some((item) => RISKY.test(item.label));
+        if (i > 0) {
+            if (hasRiskyClosing(text) || hasRiskyList) return 'block';
+            if (keep) continue;
+            if (
+                extractInlineComposerPrediction(raw)
+                || CLAUSE_PROPOSAL_OR_QUESTION_RE.test(closingTail(text))
+                || ROUTINE_ALERT_OR_FINDING_RE.test(text.replace(ROUTINE_CLEAN_ZERO_RE, ' '))
+            ) {
+                keep = true;
+            }
+            continue;
+        }
+        const hasProposalOrTag = Boolean(extractInlineComposerPrediction(raw))
+            || CLAUSE_PROPOSAL_OR_QUESTION_RE.test(closingTail(text));
+        const receiptText = hasProposalOrTag ? text : sanitizeRoutineReceiptForCheck(stripped);
+        if (hasRiskyList || hasRiskyClosing(receiptText)) {
             keep = true;
             continue;
         }
         if (keep) continue;
         if (
-            extractInlineComposerPrediction(raw)
-            || CLAUSE_PROPOSAL_OR_QUESTION_RE.test(closingTail(text))
-            || ROUTINE_ALERT_OR_FINDING_RE.test(text.replace(ROUTINE_CLEAN_ZERO_RE, ' '))
+            hasProposalOrTag
+            || ROUTINE_ALERT_OR_FINDING_RE.test(receiptText.replace(ROUTINE_CLEAN_ZERO_RE, ' '))
         ) {
             keep = true;
         }
