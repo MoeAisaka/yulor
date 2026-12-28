@@ -7,6 +7,7 @@
 import { extractInlineComposerPrediction, stripInlineComposerPrediction } from 'lmc-wire';
 import type { SessionState } from '@/sync/sessionState';
 import type { Message, ToolCallMessage } from '@/sync/typesMessage';
+import { resolvePatrolWakeup } from './patrolWakeup';
 
 export type PredictionRule =
     | 'inline'
@@ -498,19 +499,11 @@ function unverifiedDeployPrompt(text: string, replyZh: boolean, zh: boolean): st
 
 const MAX_SKIPPED_ROUTINE_TURNS = 10;
 const MAX_ROUTINE_REPLIES_INSPECTED = 8;
-const ROUTINE_DISPLAY_HEADER_RE = /^\[(?:定时巡检|Scheduled Routine)\s*·\s*[^\]]+\]/;
-const ROUTINE_MAIL_HEADER_RE = /^\[scheduled routine\s*·\s*[^\]]+\]/;
 const ROUTINE_CLEAN_ZERO_RE = /(?:(?<![\d.])(?:0|零)[ \t]*(?:(?:个|项|条|处|次|份|件|笔|行|台|组|起)[ \t]*)?(?:失败|报错|异常|错误|告警|故障|阻断|超时|过期|中断|blocked)(?:跳过|数|量|数量|总数|计数|条数|项数|个数|次数|条目|记录)?|(?:失败|报错|异常|错误|告警|故障|阻断)(?:数|量|数量|总数|计数|条数|项数|个数|次数|条目|记录|项|条|个|次|处|份|件)?[ \t]*(?:(?:===|=|:|：)[ \t]*)?0(?![\d./])(?=[ \t]*(?:(?:个|项|条|处|次|份|件|笔|行|台|组|起)[ \t]*)?(?:[，,。；;、|)）\n]|$))|(?<![\d０-９一二两三四五六七八九十百千多几][ \t]{0,3}(?:(?:个|项|条|处|次|份|件|笔|行|台|组|起)[ \t]{0,3})?(?:严重|新增|新)?)(?:(?:失败|报错|异常|错误|告警|故障|阻断|超时|过期|中断)跳过|(?:超时|过期|中断)(?:数|量|数量|总数|计数|条数|项数|个数|次数|条目|记录|项|条|个|次|处|份|件)?)[ \t]*(?:(?:===|=|:|：)[ \t]*)?0(?![\d./])(?=[ \t]*(?:(?:个|项|条|处|次|份|件|笔|行|台|组|起)[ \t]*)?(?:[，,。；;、|)）\n]|$))|(?:无|未发现|未出现|没有新增|没有|并未|暂未|零)[ \t]*(?:发现|出现|新增)?(?:任何)?(?:异常|报错|错误|失败|告警|故障|根因|问题)(?:跳过|记录|条目)?|(?:无|未见|未发现|未出现|未发生|未触发|没有新增|没有|并未|暂未|零)[ \t]*(?:发现|出现|新增|发生|触发)?(?:任何)?(?:失败|报错|异常|错误|告警|故障|阻断|超时|过期|中断)(?:跳过|记录|条目)?(?=[ \t]*(?:[，,。；;、|)）\n且并和与及或]|$))|未(?:报错|失败|超时|过期|中断|异常)(?=[ \t]*(?:[，,。；;、|)）\n且并和与及或]|$))|\b(?:0|zero|no)[ \t]+(?:failed|failures?|errors?|exceptions?|alerts?|incidents?|issues?|problems?|timeouts?|broken)\b|\b(?:blocked|failed|failures?|errors?|exceptions?|alerts?|incidents?|timeouts?|skipped[_ -]?broken|failed[_ -]?count|errors?[_ -]?count|alerts?[_ -]?count|exception[_ -]?count)[ \t]*(?:(?:===|=|:)[ \t]*)?0(?![\d./])(?=[ \t]*(?:[，,。.;；、|)）\n]|$)))/gi;
 const ROUTINE_ALERT_OR_FINDING_RE = /(?:根因|根本原因|原因是|问题出在|失败|报错|错误|异常|告警|中断|超时|未启动|故障|崩溃|宕机|不可用|不可达|挂了|拒绝|过期|尽快处理|\b(?:root cause|caused by|failed|failures?|errors?|exceptions?|alerts?|incidents?|unhealthy|crashed|timeout|timed out|down|unavailable|refused)\b)/i;
 
 function isRoutineUserMessage(message: Extract<Message, { kind: 'user-text' }>): boolean {
-    if (typeof message.meta?.routineId === 'string' && message.meta.routineId.trim().length > 0) {
-        return true;
-    }
-    const display = (message.displayText ?? message.meta?.displayText ?? '').trimStart();
-    if (display && ROUTINE_DISPLAY_HEADER_RE.test(display)) return true;
-    const raw = message.text.trimStart();
-    return Boolean(raw && ROUTINE_MAIL_HEADER_RE.test(raw));
+    return resolvePatrolWakeup(message)?.kind === 'routine';
 }
 
 interface ResolvedFinishedTurn {
@@ -638,9 +631,25 @@ function classifyRoutineTurn(turn: ParsedFinishedTurn): 'block' | 'keep' | 'quie
     return turn.repliesTruncated ? 'block' : 'quiet';
 }
 
+function isNewestFirst(messages: readonly Message[]): boolean {
+    let firstSeq: number | undefined;
+    let lastSeq: number | undefined;
+    for (let i = 0; i < messages.length; i += 1) {
+        const seq = messages[i].serverSeq;
+        if (seq !== undefined) {
+            if (firstSeq === undefined) firstSeq = seq;
+            lastSeq = seq;
+        }
+    }
+    if (firstSeq !== undefined && lastSeq !== undefined && firstSeq !== lastSeq) {
+        return firstSeq > lastSeq;
+    }
+    return messages[0].createdAt >= messages[messages.length - 1].createdAt;
+}
+
 function resolveFinishedTurn(messages: readonly Message[]): ResolvedFinishedTurn | null {
     if (messages.length === 0) return null;
-    const newestFirst = messages[0].createdAt >= messages[messages.length - 1].createdAt ? messages : [...messages].reverse();
+    const newestFirst = isNewestFirst(messages) ? messages : [...messages].reverse();
     const latest = parseFinishedTurnAt(newestFirst, 0);
     if (!latest) return null;
     if (!latest.isRoutine) return latest;

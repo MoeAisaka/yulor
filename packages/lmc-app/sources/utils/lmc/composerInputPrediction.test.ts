@@ -776,4 +776,81 @@ describe('scheduled routine non-overwrite and reminder placeholder guard', () =>
         ];
         expect(predictComposerInput(overflowingFailedRoutine)).toMatchObject({ turnId: 'rf_9', rule: 'failed-tests' });
     });
+
+    it('uses serverSeq ahead of createdAt when deciding newest-first order across device clock skew', () => {
+        // Newer serverSeq (20) arrived with an earlier local clock timestamp (1000) than older serverSeq (10, createdAt 5000).
+        const skewedNewestFirst = [
+            msg({ kind: 'agent-text', id: 'a2', serverSeq: 20, createdAt: 1000, text: '新版已完成。\n<!-- yulor-next: 验证新版本效果 -->' }),
+            msg({ kind: 'user-text', id: 'u2', serverSeq: 19, createdAt: 900, text: '升级' }),
+            msg({ kind: 'agent-text', id: 'a1', serverSeq: 11, createdAt: 5100, text: '旧回复。\n<!-- yulor-next: 旧建议 -->' }),
+            msg({ kind: 'user-text', id: 'u1', serverSeq: 10, createdAt: 5000, text: '旧问题' }),
+        ];
+        expect(predictComposerInput(skewedNewestFirst)).toEqual({
+            turnId: 'a2',
+            text: '验证新版本效果',
+            rule: 'inline',
+        });
+        expect(predictComposerInput([...skewedNewestFirst].reverse())).toEqual({
+            turnId: 'a2',
+            text: '验证新版本效果',
+            rule: 'inline',
+        });
+
+        // Also handles mixed defined/undefined serverSeq at either end under clock skew.
+        const missingHeadSeq = [
+            msg({ kind: 'agent-text', id: 'a2', createdAt: 1000, text: '新版已完成。\n<!-- yulor-next: 验证新版本效果 -->' }),
+            msg({ kind: 'user-text', id: 'u2', serverSeq: 19, createdAt: 900, text: '升级' }),
+            msg({ kind: 'agent-text', id: 'a1', serverSeq: 11, createdAt: 5100, text: '旧回复。\n<!-- yulor-next: 旧建议 -->' }),
+            msg({ kind: 'user-text', id: 'u1', serverSeq: 10, createdAt: 5000, text: '旧问题' }),
+        ];
+        expect(predictComposerInput(missingHeadSeq)).toEqual({
+            turnId: 'a2',
+            text: '验证新版本效果',
+            rule: 'inline',
+        });
+        expect(predictComposerInput([...missingHeadSeq].reverse())).toEqual({
+            turnId: 'a2',
+            text: '验证新版本效果',
+            rule: 'inline',
+        });
+
+        // Untitled relayed routine "[scheduled routine]" is recognized consistently with resolvePatrolWakeup.
+        const untitledRelayed = [
+            msg({ kind: 'user-text', id: 'uh', createdAt: 1, text: '看下效果' }),
+            msg({ kind: 'agent-text', id: 'ah', createdAt: 2, text: '已完成。\n<!-- yulor-next: 继续优化样式 -->' }),
+            msg({ kind: 'user-text', id: 'ur', createdAt: 3, text: '[scheduled routine]\nThis scheduled routine was triggered on behalf of your user.\n\nrun check' }),
+            msg({ kind: 'agent-text', id: 'ar', createdAt: 4, text: '同步完成，零写入幂等通过。' }),
+        ];
+        expect(predictComposerInput(untitledRelayed)).toEqual({
+            turnId: 'ah',
+            text: '继续优化样式',
+            rule: 'inline',
+        });
+    });
+
+    it('survives 4 consecutive overnight routines through the web message window without dropping the human prediction', async () => {
+        const { mergeAndSelectMessageWindow, rebuildDerivedMessageWindow } = await import('@/sync/messageWindow');
+        let sources: any[] = [
+            { id: 'h1-u', localId: 'lh1', createdAt: 1, serverSeq: 1, isSidechain: false, role: 'user', content: { type: 'text', text: '旧任务' } },
+            { id: 'h1-a', localId: null, createdAt: 2, serverSeq: 2, isSidechain: false, role: 'agent', content: [{ type: 'text', text: '旧任务完成', uuid: 'h1-a', parentUUID: null }] },
+            { id: 'h1-r', localId: null, createdAt: 3, serverSeq: 3, isSidechain: false, role: 'event', content: { type: 'ready' } },
+            { id: 'h2-u', localId: 'lh2', createdAt: 4, serverSeq: 4, isSidechain: false, role: 'user', content: { type: 'text', text: '发完版了' } },
+            { id: 'h2-a', localId: null, createdAt: 5, serverSeq: 5, isSidechain: false, role: 'agent', content: [{ type: 'text', text: '双中心已更新。\n<!-- yulor-next: 帮我核验一下协作权限方案 -->', uuid: 'h2-a', parentUUID: null }] },
+            { id: 'h2-r', localId: null, createdAt: 6, serverSeq: 6, isSidechain: false, role: 'event', content: { type: 'ready' } },
+        ];
+        for (let i = 1; i <= 4; i++) {
+            const base = 10 + i * 10;
+            const incoming: any[] = [
+                { id: `rt${i}-u`, localId: `lrt${i}`, createdAt: base, serverSeq: base, isSidechain: false, role: 'user', content: { type: 'text', text: `巡检 ${i}` }, meta: { routineId: `rt_${i}`, displayText: `[定时巡检 · 巡检 ${i}] 巡检 ${i}`, sentFrom: 'web' } },
+                { id: `rt${i}-a`, localId: null, createdAt: base + 1, serverSeq: base + 1, isSidechain: false, role: 'agent', content: [{ type: 'text', text: `同步 ${i} 完成，0 失败，零写入幂等通过。`, uuid: `rt${i}-a`, parentUUID: null }] },
+                { id: `rt${i}-r`, localId: null, createdAt: base + 2, serverSeq: base + 2, isSidechain: false, role: 'event', content: { type: 'ready' } },
+            ];
+            sources = mergeAndSelectMessageWindow(sources, incoming, 'newest').messages;
+            const rebuilt = rebuildDerivedMessageWindow(sources, null);
+            expect(predictComposerInput(rebuilt.messages)).toMatchObject({
+                text: '帮我核验一下协作权限方案',
+                rule: 'inline',
+            });
+        }
+    });
 });

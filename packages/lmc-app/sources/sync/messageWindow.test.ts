@@ -138,6 +138,175 @@ describe('completed turn retention', () => {
         expect(result.evictedIds).toEqual(['q-a-user', 'rel-a', 'a-output', 'a-end']);
         expect(result.windowStartSeq).toBe(8);
     });
+
+    it('retains the preceding human turn across consecutive overnight routine turns up to the routine cap', () => {
+        const routine = (n: number, baseSeq: number, payload = `sync ${n} ok`): NormalizedMessage[] => [
+            {
+                ...user(`r${n}-u`, baseSeq, `run sync ${n}`),
+                meta: { routineId: `rt_${n}`, displayText: `[定时巡检 · 同步 ${n}] run sync ${n}`, sentFrom: 'web' },
+            },
+            agent(`r${n}-a`, baseSeq + 1, payload),
+            ready(`r${n}-end`, baseSeq + 2),
+        ];
+
+        const h1 = [user('h1', 1, 'earlier'), agent('h1-out', 2, 'done 1'), ready('h1-end', 3)];
+        const h2 = [user('h2', 4, 'main work'), agent('h2-out', 5, '已完成。\n<!-- yulor-next: 检查下一步方案 -->'), ready('h2-end', 6)];
+
+        // Stream 4 overnight routines after h2: h1 is evicted, h2 + r1..r4 stay resident.
+        let windowMsgs: NormalizedMessage[] = [...h1, ...h2];
+        for (let i = 1; i <= 4; i++) {
+            const r = routine(i, 10 + i * 10);
+            const res = mergeAndSelectMessageWindow(windowMsgs, r, 'newest');
+            windowMsgs = res.messages;
+        }
+        expect(windowMsgs.some(m => m.id === 'h1')).toBe(false);
+        expect(windowMsgs.some(m => m.id === 'h2-out')).toBe(true);
+        for (let i = 1; i <= 4; i++) {
+            expect(windowMsgs.some(m => m.id === `r${i}-a`)).toBe(true);
+        }
+
+        // Once the user replies and that human turn finishes, older routines and h2 are evicted cleanly.
+        const h3 = [user('h3', 90, 'next task'), agent('h3-out', 91, 'done 3'), ready('h3-end', 92)];
+        const afterHuman = mergeAndSelectMessageWindow(windowMsgs, h3, 'newest');
+        expect(afterHuman.messages.some(m => m.id === 'h2-out')).toBe(false);
+        expect(afterHuman.messages.some(m => m.id === 'r3-a')).toBe(false);
+        expect(afterHuman.messages.some(m => m.id === 'r4-a')).toBe(true);
+        expect(afterHuman.messages.some(m => m.id === 'h3-out')).toBe(true);
+    });
+
+    it('falls back to the default 2-turn window for routine-only sessions, >10 trailing routines, or oversized routines', () => {
+        const routine = (n: number, baseSeq: number, payload = `sync ${n} ok`): NormalizedMessage[] => [
+            {
+                ...user(`ro${n}-u`, baseSeq, `run ${n}`),
+                meta: { routineId: `rt_${n}`, sentFrom: 'web' },
+            },
+            agent(`ro${n}-a`, baseSeq + 1, payload),
+            ready(`ro${n}-end`, baseSeq + 2),
+        ];
+
+        // Pure routine-only session has no human anchor to preserve -> keeps only last 2 turns.
+        let routineOnly: NormalizedMessage[] = [];
+        for (let i = 1; i <= 4; i++) {
+            routineOnly = mergeAndSelectMessageWindow(routineOnly, routine(i, i * 10), 'newest').messages;
+        }
+        expect(routineOnly.map(m => m.id)).toEqual(['ro3-u', 'ro3-a', 'ro3-end', 'ro4-u', 'ro4-a', 'ro4-end']);
+
+        // 10 routines after a human turn still keep the human anchor; the 11th drops back to last 2.
+        const h = [user('h-anchor', 1, 'hi'), agent('h-anchor-out', 2, 'ok'), ready('h-anchor-end', 3)];
+        let tenRoutines: NormalizedMessage[] = [...h];
+        for (let i = 1; i <= 10; i++) {
+            tenRoutines = mergeAndSelectMessageWindow(tenRoutines, routine(i, 100 + i * 10), 'newest').messages;
+        }
+        expect(tenRoutines.some(m => m.id === 'h-anchor-out')).toBe(true);
+        const eleventh = mergeAndSelectMessageWindow(tenRoutines, routine(11, 300), 'newest');
+        expect(eleventh.messages.some(m => m.id === 'h-anchor-out')).toBe(false);
+        expect(eleventh.messages.map(m => m.id)).toEqual(['ro10-u', 'ro10-a', 'ro10-end', 'ro11-u', 'ro11-a', 'ro11-end']);
+
+        // Oversized routine (>2 MB) stops bridging so heap stays bounded.
+        const huge = 'x'.repeat(1_200_000); // ~2.4 MB in UTF-16 estimate
+        const withHuge = mergeAndSelectMessageWindow(
+            [...h, ...routine(1, 20, huge), ...routine(2, 30)],
+            routine(3, 40),
+            'newest',
+        );
+        expect(withHuge.messages.some(m => m.id === 'h-anchor-out')).toBe(false);
+        expect(withHuge.messages.some(m => m.id === 'ro1-a')).toBe(false);
+        expect(withHuge.messages.some(m => m.id === 'ro2-a')).toBe(true);
+        expect(withHuge.messages.some(m => m.id === 'ro3-a')).toBe(true);
+    });
+
+    it('classifies queued routines and human prompts quoting routine headers accurately', () => {
+        const h1 = [user('h1', 1, 'old'), agent('h1-out', 2, 'old out'), ready('h1-end', 3)];
+        // Human message quoting a routine header from web must NOT be treated as a routine turn.
+        const humanQuote = [
+            { ...user('hq', 4, '[定时巡检 · 早报] 为什么没跑？'), meta: { sentFrom: 'web' } },
+            agent('hq-out', 5, '排查完了。\n<!-- yulor-next: 补一个告警重试 -->'),
+            ready('hq-end', 6),
+        ];
+        // Routine queued during hq, released in r1, followed by r2.
+        const queuedRoutinePrompt: NormalizedMessage = {
+            ...user('qr1-u', 5, 'sync 1'),
+            localId: 'qr1',
+            serverSeq: 5.5,
+            meta: { routineId: 'rt_q1', queueKey: 'qr1', sentFrom: 'web' },
+        };
+        const r1: NormalizedMessage[] = [
+            { id: 'rel-qr1', localId: null, createdAt: 7, serverSeq: 7, role: 'event', isSidechain: false, content: { type: 'queue-released', keys: ['qr1'] } },
+            agent('r1-a', 8, 'sync 1 ok'),
+            ready('r1-end', 9),
+        ];
+        const r2: NormalizedMessage[] = [
+            { ...user('r2-u', 10, 'sync 2'), meta: { routineId: 'rt_2', sentFrom: 'web' } },
+            agent('r2-a', 11, 'sync 2 ok'),
+            ready('r2-end', 12),
+        ];
+
+        const afterR1 = mergeAndSelectMessageWindow([...h1, ...humanQuote, queuedRoutinePrompt], r1, 'newest');
+        const afterR2 = mergeAndSelectMessageWindow(afterR1.messages, r2, 'newest');
+        expect(afterR2.messages.some(m => m.id === 'h1')).toBe(false);
+        expect(afterR2.messages.some(m => m.id === 'hq-out')).toBe(true);
+        expect(afterR2.messages.some(m => m.id === 'r1-a')).toBe(true);
+        expect(afterR2.messages.some(m => m.id === 'r2-a')).toBe(true);
+    });
+
+    it('bridges self-woken promptless turns mixed with routines while keeping oversized self-wakeups bounded', () => {
+        const routine = (n: number, baseSeq: number): NormalizedMessage[] => [
+            { ...user(`mr${n}-u`, baseSeq, `sync ${n}`), meta: { routineId: `rt_m${n}`, sentFrom: 'web' } },
+            agent(`mr${n}-a`, baseSeq + 1, `sync ${n} ok`),
+            ready(`mr${n}-end`, baseSeq + 2),
+        ];
+        const wakeup = (id: string, baseSeq: number, payload = 'wakeup ok'): NormalizedMessage[] => [
+            agent(`${id}-a`, baseSeq, payload),
+            ready(`${id}-end`, baseSeq + 1),
+        ];
+        const h1 = [user('mh1', 1, 'earlier'), agent('mh1-out', 2, 'done 1'), ready('mh1-end', 3)];
+        const h2 = [user('mh2', 4, 'main'), agent('mh2-out', 5, 'done 2'), ready('mh2-end', 6)];
+
+        // h1 h2 r1 w1 r2 r3 -> keeps h2 r1 w1 r2 r3, evicts h1
+        let seqA: NormalizedMessage[] = [...h1, ...h2];
+        for (const chunk of [routine(1, 10), wakeup('w1', 20), routine(2, 30), routine(3, 40)]) {
+            seqA = mergeAndSelectMessageWindow(seqA, chunk, 'newest').messages;
+        }
+        expect(seqA.some(m => m.id === 'mh1')).toBe(false);
+        expect(seqA.some(m => m.id === 'mh2-out')).toBe(true);
+        expect(seqA.some(m => m.id === 'w1-a')).toBe(true);
+
+        // h1 h2 r1 r2 w1 r3 r4 -> keeps h2 through r4
+        let seqB: NormalizedMessage[] = [...h1, ...h2];
+        for (const chunk of [routine(1, 10), routine(2, 20), wakeup('w2', 30), routine(3, 40), routine(4, 50)]) {
+            seqB = mergeAndSelectMessageWindow(seqB, chunk, 'newest').messages;
+        }
+        expect(seqB.some(m => m.id === 'mh2-out')).toBe(true);
+        expect(seqB.some(m => m.id === 'w2-a')).toBe(true);
+
+        // h1 h2 r1 r2 w1 -> keeps h2 r1 r2 w1
+        let seqC: NormalizedMessage[] = [...h1, ...h2];
+        for (const chunk of [routine(1, 10), routine(2, 20), wakeup('w3', 30)]) {
+            seqC = mergeAndSelectMessageWindow(seqC, chunk, 'newest').messages;
+        }
+        expect(seqC.some(m => m.id === 'mh2-out')).toBe(true);
+        expect(seqC.some(m => m.id === 'w3-a')).toBe(true);
+
+        // Oversized (>2 MB) self-woken turn stops bridging and is evicted
+        const hugeWakeup = wakeup('w-huge', 20, 'x'.repeat(1_200_000));
+        const afterHuge = mergeAndSelectMessageWindow(
+            [...h1, ...h2, ...hugeWakeup, ...routine(2, 30)],
+            routine(3, 40),
+            'newest',
+        );
+        expect(afterHuge.messages.some(m => m.id === 'mh2-out')).toBe(false);
+        expect(afterHuge.messages.some(m => m.id === 'w-huge-a')).toBe(false);
+        expect(afterHuge.messages.some(m => m.id === 'mr2-a')).toBe(true);
+        expect(afterHuge.messages.some(m => m.id === 'mr3-a')).toBe(true);
+
+        // Truncated human head (no user prompt at index 0) followed by 3 routines still stays anchored
+        const truncatedHead = [agent('head-a', 1, 'truncated reply'), ready('head-end', 2)];
+        let seqTrunc: NormalizedMessage[] = [...truncatedHead];
+        for (const chunk of [routine(1, 10), routine(2, 20), routine(3, 30)]) {
+            seqTrunc = mergeAndSelectMessageWindow(seqTrunc, chunk, 'newest').messages;
+        }
+        expect(seqTrunc.some(m => m.id === 'head-a')).toBe(true);
+    });
 });
 
 describe('derivedMessagesEqual', () => {

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.186 — 修复资源中心黑曜石展台「空格」放大阅读快捷键失效问题",
+  "latestTitle": "Yulor 2.10.187 — 网页端连续定时巡检与自唤醒回合保留上一轮人工锚点，彻底避免过夜后丢失输入框预测",
   "entries": [
+    {
+      "title": "Yulor 2.10.187 — 网页端连续定时巡检与自唤醒回合保留上一轮人工锚点，彻底避免过夜后丢失输入框预测",
+      "summary": "2026-12-28 · 前端消息窗口与输入框预测稳定性修复（零服务端与 Agent CLI 改动、零数据库迁移）：修复网页端与 PWA 消息窗口默认仅保留最近 2 个已完成回合时，夜间连续执行 2 条以上定时巡检或穿插引擎自唤醒回合后，将最近一轮人工对话逐出内存、导致次日输入框预测回溯落空的问题；`mergeAndSelectMessageWindow` 新增三态回合分类（人工 / 定时巡检 / 无提示自唤醒），在连续巡检与自唤醒回合不超过 10 轮且额外桥接体量不超过 2 MB 时自动保留紧邻的 1 轮人工锚点（纯巡检会话、超限或超大回合及用户新发言完成后立即回落至默认 2 轮，严控内存占用）；同时在 `composerInputPrediction.ts` 中统一复用 `resolvePatrolWakeup` 巡检识别（覆盖无标题中继巡检）并优先按 `serverSeq` 判定最新消息顺序，消除多端时钟偏差导致的倒序误判。",
+      "markdown": "- **网页端消息窗口保留过夜人工锚点（`lmc-app/sources/sync/{messageWindow.ts,messageWindow.test.ts}`）**：\n  - 在 `WEB_MESSAGE_WINDOW_POLICY` 新增 `maxTrailingRoutineTurns: 10`（与预测回溯上限对齐）与 `maxRoutineExtensionBytes: 2 MB` 额外桥接上限；将已完成回合按 `human / routine / promptless` 三态分类，并复用队列释放/撤回映射准确识别排队巡检与穿插的引擎自唤醒回合。\n  - 当默认保留的 2 个回合均为巡检或自唤醒时，向前回溯保留最近 1 轮人工锚点（含首屏截断头回合），确保多轮过夜巡检后上一轮人工回复与输入框建议持续留存；纯巡检会话、超出 10 轮或 2 MB 上限的超大回合以及用户发起新回合完成后均自动收敛回 2 轮窗口。\n- **输入框预测排序与巡检识别对齐（`lmc-app/sources/utils/lmc/{composerInputPrediction.ts,composerInputPrediction.test.ts}`）**：\n  - 新增 `isNewestFirst` 扫描首尾已定序消息的 `serverSeq`（缺失时平滑回退 `createdAt`），修复多设备时钟偏差或本地乐观消息混排时误将消息列表反转的问题。\n  - `isRoutineUserMessage` 统一复用 `resolvePatrolWakeup(...)?.kind === 'routine'`，与窗口分类及巡检折叠条保持单一口径，补齐无标题中继巡检识别。\n- **验证**：独立跨模型 Claude Opus 5.6 Code Review 闭环 P2/P3 边界、`lmc-app` `tsc --noEmit`、窗口与预测 6 套回归单测、连续 4 轮真实过夜巡检回放核验及纯 MIT 隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.186 — 修复资源中心黑曜石展台「空格」放大阅读快捷键失效问题",
       "summary": "2026-12-28 · 前端交互精准修复（零服务端与 Agent CLI 改动、零数据库迁移）：修复从侧边栏点击进入资源中心，或用鼠标点过上下切换箭头、视图标签、筛选菜单、收藏按钮后，浏览器焦点残留在非列表行按钮上导致按空格键无法触发「放大阅读」的问题；同时兼容中文输入法非组合态下的全角空格（`event.code === 'Space'`）与悬停展台画面时的空格直开，并继续完整保留键盘 `Tab` 聚焦（`:focus-visible`）按钮、多选勾选框、搜索输入框与悬浮快速问答对空格键的原生行为。",

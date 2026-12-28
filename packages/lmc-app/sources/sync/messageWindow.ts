@@ -3,9 +3,33 @@ import type { NormalizedMessage } from './typesRaw';
 import type { AgentState } from './storageTypes';
 import type { Message } from './typesMessage';
 import { createReducer, reducer, type ReducerState } from './reducer/reducer';
+import { resolvePatrolWakeup } from '@/utils/lmc/patrolWakeup';
 
 export type MessageWindowEdge = 'newest' | 'older';
-export const WEB_MESSAGE_WINDOW_POLICY = { completedTurnsToKeep: 2 } as const;
+export const WEB_MESSAGE_WINDOW_POLICY = {
+    completedTurnsToKeep: 2,
+    /** Keep up to this many consecutive trailing routine/self-woken turns so one preceding human anchor stays resident. */
+    maxTrailingRoutineTurns: 10,
+    /** Cap extra bytes retained beyond `completedTurnsToKeep` when bridging back to the human anchor (the default 2 turns and human anchor stay un-truncated). */
+    maxRoutineExtensionBytes: 2 * 1024 * 1024,
+} as const;
+
+function isRoutineNormalizedUser(message: NormalizedMessage): boolean {
+    if (message.role !== 'user') return false;
+    return resolvePatrolWakeup({
+        text: message.content.text,
+        displayText: message.meta?.displayText,
+        meta: message.meta,
+    })?.kind === 'routine';
+}
+
+function estimateSliceBytes(messages: readonly NormalizedMessage[], start: number, endInclusive: number): number {
+    let total = 0;
+    for (let i = start; i <= endInclusive; i++) {
+        total += estimateNormalizedMessageBytes(messages[i]);
+    }
+    return total;
+}
 
 export function estimateNormalizedMessageBytes(value: unknown): number {
     const seen = new Set<object>();
@@ -71,7 +95,112 @@ export function mergeAndSelectMessageWindow(
             hasContent = true;
         }
     }
-    const cutoff = newCompletion && completed.length > WEB_MESSAGE_WINDOW_POLICY.completedTurnsToKeep ? completed[completed.length - WEB_MESSAGE_WINDOW_POLICY.completedTurnsToKeep - 1] + 1 : 0;
+    // Build queue tracking once so both routine-turn classification and early-queued
+    // prompt retention share the exact same release/withdrawal view.
+    const withdrawnKeys = new Set<string>();
+    const firstReleaseIndex = new Map<string, number>();
+    const userByQueueKey = new Map<string, NormalizedMessage>();
+    let lastIdleUserIndex = -1;
+    if (newCompletion && completed.length > WEB_MESSAGE_WINDOW_POLICY.completedTurnsToKeep) {
+        for (let index = 0; index < merged.length; index++) {
+            const message = merged[index];
+            if (message.role === 'user') {
+                if (!message.meta?.queueKey && message.meta?.sentFrom) {
+                    lastIdleUserIndex = index;
+                }
+                if (!message.isSidechain) {
+                    if (message.meta?.queueKey) userByQueueKey.set(message.meta.queueKey, message);
+                    if (message.localId) userByQueueKey.set(message.localId, message);
+                    userByQueueKey.set(message.id, message);
+                }
+            }
+            if (message.isSidechain || message.role !== 'event') continue;
+            if (message.content.type === 'queue-withdrawn') {
+                withdrawnKeys.add(message.content.key);
+            } else if (message.content.type === 'queue-released') {
+                for (const key of message.content.keys) {
+                    if (!firstReleaseIndex.has(key)) firstReleaseIndex.set(key, index);
+                }
+            }
+        }
+    }
+
+    type CompletedTurnKind = 'human' | 'routine' | 'promptless';
+    const classifyCompletedTurn = (turnIndex: number): CompletedTurnKind => {
+        const start = turnIndex === 0 ? 0 : completed[turnIndex - 1] + 1;
+        const end = completed[turnIndex];
+        let userCount = 0;
+        for (let index = start; index <= end; index++) {
+            const message = merged[index];
+            if (message.isSidechain) continue;
+            if (message.role === 'user') {
+                const qk = message.meta?.queueKey;
+                if (qk) {
+                    if (withdrawnKeys.has(qk)) continue;
+                    const relIdx = firstReleaseIndex.get(qk);
+                    if (relIdx === undefined || relIdx < start || relIdx > end) continue;
+                }
+                if (!isRoutineNormalizedUser(message)) return 'human';
+                userCount += 1;
+            } else if (message.role === 'event' && message.content.type === 'queue-released') {
+                for (const key of message.content.keys) {
+                    if (withdrawnKeys.has(key)) continue;
+                    const releasedUser = userByQueueKey.get(key);
+                    if (!releasedUser || !isRoutineNormalizedUser(releasedUser)) return 'human';
+                    userCount += 1;
+                }
+            }
+        }
+        return userCount > 0 ? 'routine' : 'promptless';
+    };
+
+    let cutoff = 0;
+    if (newCompletion && completed.length > WEB_MESSAGE_WINDOW_POLICY.completedTurnsToKeep) {
+        let firstKeptTurn = completed.length - WEB_MESSAGE_WINDOW_POLICY.completedTurnsToKeep;
+        let allDefaultKeptBridgeable = true;
+        let sawRoutine = false;
+        for (let t = firstKeptTurn; t < completed.length; t++) {
+            const kind = classifyCompletedTurn(t);
+            if (kind === 'human') {
+                allDefaultKeptBridgeable = false;
+                break;
+            }
+            if (kind === 'routine') sawRoutine = true;
+        }
+        if (allDefaultKeptBridgeable) {
+            let candidate = firstKeptTurn - 1;
+            let bridgedCount = completed.length - firstKeptTurn;
+            let extraBridgedBytes = 0;
+            let foundAnchor = -1;
+            while (candidate >= 0) {
+                const kind = classifyCompletedTurn(candidate);
+                if (kind === 'human') {
+                    foundAnchor = candidate;
+                    break;
+                }
+                // A promptless head turn (turnIndex === 0) may simply be a truncated human turn
+                // whose prompt fell outside the initial page; keep it as the anchor when trailing
+                // routine turns follow it, while letting purely promptless histories evict normally.
+                if (kind === 'promptless' && candidate === 0) {
+                    if (sawRoutine) foundAnchor = 0;
+                    break;
+                }
+                if (bridgedCount >= WEB_MESSAGE_WINDOW_POLICY.maxTrailingRoutineTurns) break;
+                const turnStart = candidate === 0 ? 0 : completed[candidate - 1] + 1;
+                const turnBytes = estimateSliceBytes(merged, turnStart, completed[candidate]);
+                if (extraBridgedBytes + turnBytes > WEB_MESSAGE_WINDOW_POLICY.maxRoutineExtensionBytes) break;
+                extraBridgedBytes += turnBytes;
+                bridgedCount += 1;
+                if (kind === 'routine') sawRoutine = true;
+                candidate -= 1;
+            }
+            if (foundAnchor >= 0) {
+                firstKeptTurn = foundAnchor;
+            }
+        }
+        cutoff = firstKeptTurn > 0 ? completed[firstKeptTurn - 1] + 1 : 0;
+    }
+
     const contiguous = merged.slice(cutoff);
     let windowStartSeq: number | undefined;
     for (const message of contiguous) {
@@ -93,24 +222,6 @@ export function mergeAndSelectMessageWindow(
     // than the turn where `queue-released` actually consumes them. Keep any
     // pre-cutoff prompt/attachment whose first durable release sits inside the
     // retained window, or that is still waiting to be released.
-    const withdrawnKeys = new Set<string>();
-    const firstReleaseIndex = new Map<string, number>();
-    let lastIdleUserIndex = -1;
-    for (let index = 0; index < merged.length; index++) {
-        const message = merged[index];
-        if (message.role === 'user' && !message.meta?.queueKey && message.meta?.sentFrom) {
-            lastIdleUserIndex = index;
-        }
-        if (message.isSidechain || message.role !== 'event') continue;
-        if (message.content.type === 'queue-withdrawn') {
-            withdrawnKeys.add(message.content.key);
-        } else if (message.content.type === 'queue-released') {
-            for (const key of message.content.keys) {
-                if (!firstReleaseIndex.has(key)) firstReleaseIndex.set(key, index);
-            }
-        }
-    }
-
     const retainedEarly: NormalizedMessage[] = [];
     const evictedIds: string[] = [];
     for (let index = 0; index < cutoff; index++) {
