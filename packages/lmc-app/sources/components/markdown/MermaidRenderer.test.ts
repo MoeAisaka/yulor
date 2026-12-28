@@ -43,6 +43,7 @@ import {
 } from './mermaidQueue';
 import { MermaidRenderer } from './MermaidRenderer';
 import { MermaidPreviewModal } from './MermaidPreviewModal';
+import { sanitizeMermaidSvg } from './sanitizeMermaidSvg';
 
 type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void };
 function deferred<T>(): Deferred<T> {
@@ -371,5 +372,45 @@ describe('MermaidPreviewModal', () => {
         await act(async () => wheel.current!({ deltaY: -100, preventDefault: () => {}, stopPropagation: () => {} }));
         expect(zoom()).toBe('instant');
         await act(async () => tree.unmount());
+    });
+
+    it('strips event attributes on <style> tags in both DOM and non-DOM sanitization paths', () => {
+        // Non-DOM path
+        const raw = '<svg><style onload="alert(1)" onerror="alert(2)">.node rect { fill: #fff; }</style><rect/></svg>';
+        const regexClean = sanitizeMermaidSvg(raw);
+        expect(regexClean).not.toMatch(/onload|onerror/i);
+        expect(regexClean).toContain('.node rect');
+
+        // Simulated DOM template path
+        const attrs = new Map<string, string>([
+            ['onload', 'alert(1)'],
+            ['onerror', 'alert(2)'],
+            ['type', 'text/css'],
+        ]);
+        const styleEl = {
+            tagName: 'style',
+            textContent: '.node rect { fill: #fff; }',
+            removed: false,
+            remove() { this.removed = true; },
+            get attributes() {
+                return Array.from(attrs.entries()).map(([name, value]) => ({ name, value }));
+            },
+            removeAttribute(name: string) { attrs.delete(name); },
+            setAttribute(name: string, value: string) { attrs.set(name, value); },
+        };
+        const fakeTemplate = {
+            innerHTML: '',
+            content: { querySelectorAll: () => [styleEl] },
+        };
+        vi.stubGlobal('document', { createElement: () => fakeTemplate });
+        try {
+            sanitizeMermaidSvg(raw);
+            expect(styleEl.removed).toBe(false);
+            expect(attrs.has('onload')).toBe(false);
+            expect(attrs.has('onerror')).toBe(false);
+            expect(attrs.get('type')).toBe('text/css');
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });

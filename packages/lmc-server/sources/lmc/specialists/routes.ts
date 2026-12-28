@@ -709,6 +709,7 @@ export function registerSpecialistRoutes(
             }
             reply.header('Content-Type', asset.mimeType);
             reply.header('X-Content-Type-Options', 'nosniff');
+            reply.header('Content-Security-Policy', "sandbox; default-src 'none'");
             reply.header('Cache-Control', 'private, max-age=3600');
             return reply.send(asset.buffer);
         });

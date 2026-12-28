@@ -1008,7 +1008,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
     }, 25_000);
 
     it('exposes v1.4.1 non-intrusive capabilities, validates desktop_ui_action & browser_action, redacts secrets in audit logs, and compiles valid cross-platform background control handlers', async () => {
-        expect(YULOR_COMPANION_VERSION).toBe('1.10.0');
+        expect(YULOR_COMPANION_VERSION).toBe('1.10.1');
         const generated = buildYulorCompanionScript();
         // Verify PowerShell -LiteralPath is used for Windows file open (never cmd.exe /c start)
         expect(generated).toContain('Start-Process -LiteralPath $env:YULOR_OPEN_TARGET');
@@ -1196,10 +1196,16 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         symlinkSync(join(secretDir, 'top-secret.txt'), join(allowedDir, 'escape-link.txt'));
         writeFileSync(join(allowedDir, 'ok.txt'), 'INSIDE_ROOT_OK', 'utf8');
 
-        // Local fixture HTTP server with a 302 redirect to off-localhost metadata IP
+        // Local fixture HTTP server with a 302 redirect to off-localhost metadata IP and Companion own port
+        let companionPortRef = 0;
         const previewSrv = http.createServer((req, res) => {
             if (req.url === '/redirect-imds') {
                 res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data/' });
+                res.end();
+                return;
+            }
+            if (req.url === '/redirect-self') {
+                res.writeHead(302, { Location: `http://127.0.0.1:${companionPortRef}/health` });
                 res.end();
                 return;
             }
@@ -1211,6 +1217,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         const previewPort = (previewSrv.address() as any).port;
 
         const port = await getFreePort();
+        companionPortRef = port;
         const authToken = randomBytes(32).toString('hex');
         const scriptPath = join(compHome, 'yulor-companion.mjs');
         writeFileSync(scriptPath, buildYulorCompanionScript(), 'utf8');
@@ -1328,6 +1335,75 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         const redirectBody = await redirectRes.json() as any;
         expect(redirectBody.ok).toBe(false);
         expect(String(redirectBody.error)).toContain('redirect');
+
+        // 5. preview_inspect blocks targeting Companion's own port (direct & via redirect), embedded creds, and respects allowBrowser=false
+        const selfPortRes = await fetch(`http://127.0.0.1:${port}/rpc/preview/inspect`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ port, includeScreenshot: false }),
+        });
+        const selfPortBody = await selfPortRes.json() as any;
+        expect(selfPortBody.ok).toBe(false);
+        expect(selfPortBody.blocked).toBe(true);
+        expect(String(selfPortBody.error)).toContain('Companion listening port');
+
+        const selfRedirRes = await fetch(`http://127.0.0.1:${port}/rpc/preview/inspect`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ url: `http://127.0.0.1:${previewPort}/redirect-self`, includeScreenshot: false }),
+        });
+        const selfRedirBody = await selfRedirRes.json() as any;
+        expect(selfRedirBody.ok).toBe(false);
+        expect(selfRedirBody.blocked).toBe(true);
+
+        const credRes = await fetch(`http://127.0.0.1:${port}/rpc/preview/inspect`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ url: `http://alice:TOP_SECRET_PREVIEW_PASS@127.0.0.1:${previewPort}/`, includeScreenshot: false }),
+        });
+        const credBody = await credRes.json() as any;
+        expect(credBody.ok).toBe(false);
+        expect(credBody.blocked).toBe(true);
+        expect(JSON.stringify(credBody)).not.toContain('TOP_SECRET_PREVIEW_PASS');
+
+        // Disabling allowBrowser blocks explicit headless browser screenshots and skips implicit Chrome launch,
+        // while still permitting safe read-only HTTP localhost metadata inspection (zero regression for HTTP-only callers).
+        const disableBrowserRes = await fetch(`http://127.0.0.1:${port}/rpc/policy/update`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ allowBrowser: false }),
+        });
+        expect((await disableBrowserRes.json() as any).ok).toBe(true);
+
+        const explicitShotBlocked = await (await fetch(`http://127.0.0.1:${port}/rpc/preview/inspect`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ port: previewPort, includeScreenshot: true }),
+        })).json() as any;
+        expect(explicitShotBlocked.ok).toBe(false);
+        expect(explicitShotBlocked.blocked).toBe(true);
+        expect(String(explicitShotBlocked.error)).toContain('allowBrowser');
+
+        const implicitNoChrome = await (await fetch(`http://127.0.0.1:${port}/rpc/preview/inspect`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ port: previewPort }),
+        })).json() as any;
+        expect(implicitNoChrome.ok).toBe(true);
+        expect(implicitNoChrome.screenshotBase64).toBeUndefined();
+        expect(implicitNoChrome.browserSkippedReason).toBe('allowBrowser_disabled');
+        expect(implicitNoChrome.pageTitle).toBe('Local OK');
+
+        // Audit log captures /rpc/preview/inspect decisions and NEVER logs embedded credentials
+        const auditRes = await fetch(`http://127.0.0.1:${port}/rpc/audit/recent`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ limit: 20 }),
+        });
+        const auditBody = await auditRes.json() as any;
+        expect(auditBody.entries.some((e: any) => e.endpoint === '/rpc/preview/inspect' && e.decision === 'blocked')).toBe(true);
+        expect(JSON.stringify(auditBody)).not.toContain('TOP_SECRET_PREVIEW_PASS');
+        expect(JSON.stringify(auditBody)).not.toContain('alice:');
     }, 25_000);
 
     it('isolates multiple members sharing one personal PC: preserves port & legacy token, hot-joins without restart, isolates allowedRoots/audit/bg-jobs, and ref-counts uninstall', async () => {
@@ -1993,7 +2069,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.10.0');
+        expect(health.data?.version).toBe(YULOR_COMPANION_VERSION);
         expect(health.data?.capabilities).toContain('local_http_request');
 
         // 3. Allowed port GET + POST succeed
@@ -2430,7 +2506,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
         });
         expect(oldReject.ok).toBe(false);
         expect(oldReject.statusCode).toBe(409);
-        expect(oldReject.error).toContain('1.10.0');
+        expect(oldReject.error).toContain(YULOR_COMPANION_VERSION);
     }, 25_000);
 
     it('supports v1.8.0 Codex-parity capabilities: desktop_displays, desktop_ocr, desktop_smart_act zero-interference routing, browser launch guards, and showVisualOverlay policy', async () => {
@@ -2514,7 +2590,7 @@ describe('Yulor Companion zero-credential daemon & RPC client', () => {
             action: 'health',
         });
         expect(health.ok).toBe(true);
-        expect(health.data?.version).toBe('1.10.0');
+        expect(health.data?.version).toBe(YULOR_COMPANION_VERSION);
         expect((health.data?.policy as any)?.showVisualOverlay).toBe(true);
         const desktopAvailable = health.data?.desktopAvailable === true;
         const caps = (health.data?.capabilities ?? []) as string[];

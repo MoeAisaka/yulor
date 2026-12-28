@@ -10,6 +10,13 @@
 
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import {
+    executePinnedHttpRequest,
+    expandIpv6Words,
+    parseIpv4Octets,
+    type PinnedProbeHttpRequest,
+    type PinnedProbeHttpResponse,
+} from '../marketplace/probe';
 import type {
     ClientExecutiveHomeConfig,
     ClientExecutiveInfraServer,
@@ -128,41 +135,152 @@ function recordHourlyStability(
     return out;
 }
 
+const BLOCKED_PROBE_HOSTNAMES = new Set([
+    'localhost',
+    'metadata.google.internal',
+    'metadata.goog',
+    'metadata.azure.internal',
+]);
+
+function isBlockedIpv4Octets(octets: [number, number, number, number]): boolean {
+    const [a, b, c, d] = octets;
+    if (a === 0) return true; // 0.0.0.0/8
+    if (a === 127) return true; // loopback 127.0.0.0/8
+    if (a === 169 && b === 254) return true; // link-local / cloud IMDS 169.254.0.0/16
+    if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud IMDS
+    if (a === 192 && b === 0 && c === 0) return true; // IETF protocol assignments
+    if (a >= 224) return true; // multicast / reserved
+    return false;
+}
+
 /**
- * Checks whether an IP address is loopback, link-local / cloud metadata, unspecified, or multicast.
- * Standard RFC1918 intranet addresses (10/8, 172.16/12, 192.168/16) remain allowed for company
- * internal portals, while 127/8, ::1, 169.254/16, fe80::/10, and 0.0.0.0 are strictly blocked.
+ * Checks whether an IP address is loopback, link-local / cloud metadata, unspecified, or multicast
+ * across canonical IPv4 and fully expanded IPv6 forms (including IPv4-mapped, IPv4-compatible,
+ * SIIT, NAT64, 6to4, Teredo, and non-canonical zero-padded spellings).
+ * Standard RFC1918 intranet addresses (10/8, 172.16/12, 192.168/16) and Tailscale overlay IPs
+ * (except Alibaba Cloud IMDS 100.100.100.200) remain allowed for company internal portals.
  */
 export function isBlockedProbeIp(rawIp: string): boolean {
     const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
     if (!ip) return true;
-    const mappedV4 = ip.startsWith('::ffff:') ? ip.slice(7) : null;
-    const v4 = mappedV4 ?? (isIP(ip) === 4 ? ip : null);
+    const v4 = parseIpv4Octets(ip);
     if (v4) {
-        const parts = v4.split('.').map((n) => Number.parseInt(n, 10));
-        if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-        const [a, b, c, d] = parts;
-        if (a === 0) return true; // 0.0.0.0/8
-        if (a === 127) return true; // loopback 127.0.0.0/8
-        if (a === 169 && b === 254) return true; // link-local / cloud IMDS 169.254.0.0/16
-        if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud IMDS
-        if (a >= 224) return true; // multicast / reserved
-        return false;
+        return isBlockedIpv4Octets(v4);
     }
-    if (isIP(ip) === 6) {
-        if (ip === '::' || ip === '::1') return true;
-        if (ip === 'fd00:ec2::254') return true; // AWS IPv6 IMDS
-        if (ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) return true; // fe80::/10 link-local
-        if (ip.startsWith('ff')) return true; // multicast
-        return false;
+    const words = expandIpv6Words(ip);
+    if (!words) return true;
+
+    const allZero = words.every((w) => w === 0);
+    if (allZero) return true; // ::
+    const firstFiveZero = words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0;
+    const firstSixZero = firstFiveZero && words[5] === 0;
+    // ::1 loopback (any compressed or expanded spelling)
+    if (firstSixZero && words[6] === 0 && words[7] === 1) return true;
+    // IPv4-mapped ::ffff:a.b.c.d (e.g. 0:0:0:0:0:ffff:7f00:1)
+    if (firstFiveZero && words[5] === 0xffff) {
+        return isBlockedIpv4Octets([
+            (words[6] >> 8) & 0xff,
+            words[6] & 0xff,
+            (words[7] >> 8) & 0xff,
+            words[7] & 0xff,
+        ]);
     }
+    // IPv4-translated SIIT ::ffff:0:a.b.c.d
+    if (words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0xffff && words[5] === 0) {
+        return isBlockedIpv4Octets([
+            (words[6] >> 8) & 0xff,
+            words[6] & 0xff,
+            (words[7] >> 8) & 0xff,
+            words[7] & 0xff,
+        ]);
+    }
+    // Deprecated IPv4-compatible ::a.b.c.d
+    if (firstSixZero && (words[6] !== 0 || words[7] > 1)) {
+        return isBlockedIpv4Octets([
+            (words[6] >> 8) & 0xff,
+            words[6] & 0xff,
+            (words[7] >> 8) & 0xff,
+            words[7] & 0xff,
+        ]);
+    }
+    // NAT64 64:ff9b::/96 and 64:ff9b:1::/48 -> always block embedded targets
+    if (words[0] === 0x0064 && words[1] === 0xff9b) return true;
+    // 6to4 2002::/16 (embeds IPv4 in words[1..2])
+    if (words[0] === 0x2002) {
+        return isBlockedIpv4Octets([
+            (words[1] >> 8) & 0xff,
+            words[1] & 0xff,
+            (words[2] >> 8) & 0xff,
+            words[2] & 0xff,
+        ]);
+    }
+    // Teredo 2001:0000::/32
+    if (words[0] === 0x2001 && words[1] === 0x0000) return true;
+    // AWS IPv6 IMDS fd00:ec2::254 (any compressed or expanded spelling)
+    if (
+        words[0] === 0xfd00
+        && words[1] === 0x0ec2
+        && words[2] === 0
+        && words[3] === 0
+        && words[4] === 0
+        && words[5] === 0
+        && words[6] === 0
+        && words[7] === 0x0254
+    ) {
+        return true;
+    }
+    // Link-local fe80::/10
+    if ((words[0] & 0xffc0) === 0xfe80) return true;
+    // Multicast ff00::/8
+    if ((words[0] & 0xff00) === 0xff00) return true;
+    // Allow global unicast (2000::/3) and corporate ULA (fc00::/7, except AWS IMDS above)
+    if ((words[0] & 0xe000) === 0x2000 || (words[0] & 0xfe00) === 0xfc00) return false;
     return true;
+}
+
+async function resolveHostWithTimeout(
+    resolveHost: (hostname: string) => Promise<Array<{ address: string }>>,
+    hostname: string,
+    timeoutMs?: number,
+): Promise<Array<{ address: string }>> {
+    if (timeoutMs === undefined) {
+        return resolveHost(hostname);
+    }
+    const clamped = Math.max(1, timeoutMs);
+    return await new Promise<Array<{ address: string }>>((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            const err = new Error('DNS lookup timed out');
+            err.name = 'AbortError';
+            reject(err);
+        }, clamped);
+        resolveHost(hostname).then(
+            (records) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(records);
+            },
+            (err) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            },
+        );
+    });
 }
 
 export async function validateSafeProbeUrl(
     rawUrl: string,
     resolveHost: (hostname: string) => Promise<Array<{ address: string }>> = (h) => lookup(h, { all: true }),
-): Promise<{ ok: true; url: URL } | { ok: false; reason: string }> {
+    timeoutMs?: number,
+): Promise<
+    | { ok: true; url: URL; pinnedAddress: string; pinnedFamily: 4 | 6; pinnedTargets: Array<{ address: string; family: 4 | 6 }> }
+    | { ok: false; reason: string; timedOut?: boolean }
+> {
     let parsed: URL;
     try {
         parsed = new URL(rawUrl);
@@ -176,66 +294,132 @@ export async function validateSafeProbeUrl(
         return { ok: false, reason: '禁止在探测链接中携带凭据' };
     }
     const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-    if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.localdomain')) {
-        return { ok: false, reason: '禁止探测本机回环地址' };
+    if (
+        !host
+        || BLOCKED_PROBE_HOSTNAMES.has(host)
+        || host.endsWith('.localhost')
+        || host.endsWith('.localdomain')
+    ) {
+        return { ok: false, reason: '禁止探测本机回环或受限主机名' };
     }
-    if (isIP(host) !== 0) {
+    const ipVersion = isIP(host);
+    if (ipVersion === 4 || ipVersion === 6) {
         if (isBlockedProbeIp(host)) {
             return { ok: false, reason: '目标地址属于受限网段（回环/链路本地）' };
         }
-        return { ok: true, url: parsed };
+        return {
+            ok: true,
+            url: parsed,
+            pinnedAddress: host,
+            pinnedFamily: ipVersion,
+            pinnedTargets: [{ address: host, family: ipVersion }],
+        };
     }
     try {
-        const records = await resolveHost(host);
+        const records = await resolveHostWithTimeout(resolveHost, host, timeoutMs);
         if (!Array.isArray(records) || records.length === 0) {
             return { ok: false, reason: '域名解析失败' };
         }
+        const pinnedTargets: Array<{ address: string; family: 4 | 6 }> = [];
+        const seen = new Set<string>();
         for (const rec of records) {
             if (isBlockedProbeIp(rec.address)) {
                 return { ok: false, reason: '域名解析指向受限网段（回环/链路本地）' };
             }
+            const cleanAddr = rec.address.trim().replace(/^\[|\]$/g, '');
+            const family = isIP(cleanAddr);
+            if ((family === 4 || family === 6) && !seen.has(cleanAddr) && pinnedTargets.length < 6) {
+                seen.add(cleanAddr);
+                pinnedTargets.push({ address: cleanAddr, family });
+            }
         }
-        return { ok: true, url: parsed };
-    } catch {
+        if (pinnedTargets.length === 0) {
+            return { ok: false, reason: '域名解析失败' };
+        }
+        return {
+            ok: true,
+            url: parsed,
+            pinnedAddress: pinnedTargets[0].address,
+            pinnedFamily: pinnedTargets[0].family,
+            pinnedTargets,
+        };
+    } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+            return { ok: false, reason: '连接超时', timedOut: true };
+        }
         return { ok: false, reason: '域名解析失败' };
     }
 }
 
-async function fetchSingleAttempt(url: string, method: 'HEAD' | 'GET', signal: AbortSignal): Promise<Response> {
-    const res = await fetch(url, {
-        method,
-        redirect: 'manual',
-        signal,
-    });
-    // Cancel response body immediately so large pages are never buffered in memory.
-    try {
-        await res.body?.cancel();
-    } catch {
-        // Ignore cancel errors.
+async function requestWithTargetFallback(
+    url: URL,
+    targets: ReadonlyArray<{ address: string; family: 4 | 6 }>,
+    method: 'HEAD' | 'GET',
+    deadline: number,
+    requestImpl: (req: PinnedProbeHttpRequest) => Promise<PinnedProbeHttpResponse>,
+): Promise<{ res: PinnedProbeHttpResponse; target: { address: string; family: 4 | 6 } }> {
+    let lastError: unknown;
+    for (let i = 0; i < targets.length; i += 1) {
+        const target = targets[i];
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+            const err = new Error('Probe timed out');
+            err.name = 'AbortError';
+            throw err;
+        }
+        // Divide remaining budget conservatively across fallback addresses so a single stalled family
+        // doesn't starve the remaining validated target(s).
+        const perAttemptTimeout = targets.length - i > 1
+            ? Math.max(250, Math.floor(remaining / (targets.length - i)))
+            : remaining;
+        try {
+            const res = await requestImpl({
+                url,
+                pinnedAddress: target.address,
+                pinnedFamily: target.family,
+                method,
+                headers: {},
+                timeoutMs: Math.min(remaining, perAttemptTimeout),
+                maxBytes: 0,
+                readBody: false,
+            });
+            return { res, target };
+        } catch (err) {
+            lastError = err;
+        }
     }
-    return res;
+    throw lastError ?? new Error('Probe failed');
 }
 
 export async function probeUrlSafe(
     initialUrl: string,
     timeoutMs: number,
     resolveHost?: (hostname: string) => Promise<Array<{ address: string }>>,
+    requestImpl: (req: PinnedProbeHttpRequest) => Promise<PinnedProbeHttpResponse> = executePinnedHttpRequest,
 ): Promise<ProbeCacheEntry> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const deadline = Date.now() + Math.max(250, timeoutMs);
     try {
         let currentUrl = initialUrl;
         for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-            const check = await validateSafeProbeUrl(currentUrl, resolveHost);
+            const remainingForDns = deadline - Date.now();
+            if (remainingForDns <= 0) {
+                return { ok: false, checkedAt: Date.now(), detail: '连接超时' };
+            }
+            const check = await validateSafeProbeUrl(currentUrl, resolveHost, remainingForDns);
             if (!check.ok) {
                 return { ok: false, checkedAt: Date.now(), detail: check.reason };
             }
-            let res = await fetchSingleAttempt(check.url.toString(), 'HEAD', controller.signal);
+            const headAttempt = await requestWithTargetFallback(check.url, check.pinnedTargets, 'HEAD', deadline, requestImpl);
+            let res = headAttempt.res;
             if (res.status === 403 || res.status === 404 || res.status === 405 || res.status === 501) {
-                res = await fetchSingleAttempt(check.url.toString(), 'GET', controller.signal);
+                const orderedTargets = [
+                    headAttempt.target,
+                    ...check.pinnedTargets.filter((t) => t.address !== headAttempt.target.address),
+                ];
+                res = (await requestWithTargetFallback(check.url, orderedTargets, 'GET', deadline, requestImpl)).res;
             }
             if (res.status >= 300 && res.status < 400) {
-                const loc = res.headers.get('location');
+                const loc = res.headers['location'];
                 if (!loc) {
                     return { ok: true, checkedAt: Date.now() };
                 }
@@ -255,10 +439,10 @@ export async function probeUrlSafe(
         }
         return { ok: false, checkedAt: Date.now(), detail: '重定向次数过多' };
     } catch (err) {
-        const detail = err instanceof Error && err.name === 'AbortError' ? '连接超时' : '无法访问';
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        const isTimeout = (err instanceof Error && err.name === 'AbortError') || msg.includes('timeout') || msg.includes('timed out');
+        const detail = isTimeout ? '连接超时' : '无法访问';
         return { ok: false, checkedAt: Date.now(), detail };
-    } finally {
-        clearTimeout(timer);
     }
 }
 
@@ -408,7 +592,7 @@ export async function checkExecutiveCoreResourcesAndAlert(
                 });
                 continue;
             }
-            if (deps.probeExternalLinks !== false && entry.kind === 'link' && entry.url && /^https?:\/\//i.test(entry.url)) {
+            if (deps.probeExternalLinks !== false && !entry.pendingReview && entry.kind === 'link' && entry.url && /^https?:\/\//i.test(entry.url)) {
                 const probe = await probeUrlCached(
                     entry.url,
                     linkProbeCache,

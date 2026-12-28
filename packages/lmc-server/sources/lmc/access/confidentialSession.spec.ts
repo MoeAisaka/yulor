@@ -20,6 +20,7 @@ import {
     checkExecutiveCoreResourcesAndAlert,
     hydrateExecutiveHomeConfig,
     isBlockedProbeIp,
+    probeUrlSafe,
     resetExecutiveHomeRuntimeForTests,
     validateSafeProbeUrl,
 } from '../briefings/executiveHomeRuntime';
@@ -179,22 +180,83 @@ describe('Executive confidential session isolation & Executive Home runtime', ()
         expect(alerts).toHaveLength(1);
     });
 
-    it('blocks loopback/link-local SSRF targets while permitting intranet portals', async () => {
+    it('blocks loopback/link-local/expanded-IPv6 SSRF targets and pins DNS resolution while permitting intranet portals', async () => {
         expect(isBlockedProbeIp('127.0.0.1')).toBe(true);
         expect(isBlockedProbeIp('::1')).toBe(true);
+        expect(isBlockedProbeIp('0:0:0:0:0:0:0:1')).toBe(true);
+        expect(isBlockedProbeIp('0000::0001')).toBe(true);
+        expect(isBlockedProbeIp('0:0:0:0:0:ffff:127.0.0.1')).toBe(true);
+        expect(isBlockedProbeIp('::ffff:7f00:1')).toBe(true);
+        expect(isBlockedProbeIp('0:0:0:0:0:ffff:169.254.169.254')).toBe(true);
+        expect(isBlockedProbeIp('::ffff:100.100.100.200')).toBe(true);
+        expect(isBlockedProbeIp('::ffff:0:127.0.0.1')).toBe(true);
+        expect(isBlockedProbeIp('64:ff9b::127.0.0.1')).toBe(true);
+        expect(isBlockedProbeIp('2002:7f00:0001::1')).toBe(true);
         expect(isBlockedProbeIp('169.254.169.254')).toBe(true);
         expect(isBlockedProbeIp('100.100.100.200')).toBe(true);
         expect(isBlockedProbeIp('fd00:ec2::254')).toBe(true);
+        expect(isBlockedProbeIp('fd00:0ec2:0000:0000:0000:0000:0000:0254')).toBe(true);
         expect(isBlockedProbeIp('fe80::1')).toBe(true);
+        // Intranet RFC1918 and RFC 6598 overlay (non-IMDS) stay permitted for internal portals
         expect(isBlockedProbeIp('10.20.30.40')).toBe(false);
+        expect(isBlockedProbeIp('192.168.10.20')).toBe(false);
+        expect(isBlockedProbeIp('::ffff:192.168.10.20')).toBe(false);
+        expect(isBlockedProbeIp('100.64.0.10')).toBe(false);
 
         expect((await validateSafeProbeUrl('http://127.0.0.1:4193/health')).ok).toBe(false);
         expect((await validateSafeProbeUrl('http://localhost:3000/')).ok).toBe(false);
+        expect((await validateSafeProbeUrl('http://metadata.google.internal/')).ok).toBe(false);
         expect((await validateSafeProbeUrl('http://169.254.169.254/latest/meta-data')).ok).toBe(false);
         expect((await validateSafeProbeUrl('http://[::1]:8080/')).ok).toBe(false);
+        expect((await validateSafeProbeUrl('http://[0:0:0:0:0:0:0:1]:8080/')).ok).toBe(false);
+        expect((await validateSafeProbeUrl('http://[0:0:0:0:0:ffff:127.0.0.1]:8080/')).ok).toBe(false);
         expect((await validateSafeProbeUrl('http://evil.example/', async () => [{ address: '127.0.0.1' }])).ok).toBe(false);
+        expect((await validateSafeProbeUrl('http://evil6.example/', async () => [{ address: '0:0:0:0:0:ffff:169.254.169.254' }])).ok).toBe(false);
         expect((await validateSafeProbeUrl('http://10.0.0.5:8080/')).ok).toBe(true);
+        expect((await validateSafeProbeUrl('http://portal.local:8080/', async () => [{ address: '192.168.10.20' }])).ok).toBe(true);
         expect((await validateSafeProbeUrl('https://portal.example/', async () => [{ address: '203.0.113.10' }])).ok).toBe(true);
+
+        // probeUrlSafe pins resolved IP onto the request, falls back across validated dual-stack addresses,
+        // enforces DNS timeout budget, and blocks expanded-IPv6 redirect hops
+        const seenPinned: Array<{ host: string; pinnedAddress: string; pinnedFamily: 4 | 6 }> = [];
+        const redirectBlocked = await probeUrlSafe(
+            'https://portal.example/start',
+            2000,
+            async () => [{ address: '203.0.113.10' }],
+            async (req) => {
+                seenPinned.push({ host: req.url.hostname, pinnedAddress: req.pinnedAddress, pinnedFamily: req.pinnedFamily });
+                return { status: 302, headers: { location: 'http://[0:0:0:0:0:ffff:127.0.0.1]:9090/metrics' }, body: '' };
+            },
+        );
+        expect(seenPinned).toEqual([{ host: 'portal.example', pinnedAddress: '203.0.113.10', pinnedFamily: 4 }]);
+        expect(redirectBlocked.ok).toBe(false);
+        expect(redirectBlocked.detail).toContain('受限网段');
+
+        // Dual-stack fallback: first validated IPv6 target fails connect -> succeeds on second validated IPv4 target
+        const attemptedIps: string[] = [];
+        const fallbackOk = await probeUrlSafe(
+            'https://dualstack.example/health',
+            2000,
+            async () => [{ address: '2001:db8::10' }, { address: '203.0.113.20' }],
+            async (req) => {
+                attemptedIps.push(`${req.pinnedAddress}:${req.pinnedFamily}`);
+                if (req.pinnedFamily === 6) throw new Error('ECONNREFUSED');
+                return { status: 200, headers: {}, body: '' };
+            },
+        );
+        expect(fallbackOk.ok).toBe(true);
+        expect(attemptedIps).toEqual(['2001:db8::10:6', '203.0.113.20:4']);
+
+        // DNS resolution is bounded by the overall probe timeout
+        const dnsStart = Date.now();
+        const dnsTimeoutRes = await probeUrlSafe(
+            'https://slow-dns.example/',
+            250,
+            async () => new Promise((resolve) => setTimeout(() => resolve([{ address: '203.0.113.10' }]), 900)),
+        );
+        expect(dnsTimeoutRes.ok).toBe(false);
+        expect(dnsTimeoutRes.detail).toBe('连接超时');
+        expect(Date.now() - dnsStart).toBeLessThan(650);
     });
 
     it('hydrates hourly server telemetry honestly, flags missing machineId as unknown, and injects submit optimize contract', async () => {

@@ -1,13 +1,23 @@
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { API_DEFAULT_CSP, buildResponseCsp } from './csp';
+import { isAllowedGithubAvatarUrl } from '@/app/github/githubConnect';
 
 describe('buildResponseCsp and Fastify CSP hook behavior', () => {
     const PUBLIC_ORIGIN = 'https://yulor.example.test';
 
-    it('emits strict sandboxed CSP for /v1/* and /v3/* API routes', () => {
+    it('emits strict sandboxed CSP for /v1/*, /v2/*, and /v3/* API routes', () => {
         expect(buildResponseCsp('/v1/lmc/session', PUBLIC_ORIGIN)).toBe(API_DEFAULT_CSP);
+        expect(buildResponseCsp('/v2/usage/summary?days=7', PUBLIC_ORIGIN)).toBe(API_DEFAULT_CSP);
         expect(buildResponseCsp('/v3/sessions?limit=20', PUBLIC_ORIGIN)).toBe(API_DEFAULT_CSP);
+    });
+
+    it('restricts GitHub OAuth avatar downloads strictly to HTTPS GitHub domains', () => {
+        expect(isAllowedGithubAvatarUrl('https://avatars.githubusercontent.com/u/12345?v=4')).toBe('https://avatars.githubusercontent.com/u/12345?v=4');
+        expect(isAllowedGithubAvatarUrl('https://github.com/octocat.png')).toBe('https://github.com/octocat.png');
+        expect(isAllowedGithubAvatarUrl('http://avatars.githubusercontent.com/u/12345')).toBeNull();
+        expect(isAllowedGithubAvatarUrl('https://169.254.169.254/latest/meta-data')).toBeNull();
+        expect(isAllowedGithubAvatarUrl('https://evil.example.com/avatar.png')).toBeNull();
     });
 
     it('emits hardened web CSP preserving WASM, interactive srcdoc CDNs, Live Preview frames, and WSS', () => {

@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { db } from "@/storage/db";
 import { Context } from "@/context";
 import { encryptString } from "@/modules/encrypt";
@@ -8,6 +9,66 @@ import { allocateUserSeq } from "@/storage/seq";
 import { buildUpdateAccountUpdate, eventRouter } from "@/app/events/eventRouter";
 import { randomKeyNaked } from "@/utils/randomKeyNaked";
 import { githubDisconnect } from "./githubDisconnect";
+
+const GITHUB_AVATAR_MAX_BYTES = 10 * 1024 * 1024;
+const GITHUB_AVATAR_TIMEOUT_MS = 10_000;
+
+export function isAllowedGithubAvatarUrl(raw: unknown): string | null {
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return null;
+    let parsed: URL;
+    try {
+        parsed = new URL(raw);
+    } catch {
+        return null;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    if (parsed.port && parsed.port !== '443') return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (!host || host.startsWith('[') || isIP(host) !== 0) return null;
+    if (host !== 'github.com' && host !== 'githubusercontent.com' && !host.endsWith('.githubusercontent.com')) {
+        return null;
+    }
+    return parsed.toString();
+}
+
+async function fetchBoundedGithubAvatar(url: string): Promise<Buffer | null> {
+    const safeUrl = isAllowedGithubAvatarUrl(url);
+    if (!safeUrl) return null;
+    try {
+        const res = await fetch(safeUrl, {
+            method: 'GET',
+            redirect: 'error',
+            signal: AbortSignal.timeout(GITHUB_AVATAR_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+            await res.body?.cancel().catch(() => {});
+            return null;
+        }
+        const declaredLen = Number(res.headers.get('content-length') || 0);
+        if (Number.isFinite(declaredLen) && declaredLen > GITHUB_AVATAR_MAX_BYTES) {
+            await res.body?.cancel().catch(() => {});
+            return null;
+        }
+        const reader = res.body?.getReader();
+        if (!reader) return null;
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            total += value.byteLength;
+            if (total > GITHUB_AVATAR_MAX_BYTES) {
+                await reader.cancel().catch(() => {});
+                return null;
+            }
+            chunks.push(value);
+        }
+        return total > 0 ? Buffer.concat(chunks, total) : null;
+    } catch {
+        return null;
+    }
+}
 
 /**
  * Connects a GitHub account to a user profile.
@@ -53,9 +114,10 @@ export async function githubConnect(
     }
 
     // Step 3: Upload avatar to S3 (outside transaction for performance)
-    const imageResponse = await fetch(githubProfile.avatar_url);
-    const imageBuffer = await imageResponse.arrayBuffer();
-    const avatar = await uploadImage(userId, 'avatars', 'github', githubProfile.avatar_url, Buffer.from(imageBuffer));
+    const avatarBytes = await fetchBoundedGithubAvatar(githubProfile.avatar_url);
+    const avatar = avatarBytes
+        ? await uploadImage(userId, 'avatars', 'github', githubProfile.avatar_url, avatarBytes)
+        : undefined;
 
     // Extract name from GitHub profile
     const name = separateName(githubProfile.name);
@@ -85,7 +147,7 @@ export async function githubConnect(
                 username: githubProfile.login,
                 firstName: name.firstName,
                 lastName: name.lastName,
-                avatar: avatar
+                ...(avatar ? { avatar } : {})
             }
         });
     });
@@ -97,7 +159,7 @@ export async function githubConnect(
         username: githubProfile.login,
         firstName: name.firstName,
         lastName: name.lastName,
-        avatar: avatar
+        ...(avatar ? { avatar } : {})
     }, updSeq, randomKeyNaked(12));
 
     eventRouter.emitUpdate({

@@ -130,20 +130,24 @@ export async function startApi(opts: StartApiOptions = {}) {
                 reply.code(403).send('Forbidden');
                 return;
             }
-            // Saved files and session attachments require their authenticated
-            // routes. The legacy static endpoint must not bypass revocation.
+            // Only explicitly public local storage prefixes (`avatars/`, `public/`) may be served
+            // unauthenticated. Saved files (`assets/`), session attachments (`sessions/`), project
+            // avatars (`projects/`), and any future private namespaces stay fail-closed.
+            const PUBLIC_LOCAL_FILE_NAMESPACES = ['avatars', 'public'] as const;
+            const isPublicLocalPath = (rel: string) =>
+                PUBLIC_LOCAL_FILE_NAMESPACES.some((namespace) => rel.startsWith(namespace + path.sep));
             const relative = path.relative(baseDir, fullPath);
-            if (['assets', 'sessions'].some(namespace => relative === namespace || relative.startsWith(namespace + path.sep))) {
+            if (!isPublicLocalPath(relative)) {
                 return reply.code(404).send('Not found');
             }
-            // Verify realpath after symlink resolution so symlinks cannot escape baseDir or reach assets/sessions.
+            // Verify realpath after symlink resolution so symlinks cannot escape baseDir or public prefixes.
             try {
                 const realFull = fs.realpathSync(fullPath);
                 if (!realFull.startsWith(baseDir + path.sep)) {
                     return reply.code(403).send('Forbidden');
                 }
                 const realRel = path.relative(baseDir, realFull);
-                if (['assets', 'sessions'].some(namespace => realRel === namespace || realRel.startsWith(namespace + path.sep))) {
+                if (!isPublicLocalPath(realRel)) {
                     return reply.code(404).send('Not found');
                 }
             } catch (error) {

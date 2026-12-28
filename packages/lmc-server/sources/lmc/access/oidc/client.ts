@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import { isAllowedOidcUrl, type OidcCredentials } from './config';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
+import { executePinnedHttpRequest, type PinnedProbeHttpRequest, type PinnedProbeHttpResponse } from '../../marketplace/probe';
+import { isAllowedOidcUrl, isBlockedOidcMetadataIp, type OidcCredentials } from './config';
 import { verifyOidcIdToken, type JwkEntry, type VerifiedIdToken, OidcTokenError } from './jwks';
 
 export type FetchLike = (url: string, init?: {
@@ -123,12 +126,45 @@ export function createOidcClient(deps: {
     credentials: OidcCredentials;
     fetch: FetchLike;
     now?: () => number;
+    resolveHost?: (hostname: string) => Promise<Array<{ address: string }>>;
+    pinnedRequest?: (req: PinnedProbeHttpRequest) => Promise<PinnedProbeHttpResponse>;
 }): OidcClient {
     const now = deps.now ?? Date.now;
     const { credentials } = deps;
+    const isRealGlobalFetch = deps.fetch === (globalThis.fetch as unknown as FetchLike);
 
     let cachedDiscovery: { doc: OidcDiscoveryDoc; expiresAt: number } | null = null;
     let cachedJwks: { keys: JwkEntry[]; expiresAt: number; lastForcedRefreshAt: number } | null = null;
+
+    async function resolveWithTimeout(
+        resolver: (hostname: string) => Promise<Array<{ address: string }>>,
+        hostname: string,
+        timeoutMs: number,
+    ): Promise<Array<{ address: string }>> {
+        const clamped = Math.max(1, timeoutMs);
+        return await new Promise<Array<{ address: string }>>((resolve, reject) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                reject(new OidcUpstreamError('network_error'));
+            }, clamped);
+            resolver(hostname).then(
+                (records) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve(records);
+                },
+                (err) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    reject(err);
+                },
+            );
+        });
+    }
 
     async function fetchJson(url: string, init: {
         method?: string;
@@ -137,8 +173,131 @@ export function createOidcClient(deps: {
         maxBytes?: number;
     }): Promise<Record<string, unknown>> {
         if (!isAllowedOidcUrl(url)) throw new OidcUpstreamError('disallowed_url');
+        const deadline = Date.now() + HTTP_TIMEOUT_MS;
+        const maxBytes = init.maxBytes ?? MAX_JSON_BYTES;
+        const parsedUrl = new URL(url);
+        const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        const shouldCheckDns = Boolean(deps.resolveHost || deps.pinnedRequest || isRealGlobalFetch);
+        const pinnedTargets: Array<{ address: string; family: 4 | 6 }> = [];
+
+        if (shouldCheckDns) {
+            const ipVer = isIP(host);
+            if (ipVer === 4 || ipVer === 6) {
+                if (isBlockedOidcMetadataIp(host)) throw new OidcUpstreamError('disallowed_url');
+                pinnedTargets.push({ address: host, family: ipVer });
+            } else {
+                const resolver = deps.resolveHost ?? ((h: string) => lookup(h, { all: true }));
+                const remainingForDns = deadline - Date.now();
+                if (remainingForDns <= 0) throw new OidcUpstreamError('network_error');
+                let records: Array<{ address: string }>;
+                try {
+                    records = await resolveWithTimeout(resolver, host, remainingForDns);
+                } catch (error) {
+                    if (error instanceof OidcUpstreamError) throw error;
+                    throw new OidcUpstreamError('network_error');
+                }
+                if (!Array.isArray(records) || records.length === 0) {
+                    throw new OidcUpstreamError('network_error');
+                }
+                const seen = new Set<string>();
+                for (const rec of records) {
+                    if (isBlockedOidcMetadataIp(rec.address)) {
+                        throw new OidcUpstreamError('disallowed_url');
+                    }
+                    const cleanAddr = rec.address.trim().replace(/^\[|\]$/g, '');
+                    const detected = isIP(cleanAddr);
+                    if ((detected === 4 || detected === 6) && !seen.has(cleanAddr) && pinnedTargets.length < 6) {
+                        seen.add(cleanAddr);
+                        pinnedTargets.push({ address: cleanAddr, family: detected });
+                    }
+                }
+                if (pinnedTargets.length === 0) {
+                    throw new OidcUpstreamError('network_error');
+                }
+            }
+        }
+
+        const usePinnedTransport = Boolean(pinnedTargets.length > 0 && (deps.pinnedRequest || isRealGlobalFetch));
+        if (usePinnedTransport) {
+            const reqImpl = deps.pinnedRequest ?? executePinnedHttpRequest;
+            const method = (init.method ?? 'GET').toUpperCase() as 'GET' | 'POST';
+            const PRE_CONNECT_RETRY_CODES = new Set([
+                'ECONNREFUSED',
+                'EHOSTUNREACH',
+                'ENETUNREACH',
+                'EADDRNOTAVAIL',
+                'EAI_AGAIN',
+            ]);
+            const canRetryOnNextTarget = (error: unknown): boolean => {
+                // Idempotent GET requests (discovery, JWKS, userinfo) can safely fall back across validated IPs.
+                if (method === 'GET') return true;
+                // Non-idempotent POST requests (RFC 6749 §4.1.2 one-time code exchange) may ONLY fall back
+                // when the transport failed strictly before establishing a TCP connection (zero bytes sent).
+                const code = typeof (error as { code?: unknown } | null)?.code === 'string'
+                    ? String((error as { code: string }).code).toUpperCase()
+                    : '';
+                if (PRE_CONNECT_RETRY_CODES.has(code)) return true;
+                return error instanceof Error
+                    && /\b(?:ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EADDRNOTAVAIL|EAI_AGAIN)\b/.test(error.message);
+            };
+            let response: PinnedProbeHttpResponse | null = null;
+            for (let i = 0; i < pinnedTargets.length; i += 1) {
+                const target = pinnedTargets[i];
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) {
+                    throw new OidcUpstreamError('network_error');
+                }
+                const perAttemptTimeout = pinnedTargets.length - i > 1
+                    ? Math.max(500, Math.floor(remaining / (pinnedTargets.length - i)))
+                    : remaining;
+                try {
+                    response = await reqImpl({
+                        url: parsedUrl,
+                        pinnedAddress: target.address,
+                        pinnedFamily: target.family,
+                        method,
+                        headers: init.headers ?? {},
+                        ...(init.body !== undefined ? { body: init.body } : {}),
+                        timeoutMs: Math.min(remaining, perAttemptTimeout),
+                        maxBytes: maxBytes + 1,
+                        readBody: true,
+                    });
+                    break;
+                } catch (error) {
+                    if (error instanceof OidcUpstreamError) throw error;
+                    if (i === pinnedTargets.length - 1 || !canRetryOnNextTarget(error)) {
+                        throw new OidcUpstreamError('network_error');
+                    }
+                }
+            }
+            if (!response) {
+                throw new OidcUpstreamError('network_error');
+            }
+            if (response.status >= 300 && response.status < 400) {
+                throw new OidcUpstreamError('unexpected_redirect');
+            }
+            if (response.status < 200 || response.status >= 300) {
+                throw new OidcUpstreamError(`http_${response.status}`);
+            }
+            if (Buffer.byteLength(response.body, 'utf8') > maxBytes) {
+                throw new OidcUpstreamError('response_too_large');
+            }
+            try {
+                const parsed = JSON.parse(response.body);
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    throw new OidcUpstreamError('invalid_json');
+                }
+                return parsed as Record<string, unknown>;
+            } catch (error) {
+                if (error instanceof OidcUpstreamError) throw error;
+                throw new OidcUpstreamError('invalid_json');
+            }
+        }
+
+        const remainingForFetch = deadline - Date.now();
+        if (remainingForFetch <= 0) throw new OidcUpstreamError('network_error');
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
+        const timer = setTimeout(() => controller.abort(), remainingForFetch);
         try {
             const response = await deps.fetch(url, {
                 method: init.method ?? 'GET',
@@ -154,7 +313,7 @@ export function createOidcClient(deps: {
                 throw new OidcUpstreamError(`http_${response.status}`);
             }
             const text = await response.text();
-            if (Buffer.byteLength(text, 'utf8') > (init.maxBytes ?? MAX_JSON_BYTES)) {
+            if (Buffer.byteLength(text, 'utf8') > maxBytes) {
                 throw new OidcUpstreamError('response_too_large');
             }
             const parsed = JSON.parse(text);

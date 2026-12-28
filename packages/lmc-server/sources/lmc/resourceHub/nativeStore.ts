@@ -327,6 +327,7 @@ export interface CoreResourceHealthEntry {
     name?: string;
     kind?: 'hosted_html' | 'link';
     url?: string;
+    pendingReview?: boolean;
 }
 
 export interface BatchUpdateSkip {
@@ -1736,7 +1737,14 @@ export const nativeResourceHubStore = {
                 out.push({ id, status: 'empty_url', name: rec.name, kind: rec.kind, url: rec.url });
                 continue;
             }
-            out.push({ id, status: 'ok', name: rec.name, kind: rec.kind, url: rec.hosted ? `/resources/${encodeURIComponent(rec.id)}` : rec.url });
+            out.push({
+                id,
+                status: 'ok',
+                name: rec.name,
+                kind: rec.kind,
+                url: rec.hosted ? `/resources/${encodeURIComponent(rec.id)}` : rec.url,
+                ...(rec.reviewStatus === 'pending' ? { pendingReview: true } : {}),
+            });
         }
         return out;
     },

@@ -1,7 +1,9 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
+import { expandIpv6Words, parseIpv4Octets } from '../../marketplace/probe';
 import { multiAccountEnabled } from '../features';
 
 /**
@@ -32,22 +34,98 @@ export type OidcSource = 'stored' | 'env' | null;
 const METADATA_HOSTS = new Set([
     '169.254.169.254',
     '169.254.170.2',
+    '100.100.100.200',
     'metadata.google.internal',
     'metadata.goog',
+    'metadata.azure.internal',
     'fd00:ec2::254',
     '[fd00:ec2::254]',
 ]);
 
-function isPrivateOrLoopbackHost(hostname: string): boolean {
-    const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (host === 'localhost' || host === '::1') return true;
-    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-    if (!m) return false;
-    const [a, b] = [Number(m[1]), Number(m[2])];
-    if ([m[1], m[2], m[3], m[4]].some((part) => Number(part) > 255)) return false;
+function isMetadataOrSinkIpv4(octets: [number, number, number, number]): boolean {
+    const [a, b, c, d] = octets;
+    if (a === 0) return true; // 0.0.0.0/8
+    if (a === 169 && b === 254) return true; // Link-local & AWS/GCP/Azure/ECS IMDS
+    if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud IMDS
+    if (a >= 224) return true; // Multicast / reserved
+    return false;
+}
+
+function isPrivateOrLoopbackIpv4(octets: [number, number, number, number]): boolean {
+    const [a, b] = octets;
     if (a === 127 || a === 10) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
+    return false;
+}
+
+/**
+ * Detects cloud metadata, link-local, unspecified, NAT64, Teredo, or multicast IP addresses
+ * across canonical IPv4 and expanded/mapped IPv6 representations, while keeping corporate
+ * RFC1918 and loopback IdPs usable.
+ */
+export function isBlockedOidcMetadataIp(rawIp: string): boolean {
+    const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!ip) return true;
+    const v4 = parseIpv4Octets(ip);
+    if (v4) return isMetadataOrSinkIpv4(v4);
+    const words = expandIpv6Words(ip);
+    if (!words) return false;
+    if (words.every((w) => w === 0)) return true; // ::
+    const firstFiveZero = words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0;
+    const firstSixZero = firstFiveZero && words[5] === 0;
+    // ::1 loopback is allowed for local dev OIDC
+    if (firstSixZero && words[6] === 0 && words[7] === 1) return false;
+    // IPv4-mapped ::ffff:a.b.c.d
+    if (firstFiveZero && words[5] === 0xffff) {
+        return isMetadataOrSinkIpv4([(words[6] >> 8) & 0xff, words[6] & 0xff, (words[7] >> 8) & 0xff, words[7] & 0xff]);
+    }
+    // SIIT ::ffff:0:a.b.c.d
+    if (words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0xffff && words[5] === 0) {
+        return isMetadataOrSinkIpv4([(words[6] >> 8) & 0xff, words[6] & 0xff, (words[7] >> 8) & 0xff, words[7] & 0xff]);
+    }
+    // IPv4-compatible ::a.b.c.d
+    if (firstSixZero && (words[6] !== 0 || words[7] > 1)) {
+        return isMetadataOrSinkIpv4([(words[6] >> 8) & 0xff, words[6] & 0xff, (words[7] >> 8) & 0xff, words[7] & 0xff]);
+    }
+    // NAT64 64:ff9b::/96 and 64:ff9b:1::/48
+    if (words[0] === 0x0064 && words[1] === 0xff9b) return true;
+    // 6to4 2002::/16
+    if (words[0] === 0x2002) {
+        return isMetadataOrSinkIpv4([(words[1] >> 8) & 0xff, words[1] & 0xff, (words[2] >> 8) & 0xff, words[2] & 0xff]);
+    }
+    // Teredo 2001:0000::/32
+    if (words[0] === 0x2001 && words[1] === 0x0000) return true;
+    // AWS IPv6 IMDS fd00:ec2::254 (any spelling)
+    if (
+        words[0] === 0xfd00
+        && words[1] === 0x0ec2
+        && words[2] === 0
+        && words[3] === 0
+        && words[4] === 0
+        && words[5] === 0
+        && words[6] === 0
+        && words[7] === 0x0254
+    ) {
+        return true;
+    }
+    // Link-local fe80::/10 & Multicast ff00::/8
+    if ((words[0] & 0xffc0) === 0xfe80 || (words[0] & 0xff00) === 0xff00) return true;
+    return false;
+}
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+    const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (host === 'localhost') return true;
+    const v4 = parseIpv4Octets(host);
+    if (v4) return isPrivateOrLoopbackIpv4(v4);
+    const words = expandIpv6Words(host);
+    if (!words) return false;
+    const firstFiveZero = words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0;
+    if (firstFiveZero && words[5] === 0 && words[6] === 0 && words[7] === 1) return true; // ::1
+    if (firstFiveZero && words[5] === 0xffff) {
+        return isPrivateOrLoopbackIpv4([(words[6] >> 8) & 0xff, words[6] & 0xff, (words[7] >> 8) & 0xff, words[7] & 0xff]);
+    }
     return false;
 }
 
@@ -66,9 +144,11 @@ export function isAllowedOidcUrl(raw: string, maxLen = 512): boolean {
     }
     if (parsed.username || parsed.password || parsed.hash) return false;
     const host = parsed.hostname.toLowerCase();
-    if (!host || METADATA_HOSTS.has(host)) return false;
+    const unbracketed = host.replace(/^\[|\]$/g, '');
+    if (!unbracketed || METADATA_HOSTS.has(host) || METADATA_HOSTS.has(unbracketed)) return false;
+    if (isIP(unbracketed) !== 0 && isBlockedOidcMetadataIp(unbracketed)) return false;
     if (parsed.protocol === 'https:') return true;
-    if (parsed.protocol === 'http:' && isPrivateOrLoopbackHost(host)) return true;
+    if (parsed.protocol === 'http:' && isPrivateOrLoopbackHost(unbracketed)) return true;
     return false;
 }
 

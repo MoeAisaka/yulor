@@ -3335,7 +3335,73 @@ async function handleLocalHttpRequest(body, policy, ownPort) {
   });
 }
 
-async function handlePreviewInspect(body) {
+const PREVIEW_INSPECT_MAX_HTML_BYTES = 512 * 1024;
+
+function resolvePreviewPort(urlObj) {
+  if (!urlObj) return 0;
+  if (urlObj.port) {
+    const p = Number(urlObj.port);
+    return Number.isInteger(p) ? p : 0;
+  }
+  return urlObj.protocol === 'https:' ? 443 : 80;
+}
+
+function sanitizePreviewAuditUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
+  try {
+    const u = new URL(rawUrl.trim());
+    u.username = '';
+    u.password = '';
+    u.search = '';
+    u.hash = '';
+    return u.toString().slice(0, 160);
+  } catch {
+    return 'invalid-preview-url';
+  }
+}
+
+async function readBoundedResponseText(res, maxBytes) {
+  const reader = res?.body && typeof res.body.getReader === 'function' ? res.body.getReader() : null;
+  if (!reader) {
+    const raw = await res.text();
+    return raw.slice(0, maxBytes);
+  }
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const remaining = maxBytes - total;
+      if (remaining <= 0) {
+        try { await reader.cancel(); } catch {}
+        break;
+      }
+      if (value.byteLength >= remaining) {
+        chunks.push(value.byteLength > remaining ? value.subarray(0, remaining) : value);
+        total += remaining;
+        try { await reader.cancel(); } catch {}
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
+async function handlePreviewInspect(body, policy, ownPort) {
+  const allowBrowser = policy ? policy.allowBrowser !== false : true;
+  if (body?.includeScreenshot === true && !allowBrowser) {
+    return {
+      ok: false,
+      blocked: true,
+      error: 'Blocked by Companion security policy: headless browser screenshot requires allowBrowser.',
+    };
+  }
   let raw = typeof body.url === 'string' ? body.url.trim() : '';
   if (!raw && Number.isInteger(Number(body.port)) && Number(body.port) >= 1 && Number(body.port) <= 65535) {
     raw = 'http://127.0.0.1:' + Number(body.port) + '/';
@@ -3345,20 +3411,29 @@ async function handlePreviewInspect(body) {
   try {
     parsed = new URL(raw);
   } catch {
-    return { ok: false, error: 'Invalid preview URL: ' + raw };
+    return { ok: false, error: 'Invalid preview URL' };
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return { ok: false, error: 'Unsupported protocol: ' + parsed.protocol };
   }
+  if (parsed.username || parsed.password) {
+    return { ok: false, blocked: true, error: 'Refused: preview_inspect URL must not contain embedded credentials.' };
+  }
   if (!isLocalhostPreviewUrl(parsed)) {
     return { ok: false, error: 'Companion preview_inspect is strictly restricted to localhost / 127.0.0.1 on this PC (no external proxying).' };
+  }
+  if (Number.isInteger(ownPort) && resolvePreviewPort(parsed) === ownPort) {
+    return { ok: false, blocked: true, error: 'Refused: preview_inspect cannot target the Companion listening port.' };
   }
   if (typeof body.path === 'string' && body.path.trim()) {
     let next;
     try {
       next = new URL(body.path.trim(), parsed);
     } catch {
-      return { ok: false, error: 'Invalid preview path: ' + body.path };
+      return { ok: false, error: 'Invalid preview path' };
+    }
+    if (next.username || next.password) {
+      return { ok: false, blocked: true, error: 'Refused: preview_inspect path must not contain embedded credentials.' };
     }
     if (next.origin !== parsed.origin || !isLocalhostPreviewUrl(next)) {
       return { ok: false, error: 'Companion preview_inspect path must stay on the same localhost origin.' };
@@ -3378,10 +3453,14 @@ async function handlePreviewInspect(body) {
       r = await fetch(currentUrl, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
       if (r.status >= 300 && r.status < 400) {
         const loc = r.headers.get('location');
+        try { await r.body?.cancel(); } catch {}
         if (!loc) break;
         const nextUrl = new URL(loc, currentUrl);
-        if (!isLocalhostPreviewUrl(nextUrl)) {
-          return { ok: false, url: targetUrl, error: 'Companion preview_inspect blocked redirect away from localhost.' };
+        if (!isLocalhostPreviewUrl(nextUrl) || nextUrl.username || nextUrl.password) {
+          return { ok: false, blocked: true, url: targetUrl, error: 'Companion preview_inspect blocked redirect away from localhost.' };
+        }
+        if (Number.isInteger(ownPort) && resolvePreviewPort(nextUrl) === ownPort) {
+          return { ok: false, blocked: true, url: targetUrl, error: 'Refused: preview_inspect blocked redirect to the Companion listening port.' };
         }
         currentUrl = nextUrl.toString();
         continue;
@@ -3392,7 +3471,7 @@ async function handlePreviewInspect(body) {
     targetUrl = currentUrl;
     httpStatus = r.status;
     contentType = r.headers.get('content-type') || undefined;
-    const text = await r.text();
+    const text = await readBoundedResponseText(r, PREVIEW_INSPECT_MAX_HTML_BYTES);
     const m = text.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
     if (m?.[1]) pageTitle = m[1].trim().slice(0, 160);
     htmlExcerpt = text.slice(0, 4000);
@@ -3400,8 +3479,9 @@ async function handlePreviewInspect(body) {
     return { ok: false, url: targetUrl, error: String(err.message || err), latencyMs: Date.now() - started };
   }
 
-  const browserBin = detectBrowserBinary();
-  const includeScreenshot = body.includeScreenshot !== false;
+  const browserBin = allowBrowser ? detectBrowserBinary() : null;
+  const includeScreenshot = allowBrowser && body.includeScreenshot !== false;
+  const browserSkippedReason = !allowBrowser && body.includeScreenshot !== false ? 'allowBrowser_disabled' : undefined;
   const shotFormat = body.format === 'png' ? 'png' : 'jpeg';
   const shotQuality = Math.min(95, Math.max(40, Number(body.quality) || 82));
   const width = body.viewport === 'mobile' ? 390 : 1280;
@@ -3490,6 +3570,34 @@ async function handlePreviewInspect(body) {
                 resourceType: String(msg.params?.type || '').slice(0, 40),
               });
             }
+          } else if (msg.method === 'Fetch.requestPaused' && msg.params?.requestId) {
+            const reqId = msg.params.requestId;
+            const reqUrl = String(msg.params?.request?.url || '');
+            const resourceType = String(msg.params?.resourceType || '');
+            let allowReq = false;
+            try {
+              if (reqUrl === 'about:blank') {
+                allowReq = true;
+              } else {
+                const u = new URL(reqUrl);
+                const reqPort = resolvePreviewPort(u);
+                const hitsProtectedLocalPort = isLocalhostPreviewUrl(u)
+                  && ((Number.isInteger(ownPort) && reqPort === ownPort) || reqPort === cdpPort);
+                if (hitsProtectedLocalPort) {
+                  allowReq = false;
+                } else if (resourceType === 'Document') {
+                  allowReq = isLocalhostPreviewUrl(u) && !u.username && !u.password;
+                } else {
+                  allowReq = true;
+                }
+              }
+            } catch {
+              allowReq = false;
+            }
+            const cdpCmd = allowReq
+              ? { id: msgId++, method: 'Fetch.continueRequest', params: { requestId: reqId } }
+              : { id: msgId++, method: 'Fetch.failRequest', params: { requestId: reqId, errorReason: 'BlockedByClient' } };
+            try { ws.send(JSON.stringify(cdpCmd)); } catch {}
           } else if (msg.method === 'Network.loadingFailed' && networkFailures.length < 15 && !msg.params?.canceled) {
             networkFailures.push({
               url: requestUrls.get(msg.params?.requestId) || '',
@@ -3507,6 +3615,22 @@ async function handlePreviewInspect(body) {
         await send('Page.enable');
         await send('Runtime.enable');
         try { await send('Network.enable'); } catch {}
+        // Enforce identical localhost-only & no-ownPort/cdpPort guardrails inside headless Chrome navigations
+        // (covers 302 redirects, meta-refresh, JS location jumps, and subresource calls to ownPort/cdpPort).
+        const fetchPatterns = [
+          { requestStage: 'Request', resourceType: 'Document' },
+          ...(Number.isInteger(ownPort) && ownPort > 0
+            ? [
+              { requestStage: 'Request', urlPattern: '*://127.0.0.1:' + ownPort + '/*' },
+              { requestStage: 'Request', urlPattern: '*://localhost:' + ownPort + '/*' },
+              { requestStage: 'Request', urlPattern: '*://[::1]:' + ownPort + '/*' },
+            ]
+            : []),
+          { requestStage: 'Request', urlPattern: '*://127.0.0.1:' + cdpPort + '/*' },
+          { requestStage: 'Request', urlPattern: '*://localhost:' + cdpPort + '/*' },
+          { requestStage: 'Request', urlPattern: '*://[::1]:' + cdpPort + '/*' },
+        ];
+        await send('Fetch.enable', { patterns: fetchPatterns });
         await send('Page.navigate', { url: targetUrl });
         await new Promise((r) => setTimeout(r, 1200));
         const shot = await send('Page.captureScreenshot', shotFormat === 'png'
@@ -3548,6 +3672,7 @@ async function handlePreviewInspect(body) {
     latencyMs: Date.now() - started,
     consoleErrors,
     networkFailures,
+    ...(browserSkippedReason ? { browserSkippedReason } : {}),
     ...(screenshotBase64
       ? { screenshotBase64, screenshotMime: shotFormat === 'png' ? 'image/png' : 'image/jpeg' }
       : { htmlExcerpt }),
@@ -8553,7 +8678,23 @@ const server = http.createServer(async (req, res) => {
         result = await handleExecKill(body, member.memberId);
         appendAuditEntry(policy, { endpoint: urlPath, decision: result.ok ? 'allow' : 'error', summary: 'jobId=' + String(body.jobId || '') }, member.memberId);
         break;
-      case '/rpc/preview/inspect': result = await handlePreviewInspect(body); break;
+      case '/rpc/preview/inspect': {
+        const boundAddr = server.address();
+        const ownPort = (boundAddr && typeof boundAddr === 'object' && boundAddr.port) || bootConfig.port;
+        result = await handlePreviewInspect(body, policy, ownPort);
+        const safeSummary = typeof body?.url === 'string' && body.url.trim()
+          ? sanitizePreviewAuditUrl(body.url)
+          : (Number.isInteger(Number(body?.port)) ? '127.0.0.1:' + Number(body.port) : 'preview_inspect');
+        appendAuditEntry(policy, {
+          endpoint: urlPath,
+          decision: result.blocked ? 'blocked' : (result.ok ? 'allow' : 'error'),
+          ...(result.blocked ? { ruleId: 'preview_inspect_guard' } : {}),
+          summary: safeSummary + (result.httpStatus ? ' [' + result.httpStatus + ']' : ''),
+          reason: result.ok ? undefined : result.error,
+          ...(typeof result.latencyMs === 'number' ? { durationMs: result.latencyMs } : {}),
+        }, member.memberId);
+        break;
+      }
       case '/rpc/local/http': {
         const boundAddr = server.address();
         const ownPort = (boundAddr && typeof boundAddr === 'object' && boundAddr.port) || bootConfig.port;

@@ -88,7 +88,7 @@ export interface PinnedProbeHttpRequest {
     url: URL;
     pinnedAddress: string;
     pinnedFamily: 4 | 6;
-    method: 'GET' | 'POST';
+    method: 'GET' | 'POST' | 'HEAD';
     headers: Record<string, string>;
     body?: string;
     timeoutMs: number;
@@ -128,7 +128,7 @@ const BLOCKED_HOSTNAMES = new Set([
     'metadata.azure.internal',
 ]);
 
-function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+export function parseIpv4Octets(ip: string): [number, number, number, number] | null {
     const parts = ip.split('.');
     if (parts.length !== 4) return null;
     const nums: number[] = [];
@@ -141,7 +141,7 @@ function parseIpv4Octets(ip: string): [number, number, number, number] | null {
     return [nums[0], nums[1], nums[2], nums[3]];
 }
 
-function expandIpv6Words(raw: string): number[] | null {
+export function expandIpv6Words(raw: string): number[] | null {
     let ip = raw.toLowerCase().trim();
     const zoneIdx = ip.indexOf('%');
     if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
@@ -423,6 +423,9 @@ export function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<P
                 ...(pinnedAgent
                     ? { agent: pinnedAgent }
                     : {
+                        // Disable global keep-alive pooling so a fresh socket is always opened
+                        // against `req.pinnedAddress` even if the same hostname later resolves to a new IP.
+                        agent: false,
                         lookup: pinnedLookup as any,
                         ...(isHttps ? { servername: net.isIP(rawHost) ? undefined : rawHost, rejectUnauthorized: true } : {}),
                     }),
@@ -488,7 +491,7 @@ export function executePinnedHttpRequest(req: PinnedProbeHttpRequest): Promise<P
             return;
         }
 
-        const remainingTimeoutMs = Math.max(100, req.timeoutMs - (Date.now() - startedAt));
+        const remainingTimeoutMs = Math.max(1, req.timeoutMs - (Date.now() - startedAt));
         const timer = setTimeout(() => {
             if (settled) return;
             settled = true;

@@ -1,7 +1,7 @@
 /**
  * Builds the default Content-Security-Policy header for Yulor HTTP responses.
  *
- * - API routes (`/v1/*`, `/v3/*`): strict `default-src 'none'; sandbox; frame-ancestors 'none'`.
+ * - API routes (`/v1/*`, `/v2/*`, `/v3/*`): strict `default-src 'none'; sandbox; frame-ancestors 'none'`.
  *   Routes that intentionally render callback HTML or file previews overwrite this header
  *   inside their route handler.
  * - Web app & static routes: restricts script/style/font/frame origins while keeping:
@@ -23,7 +23,7 @@ export const API_DEFAULT_CSP = "default-src 'none'; sandbox; frame-ancestors 'no
 
 export function buildResponseCsp(rawUrl: string | undefined, publicOrigin: string | undefined): string {
     const rawPath = (rawUrl || '/').split('?')[0];
-    if (rawPath.startsWith('/v1/') || rawPath.startsWith('/v3/')) {
+    if (rawPath.startsWith('/v1/') || rawPath.startsWith('/v2/') || rawPath.startsWith('/v3/')) {
         return API_DEFAULT_CSP;
     }
     const origin = new URL(publicOrigin || 'http://127.0.0.1:4193');

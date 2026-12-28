@@ -721,4 +721,105 @@ describe('OIDC SSO config, JWKS verification, client and routes', () => {
         expect(fake.bindings.has('coadmin-3')).toBe(false);
         expect(fake.audits.some((a) => a.action === 'oidc.bind.auto_link' && a.targetId === 'coadmin-3')).toBe(false);
     });
+
+    it('blocks canonical IPv4/IPv6 cloud metadata addresses on URL validation and DNS-resolved OIDC fetches while preserving private/loopback IdPs and dual-stack fallback', async () => {
+        expect(isAllowedOidcUrl('https://sso.example.test/oidc')).toBe(true);
+        expect(isAllowedOidcUrl('http://192.168.10.20:8080/oidc')).toBe(true);
+        expect(isAllowedOidcUrl('http://[0:0:0:0:0:0:0:1]:8080/oidc')).toBe(true);
+        expect(isAllowedOidcUrl('https://100.100.100.200/latest/meta-data')).toBe(false);
+        expect(isAllowedOidcUrl('https://[0:0:0:0:0:ffff:169.254.169.254]/latest')).toBe(false);
+        expect(isAllowedOidcUrl('https://[::ffff:100.100.100.200]/latest')).toBe(false);
+        expect(isAllowedOidcUrl('https://[fd00:0ec2:0000:0000:0000:0000:0000:0254]/latest')).toBe(false);
+        expect(isAllowedOidcUrl('https://[64:ff9b::169.254.169.254]/latest')).toBe(false);
+        expect(isAllowedOidcUrl('https://metadata.azure.internal/metadata')).toBe(false);
+
+        let fetchCalled = 0;
+        const credentials = {
+            issuer: ISSUER,
+            clientId: CLIENT_ID,
+            clientSecret: CLIENT_SECRET,
+            scopes: 'openid',
+            tokenAuthMethod: 'client_secret_post' as const,
+            authorizationEndpoint: null,
+            tokenEndpoint: null,
+            jwksUri: null,
+            userinfoEndpoint: null,
+            endSessionEndpoint: null,
+            postLogoutRedirectUri: null,
+            usernameClaim: 'preferred_username',
+            displayNameClaim: 'name',
+            dingtalkUserIdClaim: null,
+            dingtalkUnionIdClaim: null,
+        };
+        const blockedClient = createOidcClient({
+            credentials,
+            fetch: async () => {
+                fetchCalled += 1;
+                return { ok: true, status: 200, text: async () => '{}' };
+            },
+            resolveHost: async () => [{ address: '0:0:0:0:0:ffff:169.254.169.254' }],
+        });
+        await expect(blockedClient.testDiscovery()).rejects.toMatchObject({ code: 'disallowed_url' });
+        expect(fetchCalled).toBe(0);
+
+        // Dual-stack fallback: ::1 connect fails -> falls back to 127.0.0.1 seamlessly
+        const pinnedTargets: string[] = [];
+        const pinnedClient = createOidcClient({
+            credentials,
+            fetch: async () => { throw new Error('should use pinnedRequest'); },
+            resolveHost: async () => [{ address: '::1' }, { address: '127.0.0.1' }],
+            pinnedRequest: async (req) => {
+                pinnedTargets.push(`${req.pinnedAddress}:${req.pinnedFamily}:${req.url.pathname}`);
+                if (req.pinnedFamily === 6) throw new Error('ECONNREFUSED');
+                if (req.url.pathname.endsWith('/.well-known/openid-configuration')) {
+                    return {
+                        status: 200,
+                        headers: {},
+                        body: JSON.stringify({
+                            issuer: ISSUER,
+                            authorization_endpoint: `${ISSUER}auth`,
+                            token_endpoint: `${ISSUER}token`,
+                            jwks_uri: `${ISSUER}jwks`,
+                        }),
+                    };
+                }
+                return { status: 200, headers: {}, body: JSON.stringify({ keys: [] }) };
+            },
+        });
+        const tested = await pinnedClient.testDiscovery();
+        expect(tested.issuer).toBe(ISSUER);
+        expect(pinnedTargets).toEqual([
+            '::1:6:/api/oidc/.well-known/openid-configuration',
+            '127.0.0.1:4:/api/oidc/.well-known/openid-configuration',
+            '::1:6:/api/oidc/jwks',
+            '127.0.0.1:4:/api/oidc/jwks',
+        ]);
+
+        // POST token exchange does NOT resend a one-time code after post-connect reset (ECONNRESET)
+        let postAttempts = 0;
+        const postClient = createOidcClient({
+            credentials: {
+                ...credentials,
+                authorizationEndpoint: `${ISSUER}auth`,
+                tokenEndpoint: `${ISSUER}token`,
+                jwksUri: `${ISSUER}jwks`,
+            },
+            fetch: async () => { throw new Error('should use pinnedRequest'); },
+            resolveHost: async () => [{ address: '::1' }, { address: '127.0.0.1' }],
+            pinnedRequest: async (req) => {
+                if (req.method === 'POST') {
+                    postAttempts += 1;
+                    throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+                }
+                return { status: 200, headers: {}, body: JSON.stringify({ keys: [] }) };
+            },
+        });
+        await expect(postClient.exchangeCode({
+            code: 'one-time-code',
+            redirectUri: `${ORIGIN}${OIDC_CALLBACK_PATH}`,
+            codeVerifier: 'v'.repeat(43),
+            expectedNonce: 'n-1',
+        })).rejects.toMatchObject({ code: 'network_error' });
+        expect(postAttempts).toBe(1);
+    });
 });

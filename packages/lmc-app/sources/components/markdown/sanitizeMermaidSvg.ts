@@ -207,10 +207,9 @@ export function sanitizeMermaidSvg(svg: string): string {
             const safeCss = sanitizeMermaidCss(el.textContent ?? '');
             if (!safeCss) {
                 el.remove();
-            } else {
-                el.textContent = safeCss;
+                continue;
             }
-            continue;
+            el.textContent = safeCss;
         }
         for (const attr of Array.from(el.attributes)) {
             const name = attr.name.toLowerCase();
