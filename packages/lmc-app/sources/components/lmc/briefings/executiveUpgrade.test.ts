@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BriefingWeeklyTopic, ExecutiveInfraServer, UsageDailyPoint, UsageSummaryMemberOption } from '@/sync/apiBriefings';
 import { mergeFocusKpis, splitFigure } from './focusKpis';
+import { shortRepoName } from './executiveHomePrompts';
 import { activeWindow, agentColumns, columnCenters, connectorPath, groupServers, nodeRoleOf, usageDepartmentOf, workstationTiles } from './topologyModel';
 import { EVERYONE, clockDuration, compactCount, longDuration, matchMembers, restingDay, usageChart, usageLink, usageQuery } from './usageSummaryModel';
 import { topicAsk, topicColumns, topicStatusLabel, weeklyTopicsOf } from './weeklyTopics';
@@ -20,6 +21,42 @@ describe('the figures of the week', () => {
     });
     it('sets a unit apart only when there is one', () => {
         expect([splitFigure('320 小时/周'), splitFigure('92%'), splitFigure('约 ¥12.8 万'), splitFigure('46 / 50'), splitFigure('很多')]).toEqual([{ value: '320', unit: '小时/周' }, { value: '92%' }, { value: '约 ¥12.8', unit: '万' }, { value: '46 / 50' }, { value: '很多' }]);
+        expect([
+            splitFigure('82% 团队覆盖（36/44）'),
+            splitFigure('431.2h / 周（日均 61.6h）'),
+            splitFigure('约 ¥14.3万 / 月（日省 ¥4,760）'),
+            splitFigure('$12,000 / mo (est)'),
+            splitFigure('80%–90%'),
+            splitFigure('46% / 50%'),
+            splitFigure('12% / 月'),
+            splitFigure('很多（备注）'),
+        ]).toEqual([
+            { value: '82%' },
+            { value: '431.2', unit: 'h/周' },
+            { value: '约 ¥14.3', unit: '万/月' },
+            { value: '$12,000', unit: '/mo' },
+            { value: '80%–90%' },
+            { value: '46% / 50%' },
+            { value: '12%', unit: '/月' },
+            { value: '很多（备注）' },
+        ]);
+        expect([
+            shortRepoName('org/group/app-service'),
+            shortRepoName('https://git.example.com/org/app.git/?tab=files#top'),
+            shortRepoName(null, 'https://git.example.com/org/web.git/'),
+            shortRepoName('', null),
+        ]).toEqual(['app-service', 'app', 'web', null]);
+        const verbose = mergeFocusKpis(
+            [],
+            { coverageRateLabel: '82% 团队覆盖（36/44）', activeUsersLabel: '36 人近 7 天活跃', hoursSavedWeekly: '431.2h / 周（日均 61.6h）', depthTiers: [], cases: [] },
+            { monthlySubscriptionCostLabel: '固定订阅池', equivalentApiValueLabel: '约 ¥14.3万 / 月（日省 ¥4,760）', leverageMultiplierLabel: '日均 17.3 亿 Token', poolExpiries: [], byDepartment: [], byRole: [] },
+            true,
+        );
+        expect(verbose).toEqual([
+            { value: '82%', label: '全员活跃覆盖', sub: '36 人近 7 天活跃', accent: 'success' },
+            { value: '431.2', unit: 'h/周', label: '每周节省工时', sub: '日均 61.6h · 案例折算' },
+            { value: '约 ¥14.3', unit: '万/月', label: '等效 API 价值', sub: '日均 17.3 亿 Token · 日省 ¥4,760', accent: 'brand' },
+        ]);
     });
 });
 

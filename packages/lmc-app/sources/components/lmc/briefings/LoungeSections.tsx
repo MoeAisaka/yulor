@@ -115,7 +115,7 @@ function CompactShowcase({ issue, width, kpis, onRead, onDownload, onAsk, onDeta
                     {issue.subtitle ? <Text numberOfLines={3} style={{ fontSize: roomy ? 15 : 14, lineHeight: roomy ? 25 : 22, color: c.sub }}>{issue.subtitle}</Text> : null}
                 </View>
             </View>
-            {kpis.length > 0 ? <KpiGrid kpis={kpis} columns={roomy ? (kpis.length > 4 ? 3 : kpis.length) : Math.min(2, kpis.length)} size={28} /> : null}
+            {kpis.length > 0 ? <KpiGrid kpis={kpis} columns={roomy ? (kpis.length >= 5 ? 3 : kpis.length === 4 && width < 680 ? 2 : kpis.length) : Math.min(2, kpis.length)} size={roomy && width < 520 ? 24 : 28} /> : null}
             <View {...webData({ lmcLoungeEnter: '9' })} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 <LoungeButton testID="lounge-read" kind="primary" size={40} icon="book-outline" label={zh ? '沉浸翻阅全刊' : 'Read the issue'} onPress={onRead} />
                 <LoungeButton testID="lounge-ask-issue" kind="outline" size={40} label={zh ? '就本期提问' : 'Ask about it'} onPress={onAsk} />

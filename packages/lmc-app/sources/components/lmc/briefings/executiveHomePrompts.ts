@@ -119,6 +119,29 @@ export function selectExecutiveSpotlightResources(deck: ExecutiveResourceDeck): 
     return { items, defaultCoreIds };
 }
 
+/** Distills "org/group/repo-name.git" or a repo URL down to its concise repository name for ledger alignment. */
+export function shortRepoName(repoName: string | null | undefined, repoUrl?: string | null): string | null {
+    const clean = (raw: string | null | undefined): string | null => {
+        const trimmed = raw?.trim();
+        if (!trimmed) return null;
+        let pathOnly = trimmed;
+        if (/^https?:\/\//i.test(trimmed)) {
+            try {
+                pathOnly = new URL(trimmed).pathname;
+            } catch {
+                pathOnly = trimmed.split(/[?#]/)[0] ?? trimmed;
+            }
+        } else {
+            pathOnly = trimmed.split(/[?#]/)[0] ?? trimmed;
+        }
+        const normalized = pathOnly.replace(/\/+$/, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+        if (!normalized) return null;
+        const segments = normalized.split('/').map((part) => part.trim()).filter(Boolean);
+        return segments.at(-1) ?? null;
+    };
+    return clean(repoName) ?? clean(repoUrl);
+}
+
 export function summarizeProjectRepoCoverage(projects: readonly ExecutiveInfraProject[]): {
     total: number;
     linked: number;

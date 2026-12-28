@@ -491,6 +491,34 @@ describe('the executive home', () => {
         expect($('infra-server-bare-box')!.textContent).toContain('暂无遥测数据');
     });
 
+    it('renders the project ledger as an aligned concise table on wide panes and stacks cleanly on phones', async () => {
+        const withProjects = {
+            ...executiveHome,
+            infraLedger: {
+                ...executiveHome.infraLedger,
+                projects: [
+                    { id: 'p-live', name: 'Core API', serverId: 'gate', serverName: 'Prod (.85)', creator: 'Platform', maintainer: 'Alice', status: 'online', repoUrl: 'https://git.example.com/org/team/core-api.git', repoName: 'org/team/core-api', summary: 'Primary service' },
+                    { id: 'p-warn', name: 'Batch Worker', serverId: 'node', serverName: 'GPU (.205)', creator: 'Infra', maintainer: 'Bob', status: 'degraded', repoUrl: null, summary: 'Offline batch jobs' },
+                ],
+            },
+        };
+        state.overview = overview({ executiveHome: withProjects });
+        await lounge();
+        expect($('executive-project-ledger-head')!.textContent).toMatch(/项目.*部署节点.*维护.*代码仓库/);
+        expect($('infra-project-repo-p-live')!.textContent).toBe('core-api');
+        expect($('infra-project-p-live')!.textContent).toContain('Alice');
+        expect($('infra-project-p-live')!.textContent).not.toContain('创建');
+        expect($('infra-project-p-live')!.textContent).not.toContain('运行中');
+        expect($('infra-project-p-warn')!.textContent).toContain('异常关注');
+        expect($('infra-project-unlinked-p-warn')!.textContent).toContain('待关联仓库');
+
+        act(() => root.render(null));
+        state.width = 390;
+        await lounge();
+        expect($('executive-project-ledger-head')).toBeNull();
+        expect($('infra-project-p-live')!.textContent).toContain('Prod (.85) · Alice');
+    });
+
     it('opens on the usage of one member by address, on a phone too', async () => {
         state.params = { tab: 'usage', member: 'a1', dept: 'd1' };
         state.width = 390;

@@ -6,7 +6,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import type { ExecutiveHomeConfig, ExecutiveInfraLedger, ExecutiveInfraProject, ExecutiveInfraServer } from '@/sync/apiBriefings';
-import { summarizeProjectRepoCoverage } from './executiveHomePrompts';
+import { shortRepoName, summarizeProjectRepoCoverage } from './executiveHomePrompts';
 import { ExecutiveInfraModal } from './ExecutiveInfraModal';
 import { ExecutiveTopologyBoard } from './ExecutiveTopologyBoard';
 import { SectionHeading } from './loungeControls';
@@ -33,9 +33,15 @@ export function ExecutiveInsightsBand({ config, width, onAsk, onSelectDepartment
     );
 }
 
+const PROJECT_COL_NODE = 184;
+const PROJECT_COL_OWNER = 132;
+const PROJECT_COL_REPO = 236;
+const PROJECT_COL_GAP = 16;
+
 function InfraMonitorSection({ ledger, width, onAsk, onSelectDepartment }: { ledger: ExecutiveInfraLedger; width: number; onAsk?: (q: string, k: string) => void; onSelectDepartment?: (departmentId: string) => void }) {
     const c = useLoungePalette();
     const zh = isZh();
+    const wideLedger = width >= 820;
     const repoStats = React.useMemo(() => summarizeProjectRepoCoverage(ledger.projects), [ledger.projects]);
 
     const openServer = (server: ExecutiveInfraServer) => {
@@ -81,8 +87,16 @@ function InfraMonitorSection({ ledger, width, onAsk, onSelectDepartment }: { led
                                 : `${repoStats.total} projects · ${repoStats.linked} linked repos${repoStats.unlinked > 0 ? ` · ${repoStats.unlinked} unlinked` : ''}`}
                         </Text>
                     </View>
+                    {wideLedger ? (
+                        <View testID="executive-project-ledger-head" style={{ flexDirection: 'row', alignItems: 'center', gap: PROJECT_COL_GAP, paddingHorizontal: 18, paddingVertical: 8, backgroundColor: c.soft, borderBottomWidth: 1, borderBottomColor: c.line }}>
+                            <Text style={{ flex: 1, minWidth: 0, paddingLeft: 15, fontSize: 12, lineHeight: 16, color: c.mute }}>{zh ? '项目' : 'Project'}</Text>
+                            <Text style={{ width: PROJECT_COL_NODE, flexShrink: 0, fontSize: 12, lineHeight: 16, color: c.mute }}>{zh ? '部署节点' : 'Node'}</Text>
+                            <Text style={{ width: PROJECT_COL_OWNER, flexShrink: 0, fontSize: 12, lineHeight: 16, color: c.mute }}>{zh ? '维护' : 'Owner'}</Text>
+                            <Text style={{ width: PROJECT_COL_REPO, flexShrink: 0, textAlign: 'right', fontSize: 12, lineHeight: 16, color: c.mute }}>{zh ? '代码仓库' : 'Repository'}</Text>
+                        </View>
+                    ) : null}
                     {ledger.projects.map((proj, index) => (
-                        <ProjectRow key={proj.id} project={proj} first={index === 0} wide={width >= 760} onOpenRepo={openExternal} onRemind={onAsk} />
+                        <ProjectRow key={proj.id} project={proj} first={index === 0} wide={wideLedger} onOpenRepo={openExternal} onRemind={onAsk} />
                     ))}
                 </View>
             ) : null}
@@ -106,48 +120,78 @@ function ProjectRow({ project, first, wide, onOpenRepo, onRemind }: {
         : project.status === 'degraded'
             ? (zh ? '异常关注' : 'Degraded')
             : (zh ? '维护中' : 'Maintenance');
+    const nodeLabel = project.serverName || project.serverId || '—';
+    const ownerLabel = project.maintainer?.trim() || project.creator?.trim() || '—';
+    const repoLabel = shortRepoName(project.repoName, project.repoUrl) || (zh ? '代码仓库' : 'Repo');
+
+    const repoAction = hasRepo ? (
+        <Pressable testID={`infra-project-repo-${project.id}`} accessibilityRole="link" accessibilityLabel={project.repoName || repoLabel} onPress={() => onOpenRepo(project.repoUrl!)}
+            style={{ maxWidth: wide ? PROJECT_COL_REPO : '100%', flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, borderWidth: 1, borderColor: c.line, backgroundColor: c.soft }}>
+            <Ionicons name="git-branch-outline" size={13} color={c.ink} />
+            <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, color: c.ink }}>
+                {repoLabel}
+            </Text>
+            <Ionicons name="open-outline" size={12} color={c.mute} />
+        </Pressable>
+    ) : (
+        <Pressable testID={`infra-project-unlinked-${project.id}`} accessibilityRole="button"
+            onPress={() => onRemind?.(
+                zh ? `服务器项目「${project.name}」（维护人：${ownerLabel}）目前在台账中尚未关联代码仓库，请核查其代码归属并整理提醒事项。` : `Deployed project "${project.name}" (owner: ${ownerLabel}) has no linked organization repository yet; summarize status and reminder.`,
+                `repo-remind-${project.id}`,
+            )}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, borderWidth: 1, borderColor: c.accent }}>
+            <Ionicons name="alert-circle-outline" size={13} color={c.accent} />
+            <Text style={{ fontSize: 12, lineHeight: 16, color: c.accent, ...Typography.default('semiBold') }}>
+                {zh ? '待关联仓库' : 'Repo Unlinked'}
+            </Text>
+        </Pressable>
+    );
+
+    const statusTag = project.status !== 'online' ? (
+        <View style={{ flexShrink: 0, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 8, backgroundColor: c.soft }}>
+            <Text style={{ fontSize: 11, lineHeight: 14, color: statusColor, ...Typography.default('semiBold') }}>{statusLabel}</Text>
+        </View>
+    ) : null;
+
+    if (!wide) {
+        return (
+            <View testID={`infra-project-${project.id}`} style={{ gap: 8, paddingHorizontal: 16, paddingVertical: 14, borderTopWidth: first ? 0 : 1, borderTopColor: c.line }}>
+                <View style={{ gap: 3 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <View accessibilityLabel={statusLabel} style={{ width: 7, height: 7, borderRadius: 4, flexShrink: 0, backgroundColor: statusColor }} />
+                        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{project.name}</Text>
+                        {statusTag}
+                    </View>
+                    {project.summary ? <Text numberOfLines={2} style={{ paddingLeft: 15, fontSize: 12, lineHeight: 18, color: c.sub }}>{project.summary}</Text> : null}
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 12, rowGap: 8, paddingLeft: 15 }}>
+                    <Text numberOfLines={1} style={{ flexGrow: 1, flexBasis: 160, minWidth: 0, fontSize: 12, lineHeight: 18, color: c.mute }}>
+                        {nodeLabel} · {ownerLabel}
+                    </Text>
+                    <View style={{ flexShrink: 1, maxWidth: '100%' }}>{repoAction}</View>
+                </View>
+            </View>
+        );
+    }
 
     return (
-        <View testID={`infra-project-${project.id}`} style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'center' : 'stretch', gap: wide ? 16 : 8, paddingHorizontal: 18, paddingVertical: 14, borderTopWidth: first ? 0 : 1, borderTopColor: c.line }}>
-            <View style={{ flex: wide ? 1.5 : undefined, minWidth: 0, gap: 2 }}>
+        <View testID={`infra-project-${project.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: PROJECT_COL_GAP, paddingHorizontal: 18, paddingVertical: 13, borderTopWidth: first ? 0 : 1, borderTopColor: c.line }}>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: statusColor }} />
-                    <Text numberOfLines={1} style={{ flex: 1, fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{project.name}</Text>
+                    <View accessibilityLabel={statusLabel} style={{ width: 7, height: 7, borderRadius: 4, flexShrink: 0, backgroundColor: statusColor }} />
+                    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{project.name}</Text>
+                    {statusTag}
                 </View>
-                {project.summary ? <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{project.summary}</Text> : null}
+                {project.summary ? <Text numberOfLines={1} style={{ paddingLeft: 15, fontSize: 12, lineHeight: 18, color: c.sub }}>{project.summary}</Text> : null}
             </View>
-            <View style={{ flex: wide ? 1 : undefined, flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-                <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>
-                    {project.serverName || project.serverId || '—'}
-                </Text>
-                <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>
-                    {zh ? `创建 ${project.creator} · 维护 ${project.maintainer}` : `${project.creator} / ${project.maintainer}`}
-                </Text>
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: wide ? 'flex-end' : 'space-between', gap: 10 }}>
-                <Text style={{ fontSize: 12, lineHeight: 18, color: statusColor }}>{statusLabel}</Text>
-                {hasRepo ? (
-                    <Pressable testID={`infra-project-repo-${project.id}`} accessibilityRole="link" onPress={() => onOpenRepo(project.repoUrl!)}
-                        style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, borderWidth: 1, borderColor: c.line, backgroundColor: c.soft }}>
-                        <Ionicons name="git-branch-outline" size={13} color={c.ink} />
-                        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: c.ink }}>
-                            {project.repoName || (zh ? '代码仓库' : 'Repo')}
-                        </Text>
-                        <Ionicons name="open-outline" size={12} color={c.mute} />
-                    </Pressable>
-                ) : (
-                    <Pressable testID={`infra-project-unlinked-${project.id}`} accessibilityRole="button"
-                        onPress={() => onRemind?.(
-                            zh ? `服务器项目「${project.name}」（维护人：${project.maintainer}）目前在台账中尚未关联代码仓库，请核查其代码归属并整理提醒事项。` : `Deployed project "${project.name}" (maintainer: ${project.maintainer}) has no linked organization repository yet; summarize status and reminder.`,
-                            `repo-remind-${project.id}`,
-                        )}
-                        style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, borderWidth: 1, borderColor: c.accent }}>
-                        <Ionicons name="alert-circle-outline" size={13} color={c.accent} />
-                        <Text style={{ fontSize: 12, lineHeight: 16, color: c.accent, ...Typography.default('semiBold') }}>
-                            {zh ? '待关联仓库' : 'Repo Unlinked'}
-                        </Text>
-                    </Pressable>
-                )}
+            <Text numberOfLines={1} style={{ width: PROJECT_COL_NODE, flexShrink: 0, fontSize: 12, lineHeight: 18, color: c.ink }}>
+                {nodeLabel}
+            </Text>
+            <Text numberOfLines={1} style={{ width: PROJECT_COL_OWNER, flexShrink: 0, fontSize: 12, lineHeight: 18, color: c.sub }}>
+                {ownerLabel}
+            </Text>
+            <View style={{ width: PROJECT_COL_REPO, flexShrink: 0, alignItems: 'flex-end' }}>
+                {repoAction}
             </View>
         </View>
     );
