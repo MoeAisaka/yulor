@@ -13,6 +13,7 @@ import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { SESSION_ROW_MENU_STYLE, useWebSecondaryContextMenu } from '@/hooks/useSessionRowMenu';
 import { listArchiveRule } from '@/sync/sessionArchive';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useAllMachines, useAllSessions, useSetting, useUnreadSessionIds } from '@/sync/storage';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { engineKeyForSession } from '@/utils/lmc/deviceEngineGroups';
@@ -125,6 +126,7 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
     const navigate = useNavigateToSession();
     const sessions = useAllSessions();
     const machines = useAllMachines({ includeOffline: true });
+    const { accountId } = useCurrentLmcAccount();
     const unreadIds = useUnreadSessionIds();
     const lockedSessionIds = useSetting('lockedSessionIds');
     const [wanted, setWanted] = React.useState(false);
@@ -154,13 +156,14 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
     const fresh = React.useMemo(() => (visible ? selectStageManagerSessions({
         sessions,
         activeSessionId,
+        currentAccountId: accountId,
         lockedSessionIds,
         unreadIds,
         workingHubIds: collectWorkingHubIds(sessions),
         isArchived: listArchiveRule(machines),
         limit: slots,
         keepOrder: open ? orderRef.current : null,
-    }) : null), [visible, sessions, machines, activeSessionId, lockedSessionIds, unreadIds, slots, open]);
+    }) : null), [visible, sessions, machines, activeSessionId, accountId, lockedSessionIds, unreadIds, slots, open]);
     // Under the open sidebar nothing is sorted again; the last picture fades out with the rail.
     const lastRef = React.useRef<ReturnType<typeof selectStageManagerSessions>>({ items: [], overflowCount: 0 });
     React.useEffect(() => { if (fresh) lastRef.current = fresh; }, [fresh]);

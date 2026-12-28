@@ -216,7 +216,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     return (
         <View ref={pageRef} testID="executive-lounge" style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}>
             {/* First in the page, so everything else lies on it, the masthead included. */}
-            {overview.backdrop ? <LoungeBackdrop backdrop={overview.backdrop} width={Math.round(windowWidth * (windowWidth >= 700 ? 0.58 : 0.86))} height={insets.top + (windowWidth >= 700 ? 420 : 300)} shown={section === 'focus'} /> : null}
+            {overview.backdrop ? <LoungeBackdrop backdrop={overview.backdrop} width={Math.round(windowWidth * (windowWidth >= 700 ? 0.64 : 0.88))} height={insets.top + (windowWidth >= 700 ? 480 : 330)} shown={section === 'focus'} /> : null}
             <View style={{ height: MASTHEAD, borderBottomWidth: 1, borderBottomColor: c.line, alignItems: 'center', zIndex: 1 }}>
                 {isWeb ? <View pointerEvents="none" {...webData({ lmcLoungeEdge: 'true' })} style={[{ position: 'absolute', left: 0, right: 0, top: MASTHEAD, height: 16 }, webStyle({ backgroundImage: `linear-gradient(180deg, ${c.dark ? 'rgba(0,0,0,.34)' : 'rgba(24,24,27,.07)'}, rgba(0,0,0,0))` })]} /> : null}
                 <ProgressLine ref={progress.bar} testID="lounge-progress" color={c.ink} />

@@ -25,6 +25,7 @@ export interface StageManagerSelection {
 export interface StageManagerInput {
     sessions: readonly Session[];
     activeSessionId?: string | null;
+    currentAccountId?: string | null;
     lockedSessionIds?: readonly string[];
     unreadIds?: ReadonlySet<string>;
     /** Hubs with a worker running right now: they count as working, like in the list. */
@@ -42,8 +43,17 @@ const EMPTY_SET: ReadonlySet<string> = new Set();
 
 export function isStageManagerEligible(
     session: Session,
-    { lockedSessionIds = [], isArchived = isSessionArchived }: Pick<StageManagerInput, 'lockedSessionIds' | 'isArchived'> = {},
+    {
+        lockedSessionIds = [],
+        isArchived = isSessionArchived,
+        currentAccountId,
+    }: Pick<StageManagerInput, 'lockedSessionIds' | 'isArchived' | 'currentAccountId'> = {},
 ): boolean {
+    const ownerId = session.ownerAccountId?.trim();
+    const currentId = currentAccountId?.trim();
+    if (session.shared || (ownerId && currentId && ownerId !== currentId)) {
+        return false;
+    }
     return !isArchived(session)
         && !isSessionLocked(session.id, lockedSessionIds)
         && session.metadata?.orchestration?.role !== 'worker'
@@ -69,8 +79,6 @@ function rank({ tone, unread }: StageManagerItem): number {
 
 function compareItems(a: StageManagerItem, b: StageManagerItem): number {
     return rank(a) - rank(b)
-        // Sessions other people shared never push the person's own out of the same tier.
-        || Number(Boolean(a.session.shared)) - Number(Boolean(b.session.shared))
         || getSessionActivityAt(b.session) - getSessionActivityAt(a.session)
         || (a.session.id < b.session.id ? -1 : 1);
 }

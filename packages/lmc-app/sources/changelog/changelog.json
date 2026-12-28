@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.184 — 精准区分「覆盖」语境与静默巡检文档标题，彻底防止定时蒸馏/同步回执误拦输入框预测",
+  "latestTitle": "Yulor 2.10.185 — 收起侧栏「会话速览」严格仅展示本人会话，以及阅览室品牌背景画布与羽化蒙版微调",
   "entries": [
+    {
+      "title": "Yulor 2.10.185 — 收起侧栏「会话速览」严格仅展示本人会话，以及阅览室品牌背景画布与羽化蒙版微调",
+      "summary": "2026-12-28 · 前端体验与隔离精度优化（零服务端与 Agent CLI 改动、零数据库迁移）：（1）收起侧栏「会话速览」严格过滤其他成员会话（`lmc-app`）：修复多成员空间中管理员或协作者收起桌面侧栏时，其他成员共享/可见的运行中或待回复会话混入 64px 收起竖栏缩略窗、悬浮速览卡片及「展开完整列表 · 还有 N 个」计数的问题；在 `stageManagerSessions.ts` 与 `SidebarStageManager.web.tsx` 中统一排除 `session.shared` 及非当前账号归属会话（即使当前正打开他人的会话也不占槽），确保收起态始终干净聚焦于本人会话；（2）Yulor 阅览室背景水洗画布与径向羽化微调（`lmc-app`）：将桌面端背景画布比例由 58%×420 舒展至 64%×480（移动端 88%×330），同步对齐管理弹窗实时预览尺寸，并优化 `LoungeBackdrop.tsx` 径向羽化蒙版中心与衰减曲线，使位于提问栏下方偏左位置的品牌水印更舒展清晰且四周自然融底不露边界。",
+      "markdown": "- **收起侧栏「会话速览」仅展示本人会话（`lmc-app/sources/{utils/lmc/stageManagerSessions.{ts,test.ts},components/lmc/SidebarStageManager.web.{tsx,test.ts}}`）**：\n  - 在 `isStageManagerEligible` 中新增 `session.shared` 与 `ownerAccountId !== currentAccountId` 双重守卫，并由 `SidebarStageManager.web.tsx` 注入当前账号 ID，彻底排除其他成员的待回复、运行中、未读、近期及当前打开会话，同时避免团队全部成员会话撑大底部剩余计数。\n- **阅览室品牌背景画布与羽化蒙版微调（`lmc-app/sources/components/lmc/briefings/{LoungeBackdrop.tsx,ExecutiveLounge.tsx,BackdropField.tsx}`）**：\n  - 将 `ExecutiveLounge.tsx` 与 `BackdropField.tsx` 预览画布同步调整为桌面 64%×480 / 移动 88%×330，并优化 `LoungeBackdrop.tsx` 径向渐隐蒙版（`ellipse 92% 92% at 92% 8%`），在保持左/下边缘 100% 自然羽化消隐的前提下，让靠下靠左排布的品牌水印在浅色与深色画布下均呈现柔和通透的层级。\n- **验证**：`lmc-app` `tsc --noEmit`、侧栏速览与阅览室测试套件（5 文件 86 项）及全站守卫测试（`noLeftStripes` / `webPerformanceGuards`）与纯 MIT 隐私扫描（0 命中）全部通过。"
+    },
     {
       "title": "Yulor 2.10.184 — 精准区分「覆盖」语境与静默巡检文档标题，彻底防止定时蒸馏/同步回执误拦输入框预测",
       "summary": "2026-12-27 · 客户端与服务端同步修复（零 Agent CLI 改动、零数据库迁移）：修复定时知识蒸馏或快照刷新回执中出现「流量覆盖边界」「覆盖 32 个知识账号与 43 名成员」及反引号/书名号引用的规范类标题（如 `` `生产环境发布审批规范` ``）时，被高危词正则里的裸「覆盖」或文档标题误判为破坏性操作并阻断后续多轮定时回执回溯上一轮人工对话预测的问题；客户端与服务端共享正则仅对双侧成对的覆盖率类词组（如「流量覆盖边界」「场景覆盖占比」「覆盖不足」）放行并继续严拦「用新需求覆盖旧文档」「覆盖指标表」「覆盖边界配置」等真实覆写提议；静默巡检回执检查仅在无提问/无提议的首条回执中对严格界定的事实覆盖计数与无状态词规范标题脱敏，确保「误覆盖 32 个账号」「覆盖 32 个人员的配置」「`同步失败，磁盘占用超过基线`」与跨行内代码片段拼装等异常均严格拦截。",

@@ -5,7 +5,7 @@ import type { BriefingBackdrop } from '@/sync/apiBriefings';
 import { isWeb, useBriefingImage, useLoungePalette, webData, webStyle } from './loungeTheme';
 
 /** Gone before the left and the lower edge, and never a straight line on the way there. */
-const MASK = 'radial-gradient(ellipse 100% 100% at 100% 0%, #000 0%, rgba(0,0,0,.86) 22%, rgba(0,0,0,.56) 46%, rgba(0,0,0,.24) 70%, rgba(0,0,0,.07) 88%, transparent 100%)';
+const MASK = 'radial-gradient(ellipse 92% 92% at 92% 8%, #000 0%, rgba(0,0,0,.92) 30%, rgba(0,0,0,.68) 54%, rgba(0,0,0,.32) 76%, rgba(0,0,0,.09) 90%, transparent 100%)';
 
 /** A picture like a watermark on letter paper, behind the upper right of the page. It takes no part in anything. */
 export const LoungeBackdrop = React.memo(function LoungeBackdrop({ backdrop, width, height, scale = 1, shown = true }: {

@@ -62,9 +62,28 @@ describe('selectStageManagerSessions', () => {
         expect(result.items.map((item) => [item.session.id, item.tone])).toEqual([['hub-asking', 'attention'], ['hub', 'working'], ['a', 'idle']]);
     });
 
-    it('puts the person\'s own sessions before shared ones of the same rank only', () => {
-        const sessions = [make('shared', 1, { shared: true }), make('own', 9), make('shared-asking', 9, { ...asking, shared: true })];
-        expect(ids(selectStageManagerSessions({ sessions }))).toEqual(['shared-asking', 'own', 'shared']);
+    it('leaves out other members\' shared sessions even when they are waiting, working, unread, or open', () => {
+        const sessions = [
+            make('shared-asking', 1, { ...asking, shared: true, ownerAccountId: 'member-1' }),
+            make('shared-working', 1, { thinking: true, shared: true, ownerAccountId: 'member-2' }),
+            make('shared-unread', 2, { shared: true, ownerAccountId: 'member-3' }),
+            make('shared-recent', 1, { shared: true, ownerAccountId: 'member-4' }),
+            make('foreign-owner', 1, { ownerAccountId: 'member-5' }),
+            make('own-1', 9, { ownerAccountId: 'me' }),
+            make('own-2', 12),
+        ];
+        const result = selectStageManagerSessions({
+            sessions,
+            currentAccountId: 'me',
+            activeSessionId: 'shared-working',
+            unreadIds: new Set(['shared-unread']),
+        });
+        expect(ids(result)).toEqual(['own-1', 'own-2']);
+        expect(result.overflowCount).toBe(0);
+        expect(isStageManagerEligible(sessions[0], { currentAccountId: 'me' })).toBe(false);
+        expect(isStageManagerEligible(sessions[4], { currentAccountId: 'me' })).toBe(false);
+        expect(isStageManagerEligible(sessions[5], { currentAccountId: 'me' })).toBe(true);
+        expect(isStageManagerEligible(sessions[6], { currentAccountId: null })).toBe(true);
     });
 
     it('caps at six and reports the rest', () => {

@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-    height: 900, path: '/session/s2',
+    height: 900, path: '/session/s2', accountId: 'me' as string | null,
     sessions: [] as any[], locked: [] as string[], unread: new Set<string>(),
     navigate: vi.fn(), newTab: vi.fn(), expand: vi.fn(),
     popoverProps: null as null | { anchor: any; onClose: () => void; sessionId: string; visible: boolean },
@@ -99,6 +99,9 @@ vi.mock('./elevation', () => ({ lmcPopoverSurface: () => ({ backgroundColor: 'wh
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/hooks/useLayoutWindowDimensions', () => ({ useLayoutWindowDimensions: () => ({ width: 1280, height: state.height }) }));
 vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => state.navigate }));
+vi.mock('@/sync/adminSharingOverview', () => ({
+    useCurrentLmcAccount: () => ({ accountId: state.accountId }),
+}));
 vi.mock('@/sync/storage', () => ({
     useAllSessions: () => state.sessions,
     useAllMachines: () => [],
@@ -168,7 +171,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     Object.assign(state, {
-        height: 900, path: '/session/s2', locked: [], unread: new Set(['s4']), popoverProps: null,
+        height: 900, path: '/session/s2', accountId: 'me', locked: [], unread: new Set(['s4']), popoverProps: null,
         sessions: [
             make('s1', 9, { agentState: { requests: { r: { tool: 'Bash', arguments: {} } } } }),
             make('s2', 2, {}, { flavor: 'codex' }),
@@ -191,6 +194,22 @@ describe('SidebarStageManager', () => {
         expect(deck()).toBe('closed');
         expect(get('stage-manager-bridge')!.dataset.events).toBe('none');
         expect(get('stage-manager-deck')!.getAttribute('aria-hidden')).toBe('true');
+    });
+
+    it('keeps other members\' shared sessions out of the collapsed rail and overflow count even when viewing one', () => {
+        state.path = '/session/member-open';
+        state.sessions = [
+            make('member-open', 1, { thinking: true, shared: true, ownerAccountId: 'other-1' }),
+            make('member-asking', 1, { agentState: { requests: { r: { tool: 'Bash', arguments: {} } } }, shared: true, ownerAccountId: 'other-2' }),
+            make('member-foreign-owner', 1, { ownerAccountId: 'other-3' }),
+            make('s1', 5, { ownerAccountId: 'me' }),
+            make('s2', 10, { ownerAccountId: 'me' }),
+        ];
+        render();
+        hover();
+        expect(thumbs()).toEqual(['s1', 's2']);
+        expect(cards()).toEqual(['s1', 's2']);
+        expect(get('stage-manager-expand')!.textContent).toBe('lmc.common.expandList');
     });
 
     it('draws nothing at all, hairlines included, without sessions or room, and off the web', () => {

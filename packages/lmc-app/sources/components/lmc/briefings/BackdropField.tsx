@@ -17,7 +17,7 @@ const OPACITIES = [0.08, 0.12, 0.16, 0.22];
 const BLURS = [10, 18, 28, 40];
 const DEFAULTS = { opacity: 0.12, blurPx: 18 };
 /** The page the preview stands for. */
-const PAGE = { width: 1376, height: 620, wash: 420, share: 0.58 };
+const PAGE = { width: 1376, height: 620, wash: 480, share: 0.64 };
 
 const same = (a: BriefingBackdrop | null, b: BriefingBackdrop | null) => a?.imageFile === b?.imageFile && a?.opacity === b?.opacity && a?.blurPx === b?.blurPx;
 
