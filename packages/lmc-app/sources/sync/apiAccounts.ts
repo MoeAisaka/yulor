@@ -94,7 +94,7 @@ export type MemberGovernancePolicyPatch = {
     /** Omit to keep the binding; null removes it. */
     roleProfileId?: string | null;
 };
-export type AccountRole = 'admin' | 'co_admin' | 'member';
+export type AccountRole = 'admin' | 'executive' | 'co_admin' | 'member';
 export type MachineRevocationDrainSummary = {
     drained: number;
     deferredBusy: number;

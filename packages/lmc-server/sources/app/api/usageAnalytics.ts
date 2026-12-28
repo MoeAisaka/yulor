@@ -15,6 +15,7 @@ import {
     recordAccountAiTraffic,
 } from '@/lmc/access/userTelemetry';
 import { memberPolicyStore } from '@/lmc/access/memberPolicies';
+import { isConfidentialSession, isConfidentialSessionTag } from '@/lmc/access/confidentialSession';
 import { resolveAccountDepartments, type AccountDepartmentInfo } from '@/lmc/access/dingtalk/departments';
 import { getActiveBotTurnAttribution, getActiveBotTurnChannel } from '@/lmc/access/dingtalk/botTurnAttribution';
 import { parseRuntimeScope } from '@/lmc/access/runtimeScope';
@@ -1029,11 +1030,13 @@ export function usageAnalyticsRoutes(app: Fastify) {
     }) } }, async (request, reply) => {
         const { start, end, updatedSince, cursor, poolId: filterPoolId } = request.body;
         const scope = request.body.scope ?? 'mine';
+        let teamViewerRole: string | null = null;
         if (scope === 'team') {
             const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
-            if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
+            if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'executive' && actor.role !== 'co_admin')) {
                 return reply.code(403).send({ error: '需要管理员或协管员权限' });
             }
+            teamViewerRole = actor.role;
         }
         if (end <= start || end - start > 32 * 86400_000) return reply.code(400).send({ error: 'Invalid time range' });
         const now = Date.now();
@@ -1095,6 +1098,56 @@ export function usageAnalyticsRoutes(app: Fastify) {
 
         const hasMore = reports.length > USAGE_PAGE_SIZE;
         const pageRows = hasMore ? reports.slice(0, USAGE_PAGE_SIZE) : reports;
+        // For non-admin team viewers (executive/co_admin), apply strict default-deny masking:
+        // a non-self row reveals its real sessionId & account attribution ONLY when BOTH account role (non-admin)
+        // AND session record (owned by row account, non-confidential tag, cleanly decrypted non-confidential metadata) are verified.
+        let accountRoleById = new Map<string, string>();
+        let verifiedVisibleSessionOwnerById = new Map<string, string>();
+        if (scope === 'team' && teamViewerRole !== 'admin' && pageRows.length > 0) {
+            const pageAccountIds = Array.from(new Set(pageRows.map((r) => r.accountId).filter((id): id is string => typeof id === 'string' && id.length > 0)));
+            const pageSessionIds = Array.from(new Set(
+                pageRows
+                    .map((r) => fastReadUsageRecord((r.data as any)?.detail)?.sessionId)
+                    .filter((sid): sid is string => typeof sid === 'string' && sid.length > 0),
+            ));
+            const [accountRows, sessionRows] = await Promise.all([
+                pageAccountIds.length > 0
+                    ? db.account.findMany({ where: { id: { in: pageAccountIds } }, select: { id: true, role: true } })
+                    : Promise.resolve([]),
+                pageSessionIds.length > 0
+                    ? db.session.findMany({
+                        where: { id: { in: pageSessionIds } },
+                        select: { id: true, accountId: true, tag: true, metadata: true, dataEncryptionKey: true },
+                    })
+                    : Promise.resolve([]),
+            ]);
+            accountRoleById = new Map((accountRows ?? []).map((a) => [a.id, a.role]));
+            for (const s of sessionRows ?? []) {
+                if (s.accountId === request.userId) {
+                    verifiedVisibleSessionOwnerById.set(s.id, s.accountId);
+                    continue;
+                }
+                if (isConfidentialSessionTag(s.tag)) continue;
+                if (!s.dataEncryptionKey || typeof s.metadata !== 'string' || !s.metadata.trim()) continue;
+                try {
+                    const decrypted = await lmcAuth.withResourceKey(
+                        db,
+                        { accountId: s.accountId, ownerKey: s.dataEncryptionKey, keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, s.metadata),
+                    );
+                    if (
+                        decrypted
+                        && typeof decrypted === 'object'
+                        && !Array.isArray(decrypted)
+                        && !isConfidentialSession({ tag: s.tag, metadata: decrypted as Record<string, unknown> })
+                    ) {
+                        verifiedVisibleSessionOwnerById.set(s.id, s.accountId);
+                    }
+                } catch {
+                    // Fail closed when a non-self session's metadata cannot be decrypted/verified.
+                }
+            }
+        }
         const records: UsageRecord[] = [];
         const sessionAccounts: Record<string, string> = {};
         const configuredPools = scope === 'team' ? safeListClusterPools() : [];
@@ -1112,6 +1165,25 @@ export function usageAnalyticsRoutes(app: Fastify) {
                     };
                 }
                 if (filterPoolId && mPoolId !== filterPoolId) continue;
+            }
+            const rowAccountRole = typeof r.accountId === 'string' && r.accountId.length > 0
+                ? accountRoleById.get(r.accountId)
+                : undefined;
+            const isOwnRow = typeof r.accountId === 'string' && r.accountId === request.userId;
+            const isVerifiedNonSelfRow = Boolean(
+                typeof r.accountId === 'string'
+                && rowAccountRole
+                && rowAccountRole !== 'admin'
+                && verifiedVisibleSessionOwnerById.get(detail.sessionId) === r.accountId,
+            );
+            const isProtectedRow = scope === 'team' && teamViewerRole !== 'admin' && !isOwnRow && !isVerifiedNonSelfRow;
+            if (isProtectedRow) {
+                records.push({
+                    ...detail,
+                    sessionId: 'protected',
+                    channel: resolveStoredUsageChannel(r.data),
+                });
+                continue;
             }
             records.push({ ...detail, channel: resolveStoredUsageChannel(r.data) });
             if (scope === 'team' && typeof r.accountId === 'string' && r.accountId.length > 0) {
@@ -1250,9 +1322,10 @@ export function usageAnalyticsRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
-        if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
-            return reply.code(403).send({ error: '需要管理员或协管员权限' });
+        if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'executive' && actor.role !== 'co_admin')) {
+            return reply.code(403).send({ error: '需要管理员、高管或协管员权限' });
         }
+        const isExecutiveReadOnlyViewer = actor.role === 'executive';
         const { start, end } = request.body;
         const tzOffsetMinutes = request.body.tzOffsetMinutes ?? 0;
         if (end <= start || end - start > 32 * 86400_000) {
@@ -1736,6 +1809,25 @@ export function usageAnalyticsRoutes(app: Fastify) {
             models: Array.from(st.models.values()),
             aiTrafficBytes: Array.from(st.estAiByHour.values()).reduce((acc, est) => acc + est.up + est.down, 0),
         }));
+        if (isExecutiveReadOnlyViewer) {
+            // Read-only executive view: omit full admin rows and admin pool-governance metadata.
+            const safeUsers: TeamUserUsageRow[] = users
+                .filter((u) => u.role !== 'admin')
+                .map((u) => ({
+                    ...u,
+                    ...(u.computePool ? {
+                        computePool: {
+                            id: u.computePool.id,
+                            name: u.computePool.name,
+                            isDefault: u.computePool.isDefault,
+                            source: u.computePool.source,
+                        },
+                    } : {}),
+                }));
+            const safeModelsByAccount = new Map(safeUsers.map((u) => [u.accountId, fullModelsByAccount.get(u.accountId) ?? []]));
+            const safeDepartments = buildTeamDepartmentUsage(safeUsers, safeModelsByAccount, guests);
+            return { users: safeUsers, departments: safeDepartments, computePools: [], range: { start, end }, generatedAt: now, truncated };
+        }
         const departments = buildTeamDepartmentUsage(users, fullModelsByAccount, guests);
         const computePools = buildTeamComputePoolUsage(users, fullModelsByAccount, configuredPools, machinePools, executionByPool);
         return { users, departments, computePools, range: { start, end }, generatedAt: now, truncated };
@@ -1757,7 +1849,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const scope = request.body.scope ?? 'mine';
         if (scope === 'team') {
             const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
-            if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
+            if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'executive' && actor.role !== 'co_admin')) {
                 return reply.code(403).send({ error: '需要管理员或协管员权限' });
             }
         }
@@ -2040,9 +2132,10 @@ export function usageAnalyticsRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
-        if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'co_admin')) {
-            return reply.code(403).send({ error: '需要管理员或协管员权限' });
+        if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'executive' && actor.role !== 'co_admin')) {
+            return reply.code(403).send({ error: '需要管理员、高管或协管员权限' });
         }
+        const isExecutiveReadOnlyViewer = actor.role === 'executive';
         const { start, end } = request.body;
         const tzOffsetMinutes = request.body.tzOffsetMinutes ?? 0;
         const MAX_VALID_EPOCH_MS = 8.64e15;
@@ -2063,7 +2156,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         }
         const { granularity, slotLabels, slotIndexFor } = buildDispatchSlots(start, end, tzOffsetMinutes);
 
-        const [machinesRaw, activeSessionsRaw, activeRunsRaw, accountsRaw, machinePoliciesRaw] = await Promise.all([
+        const [machinesRaw, activeSessionsRaw, activeRunsRaw, machinePoliciesRaw] = await Promise.all([
             db.machine.findMany({
                 select: {
                     id: true,
@@ -2081,6 +2174,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 select: {
                     id: true,
                     accountId: true,
+                    tag: true,
                     metadata: true,
                     dataEncryptionKey: true,
                     active: true,
@@ -2105,16 +2199,25 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 orderBy: { updatedAt: 'desc' },
                 take: 500,
             }),
-            db.account.findMany({
-                select: { id: true, username: true, firstName: true, lastName: true, role: true },
-                take: 500,
-            }),
             db.lmcResourcePolicy.findMany({
                 where: { kind: 'machine' },
                 include: { grants: { select: { accountId: true } } },
                 take: 200,
             }),
         ]);
+
+        const referencedAccountIds = Array.from(new Set([
+            ...machinesRaw.map((m) => m.accountId),
+            ...activeSessionsRaw.map((s) => s.accountId),
+            ...activeRunsRaw.map((r) => r.accountId),
+            ...activeRunsRaw.map((r) => r.hostOwnerId),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0)));
+        const accountsRaw = referencedAccountIds.length > 0
+            ? await db.account.findMany({
+                where: { id: { in: referencedAccountIds } },
+                select: { id: true, username: true, firstName: true, lastName: true, role: true },
+            })
+            : [];
 
         const adminNotesByAccount = memberPolicyStore.listAdminNotes(accountsRaw.map((acc) => acc.id));
         const accountById = new Map(accountsRaw.map((acc) => [acc.id, acc]));
@@ -2240,7 +2343,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
             seenSessionIds.add(sess.id);
             const run = runBySessionId.get(sess.id);
             let sMeta: Record<string, unknown> = {};
-            if (sess.dataEncryptionKey && sess.metadata) {
+            let metaVerified = false;
+            if (sess.dataEncryptionKey && typeof sess.metadata === 'string' && sess.metadata.trim()) {
                 try {
                     const decrypted = await lmcAuth.withResourceKey(
                         db,
@@ -2249,9 +2353,11 @@ export function usageAnalyticsRoutes(app: Fastify) {
                     );
                     if (decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)) {
                         sMeta = decrypted as Record<string, unknown>;
+                        metaVerified = true;
                     }
                 } catch {
                     sMeta = {};
+                    metaVerified = false;
                 }
             }
             const machineId = run?.machineId
@@ -2271,21 +2377,29 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 ? sMeta.model.trim()
                 : (typeof sMeta.currentModel === 'string' && sMeta.currentModel.trim() ? sMeta.currentModel.trim() : null);
 
-            entry.row.sessions.push({
-                sessionId: sess.id,
-                accountId: sess.accountId,
-                username: acc?.username ?? sess.accountId.slice(-8),
-                ...(adminNote ? { adminNote } : {}),
-                engine: engineRaw,
-                model: modelRaw,
-                active: sess.active,
-                thinking: runtime.thinking,
-                shared,
-                dispatchMode,
-                startedAt: sess.createdAt.getTime(),
-                lastActivityAt: sess.lastActiveAt.getTime(),
-                liveMemoryBytes: runtime.rssBytes,
-            });
+            const isProtectedDispatchSession = actor.role !== 'admin' && sess.accountId !== request.userId && (
+                !acc
+                || acc.role === 'admin'
+                || !metaVerified
+                || isConfidentialSession({ tag: sess.tag, metadata: sMeta })
+            );
+            if (!isProtectedDispatchSession) {
+                entry.row.sessions.push({
+                    sessionId: sess.id,
+                    accountId: sess.accountId,
+                    username: acc?.username ?? sess.accountId.slice(-8),
+                    ...(adminNote ? { adminNote } : {}),
+                    engine: engineRaw,
+                    model: modelRaw,
+                    active: sess.active,
+                    thinking: runtime.thinking,
+                    shared,
+                    dispatchMode,
+                    startedAt: sess.createdAt.getTime(),
+                    lastActivityAt: sess.lastActiveAt.getTime(),
+                    liveMemoryBytes: runtime.rssBytes,
+                });
+            }
             entry.row.concurrency.activeTotal += 1;
             if (shared) entry.row.concurrency.activeShared += 1;
             else entry.row.concurrency.activeOwner += 1;
@@ -2293,27 +2407,71 @@ export function usageAnalyticsRoutes(app: Fastify) {
         }
 
         // Also count pending/claimed shared runs whose session row has not flipped active yet.
+        const pendingRunSessionIds = actor.role !== 'admin'
+            ? activeRunsRaw
+                .filter((run) => !seenSessionIds.has(run.sessionId) && (run.state === 'pending' || run.state === 'claimed'))
+                .map((run) => run.sessionId)
+            : [];
+        const verifiedVisiblePendingOwnerById = new Map<string, string>();
+        if (pendingRunSessionIds.length > 0) {
+            const rows = await db.session.findMany({
+                where: { id: { in: pendingRunSessionIds } },
+                select: { id: true, accountId: true, tag: true, metadata: true, dataEncryptionKey: true },
+            });
+            for (const r of rows) {
+                if (r.accountId === request.userId) {
+                    verifiedVisiblePendingOwnerById.set(r.id, r.accountId);
+                    continue;
+                }
+                if (isConfidentialSessionTag(r.tag)) continue;
+                if (!r.dataEncryptionKey || typeof r.metadata !== 'string' || !r.metadata.trim()) continue;
+                try {
+                    const dec = await lmcAuth.withResourceKey(
+                        db,
+                        { accountId: r.accountId, ownerKey: r.dataEncryptionKey, keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, r.metadata),
+                    );
+                    if (
+                        dec
+                        && typeof dec === 'object'
+                        && !Array.isArray(dec)
+                        && !isConfidentialSession({ tag: r.tag, metadata: dec as Record<string, unknown> })
+                    ) {
+                        verifiedVisiblePendingOwnerById.set(r.id, r.accountId);
+                    }
+                } catch {
+                    // Fail closed on unverified/undecryptable metadata.
+                }
+            }
+        }
         for (const run of activeRunsRaw) {
             if (seenSessionIds.has(run.sessionId) || (run.state !== 'pending' && run.state !== 'claimed')) continue;
             const entry = ensureMachineEntry(run.machineId);
             const acc = accountById.get(run.accountId);
             const adminNote = adminNotesByAccount[run.accountId] || formatAccountDisplayName(acc?.firstName, acc?.lastName);
             const shared = run.accountId !== run.hostOwnerId;
-            entry.row.sessions.push({
-                sessionId: run.sessionId,
-                accountId: run.accountId,
-                username: acc?.username ?? run.accountId.slice(-8),
-                ...(adminNote ? { adminNote } : {}),
-                engine: run.engine || 'unknown',
-                model: null,
-                active: true,
-                thinking: true,
-                shared,
-                dispatchMode: shared ? (entry.row.clusterMode === 'cluster' ? 'cluster' : 'pinned') : 'owner',
-                startedAt: run.createdAt.getTime(),
-                lastActivityAt: run.updatedAt.getTime(),
-                liveMemoryBytes: 0,
-            });
+            const isProtectedPending = actor.role !== 'admin' && run.accountId !== request.userId && (
+                !acc
+                || acc.role === 'admin'
+                || verifiedVisiblePendingOwnerById.get(run.sessionId) !== run.accountId
+            );
+            if (!isProtectedPending) {
+                entry.row.sessions.push({
+                    sessionId: run.sessionId,
+                    accountId: run.accountId,
+                    username: acc?.username ?? run.accountId.slice(-8),
+                    ...(adminNote ? { adminNote } : {}),
+                    engine: run.engine || 'unknown',
+                    model: null,
+                    active: true,
+                    thinking: true,
+                    shared,
+                    dispatchMode: shared ? (entry.row.clusterMode === 'cluster' ? 'cluster' : 'pinned') : 'owner',
+                    startedAt: run.createdAt.getTime(),
+                    lastActivityAt: run.updatedAt.getTime(),
+                    liveMemoryBytes: 0,
+                });
+            }
             entry.row.concurrency.activeTotal += 1;
             if (shared) entry.row.concurrency.activeShared += 1;
             else entry.row.concurrency.activeOwner += 1;

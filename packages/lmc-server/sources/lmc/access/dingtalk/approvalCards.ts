@@ -39,6 +39,7 @@ export type DingtalkApprovalCardKind =
     | 'mission'
     | 'member'
     | 'marketplace'
+    | 'resource_hub'
     | 'session_permission'
     | 'session_question'
     | 'specialist';
@@ -569,6 +570,28 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         await syncResolvedSiblings(targetKey, statusLine, decidedByAccountId);
     }
 
+    async function markTargetPrefixResolved(
+        targetPrefix: string,
+        statusLine: string,
+        decidedByAccountId: string | null = null,
+        excludeTargetKey?: string,
+    ): Promise<void> {
+        ensureLoaded();
+        const matchingKeys = new Set<string>();
+        const revPrefix = `${targetPrefix}:rev:`;
+        for (const rec of records.values()) {
+            if (rec.resolved) continue;
+            if (excludeTargetKey && rec.targetKey === excludeTargetKey) continue;
+            if (rec.targetKey === targetPrefix || rec.targetKey.startsWith(revPrefix)) {
+                matchingKeys.add(rec.targetKey);
+            }
+        }
+        for (const key of matchingKeys) {
+            if (inFlightTargets.has(key)) continue;
+            await syncResolvedSiblings(key, statusLine, decidedByAccountId);
+        }
+    }
+
     function hasUnresolvedForSession(sessionId: string): boolean {
         ensureLoaded();
         for (const rec of records.values()) {
@@ -640,6 +663,7 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         deliverCard,
         handleCallback,
         markTargetResolved,
+        markTargetPrefixResolved,
         hasUnresolvedForSession,
         reconcileSessionAgentState,
         getRecordForTest,
@@ -882,5 +906,52 @@ export function buildSessionApprovalCardDescriptor(input: {
             questionId,
         },
         ttlMs: 12 * 60 * 60 * 1000,
+    };
+}
+
+/**
+ * Pure descriptor builder for Resource Center publish review approval cards sent to
+ * Resource Center managers (`resourceHubAdmin` / full `admin`).
+ */
+export function buildResourceHubReviewCardDescriptor(input: {
+    resourceId: string;
+    resourceName: string;
+    project: string;
+    type: string;
+    authorName: string;
+    summary?: string | null;
+    resourceUrl: string;
+    editRevision?: string;
+}): ApprovalCardDescriptor {
+    const safeName = cleanCardLine(input.resourceName, 72) || '未命名资源';
+    const safeProject = cleanCardLine(input.project, 40) || '默认项目';
+    const safeType = cleanCardLine(input.type, 32) || '资源';
+    const safeAuthor = cleanCardLine(input.authorName, 40) || '团队成员';
+    const safeSummary = cleanCardLine(input.summary ?? '', 140);
+    const webHint = input.resourceUrl
+        ? `可在卡片内一键审批，或前往 [资源中心管理页](${input.resourceUrl}) 预览全文后处理。`
+        : '可在卡片内一键审批，或前往 Yulor 资源中心管理页预览全文后处理。';
+    const cleanRev = typeof input.editRevision === 'string' ? input.editRevision.trim() : '';
+    return {
+        kind: 'resource_hub',
+        targetKey: cleanRev ? `resource_hub:${input.resourceId}:rev:${cleanRev}` : `resource_hub:${input.resourceId}`,
+        title: `资源中心待审 · ${safeName}`,
+        body: [
+            `- **提交人**：${escapeCardMd(safeAuthor)}`,
+            `- **分类**：${escapeCardMd(safeProject)} / ${escapeCardMd(safeType)}`,
+            ...(safeSummary ? [`- **摘要**：${escapeCardMd(safeSummary)}`] : []),
+            '',
+            webHint,
+        ].join('\n'),
+        buttons: [
+            { action: 'approve', label: '通过并公开', primary: true },
+            { action: 'reject', label: '退回仅本人' },
+        ],
+        meta: {
+            resourceId: input.resourceId,
+            resourceName: safeName,
+            ...(cleanRev ? { editRevision: cleanRev } : {}),
+        },
+        ttlMs: 7 * 24 * 60 * 60 * 1000,
     };
 }

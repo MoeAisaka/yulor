@@ -35,7 +35,7 @@ export function badgeOfStaff(member: BriefingDigitalStaff, statusLabel: string):
 export function badgeOfLive(item: LiveReadingRoomSpecialist, statusLabel: string): CyberBadge {
     const kinds = (['manual', 'schedule', 'webhook'] as const).filter((kind) => item.triggers?.[kind]);
     return {
-        id: item.id, name: item.name, role: item.role, subtitle: SUBTITLE,
+        id: item.id, name: item.name, role: item.role, avatarUrl: item.avatarUrl, subtitle: SUBTITLE,
         status: { tone: item.status === 'needs_approval' ? 'attention' : item.status === 'standby' ? 'idle' : item.status, label: statusLabel },
         facts: filled([
             { label: t('lmc.staffBadge.duty'), value: item.duty },
@@ -47,7 +47,7 @@ export function badgeOfLive(item: LiveReadingRoomSpecialist, statusLabel: string
 
 export function badgeOfSpecialist(specialist: DigitalSpecialist, status: CyberBadge['status'], kinds: SpecialistTriggerKind[]): CyberBadge {
     return {
-        id: specialist.id, name: specialist.name, role: specialist.role, subtitle: SUBTITLE, status,
+        id: specialist.id, name: specialist.name, role: specialist.role, avatarUrl: specialist.avatarUrl, subtitle: SUBTITLE, status,
         facts: filled([
             { label: t('lmc.staffBadge.duty'), value: specialist.duty },
             { label: t('lmc.staffBadge.orders'), value: orders(kinds) },

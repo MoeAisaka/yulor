@@ -156,6 +156,12 @@ const BatchGroupAccessUndoBodySchema = z.object({
     batchId: z.string().regex(NATIVE_ID_RE),
 }).strict();
 
+const ReviewResourceBodySchema = z.object({
+    decision: z.enum(['approve', 'reject']),
+    note: z.string().trim().max(240).optional(),
+    expectedEditRevision: z.string().trim().min(1).max(120),
+}).strict();
+
 export interface NativeActiveMember {
     id: string;
     displayName: string;
@@ -192,6 +198,28 @@ export interface NativeResourceHubSubDeps {
         resourceId: string;
         resourceName: string;
         subscriberAccountIds: string[];
+    }) => Promise<void> | void;
+    onResourcePendingReview?: (input: {
+        resourceId: string;
+        resourceName: string;
+        project: string;
+        type: string;
+        authorAccountId: string;
+        authorName: string;
+        summary: string;
+        editRevision?: string;
+        superseded?: boolean;
+        reviewerAccountIds: string[];
+    }) => Promise<void> | void;
+    onResourceReviewed?: (input: {
+        resourceId: string;
+        resourceName: string;
+        authorAccountId: string;
+        decision: 'approve' | 'reject' | 'withdrawn';
+        reviewerAccountId: string;
+        reviewerDisplayName: string;
+        note?: string;
+        via: 'web' | 'dingtalk_card';
     }) => Promise<void> | void;
     nativeStore?: typeof nativeResourceHubStore;
     now: () => number;
@@ -286,7 +314,7 @@ export function toViewerContext(actor: ResourceHubActor): NativeViewerContext {
     return {
         accountId: actor.id,
         role: actor.role,
-        isExecutive: actor.role === 'admin' || actor.executiveBriefing === true,
+        isExecutive: actor.role === 'admin' || actor.role === 'executive' || actor.executiveBriefing === true,
         isResourceHubAdmin: isResourceHubManager(actor),
     };
 }
@@ -350,7 +378,7 @@ export function registerNativeResourceHubRoutes(
     }
 
     function assertExecutive(actor: ResourceHubActor, reply: FastifyReply): boolean {
-        if (!isResourceHubManager(actor) && actor.executiveBriefing !== true) {
+        if (!isResourceHubManager(actor) && actor.role !== 'executive' && actor.executiveBriefing !== true) {
             reply.code(403).send({ error: 'executive_only', message: '仅高管或资源中心管理员可执行此操作' });
             return false;
         }
@@ -649,11 +677,29 @@ export function registerNativeResourceHubRoutes(
                     throw createErr;
                 }
             });
-            if (deps.onTopicItemAdded && created.topicIds.length > 0) {
+            if (created.reviewStatus === 'pending' && deps.onResourcePendingReview) {
+                const reviewerAccountIds = members
+                    .filter((m) => (m.role === 'admin' || m.resourceHubAdmin === true) && m.id !== actor.id)
+                    .map((m) => m.id);
+                if (reviewerAccountIds.length > 0) {
+                    void Promise.resolve(deps.onResourcePendingReview({
+                        resourceId: created.id,
+                        resourceName: created.name,
+                        project: created.project,
+                        type: created.type,
+                        authorAccountId: actor.id,
+                        authorName: actor.displayName,
+                        summary: created.conclusion || created.description || '',
+                        editRevision: created.editRevision,
+                        reviewerAccountIds,
+                    })).catch(() => {});
+                }
+            }
+            if (deps.onTopicItemAdded && created.topicIds.length > 0 && created.reviewStatus === 'approved') {
                 const candidateMembers = members.map((m) => ({
                     id: m.id,
-                    role: (m.role === 'admin' ? 'admin' : m.role === 'co_admin' ? 'co_admin' : 'member') as 'admin' | 'co_admin' | 'member',
-                    isExecutive: m.role === 'admin' || m.executiveBriefing === true,
+                    role: (m.role === 'admin' ? 'admin' : m.role === 'executive' ? 'executive' : m.role === 'co_admin' ? 'co_admin' : 'member') as 'admin' | 'executive' | 'co_admin' | 'member',
+                    isExecutive: m.role === 'admin' || m.role === 'executive' || m.executiveBriefing === true,
                     isResourceHubAdmin: m.role === 'admin' || m.resourceHubAdmin === true,
                 }));
                 for (const tid of created.topicIds) {
@@ -700,12 +746,18 @@ export function registerNativeResourceHubRoutes(
             const decodedHtml = input.htmlBase64 !== undefined
                 ? decodeAndValidateNativeHtml(input.filename, input.htmlBase64)
                 : null;
+            let patchMembers: NativeActiveMember[] = [];
+            let wasPendingBefore = false;
+            let prevEditRevisionBefore: string | null = null;
             const res = await deps.withResourceLock(`native:${id}`, async () => {
                 // Load active members BEFORE saving the HTML file so save + store.updateResource run
                 // synchronously with zero await in between (preventing concurrent DELETE races).
                 const { members, memberNames, activeMemberIds } = await loadMembersSnapshot();
+                patchMembers = members;
                 return deps.withUploadSlot(actor.id, async () => {
                     const existing = store.findRawResourceById(id);
+                    wasPendingBefore = (existing?.reviewStatus ?? 'approved') === 'pending';
+                    prevEditRevisionBefore = existing?.editRevision ?? null;
                     if (existing) {
                         if (decodedHtml && !existing.hosted) {
                             throw new AccessError(400, 'kind_mismatch', '外部链接资源不支持上传 HTML 正文');
@@ -764,6 +816,36 @@ export function registerNativeResourceHubRoutes(
                     }
                 });
             });
+            const pendingRevisionChanged = wasPendingBefore && res.reviewStatus === 'pending' && prevEditRevisionBefore !== null && prevEditRevisionBefore !== res.editRevision;
+            if ((!wasPendingBefore || pendingRevisionChanged) && res.reviewStatus === 'pending' && deps.onResourcePendingReview) {
+                const reviewerAccountIds = patchMembers
+                    .filter((m) => (m.role === 'admin' || m.resourceHubAdmin === true) && m.id !== actor.id)
+                    .map((m) => m.id);
+                if (reviewerAccountIds.length > 0) {
+                    void Promise.resolve(deps.onResourcePendingReview({
+                        resourceId: res.id,
+                        resourceName: res.name,
+                        project: res.project,
+                        type: res.type,
+                        authorAccountId: actor.id,
+                        authorName: actor.displayName,
+                        summary: res.conclusion || res.description || '',
+                        editRevision: res.editRevision,
+                        superseded: pendingRevisionChanged,
+                        reviewerAccountIds,
+                    })).catch(() => {});
+                }
+            } else if (wasPendingBefore && res.reviewStatus !== 'pending' && deps.onResourceReviewed) {
+                void Promise.resolve(deps.onResourceReviewed({
+                    resourceId: res.id,
+                    resourceName: res.name,
+                    authorAccountId: res.createdBy,
+                    decision: 'withdrawn',
+                    reviewerAccountId: actor.id,
+                    reviewerDisplayName: actor.displayName,
+                    via: 'web',
+                })).catch(() => {});
+            }
             return reply.send({ resource: res });
         } catch (err) {
             return sendNativeError(reply, err);
@@ -783,7 +865,126 @@ export function registerNativeResourceHubRoutes(
             if (!res.deleted) {
                 return reply.code(404).send({ error: 'resource_not_found', message: '找不到该资源' });
             }
+            if (res.wasPending && deps.onResourceReviewed) {
+                void Promise.resolve(deps.onResourceReviewed({
+                    resourceId: id,
+                    resourceName: res.name ?? id,
+                    authorAccountId: actor.id,
+                    decision: 'withdrawn',
+                    reviewerAccountId: actor.id,
+                    reviewerDisplayName: actor.displayName,
+                    via: 'web',
+                })).catch(() => {});
+            }
             return reply.send({ ok: true, id, name: res.name });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    // 10b. Resource Hub Admin 1-click approve / reject pending resource
+    app.post('/v1/lmc/resource-hub/resources/:id/review', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor || !assertAdmin(actor, reply)) return;
+        const id = requireResourceId(req, reply);
+        if (!id) return;
+        const parsed = ReviewResourceBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_review', message: '请指定有效的审核结论（approve 或 reject）' });
+        }
+        try {
+            const { members, memberNames } = await loadMembersSnapshot();
+            const outcome = await deps.withResourceLock(`native:${id}`, async () =>
+                store.reviewResource(
+                    id,
+                    {
+                        decision: parsed.data.decision,
+                        note: parsed.data.note,
+                        ...(parsed.data.expectedEditRevision ? { expectedEditRevision: parsed.data.expectedEditRevision } : {}),
+                    },
+                    { ...toViewerContext(actor), displayName: actor.displayName },
+                    now(),
+                    { memberNames },
+                ),
+            );
+            if (!outcome.alreadyDecided && deps.onResourceReviewed) {
+                void Promise.resolve(deps.onResourceReviewed({
+                    resourceId: outcome.resource.id,
+                    resourceName: outcome.resource.name,
+                    authorAccountId: outcome.resource.createdBy,
+                    decision: parsed.data.decision,
+                    reviewerAccountId: actor.id,
+                    reviewerDisplayName: actor.displayName,
+                    note: parsed.data.note,
+                    via: 'web',
+                })).catch(() => {});
+            }
+            if (!outcome.alreadyDecided && parsed.data.decision === 'approve' && deps.onTopicItemAdded && outcome.resource.topicIds.length > 0) {
+                const candidateMembers = members.map((m) => ({
+                    id: m.id,
+                    role: (m.role === 'admin' ? 'admin' : m.role === 'executive' ? 'executive' : m.role === 'co_admin' ? 'co_admin' : 'member') as 'admin' | 'executive' | 'co_admin' | 'member',
+                    isExecutive: m.role === 'admin' || m.role === 'executive' || m.executiveBriefing === true,
+                    isResourceHubAdmin: m.role === 'admin' || m.resourceHubAdmin === true,
+                }));
+                for (const tid of outcome.resource.topicIds) {
+                    const notifyInfo = store.listTopicSubscribersForResource(tid, outcome.resource.id, candidateMembers, outcome.resource.createdBy);
+                    if (notifyInfo && notifyInfo.subscriberAccountIds.length > 0) {
+                        void Promise.resolve(deps.onTopicItemAdded({
+                            actorAccountId: outcome.resource.createdBy,
+                            actorDisplayName: outcome.resource.createdByName,
+                            topicId: tid,
+                            topicName: notifyInfo.topicName,
+                            resourceId: outcome.resource.id,
+                            resourceName: notifyInfo.resourceName,
+                            subscriberAccountIds: notifyInfo.subscriberAccountIds,
+                        })).catch(() => {});
+                    }
+                }
+            }
+            return reply.send({
+                resource: outcome.resource,
+                alreadyDecided: outcome.alreadyDecided,
+            });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    // 10c. Creator submits (or re-submits) a private or rejected resource for public review
+    app.post('/v1/lmc/resource-hub/resources/:id/submit-review', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const id = requireResourceId(req, reply);
+        if (!id) return;
+        try {
+            const { members, memberNames } = await loadMembersSnapshot();
+            const outcome = await deps.withResourceLock(`native:${id}`, async () =>
+                store.submitResourceForReview(
+                    id,
+                    { ...toViewerContext(actor), displayName: actor.displayName },
+                    now(),
+                    { memberNames },
+                ),
+            );
+            if (outcome.enteredPending && deps.onResourcePendingReview) {
+                const reviewerAccountIds = members
+                    .filter((m) => (m.role === 'admin' || m.resourceHubAdmin === true) && m.id !== actor.id)
+                    .map((m) => m.id);
+                if (reviewerAccountIds.length > 0) {
+                    void Promise.resolve(deps.onResourcePendingReview({
+                        resourceId: outcome.resource.id,
+                        resourceName: outcome.resource.name,
+                        project: outcome.resource.project,
+                        type: outcome.resource.type,
+                        authorAccountId: actor.id,
+                        authorName: actor.displayName,
+                        summary: outcome.resource.conclusion || outcome.resource.description || '',
+                        editRevision: outcome.resource.editRevision,
+                        reviewerAccountIds,
+                    })).catch(() => {});
+                }
+            }
+            return reply.send({ resource: outcome.resource, enteredPending: outcome.enteredPending });
         } catch (err) {
             return sendNativeError(reply, err);
         }
@@ -851,8 +1052,8 @@ export function registerNativeResourceHubRoutes(
             // Fail closed: never send a restricted report link/context to a member who cannot read it!
             const recipientViewer: NativeViewerContext = {
                 accountId: recipient.id,
-                role: recipient.role === 'admin' ? 'admin' : recipient.role === 'co_admin' ? 'co_admin' : 'member',
-                isExecutive: recipient.role === 'admin' || recipient.executiveBriefing === true,
+                role: recipient.role === 'admin' ? 'admin' : recipient.role === 'executive' ? 'executive' : recipient.role === 'co_admin' ? 'co_admin' : 'member',
+                isExecutive: recipient.role === 'admin' || recipient.role === 'executive' || recipient.executiveBriefing === true,
                 isResourceHubAdmin: recipient.role === 'admin' || recipient.resourceHubAdmin === true,
             };
             const recipientAccess = store.getResourceForViewer(id, recipientViewer);

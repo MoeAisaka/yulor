@@ -185,6 +185,39 @@ export function scrubConfidentialLocalTranscript(opts: ConfidentialScrubTarget):
     return { removedPaths };
 }
 
+/**
+ * Checks whether a confidential session's local native transcript/DB currently exists on disk.
+ * Used at startup so a relaunched confidential session whose previous local files were scrubbed
+ * cleanly starts a fresh native conversation instead of deadlocking on a deleted `--resume` ID.
+ */
+export function hasLocalConfidentialTranscript(opts: ConfidentialScrubTarget): boolean {
+    if (opts.engine === 'agy') {
+        const convId = opts.conversationId?.trim();
+        if (!convId || !SAFE_ID_RE.test(convId)) return false;
+        const appRoot = resolve(opts.agyAppDataDir?.trim() || join(homedir(), '.gemini', 'antigravity-cli'));
+        const convDir = join(appRoot, 'conversations');
+        return ['.db', '.pb'].some((suffix) => {
+            const p = join(convDir, `${convId}${suffix}`);
+            return isStrictlyInside(convDir, p) && existsSync(p);
+        });
+    }
+    if (opts.engine === 'claude') {
+        const sid = opts.claudeSessionId?.trim();
+        if (!sid || !SAFE_ID_RE.test(sid)) return false;
+        const cfgRoot = resolve(opts.claudeConfigDir?.trim() || join(homedir(), '.claude'));
+        const projectsDir = join(cfgRoot, 'projects');
+        return walkMatchingFiles(projectsDir, projectsDir, (name) => name === `${sid}.jsonl`, 3).length > 0;
+    }
+    if (opts.engine === 'codex') {
+        const tid = opts.codexThreadId?.trim();
+        if (!tid || !SAFE_ID_RE.test(tid)) return false;
+        const codexRoot = resolve(opts.codexHomeDir?.trim() || join(homedir(), '.codex'));
+        const sessionsDir = join(codexRoot, 'sessions');
+        return walkMatchingFiles(sessionsDir, sessionsDir, (name) => name.endsWith('.jsonl') && name.includes(tid), 5).length > 0;
+    }
+    return false;
+}
+
 function markerDir(lmcHomeDir: string): string {
     return join(resolve(lmcHomeDir), 'confidential-markers');
 }

@@ -2456,6 +2456,7 @@ export const zhHK: TranslationStructure = {
             disabledBadge: "已停用",
             meSuffix: "（我）",
             roleAdmin: "管理員",
+            roleExecutive: "高管",
             roleCoAdmin: "協管員",
             roleMember: "成員",
             disabledSuffix: " · 已停用",

@@ -668,4 +668,41 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect(onDisk.specialists).toHaveLength(2);
         expect(onDisk.specialists[1]).toEqual({ id: 'corrupt-entry', broken: true });
     });
+
+    it('serves specialist avatarFile via authenticated /assets/:filename with audience ACL enforcement', async () => {
+        const { saveBriefingAssetFromBase64 } = await import('../briefings/assets');
+        process.env.LMC_BRIEFINGS_ASSETS_DIR = join(tempDir, 'briefing-assets');
+        const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+        const saved = saveBriefingAssetFromBase64(png1x1);
+
+        // Create a specialist targeted strictly at acct_eng (eng-web)
+        const created = await createSampleSpecialist({
+            name: '定向头像专员',
+            avatarFile: saved.filename,
+            audience: { mode: 'targeted', deptIds: [], accountIds: ['acct_eng'], excludeAccountIds: [] },
+        });
+        expect(created.statusCode).toBe(201);
+        expect(created.json().specialist.avatarFile).toBe(saved.filename);
+
+        // acct_eng sees avatarUrl and can fetch the asset; acct_ops cannot
+        const engList = await app.inject({ method: 'GET', url: '/v1/lmc/specialists', headers: { authorization: 'Bearer eng-web' } });
+        expect(engList.statusCode).toBe(200);
+        expect(engList.json().specialists[0].avatarUrl).toBe(`/v1/lmc/specialists/assets/${saved.filename}`);
+
+        const engImg = await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/specialists/assets/${saved.filename}`,
+            headers: { authorization: 'Bearer eng-web' },
+        });
+        expect(engImg.statusCode).toBe(200);
+        expect(engImg.headers['content-type']).toBe('image/png');
+
+        const opsImg = await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/specialists/assets/${saved.filename}`,
+            headers: { authorization: 'Bearer ops-web' },
+        });
+        expect(opsImg.statusCode).toBe(404);
+        delete process.env.LMC_BRIEFINGS_ASSETS_DIR;
+    });
 });

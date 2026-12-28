@@ -235,7 +235,7 @@ export const AdminMachineSessionsDialog = React.memo(function AdminMachineSessio
 
                 {groupedByAccount.map((group) => {
                     const staleCnt = group.sessions.filter((s) => s.stale).length;
-                    const roleLabel = group.isOwner ? '设备主账号' : (group.role === 'co_admin' ? '协管员' : '成员');
+                    const roleLabel = group.isOwner ? '设备主账号' : (group.role === 'executive' ? '高管' : group.role === 'co_admin' ? '协管员' : '成员');
                     return (
                         <View
                             key={group.accountId}

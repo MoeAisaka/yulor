@@ -603,7 +603,7 @@ export function arrangeWikiCategory(articles: readonly WikiArticle[], category: 
     };
 }
 
-export type WikiRole = 'member' | 'co_admin' | 'admin' | 'owner';
+export type WikiRole = 'member' | 'co_admin' | 'executive' | 'admin' | 'owner';
 
 export interface WikiPermissions {
     /** `owner` runs a workbench without member accounts. */
@@ -623,8 +623,14 @@ export function resolveWikiPermissions(account: {
 }): WikiPermissions {
     if (!account.loaded) return { role: 'member', multiAccount: false, engines: null };
     if (account.accountId === null) return { role: 'owner', multiAccount: false, engines: null };
-    const role = account.isAdmin === true || account.role === 'admin' ? 'admin' : account.role === 'co_admin' ? 'co_admin' : 'member';
-    return { role, multiAccount: true, engines: role === 'admin' ? null : account.allowedEngines ?? null };
+    const role: WikiRole = account.isAdmin === true || account.role === 'admin'
+        ? 'admin'
+        : account.role === 'executive'
+            ? 'executive'
+            : account.role === 'co_admin'
+                ? 'co_admin'
+                : 'member';
+    return { role, multiAccount: true, engines: (role === 'admin' || role === 'executive') ? null : account.allowedEngines ?? null };
 }
 
 function canSee(article: WikiArticle, permissions: WikiPermissions): boolean {

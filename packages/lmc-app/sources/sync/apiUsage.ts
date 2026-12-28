@@ -170,7 +170,7 @@ export interface TeamUserUsageRow {
         extraPoolIds?: string[];
         multiPoolMode?: ClusterMultiPoolMode;
     };
-    role: 'admin' | 'co_admin' | 'member';
+    role: 'admin' | 'executive' | 'co_admin' | 'member';
     enabled: boolean;
     totals: {
         input: number;

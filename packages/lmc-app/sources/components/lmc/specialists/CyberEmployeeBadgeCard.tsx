@@ -210,3 +210,121 @@ export const CyberEmployeeBadgeDialog = React.memo(function CyberEmployeeBadgeDi
 export function openCyberEmployeeBadge(badge: CyberBadge, action?: CyberBadgeAction | null): void {
     Modal.show({ component: CyberEmployeeBadgeDialog, props: { badge, action }, blurBackdrop: isWeb });
 }
+
+/** Miniature lanyard ID card hanging off the edge of a digital employee's avatar to invite one-tap inspection. */
+const MiniBadgePendant = React.memo(function MiniBadgePendant({ id, tone }: { id: string; tone?: BadgeTone }) {
+    const p = useBadgePalette();
+    const look = badgeLook(id, LOOKS.length);
+    const accentDot = tone ? p.tones[tone] : LOOKS[look][2];
+    return (
+        <View
+            testID="cyber-avatar-mini-badge"
+            pointerEvents="none"
+            style={{
+                position: 'absolute',
+                right: -7,
+                bottom: -5,
+                width: 21,
+                height: 26,
+                borderRadius: 4,
+                backgroundColor: p.card,
+                borderWidth: 1,
+                borderColor: p.edge,
+                overflow: 'hidden',
+                transform: [{ rotate: '-8deg' }],
+                boxShadow: p.dark ? '0 3px 8px rgba(0,0,0,.55)' : '0 3px 8px rgba(20,23,31,.22)',
+            }}
+        >
+            <View style={{ flexDirection: 'row', height: 2.5 }}>
+                {BAND.map((color) => <View key={color} style={{ flex: 1, backgroundColor: color }} />)}
+            </View>
+            <View style={{ flex: 1, alignItems: 'center', justifyContent: 'space-between', paddingVertical: 2.5, paddingHorizontal: 3 }}>
+                <View style={{ width: 7, height: 1.5, borderRadius: 1, backgroundColor: p.slotEdge }} />
+                <View style={{ width: 11, height: 7, borderRadius: 2, backgroundColor: p.inset, borderWidth: 0.75, borderColor: p.insetEdge, alignItems: 'center', justifyContent: 'center' }}>
+                    <View style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: accentDot }} />
+                </View>
+                <View style={{ width: 11, gap: 1.5, alignItems: 'center' }}>
+                    <View style={{ width: 11, height: 1.5, borderRadius: 1, backgroundColor: p.ink, opacity: 0.65 }} />
+                    <View style={{ width: 8, height: 1.5, borderRadius: 1, backgroundColor: p.sub, opacity: 0.55 }} />
+                </View>
+            </View>
+        </View>
+    );
+});
+
+export interface CyberEmployeeAvatarWithBadgeProps {
+    id: string;
+    name: string;
+    avatarUrl?: string | null;
+    tone?: BadgeTone;
+    size?: number;
+    muted?: boolean;
+    showMiniBadge?: boolean;
+    onOpen?: () => void;
+    testID?: string;
+}
+
+/** Unified badge-derived avatar with an exposed hanging mini ID card pendant; tapping opens the full lanyard badge. */
+export const CyberEmployeeAvatarWithBadge = React.memo(function CyberEmployeeAvatarWithBadge({
+    id,
+    name,
+    avatarUrl,
+    tone,
+    size = 48,
+    muted = false,
+    showMiniBadge = true,
+    onOpen,
+    testID,
+}: CyberEmployeeAvatarWithBadgeProps) {
+    const p = useBadgePalette();
+    const picture = useBriefingImage(avatarUrl);
+    const radius = Math.max(10, Math.round(size * 0.27));
+    const inner = (
+        <View style={{ width: size, height: size, position: 'relative', flexShrink: 0, opacity: muted ? 0.58 : 1 }}>
+            <View
+                style={{
+                    width: size,
+                    height: size,
+                    borderRadius: radius,
+                    overflow: 'hidden',
+                    borderWidth: 1,
+                    borderColor: p.edge,
+                    backgroundColor: p.card,
+                    boxShadow: p.dark ? '0 3px 10px rgba(0,0,0,.32)' : '0 3px 10px rgba(20,23,31,.1)',
+                }}
+            >
+                <View style={{ flexDirection: 'row', height: 2.5, width: '100%' }}>
+                    {BAND.map((color) => <View key={color} style={{ flex: 1, backgroundColor: color }} />)}
+                </View>
+                <View style={{ flex: 1, overflow: 'hidden', backgroundColor: print.paper }}>
+                    {picture.src
+                        ? <Image testID="cyber-avatar-picture" source={{ uri: picture.src }} accessibilityLabel={name} style={{ width: size - 2, height: size - 4.5 }} />
+                        : <DrawnPortrait id={id} size={size - 2} />}
+                </View>
+            </View>
+            {showMiniBadge ? <MiniBadgePendant id={id} tone={tone} /> : null}
+        </View>
+    );
+
+    if (!onOpen) return <View testID={testID}>{inner}</View>;
+    return (
+        <Pressable
+            interaction="none"
+            testID={testID}
+            accessibilityRole="button"
+            accessibilityLabel={t('lmc.staffBadge.open', { name })}
+            tooltip={t('lmc.staffBadge.title')}
+            onPress={onOpen}
+            hitSlop={{ top: 4, bottom: 6, left: 4, right: 8 }}
+            style={({ pressed }) => ({
+                flexShrink: 0,
+                paddingRight: showMiniBadge ? 6 : 0,
+                paddingBottom: showMiniBadge ? 4 : 0,
+                opacity: pressed ? 0.84 : 1,
+                transform: [{ scale: pressed ? 0.97 : 1 }],
+            })}
+        >
+            {inner}
+        </Pressable>
+    );
+});

@@ -315,7 +315,7 @@ export function createOidcService(deps: {
                     if (!existingAccount?.enabled) return fail('account_unavailable', returnPath);
                     // Privileged accounts (admin and co-admin) never auto-link from external claims and never
                     // fall through into duplicate pending accounts: an IdP claim alone must not grant management rights.
-                    if (existingAccount.role === 'admin' || existingAccount.role === 'co_admin') return fail('not_bound', returnPath);
+                    if (existingAccount.role === 'admin' || existingAccount.role === 'executive' || existingAccount.role === 'co_admin') return fail('not_bound', returnPath);
                     const linkResult = await deps.repo.createBinding({
                         accountId: existingAccount.id,
                         issuer: credentials.issuer,

@@ -7,6 +7,8 @@ export interface HubFilter {
     project: string;
     type: string;
     scope: HubScope;
+    /** Only what waits for a manager's decision. */
+    pending?: boolean;
     /** A list opened from the overview: just these entries, under this name. */
     only?: { title: string; ids: readonly string[] } | null;
 }
@@ -48,6 +50,7 @@ export function filterHubResources(resources: readonly HubResource[], filter: Hu
     return resources.filter((item) => {
         if (item.archived !== (filter.scope === 'archived')) return false;
         if (only && !only.has(item.id)) return false;
+        if (filter.pending && item.reviewStatus !== 'pending') return false;
         if (filter.scope === 'favorites' && !item.favorite) return false;
         if (filter.scope === 'mine' && item.createdBy !== accountId) return false;
         if (filter.project && item.project !== filter.project) return false;

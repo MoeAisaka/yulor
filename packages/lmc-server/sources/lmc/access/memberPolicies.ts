@@ -188,7 +188,7 @@ export const MemberTeamLiaisonPolicySchema = z
 export type MemberTeamLiaisonPolicy = z.infer<typeof MemberTeamLiaisonPolicySchema>;
 
 export function resolveTeamLiaisonEnabled(role: AccountRole, raw?: MemberTeamLiaisonPolicy | null): boolean {
-    if (role === 'admin') return true;
+    if (role === 'admin' || role === 'executive') return true;
     return raw?.enabled !== false;
 }
 
@@ -578,14 +578,16 @@ export function resolveEffectiveMemberPolicy(
     } else {
         const checked = readStateChecked();
         if (!checked.ok) {
-            record = role === 'admin' ? null : { ...FAIL_CLOSED_UNPARSEABLE_POLICY };
+            record = (role === 'admin' || role === 'executive') ? null : { ...FAIL_CLOSED_UNPARSEABLE_POLICY };
         } else {
             record = SAFE_ID.test(accountId) ? (checked.state.accounts[accountId] ?? null) : null;
         }
     }
-    const defaultPromptLevel: PromptReviewLevel = role === 'admin' ? 'none' : 'strict';
-    const promptReviewLevel = record?.promptReviewLevel ?? defaultPromptLevel;
-    const normalizedModel = normalizeModelPolicy(record?.modelPolicy);
+    const isModelUnrestrictedRole = role === 'admin' || role === 'executive';
+    const defaultPromptLevel: PromptReviewLevel = isModelUnrestrictedRole ? 'none' : 'strict';
+    // Full admins and executives are always exempt from prompt guardrails (never inherit stale strict flags from pre-promotion).
+    const promptReviewLevel: PromptReviewLevel = isModelUnrestrictedRole ? 'none' : (record?.promptReviewLevel ?? defaultPromptLevel);
+    const normalizedModel = isModelUnrestrictedRole ? {} : normalizeModelPolicy(record?.modelPolicy);
     return {
         promptReviewLevel,
         modelPolicy: {
@@ -601,7 +603,7 @@ export function resolveEffectiveMemberPolicy(
         clusterAccess: normalizeClusterAccess(record?.clusterAccess),
         dingtalkBotAccess: resolveDingtalkBotAccess(role, record?.dingtalkBotAccess),
         teamLiaisonEnabled: resolveTeamLiaisonEnabled(role, record?.teamLiaison),
-        executiveBriefing: record?.executiveBriefing === true,
+        executiveBriefing: role === 'executive' || record?.executiveBriefing === true,
         briefingsAdmin: record?.briefingsAdmin === true,
         resourceHubAdmin: record?.resourceHubAdmin === true,
         departmentOverrideId: normalizeDepartmentOverrideId(record?.departmentOverrideId),
@@ -691,7 +693,7 @@ export function assertModelSelectionAllowed(input: {
      */
     requireConcreteModelOnWorkerOnly?: boolean;
 }): void {
-    if (input.role === 'admin' && input.bypassForAdmin !== false) return;
+    if ((input.role === 'admin' || input.role === 'executive') && input.bypassForAdmin !== false) return;
     const mp = input.policy.modelPolicy;
     const isWorker = input.sessionRole === 'worker';
 

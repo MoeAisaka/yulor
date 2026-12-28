@@ -76,7 +76,7 @@ function pickEffort(
     accountRole: AccountRole | null | undefined,
     modelKey?: string,
 ): string | undefined {
-    const effectivePolicy = accountRole === 'admin' ? null : policy;
+    const effectivePolicy = (accountRole === 'admin' || accountRole === 'executive') ? null : policy;
     if (offered !== null) {
         if (offered.length === 0) return undefined;
         const filtered = filterEffortsByPolicy(
@@ -125,7 +125,7 @@ function selectGeminiProfile(input: {
     effortPreference: readonly string[];
 }): QuickAskGeminiProfile {
     const { machine, modelCatalogs, policy, accountRole, rank, fallbackModels, effortPreference } = input;
-    const effectivePolicy = accountRole === 'admin' ? null : policy;
+    const effectivePolicy = (accountRole === 'admin' || accountRole === 'executive') ? null : policy;
     if (effectivePolicy && isEngineWorkerOnly('agy', effectivePolicy, accountRole)) {
         return {};
     }

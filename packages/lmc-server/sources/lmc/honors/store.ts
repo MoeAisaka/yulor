@@ -3322,7 +3322,7 @@ export const honorStore = {
     listWorkshopItemVersions(input: {
         itemId: string;
         viewerAccountId: string;
-        viewerRole: 'admin' | 'co_admin' | 'member';
+        viewerRole: 'admin' | 'executive' | 'co_admin' | 'member';
     }): {
         itemId: string;
         currentVersion: number;
@@ -3363,7 +3363,7 @@ export const honorStore = {
 
     rollbackWorkshopItem(input: {
         actorId: string;
-        actorRole: 'admin' | 'co_admin' | 'member';
+        actorRole: 'admin' | 'executive' | 'co_admin' | 'member';
         actorName?: string | null;
         itemId: string;
         targetVersion: number;

@@ -198,7 +198,7 @@ export function evaluatePromptGuardrails(input: {
     text: string;
     level: PromptReviewLevel;
     engine?: string | null;
-    actorRole?: 'admin' | 'co_admin' | 'member' | null;
+    actorRole?: 'admin' | 'executive' | 'co_admin' | 'member' | null;
 }): GuardrailDecision {
     const isNonAdmin = Boolean(input.actorRole && input.actorRole !== 'admin');
     if (input.level === 'none' && !isNonAdmin) {
@@ -240,7 +240,7 @@ export function assertPromptAllowed(input: {
     text: string;
     level: PromptReviewLevel;
     engine?: string | null;
-    actorRole?: 'admin' | 'co_admin' | 'member' | null;
+    actorRole?: 'admin' | 'executive' | 'co_admin' | 'member' | null;
 }): GuardrailDecision {
     const decision = evaluatePromptGuardrails(input);
     if (decision.blocked) {

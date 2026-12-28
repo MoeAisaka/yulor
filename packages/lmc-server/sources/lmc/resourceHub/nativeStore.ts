@@ -27,8 +27,10 @@ export const DEFAULT_NATIVE_TYPES = ['Report', 'Dashboard', 'Tool', 'Link'] as c
 
 export const ResourceReadModeSchema = z.enum(['all', 'selected', 'private']);
 export const ResourceDownloadModeSchema = z.enum(['readers', 'selected', 'private']);
+export const ResourceReviewStatusSchema = z.enum(['approved', 'pending', 'rejected']);
 export type ResourceReadMode = z.infer<typeof ResourceReadModeSchema>;
 export type ResourceDownloadMode = z.infer<typeof ResourceDownloadModeSchema>;
+export type ResourceReviewStatus = z.infer<typeof ResourceReviewStatusSchema>;
 
 export const ResourcePermissionsSchema = z.object({
     read: ResourceReadModeSchema,
@@ -132,6 +134,13 @@ const NativeResourceRecordSchema = z.object({
     pinnedGlobally: z.boolean().default(false),
     pinnedGloballyAt: z.number().int().nonnegative().optional(),
     pinnedGloballyBy: z.string().max(191).optional(),
+    /** Publishing review state. Omitted on legacy records defaults to `'approved'`. */
+    reviewStatus: ResourceReviewStatusSchema.optional(),
+    reviewRequestedAt: z.number().int().nonnegative().optional(),
+    reviewNote: z.string().max(240).optional(),
+    reviewedAt: z.number().int().nonnegative().optional(),
+    reviewedBy: z.string().max(191).optional(),
+    reviewedByName: z.string().max(80).optional(),
     revisions: z.array(NativeResourceRevisionSchema).max(NATIVE_MAX_REVISIONS_PER_RESOURCE).optional(),
 }).strict();
 export type NativeResourceRecord = z.infer<typeof NativeResourceRecordSchema>;
@@ -231,6 +240,11 @@ export interface ClientNativeResource {
     submittedToExecutiveByName?: string;
     pinnedGlobally: boolean;
     pinnedGloballyAt?: number;
+    reviewStatus: ResourceReviewStatus;
+    reviewRequestedAt?: number;
+    reviewNote?: string;
+    reviewedAt?: number;
+    reviewedByName?: string;
     restricted: boolean;
     canDownload: boolean;
     canEdit: boolean;
@@ -767,7 +781,7 @@ export function validateResourcePermissions(
 
 function resolveMatchedDefaultPolicy(
     state: PersistedNativeResourceHubState,
-    record: NativeResourceRecord,
+    record: Pick<NativeResourceRecord, 'project' | 'type' | 'source' | 'inheritPermissions' | 'permissions'>,
 ): NativeDefaultPolicy | null {
     if (record.source === 'catalog' && !record.permissions) return null;
     if (!record.inheritPermissions && record.permissions) return null;
@@ -821,6 +835,16 @@ export function evaluateNativeResourceAccess(
     const isAdmin = isHubAdmin(viewer);
     const isCreator = record.createdBy === viewer.accountId;
     const isPrivileged = isAdmin || isCreator || viewer.isExecutive;
+
+    // Pending/rejected resources awaiting Resource Hub admin review stay strictly creator + admin only.
+    const reviewStatus: ResourceReviewStatus = record.reviewStatus ?? 'approved';
+    if (reviewStatus !== 'approved') {
+        if (!isAdmin && !isCreator) {
+            return { canRead: false, canDownload: false, restricted: true, effectivePermissions: null };
+        }
+        const effective = resolveEffectivePermissions(state, record) ?? SYSTEM_DEFAULT_PERMISSIONS;
+        return { canRead: true, canDownload: true, restricted: true, effectivePermissions: effective };
+    }
 
     // Imported catalog records without reviewed permissions stay strictly admin-only until explicitly granted.
     if (record.source === 'catalog' && !record.permissions) {
@@ -936,6 +960,11 @@ function presentResource(
             : {}),
         pinnedGlobally: record.pinnedGlobally,
         ...(record.pinnedGlobally && record.pinnedGloballyAt ? { pinnedGloballyAt: record.pinnedGloballyAt } : {}),
+        reviewStatus: record.reviewStatus ?? 'approved',
+        ...(record.reviewRequestedAt ? { reviewRequestedAt: record.reviewRequestedAt } : {}),
+        ...(record.reviewNote ? { reviewNote: record.reviewNote } : {}),
+        ...(record.reviewedAt ? { reviewedAt: record.reviewedAt } : {}),
+        ...(record.reviewedByName ? { reviewedByName: record.reviewedByName } : {}),
         restricted: access.restricted,
         canDownload: access.canDownload,
         canEdit,
@@ -1043,7 +1072,7 @@ function snapshotResourceRevision(
         || record.ownerName
         || record.updatedBy.slice(0, 8)).slice(0, 80);
     const effective = resolveEffectivePermissions(state, record);
-    const restricted = !effective || effective.read !== 'all';
+    const restricted = !effective || effective.read !== 'all' || (record.reviewStatus ?? 'approved') !== 'approved';
     return {
         revision: record.editRevision,
         savedAt: record.updatedAt,
@@ -1336,6 +1365,7 @@ export const nativeResourceHubStore = {
         following: string[];
         subscribedTopics: string[];
         executivePins: string[];
+        pendingApprovalCount: number;
         accessGroups: Array<{ id: string; name: string; memberCount: number; memberIds?: string[]; updatedAt: number }>;
         defaultPolicies?: NativeDefaultPolicy[];
     } {
@@ -1376,6 +1406,7 @@ export const nativeResourceHubStore = {
         const visibleTopicIds = new Set(topics.map((t) => t.id));
         const rawSubscribed = state.subscribedTopicsByAccount[viewer.accountId] ?? [];
         const isAdmin = isHubAdmin(viewer);
+        const pendingApprovalCount = allVisible.filter((r) => !r.archived && r.reviewStatus === 'pending').length;
         return {
             projects: [...state.settings.projects],
             types: [...state.settings.types],
@@ -1385,6 +1416,7 @@ export const nativeResourceHubStore = {
             following: [...(state.followedAudiencesByAccount[viewer.accountId] ?? [])],
             subscribedTopics: rawSubscribed.filter((id) => visibleTopicIds.has(id)),
             executivePins: viewer.isExecutive ? rawPins.filter((id) => visibleNonArchivedIds.has(id)) : [],
+            pendingApprovalCount,
             accessGroups: this.listAccessGroups(isAdmin),
             ...(isAdmin ? { defaultPolicies: this.listDefaultPolicies() } : {}),
         };
@@ -1521,9 +1553,10 @@ export const nativeResourceHubStore = {
             };
         }
         const lib = this.getLibraryForViewer(viewer, { includeArchived: false, memberNames });
-        const byId = new Map(lib.resources.map((r) => [r.id, r]));
+        const approvedResources = lib.resources.filter((r) => r.reviewStatus === 'approved');
+        const byId = new Map(approvedResources.map((r) => [r.id, r]));
 
-        const pendingReview = lib.resources
+        const pendingReview = approvedResources
             .filter((r) => r.submittedToExecutive)
             .sort((a, b) => {
                 if (a.readByMe !== b.readByMe) return a.readByMe ? 1 : -1;
@@ -1537,11 +1570,11 @@ export const nativeResourceHubStore = {
             .map((id) => byId.get(id))
             .filter((r): r is ClientNativeResource => Boolean(r));
 
-        const globalPinned = lib.resources
+        const globalPinned = approvedResources
             .filter((r) => r.pinnedGlobally)
             .sort((a, b) => (b.pinnedGloballyAt ?? b.updatedAt) - (a.pinnedGloballyAt ?? a.updatedAt));
 
-        const recentHighlights = lib.resources
+        const recentHighlights = approvedResources
             .filter((r) => Boolean(r.conclusion?.trim()))
             .sort((a, b) => b.updatedAt - a.updatedAt)
             .slice(0, 8);
@@ -1552,7 +1585,7 @@ export const nativeResourceHubStore = {
 
         const frequentSeen = new Set<string>();
         const frequentResources: ClientNativeResource[] = [];
-        const personalMostOpened = lib.resources
+        const personalMostOpened = approvedResources
             .filter((r) => (r.myOpenCount ?? 0) > 0)
             .sort((a, b) => {
                 const countDiff = (b.myOpenCount ?? 0) - (a.myOpenCount ?? 0);
@@ -1583,7 +1616,7 @@ export const nativeResourceHubStore = {
             frequentResources,
             defaultCoreResources,
             unreadSubmittedCount: pendingReview.filter((r) => !r.readByMe).length,
-            totalVisibleCount: lib.resources.length,
+            totalVisibleCount: approvedResources.length,
         };
     },
 
@@ -1659,6 +1692,20 @@ export const nativeResourceHubStore = {
             const submitted = Boolean(input.submittedToExecutive);
             const pinned = canPinGlobal && Boolean(input.pinnedGlobally);
 
+            // Non-admin non-private submissions automatically enter the Resource Hub review queue.
+            const candidateEffective = (() => {
+                if (!inheritPermissions && validatedPermissions) return validatedPermissions;
+                const matched = resolveMatchedDefaultPolicy(draft, {
+                    project: project.slice(0, 60),
+                    type: type.slice(0, 60),
+                    source: input.source ?? 'native',
+                    inheritPermissions,
+                    permissions: validatedPermissions,
+                });
+                return matched?.permissions ?? validatedPermissions ?? SYSTEM_DEFAULT_PERMISSIONS;
+            })();
+            const needsAdminReview = !isHubAdmin(actor) && candidateEffective.read !== 'private';
+
             const record = assertValidResourceRecord({
                 id,
                 kind: input.kind,
@@ -1702,6 +1749,12 @@ export const nativeResourceHubStore = {
                     pinnedGloballyAt: nowMs,
                     pinnedGloballyBy: actor.accountId,
                 } : {}),
+                ...(needsAdminReview ? {
+                    reviewStatus: 'pending' as const,
+                    reviewRequestedAt: nowMs,
+                } : {
+                    reviewStatus: 'approved' as const,
+                }),
             });
             draft.resources.unshift(record);
 
@@ -1926,6 +1979,39 @@ export const nativeResourceHubStore = {
             if (nextPermissions) updatedCandidate.permissions = nextPermissions;
             else delete updatedCandidate.permissions;
 
+            // Prevent non-admin members from bypassing the pending-review queue via create-private-then-edit-public
+            // or by changing project/type on an inherited resource to a wider default policy.
+            if (!isHubAdmin(actor) && touchesContentOrAcl) {
+                const prevEffective = resolveEffectivePermissions(draft, current) ?? SYSTEM_DEFAULT_PERMISSIONS;
+                const nextEffective = resolveEffectivePermissions(draft, updatedCandidate) ?? SYSTEM_DEFAULT_PERMISSIONS;
+                const prevReview = current.reviewStatus ?? 'approved';
+                const prevReaders = new Set(prevEffective.readers ?? []);
+                const prevReadGroups = new Set(prevEffective.readGroups ?? []);
+                const selectedWidened = prevEffective.read === 'selected'
+                    && nextEffective.read === 'selected'
+                    && (
+                        (nextEffective.readers ?? []).some((uid) => !prevReaders.has(uid))
+                        || (nextEffective.readGroups ?? []).some((gid) => !prevReadGroups.has(gid))
+                    );
+                const visibilityWidened =
+                    (prevEffective.read === 'private' && nextEffective.read !== 'private')
+                    || (prevEffective.read === 'selected' && nextEffective.read === 'all')
+                    || selectedWidened;
+                if (nextEffective.read !== 'private') {
+                    if (prevReview !== 'approved' || visibilityWidened) {
+                        updatedCandidate.reviewStatus = 'pending';
+                        updatedCandidate.reviewRequestedAt = nowMs;
+                        delete updatedCandidate.reviewNote;
+                        delete updatedCandidate.reviewedAt;
+                        delete updatedCandidate.reviewedBy;
+                        delete updatedCandidate.reviewedByName;
+                    }
+                } else if (prevReview === 'pending') {
+                    updatedCandidate.reviewStatus = 'approved';
+                    delete updatedCandidate.reviewRequestedAt;
+                }
+            }
+
             if (patch.archived !== undefined) {
                 updatedCandidate.archived = patch.archived;
                 if (patch.archived) {
@@ -1980,7 +2066,205 @@ export const nativeResourceHubStore = {
         return this.getResourceForViewer(id, actor, { memberNames: opts?.memberNames, includeDetailLists: true })!.client;
     },
 
-    deleteResource(id: string, actor: NativeViewerContext): { deleted: boolean; name?: string } {
+    /**
+     * Resource Hub Manager (`admin` or `resourceHubAdmin`) approves or rejects a pending publication.
+     * Strictly idempotent so simultaneous DingTalk card clicks and Web admin clicks converge cleanly.
+     */
+    reviewResource(
+        id: string,
+        input: { decision: 'approve' | 'reject'; note?: string; expectedEditRevision?: string },
+        actor: NativeViewerContext & { displayName: string },
+        nowMs: number,
+        opts?: { memberNames?: Readonly<Record<string, string>> },
+    ): {
+        resource: ClientNativeResource;
+        alreadyDecided: boolean;
+        previousStatus: ResourceReviewStatus;
+    } {
+        if (!isHubAdmin(actor)) {
+            throw new AccessError(403, 'resource_hub_admin_required', '仅资源中心管理员或系统管理员可审批资源发布');
+        }
+        const cleanNote = (input.note ?? '').trim().slice(0, 240);
+        const expectedRev = input.expectedEditRevision?.trim() || '';
+        const { result } = commitState((draft) => {
+            const idx = draft.resources.findIndex((r) => r.id === id);
+            if (idx < 0) {
+                throw new AccessError(404, 'resource_not_found', '找不到该资源');
+            }
+            const current = draft.resources[idx];
+            const previousStatus: ResourceReviewStatus = current.reviewStatus ?? 'approved';
+            if (previousStatus !== 'pending') {
+                return { alreadyDecided: true as const, previousStatus };
+            }
+            if (!expectedRev) {
+                throw new AccessError(400, 'review_revision_required', '请携带待审资源的当前版本号后再审批');
+            }
+            if (current.editRevision !== expectedRev) {
+                throw new AccessError(409, 'review_revision_mismatch', '该待审资源内容在送审后已更新，请查看最新版本后再审批');
+            }
+            const updatedCandidate: NativeResourceRecord = {
+                ...current,
+                updatedAt: nowMs,
+                updatedBy: actor.accountId,
+                reviewStatus: input.decision === 'approve' ? 'approved' : 'rejected',
+                reviewedAt: nowMs,
+                reviewedBy: actor.accountId,
+                reviewedByName: actor.displayName.slice(0, 80),
+            };
+            if (cleanNote) updatedCandidate.reviewNote = cleanNote;
+            else delete updatedCandidate.reviewNote;
+
+            if (input.decision === 'approve') {
+                const eff = resolveEffectivePermissions(draft, updatedCandidate);
+                if (!eff || eff.read === 'private') {
+                    updatedCandidate.inheritPermissions = false;
+                    updatedCandidate.permissions = clonePermissions(SYSTEM_DEFAULT_PERMISSIONS);
+                }
+            } else {
+                updatedCandidate.inheritPermissions = false;
+                updatedCandidate.permissions = {
+                    read: 'private',
+                    download: 'private',
+                    readers: [],
+                    downloaders: [],
+                    readGroups: [],
+                    downloadGroups: [],
+                };
+            }
+            draft.resources[idx] = assertValidResourceRecord(updatedCandidate);
+            return { alreadyDecided: false as const, previousStatus };
+        });
+        const presented = this.getResourceForViewer(id, actor, {
+            memberNames: opts?.memberNames,
+            includeDetailLists: true,
+        })!.client;
+        return {
+            resource: presented,
+            alreadyDecided: result.alreadyDecided,
+            previousStatus: result.previousStatus,
+        };
+    },
+
+    /** Lightweight live revision & review status check used to prevent stale out-of-order DingTalk review card dispatches. */
+    getResourceRevisionState(id: string): { reviewStatus: ResourceReviewStatus; editRevision: string } | null {
+        const state = readState();
+        const found = state.resources.find((r) => r.id === id);
+        if (!found) return null;
+        return {
+            reviewStatus: found.reviewStatus ?? 'approved',
+            editRevision: found.editRevision,
+        };
+    },
+
+    /** Lists all approved, non-archived resources whose effective visibility is `read: "all"`. */
+    listApprovedPublicResources(memberNames?: Readonly<Record<string, string>>): Array<{
+        id: string;
+        name: string;
+        project: string;
+        type: string;
+        description: string;
+        conclusion?: string;
+        ownerName: string;
+        createdBy: string;
+        createdByName: string;
+        updatedAt: number;
+    }> {
+        const state = readState();
+        const out: Array<{
+            id: string;
+            name: string;
+            project: string;
+            type: string;
+            description: string;
+            conclusion?: string;
+            ownerName: string;
+            createdBy: string;
+            createdByName: string;
+            updatedAt: number;
+        }> = [];
+        for (const r of state.resources) {
+            if (r.archived || (r.reviewStatus ?? 'approved') !== 'approved') continue;
+            const eff = resolveEffectivePermissions(state, r);
+            if (!eff || eff.read !== 'all') continue;
+            out.push({
+                id: r.id,
+                name: r.name,
+                project: r.project,
+                type: r.type,
+                description: r.description,
+                ...(r.conclusion ? { conclusion: r.conclusion } : {}),
+                ownerName: r.ownerName || memberNames?.[r.createdBy] || r.createdByName,
+                createdBy: r.createdBy,
+                createdByName: memberNames?.[r.createdBy] || r.createdByName,
+                updatedAt: r.updatedAt,
+            });
+        }
+        return out;
+    },
+
+    /** Creator submits (or re-submits) a private or rejected resource for public Resource Hub review. */
+    submitResourceForReview(
+        id: string,
+        actor: NativeViewerContext & { displayName: string },
+        nowMs: number,
+        opts?: { memberNames?: Readonly<Record<string, string>> },
+    ): { resource: ClientNativeResource; enteredPending: boolean } {
+        const { result } = commitState((draft) => {
+            const idx = draft.resources.findIndex((r) => r.id === id);
+            if (idx < 0) {
+                throw new AccessError(404, 'resource_not_found', '找不到该资源');
+            }
+            const current = draft.resources[idx];
+            const isAdmin = isHubAdmin(actor);
+            if (!isAdmin && current.createdBy !== actor.accountId) {
+                throw new AccessError(403, 'resource_edit_forbidden', '仅发布者或管理员可提交公开审核');
+            }
+            if (isAdmin) {
+                const updatedCandidate: NativeResourceRecord = {
+                    ...current,
+                    updatedAt: nowMs,
+                    updatedBy: actor.accountId,
+                    reviewStatus: 'approved',
+                    reviewedAt: nowMs,
+                    reviewedBy: actor.accountId,
+                    reviewedByName: actor.displayName.slice(0, 80),
+                    inheritPermissions: false,
+                    permissions: clonePermissions(SYSTEM_DEFAULT_PERMISSIONS),
+                };
+                delete updatedCandidate.reviewNote;
+                draft.resources[idx] = assertValidResourceRecord(updatedCandidate);
+                return { enteredPending: false };
+            }
+            const alreadyPending = (current.reviewStatus ?? 'approved') === 'pending';
+            // Idempotent when already pending: never silently widen selected->all or mutate scope without bumping revision & re-issuing cards.
+            if (alreadyPending) {
+                return { enteredPending: false };
+            }
+            const updatedCandidate: NativeResourceRecord = {
+                ...current,
+                updatedAt: nowMs,
+                updatedBy: actor.accountId,
+                editRevision: makeNativeRevision(nowMs),
+                reviewStatus: 'pending',
+                reviewRequestedAt: nowMs,
+                inheritPermissions: false,
+                permissions: clonePermissions(SYSTEM_DEFAULT_PERMISSIONS),
+            };
+            delete updatedCandidate.reviewNote;
+            delete updatedCandidate.reviewedAt;
+            delete updatedCandidate.reviewedBy;
+            delete updatedCandidate.reviewedByName;
+            draft.resources[idx] = assertValidResourceRecord(updatedCandidate);
+            return { enteredPending: true };
+        });
+        const presented = this.getResourceForViewer(id, actor, {
+            memberNames: opts?.memberNames,
+            includeDetailLists: true,
+        })!.client;
+        return { resource: presented, enteredPending: result.enteredPending };
+    },
+
+    deleteResource(id: string, actor: NativeViewerContext): { deleted: boolean; name?: string; wasPending?: boolean } {
         const { result, state: committed } = commitState((draft) => {
             const idx = draft.resources.findIndex((r) => r.id === id);
             if (idx < 0) return { deleted: false as const };
@@ -1989,6 +2273,7 @@ export const nativeResourceHubStore = {
             if (!canDelete) {
                 throw new AccessError(403, 'resource_delete_forbidden', '仅管理员或发布者可删除该资源');
             }
+            const wasPending = (target.reviewStatus ?? 'approved') === 'pending';
             draft.resources.splice(idx, 1);
             for (const topic of draft.topics) {
                 topic.items = topic.items.filter((it) => it.resourceId !== id);
@@ -2004,12 +2289,12 @@ export const nativeResourceHubStore = {
             }
             delete draft.likesByResource[id];
             delete draft.viewsByResource[id];
-            return { deleted: true as const, name: target.name, assetFile: target.assetFile };
+            return { deleted: true as const, name: target.name, assetFile: target.assetFile, wasPending };
         });
         if (result.deleted && result.assetFile) {
             cleanupUnreferencedAsset(committed, result.assetFile);
         }
-        return result.deleted ? { deleted: true, name: result.name } : { deleted: false };
+        return result.deleted ? { deleted: true, name: result.name, wasPending: result.wasPending } : { deleted: false };
     },
 
     setFavorite(resourceId: string, viewer: NativeViewerContext, enabled: boolean): string[] {

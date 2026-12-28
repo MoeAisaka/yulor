@@ -7,6 +7,7 @@ import { sync } from './sync';
 
 export type HubReadScope = 'all' | 'selected' | 'private';
 export type HubDownloadScope = 'readers' | 'selected' | 'private';
+export type HubResourceReviewStatus = 'approved' | 'pending' | 'rejected';
 export interface HubPermissions {
     read: HubReadScope;
     download: HubDownloadScope;
@@ -46,6 +47,11 @@ export interface HubResource {
     archived: boolean;
     archivedAt?: number;
     archivedByName?: string;
+    reviewStatus?: HubResourceReviewStatus;
+    reviewRequestedAt?: number;
+    reviewedAt?: number;
+    reviewedByName?: string;
+    reviewNote?: string;
     submittedToExecutive: boolean;
     submittedToExecutiveAt?: number;
     submittedToExecutiveByName?: string;
@@ -121,6 +127,7 @@ export interface HubDefaultPolicy { id: string; project?: string; type?: string;
 export interface HubLibrary {
     canManage: boolean;
     isExecutive: boolean;
+    pendingApprovalCount?: number;
     projects: string[];
     types: string[];
     resources: HubResource[];
@@ -463,6 +470,42 @@ export const runExecutiveAction = async (id: string, action: ExecutiveAction) =>
     putHubResource(resource);
     if (useNativeHubStore.getState().deck) await loadExecutiveDeck().catch(() => {});
     return resource;
+};
+export const reviewHubResource = async (
+    id: string,
+    decision: 'approve' | 'reject',
+    note?: string,
+    expectedEditRevision?: string,
+) => {
+    const { resource, alreadyDecided } = await hubRequest<{ resource: HubResource; alreadyDecided: boolean }>(
+        `/resources/${at(id)}/review`,
+        {
+            method: 'POST',
+            body: {
+                decision,
+                ...(note ? { note } : {}),
+                ...(expectedEditRevision ? { expectedEditRevision } : {}),
+            },
+        },
+    );
+    putHubResource(resource);
+    patchingLibrary((library) => ({
+        pendingApprovalCount: library.resources.filter((r) => !r.archived && r.reviewStatus === 'pending').length,
+    }));
+    syncExecutiveDeckIfLoaded();
+    return { resource, alreadyDecided };
+};
+export const submitHubResourceForReview = async (id: string) => {
+    const { resource, enteredPending } = await hubRequest<{ resource: HubResource; enteredPending: boolean }>(
+        `/resources/${at(id)}/submit-review`,
+        { method: 'POST', body: {} },
+    );
+    putHubResource(resource);
+    patchingLibrary((library) => ({
+        pendingApprovalCount: library.resources.filter((r) => !r.archived && r.reviewStatus === 'pending').length,
+    }));
+    syncExecutiveDeckIfLoaded();
+    return { resource, enteredPending };
 };
 export const sendHubFollowUp = (id: string, input: { recipientAccountId: string; note: string }) =>
     hubRequest<{ recipientName: string; inboxDelivered: boolean; dingtalkDelivered: boolean }>(`/resources/${at(id)}/follow-up`, { method: 'POST', body: input });

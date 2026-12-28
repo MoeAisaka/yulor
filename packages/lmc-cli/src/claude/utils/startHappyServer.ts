@@ -261,6 +261,10 @@ export function createMcpServer(
         return true;
     };
     const isCallerIsolated = (): boolean => isMetadataPeerIsolated(orchestration?.metadata());
+    const isCallerPeerFlagIsolated = (): boolean => {
+        const meta = orchestration?.metadata();
+        return meta?.peerCollaborationIsolated === true || meta?.peerCollaborationLocked === true;
+    };
     const checkCrossSessionAccess = async (targetId: string): Promise<string | null> => {
         if (relation(targetId) !== null) return null;
         if (isCallerIsolated()) {
@@ -570,17 +574,17 @@ export function createMcpServer(
                 return wrapYulor(() => runTeamSpecialist(yulor, args as any))();
             });
             if (offered('executive_intel_search')) mcp.registerTool('executive_intel_search', YULOR_PLATFORM_TOOL_DEFS.executive_intel_search, async (args) => {
-                if (isCallerIsolated()) {
+                if (isCallerPeerFlagIsolated()) {
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot run cross-team executive intelligence search.' }], isError: true };
                 }
                 return wrapYulor(() => runExecutiveIntelSearch(yulor, args as any))();
             });
             if (offered('resource_hub_sync')) mcp.registerTool('resource_hub_sync', YULOR_PLATFORM_TOOL_DEFS.resource_hub_sync, async (args) => {
-                if (isCallerIsolated()) {
+                if (isCallerPeerFlagIsolated()) {
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot access the team Resource Hub.' }], isError: true };
                 }
-                if (quickAsk && args?.action !== 'search' && args?.action !== 'read') {
-                    return { content: [{ type: 'text', text: 'Reading Room Quick Ask sessions are read-only and only permit action="search" or action="read".' }], isError: true };
+                if ((quickAsk || confidential) && args?.action !== 'search' && args?.action !== 'read') {
+                    return { content: [{ type: 'text', text: 'Reading Room Quick Ask and confidential sessions are read-only and only permit action="search" or action="read".' }], isError: true };
                 }
                 return wrapYulor(() => runResourceHubSync(yulor, args as any))();
             });

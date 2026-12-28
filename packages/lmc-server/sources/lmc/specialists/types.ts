@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { BotTriggerProvider } from '../botTriggerRoutes';
+import { SAFE_BRIEFING_ASSET_NAME_RE } from '../briefings/assets';
 import { MarketplaceAudienceSchema, type MarketplaceAudience } from '../marketplace/types';
 
 export const SPECIALIST_ICONS = [
@@ -152,6 +153,7 @@ export interface DigitalSpecialist {
     duty: string;
     description: string;
     icon: SpecialistIcon;
+    avatarFile?: string | null;
     enabled: boolean;
     ownerAccountId: string;
     approverAccountIds: string[];
@@ -192,6 +194,7 @@ export interface SpecialistRun {
     specialistName: string;
     specialistRole: string;
     specialistIcon: SpecialistIcon;
+    specialistAvatarUrl?: string | null;
     triggerKind: SpecialistTriggerKind;
     triggeredByAccountId: string | null;
     triggeredByName: string;
@@ -251,6 +254,8 @@ export interface ClientDigitalSpecialist {
     duty: string;
     description: string;
     icon: SpecialistIcon;
+    avatarFile?: string | null;
+    avatarUrl?: string | null;
     enabled: boolean;
     ownerAccountId: string;
     ownerName: string;
@@ -289,6 +294,7 @@ export interface ClientSpecialistRun {
     specialistName: string;
     specialistRole: string;
     specialistIcon: SpecialistIcon;
+    specialistAvatarUrl?: string | null;
     triggerKind: SpecialistTriggerKind;
     triggeredByAccountId: string | null;
     triggeredByName: string;
@@ -317,6 +323,8 @@ export interface LiveReadingRoomSpecialist {
     role: string;
     duty: string;
     icon: SpecialistIcon;
+    avatarFile?: string | null;
+    avatarUrl?: string | null;
     status: 'active' | 'scheduled' | 'needs_approval' | 'standby';
     runs7d: number;
     completed7d: number;
@@ -365,6 +373,7 @@ export const SpecialistCreateInputSchema = z.object({
     duty: z.string().trim().min(2).max(120),
     description: z.string().trim().max(800).default(''),
     icon: z.enum(SPECIALIST_ICONS).default('sparkles'),
+    avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
     enabled: z.boolean().default(true),
     ownerAccountId: z.string().trim().regex(SAFE_ACCOUNT_ID_RE).optional(),
     approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).default([]),
@@ -387,6 +396,7 @@ export const SpecialistUpdateInputSchema = z.object({
     duty: z.string().trim().min(2).max(120).optional(),
     description: z.string().trim().max(800).optional(),
     icon: z.enum(SPECIALIST_ICONS).optional(),
+    avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
     enabled: z.boolean().optional(),
     ownerAccountId: z.string().trim().regex(SAFE_ACCOUNT_ID_RE).optional(),
     approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).optional(),

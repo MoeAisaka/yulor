@@ -50,6 +50,21 @@ export interface BriefingHighlight {
     askPrompt?: string;
 }
 
+export interface BriefingWeeklyTopic {
+    id: string;
+    slot: string;
+    title: string;
+    status: 'on_track' | 'highlight' | 'watch' | 'risk';
+    statusLabel?: string;
+    summary: string;
+    keyMetric?: string;
+    bullets: string[];
+    owner?: string;
+    resourceId?: string;
+    askPrompt?: string;
+    updatedAtLabel?: string;
+}
+
 export interface BriefingAdoption {
     totalUsers: number;
     activeUsers: number;
@@ -94,6 +109,7 @@ export interface BriefingIssue {
     productionLine?: BriefingProductionLine | null;
     digitalStaff: BriefingDigitalStaff[];
     highlights: BriefingHighlight[];
+    weeklyTopics?: BriefingWeeklyTopic[];
     adoption?: BriefingAdoption | null;
     askPrompts: string[];
     audience?: BriefingAudience;
@@ -213,6 +229,11 @@ export interface ExecutiveInfraServer {
     id: string;
     name: string;
     role: string;
+    nodeRole?: 'gateway' | 'agent' | 'intranet';
+    services?: string[];
+    egressLabel?: string;
+    egressStatus?: 'ok' | 'warn' | 'down' | 'unknown';
+    egressNote?: string;
     hostHint?: string;
     machineId?: string;
     statusUrl?: string;
@@ -231,6 +252,20 @@ export interface ExecutiveInfraServer {
     checkedAt: number | null;
 }
 
+export interface ExecutiveTopologyWorkstationGroup {
+    id: string;
+    name: string;
+    total: number;
+    active: number;
+}
+
+export interface ExecutiveTopologySummary {
+    totalMembers: number;
+    activeMembers: number;
+    activeWindowLabel?: string;
+    workstationGroups: ExecutiveTopologyWorkstationGroup[];
+}
+
 export interface ExecutiveInfraProject {
     id: string;
     name: string;
@@ -247,8 +282,91 @@ export interface ExecutiveInfraProject {
 
 export interface ExecutiveInfraLedger {
     dataSovereigntyNote?: string;
+    topologySummary?: ExecutiveTopologySummary | null;
     servers: ExecutiveInfraServer[];
     projects: ExecutiveInfraProject[];
+}
+
+export type UsageRoleCategoryId = 'engineering' | 'product_ops' | 'content_design' | 'management' | 'other';
+
+export interface UsageDailyPoint {
+    dayKey: string;
+    label: string;
+    weekday: number;
+    isWeekend: boolean;
+    isPartialToday: boolean;
+    isHighIntensity: boolean;
+    humanMinutes: number;
+    aiMinutes: number;
+    totalMinutes: number;
+    teamTotalMinutes: number;
+    activeMembers: number;
+    tokens: number;
+    requests: number;
+}
+
+export interface UsageSummaryHighlight {
+    id: string;
+    title: string;
+    summary: string;
+    metricTag?: string;
+    periodLabel?: string;
+    authorName?: string;
+    resourceId?: string;
+}
+
+export interface UsageSummaryMemberOption {
+    id: string;
+    displayName: string;
+    departmentId: string | null;
+    departmentName: string | null;
+    roleCategory: UsageRoleCategoryId;
+    roleCategoryLabel: string;
+    avgDailyMinutes: number;
+    activeDays: number;
+    weeklyQuotaPercent: number;
+    leaderboardRank: number | null;
+}
+
+export interface UsageSummaryResponse {
+    scope: {
+        kind: 'all' | 'department' | 'role' | 'member';
+        label: string;
+        sublabel: string;
+        memberCount: number;
+        activeMemberCount: number;
+        accountId: string | null;
+        deptId: string | null;
+        roleCategory: UsageRoleCategoryId | null;
+        leaderboardRank: number | null;
+    };
+    window: {
+        days: number;
+        completeDays: number;
+        dayCutHour: number;
+        dateRangeLabel: string;
+        tzOffsetMinutes: number;
+    };
+    metrics: {
+        avgDailyTotalMinutes: number;
+        avgDailyHumanMinutes: number;
+        avgDailyAiMinutes: number;
+        workdayAvgMinutes: number;
+        weekendAvgMinutes: number;
+        lateNightDays: number;
+        latestActiveTime: string | null;
+        weeklyQuotaPercent: number;
+        totalTokens: number;
+        totalRequests: number;
+    };
+    daily: UsageDailyPoint[];
+    highlights: UsageSummaryHighlight[];
+    filters: {
+        departments: Array<{ id: string; name: string; memberCount: number }>;
+        roleCategories: Array<{ id: UsageRoleCategoryId; label: string; memberCount: number }>;
+        members: UsageSummaryMemberOption[];
+    };
+    methodologyNote: string;
 }
 
 export interface ExecutiveHomeConfig {
@@ -304,6 +422,7 @@ export interface BriefingIssueUpsertInput {
     productionLine?: BriefingProductionLine | null;
     digitalStaff?: Array<Omit<BriefingDigitalStaff, 'avatarUrl'>>;
     highlights?: BriefingHighlight[];
+    weeklyTopics?: BriefingWeeklyTopic[];
     adoption?: BriefingAdoption | null;
     askPrompts?: string[];
     audience?: BriefingAudience;
@@ -347,9 +466,10 @@ export interface BriefingDmResponse {
 
 const BRIEFINGS_BASE = '/v1/lmc/briefings';
 const BRIEFING_ASSET_PREFIX = '/v1/lmc/briefings/assets/';
+const SPECIALIST_ASSET_PREFIX = '/v1/lmc/specialists/assets/';
 
 export function isBriefingAssetUrl(url: string | null | undefined): url is string {
-    return typeof url === 'string' && url.startsWith(BRIEFING_ASSET_PREFIX);
+    return typeof url === 'string' && (url.startsWith(BRIEFING_ASSET_PREFIX) || url.startsWith(SPECIALIST_ASSET_PREFIX));
 }
 
 export const fetchBriefingsOverview = (signal?: AbortSignal) =>
@@ -372,6 +492,33 @@ export function fetchBriefingKnowledge(query: { q?: string; unitType?: SharedKno
     if (query.refresh) params.set('refresh', '1');
     const search = params.toString();
     return accountRequest<SharedKnowledgeQueryResult>(`${BRIEFINGS_BASE}/knowledge${search ? `?${search}` : ''}`, signal ? { signal } : undefined);
+}
+
+export function fetchBriefingsUsageSummary(
+    query: {
+        days?: number;
+        tzOffsetMinutes?: number;
+        deptId?: string;
+        roleCategory?: UsageRoleCategoryId;
+        accountId?: string;
+        q?: string;
+    } = {},
+    signal?: AbortSignal,
+) {
+    const params = new URLSearchParams();
+    if (query.days !== undefined) params.set('days', String(Math.max(7, Math.min(30, Math.floor(query.days)))));
+    const tz = query.tzOffsetMinutes ?? (typeof Date !== 'undefined' ? new Date().getTimezoneOffset() : -480);
+    params.set('tzOffsetMinutes', String(tz));
+    if (query.deptId) params.set('deptId', query.deptId);
+    if (query.roleCategory) params.set('roleCategory', query.roleCategory);
+    if (query.accountId) params.set('accountId', query.accountId);
+    const q = query.q?.trim().slice(0, 64);
+    if (q) params.set('q', q);
+    const search = params.toString();
+    return accountRequest<UsageSummaryResponse>(
+        `${BRIEFINGS_BASE}/usage-summary${search ? `?${search}` : ''}`,
+        signal ? { signal } : undefined,
+    );
 }
 
 export const markBriefingIssueRead = (id: string) =>

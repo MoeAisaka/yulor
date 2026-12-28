@@ -13,6 +13,7 @@ import { restoreReconnectMessageCursor } from '@/utils/reconnectMessageCursor';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata, SESSION_STATE_REVISION } from '@/utils/sessionRuntimeMetadata';
 import {
     claimConfidentialCleanupMarker,
+    hasLocalConfidentialTranscript,
     isConfidentialSessionMetadata,
     recordConfidentialCleanupMarker,
     scrubConfidentialSessionTargets,
@@ -881,6 +882,36 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         if (migrated) {
             logger.debug(`[CLAUDE] Migrated native session ${authoritativeMigrationClaudeSessionId} into ${targetClaudeConfigDir}`);
         }
+    }
+
+    const initialResumeClaudeId = extractClaudeResumeId(options.claudeArgs);
+    if (
+        isConfidentialSession
+        && initialResumeClaudeId
+        && !hasLocalConfidentialTranscript({
+            engine: 'claude',
+            claudeSessionId: initialResumeClaudeId,
+            claudeConfigDir: isolatedClaudeConfigDir ?? hostClaudeConfigDir,
+        })
+    ) {
+        logger.debug(`[CLAUDE] Confidential session local transcript ${initialResumeClaudeId} was scrubbed/absent on disk; starting fresh session`);
+        if (options.claudeArgs) {
+            const stripped: string[] = [];
+            for (let i = 0; i < options.claudeArgs.length; i++) {
+                if (options.claudeArgs[i] === '--resume' && i + 1 < options.claudeArgs.length) {
+                    i += 1;
+                    continue;
+                }
+                stripped.push(options.claudeArgs[i]);
+            }
+            options.claudeArgs = stripped;
+        }
+        void session.updateMetadata((m) => {
+            if (!m.claudeSessionId) return m;
+            const next = { ...m };
+            delete next.claudeSessionId;
+            return next;
+        });
     }
 
     // Remote-mode session scanner: catches user-typed prompts that

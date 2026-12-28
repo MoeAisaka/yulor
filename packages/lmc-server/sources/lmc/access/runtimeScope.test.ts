@@ -283,6 +283,8 @@ describe('group-chat robot session isolation', () => {
         expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/marketplace/revisions')).toBe(true);
         expect(await allowsRuntimeHttp(qa, 'POST', '/v1/lmc/marketplace/mcp-relay/team-bi')).toBe(true);
         expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/executive/intelligence')).toBe(true);
+        expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/executive/member-sessions/sess-member-1/transcript')).toBe(true);
+        expect(await allowsRuntimeHttp(group, 'GET', '/v1/lmc/executive/member-sessions/sess-member-1/transcript')).toBe(false);
         expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/resource-hub/search')).toBe(true);
         expect(await allowsRuntimeHttp(qa, 'GET', '/v1/lmc/resource-hub/resources/res-1/ai-context')).toBe(true);
         // Normal sessions can call taxonomy + agent create/update for own session; Quick Ask & Group Bot cannot

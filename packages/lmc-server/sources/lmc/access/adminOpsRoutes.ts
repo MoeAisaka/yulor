@@ -8,7 +8,8 @@ import { buildSessionActivityEphemeral, buildUpdateSessionUpdate, eventRouter } 
 import { allocateUserSeq } from '@/storage/seq';
 import { randomKeyNaked } from '@/utils/randomKeyNaked';
 import { log } from '@/utils/log';
-import { AccessError } from './policy';
+import { ACCOUNT_ROLE_RANK, AccessError, type AccountRole } from './policy';
+import { isConfidentialSession, isConfidentialSessionTag } from './confidentialSession';
 import { accessTransaction } from './transaction';
 import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
 import { sharedActionTarget } from './execution';
@@ -166,6 +167,7 @@ export async function loadAdminMachineSessionsSnapshot(
             select: {
                 id: true,
                 accountId: true,
+                tag: true,
                 active: true,
                 metadata: true,
                 dataEncryptionKey: true,
@@ -184,6 +186,7 @@ export async function loadAdminMachineSessionsSnapshot(
             select: {
                 id: true,
                 accountId: true,
+                tag: true,
                 active: true,
                 metadata: true,
                 dataEncryptionKey: true,
@@ -196,6 +199,7 @@ export async function loadAdminMachineSessionsSnapshot(
     const candidateMap = new Map<string, {
         id: string;
         accountId: string;
+        tag: string;
         metadata: string;
         dataEncryptionKey: Uint8Array | Buffer | null;
         lastActiveAt: Date;
@@ -228,8 +232,27 @@ export async function loadAdminMachineSessionsSnapshot(
     const now = Date.now();
     const sessions: AdminMachineSessionItem[] = [];
 
+    const canManageTargetRole = (viewerRole: AccountRole, targetRole: AccountRole, isSelf: boolean): boolean => {
+        if (viewerRole === 'admin' || isSelf) return true;
+        return (ACCOUNT_ROLE_RANK[viewerRole] ?? 0) > (ACCOUNT_ROLE_RANK[targetRole] ?? 0);
+    };
+
     for (const c of candidates) {
+        const acct = accountById.get(c.accountId);
+        const targetRole = (acct?.role as AccountRole) ?? 'member';
+        const isSelf = c.accountId === actorUserId;
+        // Strictly enforce 4-tier hierarchy (admin > executive > co_admin > member) BEFORE decrypting metadata or reading runtime state.
+        // Full `admin` is completely unrestricted (can inspect & troubleshoot any member's confidential sessions); co_admin stays isolated.
+        if (!canManageTargetRole(actorRole, targetRole, isSelf)) {
+            continue;
+        }
+        if (actorRole !== 'admin' && !isSelf && isConfidentialSessionTag(c.tag)) {
+            continue;
+        }
         const meta = await decryptJsonSafe(c.accountId, c.dataEncryptionKey, c.metadata);
+        if (actorRole !== 'admin' && !isSelf && isConfidentialSession({ tag: c.tag, metadata: meta })) {
+            continue;
+        }
         const isShared = Boolean(c.run);
         if (!isShared) {
             // Host owner's sessions span multiple machines; include only those on this machineId.
@@ -241,11 +264,6 @@ export async function loadAdminMachineSessionsSnapshot(
         const live = getLiveSessionRuntimeState(c.id, now);
         const rssBytes = live.rssBytes > 0 ? live.rssBytes : (daemonSessionRss[c.id] ?? 0);
         const stale = Boolean(machineVersion && version && version !== machineVersion);
-        const acct = accountById.get(c.accountId);
-        // Co-admins may manage regular members and other co-admins, never full administrators.
-        if (actorRole !== 'admin' && acct?.role === 'admin') {
-            continue;
-        }
         const { title, isCustomTitle } = resolveAdminSessionTitle(meta);
         const cfgState = typeof meta?.sessionConfigState === 'string' ? meta.sessionConfigState : null;
         const refreshPending = cfgState === 'queued' || cfgState === 'refreshing' || cfgState === 'verifying';
@@ -304,26 +322,37 @@ export async function adminRefreshSingleSession(
     sessionId: string,
     opts: { forceIfBusy?: boolean; actorRole?: 'admin' | 'co_admin' } = {},
 ): Promise<{ status: 'refreshed' | 'skipped_busy' | 'failed'; kind: 'owner' | 'shared'; error?: string }> {
-    const live = getLiveSessionRuntimeState(sessionId);
-    if (live.thinking && !opts.forceIfBusy) {
-        return { status: 'skipped_busy', kind: 'shared', error: '会话正在运行回复中，已跳过以防中断' };
-    }
-
     const [session, run] = await Promise.all([
         db.session.findUnique({
             where: { id: sessionId },
-            select: { id: true, accountId: true, active: true, dataEncryptionKey: true },
+            select: { id: true, accountId: true, tag: true, active: true, metadata: true, dataEncryptionKey: true },
         }),
         db.lmcDeviceRun.findUnique({ where: { sessionId } }),
     ]);
     if (!session || !session.active) {
         throw new AccessError(404, 'session_not_found', '活跃会话不存在');
     }
-    if (opts.actorRole && opts.actorRole !== 'admin') {
+    const isSelf = session.accountId === actorId;
+    if (opts.actorRole && opts.actorRole !== 'admin' && !isSelf) {
         const owner = await db.account.findUnique({ where: { id: session.accountId }, select: { role: true } });
-        if (owner?.role === 'admin') {
-            throw new AccessError(403, 'admin_required', '协管员无权刷新管理员账号的会话');
+        const actorRank = ACCOUNT_ROLE_RANK[opts.actorRole] ?? 0;
+        const targetRank = ACCOUNT_ROLE_RANK[(owner?.role as AccountRole) ?? 'member'] ?? 0;
+        if (actorRank <= targetRank) {
+            throw new AccessError(403, 'admin_required', '当前角色无权刷新同级或更高级别账号的会话');
         }
+    }
+    if (opts.actorRole !== 'admin' && !isSelf) {
+        if (isConfidentialSessionTag(session.tag)) {
+            throw new AccessError(403, 'confidential_session_isolated', '机密专属会话仅限本人操作');
+        }
+        const decMeta = await decryptJsonSafe(session.accountId, session.dataEncryptionKey, session.metadata);
+        if (isConfidentialSession({ tag: session.tag, metadata: decMeta })) {
+            throw new AccessError(403, 'confidential_session_isolated', '机密专属会话仅限本人操作');
+        }
+    }
+    const live = getLiveSessionRuntimeState(sessionId);
+    if (live.thinking && !opts.forceIfBusy) {
+        return { status: 'skipped_busy', kind: run ? 'shared' : 'owner', error: '会话正在运行回复中，已跳过以防中断' };
     }
 
     if (run) {
@@ -430,15 +459,27 @@ export async function adminArchiveSession(
 ): Promise<{ ok: true; sessionId: string }> {
     const session = await db.session.findUnique({
         where: { id: sessionId },
-        select: { id: true, accountId: true, active: true, metadata: true, metadataVersion: true, dataEncryptionKey: true },
+        select: { id: true, accountId: true, tag: true, active: true, metadata: true, metadataVersion: true, dataEncryptionKey: true },
     });
     if (!session) {
         throw new AccessError(404, 'session_not_found', '会话不存在');
     }
-    if (opts.actorRole && opts.actorRole !== 'admin') {
+    const isSelf = session.accountId === actorId;
+    if (opts.actorRole && opts.actorRole !== 'admin' && !isSelf) {
         const owner = await db.account.findUnique({ where: { id: session.accountId }, select: { role: true } });
-        if (owner?.role === 'admin') {
-            throw new AccessError(403, 'admin_required', '协管员无权归档管理员账号的会话');
+        const actorRank = ACCOUNT_ROLE_RANK[opts.actorRole] ?? 0;
+        const targetRank = ACCOUNT_ROLE_RANK[(owner?.role as AccountRole) ?? 'member'] ?? 0;
+        if (actorRank <= targetRank) {
+            throw new AccessError(403, 'admin_required', '当前角色无权归档同级或更高级别账号的会话');
+        }
+    }
+    if (opts.actorRole !== 'admin' && !isSelf) {
+        if (isConfidentialSessionTag(session.tag)) {
+            throw new AccessError(403, 'confidential_session_isolated', '机密专属会话仅限本人归档');
+        }
+        const decMeta = await decryptJsonSafe(session.accountId, session.dataEncryptionKey, session.metadata);
+        if (isConfidentialSession({ tag: session.tag, metadata: decMeta })) {
+            throw new AccessError(403, 'confidential_session_isolated', '机密专属会话仅限本人归档');
         }
     }
 

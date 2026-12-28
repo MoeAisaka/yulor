@@ -548,7 +548,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
                         ) : (
                             teamSummary.accounts.map((group) => {
                                 const displayName = formatMemberUsernameWithNote(group.username, group.adminNote) || group.accountId;
-                                const roleLabel = group.role === 'admin' ? '管理员' : group.role === 'co_admin' ? '协管员' : '成员';
+                                const roleLabel = group.role === 'admin' ? '管理员' : group.role === 'executive' ? '高管' : group.role === 'co_admin' ? '协管员' : '成员';
                                 return (
                                     <View
                                         key={group.accountId}

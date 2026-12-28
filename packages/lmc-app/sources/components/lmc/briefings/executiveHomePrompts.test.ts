@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+    DEFAULT_EXECUTIVE_PROMPT_BATCHES_ZH,
+    PROMPTS_PER_PAGE,
     getOptimizationShortcut,
+    paginateExecutivePrompts,
+    promptGridShape,
     resolveExecutivePromptBatches,
     selectExecutivePromptBatch,
     selectExecutiveSpotlightResources,
@@ -48,13 +52,29 @@ describe('executiveHomePrompts', () => {
     it('rotates plain-language daily prompt batches and respects custom overrides', () => {
         const batches = resolveExecutivePromptBatches(null, true);
         expect(batches.length).toBeGreaterThanOrEqual(2);
-        expect(batches[0]).toHaveLength(6);
+        expect(batches[0]).toHaveLength(PROMPTS_PER_PAGE);
         expect(selectExecutivePromptBatch(batches, 0)).toEqual(batches[0]);
         expect(selectExecutivePromptBatch(batches, 1)).toEqual(batches[1]);
         expect(selectExecutivePromptBatch(batches, batches.length)).toEqual(batches[0]);
 
         const custom = resolveExecutivePromptBatches({ rotatingPromptBatches: [['Q1', 'Q2']] }, true);
         expect(custom).toEqual([['Q1', 'Q2']]);
+    });
+
+    it('keeps the default questions within one line', () => {
+        for (const prompt of DEFAULT_EXECUTIVE_PROMPT_BATCHES_ZH.flat()) expect(prompt.length, prompt).toBeLessThanOrEqual(18);
+    });
+
+    it('deals configured questions into full pages, so another set never changes the height', () => {
+        const batches = [['1', '2', '3', '4', '5', '6'], ['7', '1', ' 8 ', '9']];
+        const pages = paginateExecutivePrompts(batches);
+        expect(pages).toEqual([['1', '2', '3', '4'], ['5', '6', '7', '8'], ['9', '1', '2', '3']]);
+        expect(new Set(pages.map((page) => promptGridShape(1200, page.length).height)).size).toBe(1);
+        expect(paginateExecutivePrompts([['Q1', 'Q2']])).toEqual([['Q1', 'Q2']]);
+        expect(paginateExecutivePrompts([])).toEqual([]);
+        expect(promptGridShape(640, 4)).toEqual({ columns: 2, rows: 2, height: 80 });
+        expect(promptGridShape(639, 4)).toEqual({ columns: 1, rows: 4, height: 168 });
+        expect(promptGridShape(390, 0).height).toBe(0);
     });
 
     it('provides fixed optimization shortcut copy with explicit 1-day ETA', () => {

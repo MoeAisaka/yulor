@@ -333,7 +333,7 @@ function readSettings(raw: ClusterOverviewResponse['settings']): ClusterSettings
     return { ...(rest as ClusterSettings), ...(mode ? { multiPoolRoutingMode: mode } : {}) };
 }
 
-const ROLES: readonly AccountRole[] = ['admin', 'co_admin', 'member'];
+const ROLES: readonly AccountRole[] = ['admin', 'executive', 'co_admin', 'member'];
 
 function readBreaker(raw: unknown): ClusterBreakerView | null {
     const entry: Raw = isRecord(raw) ? raw : {};

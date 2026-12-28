@@ -24,7 +24,7 @@ export const ExternalQuotaTabConfigSchema = z.object({
     protocol: z.enum(['mcp', 'http']).default('mcp'),
     url: z.string().url(),
     tool: z.string().min(1).max(64).optional(),
-    roles: z.array(z.enum(['admin', 'co_admin', 'member'])).min(1).default(['admin']),
+    roles: z.array(z.enum(['admin', 'executive', 'co_admin', 'member'])).min(1).default(['admin']),
     authMode: z.enum(['forward-bearer', 'none']).default('forward-bearer'),
     timeoutMs: z.number().int().min(500).max(15000).default(5000),
 }).refine((tab) => tab.protocol !== 'mcp' || Boolean(tab.tool), {
@@ -189,7 +189,7 @@ export function externalQuotaRoutes(app: Fastify, opts: ExternalQuotaRoutesOptio
     const getTabs = () => opts.tabs ?? parseExternalQuotaTabsEnv(process.env.YULOR_EXTERNAL_QUOTA_TABS);
     const fetchImpl = opts.fetchImpl ?? fetch;
 
-    async function loadActiveRole(userId: string): Promise<'admin' | 'co_admin' | 'member' | null> {
+    async function loadActiveRole(userId: string): Promise<'admin' | 'executive' | 'co_admin' | 'member' | null> {
         const account = await db.account.findUnique({
             where: { id: userId },
             select: { role: true, enabled: true },

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { registerLiaisonAndExecutiveRoutes } from './routes';
+import { compactExecutiveTranscriptTurns } from './executiveMemberSessions';
 import { sanitizeProjectLabel, scrubLiaisonText, teamLiaisonStore } from './store';
 import { allowsRuntimeHttp } from '../access/runtimeScope';
 import { briefingStore } from '../briefings/store';
@@ -698,5 +699,140 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
         const scrubbed = scrubLiaisonText(hostile, 400);
         expect(performance.now() - t0).toBeLessThan(50);
         expect(scrubbed.length).toBeLessThanOrEqual(401);
+    });
+
+    it('grants executive role read-only cross-member session search & transcript while strictly blocking admin sessions', async () => {
+        const app = Fastify();
+        const actors: Record<string, any> = {
+            'acct-admin': { id: 'acct-admin', role: 'admin', enabled: true, approvalPending: false, displayName: '管理员', department: '中台', teamLiaisonEnabled: true, executiveBriefing: false },
+            'acct-exec-role': { id: 'acct-exec-role', role: 'executive', enabled: true, approvalPending: false, displayName: '高管', department: '运营', teamLiaisonEnabled: true, executiveBriefing: true },
+            'acct-legacy-flag': { id: 'acct-legacy-flag', role: 'member', enabled: true, approvalPending: false, displayName: '旧开关成员', department: '产品', teamLiaisonEnabled: true, executiveBriefing: true },
+            'acct-member': { id: 'acct-member', role: 'member', enabled: true, approvalPending: false, displayName: '研发', department: '技术', teamLiaisonEnabled: true, executiveBriefing: false },
+        };
+        const auditLog: Array<{ action: string; targetId: string; after?: Record<string, unknown> }> = [];
+        registerLiaisonAndExecutiveRoutes(app, {
+            origin: 'https://yulor.example',
+            multiAccountEnabled: () => true,
+            verifyToken: async (tok) => {
+                if (tok === 'web:admin') return { userId: 'acct-admin', kind: 'web' };
+                if (tok === 'web:exec') return { userId: 'acct-exec-role', kind: 'web' };
+                if (tok === 'web:legacy') return { userId: 'acct-legacy-flag', kind: 'web' };
+                if (tok === 'web:member') return { userId: 'acct-member', kind: 'web' };
+                return null;
+            },
+            loadActor: async (id) => actors[id] ?? null,
+            audit: async (entry) => { auditLog.push({ action: entry.action, targetId: entry.targetId, after: entry.after }); },
+            listMembers: async () => [],
+            ownsSession: async () => false,
+            isSessionLive: async () => false,
+            listLiveSessionIds: async () => new Set(),
+            listExecutiveMemberSessions: async () => [
+                {
+                    sessionId: 'sess-admin-1', accountId: 'acct-admin', ownerName: '管理员', ownerRole: 'admin',
+                    department: '中台', title: '管理员内部会话', summary: '机密运维', project: 'ops', engine: 'agy', active: true, seq: 12, updatedAt: 200,
+                },
+                {
+                    sessionId: 'sess-dev-1', accountId: 'acct-member', ownerName: '研发', ownerRole: 'member',
+                    department: '技术', title: '重构订单服务', summary: '完成分表改造 token=secret123', project: 'order-api', engine: 'codex', active: true, seq: 18, updatedAt: 190,
+                },
+            ],
+            readExecutiveMemberSessionTranscript: async ({ sessionId }) => {
+                if (sessionId === 'sess-admin-1') {
+                    return {
+                        session: {
+                            sessionId: 'sess-admin-1', accountId: 'acct-admin', ownerName: '管理员', ownerRole: 'admin',
+                            department: '中台', title: '管理员内部会话', summary: null, project: 'ops', engine: 'agy', active: true, seq: 12, updatedAt: 200,
+                        },
+                        turns: [{ seq: 1, role: 'user', createdAt: 100, text: 'admin secret' }],
+                        hasMore: false,
+                        oldestSeq: 1,
+                    };
+                }
+                return {
+                    session: {
+                        sessionId: 'sess-dev-1', accountId: 'acct-member', ownerName: '研发', ownerRole: 'member',
+                        department: '技术', title: '重构订单服务', summary: '完成分表', project: 'order-api', engine: 'codex', active: true, seq: 18, updatedAt: 190,
+                    },
+                    turns: [{ seq: 1, role: 'user', createdAt: 100, text: '帮我查 token=abc123456 分表延迟' }],
+                    hasMore: false,
+                    oldestSeq: 1,
+                };
+            },
+        });
+
+        // Executive role sees member sessions (with admin session filtered out!)
+        const execList = await app.inject({ method: 'GET', url: '/v1/lmc/executive/intelligence?sources=member_sessions', headers: { authorization: 'Bearer web:exec' } });
+        expect(execList.statusCode).toBe(200);
+        const listBody = execList.json();
+        expect(listBody.sources.memberSessions.items.map((x: any) => x.sessionId)).toEqual(['sess-dev-1']);
+        expect(listBody.sources.memberSessions.items[0].summary).not.toContain('secret123');
+
+        // Executive can drill into member transcript (scrubbed), CANNOT drill into admin transcript (403)
+        const execReadMember = await app.inject({ method: 'GET', url: '/v1/lmc/executive/member-sessions/sess-dev-1/transcript', headers: { authorization: 'Bearer web:exec' } });
+        expect(execReadMember.statusCode).toBe(200);
+        expect(execReadMember.json().turns[0].text).not.toContain('abc123456');
+
+        const execReadAdmin = await app.inject({ method: 'GET', url: '/v1/lmc/executive/member-sessions/sess-admin-1/transcript', headers: { authorization: 'Bearer web:exec' } });
+        expect(execReadAdmin.statusCode).toBe(403);
+
+        // Regular member & legacy executiveBriefing-only member denied cross-member sessions (P1-2) with awaited denied audits (P2-1)
+        const memberIntelDenied = await app.inject({ method: 'GET', url: '/v1/lmc/executive/intelligence?sources=member_sessions', headers: { authorization: 'Bearer web:member' } });
+        expect(memberIntelDenied.statusCode).toBe(403);
+        const memberRead = await app.inject({ method: 'GET', url: '/v1/lmc/executive/member-sessions/sess-dev-1/transcript', headers: { authorization: 'Bearer web:member' } });
+        expect(memberRead.statusCode).toBe(403);
+        const legacyList = await app.inject({ method: 'GET', url: '/v1/lmc/executive/intelligence?sources=member_sessions', headers: { authorization: 'Bearer web:legacy' } });
+        expect(legacyList.statusCode).toBe(403);
+        const legacyDefault = await app.inject({ method: 'GET', url: '/v1/lmc/executive/intelligence', headers: { authorization: 'Bearer web:legacy' } });
+        expect(legacyDefault.statusCode).toBe(200);
+        expect(legacyDefault.json().sources.memberSessions.items).toEqual([]);
+        const legacyRead = await app.inject({ method: 'GET', url: '/v1/lmc/executive/member-sessions/sess-dev-1/transcript', headers: { authorization: 'Bearer web:legacy' } });
+        expect(legacyRead.statusCode).toBe(403);
+
+        // Full admin is completely unrestricted: sees admin + member sessions, reads any transcript unmasked
+        const adminList = await app.inject({ method: 'GET', url: '/v1/lmc/executive/intelligence?sources=member_sessions&limit=50', headers: { authorization: 'Bearer web:admin' } });
+        expect(adminList.statusCode).toBe(200);
+        expect(adminList.json().sources.memberSessions.items.map((x: any) => x.sessionId)).toEqual(['sess-admin-1', 'sess-dev-1']);
+        const adminReadAdmin = await app.inject({ method: 'GET', url: '/v1/lmc/executive/member-sessions/sess-admin-1/transcript?limit=120', headers: { authorization: 'Bearer web:admin' } });
+        expect(adminReadAdmin.statusCode).toBe(200);
+        expect(adminReadAdmin.json().turns[0].text).toBe('admin secret');
+
+        // Reliable awaited audit records reads, intelligence member_sessions queries, and authenticated member/legacy denials (P2-1)
+        expect(auditLog.some((e) => e.action === 'executive.intelligence.query' && e.after?.includedMemberSessions === true)).toBe(true);
+        expect(auditLog.some((e) => e.action === 'executive.member_session.read' && e.targetId === 'sess-dev-1')).toBe(true);
+        expect(auditLog.some((e) => e.action === 'executive.member_session.denied' && e.after?.reason === 'admin_session_protected')).toBe(true);
+        expect(auditLog.some((e) => e.action === 'executive.member_session.denied' && e.after?.reason === 'executive_role_required')).toBe(true);
+        expect(auditLog.some((e) => e.action === 'executive.member_session.denied' && e.after?.reason === 'executive_required')).toBe(true);
+
+        // Compact transcript extractor scrubs BEFORE truncation (P1-6) and flags trimmedByBudget (P2-2)
+        const longPrefix = 'A'.repeat(1180);
+        const boundarySecret = compactExecutiveTranscriptTurns([
+            { seq: 1, createdAt: 1, body: { role: 'user', content: { type: 'text', text: `${longPrefix} {"password": "SuperSecretBoundaryPassword999"}` } } },
+        ]);
+        expect(boundarySecret.turns[0].text).not.toContain('SuperSecretBoundaryPassword999');
+
+        const manyBigTurns = Array.from({ length: 20 }, (_, i) => ({
+            seq: i + 1,
+            createdAt: i + 1,
+            body: { role: 'user', content: { type: 'text', text: `第${i + 1}条 ` + '文'.repeat(1150) } },
+        }));
+        const budgetCompacted = compactExecutiveTranscriptTurns(manyBigTurns);
+        expect(budgetCompacted.trimmedByBudget).toBe(true);
+        expect(budgetCompacted.turns.length).toBeLessThan(20);
+        expect(budgetCompacted.oldestSeq).toBe(budgetCompacted.turns[0].seq);
+
+        // Compact transcript extractor strips system/thinking blocks and merges consecutive tool calls
+        const compacted = compactExecutiveTranscriptTurns([
+            { seq: 1, createdAt: 1, body: { role: 'user', content: { type: 'text', text: '<yulor-system>hidden</yulor-system>\n查一下订单转化率' } } },
+            { seq: 2, createdAt: 2, body: { role: 'session', content: { role: 'agent', ev: { t: 'text', thinking: true, text: 'internal scratchpad' } } } },
+            { seq: 3, createdAt: 3, body: { role: 'session', content: { role: 'agent', ev: { t: 'tool-call-start', name: 'run_sql' } } } },
+            { seq: 4, createdAt: 4, body: { role: 'session', content: { role: 'agent', ev: { t: 'tool-call-start', name: 'export_excel' } } } },
+            { seq: 5, createdAt: 5, body: { role: 'session', content: { role: 'agent', ev: { t: 'text', text: '本周转化率 4.2%<!-- yulor-next: 看细分 -->' } } } },
+        ]);
+        expect(compacted.turns.map((t) => ({ role: t.role, text: t.text }))).toEqual([
+            { role: 'user', text: '查一下订单转化率' },
+            { role: 'assistant', text: '[调用工具] run_sql, export_excel' },
+            { role: 'assistant', text: '本周转化率 4.2%' },
+        ]);
+        await app.close();
     });
 });

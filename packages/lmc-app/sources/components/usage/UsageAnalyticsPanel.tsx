@@ -119,13 +119,13 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         accountScope,
     );
     // One read feeds every tab's pool names; it only polls while the pool dashboard is on screen.
-    const clusterOverview = useClusterOverview(currentAccount.canViewTeamUsage, activeTab === 'pools' ? 20_000 : undefined);
-    const clusterView = currentAccount.canViewTeamUsage ? clusterOverview.view : null;
+    const clusterOverview = useClusterOverview(canViewDispatch, activeTab === 'pools' ? 20_000 : undefined);
+    const clusterView = canViewDispatch ? clusterOverview.view : null;
     const pools = React.useMemo(
-        () => (!currentAccount.canViewTeamUsage ? undefined : clusterView && clusterView.pools.length > 0
+        () => (!canViewDispatch ? undefined : clusterView && clusterView.pools.length > 0
             ? clusterView.pools.map(({ id, name, isDefault }) => ({ id, name, isDefault }))
             : data.pools),
-        [currentAccount.canViewTeamUsage, clusterView, data.pools],
+        [canViewDispatch, clusterView, data.pools],
     );
     const machinePools = React.useMemo(() => buildMachinePoolMap(clusterView, data.machinePools), [clusterView, data.machinePools]);
     const departmentNames = React.useMemo(
@@ -163,7 +163,7 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         machineNames={machineNames}
         pools={pools}
         machinePools={machinePools}
-        computePools={currentAccount.canViewTeamUsage && !clusterOverview.unavailable ? (
+        computePools={canViewDispatch && !clusterOverview.unavailable ? (
             <ComputePoolsLivePanel overview={clusterOverview} canEdit={currentAccount.isAdmin} machineName={id => machineNames[id]} />
         ) : undefined}
         aiTraffic={showQuota ? machines.map(m => ({ id: m.id, name: machineDisplayName(m, m.id.slice(-6)), traffic: aiTrafficOf(m) })) : undefined}

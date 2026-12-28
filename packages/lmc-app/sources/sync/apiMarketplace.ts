@@ -39,7 +39,7 @@ export interface MarketplaceAudienceMemberOption {
     id: string;
     username: string | null;
     displayName: string;
-    role: 'admin' | 'co_admin' | 'member';
+    role: 'admin' | 'executive' | 'co_admin' | 'member';
     enabled: boolean;
     /** The member's departments and all departments above them. */
     deptIds: string[];

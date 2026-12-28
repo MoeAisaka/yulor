@@ -2201,6 +2201,7 @@ export const en = {
             disabledBadge: 'Disabled',
             meSuffix: ' (you)',
             roleAdmin: 'Admin',
+            roleExecutive: 'Executive',
             roleCoAdmin: "Co-Admin",
             roleMember: 'Member',
             disabledSuffix: ' · Disabled',

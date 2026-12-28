@@ -960,7 +960,7 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             const sessionRole: PolicySessionRole = (actor.kind === 'session' && Boolean(body.hubSessionId))
                 ? 'worker'
                 : 'interactive';
-            if (body.confidential === true && actor.role !== 'admin' && !memberPolicyStore.getExecutiveBriefing(actor.userId)) {
+            if (body.confidential === true && actor.role !== 'admin' && actor.role !== 'executive' && !memberPolicyStore.getExecutiveBriefing(actor.userId)) {
                 throw new AccessError(403, 'confidential_forbidden', '仅高管阅览室账号或管理员可创建高管机密专属会话');
             }
             return createClusterRun({

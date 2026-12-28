@@ -379,32 +379,90 @@ describe('usage storage contract', () => {
         const disabledRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team' } });
         expect(disabledRes.statusCode).toBe(403);
 
-        // Active co_admin succeeds, omits accountId filter, and receives sessionAccounts map
+        // Active co_admin succeeds, omits accountId filter, receives member sessionAccounts while masking admin,
+        // unknown-role, and metadata-confidential sessions (fail-closed)
         currentActorId = 'coadmin-1';
         const memberRecord: UsageRecord = { ...record, key: 'u2:agy:member', sessionId: 's-member', engine: 'agy', model: 'gemini-4-neon-high' };
+        const confMetaRecord: UsageRecord = { ...record, key: 'u2:agy:conf', sessionId: 's-conf-meta', engine: 'agy', model: 'gemini-4-hydrogen' };
+        const missingRoleRecord: UsageRecord = { ...record, key: 'u2:codex:ghost', sessionId: 's-ghost', engine: 'codex', model: 'gpt-6.3-astra' };
         mocks.account.findUnique.mockResolvedValueOnce({ role: 'co_admin', enabled: true });
         mocks.usageReport.findMany.mockResolvedValueOnce([
             { id: 'r1', accountId: 'admin-1', createdAt: rowTime, data: { detail: record } },
             { id: 'r2', accountId: 'member-1', createdAt: rowTime, data: { detail: memberRecord } },
+            { id: 'r3', accountId: 'member-2', createdAt: rowTime, data: { detail: confMetaRecord } },
+            { id: 'r4', accountId: 'deleted-acct', createdAt: rowTime, data: { detail: missingRoleRecord } },
         ]);
         mocks.usageReport.findFirst.mockResolvedValueOnce({ createdAt: new Date(start - 86400_000) });
+        mocks.account.findMany.mockResolvedValueOnce([
+            { id: 'admin-1', role: 'admin' },
+            { id: 'member-1', role: 'member' },
+            { id: 'member-2', role: 'member' },
+        ]);
+        mocks.session.findMany.mockResolvedValueOnce([
+            { id: 's1', accountId: 'admin-1', tag: 'regular', metadata: '{}', dataEncryptionKey: Buffer.from('k') },
+            { id: 's-member', accountId: 'member-1', tag: 'regular', metadata: '{}', dataEncryptionKey: Buffer.from('k') },
+            { id: 's-conf-meta', accountId: 'member-2', tag: 'regular-no-prefix', metadata: JSON.stringify({ confidential: { mode: 'executive' } }), dataEncryptionKey: Buffer.from('k') },
+            { id: 's-ghost', accountId: 'deleted-acct', tag: 'regular', metadata: '{}', dataEncryptionKey: Buffer.from('k') },
+        ]);
 
         const teamRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team' } });
         expect(teamRes.statusCode).toBe(200);
         const teamBody = teamRes.json();
-        expect(teamBody.records).toHaveLength(2);
-        expect(teamBody.sessionAccounts).toEqual({ s1: 'admin-1', 's-member': 'member-1' });
+        expect(teamBody.records).toHaveLength(4);
+        expect(teamBody.records.map((r: any) => r.sessionId)).toEqual(['protected', 's-member', 'protected', 'protected']);
+        expect(teamBody.sessionAccounts).toEqual({ 's-member': 'member-1' });
         expect(teamBody.collectedSince).toBe(start - 86400_000);
         expect(mocks.usageReport.findMany.mock.calls[0][0].where).not.toHaveProperty('accountId');
 
+        // Formal executive also gets read-only team usage with strict default-deny masking
+        // (hiding admin, missing session row, missing key, and empty metadata)
+        currentActorId = 'exec-1';
+        const missingRowRec: UsageRecord = { ...record, key: 'u2:agy:miss', sessionId: 's-missing-row', engine: 'agy', model: 'gemini-4-neon' };
+        const missingKeyRec: UsageRecord = { ...record, key: 'u2:agy:nokey', sessionId: 's-no-key', engine: 'agy', model: 'gemini-4-neon' };
+        const emptyMetaRec: UsageRecord = { ...record, key: 'u2:agy:empty', sessionId: 's-empty-meta', engine: 'agy', model: 'gemini-4-neon' };
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'executive', enabled: true });
+        mocks.usageReport.findMany.mockResolvedValueOnce([
+            { id: 'r1', accountId: 'admin-1', createdAt: rowTime, data: { detail: record } },
+            { id: 'r2', accountId: 'member-1', createdAt: rowTime, data: { detail: memberRecord } },
+            { id: 'r5', accountId: 'member-1', createdAt: rowTime, data: { detail: missingRowRec } },
+            { id: 'r6', accountId: 'member-1', createdAt: rowTime, data: { detail: missingKeyRec } },
+            { id: 'r7', accountId: 'member-1', createdAt: rowTime, data: { detail: emptyMetaRec } },
+        ]);
+        mocks.account.findMany.mockResolvedValueOnce([
+            { id: 'admin-1', role: 'admin' },
+            { id: 'member-1', role: 'member' },
+        ]);
+        mocks.session.findMany.mockResolvedValueOnce([
+            { id: 's1', accountId: 'admin-1', tag: 'regular', metadata: '{}', dataEncryptionKey: Buffer.from('k') },
+            { id: 's-member', accountId: 'member-1', tag: 'regular', metadata: '{}', dataEncryptionKey: Buffer.from('k') },
+            { id: 's-no-key', accountId: 'member-1', tag: 'regular', metadata: '{}', dataEncryptionKey: null },
+            { id: 's-empty-meta', accountId: 'member-1', tag: 'regular', metadata: '', dataEncryptionKey: Buffer.from('k') },
+        ]);
+        const execTeamRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team' } });
+        expect(execTeamRes.statusCode).toBe(200);
+        expect(execTeamRes.json().records.map((r: any) => r.sessionId)).toEqual(['protected', 's-member', 'protected', 'protected', 'protected']);
+        expect(execTeamRes.json().sessionAccounts).toEqual({ 's-member': 'member-1' });
+
+        // Full admin sees all unmasked sessionIds and attribution with zero restrictions
+        currentActorId = 'admin-1';
+        mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+        mocks.usageReport.findMany.mockResolvedValueOnce([
+            { id: 'r1', accountId: 'admin-1', createdAt: rowTime, data: { detail: record } },
+            { id: 'r2', accountId: 'member-1', createdAt: rowTime, data: { detail: memberRecord } },
+        ]);
+        const adminTeamRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team' } });
+        expect(adminTeamRes.statusCode).toBe(200);
+        expect(adminTeamRes.json().sessionAccounts).toEqual({ s1: 'admin-1', 's-member': 'member-1' });
+
         // Personal query for the same co_admin uses isolated collectedSince cache and strictly filters accountId
+        currentActorId = 'coadmin-1';
         mocks.usageReport.findMany.mockResolvedValueOnce([]);
         mocks.usageReport.findFirst.mockResolvedValueOnce({ createdAt: new Date(start) });
         const mineRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'mine' } });
         expect(mineRes.statusCode).toBe(200);
         expect(mineRes.json().collectedSince).toBe(start);
         expect(mineRes.json().sessionAccounts).toBeUndefined();
-        expect(mocks.usageReport.findMany.mock.calls[1][0].where).toMatchObject({ accountId: 'coadmin-1' });
+        expect(mocks.usageReport.findMany.mock.calls[3][0].where).toMatchObject({ accountId: 'coadmin-1' });
         await app.close();
     });
 

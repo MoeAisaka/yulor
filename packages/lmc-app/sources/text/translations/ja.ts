@@ -2456,6 +2456,7 @@ export const ja: TranslationStructure = {
             disabledBadge: "無効",
             meSuffix: "（自分）",
             roleAdmin: "管理者",
+            roleExecutive: "役員",
             roleCoAdmin: "副管理者",
             roleMember: "メンバー",
             disabledSuffix: " · 無効",

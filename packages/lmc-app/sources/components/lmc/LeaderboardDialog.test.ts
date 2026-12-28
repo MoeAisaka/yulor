@@ -3,11 +3,13 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { modalShow, open, flags, refreshMyHonors } = vi.hoisted(() => ({
+const { modalShow, open, flags, refreshMyHonors, account, push } = vi.hoisted(() => ({
     refreshMyHonors: vi.fn(async () => null),
     modalShow: vi.fn(),
     open: vi.fn(),
     flags: { leaderboardEnabled: true },
+    account: { canViewBriefings: false },
+    push: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -28,15 +30,18 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }
 vi.mock('./honors/honorCopy', () => ({ honorCopy: () => ({ shopDialogTitle: 'shop-title', backToLeaderboard: 'back' }) }));
 vi.mock('./settings/lazySettingsPanes', () => ({ LazyCommunityFeaturesPane: 'CommunityPane' }));
 vi.mock('@/sync/useMemberHonors', () => ({ refreshMyHonors, useCommunityFeatures: () => flags }));
-vi.mock('@/text', () => ({ t: (key: string) => key }));
+vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push }) }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => account }));
 
-import { LeaderboardPage, openLeaderboard } from './LeaderboardDialog';
+import { LeaderboardPage, memberUsageHref, openLeaderboard } from './LeaderboardDialog';
 
 describe('LeaderboardDialog', () => {
     beforeEach(() => {
         modalShow.mockReset();
         open.mockReset();
         flags.leaderboardEnabled = true;
+        account.canViewBriefings = false;
     });
 
     it('renders LeaderboardPanel on a page of its own', async () => {
@@ -69,6 +74,20 @@ describe('LeaderboardDialog', () => {
         expect(tree.root.findByType('Page').props.title).toBe('lmc.leaderboard.tab');
         expect(refreshMyHonors).toHaveBeenCalledTimes(2);
         await act(async () => tree.unmount());
+    });
+
+    it('leads to the usage summary only for those who may enter the Reading Room', async () => {
+        for (const allowed of [false, true]) {
+            account.canViewBriefings = allowed;
+            let tree: any;
+            await act(async () => { tree = create(React.createElement(LeaderboardPage)); });
+            const buttons = tree.root.findAllByProps({ testID: 'leaderboard-usage' });
+            expect(buttons).toHaveLength(allowed ? 1 : 0);
+            if (allowed) buttons[0].props.onPress();
+            await act(async () => tree.unmount());
+        }
+        expect(push.mock.calls).toEqual([['/briefings?tab=usage']]);
+        expect(memberUsageHref('a b&c')).toBe('/briefings?tab=usage&member=a%20b%26c');
     });
 
     it('opens by address', () => {

@@ -35,6 +35,7 @@ import type { Metadata, Session as ApiSession } from '@/api/types';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/utils/sessionRuntimeMetadata';
 import {
   claimConfidentialCleanupMarker,
+  hasLocalConfidentialTranscript,
   isConfidentialSessionMetadata,
   recordConfidentialCleanupMarker,
   scrubConfidentialSessionTargets,
@@ -782,6 +783,20 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     // Claim our own marker (and scrub prior-engine artifacts after any engine switch) BEFORE sweeping stale markers.
     claimConfidentialCleanupMarker(configuration.lmcHomeDir, session.sessionId, 'agy', currentAgyScrubTarget());
     sweepStaleConfidentialLocalTranscripts(configuration.lmcHomeDir, { excludeSessionId: session.sessionId });
+    // Confidential local DBs are intentionally scrubbed when a previous runner exits/stops.
+    // Never pass a scrubbed/missing conversationId to `--resume` / `session/resume`, or ACP will deadlock.
+    const initialTarget = currentAgyScrubTarget();
+    if (activeConversationId && (!initialTarget || !hasLocalConfidentialTranscript(initialTarget))) {
+      log(`[agy] Confidential session local conversation ${activeConversationId} was scrubbed/absent on disk; starting fresh native conversation`);
+      activeConversationId = undefined;
+      marketplaceCatalogInjected = false;
+      void session.updateMetadata((m) => {
+        if (!m.agyConversationId) return m;
+        const next = { ...m };
+        delete next.agyConversationId;
+        return next;
+      });
+    }
   }
   const ownerAgyManagedEnv: Record<string, string> = {};
   if (!policyAccountId && marketplaceBundle?.managedEnv) {
@@ -850,6 +865,17 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     permissionMode,
     model: displayedModel,
     transport: cliInfo.supportsAcp === false ? 'print' : undefined,
+    allowFreshSessionOnNotFound: isConfidentialSession,
+    onConversationCleared: () => {
+      activeConversationId = undefined;
+      marketplaceCatalogInjected = false;
+      void session.updateMetadata((m) => {
+        if (!m.agyConversationId) return m;
+        const next = { ...m };
+        delete next.agyConversationId;
+        return next;
+      });
+    },
     onConversationId: id => {
       activeConversationId = id;
       session.updateMetadata(m => ({ ...m, agyConversationId: id }));

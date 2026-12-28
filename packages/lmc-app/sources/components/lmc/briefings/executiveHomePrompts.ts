@@ -6,42 +6,22 @@
 import type { ExecutiveHomeConfig, ExecutiveInfraProject } from '@/sync/apiBriefings';
 import type { ExecutiveResourceDeck, HubResource } from '@/sync/apiNativeHub';
 
+/** The prompt area always shows this many, so another set never changes its height. */
+export const PROMPTS_PER_PAGE = 4;
+export const PROMPT_PILL_HEIGHT = 36;
+export const PROMPT_GAP = 8;
+
+/** At most 18 characters each, so one line holds the whole question in half of the column. */
 export const DEFAULT_EXECUTIVE_PROMPT_BATCHES_ZH: readonly (readonly string[])[] = [
-    [
-        '昨天海外和国内核心业务表现怎么样？有没有异常？',
-        '本周哪几个核心项目卡住了、谁在反复返工？',
-        '今天只找 2 个人各聊 15 分钟，我该找谁？',
-        '大家用 Yulor 到底省了多少活？举 3 个真例子',
-        '我们包月会员花多少钱？跑出了多少等效算力？',
-        '公司服务器上现在跑着哪些项目、谁在维护？',
-    ],
-    [
-        '最近有没有跨部门数据口径不一致或结论打架的地方？',
-        '团队里有哪些高产出但平时不太出声的骨干值得表扬？',
-        '目前哪些高频重复工作最适合交给数字员工自动化？',
-        '一线团队最近提到哪些值得关注的竞品新动作？',
-        '有哪些高质量但还沉睡在对话里的分析报告待沉淀到资源中心？',
-        '公司内网服务器近期负载、备份和权限安全情况如何？',
-    ],
+    ['昨天核心业务有没有异常？', '本周哪些项目卡住了？', '今天最该找谁聊 15 分钟？', 'Yulor 省了多少活？'],
+    ['会员费跑出多少等效算力？', '服务器上在跑哪些项目？', '哪些数据口径互相打架？', '哪些低调骨干值得表扬？'],
+    ['哪些重复活适合自动化？', '竞品最近有什么新动作？', '哪些好报告还没沉淀？', '服务器负载和备份正常吗？'],
 ];
 
 export const DEFAULT_EXECUTIVE_PROMPT_BATCHES_EN: readonly (readonly string[])[] = [
-    [
-        'How did core domestic and overseas business perform yesterday? Any anomalies?',
-        'Which key projects stalled this week, and where is rework happening?',
-        'If I only have two 15-minute chats today, who should I talk to?',
-        'How much work has Yulor actually saved the team? Give 3 real examples.',
-        'What is our monthly subscription spend vs equivalent API compute leverage?',
-        'What projects are currently running on company servers and who maintains them?',
-    ],
-    [
-        'Are there any conflicting metrics or conclusions across departments this week?',
-        'Who are the high-output quiet contributors worth recognizing?',
-        'Which recurring workflows are the best candidates for digital specialists?',
-        'What notable competitor moves surfaced in team reports recently?',
-        'Which strong analyses are ready to be curated into the Resource Center?',
-        'How are server utilization, backups, and access controls looking today?',
-    ],
+    ['Any anomalies yesterday?', 'Which projects are stalled?', 'Who should I talk to today?', 'How much work did Yulor save?'],
+    ['Subscription cost vs value?', 'What runs on our servers?', 'Any conflicting metrics?', 'Which quiet stars stand out?'],
+    ['What should we automate?', 'Any new competitor moves?', 'Which reports to curate?', 'Are servers and backups OK?'],
 ];
 
 export interface OptimizationShortcutSpec {
@@ -81,6 +61,25 @@ export function resolveExecutivePromptBatches(
     }
     const defaults = zh ? DEFAULT_EXECUTIVE_PROMPT_BATCHES_ZH : DEFAULT_EXECUTIVE_PROMPT_BATCHES_EN;
     return defaults.map((batch) => [...batch]);
+}
+
+/**
+ * Deals every prompt out in pages of the same size. A last page that would fall short is filled from
+ * the start, so each press shows a full grid and nothing below it moves.
+ */
+export function paginateExecutivePrompts(batches: readonly (readonly string[])[], size = PROMPTS_PER_PAGE): string[][] {
+    const all = [...new Set(batches.flat().map((prompt) => prompt.trim()).filter(Boolean))];
+    if (all.length <= size) return all.length > 0 ? [all] : [];
+    return Array.from({ length: Math.ceil(all.length / size) }, (_, page) => (
+        Array.from({ length: size }, (_unused, slot) => all[(page * size + slot) % all.length])
+    ));
+}
+
+/** Two columns on a wide pane, one on a phone. The height follows from the slots alone, never from the words. */
+export function promptGridShape(paneWidth: number, count: number): { columns: 1 | 2; rows: number; height: number } {
+    const columns = paneWidth >= 640 ? 2 : 1;
+    const rows = Math.ceil(Math.min(PROMPTS_PER_PAGE, Math.max(0, count)) / columns);
+    return { columns, rows, height: rows === 0 ? 0 : rows * PROMPT_PILL_HEIGHT + (rows - 1) * PROMPT_GAP };
 }
 
 export function selectExecutivePromptBatch(batches: readonly (readonly string[])[], batchIndex: number): string[] {

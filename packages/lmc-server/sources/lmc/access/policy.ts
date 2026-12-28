@@ -1,19 +1,32 @@
-export type AccountRole = 'admin' | 'co_admin' | 'member';
+export type AccountRole = 'admin' | 'executive' | 'co_admin' | 'member';
 export type Actor = { id: string; role: AccountRole; enabled: boolean };
+
+/** Role privilege rank: admin (3) > executive (2) > co_admin (1) > member (0). */
+export const ACCOUNT_ROLE_RANK: Record<AccountRole, number> = {
+    member: 0,
+    co_admin: 1,
+    executive: 2,
+    admin: 3,
+};
 
 /** Full system administrator (account governance, device ownership, session sharing oversight). */
 export function isFullAdmin(role: AccountRole | string | null | undefined): boolean {
     return role === 'admin';
 }
 
-/** Can manage team Marketplace capabilities (MCP, Skills, Workflows, Pinned Contexts) and configure members. */
+/** Full admin or executive: unrestricted models, Reading Room access, and cross-member context (non-admin sessions for executive). */
+export function isExecutiveRole(role: AccountRole | string | null | undefined): boolean {
+    return role === 'admin' || role === 'executive';
+}
+
+/** Can manage team Marketplace capabilities (MCP, Skills, Workflows, Pinned Contexts) and moderate team ops (admin / co_admin only; executive is non-admin read-only). */
 export function canManageTeamCapabilities(role: AccountRole | string | null | undefined): boolean {
     return role === 'admin' || role === 'co_admin';
 }
 
-/** Can view aggregate team usage analytics and read-only quota cards (never other users' session contents). */
+/** Can view aggregate team usage analytics and read-only quota cards. */
 export function canViewTeamAnalytics(role: AccountRole | string | null | undefined): boolean {
-    return role === 'admin' || role === 'co_admin';
+    return role === 'admin' || role === 'executive' || role === 'co_admin';
 }
 export type ResourceKind = 'session' | 'machine' | 'project' | 'file' | 'provider' | 'tool' | 'memory';
 export const SHARED_MACHINE_ENGINES = ['agy', 'codex', 'claude'] as const;

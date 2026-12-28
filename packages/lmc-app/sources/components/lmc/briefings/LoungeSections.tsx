@@ -7,9 +7,8 @@ import { Typography } from '@/constants/Typography';
 import type { LiveReadingRoomSpecialist, SpecialistDeliverable } from '@/sync/apiSpecialists';
 import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
-import { CyberEmployeeBadgeCard, openCyberEmployeeBadge } from '../specialists/CyberEmployeeBadgeCard';
+import { CyberEmployeeAvatarWithBadge, CyberEmployeeBadgeCard, openCyberEmployeeBadge } from '../specialists/CyberEmployeeBadgeCard';
 import { badgeOfLive, badgeOfStaff } from '../specialists/cyberBadgeModel';
-import { specialistIcon } from '../specialists/specialistIcons';
 import { liveStatusLabel } from './liveSpecialists';
 import type { BriefingAdoption, BriefingDigitalStaff, BriefingHighlight, BriefingIssue, BriefingKpi, BriefingProductionLine } from '@/sync/apiBriefings';
 import {
@@ -62,10 +61,10 @@ export function KpiGrid({ kpis, columns, size = 36 }: { kpis: BriefingKpi[]; col
 }
 
 /** The latest issue: its cover, headline and key figures. `compact` stands it beside something else, or on a phone. */
-export function IssueShowcase({ issue, width, compact = false, onRead, onDownload, onAsk }: { issue: BriefingIssue; width: number; compact?: boolean; onRead: () => void; onDownload: (() => void) | null; onAsk: () => void }) {
+export function IssueShowcase({ issue, width, compact = false, kpis = issue.kpis.slice(0, 4), onRead, onDownload, onAsk, onDetails = null }: { issue: BriefingIssue; width: number; compact?: boolean; /** The figures of the week, when they are more than the issue's own. */ kpis?: BriefingKpi[]; onRead: () => void; onDownload: (() => void) | null; onAsk: () => void; /** The working behind the figures, when there is any. */ onDetails?: (() => void) | null }) {
     const c = useLoungePalette();
     const zh = isZh();
-    if (compact) return <CompactShowcase issue={issue} width={width} onRead={onRead} onDownload={onDownload} onAsk={onAsk} />;
+    if (compact) return <CompactShowcase issue={issue} width={width} kpis={kpis} onRead={onRead} onDownload={onDownload} onAsk={onAsk} onDetails={onDetails} />;
     const side = width >= 760;
     const coverWidth = side ? Math.min(372, Math.round(width * 0.34)) : Math.min(260, width - 48);
     const number = formatIssueNumber(issue.issueNumber);
@@ -83,24 +82,24 @@ export function IssueShowcase({ issue, width, compact = false, onRead, onDownloa
                     <Text accessibilityRole="header" style={{ fontSize: side ? 40 : 30, lineHeight: side ? 52 : 40, color: c.ink, ...serif }}>{issue.title}</Text>
                     {issue.subtitle ? <Text style={{ fontSize: 16, lineHeight: 26, color: c.sub }}>{issue.subtitle}</Text> : null}
                 </View>
-                {issue.kpis.length > 0 ? <KpiGrid kpis={issue.kpis.slice(0, 4)} columns={2} /> : null}
+                {kpis.length > 0 ? <KpiGrid kpis={kpis} columns={kpis.length > 4 && width >= 960 ? 3 : 2} size={kpis.length > 4 ? 30 : 36} /> : null}
                 <View {...webData({ lmcLoungeEnter: '9' })} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
                     <LoungeButton testID="lounge-read" kind="primary" size={44} icon="book-outline" label={zh ? '沉浸翻阅全刊' : 'Read the issue'} onPress={onRead} />
                     <LoungeButton testID="lounge-ask-issue" kind="outline" size={44} label={zh ? '就本期提问' : 'Ask about it'} onPress={onAsk} />
                     {onDownload ? <LoungeButton testID="lounge-download" size={44} icon="download-outline" label={zh ? '下载原图' : 'Download'} onPress={onDownload} /> : null}
+                    {onDetails ? <LoungeButton testID="lounge-details" size={44} icon="stats-chart-outline" label={zh ? '提效与成本明细' : 'Impact and cost'} onPress={onDetails} /> : null}
                 </View>
             </View>
         </View>
     );
 }
 
-function CompactShowcase({ issue, width, onRead, onDownload, onAsk }: { issue: BriefingIssue; width: number; onRead: () => void; onDownload: (() => void) | null; onAsk: () => void }) {
+function CompactShowcase({ issue, width, kpis, onRead, onDownload, onAsk, onDetails }: { issue: BriefingIssue; width: number; kpis: BriefingKpi[]; onRead: () => void; onDownload: (() => void) | null; onAsk: () => void; onDetails: (() => void) | null }) {
     const c = useLoungePalette();
     const zh = isZh();
     const roomy = width >= 460;
     const coverWidth = roomy ? 168 : 116;
     const number = formatIssueNumber(issue.issueNumber);
-    const kpis = issue.kpis.slice(0, 4);
     return (
         <View testID="lounge-showcase" style={{ gap: 22 }}>
             <View style={{ flexDirection: 'row', gap: roomy ? 32 : 20 }}>
@@ -116,11 +115,12 @@ function CompactShowcase({ issue, width, onRead, onDownload, onAsk }: { issue: B
                     {issue.subtitle ? <Text numberOfLines={3} style={{ fontSize: roomy ? 15 : 14, lineHeight: roomy ? 25 : 22, color: c.sub }}>{issue.subtitle}</Text> : null}
                 </View>
             </View>
-            {kpis.length > 0 ? <KpiGrid kpis={kpis} columns={roomy ? kpis.length : Math.min(2, kpis.length)} size={28} /> : null}
+            {kpis.length > 0 ? <KpiGrid kpis={kpis} columns={roomy ? (kpis.length > 4 ? 3 : kpis.length) : Math.min(2, kpis.length)} size={28} /> : null}
             <View {...webData({ lmcLoungeEnter: '9' })} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 <LoungeButton testID="lounge-read" kind="primary" size={40} icon="book-outline" label={zh ? '沉浸翻阅全刊' : 'Read the issue'} onPress={onRead} />
                 <LoungeButton testID="lounge-ask-issue" kind="outline" size={40} label={zh ? '就本期提问' : 'Ask about it'} onPress={onAsk} />
                 {onDownload ? <LoungeButton testID="lounge-download" size={40} icon="download-outline" label={zh ? '下载原图' : 'Download'} onPress={onDownload} /> : null}
+                {onDetails ? <LoungeButton testID="lounge-details" size={40} icon="stats-chart-outline" label={zh ? '提效与成本明细' : 'Impact and cost'} onPress={onDetails} /> : null}
             </View>
         </View>
     );
@@ -293,9 +293,13 @@ export function LiveSpecialistsLedger({ specialists, width, onOpenHub, onOpenDel
                 return (
                     <Reveal key={item.id} order={Math.min(index, 3)}><View testID={`lounge-live-${item.id}`} style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'center' : 'stretch', gap: wide ? 32 : 12, paddingVertical: 20, borderBottomWidth: 1, borderBottomColor: c.line }}>
                         <Pressable testID={`lounge-live-badge-${item.id}`} accessibilityRole="button" accessibilityLabel={t('lmc.staffBadge.open', { name: item.name })} onPress={() => openCyberEmployeeBadge(badgeOfLive(item, liveStatusLabel(item.status)), { label: t('lmc.specialists.liveOpen'), icon: 'arrow-forward', onPress: onOpenHub })} style={({ pressed }) => ({ width: wide ? 280 : undefined, flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 12, opacity: pressed ? 0.75 : 1 })}>
-                            <View style={{ width: 44, height: 44, borderRadius: 22, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: c.line, backgroundColor: c.paper }}>
-                                <Ionicons name={specialistIcon(item.icon)} size={19} color={c.ink} />
-                            </View>
+                            <CyberEmployeeAvatarWithBadge
+                                id={item.id}
+                                name={item.name}
+                                avatarUrl={item.avatarUrl}
+                                tone={badgeOfLive(item, liveStatusLabel(item.status)).status.tone}
+                                size={48}
+                            />
                             <View style={{ flex: 1, minWidth: 0 }}>
                                 <Text style={{ fontSize: 20, lineHeight: 28, color: c.ink, ...serif }}>{item.name}</Text>
                                 <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{item.role}</Text>

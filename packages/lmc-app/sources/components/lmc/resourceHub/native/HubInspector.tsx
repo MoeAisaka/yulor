@@ -17,6 +17,7 @@ import { HubLayer } from './HubLayer';
 import { HubMiniature } from './HubMiniature';
 import { audienceLabels } from './hubModel';
 import { HubOpening, HubTool, HubChip } from './HubOpening';
+import { HubReviewBar } from './HubReview';
 import { HubRevisionCompareModal } from './HubRevisionCompareModal';
 import { HubTurntable } from './HubTurntable';
 import { medium, plain, stage, useHubPalette } from './hubTheme';
@@ -105,6 +106,7 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
                 </View>
             </View>
             <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" onContentSizeChange={() => { if (Date.now() < followUntil.current) scroll.current?.scrollToEnd({ animated: false }); }} style={{ flex: sheet ? undefined : 1, flexShrink: 1, minHeight: 0 }} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: 26, gap: 16 }}>
+                <HubReviewBar resource={resource} where="stage" onStage />
                 <View style={{ gap: 6 }}>
                     <HubInlineText key={`${resource.id} name`} testID="hub-stage-name" heading label={t('lmc.hub.name')} value={resource.name} max={120} required editable={canWrite} style={{ fontSize: 20, lineHeight: 29, color: BOARD_INK, ...medium }} onSave={(name) => saveInline(resource, { name })} />
                     {resource.conclusion || canWrite ? <HubInlineText key={`${resource.id} conclusion`} testID="hub-stage-conclusion" label={t('lmc.hub.conclusion')} value={resource.conclusion ?? ''} max={600} editable={canWrite} style={{ fontSize: 14, lineHeight: 23, color: BOARD_INK, ...plain }} onSave={(conclusion) => saveInline(resource, { conclusion: conclusion || null })} /> : null}

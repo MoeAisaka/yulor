@@ -136,6 +136,10 @@ export interface AgyBackendOptions {
   /** Explicit native conversation; a workspace-wide cache is never a resume source. */
   conversationId?: string | null;
   onConversationId?: (id: string) => void;
+  /** When true (e.g. confidential sessions whose local DB is scrubbed on exit), auto-recover with a fresh conversation once if resume/prompt reports session-not-found with zero side effects. */
+  allowFreshSessionOnNotFound?: boolean;
+  /** Invoked when a dead/scrubbed conversation ID is cleared prior to starting a fresh conversation. */
+  onConversationCleared?: () => void;
   env?: NodeJS.ProcessEnv;
   /** Optional isolated `.gemini/antigravity-cli` directory for conversation DB repair and step usage. */
   agyHomeDir?: string;
@@ -250,6 +254,7 @@ type AttemptOutcome =
       fatalSpawnError?: Error;
       rpcErrorCode?: number;
       sessionNotFound?: boolean;
+      needsSessionReattach?: boolean;
       transientModelCatalogFailure?: boolean;
     };
 
@@ -283,6 +288,8 @@ export class AgyBackend implements AgentBackend {
   private readonly log: (msg: string) => void;
   private readonly spawnFn: SpawnFn;
   private readonly onConversationId?: (id: string) => void;
+  private readonly allowFreshSessionOnNotFound: boolean;
+  private readonly onConversationCleared?: () => void;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly agyHomeDir?: string;
   private readonly confirmUsageDurable?: () => Promise<void>;
@@ -331,6 +338,8 @@ export class AgyBackend implements AgentBackend {
     this.spawnFn = opts.spawnFn ?? createSharedLinuxSandboxSpawn(spawn, { engine: 'agy' });
     this.conversationId = opts.conversationId ?? null;
     this.onConversationId = opts.onConversationId;
+    this.allowFreshSessionOnNotFound = opts.allowFreshSessionOnNotFound === true;
+    this.onConversationCleared = opts.onConversationCleared;
     this.env = opts.env;
     this.agyHomeDir = opts.agyHomeDir;
     this.confirmUsageDurable = opts.confirmUsageDurable;
@@ -459,6 +468,8 @@ export class AgyBackend implements AgentBackend {
     let authRetried = false;
     let modelCatalogRetriesUsed = 0;
     let mediaRepairRetried = false;
+    let missingSessionRecovered = false;
+    let reattachRetried = false;
     let transientStreamRetriesUsed = 0;
     let bgWakeupContinuationsUsed = 0;
     const priorAcpAttempts: AgyAcpAttemptRef[] = [];
@@ -548,11 +559,82 @@ export class AgyBackend implements AgentBackend {
         throw outcome.fatalSpawnError;
       }
 
-      // ACP JSON-RPC -32002 (unknown or foreign-app conversation ID) is terminal:
-      // never burn automatic retries on an ID that does not exist on this host.
+      // ACP JSON-RPC -32002 or missing-DB `Failed to read session`:
+      // For confidential sessions (whose local transcripts are intentionally scrubbed on exit),
+      // recover automatically ONCE into a fresh ACP conversation ONLY when the attempt is strictly
+      // unpersisted with zero side effects (`replay_original_prompt`), revalidated before replay.
       if (outcome.sessionNotFound) {
+        if (
+          this.allowFreshSessionOnNotFound &&
+          !missingSessionRecovered &&
+          !this.cancelled &&
+          stickyRetrySafety === 'replay_original_prompt' &&
+          outcome.retrySafety === 'replay_original_prompt'
+        ) {
+          const effectiveSafety = await this.resolveCurrentRetrySafety(
+            outcome,
+            priorAcpAttempts,
+            stickyRetrySafety,
+          );
+          if (effectiveSafety === 'replay_original_prompt' && !this.cancelled) {
+            missingSessionRecovered = true;
+            const deadId = this.conversationId ?? '(unknown)';
+            this.log(
+              `agy conversation ${deadId} is missing on disk (scrubbed confidential session); resetting to a fresh conversation and retrying once`,
+            );
+            this.conversationId = null;
+            this.onConversationCleared?.();
+            currentPrompt = baseReplayPrompt;
+            pendingRetryGate = {
+              priorAttempts: [...priorAcpAttempts],
+              baselineSafety: stickyRetrySafety,
+              replayPrompt: baseReplayPrompt,
+              continuationPrompt: null,
+              replayOnly: true,
+              abortDetail: outcome.detail,
+              abortRawTurnError: outcome.rawTurnError,
+            };
+            continue;
+          }
+          stickyRetrySafety = effectiveSafety;
+        }
         this.emit({ type: 'status', status: 'error', detail: outcome.detail });
         throw new Error(outcome.detail);
+      }
+
+      // ACP `Failed to read session ...; load it with session/load` while the local DB still exists:
+      // activeSessionId was cleared by AgyAcpSession, so one clean retry will run `session/resume`
+      // strictly when the prior attempt had zero side effects and did not persist (`replay_original_prompt`).
+      if (
+        outcome.needsSessionReattach &&
+        !reattachRetried &&
+        !this.cancelled &&
+        stickyRetrySafety === 'replay_original_prompt' &&
+        outcome.retrySafety === 'replay_original_prompt'
+      ) {
+        const effectiveSafety = await this.resolveCurrentRetrySafety(
+          outcome,
+          priorAcpAttempts,
+          stickyRetrySafety,
+        );
+        if (effectiveSafety === 'replay_original_prompt' && !this.cancelled) {
+          reattachRetried = true;
+          this.log(
+            `agy ACP server lost in-memory handle for conversation ${this.conversationId ?? '(unknown)'}; reattaching via session/resume and retrying once`,
+          );
+          currentPrompt = baseReplayPrompt;
+          pendingRetryGate = {
+            priorAttempts: [...priorAcpAttempts],
+            baselineSafety: stickyRetrySafety,
+            replayPrompt: baseReplayPrompt,
+            continuationPrompt: null,
+            replayOnly: true,
+            abortDetail: outcome.detail,
+            abortRawTurnError: outcome.rawTurnError,
+          };
+          continue;
+        }
+        stickyRetrySafety = effectiveSafety;
       }
 
       if (
@@ -897,6 +979,7 @@ export class AgyBackend implements AgentBackend {
       fatalSpawnError: acpOutcome.fatalSpawnError,
       rpcErrorCode: acpOutcome.rpcErrorCode,
       sessionNotFound: acpOutcome.sessionNotFound,
+      needsSessionReattach: acpOutcome.needsSessionReattach,
       transientModelCatalogFailure: acpOutcome.transientModelCatalogFailure,
     };
   }

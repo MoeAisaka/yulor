@@ -39,9 +39,11 @@ import { MemberPersonalBotAdminSection } from './dingtalk/MemberPersonalBotAdmin
 export function memberRoleLabel(role: LmcAccount['role']): string {
     return role === 'admin'
         ? t('lmc.sharing.roleAdmin')
-        : role === 'co_admin'
-            ? t('lmc.sharing.roleCoAdmin')
-            : t('lmc.sharing.roleMember');
+        : role === 'executive'
+            ? t('lmc.sharing.roleExecutive')
+            : role === 'co_admin'
+                ? t('lmc.sharing.roleCoAdmin')
+                : t('lmc.sharing.roleMember');
 }
 
 /** Initial in a tinted circle: tone follows role, quiet when the account is disabled. */
@@ -52,9 +54,11 @@ export function MemberAvatar({ member, size }: { member: LmcAccount; size: numbe
         ? tokens.tones.neutral
         : member.role === 'admin'
             ? tokens.tones.accent
-            : member.role === 'co_admin'
-                ? tokens.tones.success
-                : tokens.tones.neutral;
+            : member.role === 'executive'
+                ? tokens.tones.warning
+                : member.role === 'co_admin'
+                    ? tokens.tones.success
+                    : tokens.tones.neutral;
     return (
         <View
             style={{
@@ -359,7 +363,7 @@ export function MemberDetailView({
                                     gap: 2,
                                 }}
                             >
-                                {(['member', 'co_admin', 'admin'] as const).map((nextRole) => {
+                                {(['member', 'co_admin', 'executive', 'admin'] as const).map((nextRole) => {
                                     const activeRole = member.role === nextRole;
                                     const roleDisabled = activeRole || (isSoleEnabledAdmin && nextRole !== 'admin') || busy;
                                     return (

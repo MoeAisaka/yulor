@@ -142,6 +142,7 @@ export interface AgyAcpRetryGate {
   readonly baselineSafety: AgyRetrySafety;
   readonly replayPrompt: string;
   readonly continuationPrompt: string | null;
+  readonly replayOnly?: boolean;
   readonly abortDetail: string;
   readonly abortRawTurnError: string | null;
 }
@@ -443,6 +444,7 @@ export type AgyAcpTurnOutcome =
       fatalSpawnError?: Error;
       rpcErrorCode?: number;
       sessionNotFound?: boolean;
+      needsSessionReattach?: boolean;
       transientModelCatalogFailure?: boolean;
     };
 
@@ -754,6 +756,7 @@ const SAFE_AUTO_ALLOW_LMC_TOOLS = new Set([
   'get_workspace_recap',
   'get_reflect_recap',
   'search_sessions',
+  'executive_intel_search',
 ]);
 
 export function isSafeChangeTitlePermissionRequest(params: Record<string, any>): boolean {
@@ -1348,9 +1351,14 @@ export class AgyAcpSession {
           opts.retryGate.priorAttempts,
           opts.retryGate.baselineSafety,
         );
-        if (gateSafety === 'unsafe_side_effects') {
+        if (
+          gateSafety === 'unsafe_side_effects' ||
+          (opts.retryGate.replayOnly === true && gateSafety !== 'replay_original_prompt')
+        ) {
           this.log(
-            'agy observed late tool activity or unverified conversation state during retry setup; aborting retry before session/prompt write',
+            gateSafety === 'unsafe_side_effects'
+              ? 'agy observed late tool activity or unverified conversation state during retry setup; aborting retry before session/prompt write'
+              : 'agy observed late prompt persistence on a replay-only retry during setup; aborting retry before session/prompt write to prevent duplicate prompt execution',
           );
           return {
             ok: false,
@@ -1360,7 +1368,7 @@ export class AgyAcpSession {
             stderrError: null,
             exitCode: this.lastExitCode,
             promptDispatched: true,
-            retrySafety: 'unsafe_side_effects',
+            retrySafety: gateSafety,
             attemptRef,
           };
         }
@@ -1582,9 +1590,37 @@ export class AgyAcpSession {
         };
       }
 
-      if (error instanceof AcpRpcError && error.rpcCode === ACP_SESSION_NOT_FOUND_CODE) {
+      const isMissingSessionRpcError =
+        error instanceof AcpRpcError &&
+        (error.rpcCode === ACP_SESSION_NOT_FOUND_CODE ||
+          ((error.rpcMethod === 'session/resume' ||
+            error.rpcMethod === 'session/prompt' ||
+            error.rpcMethod === 'session/load') &&
+            /\bfailed to read session\b|\bsession not found\b|\bconversation not found\b|\bload it with session\/load\b/i.test(
+              error.message,
+            )));
+      if (isMissingSessionRpcError) {
         if (this.proc === setupProc) {
           this.activeSessionId = null;
+        }
+        const convSnap =
+          error.rpcCode !== ACP_SESSION_NOT_FOUND_CODE && sessionId
+            ? readAgyConversationStateSnapshot(sessionId, { agyHomeDir: this.agyHomeDir })
+            : null;
+        const dbStillExists = Boolean(convSnap?.dbExists);
+        if (dbStillExists) {
+          return {
+            ok: false,
+            detail: formatAgyTurnError(error.message, GENERIC_AGY_RESULT_ERROR),
+            rawTurnError: error.message,
+            stderrError,
+            exitCode: this.lastExitCode,
+            promptDispatched,
+            retrySafety,
+            attemptRef,
+            rpcErrorCode: error.rpcCode,
+            needsSessionReattach: true,
+          };
         }
         const detail = `Antigravity conversation not found on this machine or belongs to another app (${error.message}). Start a new session or verify your Antigravity account.`;
         return {

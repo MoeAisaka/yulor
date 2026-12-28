@@ -542,6 +542,16 @@ export function MemberGovernanceEditor({
                 />
             )}
 
+            {member.role === 'executive' && (
+                <SettingsBanner
+                    tone="neutral"
+                    icon="sparkles-outline"
+                    message={isChineseLanguage(getCurrentLanguage())
+                        ? '高管角色享有全模型与思考层级无限制、Yulor 阅览室访问权，以及只读查阅除管理员外全员非机密会话上下文的能力；非管理员，不具备系统设置管理与审批权限。'
+                        : 'Executive role grants unrestricted model & effort access, Yulor Reading Room access, and read-only cross-member non-confidential session context (excluding admins). Not an admin: no system settings, governance, or approval privileges.'}
+                />
+            )}
+
             {showBotAccess && (
                 <MemberBotAccessSection
                     value={botAccess}

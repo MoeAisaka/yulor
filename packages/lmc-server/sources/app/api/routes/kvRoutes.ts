@@ -8,6 +8,7 @@ import { kvList } from "@/app/kv/kvList";
 import { kvBulkGet } from "@/app/kv/kvBulkGet";
 import { kvMutate } from "@/app/kv/kvMutate";
 import { SESSION_READABLE_KV_KEYS, SESSION_WRITABLE_KV_KEYS } from "@/lmc/access/runtimeScope";
+import { ACCOUNT_ROLE_RANK, type AccountRole } from "@/lmc/access/policy";
 import { memberPolicyStore } from "@/lmc/access/memberPolicies";
 import { log } from "@/utils/log";
 
@@ -130,7 +131,13 @@ export function kvRoutes(app: Fastify) {
                         routines,
                     };
                 })
-                .filter((g) => g.totalCount > 0 && (actor.role === 'admin' || g.role !== 'admin'))
+                .filter((g) => {
+                    if (g.totalCount <= 0) return false;
+                    if (actor.role === 'admin' || g.isSelf) return true;
+                    const actorRank = ACCOUNT_ROLE_RANK[actor.role as AccountRole] ?? 0;
+                    const targetRank = ACCOUNT_ROLE_RANK[(g.role as AccountRole) ?? 'member'] ?? 0;
+                    return actorRank > targetRank;
+                })
                 .sort((a, b) => {
                     if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
                     if (a.enabledCount !== b.enabledCount) return b.enabledCount - a.enabledCount;
@@ -180,10 +187,12 @@ export function kvRoutes(app: Fastify) {
             }
             const { accountId, routineId } = request.params;
             const { enabled } = request.body;
-            if (actor.role !== 'admin') {
+            if (actor.role !== 'admin' && accountId !== request.userId) {
                 const targetAcct = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
-                if (targetAcct?.role === 'admin') {
-                    return reply.code(403).send({ error: 'Co-admins cannot modify full administrator routines' });
+                const actorRank = ACCOUNT_ROLE_RANK[actor.role as AccountRole] ?? 0;
+                const targetRank = ACCOUNT_ROLE_RANK[(targetAcct?.role as AccountRole) ?? 'member'] ?? 0;
+                if (actorRank <= targetRank) {
+                    return reply.code(403).send({ error: 'Insufficient role rank to modify this account\'s routines' });
                 }
             }
 
@@ -255,10 +264,12 @@ export function kvRoutes(app: Fastify) {
                 return reply.code(403).send({ error: 'Admin privileges required' });
             }
             const { accountId, routineId } = request.params;
-            if (actor.role !== 'admin') {
+            if (actor.role !== 'admin' && accountId !== request.userId) {
                 const targetAcct = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
-                if (targetAcct?.role === 'admin') {
-                    return reply.code(403).send({ error: 'Co-admins cannot delete full administrator routines' });
+                const actorRank = ACCOUNT_ROLE_RANK[actor.role as AccountRole] ?? 0;
+                const targetRank = ACCOUNT_ROLE_RANK[(targetAcct?.role as AccountRole) ?? 'member'] ?? 0;
+                if (actorRank <= targetRank) {
+                    return reply.code(403).send({ error: 'Insufficient role rank to delete this account\'s routines' });
                 }
             }
 

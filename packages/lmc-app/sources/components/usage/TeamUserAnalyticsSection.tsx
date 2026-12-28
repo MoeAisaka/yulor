@@ -339,7 +339,7 @@ export function TeamUserAnalyticsSection({
         (sharingOverview.loaded ? sharingOverview.memberNameById[user.accountId] : undefined)
         || formatMemberUsernameWithNote(user.username, user.adminNote || user.displayName);
     const roleLabel = (role: TeamUserUsageRow['role']) =>
-        role === 'admin' ? t('lmc.sharing.roleAdmin') : role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : t('lmc.sharing.roleMember');
+        role === 'admin' ? t('lmc.sharing.roleAdmin') : role === 'executive' ? t('lmc.sharing.roleExecutive') : role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : t('lmc.sharing.roleMember');
     const finishExport = (saved: boolean) =>
         void import('@/components/lmc/Toast')
             .then((m) => m.showToast(saved ? t('orgAccess.usage.exported') : t('orgAccess.usage.exportUnavailable'), saved ? 'info' : 'error'))
@@ -559,14 +559,18 @@ export function TeamUserAnalyticsSection({
                                             borderWidth: 1,
                                             borderColor: user.role === 'admin'
                                                 ? colors.brand
-                                                : user.role === 'co_admin'
-                                                    ? (theme.dark ? 'rgba(74,222,128,0.45)' : 'rgba(22,163,74,0.35)')
-                                                    : colors.border,
+                                                : user.role === 'executive'
+                                                    ? (theme.dark ? 'rgba(251,191,36,0.45)' : 'rgba(217,119,6,0.35)')
+                                                    : user.role === 'co_admin'
+                                                        ? (theme.dark ? 'rgba(74,222,128,0.45)' : 'rgba(22,163,74,0.35)')
+                                                        : colors.border,
                                             backgroundColor: user.role === 'admin'
                                                 ? (theme.dark ? 'rgba(0,96,240,0.22)' : 'rgba(0,96,240,0.08)')
-                                                : user.role === 'co_admin'
-                                                    ? (theme.dark ? 'rgba(22,163,74,0.22)' : 'rgba(22,163,74,0.1)')
-                                                    : 'transparent',
+                                                : user.role === 'executive'
+                                                    ? (theme.dark ? 'rgba(217,119,6,0.22)' : 'rgba(217,119,6,0.1)')
+                                                    : user.role === 'co_admin'
+                                                        ? (theme.dark ? 'rgba(22,163,74,0.22)' : 'rgba(22,163,74,0.1)')
+                                                        : 'transparent',
                                         }}
                                     >
                                         <Text
@@ -575,16 +579,20 @@ export function TeamUserAnalyticsSection({
                                                 fontWeight: '600',
                                                 color: user.role === 'admin'
                                                     ? colors.brandInk
-                                                    : user.role === 'co_admin'
-                                                        ? (theme.dark ? '#86EFAC' : '#15803D')
-                                                        : theme.colors.textSecondary,
+                                                    : user.role === 'executive'
+                                                        ? (theme.dark ? '#FDE68A' : '#B45309')
+                                                        : user.role === 'co_admin'
+                                                            ? (theme.dark ? '#86EFAC' : '#15803D')
+                                                            : theme.colors.textSecondary,
                                             }}
                                         >
                                             {user.role === 'admin'
                                                 ? t('lmc.sharing.roleAdmin')
-                                                : user.role === 'co_admin'
-                                                    ? t('lmc.sharing.roleCoAdmin')
-                                                    : t('lmc.sharing.roleMember')}
+                                                : user.role === 'executive'
+                                                    ? t('lmc.sharing.roleExecutive')
+                                                    : user.role === 'co_admin'
+                                                        ? t('lmc.sharing.roleCoAdmin')
+                                                        : t('lmc.sharing.roleMember')}
                                         </Text>
                                     </View>
                                     {user.computePool && poolRows.length > 0 && (

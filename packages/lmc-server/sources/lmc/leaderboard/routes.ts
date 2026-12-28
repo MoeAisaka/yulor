@@ -100,7 +100,7 @@ function filterRankedMembers(allMembers: LeaderboardMember[], excludeAdmins: boo
 export function registerLeaderboardRoutes(
     app: FastifyInstance,
     deps: LeaderboardRouteDeps,
-): { warmHonors: () => Promise<void> } {
+): { warmHonors: () => Promise<void>; getWeeklyRanks: (tzOffsetMinutes?: number) => Promise<Map<string, number>> } {
     const now = deps.now ?? (() => Date.now());
     let loadBoardRef: ((period: (typeof LEADERBOARD_PERIODS)[number], tzOffsetMinutes: number) => Promise<LeaderboardBoard>) | null = null;
     let lastWarmAt = 0;
@@ -441,5 +441,19 @@ export function registerLeaderboardRoutes(
         return runner;
     };
 
-    return { warmHonors };
+    const getWeeklyRanks = async (tzOffsetMinutes = resolveHonorTzOffsetMinutes()): Promise<Map<string, number>> => {
+        if (!loadBoardRef) return new Map();
+        try {
+            const board = await loadBoardRef('week', tzOffsetMinutes);
+            const map = new Map<string, number>();
+            for (const entry of board.entries) {
+                map.set(entry.accountId, entry.rank);
+            }
+            return map;
+        } catch {
+            return new Map();
+        }
+    };
+
+    return { warmHonors, getWeeklyRanks };
 }

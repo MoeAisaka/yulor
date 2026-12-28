@@ -51,7 +51,7 @@ export type ClampedSessionMode = SessionModeSelection & {
 
 /** Administrators are superordinate and older servers send no policy: neither is ever clamped. */
 function policyApplies(context: SessionPolicyContext | null | undefined): boolean {
-    return Boolean(context?.memberPolicy) && context?.accountRole !== 'admin';
+    return Boolean(context?.memberPolicy) && context?.accountRole !== 'admin' && context?.accountRole !== 'executive';
 }
 
 const EFFORT_RANK = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -222,7 +222,7 @@ export function resolveSessionAccess(input: {
     // A hub manages its Workers; their engines are not subject to the interactive rules.
     if (context?.isWorkerSession) return { kind: 'ok' };
     const accountRole = context?.accountRole ?? null;
-    const policy = accountRole === 'admin' ? null : context?.memberPolicy ?? null;
+    const policy = (accountRole === 'admin' || accountRole === 'executive') ? null : context?.memberPolicy ?? null;
     const machines = input.sharedMachines.filter((machine) => machine.canExecute);
     if (machines.length === 0) return { kind: 'blocked_no_device' };
 

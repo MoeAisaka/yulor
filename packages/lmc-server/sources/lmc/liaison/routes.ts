@@ -125,6 +125,36 @@ export interface ExecutiveResourceHit {
     updatedAt: number;
 }
 
+export interface ExecutiveMemberSessionHit {
+    sessionId: string;
+    accountId: string;
+    ownerName: string;
+    ownerRole: AccountRole;
+    department: string | null;
+    title: string;
+    summary: string | null;
+    project: string | null;
+    engine: string;
+    active: boolean;
+    seq: number;
+    updatedAt: number;
+}
+
+export interface ExecutiveMemberSessionTurn {
+    seq: number;
+    role: 'user' | 'assistant' | 'note';
+    createdAt: number | null;
+    text: string;
+    tools?: string[];
+}
+
+export interface ExecutiveMemberSessionTranscriptResult {
+    session: ExecutiveMemberSessionHit;
+    turns: ExecutiveMemberSessionTurn[];
+    hasMore: boolean;
+    oldestSeq: number | null;
+}
+
 export interface LiaisonAndExecutiveRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
@@ -150,6 +180,23 @@ export interface LiaisonAndExecutiveRouteDeps {
     listSharedSessionsForActor?: (accountId: string, authKind: 'web' | 'device' | 'session') => Promise<ExecutiveSharedSessionHit[]>;
     listSpecialistsIntel?: () => Promise<ExecutiveSpecialistHit[]>;
     listExecutiveResources?: (viewer: { accountId: string; role: AccountRole; isExecutive: boolean }) => Promise<ExecutiveResourceHit[]>;
+    /** Read-only cross-member session search for executives/admins (excludes admin sessions for non-admins and confidential sessions for all). */
+    listExecutiveMemberSessions?: (input: {
+        viewerAccountId: string;
+        viewerRole: AccountRole;
+        query?: string;
+        department?: string;
+        member?: string;
+        limit: number;
+    }) => Promise<ExecutiveMemberSessionHit[]>;
+    /** Read-only cross-member session transcript drill-down for executives/admins (excludes admin sessions for non-admins and confidential sessions for all). */
+    readExecutiveMemberSessionTranscript?: (input: {
+        viewerAccountId: string;
+        viewerRole: AccountRole;
+        sessionId: string;
+        limit: number;
+        beforeSeq?: number;
+    }) => Promise<ExecutiveMemberSessionTranscriptResult | null>;
     onApprovalRequired?: (rec: LiaisonRequestRecord) => Promise<void>;
     onAutoAnswered?: (rec: LiaisonRequestRecord) => Promise<void>;
     onReplyReceived?: (rec: LiaisonRequestRecord) => Promise<void>;
@@ -226,8 +273,14 @@ const ownerDecisionSchema = z.object({
 const executiveIntelQuerySchema = z.object({
     q: z.string().max(160).optional(),
     department: z.string().max(64).optional(),
-    sources: z.string().max(200).optional(),
-    limit: z.coerce.number().int().min(1).max(20).optional(),
+    member: z.string().max(64).optional(),
+    sources: z.string().max(240).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+}).strict();
+
+const executiveTranscriptQuerySchema = z.object({
+    limit: z.coerce.number().int().min(1).max(200).optional(),
+    before_seq: z.coerce.number().int().min(1).max(2_147_483_647).optional(),
 }).strict();
 
 function bearerToken(req: FastifyRequest): string {
@@ -265,6 +318,7 @@ const ALL_EXEC_SOURCES = new Set([
     'open_work_digests',
     'specialists',
     'resources',
+    'member_sessions',
 ]);
 
 export function registerLiaisonAndExecutiveRoutes(
@@ -465,8 +519,8 @@ export function registerLiaisonAndExecutiveRoutes(
             if (loaded.role !== 'admin' && loaded.approvalPending) {
                 throw new AccessError(403, 'approval_pending', '账号正在等待管理员审核');
             }
-            if (opts?.requireExecutive && loaded.role !== 'admin' && !loaded.executiveBriefing) {
-                throw new AccessError(403, 'executive_required', '仅管理员与已授权高管可使用跨团队全局信息检索');
+            if (opts?.requireExecutive && loaded.role !== 'admin' && loaded.role !== 'executive' && !loaded.executiveBriefing) {
+                throw new AccessError(403, 'executive_required', '仅管理员与高管可使用跨团队全局信息检索');
             }
             if (opts?.requireLiaison && !loaded.teamLiaisonEnabled) {
                 throw new AccessError(403, 'liaison_disabled_by_admin', '管理员已关闭当前账号的团队 AI 互联权限');
@@ -885,20 +939,36 @@ export function registerLiaisonAndExecutiveRoutes(
             return { request: await viewRequest(updated, actor.id) };
         });
 
-        // 9. Executive & Admin 5-Source Cross-Team Global Intelligence (strictly read-only!)
+        // 9. Executive & Admin Cross-Team Global Intelligence (full admin is completely unrestricted; executive gets curated read-only non-admin view)
         scope.get('/v1/lmc/executive/intelligence', async (req) => {
-            const actor = await requireActor(req, { requireExecutive: true });
-            if (!allow(`exec-intel:${actor.id}`, 60)) {
+            const actor = await requireActor(req);
+            const isFullAdmin = actor.role === 'admin';
+            const canReadMemberSessions = isFullAdmin || actor.role === 'executive';
+            const hasExecutiveAccess = canReadMemberSessions || actor.executiveBriefing === true;
+            const query = parseInput(executiveIntelQuerySchema, req.query ?? {});
+            const explicitSources = query.sources !== undefined && query.sources.trim().length > 0;
+            const rawTokens = explicitSources ? query.sources!.split(',').map((s) => s.trim()).filter(Boolean) : [];
+            if (!hasExecutiveAccess) {
+                if (rawTokens.includes('member_sessions') && deps.audit) {
+                    await deps.audit({
+                        actorId: actor.id,
+                        targetId: 'executive_intelligence',
+                        action: 'executive.member_session.denied',
+                        after: { reason: 'executive_required', actorRole: actor.role },
+                    });
+                }
+                throw new AccessError(403, 'executive_required', '仅管理员与高管可使用跨团队全局信息检索');
+            }
+            if (!isFullAdmin && !allow(`exec-intel:${actor.id}`, 60)) {
                 throw new AccessError(429, 'rate_limit', '检索过于频繁，请稍后再试');
             }
-            const query = parseInput(executiveIntelQuerySchema, req.query ?? {});
             const q = query.q ?? '';
             const deptFilter = query.department;
-            const limit = query.limit ?? 8;
+            const memberFilter = query.member;
+            const limit = isFullAdmin ? (query.limit ?? 20) : Math.min(query.limit ?? 8, 20);
 
             let requestedSources: Set<string>;
-            if (query.sources !== undefined && query.sources.trim().length > 0) {
-                const rawTokens = query.sources.split(',').map((s) => s.trim()).filter(Boolean);
+            if (explicitSources) {
                 const invalid = rawTokens.filter((s) => !ALL_EXEC_SOURCES.has(s));
                 if (rawTokens.length === 0 || invalid.length > 0) {
                     throw new AccessError(400, 'invalid_sources', '指定的数据源无效');
@@ -907,10 +977,24 @@ export function registerLiaisonAndExecutiveRoutes(
             } else {
                 requestedSources = ALL_EXEC_SOURCES;
             }
-            const want = (name: string) => requestedSources.has(name);
+            if (explicitSources && requestedSources.has('member_sessions') && !canReadMemberSessions) {
+                if (deps.audit) {
+                    await deps.audit({
+                        actorId: actor.id,
+                        targetId: 'executive_intelligence',
+                        action: 'executive.member_session.denied',
+                        after: { reason: 'executive_role_required', actorRole: actor.role },
+                    });
+                }
+                throw new AccessError(403, 'executive_role_required', '跨成员会话查阅仅限管理员与正式高管角色');
+            }
+            const want = (name: string) => {
+                if (name === 'member_sessions' && !canReadMemberSessions) return false;
+                return requestedSources.has(name);
+            };
 
             const viewer = { accountId: actor.id, role: actor.role };
-            const [members, liveSessionIds, rawKnowledge, rawRoutines, rawSharedSessions, rawSpecialists, rawResources] = await Promise.all([
+            const [members, liveSessionIds, rawKnowledge, rawRoutines, rawSharedSessions, rawSpecialists, rawResources, rawMemberSessions] = await Promise.all([
                 deps.listMembers(),
                 want('open_work_digests') ? deps.listLiveSessionIds().catch(() => new Set<string>()) : Promise.resolve(new Set<string>()),
                 want('knowledge') && deps.listTeamKnowledge ? deps.listTeamKnowledge(viewer).catch(() => []) : Promise.resolve([]),
@@ -918,7 +1002,17 @@ export function registerLiaisonAndExecutiveRoutes(
                 want('shared_sessions') && deps.listSharedSessionsForActor ? deps.listSharedSessionsForActor(actor.id, actor.tokenKind).catch(() => []) : Promise.resolve([]),
                 want('specialists') && deps.listSpecialistsIntel ? deps.listSpecialistsIntel().catch(() => []) : Promise.resolve([]),
                 want('resources') && deps.listExecutiveResources
-                    ? deps.listExecutiveResources({ accountId: actor.id, role: actor.role, isExecutive: actor.role === 'admin' || actor.executiveBriefing }).catch(() => [])
+                    ? deps.listExecutiveResources({ accountId: actor.id, role: actor.role, isExecutive: actor.role === 'admin' || actor.role === 'executive' || actor.executiveBriefing }).catch(() => [])
+                    : Promise.resolve([]),
+                want('member_sessions') && deps.listExecutiveMemberSessions
+                    ? deps.listExecutiveMemberSessions({
+                        viewerAccountId: actor.id,
+                        viewerRole: actor.role,
+                        query: q || undefined,
+                        department: deptFilter,
+                        member: memberFilter,
+                        limit,
+                    }).catch(() => [])
                     : Promise.resolve([]),
             ]);
             const memberById = new Map(members.map((m) => [m.accountId, m]));
@@ -1145,13 +1239,39 @@ export function registerLiaisonAndExecutiveRoutes(
                     .slice(0, limit)
                 : [];
 
-            void deps.audit?.({
+            // Source 8: Team Member AI Sessions (full admin sees ALL accounts & sessions unmasked; executive sees non-admin non-confidential scrubbed)
+            const memberSessionItems = want('member_sessions')
+                ? rawMemberSessions
+                    .filter((s) => isFullAdmin || s.ownerRole !== 'admin')
+                    .map((s) => (isFullAdmin
+                        ? {
+                            ...s,
+                            ownerName: s.ownerName.slice(0, 80),
+                            title: s.title.slice(0, 200),
+                            summary: s.summary ? s.summary.slice(0, 600) : null,
+                            project: s.project ? s.project.slice(0, 200) : null,
+                            engine: s.engine.slice(0, 48) || 'agent',
+                        }
+                        : {
+                            ...s,
+                            ownerName: scrubLiaisonText(s.ownerName, 60, false),
+                            title: scrubLiaisonText(s.title, 120, false),
+                            summary: s.summary ? scrubLiaisonText(s.summary, 320, false) : null,
+                            project: s.project ? scrubLiaisonText(s.project, 120, false) : null,
+                            engine: scrubLiaisonText(s.engine, 32, false) || 'agent',
+                        }))
+                    .slice(0, limit)
+                : [];
+
+            const intelAuditPayload = {
                 actorId: actor.id,
                 targetId: 'executive_intelligence',
                 action: 'executive.intelligence.query',
                 after: {
                     hasQuery: Boolean(q.trim()),
                     department: deptFilter ?? null,
+                    member: memberFilter ?? null,
+                    includedMemberSessions: want('member_sessions'),
                     counts: {
                         knowledge: knowledgeItems.length,
                         briefings: briefingItems.length,
@@ -1161,14 +1281,21 @@ export function registerLiaisonAndExecutiveRoutes(
                         openWork: openWorkItems.length,
                         specialists: specialistItems.length,
                         resources: resourceItems.length,
+                        memberSessions: memberSessionItems.length,
                     },
                 },
-            }).catch(() => {});
+            };
+            if (want('member_sessions') && deps.audit) {
+                await deps.audit(intelAuditPayload);
+            } else {
+                void deps.audit?.(intelAuditPayload).catch(() => {});
+            }
 
             return {
                 generatedAt: now(),
                 query: q.trim(),
                 department: deptFilter?.trim() || null,
+                member: memberFilter?.trim() || null,
                 sources: {
                     knowledge: {
                         label: '团队能力与知识沉淀',
@@ -1202,7 +1329,99 @@ export function registerLiaisonAndExecutiveRoutes(
                         label: '团队资源中心',
                         items: resourceItems,
                     },
+                    memberSessions: {
+                        label: '全员 AI 会话上下文',
+                        items: memberSessionItems,
+                    },
                 },
+            };
+        });
+
+        // 10. Executive & Admin Read-Only Member Session Transcript Drill-Down
+        scope.get<{ Params: { id: string } }>('/v1/lmc/executive/member-sessions/:id/transcript', async (req) => {
+            const actor = await requireActor(req);
+            const sessionId = parseInput(SAFE_ID, req.params.id);
+            const isFullAdmin = actor.role === 'admin';
+            const recordDeniedAudit = async (reason: string) => {
+                if (!deps.audit) return;
+                await deps.audit({
+                    actorId: actor.id,
+                    targetId: sessionId,
+                    action: 'executive.member_session.denied',
+                    after: { reason, actorRole: actor.role },
+                });
+            };
+            if (!isFullAdmin && actor.role !== 'executive') {
+                await recordDeniedAudit('executive_role_required');
+                throw new AccessError(403, 'executive_role_required', '跨成员会话全文查阅仅限管理员与正式高管角色');
+            }
+            if (!isFullAdmin && !allow(`exec-intel:${actor.id}`, 60)) {
+                await recordDeniedAudit('rate_limit');
+                throw new AccessError(429, 'rate_limit', '检索过于频繁，请稍后再试');
+            }
+            const query = parseInput(executiveTranscriptQuerySchema, req.query ?? {});
+            const effectiveLimit = isFullAdmin ? (query.limit ?? 60) : Math.min(query.limit ?? 36, 80);
+            if (!deps.readExecutiveMemberSessionTranscript) {
+                throw new AccessError(501, 'not_configured', '跨成员会话查阅服务尚未启用');
+            }
+            let result: ExecutiveMemberSessionTranscriptResult | null;
+            try {
+                result = await deps.readExecutiveMemberSessionTranscript({
+                    viewerAccountId: actor.id,
+                    viewerRole: actor.role,
+                    sessionId,
+                    limit: effectiveLimit,
+                    beforeSeq: query.before_seq,
+                });
+            } catch (err) {
+                const reason = err instanceof AccessError ? err.code : 'read_failed';
+                await recordDeniedAudit(reason);
+                throw err;
+            }
+            if (!result) {
+                await recordDeniedAudit('session_not_found');
+                throw new AccessError(404, 'session_not_found', '目标会话不存在或不可查阅');
+            }
+            if (!isFullAdmin && result.session.ownerRole === 'admin') {
+                await recordDeniedAudit('admin_session_protected');
+                throw new AccessError(403, 'admin_session_protected', '管理员个人会话受保护，不在高管跨成员查阅范围内');
+            }
+            const outputTurns = isFullAdmin
+                ? result.turns
+                : result.turns.map((turn) => ({
+                    ...turn,
+                    text: scrubLiaisonText(turn.text, 1_200, true),
+                    ...(Array.isArray(turn.tools)
+                        ? { tools: turn.tools.map((tool) => scrubLiaisonText(tool, 64, false)).filter(Boolean) }
+                        : {}),
+                }));
+            if (deps.audit) {
+                await deps.audit({
+                    actorId: actor.id,
+                    targetId: sessionId,
+                    action: 'executive.member_session.read',
+                    after: {
+                        targetAccountId: result.session.accountId,
+                        targetRole: result.session.ownerRole,
+                        turnsReturned: outputTurns.length,
+                        beforeSeq: query.before_seq ?? null,
+                    },
+                });
+            }
+            return {
+                session: isFullAdmin
+                    ? result.session
+                    : {
+                        ...result.session,
+                        ownerName: scrubLiaisonText(result.session.ownerName, 60, false),
+                        title: scrubLiaisonText(result.session.title, 120, false),
+                        summary: result.session.summary ? scrubLiaisonText(result.session.summary, 320, false) : null,
+                        project: result.session.project ? scrubLiaisonText(result.session.project, 120, false) : null,
+                        engine: scrubLiaisonText(result.session.engine, 32, false) || 'agent',
+                    },
+                turns: outputTurns,
+                hasMore: result.hasMore,
+                oldestSeq: result.oldestSeq,
             };
         });
     });

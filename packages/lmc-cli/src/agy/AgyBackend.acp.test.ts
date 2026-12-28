@@ -4958,6 +4958,58 @@ describe('AgyBackend persistent ACP mode', () => {
     await backend.dispose();
   });
 
+  it('auto-recovers confidential sessions with a fresh ACP session/new when session/prompt fails with "Failed to read session" on a scrubbed DB', async () => {
+    const methods: string[] = [];
+    let clearedCount = 0;
+    const seenConvIds: string[] = [];
+    const spawnFn = (() =>
+      createMockAcpProcess((msg, self) => {
+        methods.push(msg.method);
+        if (msg.method === 'initialize') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        } else if (msg.method === 'session/resume') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload(msg.params.sessionId) });
+        } else if (msg.method === 'session/new') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('fresh-conf-conv-2') });
+        } else if (msg.method === 'session/prompt') {
+          if (msg.params.sessionId === 'scrubbed-conf-conv-1') {
+            self.send({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32603, message: 'Failed to read session scrubbed-conf-conv-1; retry, or load it with session/load' },
+            });
+          } else {
+            self.send({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered cleanly' } } },
+            });
+            self.send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } } });
+          }
+        }
+      }) as any) as unknown as SpawnFn;
+
+    const backend = new AgyBackend({
+      cwd: '/work',
+      permissionMode: 'default',
+      conversationId: 'scrubbed-conf-conv-1',
+      allowFreshSessionOnNotFound: true,
+      onConversationCleared: () => { clearedCount += 1; },
+      onConversationId: (id) => { seenConvIds.push(id); },
+      autonomousPollMs: 0,
+      transientStreamRetryDelaysMs: [1],
+      authRetryDelayMs: 1,
+      spawnFn,
+    });
+    await backend.startSession();
+    await expect(backend.sendPrompt('/work', 'hello again')).resolves.toBeUndefined();
+    expect(clearedCount).toBe(1);
+    expect(seenConvIds).toEqual(['fresh-conf-conv-2']);
+    expect(methods).toContain('session/resume');
+    expect(methods).toContain('session/new');
+    await backend.dispose();
+  });
+
   it('auto-approves safe lmc/change_title permission requests in default mode while still rejecting spoofed tool calls', async () => {
     const outcomes: Record<string, unknown> = {};
     const spawnFn = (() =>

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRouter } from 'expo-router';
 import { ActivityIndicator, Image, ScrollView, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,6 +19,8 @@ import { Appear, ProgressLine, installLoungeStyle, play, useScrollProgress, type
 import { LOUNGE_MASTHEAD_HEIGHT, isWeb, isZh, serif, useBriefingImage, useLoungePalette, useLoungeSerifFont, webData, webStyle } from './loungeTheme';
 import { useDesktopPane } from '../desktopShell';
 import { LoungeQuickAskOverlay } from './LoungeQuickAskOverlay';
+import { WeeklyTopicsStrip } from './WeeklyTopicsStrip';
+import { topicAsk, weeklyTopicsOf } from './weeklyTopics';
 import { quickAskExpanded } from './loungeQuickAskStore';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
@@ -42,6 +45,7 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
     const c = useLoungePalette();
     useLoungeSerifFont();
     const zh = isZh();
+    const router = useRouter();
     const { height } = useWindowDimensions();
     const { width } = useDesktopPane();
     const insets = useSafeAreaInsets();
@@ -134,6 +138,18 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
     ) : image.state === 'loading' ? (
         <View style={{ height: height * 0.6, width: width - gutter * 2, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={c.sub} /></View>
     ) : <TypeEdition issue={issue} width={Math.min(760, width - gutter * 2)} failed={image.state === 'failed'} />;
+    // Below the page, at a width that reads well whatever the picture is zoomed to.
+    const topicsWidth = Math.min(1120, width - gutter * 2);
+    const topics = weeklyTopicsOf(issue.weeklyTopics).length > 0 ? (
+        <View testID="reader-topics" style={{ width: topicsWidth, alignSelf: 'center', marginTop: 44 }}>
+            <WeeklyTopicsStrip key={issue.id} topics={issue.weeklyTopics} width={topicsWidth} paneWidth={width} pending={pending}
+                onAsk={(topic) => {
+                    const { question, about } = topicAsk(topic, zh);
+                    void ask(composeBriefingAsk(question, issue, zh, about, sharedKnowledge), `topic-${topic.id}`, { displayQuestion: question, issueId: issue.id, focusKind: 'issue' });
+                }}
+                onOpenResource={(id) => { if (evidence.some((item) => item.id === id)) setDocumentId(id); else router.push({ pathname: '/resources/[id]', params: { id } }); }} />
+        </View>
+    ) : null;
     const zoomControl = image.state === 'ready' ? (
         <View testID="reader-zoom" style={{ flexDirection: 'row', gap: ZOOM_GAP, padding: 3, borderRadius: 19, backgroundColor: c.soft }}>
             <View testID="reader-zoom-thumb" pointerEvents="none" {...webData({ lmcLoungeSlide: 'true' })}
@@ -183,9 +199,9 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
             <View style={{ flex: 1, minHeight: 0 }}>
                 {isWeb ? (
                     <View ref={attachStage} testID="reader-stage" style={[{ flex: 1 }, webStyle({ overflow: 'auto' })]}>
-                        <View style={[{ alignSelf: 'flex-start', minWidth: '100%', flexShrink: 0, alignItems: 'center', paddingHorizontal: gutter, paddingTop: 28, paddingBottom: 120 }, webStyle({ width: 'max-content' })]}><View ref={pageRef} testID="reader-page">{page}</View></View>
+                        <View style={[{ alignSelf: 'flex-start', minWidth: '100%', flexShrink: 0, alignItems: 'center', paddingHorizontal: gutter, paddingTop: 28, paddingBottom: 120 }, webStyle({ width: 'max-content' })]}><View ref={pageRef} testID="reader-page">{page}</View>{topics}</View>
                     </View>
-                ) : <ScrollView contentContainerStyle={{ paddingVertical: 24 }}><ScrollView horizontal contentContainerStyle={{ minWidth: width, justifyContent: 'center' }}>{page}</ScrollView></ScrollView>}
+                ) : <ScrollView contentContainerStyle={{ paddingVertical: 24 }}><ScrollView horizontal contentContainerStyle={{ minWidth: width, justifyContent: 'center' }}>{page}</ScrollView>{topics}</ScrollView>}
                 {roomy && newer ? <View style={{ position: 'absolute', left: 22, top: '46%' }}><TurnButton raised issue={newer} newer onTurn={onTurn} /></View> : null}
                 {roomy && older ? <View style={{ position: 'absolute', right: 22, top: '46%' }}><TurnButton raised issue={older} onTurn={onTurn} /></View> : null}
                 {asking ? (

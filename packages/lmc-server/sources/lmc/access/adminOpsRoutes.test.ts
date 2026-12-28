@@ -134,6 +134,14 @@ describe('Admin Ops Control Plane Routes', () => {
         expect((await memberApp.inject({ method: 'POST', url: '/v1/lmc/admin/sessions/s1/archive' })).statusCode).toBe(403);
         expect((await memberApp.inject({ method: 'GET', url: '/v1/lmc/admin/server-health' })).statusCode).toBe(403);
 
+        // Executive role is non-admin (read-only insights & Reading Room only): rejected from all admin ops routes
+        mocks.accountFindUnique.mockResolvedValue({ id: 'exec-1', role: 'executive', enabled: true });
+        const execApp = buildApp({ userId: 'exec-1' });
+        expect((await execApp.inject({ method: 'GET', url: '/v1/lmc/admin/machines/m1/sessions' })).statusCode).toBe(403);
+        expect((await execApp.inject({ method: 'POST', url: '/v1/lmc/admin/sessions/s1/refresh', payload: {} })).statusCode).toBe(403);
+        expect((await execApp.inject({ method: 'POST', url: '/v1/lmc/admin/sessions/s1/archive' })).statusCode).toBe(403);
+        expect((await execApp.inject({ method: 'GET', url: '/v1/lmc/admin/server-health' })).statusCode).toBe(403);
+
         const scopedApp = buildApp({ userId: 'admin-1', runtimeScope: { sessionId: 's1', machineId: 'm1' } });
         expect((await scopedApp.inject({ method: 'GET', url: '/v1/lmc/admin/machines/m1/sessions' })).statusCode).toBe(403);
         expect((await scopedApp.inject({ method: 'GET', url: '/v1/lmc/admin/server-health' })).statusCode).toBe(403);

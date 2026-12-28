@@ -27,7 +27,8 @@ import { loadClusterNodes, resolveClusterAllowedEngines } from './access/cluster
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
-import { isConfidentialSessionTag } from './access/confidentialSession';
+import { confidentialScopeFromSessionMetadata, isConfidentialSession, isConfidentialSessionTag } from './access/confidentialSession';
+import { compactExecutiveTranscriptTurns } from './liaison/executiveMemberSessions';
 import { notifyAccountAccessChanged, notifyInboxChanged, notifyLiaisonChanged, notifySpecialistsChanged } from './access/sessionNotifications';
 import { assertModelSelectionAllowed, memberPolicyStore, resolveEffectiveMemberPolicy } from './access/memberPolicies';
 import { isUserActive } from '@/app/push/focusTracker';
@@ -39,18 +40,24 @@ import { registerMarketplaceRoutes } from './marketplace/routes';
 import { registerLeaderboardRoutes } from './leaderboard/routes';
 import { registerHonorRoutes } from './honors/routes';
 import { createLeaderboardUsageBucketLoader, setLeaderboardUsageCacheInvalidator } from './leaderboard/usageBucketLoader';
+import { externalUsageStore } from './leaderboard/externalUsageStore';
 import { registerFeedbackRoutes } from './feedback/routes';
+import { feedbackStore } from './feedback/store';
 import { registerMissionRoutes } from './missions/routes';
 import { missionStore } from './missions/store';
 import { registerVoiceRoutes } from './voice/routes';
 import { registerNotificationRoutes } from './notifications/routes';
 import { notificationInboxStore } from './notifications/inboxStore';
-import { briefingStore } from './briefings/store';
+import { briefingStore, type ExecutiveTopologySummary } from './briefings/store';
 import {
     checkExecutiveCoreResourcesAndAlert,
     hydrateExecutiveHomeConfig,
     type LiveMachineTelemetrySample,
 } from './briefings/executiveHomeRuntime';
+import {
+    buildMemberUsageSummary,
+    type UsageHighlightCandidate,
+} from './briefings/memberUsageSummary';
 import {
     notifyCommunityPostFeatured,
     notifyCommunityPostReply,
@@ -95,7 +102,7 @@ import { isComposerPredictLlmConfigured } from './marketplace/composerPredict';
 import { nativeResourceHubStore } from './resourceHub/nativeStore';
 import { registerResourceHubRoutes } from './resourceHub/routes';
 import { registerLiaisonAndExecutiveRoutes } from './liaison/routes';
-import { teamLiaisonStore } from './liaison/store';
+import { scrubLiaisonText, teamLiaisonStore } from './liaison/store';
 import { parseStoredRoutinesBuffer } from '@/app/api/routes/kvRoutes';
 import { loadSharedSessionGrants } from './access/sessions';
 import { marketplaceStore } from './marketplace/store';
@@ -113,6 +120,7 @@ import { readableFile } from './access/resources';
 import { readableSession } from './access/sessions';
 import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
 import {
+    buildResourceHubReviewCardDescriptor,
     buildSessionApprovalCardDescriptor,
     createDingtalkApprovalCardManager,
     setSessionAgentStateObserver,
@@ -334,6 +342,56 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         }
     };
 
+    const notifyResourceReviewAuthor = async (input: {
+        resourceId: string;
+        resourceName: string;
+        authorAccountId: string;
+        decision: 'approve' | 'reject';
+        reviewerAccountId: string;
+        reviewerDisplayName: string;
+        note?: string;
+    }): Promise<void> => {
+        if (!input.authorAccountId || input.authorAccountId === input.reviewerAccountId) return;
+        const approved = input.decision === 'approve';
+        const title = approved
+            ? `资源已审核通过：${input.resourceName}`
+            : `资源已退回仅本人可见：${input.resourceName}`;
+        const body = approved
+            ? `${input.reviewerDisplayName} 已通过审核，该资源现已向团队公开。`
+            : `${input.reviewerDisplayName} 已退回公开申请${input.note ? `（${input.note}）` : ''}，可修改后重新提交。`;
+        notificationInboxStore.appendMany([{
+            accountId: input.authorAccountId,
+            kind: 'resource_hub_review',
+            title,
+            body,
+            statusBadge: approved ? '已公开' : '已退回',
+            target: { type: 'resource_hub', id: input.resourceId },
+        }]);
+        notifyInboxChanged([input.authorAccountId]);
+        const dtRuntime = resolveDingtalkRuntime();
+        const dtCreds = dtRuntime.botActive ? dtRuntime.credentials : null;
+        if (!dtCreds) return;
+        const binding = await db.lmcDingtalkBinding.findUnique({
+            where: { accountId: input.authorAccountId },
+            select: { corpId: true, userId: true, offboardedAt: true },
+        }).catch(() => null);
+        if (!binding || binding.offboardedAt || binding.corpId !== dtCreds.corpId || !binding.userId) return;
+        const targetUrl = `${origin.replace(/\/+$/, '')}/resources?id=${encodeURIComponent(input.resourceId)}`;
+        await sendProactiveDmMarkdown(
+            {
+                fetch: fetch as unknown as FetchLike,
+                getAppToken: () => dingtalkClientFor(dtCreds).getAppToken(),
+                onFailure: (detail) => logDingtalkDmFailure('resource-hub-review-author', detail),
+            },
+            {
+                robotCode: dtCreds.appKey,
+                userId: binding.userId,
+                title,
+                text: `${body}\n\n[在 Yulor 资源中心查看](${targetUrl})`,
+            },
+        ).catch(() => false);
+    };
+
     const dingtalkApprovalCards = createDingtalkApprovalCardManager({
         fetch: fetch as unknown as FetchLike,
         resolveDeliveryChannel: async (accountId) => {
@@ -438,6 +496,106 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                         if (err.code === 'not_pending' || err.code === 'already_approved' || err.status === 404) {
                             return { outcome: 'already_resolved', statusLine: '该成员已完成处理或已移除' };
                         }
+                        if (err.status === 403) return { outcome: 'forbidden', statusLine: err.message };
+                        return { outcome: 'retryable_error', statusLine: err.message };
+                    }
+                    throw err;
+                }
+            }
+
+            if (record.kind === 'resource_hub') {
+                const isHubManager = actor.role === 'admin' || memberPolicyStore.getResourceHubAdmin(actor.accountId);
+                if (!isHubManager) {
+                    return { outcome: 'forbidden', statusLine: '仅资源中心管理员或系统管理员可审批该资源' };
+                }
+                const resourceId = typeof record.meta.resourceId === 'string' ? record.meta.resourceId : '';
+                if (!resourceId) return { outcome: 'unavailable', statusLine: '资源编号缺失' };
+                const expectedEditRevision = typeof record.meta.editRevision === 'string' && record.meta.editRevision.trim()
+                    ? record.meta.editRevision.trim()
+                    : '';
+                if (!expectedEditRevision) {
+                    return { outcome: 'already_resolved', statusLine: '该旧版审批卡片缺少版本校验信息，请前往资源中心管理页审批最新版本' };
+                }
+                const decision = slot.action === 'approve' ? 'approve' : slot.action === 'reject' ? 'reject' : null;
+                if (!decision) return { outcome: 'unavailable', statusLine: '未识别的审批动作' };
+                try {
+                    const outcome = nativeResourceHubStore.reviewResource(
+                        resourceId,
+                        {
+                            decision,
+                            expectedEditRevision,
+                            ...(decision === 'reject' ? { note: '管理员已通过钉钉审批卡片退回为仅本人可见' } : {}),
+                        },
+                        {
+                            accountId: actor.accountId,
+                            role: actor.role,
+                            isExecutive: actor.role === 'admin' || actor.role === 'executive' || memberPolicyStore.getExecutiveBriefing(actor.accountId),
+                            isResourceHubAdmin: isHubManager,
+                            displayName: actor.displayName,
+                        },
+                        Date.now(),
+                    );
+                    if (outcome.alreadyDecided) {
+                        return { outcome: 'already_resolved', statusLine: '该资源已完成审核处理' };
+                    }
+                    void notifyResourceReviewAuthor({
+                        resourceId: outcome.resource.id,
+                        resourceName: outcome.resource.name,
+                        authorAccountId: outcome.resource.createdBy,
+                        decision,
+                        reviewerAccountId: actor.accountId,
+                        reviewerDisplayName: actor.displayName,
+                        note: decision === 'reject' ? '管理员已通过钉钉审批卡片退回为仅本人可见' : undefined,
+                    }).catch(() => {});
+                    if (decision === 'approve' && outcome.resource.topicIds.length > 0) {
+                        void (async () => {
+                            const activeAccts = await db.account.findMany({
+                                where: { enabled: true },
+                                select: { id: true, role: true },
+                                take: 500,
+                            });
+                            const candidateMembers = activeAccts.map((a) => {
+                                const r = (multiAccountEnabled() ? a.role : 'admin') as AccountRole;
+                                return {
+                                    id: a.id,
+                                    role: r,
+                                    isExecutive: r === 'admin' || r === 'executive' || memberPolicyStore.getExecutiveBriefing(a.id),
+                                    isResourceHubAdmin: r === 'admin' || memberPolicyStore.getResourceHubAdmin(a.id),
+                                };
+                            });
+                            for (const tid of outcome.resource.topicIds) {
+                                const notifyInfo = nativeResourceHubStore.listTopicSubscribersForResource(
+                                    tid,
+                                    outcome.resource.id,
+                                    candidateMembers,
+                                    outcome.resource.createdBy,
+                                );
+                                if (notifyInfo && notifyInfo.subscriberAccountIds.length > 0) {
+                                    notificationInboxStore.appendMany(
+                                        notifyInfo.subscriberAccountIds.map((accountId) => ({
+                                            accountId,
+                                            kind: 'resource_hub_topic' as const,
+                                            title: `专题更新：${notifyInfo.topicName}`,
+                                            body: `${outcome.resource.createdByName} 发布了「${notifyInfo.resourceName}」`,
+                                            statusBadge: '新内容',
+                                            target: { type: 'resource_hub' as const, id: outcome.resource.id },
+                                        })),
+                                    );
+                                    notifyInboxChanged(notifyInfo.subscriberAccountIds);
+                                }
+                            }
+                        })().catch(() => {});
+                    }
+                    return {
+                        outcome: 'resolved',
+                        statusLine: decision === 'approve'
+                            ? `已由 ${actor.displayName} 审批通过并向全员公开`
+                            : `已由 ${actor.displayName} 退回为仅本人可见`,
+                    };
+                } catch (err) {
+                    if (err instanceof AccessError) {
+                        if (err.status === 404) return { outcome: 'unavailable', statusLine: '该资源已不存在或已被删除' };
+                        if (err.status === 409) return { outcome: 'already_resolved', statusLine: '该资源内容在送审后已更新，旧审批卡片已失效，请审批最新卡片' };
                         if (err.status === 403) return { outcome: 'forbidden', statusLine: err.message };
                         return { outcome: 'retryable_error', statusLine: err.message };
                     }
@@ -1484,7 +1642,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
                 }
                 const policy = resolveEffectiveMemberPolicy(accountId, role);
-                const workerOnly = role === 'admin' ? new Set<string>() : new Set(policy.modelPolicy.workerOnlyEngines ?? []);
+                const workerOnly = (role === 'admin' || role === 'executive') ? new Set<string>() : new Set(policy.modelPolicy.workerOnlyEngines ?? []);
                 const poolAccess = await resolveAccountClusterPoolAccess(accountId, role);
                 let nodes = (await loadClusterNodes(clusterPoolLoadOpts(poolAccess)))
                     .filter((n) => n.active && (n.ownerId !== accountId || role === 'admin'));
@@ -1590,7 +1748,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     ? freshNodeGeminiModels
                     : collectCatalogModels(true);
                 const workerOnlyModels = new Set(
-                    role === 'admin'
+                    (role === 'admin' || role === 'executive')
                         ? []
                         : (policy.modelPolicy.workerOnlyModels?.[chosenEngine] ?? []).map((m) => m.trim().toLowerCase()),
                 );
@@ -1642,7 +1800,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
                 }
 
-                const wantConfidential = role === 'admin' || memberPolicyStore.getExecutiveBriefing(accountId);
+                const wantConfidential = role === 'admin' || role === 'executive' || memberPolicyStore.getExecutiveBriefing(accountId);
                 // Try instant reuse of an already-active lightweight Gemini Quick Ask session on a healthy online node.
                 if (!forceNew) {
                     const cutoff = new Date(Date.now() - 12 * 60 * 60 * 1000);
@@ -1676,6 +1834,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                     (key) => decryptResourceJson(key, s.metadata),
                                 )) as Record<string, unknown> | null;
                                 if (typeof meta?.flavor === 'string' && meta.flavor !== 'agy') continue;
+                                // Independently require BOTH confidential tag AND decrypted metadata confidential marker on warm reuse.
+                                if (wantConfidential && confidentialScopeFromSessionMetadata(meta)?.confidential !== true) continue;
                                 const qa = meta?.loungeQuickAsk as { mode?: unknown } | null | undefined;
                                 if (qa?.mode === 'quick_ask') {
                                     if (meta?.quickAskPromotedAt) continue;
@@ -1738,8 +1898,13 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             },
         },
         hydrateExecutiveHome: async (config) => {
-            const nodes = await loadClusterNodes().catch(() => []);
             const now = Date.now();
+            const sevenDaysMs = 7 * 86_400_000;
+            const [nodes, teamMembers, recentLocalEvents] = await Promise.all([
+                loadClusterNodes().catch(() => []),
+                listTeamBoardMembers().catch(() => []),
+                leaderboardUsageLoader.loadWindow({ sinceMs: now - sevenDaysMs, untilMs: now }).catch(() => []),
+            ]);
             const samples: LiveMachineTelemetrySample[] = nodes.map((node) => {
                 const ramPct = node.memory && node.memory.totalBytes > 0
                     ? ((node.memory.totalBytes - node.memory.availableBytes) / node.memory.totalBytes) * 100
@@ -1753,7 +1918,153 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     checkedAt: now,
                 };
             });
-            return hydrateExecutiveHomeConfig(config, samples);
+            let liveTopologySummary: ExecutiveTopologySummary | null = null;
+            if (teamMembers.length > 0) {
+                const extEvents = externalUsageStore.listEvents({ sinceMs: now - sevenDaysMs, untilMs: now });
+                const activeIds = new Set<string>();
+                for (const ev of recentLocalEvents) activeIds.add(ev.accountId);
+                for (const ev of extEvents) activeIds.add(ev.accountId);
+                const groupMap = new Map<string, { id: string; name: string; total: number; active: number }>();
+                for (const m of teamMembers) {
+                    const gid = m.department?.topDeptId || 'other';
+                    const gname = m.department?.topDeptName || '其他成员';
+                    const prev = groupMap.get(gid);
+                    const isAct = activeIds.has(m.id) ? 1 : 0;
+                    if (prev) {
+                        prev.total += 1;
+                        prev.active += isAct;
+                    } else {
+                        groupMap.set(gid, { id: gid, name: gname, total: 1, active: isAct });
+                    }
+                }
+                const workstationGroups = [...groupMap.values()]
+                    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, 'zh-CN'))
+                    .slice(0, 16);
+                liveTopologySummary = {
+                    totalMembers: teamMembers.length,
+                    activeMembers: teamMembers.filter((m) => activeIds.has(m.id)).length,
+                    activeWindowLabel: '近 7 天活跃',
+                    workstationGroups,
+                };
+            }
+            return hydrateExecutiveHomeConfig(config, samples, now, liveTopologySummary);
+        },
+        getMemberUsageSummary: async (opts) => {
+            const nowMs = Date.now();
+            const windowSpanMs = (opts.days + 2) * 86_400_000;
+            const usageWindow = { sinceMs: nowMs - windowSpanMs, untilMs: nowMs };
+            const [teamMembers, localEvents, weeklyRanks] = await Promise.all([
+                listTeamBoardMembers(),
+                leaderboardUsageLoader.loadWindow(usageWindow),
+                leaderboardHandle.getWeeklyRanks(opts.tzOffsetMinutes),
+            ]);
+            const extEvents = externalUsageStore.listEvents(usageWindow);
+            const allEvents = extEvents.length > 0 ? [...localEvents, ...extEvents] : localEvents;
+            const memberNameById = new Map(teamMembers.map((m) => [m.id, m.displayName]));
+
+            const highlights: UsageHighlightCandidate[] = [];
+            // 1. Admin-curated usage highlights from Executive Home config
+            const curated = briefingStore.getExecutiveHome()?.memberUsageHighlights ?? [];
+            for (const h of curated) {
+                highlights.push({
+                    id: h.id,
+                    scope: h.scope,
+                    scopeKey: h.scopeKey,
+                    title: h.title,
+                    summary: h.summary,
+                    metricTag: h.metricTag,
+                    periodLabel: h.periodLabel,
+                    authorName: h.authorName,
+                    resourceId: h.resourceId,
+                    timestampMs: nowMs,
+                });
+            }
+            // 2. Recent (14d) approved public resources in Resource Hub
+            if (isNativeResourceHubEnabled()) {
+                try {
+                    const publicRes = nativeResourceHubStore.listApprovedPublicResources(Object.fromEntries(memberNameById));
+                    const cutoff14d = nowMs - 14 * 86_400_000;
+                    for (const res of publicRes) {
+                        if (res.updatedAt < cutoff14d) continue;
+                        const summaryText = (res.conclusion || res.description || '').trim();
+                        if (!summaryText) continue;
+                        highlights.push({
+                            id: `res_${res.id}`,
+                            scope: 'member',
+                            scopeKey: res.createdBy,
+                            title: res.name.slice(0, 72),
+                            summary: summaryText.slice(0, 180),
+                            metricTag: res.type || res.project || '资源产出',
+                            periodLabel: '近 14 天',
+                            authorName: res.ownerName || res.createdByName,
+                            resourceId: res.id,
+                            timestampMs: res.updatedAt,
+                        });
+                    }
+                } catch {
+                    // Best-effort highlight enrichment
+                }
+            }
+            // 3. Recent (14d) resolved community feedback/shares
+            try {
+                const cutoff14d = nowMs - 14 * 86_400_000;
+                const fbItems = feedbackStore.list();
+                for (const fb of fbItems) {
+                    if (fb.board === 'feedback' && fb.status !== 'resolved') continue;
+                    const ts = fb.statusUpdatedAt ?? fb.updatedAt ?? fb.createdAt;
+                    if (ts < cutoff14d) continue;
+                    const author = memberNameById.get(fb.authorAccountId) || fb.authorAccountId.slice(0, 8);
+                    highlights.push({
+                        id: `fb_${fb.id}`,
+                        scope: 'member',
+                        scopeKey: fb.authorAccountId,
+                        title: fb.title.slice(0, 72),
+                        summary: (fb.adminNote || fb.description || fb.title).slice(0, 180),
+                        metricTag: fb.board === 'plaza' ? '团队分享' : '优化落地',
+                        periodLabel: '近 14 天',
+                        authorName: author,
+                        timestampMs: ts,
+                    });
+                }
+            } catch {
+                // Best-effort highlight enrichment
+            }
+            // 4. Latest published briefing issue highlights as fallback org highlights
+            const latestIssue = briefingStore.listIssues({ includeDrafts: false })[0];
+            if (latestIssue) {
+                for (const bh of latestIssue.highlights) {
+                    highlights.push({
+                        id: `brf_${bh.id}`,
+                        scope: bh.contributor ? 'member' : 'all',
+                        scopeKey: bh.contributor || 'all',
+                        title: bh.title,
+                        summary: bh.summary,
+                        metricTag: bh.impactTag,
+                        periodLabel: latestIssue.periodLabel,
+                        authorName: bh.contributor,
+                        timestampMs: latestIssue.publishedAt ?? latestIssue.updatedAt,
+                    });
+                }
+            }
+
+            return buildMemberUsageSummary({
+                members: teamMembers.map((m) => ({
+                    id: m.id,
+                    displayName: m.displayName,
+                    departmentId: m.department?.topDeptId ?? null,
+                    departmentName: m.department?.topDeptName ?? null,
+                    leaderboardRank: weeklyRanks.get(m.id) ?? null,
+                })),
+                events: allEvents,
+                highlights,
+                nowMs,
+                days: opts.days,
+                tzOffsetMinutes: opts.tzOffsetMinutes,
+                deptId: opts.deptId ?? null,
+                roleCategory: opts.roleCategory ?? null,
+                accountId: opts.accountId ?? null,
+                query: opts.q ?? null,
+            });
         },
         checkCoreResourcesAndAlert: async (opts) => {
             const config = briefingStore.getExecutiveHome();
@@ -1854,7 +2165,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                         displayName,
                         department: depts?.get(acct.id)?.topDeptName ?? null,
                         dingtalkUserId: row.userId,
-                        isExecutive: role === 'admin' || memberPolicyStore.getExecutiveBriefing(acct.id),
+                        isExecutive: role === 'admin' || role === 'executive' || memberPolicyStore.getExecutiveBriefing(acct.id),
                     };
                 });
             },
@@ -2622,6 +2933,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         sessionCookie: (token: string) => cookie(token, 30 * 86400),
     });
+    const pendingResourceReviewNotifChains = new Map<string, Promise<void>>();
     registerResourceHubRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
@@ -2649,7 +2961,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 enabled: acct.enabled,
                 approvalPending,
                 displayName: adminNote || fullName || acct.username?.trim() || acct.id.slice(0, 8),
-                executiveBriefing: role === 'admin' || memberPolicyStore.getExecutiveBriefing(acct.id),
+                executiveBriefing: role === 'admin' || role === 'executive' || memberPolicyStore.getExecutiveBriefing(acct.id),
                 resourceHubAdmin: role === 'admin' || memberPolicyStore.getResourceHubAdmin(acct.id),
                 tokenKind,
                 sessionId,
@@ -2734,6 +3046,112 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 })),
             );
             notifyInboxChanged(input.subscriberAccountIds);
+        },
+        onResourcePendingReview: async (input) => {
+            if (input.reviewerAccountIds.length === 0) return;
+            const prevChain = pendingResourceReviewNotifChains.get(input.resourceId) ?? Promise.resolve();
+            const nextChain = prevChain.catch(() => {}).then(async () => {
+                // Re-check live resource revision inside the per-resource serial queue so an out-of-order
+                // earlier notification never closes a newer revision's card or delivers an obsolete card.
+                const liveState = nativeResourceHubStore.getResourceRevisionState(input.resourceId);
+                if (!liveState || liveState.reviewStatus !== 'pending') return;
+                if (input.editRevision && liveState.editRevision !== input.editRevision) return;
+                const effectiveRevision = input.editRevision || liveState.editRevision;
+                notificationInboxStore.appendMany(
+                    input.reviewerAccountIds.map((accountId) => ({
+                        accountId,
+                        kind: 'resource_hub_review' as const,
+                        title: `待审资源：${input.resourceName}`,
+                        body: `${input.authorName} 提交了「${input.project} / ${input.type}」，点击进入资源中心一键审批`,
+                        statusBadge: '待审核',
+                        target: { type: 'resource_hub' as const, id: input.resourceId },
+                    })),
+                );
+                notifyInboxChanged(input.reviewerAccountIds);
+                const dtRuntime = resolveDingtalkRuntime();
+                const dtCreds = dtRuntime.botActive ? dtRuntime.credentials : null;
+                if (!dtCreds) return;
+                const bindings = await db.lmcDingtalkBinding.findMany({
+                    where: { accountId: { in: input.reviewerAccountIds }, corpId: dtCreds.corpId, offboardedAt: null },
+                    select: { accountId: true, userId: true },
+                }).catch(() => []);
+                // Re-verify live revision after async DB query before touching DingTalk cards.
+                const liveAfter = nativeResourceHubStore.getResourceRevisionState(input.resourceId);
+                if (!liveAfter || liveAfter.reviewStatus !== 'pending' || liveAfter.editRevision !== effectiveRevision) return;
+                const resourceUrl = `${origin.replace(/\/+$/, '')}/resources?review=pending&id=${encodeURIComponent(input.resourceId)}`;
+                const descriptor = buildResourceHubReviewCardDescriptor({
+                    resourceId: input.resourceId,
+                    resourceName: input.resourceName,
+                    project: input.project,
+                    type: input.type,
+                    authorName: input.authorName,
+                    summary: input.summary,
+                    resourceUrl,
+                    editRevision: effectiveRevision,
+                });
+                if (input.superseded) {
+                    await dingtalkApprovalCards.markTargetPrefixResolved(
+                        `resource_hub:${input.resourceId}`,
+                        '资源内容已更新，旧审批卡片已失效，请审批最新卡片',
+                        input.authorAccountId,
+                        descriptor.targetKey,
+                    ).catch(() => {});
+                }
+                await Promise.allSettled(bindings.map(async (b) => {
+                    if (!b.userId) return;
+                    const sentCard = await dingtalkApprovalCards.deliverCard({
+                        accountId: b.accountId,
+                        staffId: b.userId,
+                        descriptor,
+                    }).catch(() => false);
+                    if (!sentCard) {
+                        await sendProactiveDmMarkdown(
+                            {
+                                fetch: fetch as unknown as FetchLike,
+                                getAppToken: () => dingtalkClientFor(dtCreds).getAppToken(),
+                                onFailure: (detail) => logDingtalkDmFailure('resource-hub-review-fallback', detail),
+                            },
+                            {
+                                robotCode: dtCreds.appKey,
+                                userId: b.userId,
+                                title: descriptor.title,
+                                text: `${descriptor.body}\n\n[前往资源中心审批](${resourceUrl})`,
+                            },
+                        ).catch(() => false);
+                    }
+                }));
+            });
+            pendingResourceReviewNotifChains.set(input.resourceId, nextChain);
+            try {
+                await nextChain;
+            } finally {
+                if (pendingResourceReviewNotifChains.get(input.resourceId) === nextChain) {
+                    pendingResourceReviewNotifChains.delete(input.resourceId);
+                }
+            }
+        },
+        onResourceReviewed: async (input) => {
+            const statusLine = input.decision === 'approve'
+                ? `已由 ${input.reviewerDisplayName} 在网页端审批通过并公开`
+                : input.decision === 'reject'
+                    ? `已由 ${input.reviewerDisplayName} 在网页端退回为仅本人可见`
+                    : '该待审资源已被发布者撤回或删除';
+            await dingtalkApprovalCards.markTargetPrefixResolved(
+                `resource_hub:${input.resourceId}`,
+                statusLine,
+                input.reviewerAccountId,
+            ).catch(() => {});
+            if (input.decision === 'approve' || input.decision === 'reject') {
+                await notifyResourceReviewAuthor({
+                    resourceId: input.resourceId,
+                    resourceName: input.resourceName,
+                    authorAccountId: input.authorAccountId,
+                    decision: input.decision,
+                    reviewerAccountId: input.reviewerAccountId,
+                    reviewerDisplayName: input.reviewerDisplayName,
+                    note: input.note,
+                }).catch(() => {});
+            }
         },
         verifySessionOwner: async (accountId: string, sessionId: string) => {
             const row = await db.session.findFirst({
@@ -2907,7 +3325,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 displayName: fullName || acct.username?.trim() || acct.id.slice(0, 8),
                 department: depts?.get(acct.id)?.topDeptName ?? null,
                 teamLiaisonEnabled: resolveTeamLiaisonEnabled(role, memberPolicyStore.getTeamLiaisonPolicy(acct.id)),
-                executiveBriefing: role === 'admin' || memberPolicyStore.getExecutiveBriefing(acct.id),
+                executiveBriefing: role === 'admin' || role === 'executive' || memberPolicyStore.getExecutiveBriefing(acct.id),
             };
         },
         listMembers: async () => {
@@ -3134,6 +3552,285 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 pinnedGlobally: r.pinnedGlobally,
                 updatedAt: r.updatedAt,
             }));
+        },
+        listExecutiveMemberSessions: async ({ viewerRole, query, department, member, limit }) => {
+            const isAdmin = viewerRole === 'admin';
+            const accounts = await db.account.findMany({
+                where: isAdmin ? {} : { enabled: true },
+                select: { id: true, username: true, firstName: true, lastName: true, role: true },
+                take: isAdmin ? 2000 : 1000,
+            });
+            const accountIds = accounts.map((a) => a.id);
+            const [depts, policyMap] = await Promise.all([
+                resolveAccountDepartments(accountIds).catch(() => null),
+                Promise.resolve(memberPolicyStore.list(accountIds)),
+            ]);
+            const deptLower = department?.trim().toLowerCase() ?? '';
+            const memberLower = member?.trim().toLowerCase() ?? '';
+            const eligibleAccountMap = new Map<string, { id: string; username: string | null; displayName: string; role: AccountRole; department: string | null }>();
+            for (const a of accounts) {
+                const role = (a.role as AccountRole) ?? 'member';
+                // Non-admin executives strictly cannot see full administrators' sessions; full admin sees everyone.
+                if (!isAdmin && role === 'admin') continue;
+                const full = [a.firstName, a.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+                const note = policyMap[a.id]?.adminNote?.trim() || '';
+                const displayName = note || full || a.username?.trim() || a.id.slice(0, 8);
+                const dept = depts?.get(a.id)?.topDeptName ?? null;
+                if (deptLower && !(dept ?? '').toLowerCase().includes(deptLower)) continue;
+                if (memberLower) {
+                    const memberHay = [displayName, full, a.username, note, a.id].filter(Boolean).join(' ').toLowerCase();
+                    if (!memberHay.includes(memberLower)) continue;
+                }
+                eligibleAccountMap.set(a.id, { id: a.id, username: a.username, displayName, role, department: dept });
+            }
+            if (eligibleAccountMap.size === 0) return [];
+            const eligibleIds = Array.from(eligibleAccountMap.keys());
+            const qWords = (query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+            const results: Array<{
+                sessionId: string;
+                accountId: string;
+                ownerName: string;
+                ownerRole: AccountRole;
+                department: string | null;
+                title: string;
+                summary: string | null;
+                project: string | null;
+                engine: string;
+                active: boolean;
+                seq: number;
+                updatedAt: number;
+            }> = [];
+            const batchSize = isAdmin ? 250 : (memberLower || deptLower ? 120 : 220);
+            const maxBatches = isAdmin ? (qWords.length > 0 || memberLower || deptLower ? 12 : 4) : 2;
+            let cursorUpdatedAt: Date | null = null;
+            let cursorId: string | null = null;
+            for (let batchIdx = 0; batchIdx < maxBatches && results.length < limit; batchIdx++) {
+                const cursorFilter: Record<string, unknown> = cursorUpdatedAt && cursorId
+                    ? {
+                        OR: [
+                            { updatedAt: { lt: cursorUpdatedAt } },
+                            { updatedAt: cursorUpdatedAt, id: { lt: cursorId } },
+                        ],
+                    }
+                    : {};
+                const rows: Array<{
+                    id: string;
+                    accountId: string;
+                    tag: string;
+                    seq: number;
+                    active: boolean;
+                    metadata: string;
+                    dataEncryptionKey: Uint8Array | null;
+                    updatedAt: Date;
+                }> = await db.session.findMany({
+                    where: {
+                        accountId: { in: eligibleIds },
+                        seq: { gt: 0 },
+                        dataEncryptionKey: { not: null },
+                        ...cursorFilter,
+                    },
+                    orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+                    take: batchSize,
+                    select: {
+                        id: true,
+                        accountId: true,
+                        tag: true,
+                        seq: true,
+                        active: true,
+                        metadata: true,
+                        dataEncryptionKey: true,
+                        updatedAt: true,
+                    },
+                });
+                if (rows.length === 0) break;
+                const lastRow = rows[rows.length - 1];
+                cursorUpdatedAt = lastRow.updatedAt;
+                cursorId = lastRow.id;
+                for (const row of rows) {
+                    if (!isAdmin && isConfidentialSessionTag(row.tag)) continue;
+                    if (!isAdmin && typeof row.tag === 'string' && row.tag.startsWith('group:')) continue;
+                    if (!row.dataEncryptionKey) continue;
+                    const owner = eligibleAccountMap.get(row.accountId);
+                    if (!owner) continue;
+                    let meta: Record<string, unknown> | null = null;
+                    try {
+                        const decrypted = await db.$transaction((tx) => lmcAuth.withResourceKey(
+                            tx,
+                            { accountId: row.accountId, ownerKey: row.dataEncryptionKey!, keyMode: 'sealed' },
+                            (key) => decryptResourceJson(key, row.metadata),
+                        ));
+                        if (decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)) {
+                            meta = decrypted as Record<string, unknown>;
+                        }
+                    } catch {
+                        if (!isAdmin) continue;
+                    }
+                    if (!isAdmin && (!meta || isConfidentialSession({ tag: row.tag, metadata: meta }))) continue;
+                    // Skip automated hub child workers for non-admin executives unless explicitly searched; full admin sees all.
+                    const orchRole = (meta?.orchestration as { role?: unknown } | null | undefined)?.role;
+                    if (!isAdmin && orchRole === 'worker' && qWords.length === 0) continue;
+                    const summaryObj = meta?.summary as { text?: unknown } | null | undefined;
+                    const rawSummary = typeof summaryObj?.text === 'string' && summaryObj.text.trim() ? summaryObj.text.trim() : null;
+                    const rawName = typeof meta?.name === 'string' && meta.name.trim() ? meta.name.trim() : '';
+                    const rawPath = typeof meta?.path === 'string' ? meta.path.trim() : '';
+                    const rawProject = rawPath
+                        ? (isAdmin ? rawPath : (rawPath.split(/[\\/]/).filter(Boolean).pop() ?? rawPath))
+                        : null;
+                    const rawEngine = typeof meta?.flavor === 'string' && meta.flavor.trim() ? meta.flavor.trim() : 'agent';
+                    // Scrub FULL summary FIRST before deriving fallback title so a JSON secret straddling char 60 can never leak or match `q=`.
+                    const safeOwnerName = isAdmin ? owner.displayName : scrubLiaisonText(owner.displayName, 60, false);
+                    const safeSummary = rawSummary ? (isAdmin ? rawSummary.slice(0, 600) : scrubLiaisonText(rawSummary, 320, false)) : null;
+                    const scrubbedName = rawName && rawName !== '新对话'
+                        ? (isAdmin ? rawName.slice(0, 200) : scrubLiaisonText(rawName, 120, false))
+                        : '';
+                    const safeTitle = scrubbedName || (safeSummary ? Array.from(safeSummary).slice(0, 60).join('') : '') || '工作会话';
+                    const safeProject = rawProject ? (isAdmin ? rawProject.slice(0, 200) : scrubLiaisonText(rawProject, 120, false)) : null;
+                    const safeEngine = (isAdmin ? rawEngine.slice(0, 48) : scrubLiaisonText(rawEngine, 32, false)) || 'agent';
+                    if (qWords.length > 0) {
+                        const hay = [safeOwnerName, owner.username, owner.department, safeTitle, safeSummary, safeProject, safeEngine]
+                            .filter(Boolean)
+                            .join(' ')
+                            .toLowerCase();
+                        if (!qWords.every((w) => hay.includes(w))) continue;
+                    }
+                    results.push({
+                        sessionId: row.id,
+                        accountId: row.accountId,
+                        ownerName: safeOwnerName,
+                        ownerRole: owner.role,
+                        department: owner.department,
+                        title: safeTitle,
+                        summary: safeSummary,
+                        project: safeProject,
+                        engine: safeEngine,
+                        active: row.active === true,
+                        seq: row.seq,
+                        updatedAt: row.updatedAt.getTime(),
+                    });
+                    if (results.length >= limit) break;
+                }
+                if (rows.length < batchSize) break;
+            }
+            return results;
+        },
+        readExecutiveMemberSessionTranscript: async ({ viewerRole, sessionId, limit, beforeSeq }) => {
+            const isAdmin = viewerRole === 'admin';
+            const target = await db.session.findUnique({
+                where: { id: sessionId },
+                select: {
+                    id: true,
+                    accountId: true,
+                    tag: true,
+                    seq: true,
+                    active: true,
+                    metadata: true,
+                    dataEncryptionKey: true,
+                    updatedAt: true,
+                },
+            });
+            if (!target) return null;
+            const owner = await db.account.findUnique({
+                where: { id: target.accountId },
+                select: { id: true, username: true, firstName: true, lastName: true, role: true },
+            });
+            if (!owner) return null;
+            const ownerRole = (owner.role as AccountRole) ?? 'member';
+            if (!isAdmin && ownerRole === 'admin') {
+                throw new AccessError(403, 'admin_session_protected', '管理员个人会话受保护，不在高管跨成员查阅范围内');
+            }
+            // Non-admin executives strictly cannot read confidential sessions; full admin is unrestricted for holistic troubleshooting.
+            if (!isAdmin && isConfidentialSessionTag(target.tag)) {
+                throw new AccessError(403, 'confidential_transcript_isolated', '机密专属会话仅限本会话访问，不可经跨成员接口查阅');
+            }
+            if (!target.dataEncryptionKey) {
+                throw new AccessError(409, 'transcript_unsealed', '目标会话未托管跨机密钥，暂无法读取');
+            }
+            const [depts, policyMap] = await Promise.all([
+                resolveAccountDepartments([owner.id]).catch(() => null),
+                Promise.resolve(memberPolicyStore.list([owner.id])),
+            ]);
+            const { meta, entries, hasMore: dbHasMore, minPageSeq } = await db.$transaction(async (tx) => {
+                const rows = await tx.sessionMessage.findMany({
+                    where: { sessionId: target.id, seq: { lt: beforeSeq ?? 2_147_483_647 } },
+                    orderBy: { seq: 'desc' },
+                    take: limit + 1,
+                    select: { seq: true, content: true, createdAt: true },
+                });
+                const more = rows.length > limit;
+                const page = more ? rows.slice(0, limit) : rows;
+                const lowestSeqInPage = page.length > 0 ? page[page.length - 1].seq : null;
+                return lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: target.accountId, ownerKey: target.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => {
+                        let parsedMeta: Record<string, unknown> | null = null;
+                        try {
+                            const dec = decryptResourceJson(key, target.metadata);
+                            if (dec && typeof dec === 'object' && !Array.isArray(dec)) {
+                                parsedMeta = dec as Record<string, unknown>;
+                            }
+                        } catch {
+                            parsedMeta = null;
+                        }
+                        // Non-admin fails closed when metadata cannot be verified or indicates a confidential session.
+                        if (!isAdmin && (!parsedMeta || isConfidentialSession({ tag: target.tag, metadata: parsedMeta }))) {
+                            throw new AccessError(403, 'confidential_transcript_isolated', '机密专属会话或元数据不可验证的会话不可经此接口查阅');
+                        }
+                        const out: Array<{ seq: number; createdAt: number | null; body: unknown }> = [];
+                        for (const row of page) {
+                            const content = row.content as { t?: unknown; c?: unknown } | null;
+                            if (!content || content.t !== 'encrypted' || typeof content.c !== 'string') continue;
+                            try {
+                                out.push({
+                                    seq: row.seq,
+                                    createdAt: row.createdAt ? row.createdAt.getTime() : null,
+                                    body: decryptResourceJson(key, content.c),
+                                });
+                            } catch {
+                                // Skip frames that fail integrity check.
+                            }
+                        }
+                        return { meta: parsedMeta, entries: out, hasMore: more, minPageSeq: lowestSeqInPage };
+                    },
+                );
+            });
+            const full = [owner.firstName, owner.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
+            const note = policyMap[owner.id]?.adminNote?.trim() || '';
+            const ownerName = note || full || owner.username?.trim() || owner.id.slice(0, 8);
+            const summaryObj = meta?.summary as { text?: unknown } | null | undefined;
+            const rawSummary = typeof summaryObj?.text === 'string' && summaryObj.text.trim() ? summaryObj.text.trim() : null;
+            const safeSummary = rawSummary ? (isAdmin ? rawSummary.slice(0, 600) : scrubLiaisonText(rawSummary, 320, false)) : null;
+            const rawName = typeof meta?.name === 'string' && meta.name.trim() ? meta.name.trim() : '';
+            const scrubbedName = rawName && rawName !== '新对话'
+                ? (isAdmin ? rawName.slice(0, 200) : scrubLiaisonText(rawName, 120, false))
+                : '';
+            const title = scrubbedName || (safeSummary ? Array.from(safeSummary).slice(0, 60).join('') : '') || '工作会话';
+            const rawPath = typeof meta?.path === 'string' ? meta.path.trim() : '';
+            const project = rawPath
+                ? (isAdmin ? rawPath.slice(0, 200) : scrubLiaisonText(rawPath.split(/[\\/]/).filter(Boolean).pop() ?? rawPath, 120, false))
+                : null;
+            const rawEngine = typeof meta?.flavor === 'string' && meta.flavor.trim() ? meta.flavor.trim() : 'agent';
+            const engine = (isAdmin ? rawEngine.slice(0, 48) : scrubLiaisonText(rawEngine, 32, false)) || 'agent';
+            const compacted = compactExecutiveTranscriptTurns(entries, isAdmin ? { preserveRaw: true } : undefined);
+            return {
+                session: {
+                    sessionId: target.id,
+                    accountId: target.accountId,
+                    ownerName,
+                    ownerRole,
+                    department: depts?.get(owner.id)?.topDeptName ?? null,
+                    title,
+                    summary: safeSummary,
+                    project,
+                    engine,
+                    active: target.active === true,
+                    seq: target.seq,
+                    updatedAt: target.updatedAt.getTime(),
+                },
+                turns: compacted.turns,
+                hasMore: dbHasMore || compacted.trimmedByBudget,
+                oldestSeq: compacted.oldestSeq ?? minPageSeq,
+            };
         },
         onApprovalRequired: async (rec) => {
             await notifyLiaisonApprovalRequired(createUnifiedNotifierDeps(), {
@@ -3726,7 +4423,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         }else{
             let blockedBy:'dingtalk'|'oidc'|null=null;
             const outcome=await lmcAuth.loginWithGate(parsed.data.username,parsed.data.password,async account=>{
-                const role = account.role as 'admin'|'co_admin'|'member';
+                const role = account.role as AccountRole;
                 if(dingtalk.active()&&!(await dingtalk.passwordLoginAllowed({id:account.id,role}))){blockedBy='dingtalk';return false;}
                 if(oidc.active()&&!(await oidc.passwordLoginAllowed({id:account.id,role}))){blockedBy='oidc';return false;}
                 return true;

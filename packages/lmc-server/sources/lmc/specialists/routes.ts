@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { isPendingApprovalBlocked, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '../access/pendingApproval';
 import { AccessError, type AccountRole } from '../access/policy';
 import { parseRuntimeScope } from '../access/runtimeScope';
+import { readBriefingAssetFile, SAFE_BRIEFING_ASSET_NAME_RE } from '../briefings/assets';
 import {
     frameExternalWebhookPrompt,
     normalizeWebhookPayload,
@@ -272,6 +273,9 @@ function toClientRun(
         || (actor.scopedSessionId !== null && run.sessionId === actor.scopedSessionId);
     return {
         ...run,
+        specialistAvatarUrl: specialist?.avatarFile
+            ? `/v1/lmc/specialists/assets/${encodeURIComponent(specialist.avatarFile)}`
+            : null,
         inputPrompt: canSeePrivatePrompt ? run.inputPrompt : '',
         contextSummary: canSeePrivatePrompt ? run.contextSummary : null,
         canApprove,
@@ -633,6 +637,8 @@ export function registerSpecialistRoutes(
                     duty: spec.duty,
                     description: spec.description,
                     icon: spec.icon,
+                    avatarFile: spec.avatarFile ?? null,
+                    avatarUrl: spec.avatarFile ? `/v1/lmc/specialists/assets/${encodeURIComponent(spec.avatarFile)}` : null,
                     enabled: spec.enabled,
                     ownerAccountId: spec.ownerAccountId,
                     ownerName: ownerNames[spec.ownerAccountId] || spec.ownerAccountId.slice(0, 8),
@@ -677,6 +683,34 @@ export function registerSpecialistRoutes(
                 defaultWebhookTemplate: DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE,
                 specialists,
             };
+        });
+
+        // 1b. Authenticated avatar assets referenced by visible digital specialists
+        scope.get('/v1/lmc/specialists/assets/:filename', async (req, reply) => {
+            const actor = await requireActor(req);
+            const filename = String((req.params as { filename?: string })?.filename ?? '');
+            if (!SAFE_BRIEFING_ASSET_NAME_RE.test(filename)) {
+                throw new AccessError(400, 'invalid_specialist_asset', '头像资源文件名无效');
+            }
+            const audienceCtx = actor.role === 'admin'
+                ? null
+                : await deps.loadAudienceContext?.(actor.id).catch(() => null);
+            const snap = specialistStore.readSnapshot();
+            const allowed = snap.specialists.some((s) =>
+                s.avatarFile === filename
+                && isSpecialistVisibleToAccount(s, actor.id, actor.role, audienceCtx),
+            );
+            if (!allowed && actor.role !== 'admin') {
+                throw new AccessError(404, 'specialist_asset_not_found', '找不到该头像资源');
+            }
+            const asset = readBriefingAssetFile(filename);
+            if (!asset) {
+                throw new AccessError(404, 'specialist_asset_not_found', '找不到该头像资源');
+            }
+            reply.header('Content-Type', asset.mimeType);
+            reply.header('X-Content-Type-Options', 'nosniff');
+            reply.header('Cache-Control', 'private, max-age=3600');
+            return reply.send(asset.buffer);
         });
 
         // 2. Public deliverable & run ledger (audience-filtered)

@@ -37,6 +37,7 @@ import {
     type SharedKnowledgeQueryResult,
     type SharedKnowledgeUnitType,
 } from './sharedKnowledge';
+import type { UsageRoleCategoryId, UsageSummaryResponse } from './memberUsageSummary';
 
 export interface BriefingDmTarget {
     accountId: string;
@@ -105,6 +106,14 @@ export interface BriefingRouteDeps {
         }) => Promise<QuickAskWarmResult>;
     };
     hydrateExecutiveHome?: (config: ExecutiveHomeConfig) => Promise<ClientExecutiveHomeConfig>;
+    getMemberUsageSummary?: (opts: {
+        days: number;
+        tzOffsetMinutes: number;
+        deptId?: string;
+        roleCategory?: UsageRoleCategoryId;
+        accountId?: string;
+        q?: string;
+    }) => Promise<UsageSummaryResponse>;
     checkCoreResourcesAndAlert?: (opts?: { force?: boolean }) => Promise<{
         checkedCount: number;
         issues: Array<{ id: string; status: string; name?: string; url?: string; detail?: string }>;
@@ -292,6 +301,15 @@ const KnowledgeQuerySchema = z.object({
     refresh: z.enum(['0', '1', 'false', 'true']).optional(),
 });
 
+const UsageSummaryQuerySchema = z.object({
+    days: z.coerce.number().int().min(7).max(30).default(14),
+    tzOffsetMinutes: z.coerce.number().int().min(-720).max(840).default(-480),
+    deptId: z.string().trim().max(80).optional(),
+    roleCategory: z.enum(['engineering', 'product_ops', 'content_design', 'management', 'other']).optional(),
+    accountId: z.string().trim().max(191).optional(),
+    q: z.string().trim().max(64).optional(),
+});
+
 const EMPTY_SHARED_KNOWLEDGE_OVERVIEW: SharedKnowledgeOverview = {
     enabled: false,
     degraded: false,
@@ -328,7 +346,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
         if (acct.role !== 'admin' && await isPendingApprovalBlocked(acct.id, async () => acct.role)) {
             throw new AccessError(403, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE);
         }
-        const isExecutiveDefault = deps.isExecutiveBriefingEnabled(acct.id);
+        const isExecutiveDefault = acct.role === 'admin' || acct.role === 'executive' || deps.isExecutiveBriefingEnabled(acct.id);
         const canManage = acct.role === 'admin' || Boolean(deps.isBriefingsAdmin?.(acct.id));
         const canView = canManage || isExecutiveDefault;
         return {
@@ -403,7 +421,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             const latestPublished = issues.find((it) => it.status === 'published') ?? issues[0] ?? null;
             const unreadCount = briefingStore.countUnread(actor.id, actor.canManage);
             const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
-            const isExecutiveViewer = actor.role === 'admin' || actor.isExecutiveDefault;
+            const isExecutiveViewer = actor.role === 'admin' || actor.role === 'executive' || actor.isExecutiveDefault;
             const rawExecutiveHome = briefingStore.getExecutiveHome();
             const [sharedKnowledge, resourceDeck, quickAskMcpHints, executiveHome] = await Promise.all([
                 deps.getSharedKnowledgeOverview
@@ -454,7 +472,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             reply.header('Cache-Control', 'no-store');
             const body = QuickAskContextBodySchema.parse(req.body ?? {});
             const viewerOpts = { canManage: actor.canManage, canViewAllBriefings: actor.canView };
-            const isExecutiveViewer = actor.role === 'admin' || actor.isExecutiveDefault;
+            const isExecutiveViewer = actor.role === 'admin' || actor.role === 'executive' || actor.isExecutiveDefault;
             const resViewer = { accountId: actor.id, role: actor.role, isExecutive: isExecutiveViewer };
 
             let issue = body.issueId ? briefingStore.getIssue(body.issueId) : null;
@@ -576,6 +594,24 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             });
         });
 
+        scope.get('/v1/lmc/briefings/usage-summary', async (req, reply) => {
+            const actor = await requireViewer(req);
+            checkRateLimit(`usage-summary:${actor.id}`, 60);
+            reply.header('Cache-Control', 'no-store');
+            const parsed = UsageSummaryQuerySchema.parse(req.query ?? {});
+            if (!deps.getMemberUsageSummary) {
+                throw new AccessError(503, 'usage_summary_unavailable', '成员使用情况汇总服务暂未就绪');
+            }
+            return deps.getMemberUsageSummary({
+                days: parsed.days,
+                tzOffsetMinutes: parsed.tzOffsetMinutes,
+                ...(parsed.deptId ? { deptId: parsed.deptId } : {}),
+                ...(parsed.roleCategory ? { roleCategory: parsed.roleCategory } : {}),
+                ...(parsed.accountId ? { accountId: parsed.accountId } : {}),
+                ...(parsed.q ? { q: parsed.q } : {}),
+            });
+        });
+
         // All active members: list published issues marked `audience === 'all'` so the team-wide
         // Resource Center can surface weekly reports without opening executive Reading Room data.
         scope.get('/v1/lmc/briefings/public-issues', async (req, reply) => {
@@ -618,7 +654,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                     ? deps.resolveLinkedResources(issue.linkedResourceIds, {
                         accountId: actor.id,
                         role: actor.role,
-                        isExecutive: actor.role === 'admin' || actor.isExecutiveDefault,
+                        isExecutive: actor.role === 'admin' || actor.role === 'executive' || actor.isExecutiveDefault,
                     }).catch(() => [])
                     : Promise.resolve([]),
             ]);

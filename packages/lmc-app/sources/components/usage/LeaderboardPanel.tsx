@@ -233,7 +233,7 @@ function FormulaDialog({ tiers, onClose }: { tiers: LeaderboardResponse['tiers']
     );
 }
 
-const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, showHeat, archetype, selected, highlighted, cheerPending, drawerEnabled, drawer, onPress, onCheer, onLayoutRow }: {
+const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, showHeat, archetype, selected, highlighted, cheerPending, drawerEnabled, drawer, onPress, onCheer, onOpenUsage, onLayoutRow }: {
     row: RankedLeaderboardEntry;
     board: LeaderboardBoardKey;
     maxTotal: number;
@@ -249,6 +249,7 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
     drawer: React.ReactNode;
     onPress: (accountId: string) => void;
     onCheer: (accountId: string) => void;
+    onOpenUsage?: (accountId: string) => void;
     onLayoutRow: (accountId: string, y: number) => void;
 }) {
     const { theme } = useUnistyles();
@@ -322,6 +323,30 @@ const MemberRow = React.memo(function MemberRow({ row, board, maxTotal, narrow, 
                     <ScoreBar entry={entry} maxTotal={maxTotal} />
                 </View>
                 <CheerButton entry={entry} pending={cheerPending} onToggle={onCheer} />
+                {onOpenUsage ? (
+                    <Pressable
+                        testID={`leaderboard-usage-member-${entry.accountId}`}
+                        accessibilityRole="link"
+                        accessibilityLabel={honorZh() ? `查看 ${entry.displayName} 的 AI 使用汇总` : `View ${entry.displayName} AI usage summary`}
+                        tooltip={honorZh() ? '查看 AI 使用汇总' : 'AI usage summary'}
+                        onPress={(e: any) => {
+                            e?.stopPropagation?.();
+                            onOpenUsage(entry.accountId);
+                        }}
+                        style={({ pressed }) => ({
+                            width: 28,
+                            height: 28,
+                            borderRadius: 14,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            borderWidth: 1,
+                            borderColor: theme.colors.divider,
+                            opacity: pressed ? 0.65 : 0.9,
+                        })}
+                    >
+                        <Ionicons name="stats-chart-outline" size={13} color={theme.colors.textSecondary} />
+                    </Pressable>
+                ) : null}
                 {narrow ? <SmoothChevron expanded={Boolean(drawer)} mode="down-up" size={15} color={theme.colors.textSecondary} /> : null}
             </Pressable>
             {drawerEnabled ? (
@@ -370,9 +395,10 @@ function Segmented<T extends string>({ testID, options, value, onChange, label }
  * viewer's sticky self-rank anchor. From 860px wide the collector's profile is its own column;
  * below that, tapping a row opens the profile as a drawer under it.
  */
-export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 'embedded', onOpenCommunity }: {
+export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 'embedded', onOpenCommunity, onOpenMemberUsage }: {
     layout?: 'dialog' | 'embedded';
     onOpenCommunity?: (tab: 'shop' | 'wardrobe') => void;
+    onOpenMemberUsage?: (accountId: string) => void;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -677,6 +703,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
                                         cheerPending={cheerPending.has(row.entry.accountId)}
                                         onPress={onRowPress}
                                         onCheer={onCheer}
+                                        onOpenUsage={onOpenMemberUsage}
                                         onLayoutRow={onRowLayout}
                                         drawerEnabled={!split}
                                         drawer={open ? (

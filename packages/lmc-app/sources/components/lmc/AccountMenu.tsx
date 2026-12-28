@@ -249,7 +249,7 @@ export function AccountMenu({
                                 {displayName}
                             </Text>
                             <Text numberOfLines={1} style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                {[currentAccount.username ? `@${currentAccount.username}` : null, currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : currentAccount.role === 'member' ? t('lmc.sharing.roleMember') : null].filter(Boolean).join(' · ') || t('lmc.menu.settings')}
+                                {[currentAccount.username ? `@${currentAccount.username}` : null, currentAccount.role === 'executive' ? t('lmc.sharing.roleExecutive') : currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : currentAccount.role === 'member' ? t('lmc.sharing.roleMember') : null].filter(Boolean).join(' · ') || t('lmc.menu.settings')}
                             </Text>
                         </View>
                     </View>

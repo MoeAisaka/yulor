@@ -474,5 +474,23 @@ describe('stale pre-boot review-accepted auto-archive guard', () => {
         expect(mockLiaisonPoll).not.toHaveBeenCalled();
         expect(mockLiaisonRevoke).not.toHaveBeenCalled();
         gLoop.stop();
+
+        // Confidential and Quick Ask sessions never call publishDigest or revokeDigest (zero 403 spam)
+        for (const meta of [
+            { confidential: { mode: 'executive' } },
+            { loungeQuickAsk: { mode: 'quick_ask' } },
+        ]) {
+            mockLiaisonPublish.mockClear();
+            mockLiaisonPoll.mockClear();
+            mockLiaisonRevoke.mockClear();
+            const s = sessionWith(meta);
+            const cLoop = startAgentMail(s, 'token', () => ({ machine: 'm', engine: 'agy', title: 'exec' }));
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(mockLiaisonPublish).not.toHaveBeenCalled();
+            expect(mockLiaisonPoll).not.toHaveBeenCalled();
+            expect(mockLiaisonRevoke).not.toHaveBeenCalled();
+            cLoop.stop();
+            expect(mockLiaisonRevoke).not.toHaveBeenCalled();
+        }
     });
 });

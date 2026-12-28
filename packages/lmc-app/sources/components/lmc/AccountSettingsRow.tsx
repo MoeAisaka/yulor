@@ -77,7 +77,7 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     const openFeedbackCount = useOpenFeedbackCount(isAdminView && community.feedbackBoardEnabled);
     // Non-admin members get a quiet amber dot only when merged weekly quota is tight (< 20%).
     const memberWeeklyQuotaEligible = !showQuota
-        && (currentAccount.role === 'member' || currentAccount.role === 'co_admin')
+        && (currentAccount.role === 'member' || currentAccount.role === 'executive' || currentAccount.role === 'co_admin')
         && community.memberWeeklyQuotaEnabled === true;
     const weeklyQuotaTight = useMemberWeeklyQuotaTight(currentAccount.accountId, memberWeeklyQuotaEligible);
     const tones = uiTones(theme);
@@ -109,7 +109,9 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
         ? `@${currentAccount.username}`
         : (!showQuota && currentAccount.role === 'member'
             ? t('lmc.sharing.roleMember')
-            : (!showQuota && currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : null));
+            : (!showQuota && currentAccount.role === 'executive'
+                ? t('lmc.sharing.roleExecutive')
+                : (!showQuota && currentAccount.role === 'co_admin' ? t('lmc.sharing.roleCoAdmin') : null)));
     const subtitle = isAdminView
         ? (isDataReady
             ? (withRings

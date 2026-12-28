@@ -14,6 +14,7 @@ import type {
     ClientExecutiveHomeConfig,
     ClientExecutiveInfraServer,
     ExecutiveHomeConfig,
+    ExecutiveTopologySummary,
 } from './store';
 import type { CoreResourceHealthEntry } from '../resourceHub/nativeStore';
 
@@ -282,6 +283,7 @@ export async function hydrateExecutiveHomeConfig(
     config: ExecutiveHomeConfig,
     liveMachines: readonly LiveMachineTelemetrySample[],
     nowMs = Date.now(),
+    liveTopologySummary?: ExecutiveTopologySummary | null,
 ): Promise<ClientExecutiveHomeConfig> {
     if (!config.infraLedger) {
         return { ...config, infraLedger: null };
@@ -363,6 +365,7 @@ export async function hydrateExecutiveHomeConfig(
         ...config,
         infraLedger: {
             ...config.infraLedger,
+            ...(liveTopologySummary ? { topologySummary: liveTopologySummary } : {}),
             servers,
         },
     };

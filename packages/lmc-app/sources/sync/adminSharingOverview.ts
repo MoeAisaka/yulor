@@ -166,10 +166,10 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
         loadedToken = fetchedResources ? token : null;
         if (fetchedResources) lastFetchedAt = Date.now();
         const normalizedPolicy = normalizeEffectiveMemberPolicy(me.effectivePolicy ?? null);
-        const executiveBriefing = normalizedPolicy?.executiveBriefing === true;
+        const executiveBriefing = me.role === 'executive' || normalizedPolicy?.executiveBriefing === true;
         const briefingsAdmin = me.role === 'admin' || normalizedPolicy?.briefingsAdmin === true;
         const resourceHubAdmin = me.role === 'admin' || normalizedPolicy?.resourceHubAdmin === true;
-        const canViewBriefings = executiveBriefing || briefingsAdmin;
+        const canViewBriefings = me.role === 'admin' || executiveBriefing || briefingsAdmin;
         state = {
             loaded: true,
             accountId: me.id,
@@ -305,10 +305,11 @@ export function useCurrentLmcAccount() {
     // - full host/device/account management strictly to full administrators ('admin'),
     // - team Marketplace governance, team usage analytics, and read-only quota cards to both 'admin' and 'co_admin'.
     const isSingleAccount = overview.loaded && overview.accountId === null;
+    const isExecutive = overview.accountRole === 'executive';
     const isCoAdmin = overview.accountRole === 'co_admin';
     const canManageDevices = overview.loaded ? (isSingleAccount || overview.isAdmin) : false;
     const canManageMarketplace = overview.loaded ? (isSingleAccount || overview.isAdmin || isCoAdmin) : false;
-    const canViewTeamUsage = overview.loaded ? (overview.isAdmin || isCoAdmin) : false;
+    const canViewTeamUsage = overview.loaded ? (overview.isAdmin || isExecutive || isCoAdmin) : false;
     const showQuota = overview.loaded ? (isSingleAccount || overview.isAdmin || isCoAdmin) : false;
     return {
         loaded: overview.loaded,
@@ -317,6 +318,7 @@ export function useCurrentLmcAccount() {
         displayName: overview.accountDisplayName,
         role: overview.accountRole,
         isAdmin: overview.isAdmin,
+        isExecutive,
         isCoAdmin,
         canManageDevices,
         canManageMarketplace,

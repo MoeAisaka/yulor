@@ -3162,7 +3162,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 sessionRole: effectiveSessionRole,
             });
             await sharedMachineTarget(access.machine.accountId, machineId);
-            if (input.confidential === true && actorRole !== 'admin' && !memberPolicyStore.getExecutiveBriefing(actor.userId)) {
+            if (input.confidential === true && actorRole !== 'admin' && actorRole !== 'executive' && !memberPolicyStore.getExecutiveBriefing(actor.userId)) {
                 throw new AccessError(403, 'confidential_forbidden', '仅高管阅览室账号或管理员可创建高管机密专属会话');
             }
             const confidentialContext: SharedRunConfidentialContext | undefined = input.confidential === true
@@ -3549,7 +3549,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         }
                     }
                     const runAcct = await tx.account.findUnique({ where: { id: run.accountId }, select: { role: true } });
-                    const runRole = (runAcct?.role === 'admin' || runAcct?.role === 'co_admin' ? runAcct.role : 'member') as AccountRole;
+                    const runRole = (runAcct?.role === 'admin' || runAcct?.role === 'executive' || runAcct?.role === 'co_admin' ? runAcct.role : 'member') as AccountRole;
                     const runAudienceCtx = await loadAccountAudienceContext(run.accountId).catch(() => null);
                     const preflight = marketplaceStore.validateEnabledMcpsForPreflight(run.accountId, runRole, preExistingFailedMcpIds, runAudienceCtx);
                     if (!preflight.ok) {
@@ -4449,7 +4449,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         tx.session.findUnique({ where: { id: sessionId }, select: { metadata: true, dataEncryptionKey: true } }),
                         tx.account.findUnique({ where: { id: runtime.userId }, select: { role: true } }),
                     ]);
-                    const actorRole = (actorRow?.role as 'admin' | 'co_admin' | 'member') ?? 'member';
+                    const actorRole = (actorRow?.role as AccountRole) ?? 'member';
                     if (existingSession?.dataEncryptionKey) {
                         await lmcAuth.withResourceKey(
                             tx,

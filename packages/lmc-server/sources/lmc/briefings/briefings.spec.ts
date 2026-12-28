@@ -318,6 +318,7 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
             updatedAt: 2,
             editRevision: 'rev-1',
             archived: false,
+            reviewStatus: 'approved',
             submittedToExecutive: false,
             pinnedGlobally: false,
             restricted: false,
@@ -701,6 +702,7 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
             updatedAt: 10,
             editRevision: 'rev-1',
             archived: false,
+            reviewStatus: 'approved',
             submittedToExecutive: true,
             submittedToExecutiveAt: 5,
             pinnedGlobally: true,
@@ -1006,5 +1008,118 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
             headers: { authorization: 'Bearer exec1' },
             payload: { dmLinkHint: '禁止' },
         })).statusCode).toBe(403);
+    });
+
+    it('persists fixed weeklyTopics, topology metadata, and enforces ACL on /usage-summary', async () => {
+        const usageQueries: Array<Record<string, unknown>> = [];
+        const app = buildApp({
+            getMemberUsageSummary: async (opts) => {
+                usageQueries.push(opts);
+                const { buildMemberUsageSummary } = await import('./memberUsageSummary');
+                return buildMemberUsageSummary({
+                    members: [{ id: 'm1', displayName: '研发甲', departmentId: 'd1', departmentName: '技术研发部', leaderboardRank: 2 }],
+                    events: [],
+                    nowMs: Date.UTC(2026, 11, 28, 4, 0, 0),
+                    days: opts.days,
+                    tzOffsetMinutes: opts.tzOffsetMinutes,
+                    deptId: opts.deptId ?? null,
+                    roleCategory: opts.roleCategory ?? null,
+                    accountId: opts.accountId ?? null,
+                    query: opts.q ?? null,
+                });
+            },
+        });
+
+        // 1. Upsert issue with 5 fixed weeklyTopics
+        const created = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/briefings/admin/issues',
+            headers: { authorization: 'Bearer admin1' },
+            payload: {
+                id: 'issue-weekly-topics',
+                issueNumber: '55',
+                periodLabel: '2026.12.28',
+                title: '第 55 期固定五专题测试',
+                status: 'published',
+                weeklyTopics: [
+                    {
+                        id: 'overseas',
+                        slot: '海外站情况',
+                        title: '海外站增长与留存',
+                        status: 'highlight',
+                        summary: '周付费转化率环增 0.8pp，核心实验全部稳健。',
+                        keyMetric: '+0.8pp',
+                        bullets: ['新定价页上线后首购转化走高'],
+                        owner: '海外产品组',
+                    },
+                ],
+            },
+        });
+        expect(created.statusCode).toBe(201);
+        expect(created.json().issue.weeklyTopics).toHaveLength(1);
+        expect(created.json().issue.weeklyTopics[0].slot).toBe('海外站情况');
+
+        // 2. Save executiveHome with topology nodeRole/services/egress & topologySummary
+        const topoSet = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/briefings/admin/settings',
+            headers: { authorization: 'Bearer admin1' },
+            payload: {
+                executiveHome: {
+                    defaultPinnedResourceIds: [],
+                    infraLedger: {
+                        topologySummary: {
+                            totalMembers: 40,
+                            activeMembers: 36,
+                            activeWindowLabel: '近 7 天活跃',
+                            workstationGroups: [{ id: 'd1', name: '技术研发', total: 10, active: 9 }],
+                        },
+                        servers: [
+                            {
+                                id: 'gw',
+                                name: '主控网关',
+                                role: 'Gateway',
+                                nodeRole: 'gateway',
+                                services: ['网关 / API', 'MySQL', 'Nowledge Mem'],
+                                fallbackStatus: 'online',
+                            },
+                            {
+                                id: 'agent-1',
+                                name: '算力节点 #1',
+                                role: 'Agent',
+                                nodeRole: 'agent',
+                                egressLabel: '独立出口 #1',
+                                egressStatus: 'ok',
+                                fallbackStatus: 'online',
+                            },
+                        ],
+                        projects: [],
+                    },
+                },
+            },
+        });
+        expect(topoSet.statusCode).toBe(200);
+        expect(topoSet.json().executiveHome.infraLedger.servers[0].nodeRole).toBe('gateway');
+        expect(topoSet.json().executiveHome.infraLedger.servers[1].egressLabel).toBe('独立出口 #1');
+
+        // 3. Usage summary endpoint: forbidden for regular member, allowed for executive
+        expect((await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/briefings/usage-summary?days=14',
+            headers: { authorization: 'Bearer member1' },
+        })).statusCode).toBe(403);
+
+        const usageRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/briefings/usage-summary?days=14&accountId=m1&tzOffsetMinutes=-480',
+            headers: { authorization: 'Bearer exec1' },
+        });
+        expect(usageRes.statusCode).toBe(200);
+        const body = usageRes.json();
+        expect(body.scope.kind).toBe('member');
+        expect(body.scope.label).toBe('研发甲');
+        expect(body.scope.leaderboardRank).toBe(2);
+        expect(body.window.dayCutHour).toBe(6);
+        expect(usageQueries).toHaveLength(1);
     });
 });

@@ -144,6 +144,7 @@ function allowsQuickAskRuntimeHttp(
     // Server-relayed team MCPs: handleMcpRelay additionally enforces `quickAskAllowed === true` for quickAsk callers.
     if (['POST', 'GET', 'DELETE'].includes(method) && /^\/v1\/lmc\/marketplace\/mcp-relay\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
     if (method === 'GET' && pathname === '/v1/lmc/executive/intelligence') return true;
+    if (method === 'GET' && /^\/v1\/lmc\/executive\/member-sessions\/[\w-]{1,191}\/transcript$/.test(pathname)) return true;
     if (method === 'GET' && pathname === '/v1/lmc/resource-hub/search') return true;
     if (method === 'GET' && /^\/v1\/lmc\/resource-hub\/resources\/[A-Za-z0-9][A-Za-z0-9._-]{1,79}\/ai-context$/.test(pathname)) return true;
     // Allow submitting or inspecting product optimization items from the Executive Home "提优化项" shortcut.
@@ -343,6 +344,7 @@ export async function allowsRuntimeHttp(
     }
     // Executive & Admin 5-source cross-team intelligence (route additionally enforces admin || executiveBriefing).
     if (method === 'GET' && pathname === '/v1/lmc/executive/intelligence') return true;
+    if (method === 'GET' && /^\/v1\/lmc\/executive\/member-sessions\/[\w-]{1,191}\/transcript$/.test(pathname)) return true;
     // Resource Hub session-scoped bindings inspection, read-only taxonomy/search/ai-context,
     // finalized HTML auto-sync, and native session-bound agent create/update (group bots and quick-ask sessions denied above).
     if (method === 'GET' && pathname === '/v1/lmc/resource-hub/publications') {

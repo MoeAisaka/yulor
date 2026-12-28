@@ -2456,6 +2456,7 @@ export const es: TranslationStructure = {
             disabledBadge: "Desactivado",
             meSuffix: " (tú)",
             roleAdmin: "Administrador",
+            roleExecutive: "Ejecutivo",
             roleCoAdmin: "Coadministrador",
             roleMember: "Miembro",
             disabledSuffix: " · Desactivado",

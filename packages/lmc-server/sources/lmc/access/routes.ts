@@ -38,7 +38,7 @@ const idParams = z.object({ id: z.string().min(1).max(191) }).strict();
 const memberParams = z.object({ accountId: z.string().min(1).max(191) }).strict();
 const profileParams = z.object({ profileId: z.string().regex(ROLE_PROFILE_ID_RE) }).strict();
 const departmentBody = z.object({ deptId: z.string().regex(MEMBER_DEPARTMENT_ID_RE).nullable() }).strict();
-const role = z.enum(['admin', 'co_admin', 'member']);
+const role = z.enum(['admin', 'executive', 'co_admin', 'member']);
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new AccessError(400, 'invalid_input', '输入无效');

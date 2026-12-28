@@ -433,6 +433,32 @@ describe('memberPolicies', () => {
             modelMode: 'claude-fable-5-2',
             sessionRole: 'interactive',
         })).not.toThrow();
+
+        // Executive role is exempt from all model/effort/fastMode/workerOnly limits & prompt guardrails (even with stale strict stored before promotion)
+        memberPolicyStore.set('acct_exec_role', {
+            promptReviewLevel: 'strict',
+            modelPolicy: {
+                allowFastMode: false,
+                allowedEffortLevels: ['low'],
+                workerOnlyEngines: ['claude'],
+                allowedModels: { codex: ['gpt-5.6-terra'] },
+            },
+        }, 'acct_admin');
+        const execEffective = resolveEffectiveMemberPolicy('acct_exec_role', 'executive');
+        expect(execEffective.executiveBriefing).toBe(true);
+        expect(execEffective.promptReviewLevel).toBe('none');
+        expect(execEffective.modelPolicy.allowFastMode).toBe(true);
+        expect(execEffective.modelPolicy.workerOnlyEngines).toEqual([]);
+        expect(execEffective.modelPolicy.allowedEffortLevels).toEqual([]);
+        expect(() => assertModelSelectionAllowed({
+            policy: execEffective,
+            role: 'executive',
+            engine: 'claude',
+            modelMode: 'claude-opus-5-6',
+            effortLevel: 'ultra',
+            fastMode: true,
+            sessionRole: 'interactive',
+        })).not.toThrow();
     });
 
     it('turns the company DingTalk robot on by default and keeps the personal robot behind an admin grant', () => {

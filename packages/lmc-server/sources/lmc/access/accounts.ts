@@ -815,7 +815,8 @@ export const accountsService = {
             take: 1000,
         });
         const isAdminCaller = actor.role === 'admin' || actor.role === 'co_admin';
-        const adminNotes = isAdminCaller
+        const canSeeMemberNotes = isAdminCaller || actor.role === 'executive';
+        const adminNotes = canSeeMemberNotes
             ? memberPolicyStore.listAdminNotes(rows.map((r) => r.id))
             : {};
         return rows.map((row) => {

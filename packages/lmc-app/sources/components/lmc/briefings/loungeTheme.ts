@@ -24,6 +24,10 @@ export function useLoungePalette() {
     // The user's own background, when there is one; the printed parts and the band stay as they are.
     const own = customRoomTones(theme);
     const live = dark ? '#4ADE80' : '#15803D';
+    const caution = dark ? '#FBBF24' : '#B45309';
+    const danger = dark ? '#F87171' : '#B91C1C';
+    // Long working days on the usage chart.
+    const ember = dark ? '#FB923C' : '#C2410C';
     return {
         dark,
         canvas: own?.canvas ?? LOUNGE_CANVAS[dark ? 'dark' : 'light'],
@@ -42,6 +46,9 @@ export function useLoungePalette() {
         brand: colors.brand,
         onBrand: colors.onBrand,
         live: own ? own.readable(live) : live,
+        caution: own ? own.readable(caution) : caution,
+        danger: own ? own.readable(danger) : danger,
+        ember: own ? own.readable(ember) : ember,
         theme,
     };
 }

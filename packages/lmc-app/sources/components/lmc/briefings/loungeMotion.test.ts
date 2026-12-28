@@ -31,7 +31,7 @@ vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
 vi.mock('react-native-svg', () => ({ default: host('i'), Circle: host('i'), Defs: host('i'), LinearGradient: host('i'), Path: host('i'), Rect: host('i'), Stop: host('i') }));
 vi.mock('../missionUi', () => ({ MissionButton: host('button') }));
 vi.mock('../UtilityDialog', () => ({ UtilityDialog: host('div') }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+vi.mock('expo-router', () => ({ useLocalSearchParams: () => ({}), useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('./ExecutiveLoungeExit', () => ({ useLoungeExit: () => vi.fn() }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: host('i') }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: host('button') }));

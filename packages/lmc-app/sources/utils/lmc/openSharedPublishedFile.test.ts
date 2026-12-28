@@ -31,31 +31,31 @@ describe('openSharedPublishedFile', () => {
         mocks.state.sessionMessages = {
             own: {
                 messages: [
-                    { kind: 'tool-call', children: [], tool: { name: 'file', input: { name: 'relebook-flagship-preview.html', assetId: ASSET_A } } },
+                    { kind: 'tool-call', children: [], tool: { name: 'file', input: { name: 'sample-flagship-preview.html', assetId: ASSET_A } } },
                 ],
             },
             shared: {
                 messages: [
-                    { kind: 'tool-call', children: [], tool: { name: 'file', input: { name: 'relebook-flagship-preview.html', assetId: ASSET_A } } },
+                    { kind: 'tool-call', children: [], tool: { name: 'file', input: { name: 'sample-flagship-preview.html', assetId: ASSET_A } } },
                 ],
             },
         };
     });
 
     it('opens the published saved file for the session owner when clicking a bare filename in prose', () => {
-        expect(openSharedPublishedFile('own', 'relebook-flagship-preview.html')).toBe(true);
+        expect(openSharedPublishedFile('own', 'sample-flagship-preview.html')).toBe(true);
         expect(mocks.openSavedFile).toHaveBeenCalledWith(ASSET_A);
     });
 
     it('does not hijack explicit relative/absolute paths for the session owner', () => {
-        expect(openSharedPublishedFile('own', 'relebook-v3-flagship/relebook-flagship-preview.html')).toBe(false);
+        expect(openSharedPublishedFile('own', 'sample-flagship-dir/sample-flagship-preview.html')).toBe(false);
         expect(mocks.openSavedFile).not.toHaveBeenCalled();
         // findPublishedAssetId still locates it for ENOENT fallback
-        expect(findPublishedAssetId('own', 'relebook-v3-flagship/relebook-flagship-preview.html')).toBe(ASSET_A);
+        expect(findPublishedAssetId('own', 'sample-flagship-dir/sample-flagship-preview.html')).toBe(ASSET_A);
     });
 
     it('opens the published saved file for shared viewers even with directory prefixes', () => {
-        expect(openSharedPublishedFile('shared', 'relebook-v3-flagship/relebook-flagship-preview.html')).toBe(true);
+        expect(openSharedPublishedFile('shared', 'sample-flagship-dir/sample-flagship-preview.html')).toBe(true);
         expect(mocks.openSavedFile).toHaveBeenCalledWith(ASSET_A);
     });
 
@@ -63,9 +63,9 @@ describe('openSharedPublishedFile', () => {
         mocks.state.sessionMessages.own.messages.push({
             kind: 'tool-call',
             children: [],
-            tool: { name: 'file', input: { name: 'relebook-flagship-preview.html', assetId: ASSET_B } },
+            tool: { name: 'file', input: { name: 'sample-flagship-preview.html', assetId: ASSET_B } },
         });
-        expect(openSharedPublishedFile('own', 'relebook-flagship-preview.html')).toBe(false);
+        expect(openSharedPublishedFile('own', 'sample-flagship-preview.html')).toBe(false);
         expect(mocks.openSavedFile).not.toHaveBeenCalled();
     });
 });

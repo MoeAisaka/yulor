@@ -18,8 +18,15 @@ import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { acknowledgeProcessedMail, processReliableMail, type ReliableMailLifecycleEvent, type ReliableMailLifecycleMeta } from './reliableInbox';
 import { createIdleSessionDetacher, createWorkerAutoArchive, type WorkerAutoArchiveController } from '@/modules/orchestration/workerAutoArchive';
 import { configuration } from '@/configuration';
+import { isConfidentialSessionMetadata } from '@/modules/security/confidentialCleanup';
 
 const POLL_MS = 10_000;
+
+function isConfidentialOrQuickAskMeta(meta: Metadata | null | undefined): boolean {
+    if (isConfidentialSessionMetadata(meta)) return true;
+    const qa = (meta as Record<string, unknown> | null | undefined)?.loungeQuickAsk;
+    return Boolean(qa && typeof qa === 'object' && !Array.isArray(qa) && (qa as Record<string, unknown>).mode === 'quick_ask');
+}
 
 /**
  * Keeps a session's directory entry current and delivers its mail.
@@ -198,6 +205,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
     const accepting = async () => {
         const metadata = session.getMetadata();
         if (metadata?.agentMail === false) return false;
+        if (isConfidentialOrQuickAskMeta(metadata)) return false;
         // Receipt-capable centers can keep delivering through a handoff:
         // unacknowledged mail and persistent identities survive this process.
         // Legacy take-and-mark centers must wait for the successor instead.
@@ -223,6 +231,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                 const isIsolated =
                     currentMeta?.peerCollaborationIsolated === true
                     || currentMeta?.peerCollaborationLocked === true
+                    || isConfidentialOrQuickAskMeta(currentMeta)
                     || rawDescriptor.isolated === true;
                 const descriptor: AgentDescriptor = {
                     ...rawDescriptor,
@@ -353,7 +362,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                 // Strictly scoped to regular non-isolated peer sessions; if a session is ineligible (isolated, worker,
                 // sidechat, or group), retry digest revocation until server confirms deletion — even after restart.
                 const liaisonEligibleRole = derivedRole !== 'worker' && derivedRole !== 'group' && derivedRole !== 'sidechat';
-                if (!stopped && derivedRole !== 'group') {
+                if (!stopped && derivedRole !== 'group' && !isConfidentialOrQuickAskMeta(currentMeta)) {
                     try {
                         if (!liaisonEligibleRole || isIsolated) {
                             if (publishedLiaison !== null || !liaisonDigestRevoked) {
@@ -381,6 +390,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                             const freshIsolated =
                                 freshMeta?.peerCollaborationIsolated === true
                                 || freshMeta?.peerCollaborationLocked === true
+                                || isConfidentialOrQuickAskMeta(freshMeta)
                                 || freshMeta?.agentMail === false;
                             if (!freshIsolated && !stopped) {
                                 if (digestFp !== publishedLiaison) {
@@ -437,18 +447,22 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                 }
             } else if (!stopped && autoArchiveOptions?.isGroupBot !== true) {
                 // Even when agentMail=false (including after restart), revoke any server-side digest until confirmed.
+                // Confidential and Quick Ask sessions are blocked from /v1/lmc/liaison/* at the runtimeScope boundary,
+                // so never call revokeDigest() (which would loop on HTTP 403).
                 const m = session.getMetadata();
-                const ineligibleNow =
-                    m?.agentMail === false
-                    || m?.peerCollaborationIsolated === true
-                    || m?.peerCollaborationLocked === true
-                    || m?.orchestration?.role === 'worker'
-                    || m?.isSideChat === true;
-                if (ineligibleNow && (publishedLiaison !== null || !liaisonDigestRevoked)) {
-                    const confirmed = await liaison.revokeDigest().catch(() => false);
-                    if (confirmed) {
-                        publishedLiaison = null;
-                        liaisonDigestRevoked = true;
+                if (!isConfidentialOrQuickAskMeta(m)) {
+                    const ineligibleNow =
+                        m?.agentMail === false
+                        || m?.peerCollaborationIsolated === true
+                        || m?.peerCollaborationLocked === true
+                        || m?.orchestration?.role === 'worker'
+                        || m?.isSideChat === true;
+                    if (ineligibleNow && (publishedLiaison !== null || !liaisonDigestRevoked)) {
+                        const confirmed = await liaison.revokeDigest().catch(() => false);
+                        if (confirmed) {
+                            publishedLiaison = null;
+                            liaisonDigestRevoked = true;
+                        }
                     }
                 }
             }
@@ -493,7 +507,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                     || rawDesc.role === 'worker'
                     || rawDesc.role === 'group'
                     || rawDesc.role === 'sidechat';
-                if (ineligible && autoArchiveOptions?.isGroupBot !== true && rawDesc.role !== 'group' && !liaisonDigestRevoked) {
+                if (ineligible && !isConfidentialOrQuickAskMeta(m) && autoArchiveOptions?.isGroupBot !== true && rawDesc.role !== 'group' && !liaisonDigestRevoked) {
                     void liaison.revokeDigest().catch(() => false);
                 }
             } catch {

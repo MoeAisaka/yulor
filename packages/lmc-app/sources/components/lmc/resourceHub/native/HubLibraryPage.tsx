@@ -25,9 +25,11 @@ import { HubMenu } from './HubMenu';
 import { HubMiniature } from './HubMiniature';
 import { EVERYTHING, filterHubResources, hubDays, lineOf, searchWords, tick, typeShelf, type HubFilter, type HubScope } from './hubModel';
 import { installHubStyle, rectOf, type HubRect } from './hubMotion';
-import { HubButton, HubOpening, HubTool, Marked, Tick } from './HubOpening';
+import { HubButton, HubChip, HubOpening, HubTool, Marked, Tick } from './HubOpening';
 import { HubOverviewView } from './HubOverviewView';
 import { HubReader } from './HubReader';
+import { HubPendingStrip, HubReviewBar, useReviewCopy } from './HubReview';
+import { pendingHubCount } from './hubReviewModel';
 import { Segments } from './HubSegments';
 import { medium, plain, useHubPalette } from './hubTheme';
 import { HubTopics } from './HubTopics';
@@ -56,7 +58,8 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const [view, setViewNow] = React.useState<HubView>(lastView);
     const viewMotion = usePaneMotion(view, VIEWS);
     const [stageOpen, setStageNow] = React.useState(lastStage);
-    const [filter, setFilter] = React.useState<HubFilter>(EVERYTHING);
+    const [wanted, setFilter] = React.useState<HubFilter>(EVERYTHING);
+    const reviewCopy = useReviewCopy();
     const [chosen, setChosen] = React.useState<string | null>(null);
     const [sheet, setSheet] = React.useState<{ id: string; list: string[] } | null>(null);
     const [reading, setReading] = React.useState<{ id: string; from: HubRect | null; list: string[] } | null>(null);
@@ -66,12 +69,44 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const [more, setMore] = React.useState(FIRST);
     const { ask } = useExecutiveAsk({ mode: 'floating' });
     const { busy: asking, askAbout } = useHubAsk(ask);
+    const handledDeepLinkRef = React.useRef<string | null>(null);
     React.useLayoutEffect(() => { installLoungeStyle(); installHubStyle(); }, []);
     useWatchHubLibrary(focused);
     React.useEffect(() => {
         if (!focused) return;
         void loadHubLibrary(true);
     }, [focused]);
+    // Honor /resources?review=pending&id=<resourceId> deep links from DingTalk cards & Message Box.
+    React.useEffect(() => {
+        if (!focused || !isWeb || typeof window === 'undefined' || !library) return;
+        const search = window.location?.search ?? '';
+        if (!search) return;
+        const params = new URLSearchParams(search);
+        const wantPending = params.get('review') === 'pending';
+        const wantId = params.get('id')?.trim() || '';
+        if (!wantPending && !wantId) return;
+        const key = `${wantPending ? '1' : '0'}:${wantId}`;
+        if (handledDeepLinkRef.current === key) return;
+        const found = wantId ? library.resources.find((r) => r.id === wantId) : null;
+        if (wantId && !found) return;
+        handledDeepLinkRef.current = key;
+        if (wantPending && library.canManage) {
+            lastView = 'list';
+            setViewNow('list');
+            setFilter({ ...EVERYTHING, pending: true });
+        }
+        if (found) {
+            lastView = 'list';
+            setViewNow('list');
+            setChosen(found.id);
+            if (isWeb && desktop && width >= 1000) {
+                lastStage = true;
+                setStageNow(true);
+            } else {
+                setSheet({ id: found.id, list: [found.id] });
+            }
+        }
+    }, [focused, library, desktop, width]);
     React.useEffect(() => {
         if (!focused || !isWeb || typeof document === 'undefined') return;
         const onVisibilityChange = () => {
@@ -89,6 +124,9 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const setStage = (open: boolean) => { lastStage = open; setStageNow(open); };
 
     const resources = library?.resources ?? [];
+    const waiting = library?.canManage ? pendingHubCount(library) : 0;
+    // Once the last one is decided there is nothing left to narrow to, so the whole list is back.
+    const filter = React.useMemo<HubFilter>(() => (wanted.pending && waiting === 0 ? { ...wanted, pending: false } : wanted), [wanted, waiting]);
     const query = React.useDeferredValue(filter.query);
     const words = React.useMemo(() => searchWords(query), [query]);
     // The shelf counts what the other filters leave, so choosing a type never empties the rest of it.
@@ -127,7 +165,8 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const askFrom = (item: HubResource) => { void askAbout(item).then((started) => { if (started) setSheet(null); }); };
     const edit = (item: HubResource) => (isWeb && item.canEdit ? () => openHubEditor(item) : null);
     const set = (patch: Partial<HubFilter>) => { setMore(FIRST); setFilter((known) => ({ ...known, ...patch })); };
-    const narrowed = filter.query !== '' || filter.project !== '' || filter.type !== '' || filter.scope !== 'all' || Boolean(filter.only);
+    const narrowed = filter.query !== '' || filter.project !== '' || filter.type !== '' || filter.scope !== 'all' || Boolean(filter.only) || Boolean(filter.pending);
+    const togglePending = () => { const pending = !filter.pending; setMore(FIRST); setFilter(pending ? { ...EVERYTHING, pending } : { ...filter, pending }); if (!browsing) setView('list'); };
     const clearTicks = React.useCallback(() => { setTicked(new Set()); lastTick.current = null; }, []);
     const toggle = (id: string, range: boolean) => { const from = lastTick.current; lastTick.current = id; setTicked((known) => tick(known, ordered.map((item) => item.id), id, from, range)); };
     const everyTicked = ordered.length > 0 && ordered.every((item) => ticked.has(item.id));
@@ -199,12 +238,14 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
                             <SearchLine value={filter.query} onChange={(value) => set({ query: value })} grow={!roomy} />
                             {roomy ? <View style={{ flex: 1 }} /> : null}
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 2, marginHorizontal: roomy ? 0 : -8 }}>
+                                {waiting > 0 ? <HubChip testID="hub-pending-filter" label={reviewCopy.filter(waiting)} on={Boolean(filter.pending)} onPress={togglePending} /> : null}
                                 <HubMenu testID="hub-scope" label={t(`lmc.hub.scope_${filter.scope}`)} active={filter.scope !== 'all'} value={filter.scope} options={(['all', 'favorites', 'mine', 'archived'] as HubScope[]).map((value) => ({ value, label: t(`lmc.hub.scope_${value}`) }))} onChange={(scope) => set({ scope: scope as HubScope })} />
                                 <HubMenu testID="hub-project" label={filter.project || t('lmc.hub.project')} active={filter.project !== ''} value={filter.project} options={[{ value: '', label: t('lmc.hub.anyProject') }, ...library.projects.map((value) => ({ value, label: value }))]} onChange={(project) => set({ project })} align="right" />
                             </View>
                         </>
                     ) : null}
                 </View>
+                {waiting > 0 ? <HubPendingStrip count={waiting} only={Boolean(filter.pending)} onToggle={togglePending} /> : null}
                 {/* A search or a filter is about the entries below, so the shelf steps aside. */}
                 {view === 'overview' || browsing && !narrowed ? <HubBriefings width={page} active={focused} /> : null}
                 {browsing ? <View style={{ marginTop: 14 }}><HubTypeShelf types={shelf} value={filter.type} onChange={(type) => set({ type })} /></View> : null}
@@ -312,7 +353,8 @@ const Row = React.memo(function Row({ item, shape, first, topic, words, current,
     const quiet = [table ? null : item.project, card ? item.type : null, topic || null, table ? null : item.ownerName].filter(Boolean).join(' · ');
     const star = <HubTool testID={`hub-row-favorite-${item.id}`} icon={item.favorite ? 'star' : 'star-outline'} label={item.favorite ? t('lmc.hub.unfavorite') : t('lmc.hub.favorite')} pressed={item.favorite} onPress={() => void toggleFavorite(item)} />;
     const opening = <HubOpening id={item.id} name={item.name} short={shape === 'short'} fill={card} asking={asking} onAsk={() => onAsk(item)} onOpen={() => onOpen(item)} />;
-    return (
+    const review = item.reviewStatus === 'pending' || item.reviewStatus === 'rejected' ? <HubReviewBar resource={item} where="list" /> : null;
+    const row = (
         <View {...webData({ yulorActionHost: 'true' })} style={[card ? { borderRadius: 18, padding: 12, gap: 10, backgroundColor: current || ticked ? c.fill : c.paper } : { paddingLeft: 10, paddingRight: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: first ? 0 : 1, borderTopColor: c.line, backgroundColor: current || ticked ? c.fill : 'transparent' }, webStyle({ contentVisibility: 'auto', containIntrinsicSize: `auto ${card ? 130 : 76}px` })]}>
             <View style={card ? { flexDirection: 'row', alignItems: 'center', gap: 6 } : { display: 'contents' as 'flex' }}>
                 <Tick testID={`hub-tick-${item.id}`} checked={ticked} label={t('lmc.hub.selectItem', { name: item.name })} onToggle={(range) => onTick(item.id, range)} />
@@ -338,8 +380,11 @@ const Row = React.memo(function Row({ item, shape, first, topic, words, current,
             </View>
             {card && text ? <Text numberOfLines={2} style={{ paddingHorizontal: 4, fontSize: 13, lineHeight: 21, color: c.sub, ...plain }}>{field ? `${t(`lmc.hub.${field}`)}: ` : ''}<Marked text={text} words={words} /></Text> : null}
             {table ? <View style={{ width: 212, alignItems: 'flex-end' }}>{opening}</View> : opening}
+            {card && review ? <View style={{ paddingHorizontal: 4 }}>{review}</View> : null}
         </View>
     );
+    // Beside the picture's edge, in the same ground as the row it belongs to.
+    return card || !review ? row : <>{row}<View style={{ paddingLeft: 118, paddingRight: 14, paddingBottom: 12, backgroundColor: current || ticked ? c.fill : 'transparent' }}>{review}</View></>;
 }, sameEntry as never);
 
 function Wall({ items, width, current, ...actions }: Actions & { items: readonly HubResource[]; width: number; current: string | null }) {
@@ -379,6 +424,7 @@ const Cover = React.memo(function Cover({ item, width, words, current, asking, t
                 </View>
             </Pressable>
             <HubOpening id={item.id} name={item.name} fill asking={asking} onAsk={() => onAsk(item)} onOpen={() => onOpen(item, rectOf(frame.current))} />
+            <HubReviewBar resource={item} where="wall" />
             <View {...webData(ticked ? {} : { yulorActionReveal: 'true' })} style={{ position: 'absolute', top: 14, left: 14 }}><Tick testID={`hub-tick-${item.id}`} size={20} resting={c.paper} checked={ticked} label={t('lmc.hub.selectItem', { name: item.name })} onToggle={(range) => onTick(item.id, range)} /></View>
             <View {...webData(item.favorite ? {} : { yulorActionReveal: 'true' })} style={{ position: 'absolute', top: 16, right: 16, borderRadius: 17, backgroundColor: c.paper }}><HubTool testID={`hub-cover-favorite-${item.id}`} size={32} icon={item.favorite ? 'star' : 'star-outline'} label={item.favorite ? t('lmc.hub.unfavorite') : t('lmc.hub.favorite')} pressed={item.favorite} onPress={() => void toggleFavorite(item)} /></View>
         </View>

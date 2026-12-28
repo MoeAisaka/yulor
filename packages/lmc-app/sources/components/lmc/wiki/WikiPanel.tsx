@@ -78,6 +78,7 @@ const CAPABILITIES_LABEL: WikiText = { zh: '我的可用能力', en: 'My capabil
 const ROLE_LABELS: Record<WikiRole, WikiText> = {
     member: { zh: '成员', en: 'Member' },
     co_admin: { zh: '协管员', en: 'Co-admin' },
+    executive: { zh: '高管', en: 'Executive' },
     admin: { zh: '管理员', en: 'Admin' },
     owner: { zh: '所有者', en: 'Owner' },
 };

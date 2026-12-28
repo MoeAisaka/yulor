@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     claimConfidentialCleanupMarker,
     clearConfidentialCleanupMarker,
+    hasLocalConfidentialTranscript,
     isConfidentialSessionMetadata,
     recordConfidentialCleanupMarker,
     scrubConfidentialLocalTranscript,
@@ -255,6 +256,7 @@ describe('Confidential session CLI hygiene & attention requestId', () => {
         });
 
         // 4) Finalize scrubs BOTH claude IDs (not just the latest!) and removes the marker
+        expect(hasLocalConfidentialTranscript({ engine: 'claude', claudeSessionId: 'claude-id-second-002', claudeConfigDir: claudeRoot })).toBe(true);
         const finalRes = scrubConfidentialSessionTargets(lmcHome, 'sess-switch-9001', {
             engine: 'claude',
             claudeSessionId: 'claude-id-second-002',
@@ -264,6 +266,7 @@ describe('Confidential session CLI hygiene & attention requestId', () => {
         expect(finalRes.removedPaths).toContain(claude2);
         expect(existsSync(claude1)).toBe(false);
         expect(existsSync(claude2)).toBe(false);
+        expect(hasLocalConfidentialTranscript({ engine: 'claude', claudeSessionId: 'claude-id-second-002', claudeConfigDir: claudeRoot })).toBe(false);
     });
 
     it('forwards requestId in AttentionNotifier events for exact DingTalk card binding', async () => {

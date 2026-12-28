@@ -115,12 +115,14 @@ describe('the roster', () => {
         triggers: { manualEnabled: true, schedule: null, webhook: null }, stats: { runs7d: 4, completed7d: 3, activeRuns: 0, pendingApprovals: 0 }, canDispatch: true, canManage: false, recentRuns: [], ...change,
     });
 
-    it('opens the badge from a card, with the order one press away', async () => {
-        state.specialists = [specialist()];
+    it('opens the badge from a card avatar + mini badge pendant, with the order one press away', async () => {
+        state.specialists = [specialist({ avatarUrl: 'https://example.com/checker.png' })];
         await show(React.createElement(SpecialistsHubPane as any, { onOpenSession: vi.fn() }));
+        expect($('cyber-avatar-mini-badge')).not.toBeNull();
+        expect($('cyber-avatar-picture')?.dataset.src).toBe('https://example.com/checker.png');
         await press('specialist-badge-sp_a');
         const { badge, action } = state.show.mock.lastCall![0].props;
-        expect(badge).toMatchObject({ id: 'sp_a', name: 'Checker', role: 'QA', status: { tone: 'scheduled', label: 'standby' } });
+        expect(badge).toMatchObject({ id: 'sp_a', name: 'Checker', role: 'QA', avatarUrl: 'https://example.com/checker.png', status: { tone: 'scheduled', label: 'standby' } });
         expect(badge.facts.map((fact: any) => fact.value)).toEqual(['Checks', 'triggerManual', 'Sam', 'weekStats:4,3']);
         action.onPress();
         expect(state.dispatch).toHaveBeenCalledWith(state.specialists[0], expect.any(Function));

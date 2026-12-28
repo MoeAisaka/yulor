@@ -15,6 +15,7 @@ import { reportSessionRefreshFailure } from './reportSessionRefreshFailure';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/utils/sessionRuntimeMetadata';
 import {
     claimConfidentialCleanupMarker,
+    hasLocalConfidentialTranscript,
     isConfidentialSessionMetadata,
     recordConfidentialCleanupMarker,
     scrubConfidentialSessionTargets,
@@ -1299,10 +1300,28 @@ export async function runCodex(opts: {
         : (!policyAccountId && typeof session.getMetadata()?.transferredFromAccountId === 'string'
             ? await session.fetchTransferProvenance()
             : null);
-    const effectiveResumeThreadId = opts.resumeThreadId
+    let effectiveResumeThreadId = opts.resumeThreadId
         ?? (sharedRuntime?.resume && typeof sharedRuntime.metadata.codexThreadId === 'string'
             ? sharedRuntime.metadata.codexThreadId
             : undefined);
+    if (
+        isConfidentialSession
+        && effectiveResumeThreadId
+        && !hasLocalConfidentialTranscript({
+            engine: 'codex',
+            codexThreadId: effectiveResumeThreadId,
+            codexHomeDir: sharedPolicyRuntime?.env.CODEX_HOME ?? hostCodexHomeDir,
+        })
+    ) {
+        logger.debug(`[Codex] Confidential session local thread ${effectiveResumeThreadId} was scrubbed/absent on disk; starting fresh thread`);
+        effectiveResumeThreadId = undefined;
+        void session.updateMetadata((m) => {
+            if (!m.codexThreadId) return m;
+            const next = { ...m };
+            delete next.codexThreadId;
+            return next;
+        });
+    }
     const localOverrideCodexThreadId = sessionOverrideAccountId
         ? (effectiveResumeThreadId
             ?? (typeof session.getMetadata()?.codexThreadId === 'string'

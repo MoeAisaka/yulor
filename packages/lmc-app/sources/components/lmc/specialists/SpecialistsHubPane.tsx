@@ -19,27 +19,17 @@ import { MissionBadge, MissionButton, MissionField, MissionNotice } from '../mis
 import { SettingsSegmentedControl } from '../settings/settingsPrimitives';
 import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 import { showToast } from '../Toast';
-import { openCyberEmployeeBadge } from './CyberEmployeeBadgeCard';
+import { CyberEmployeeAvatarWithBadge, openCyberEmployeeBadge } from './CyberEmployeeBadgeCard';
 import { badgeOfSpecialist, type BadgeTone } from './cyberBadgeModel';
 import { deliverableIcon, openDeliverable, openRunSession } from './openDeliverable';
 import { openSpecialistDispatch } from './SpecialistDispatchDialog';
 import { openSpecialistEditor } from './SpecialistEditorDialog';
-import { specialistIcon } from './specialistIcons';
+import { staffNumber } from '@/utils/lmc/cyberBadge';
 import { activeTriggers, arrangeRuns, matchesRunFilter, runStatusView, specialistErrorText, triggerIcon, triggerLabel, type RunFilter } from './specialistsModel';
 
 type OpenSession = (sessionId: string) => void;
 type View_ = 'roster' | 'ledger';
 const VIEWS: readonly View_[] = ['roster', 'ledger'];
-
-function IconTile({ icon, muted }: { icon: DigitalSpecialist['icon']; muted?: boolean }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    return (
-        <View style={{ width: 40, height: 40, flexShrink: 0, borderRadius: uiRadius.control, alignItems: 'center', justifyContent: 'center', backgroundColor: muted ? colors.subtle : colors.brandSoft }}>
-            <Ionicons name={specialistIcon(icon)} size={20} color={muted ? theme.colors.textSecondary : colors.brandInk} />
-        </View>
-    );
-}
 
 /** A quiet action in a card's foot: words and an icon, no frame. */
 function TextAction({ icon, expanded, label, onPress, busy, testID }: { icon?: keyof typeof Ionicons.glyphMap; /** For one that opens a fold: a chevron that turns with it. */ expanded?: boolean; label: string; onPress: () => void; busy?: boolean; testID: string }) {
@@ -108,17 +98,46 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
     return (
         <View testID={`specialist-card-${specialist.id}`} style={{ ...(half ? { flexBasis: '48%', flexGrow: 1, maxWidth: '49.4%' } : { width: '100%' }), minWidth: 0, gap: 12, padding: 16, borderRadius: uiRadius.card, borderWidth: 1, borderColor: colors.border, backgroundColor: theme.colors.surface }}>
             <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
-                <IconTile icon={specialist.icon} muted={!specialist.enabled} />
+                <CyberEmployeeAvatarWithBadge
+                    testID={`specialist-badge-${specialist.id}`}
+                    id={specialist.id}
+                    name={specialist.name}
+                    avatarUrl={specialist.avatarUrl}
+                    tone={state.tone}
+                    size={48}
+                    muted={!specialist.enabled}
+                    onOpen={showBadge}
+                />
                 <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                    <Text style={{ ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>{specialist.name}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <Text style={{ ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>{specialist.name}</Text>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.staffBadge.open', { name: specialist.name })}
+                            tooltip={t('lmc.staffBadge.title')}
+                            onPress={showBadge}
+                            style={({ pressed }) => ({
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 3,
+                                paddingHorizontal: 6,
+                                paddingVertical: 1.5,
+                                borderRadius: uiRadius.pill,
+                                borderWidth: 1,
+                                borderColor: colors.border,
+                                backgroundColor: colors.subtle,
+                                opacity: pressed ? 0.72 : 1,
+                            })}
+                        >
+                            <Ionicons name="id-card-outline" size={11} color={colors.brandInk} />
+                            <Text style={{ fontSize: 10, lineHeight: 14, color: theme.colors.textSecondary, ...Typography.mono('semiBold') }}>{`NO.${staffNumber(specialist.id)}`}</Text>
+                        </Pressable>
+                    </View>
                     <View style={{ flexDirection: 'row' }}><MissionBadge label={specialist.role} tone="neutral" /></View>
                 </View>
                 <View testID={`specialist-state-${specialist.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 22 }}>
                     <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: state.color }} />
                     <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{state.label}</Text>
-                    <Pressable testID={`specialist-badge-${specialist.id}`} accessibilityRole="button" accessibilityLabel={t('lmc.staffBadge.open', { name: specialist.name })} tooltip={t('lmc.staffBadge.title')} onPress={showBadge} hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }} style={({ pressed }) => ({ width: 32, height: 32, marginVertical: -5, marginRight: -6, alignItems: 'center', justifyContent: 'center', borderRadius: uiRadius.control, opacity: pressed ? 0.75 : 1 })}>
-                        <Ionicons name="id-card-outline" size={18} color={theme.colors.textSecondary} />
-                    </Pressable>
                 </View>
             </View>
             <Text style={{ ...uiFont.bodySm, lineHeight: 21, color: theme.colors.text, ...Typography.default() }}>{specialist.duty}</Text>
@@ -197,7 +216,7 @@ function ApprovalCard({ run, approval }: { run: SpecialistRun; approval: Special
     );
 }
 
-function RunCard({ run, focused, onOpenSession }: { run: SpecialistRun; focused: boolean; onOpenSession: OpenSession }) {
+function RunCard({ run, specialist, focused, onOpenSession, onRun }: { run: SpecialistRun; specialist?: DigitalSpecialist; focused: boolean; onOpenSession: OpenSession; onRun: (run: SpecialistRun) => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const [asking, setAsking] = React.useState(false);
@@ -207,6 +226,16 @@ function RunCard({ run, focused, onOpenSession }: { run: SpecialistRun; focused:
     const ago = (at: number) => formatRelativeShort(at, Date.now());
     const outcome = run.status === 'completed' ? run.summary : isActiveRun(run) ? run.progressNote : null;
     const decided = run.approvalHistory.filter((record) => record.decision !== null);
+    const openRunBadge = specialist
+        ? () => {
+            const triggers = activeTriggers(specialist);
+            const canOrder = specialist.triggers.manualEnabled && specialist.canDispatch;
+            openCyberEmployeeBadge(
+                badgeOfSpecialist(specialist, { tone: isActiveRun(run) ? 'active' : 'scheduled', label: status.label }, triggers),
+                canOrder ? { label: t('lmc.specialists.dispatch'), icon: 'paper-plane-outline', onPress: () => openSpecialistDispatch(specialist, onRun) } : null,
+            );
+        }
+        : undefined;
     const cancel = async () => {
         if (cancelling) return;
         setCancelling(true);
@@ -216,7 +245,15 @@ function RunCard({ run, focused, onOpenSession }: { run: SpecialistRun; focused:
     return (
         <View testID={`specialist-run-${run.id}`} style={{ gap: 12, padding: 16, borderRadius: uiRadius.card, borderWidth: 1, borderColor: focused ? colors.brandInk : colors.border, backgroundColor: theme.colors.surface }}>
             <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
-                <IconTile icon={run.specialistIcon} muted={!isActiveRun(run)} />
+                <CyberEmployeeAvatarWithBadge
+                    id={run.specialistId}
+                    name={run.specialistName}
+                    avatarUrl={run.specialistAvatarUrl ?? specialist?.avatarUrl}
+                    tone={isActiveRun(run) ? 'active' : 'idle'}
+                    size={42}
+                    muted={!isActiveRun(run)}
+                    onOpen={openRunBadge}
+                />
                 <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
                     <Text style={{ ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>{run.inputTitle}</Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 4 }}>
@@ -388,7 +425,7 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
                             </View>
                         )
                     ) : shown.length === 0 ? <Empty icon={filter === 'mine' ? 'checkmark-done-outline' : 'receipt-outline'} title={filter === 'mine' ? t('lmc.specialists.emptyMine') : filter === 'all' && specialistId === null ? t('lmc.specialists.emptyLedger') : t('lmc.specialists.emptyFilter')} />
-                        : shown.map((run) => <RunCard key={run.id} run={run} focused={run.id === focusId} onOpenSession={onOpenSession} />)}
+                        : shown.map((run) => <RunCard key={run.id} run={run} specialist={specialists.find((item) => item.id === run.specialistId)} focused={run.id === focusId} onOpenSession={onOpenSession} onRun={showRun} />)}
                 </View>
             </ScrollView>
         </View>

@@ -92,7 +92,7 @@ export const HubRevisionCompareModal = React.memo(function HubRevisionCompareMod
                     padding: wide ? 24 : 12,
                 }}
             >
-                <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.hub.hideDetails')} onPress={onClose} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }} />
+                <Pressable interaction="none" accessibilityRole="button" accessibilityLabel={t('lmc.hub.hideDetails')} onPress={onClose} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }} />
                 <View
                     style={[
                         {

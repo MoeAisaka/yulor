@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 
-export type MarketplaceIdentityRole = 'admin' | 'co_admin' | 'member';
+export type MarketplaceIdentityRole = 'admin' | 'executive' | 'co_admin' | 'member';
 
 export interface MarketplaceRuntimeIdentity {
     accountId: string;
@@ -145,7 +145,7 @@ export function signMarketplaceIdentityTokenWithExpiry(
     const username = identity.username?.trim() || null;
     const displayName = identity.displayName?.trim() || username;
     const role: MarketplaceIdentityRole =
-        identity.role === 'admin' || identity.role === 'co_admin' || identity.role === 'member'
+        identity.role === 'admin' || identity.role === 'executive' || identity.role === 'co_admin' || identity.role === 'member'
             ? identity.role
             : 'member';
     const payload = {

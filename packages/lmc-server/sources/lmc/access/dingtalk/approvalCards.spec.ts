@@ -626,4 +626,80 @@ describe('DingTalk interactive approval cards', () => {
         expect(mgr.getRecordForTest(newTrack)?.resolved).toBeDefined();
         expect(mgr.hasUnresolvedForSession('sess-x')).toBe(false);
     });
+
+    it('builds resource_hub review card descriptor and clears sibling admin cards on Web approval', async () => {
+        const { buildResourceHubReviewCardDescriptor } = await import('./approvalCards');
+        const desc = buildResourceHubReviewCardDescriptor({
+            resourceId: 'res_pending_42',
+            resourceName: '周度渠道转化分析报告',
+            project: '数据看板',
+            type: '分析报告',
+            authorName: '研发甲',
+            summary: '核心转化率环比提升 3.2%',
+            resourceUrl: 'https://yulor.example.test/resources',
+        });
+        expect(desc.kind).toBe('resource_hub');
+        expect(desc.targetKey).toBe('resource_hub:res_pending_42');
+        expect(desc.buttons.map((b) => b.action)).toEqual(['approve', 'reject']);
+        expect(desc.title).toContain('周度渠道转化分析报告');
+        expect(desc.body).toContain('研发甲');
+        expect(desc.body).toContain('https://yulor.example.test/resources');
+
+        const storePath = makeStorePath();
+        const { fetch, calls } = mockFetchOk();
+        const mgr = createDingtalkApprovalCardManager({
+            storePath,
+            fetch: fetch as any,
+            resolveDeliveryChannel: async () => ({
+                botScope: 'company',
+                corpId: 'dingCORP1',
+                robotCode: 'dingAPP1',
+                cardTemplateId: 'tpl-ctrl-1.schema',
+                getAppToken: async () => 'tok-1',
+            }),
+            resolveCardToken: async () => async () => 'tok-1',
+            verifyActor: async ({ accountId }) => ({ accountId, role: 'admin', displayName: '管理员' }),
+            executeAction: async () => ({ outcome: 'resolved', statusLine: '已审批通过' }),
+        });
+
+        await mgr.deliverCard({ accountId: 'hubadmin1', staffId: 'staff-a', descriptor: desc });
+        await mgr.deliverCard({ accountId: 'admin1', staffId: 'staff-b', descriptor: desc });
+        await mgr.markTargetResolved(desc.targetKey, '已由 资源管理员 在网页端审核通过');
+        const puts = calls.filter((c) => c.method === 'PUT');
+        expect(puts).toHaveLength(2);
+        for (const p of puts) {
+            const map = (p.body.cardData as { cardParamMap: Record<string, string> }).cardParamMap;
+            expect(map.b0).toBe('');
+            expect(map.b1).toBe('');
+            expect(map.body).toContain('已由 资源管理员 在网页端审核通过');
+        }
+
+        // Versioned targetKeys isolate rev1 stale 409 from closing live rev2 card (P1-9)
+        const rev1 = buildResourceHubReviewCardDescriptor({
+            resourceId: 'res_pending_99',
+            resourceName: '季度增长复盘',
+            project: '数据看板',
+            type: '分析报告',
+            authorName: '研发甲',
+            resourceUrl: 'https://yulor.example.test/resources',
+            editRevision: 'rev_1',
+        });
+        const rev2 = buildResourceHubReviewCardDescriptor({
+            resourceId: 'res_pending_99',
+            resourceName: '季度增长复盘',
+            project: '数据看板',
+            type: '分析报告',
+            authorName: '研发甲',
+            resourceUrl: 'https://yulor.example.test/resources',
+            editRevision: 'rev_2',
+        });
+        expect(rev1.targetKey).toBe('resource_hub:res_pending_99:rev:rev_1');
+        expect(rev2.targetKey).toBe('resource_hub:res_pending_99:rev:rev_2');
+        await mgr.deliverCard({ accountId: 'hubadmin1', staffId: 'staff-a', descriptor: rev1 });
+        await mgr.deliverCard({ accountId: 'hubadmin1', staffId: 'staff-a', descriptor: rev2 });
+        const putsBefore = calls.filter((c) => c.method === 'PUT').length;
+        await mgr.markTargetPrefixResolved('resource_hub:res_pending_99', '旧版已失效', 'author1', rev2.targetKey);
+        const putsAfterSuperseded = calls.filter((c) => c.method === 'PUT').length;
+        expect(putsAfterSuperseded - putsBefore).toBe(1);
+    });
 });

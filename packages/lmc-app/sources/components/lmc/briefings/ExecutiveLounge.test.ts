@@ -14,6 +14,9 @@ const state = vi.hoisted(() => ({
     warm: vi.fn(),
     replace: vi.fn(),
     dismiss: vi.fn(),
+    setParams: vi.fn(),
+    params: {} as Record<string, string>,
+    usage: vi.fn(),
     history: undefined as any,
     sessions: {} as Record<string, any>,
     locked: [] as string[],
@@ -55,7 +58,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: {} } }) }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push, replace: state.replace, dismiss: state.dismiss }), useNavigation: () => ({ getState: () => state.history }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push, replace: state.replace, dismiss: state.dismiss, setParams: state.setParams }), useLocalSearchParams: () => state.params, useNavigation: () => ({ getState: () => state.history }) }));
 vi.mock('@/sync/storage', () => ({
     storage: { getState: () => ({ sessions: state.sessions, settings: { lockedSessionIds: state.locked } }) },
     useSharedCluster: () => state.sharedCluster,
@@ -73,6 +76,7 @@ vi.mock('@/text', () => ({ t: (key: string, args?: Record<string, unknown>) => k
 vi.mock('@/modal', () => ({ Modal: { show: state.show } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => state.account }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'test' }) } }));
+vi.mock('./MemberUsageSummaryPanel', () => ({ MemberUsageSummaryPanel: (props: any) => { state.usage(props); return React.createElement('div', { 'data-testid': 'usage-panel' }); } }));
 vi.mock('@/sync/apiBriefings', () => ({
     fetchBriefingsOverview: () => { state.fetch(); return state.overview ? Promise.resolve(state.overview) : Promise.reject(Object.assign(new Error('off'), { status: 500 })); },
     markBriefingIssueRead: state.read,
@@ -148,7 +152,7 @@ const lounge = () => act(async () => { root.render(React.createElement(Executive
 beforeEach(() => {
     vi.clearAllMocks();
     state.width = 1440;
-    Object.assign(state, { desktop: false, history: undefined, sessions: {}, locked: [], sharedCluster: { enabled: true, onlineNodeCount: 1 } });
+    Object.assign(state, { desktop: false, params: {}, history: undefined, sessions: {}, locked: [], sharedCluster: { enabled: true, onlineNodeCount: 1 } });
     state.account = { loaded: true, canViewBriefings: true, displayName: 'Sam', username: 'sam' };
     state.overview = overview();
     useBriefingsStore.setState({ token: null, overview: null, error: null, fetchedAt: 0 });
@@ -234,7 +238,7 @@ describe('ExecutiveLounge', () => {
         state.overview = overview({ sharedKnowledge });
         await lounge();
         const order = [...host.querySelectorAll('button[data-testid^="lounge-tab-"],button[data-testid^="lounge-library-"]')].map((node) => (node as HTMLElement).dataset.testid);
-        expect(order).toEqual(['lounge-tab-focus', 'lounge-tab-library', 'lounge-library-shelf', 'lounge-library-knowledge', 'lounge-library-team']);
+        expect(order).toEqual(['lounge-tab-focus', 'lounge-tab-library', 'lounge-tab-usage', 'lounge-library-shelf', 'lounge-library-knowledge', 'lounge-library-team']);
         await press('lounge-library-knowledge');
         await press('knowledge-card-k1');
         await vi.waitFor(() => expect(state.crystal).toHaveBeenCalledWith(item, expect.any(Function)));
@@ -257,7 +261,7 @@ describe('ExecutiveLounge', () => {
         expect(state.ask).toHaveBeenLastCalledWith('How is it going?', 'hero', { displayQuestion: 'How is it going?', focusKind: 'general' });
         expect(($('lounge-ask') as HTMLInputElement).value).toBe('');
         await press('lounge-prompt-0');
-        expect(state.ask.mock.lastCall![0]).toMatch(/^昨天海外和国内核心业务表现怎么样？有没有异常？\n\n参考：NO\. 3/);
+        expect(state.ask.mock.lastCall![0]).toMatch(/^昨天核心业务有没有异常？\n\n参考：NO\. 3/);
         await press('lounge-library-team');
         await press('lounge-staff-ask-ada');
         expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('What failed?'), 'staff-ada', { displayQuestion: 'What failed?', issueId: expect.any(String), focusKind: 'staff' }]);
@@ -267,12 +271,17 @@ describe('ExecutiveLounge', () => {
             .filter((el) => /^lounge-prompt-\d+$/.test((el as HTMLElement).dataset.testid ?? ''))
             .map((chip) => chip.textContent);
         await lounge();
-        expect(dailyChips()).toHaveLength(6);
+        expect(dailyChips()).toHaveLength(4);
+        const height = () => [$('lounge-prompts')!.dataset.height, $('lounge-prompt-actions')!.dataset.height, ...[...$('lounge-prompts')!.querySelectorAll('button')].map((pill) => (pill as HTMLElement).dataset.height)];
+        const before = height();
+        expect(before).toEqual(['80', '34', '36', '36', '36', '36']);
+        expect($('lounge-prompt-actions')!.contains($('lounge-prompt-optimize'))).toBe(true);
         const batch0First = dailyChips()[0];
         expect($('lounge-prompt-optimize')!.textContent).toContain('提优化项');
         expect($('lounge-confidential-badge')).toBeTruthy();
         await press('lounge-prompts-rotate');
         expect(dailyChips()[0]).not.toBe(batch0First);
+        expect(height()).toEqual(before);
         await press('lounge-prompt-optimize');
         expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('优化项'), 'prompt-optimize', expect.objectContaining({ focusKind: 'optimize' })]);
 
@@ -399,6 +408,79 @@ describe('ExecutiveLounge', () => {
     });
 });
 
+describe('the executive home', () => {
+    const server = (id: string, over = {}) => ({ id, name: id, role: 'Node', liveStatus: 'online', cpuPercent: 20, ramPercent: 40, diskPercent: null, stability24h: ['ok'], telemetrySource: 'configured', checkedAt: 1, ...over });
+    const executiveHome = {
+        defaultPinnedResourceIds: [],
+        efficiencySummary: { coverageRateLabel: '92%', activeUsersLabel: '46 / 50', hoursSavedWeekly: '320 小时/周', depthTiers: [], cases: [] },
+        leverageSummary: { monthlySubscriptionCostLabel: '$900', equivalentApiValueLabel: '$12,000', leverageMultiplierLabel: '13x', poolExpiries: [], byDepartment: [], byRole: [] },
+        infraLedger: {
+            topologySummary: { totalMembers: 5, activeMembers: 3, activeWindowLabel: '近 7 天活跃', workstationGroups: [{ id: 'd1', name: 'Design', total: 5, active: 3 }, { id: 'other', name: 'Others', total: 1, active: 0 }] },
+            servers: [server('gate', { services: ['API'] }), server('node', { egressLabel: 'Exit A', egressStatus: 'ok' }), server('files')],
+            projects: [],
+        },
+    };
+    const topic = { id: 't1', slot: 'Growth', title: 'Checkout', status: 'risk', summary: 'Slower', keyMetric: '-4%', bullets: ['One', 'Two'], owner: 'Ada', resourceId: 'r1' };
+
+    it('puts the distilled figures on top and keeps their working behind a button', async () => {
+        state.overview = overview({ executiveHome });
+        await lounge();
+        const showcase = $('lounge-showcase')!.textContent!;
+        for (const text of ['Runs', '92%', '全员活跃覆盖', '320', '每周节省工时', '$12,000', '13x']) expect(showcase).toContain(text);
+        for (const id of ['executive-efficiency-card', 'executive-leverage-card']) expect($(id), id).toBeNull();
+        await press('lounge-details');
+        expect(state.show.mock.lastCall![0].props.config).toBe(executiveHome);
+        await act(async () => { useBriefingsStore.setState({ overview: overview() as any }); });
+        expect($('lounge-details')).toBeNull();
+    });
+
+    it('opens a topic of the week, its source and a question about it', async () => {
+        const current = issue('three', '3', 300, { weeklyTopics: [topic] });
+        state.overview = overview({ issues: [current], latestIssue: current });
+        await lounge();
+        expect($('weekly-topic-detail-t1')).toBeNull();
+        await press('weekly-topic-t1');
+        expect($('weekly-topic-detail-t1')!.textContent).toMatch(/Ada.*One.*Two/);
+        await press('weekly-topic-resource-t1');
+        expect(state.push).toHaveBeenLastCalledWith({ pathname: '/resources/[id]', params: { id: 'r1' } });
+        await press('weekly-topic-ask-t1');
+        expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('-4%'), 'topic-t1', { displayQuestion: expect.stringContaining('Checkout'), issueId: 'three', focusKind: 'issue' }]);
+        await press('weekly-topic-close');
+        expect($('weekly-topic-detail-t1')).toBeNull();
+    });
+
+    it('stands every machine on its own layer, and leads from a department to its usage', async () => {
+        state.overview = overview({ executiveHome });
+        await lounge();
+        expect($('topology-gateway')!.contains($('infra-server-gate'))).toBe(true);
+        expect($('topology-agents')!.contains($('infra-server-node'))).toBe(true);
+        expect($('topology-egress-node')!.textContent).toContain('Exit A');
+        expect($('topology-intranet')!.contains($('infra-server-files'))).toBe(true);
+        expect($('topology-seats-total')!.textContent).toBe('全员 5 工位 · 近 7 天活跃 3');
+        await press('infra-server-gate');
+        expect(state.show.mock.lastCall![0].props.server.id).toBe('gate');
+        await press('topology-seats-d1');
+        expect(state.usage.mock.lastCall![0].filter).toMatchObject({ deptId: 'd1', accountId: null });
+        expect(state.setParams).toHaveBeenLastCalledWith({ tab: 'usage', member: undefined, dept: 'd1' });
+        expect([$('usage-panel') !== null, $('lounge-focus')]).toEqual([true, null]);
+        await press('lounge-tab-focus');
+        await press('topology-seats-other');
+        expect(state.usage.mock.lastCall![0].filter.deptId).toBeNull();
+    });
+
+    it('opens on the usage of one member by address, on a phone too', async () => {
+        state.params = { tab: 'usage', member: 'a1', dept: 'd1' };
+        state.width = 390;
+        await lounge();
+        expect(state.usage.mock.lastCall![0].filter).toMatchObject({ accountId: 'a1', deptId: null, days: 14 });
+        await press('lounge-narrow-tab-library');
+        expect([$('usage-panel'), $('lounge-focus') !== null]).toEqual([null, true]);
+        expect(state.setParams).toHaveBeenLastCalledWith({ tab: undefined, member: undefined, dept: undefined });
+        state.usage.mock.lastCall![0].onOpenLeaderboard();
+        expect(state.push).toHaveBeenLastCalledWith('/leaderboard');
+    });
+});
+
 describe('BriefingReaderModal', () => {
     const onTurn = vi.fn();
     const onClose = vi.fn();
@@ -410,6 +492,15 @@ describe('BriefingReaderModal', () => {
         expect(state.read).toHaveBeenCalledWith('three');
         const after = useBriefingsStore.getState().overview!;
         expect([after.unreadCount, after.issues[0].isRead, after.latestIssue!.isRead]).toEqual([0, true, true]);
+    });
+    it('shows the topics of the week under the page', async () => {
+        await reader(newest);
+        expect($('reader-topics')).toBeNull();
+        await reader({ ...newest, weeklyTopics: [{ id: 't1', slot: 'Growth', title: 'Checkout', status: 'watch', summary: 'Slower', bullets: ['One'] }] });
+        await press('weekly-topic-t1');
+        await press('weekly-topic-ask-t1');
+        expect(state.ask.mock.lastCall![1]).toBe('topic-t1');
+        expect($('reader-topics')!.textContent).toContain('One');
     });
     it('turns with the arrows, closes with Escape, and lets go of the keyboard', async () => {
         await reader(middle);

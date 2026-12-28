@@ -3230,12 +3230,62 @@ export async function runTeamLiaison(
     }
 }
 
+function formatExecutiveIntelResponse(value: unknown, maxChars = 64_000): string {
+    const raw = JSON.stringify(value, null, 2);
+    if (raw.length <= maxChars) return raw;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const obj = value as Record<string, unknown>;
+        // Mode 2 transcript: trim from the oldest end while keeping valid JSON, newest turns, and exact `oldestSeq` / `hasMore` cursor.
+        if (Array.isArray(obj.turns)) {
+            const turns = obj.turns as Array<{ seq?: unknown }>;
+            let startIdx = 0;
+            while (startIdx < turns.length) {
+                const kept = turns.slice(startIdx);
+                const firstSeq = typeof kept[0]?.seq === 'number' ? kept[0].seq : (obj.oldestSeq ?? null);
+                const candidate = {
+                    ...obj,
+                    turns: kept,
+                    hasMore: true,
+                    oldestSeq: firstSeq,
+                    trimmedByClientLimit: startIdx > 0,
+                };
+                const encoded = JSON.stringify(candidate, null, 2);
+                if (encoded.length <= maxChars || kept.length <= 1) return encoded;
+                startIdx += Math.max(1, Math.ceil((turns.length - startIdx) / 4));
+            }
+        }
+        // Mode 1 multi-source search: trim item arrays cleanly from the tail so JSON stays parseable.
+        if (obj.sources && typeof obj.sources === 'object' && !Array.isArray(obj.sources)) {
+            const sources = { ...(obj.sources as Record<string, any>) };
+            let trimmed = false;
+            for (let pass = 0; pass < 12; pass++) {
+                let changed = false;
+                for (const key of Object.keys(sources)) {
+                    const bucket = sources[key];
+                    if (bucket && typeof bucket === 'object' && Array.isArray(bucket.items) && bucket.items.length > 2) {
+                        sources[key] = { ...bucket, items: bucket.items.slice(0, Math.max(2, Math.floor(bucket.items.length * 0.7))) };
+                        changed = true;
+                        trimmed = true;
+                    }
+                }
+                const candidate = { ...obj, sources, ...(trimmed ? { trimmedByClientLimit: true } : {}) };
+                const encoded = JSON.stringify(candidate, null, 2);
+                if (encoded.length <= maxChars || !changed) return encoded;
+            }
+        }
+    }
+    return compactJson(value, maxChars);
+}
+
 export async function runExecutiveIntelSearch(
     port: YulorToolPort,
     args: {
         query?: string;
         department?: string;
-        sources?: Array<'knowledge' | 'briefings_routines' | 'community_feedback' | 'shared_sessions' | 'open_work_digests' | 'specialists' | 'resources'>;
+        member?: string;
+        sources?: Array<'knowledge' | 'briefings_routines' | 'community_feedback' | 'shared_sessions' | 'open_work_digests' | 'specialists' | 'resources' | 'member_sessions'>;
+        session_id?: string;
+        before_seq?: number;
         limit?: number;
     },
 ): Promise<YulorToolResponse> {
@@ -3243,16 +3293,33 @@ export async function runExecutiveIntelSearch(
         return { isError: true, text: 'executive_intel_search is unavailable because server HTTP transport is not configured.' };
     }
     try {
+        const sid = args.session_id?.trim();
+        if (sid) {
+            if (!/^[\w-]{1,191}$/.test(sid)) {
+                return { isError: true, text: 'Invalid session_id format.' };
+            }
+            const params = new URLSearchParams();
+            if (typeof args.limit === 'number' && Number.isFinite(args.limit)) {
+                params.set('limit', String(Math.max(1, Math.min(200, Math.floor(args.limit)))));
+            }
+            if (typeof args.before_seq === 'number' && Number.isFinite(args.before_seq) && args.before_seq >= 1) {
+                params.set('before_seq', String(Math.floor(args.before_seq)));
+            }
+            const qs = params.toString();
+            const res = await port.marketplaceRequest('GET', `/v1/lmc/executive/member-sessions/${encodeURIComponent(sid)}/transcript${qs ? `?${qs}` : ''}`);
+            return { isError: false, text: formatExecutiveIntelResponse(res) };
+        }
         const params = new URLSearchParams();
         if (args.query?.trim()) params.set('q', args.query.trim());
         if (args.department?.trim()) params.set('department', args.department.trim());
+        if (args.member?.trim()) params.set('member', args.member.trim());
         if (Array.isArray(args.sources) && args.sources.length > 0) params.set('sources', args.sources.join(','));
         if (typeof args.limit === 'number' && Number.isFinite(args.limit)) {
-            params.set('limit', String(Math.max(1, Math.min(20, Math.floor(args.limit)))));
+            params.set('limit', String(Math.max(1, Math.min(100, Math.floor(args.limit)))));
         }
         const qs = params.toString();
         const res = await port.marketplaceRequest('GET', `/v1/lmc/executive/intelligence${qs ? `?${qs}` : ''}`);
-        return { isError: false, text: compactJson(res) };
+        return { isError: false, text: formatExecutiveIntelResponse(res) };
     } catch (error) {
         return { isError: true, text: `executive_intel_search failed: ${extractHttpError(error, 'Unknown error')}` };
     }

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, 
 import { dirname, join } from 'node:path';
 import { AccessError, type AccountRole } from '../access/policy';
 import type { BotTriggerProvider } from '../botTriggerRoutes';
+import { SAFE_BRIEFING_ASSET_NAME_RE } from '../briefings/assets';
 import {
     DEFAULT_MARKETPLACE_AUDIENCE,
     matchesMarketplaceAudience,
@@ -212,6 +213,9 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
     if (!name || !role || !duty) return null;
     const slug = typeof obj.slug === 'string' && SPECIALIST_SLUG_RE.test(obj.slug) ? obj.slug : obj.id;
     const icon = typeof obj.icon === 'string' && VALID_ICONS.has(obj.icon) ? (obj.icon as SpecialistIcon) : 'sparkles';
+    const avatarFile = typeof obj.avatarFile === 'string' && SAFE_BRIEFING_ASSET_NAME_RE.test(obj.avatarFile.trim())
+        ? obj.avatarFile.trim()
+        : null;
     const ownerAccountId = typeof obj.ownerAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.ownerAccountId)
         ? obj.ownerAccountId
         : '';
@@ -281,6 +285,7 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
         duty,
         description: scrubSpecialistText(obj.description, 800, true),
         icon,
+        ...(avatarFile ? { avatarFile } : {}),
         enabled: obj.enabled !== false,
         ownerAccountId,
         approverAccountIds: dedupIds(obj.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST),
@@ -692,6 +697,7 @@ export const specialistStore = {
             duty: scrubSpecialistText(input.duty, 120, false),
             description: scrubSpecialistText(input.description, 800, true),
             icon: input.icon,
+            ...(input.avatarFile ? { avatarFile: input.avatarFile } : {}),
             enabled: input.enabled,
             ownerAccountId,
             approverAccountIds: dedupIds(input.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST)
@@ -832,6 +838,7 @@ export const specialistStore = {
             ...(patch.duty !== undefined ? { duty: scrubSpecialistText(patch.duty, 120, false) } : {}),
             ...(patch.description !== undefined ? { description: scrubSpecialistText(patch.description, 800, true) } : {}),
             ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+            ...(patch.avatarFile !== undefined ? { avatarFile: patch.avatarFile } : {}),
             ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
             ownerAccountId: nextOwner,
             approverAccountIds: nextApprovers,
@@ -1284,6 +1291,8 @@ export const specialistStore = {
                 role: spec.role,
                 duty: spec.duty,
                 icon: spec.icon,
+                avatarFile: spec.avatarFile ?? null,
+                avatarUrl: spec.avatarFile ? `/v1/lmc/specialists/assets/${encodeURIComponent(spec.avatarFile)}` : null,
                 status,
                 runs7d: stats.runs7d,
                 completed7d: stats.completed7d,

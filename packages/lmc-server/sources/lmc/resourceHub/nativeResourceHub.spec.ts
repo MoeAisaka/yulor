@@ -290,6 +290,22 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(created.restricted).toBe(true);
         expect(created.canEdit).toBe(true);
         expect(created.submittedToExecutive).toBe(true);
+        expect(created.reviewStatus).toBe('pending');
+
+        // Before Resource Hub admin approval, Bob cannot see Alice's pending submission
+        expect((await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${created.id}`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).statusCode).toBe(404);
+
+        // Resource Hub admin approves -> Bob & Exec can now read according to ACL
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${created.id}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'approve', expectedEditRevision: created.editRevision },
+        })).statusCode).toBe(200);
 
         // Bob can view & preview, CANNOT download (403), CANNOT see permissions list, CANNOT edit (403)
         const bobDetail = await app.inject({
@@ -435,7 +451,18 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
                 },
             });
             expect(res.statusCode).toBe(201);
-            return res.json().resource;
+            const item = res.json().resource;
+            if (item.reviewStatus === 'pending') {
+                const rev = await app.inject({
+                    method: 'POST',
+                    url: `/v1/lmc/resource-hub/resources/${item.id}/review`,
+                    headers: { authorization: 'Bearer web:hubadmin1' },
+                    payload: { decision: 'approve', expectedEditRevision: item.editRevision },
+                });
+                expect(rev.statusCode).toBe(200);
+                return rev.json().resource;
+            }
+            return item;
         };
 
         const r1 = await makeLink('Daily Revenue Cockpit', 'Revenue +14% WoW across core lines', true);
@@ -824,6 +851,12 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         const pub = pubRes.json().publication;
         expect((await app.inject({
             method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pub.resourceId}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'approve', expectedEditRevision: pub.lastKnownRevision },
+        })).statusCode).toBe(200);
+        expect((await app.inject({
+            method: 'POST',
             url: `/v1/lmc/resource-hub/resources/${pub.resourceId}/executive-action`,
             headers: { authorization: 'Bearer web:exec1' },
             payload: { action: 'pin_global' },
@@ -1009,7 +1042,18 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
                 },
             });
             expect(res.statusCode).toBe(201);
-            return res.json().resource;
+            const item = res.json().resource;
+            if (item.reviewStatus === 'pending') {
+                const rev = await app.inject({
+                    method: 'POST',
+                    url: `/v1/lmc/resource-hub/resources/${item.id}/review`,
+                    headers: { authorization: 'Bearer web:hubadmin1' },
+                    payload: { decision: 'approve', expectedEditRevision: item.editRevision },
+                });
+                expect(rev.statusCode).toBe(200);
+                return rev.json().resource;
+            }
+            return item;
         };
 
         const rPrivateOps = await makeHosted('Bearer web:alice', {
@@ -1518,7 +1562,13 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(okUpdate.json().resource.url).toBe(createdHtml.url);
         expect(okUpdate.json().resource.name).toBe('Weekly Diagnostics V2');
 
-        // 4. Bob cannot update Alice's resource; Quick Ask and Group Bot cannot create or update
+        // 4. Bob cannot update Alice's resource (hidden while pending -> 404, read-only after approval -> 403); Quick Ask and Group Bot cannot create or update
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${createdHtml.id}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'approve', expectedEditRevision: okUpdate.json().resource.editRevision },
+        })).statusCode).toBe(200);
         expect((await app.inject({
             method: 'POST',
             url: '/v1/lmc/resource-hub/agent/update',
@@ -1584,6 +1634,12 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(createdRes.statusCode).toBe(201);
         let resObj = createdRes.json().resource;
         expect(resObj.revisionCount).toBe(0);
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${resObj.id}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'approve', expectedEditRevision: resObj.editRevision },
+        })).statusCode).toBe(200);
 
         // Pure ACL change should NOT create a content revision
         const aclOnly = await app.inject({
@@ -1669,6 +1725,15 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(alicePrivHist.revisions).toHaveLength(1);
         expect(alicePrivHist.revisions[0].restricted).toBe(true);
 
+        // Widening private -> public enters pending review; approve before Bob checks public revision history
+        expect(scrubbed.reviewStatus).toBe('pending');
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${scrubbed.id}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'approve', expectedEditRevision: scrubbed.editRevision },
+        })).statusCode).toBe(200);
+
         const bobPubHist = (await app.inject({
             method: 'GET',
             url: `/v1/lmc/resource-hub/resources/${scrubbed.id}/revisions`,
@@ -1753,7 +1818,7 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(addPriv.statusCode).toBe(200);
         expect(topicAlerts).toHaveLength(0);
 
-        // Adding a PUBLIC resource alerts Bob (and excludes actor Alice)
+        // Adding a PUBLIC resource: silent while pending, then alerts Bob once approved!
         const pubRes = (await app.inject({
             method: 'POST',
             url: '/v1/lmc/resource-hub/resources',
@@ -1768,6 +1833,14 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
             },
         })).json().resource;
         expect(pubRes.topicIds).toContain(topic.id);
+        expect(pubRes.reviewStatus).toBe('pending');
+        expect(topicAlerts).toHaveLength(0);
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pubRes.id}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'approve', expectedEditRevision: pubRes.editRevision },
+        })).statusCode).toBe(200);
         expect(topicAlerts).toHaveLength(1);
         expect(topicAlerts[0]).toMatchObject({
             topicId: topic.id,
@@ -1801,6 +1874,220 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
             headers: { authorization: 'Bearer web:bob' },
         })).json();
         expect(bobLibAfter.subscribedTopics).toEqual([]);
+
+        await app.close();
+    });
+
+    it('enforces pending-review queue for non-admin public submissions, rejection/resubmit flow, and idempotent approval', async () => {
+        const app = buildApp();
+        await app.ready();
+
+        // 1. Regular member private submission does NOT enter pending queue
+        const privRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'link',
+                name: 'Alice Private Scratch',
+                project: 'General',
+                type: 'Report',
+                url: 'https://reports.example.test/priv-scratch',
+                inheritPermissions: false,
+                permissions: { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+            },
+        });
+        expect(privRes.statusCode).toBe(201);
+        expect(privRes.json().resource.reviewStatus).toBe('approved');
+
+        // 2. Resource Hub admin public submission is immediately approved
+        const adminPub = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: {
+                kind: 'link',
+                name: 'Admin Direct Release',
+                project: 'General',
+                type: 'Report',
+                url: 'https://reports.example.test/admin-direct',
+            },
+        });
+        expect(adminPub.statusCode).toBe(201);
+        expect(adminPub.json().resource.reviewStatus).toBe('approved');
+
+        // 3. Regular member public submission auto-enters pending queue; hidden from Bob & Exec, visible to Alice & hubadmin1
+        const pendingRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'link',
+                name: 'Alice Public Pitch',
+                project: 'General',
+                type: 'Report',
+                conclusion: 'Q1 growth insights',
+                url: 'https://reports.example.test/alice-pitch',
+                submittedToExecutive: true,
+            },
+        });
+        expect(pendingRes.statusCode).toBe(201);
+        const pendingItem = pendingRes.json().resource;
+        expect(pendingItem.reviewStatus).toBe('pending');
+
+        const bobLib1 = (await app.inject({ method: 'GET', url: '/v1/lmc/resource-hub/library', headers: { authorization: 'Bearer web:bob' } })).json();
+        expect(bobLib1.resources.some((r: { id: string }) => r.id === pendingItem.id)).toBe(false);
+        const execDeck1 = (await app.inject({ method: 'GET', url: '/v1/lmc/resource-hub/executive-overview', headers: { authorization: 'Bearer web:exec1' } })).json();
+        expect(execDeck1.pendingReview.some((r: { id: string }) => r.id === pendingItem.id)).toBe(false);
+        const hubAdminLib = (await app.inject({ method: 'GET', url: '/v1/lmc/resource-hub/library', headers: { authorization: 'Bearer web:hubadmin1' } })).json();
+        expect(hubAdminLib.pendingApprovalCount).toBe(1);
+        expect(hubAdminLib.resources.some((r: { id: string }) => r.id === pendingItem.id)).toBe(true);
+
+        // Non-admin cannot approve; missing expectedEditRevision returns 400
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}/review`,
+            headers: { authorization: 'Bearer web:bob' },
+            payload: { decision: 'approve', expectedEditRevision: pendingItem.editRevision },
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'approve' },
+        })).statusCode).toBe(400);
+
+        // Repeated submit-review while already pending is strictly idempotent (does not mutate scope or revision)
+        const dupSub = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}/submit-review`,
+            headers: { authorization: 'Bearer web:alice' },
+        });
+        expect(dupSub.statusCode).toBe(200);
+        expect(dupSub.json().enteredPending).toBe(false);
+        expect(dupSub.json().resource.editRevision).toBe(pendingItem.editRevision);
+
+        // 4. Reject downgrades to private & stores note; creator can resubmit; approval is idempotent
+        const rejRes = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'reject', note: '请补充数据口径来源', expectedEditRevision: pendingItem.editRevision },
+        });
+        expect(rejRes.statusCode).toBe(200);
+        expect(rejRes.json().alreadyDecided).toBe(false);
+        expect(rejRes.json().resource.reviewStatus).toBe('rejected');
+        expect(rejRes.json().resource.reviewNote).toBe('请补充数据口径来源');
+        expect(rejRes.json().resource.permissions.read).toBe('private');
+
+        // Creator resubmits -> back to pending; editing pending item bumps editRevision & marks unapproved snapshot restricted (P1-9, P1-10)
+        const resub = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}/submit-review`,
+            headers: { authorization: 'Bearer web:alice' },
+        });
+        expect(resub.statusCode).toBe(200);
+        expect(resub.json().enteredPending).toBe(true);
+        expect(resub.json().resource.reviewStatus).toBe('pending');
+        const staleRev = resub.json().resource.editRevision;
+
+        const editedPending = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}`,
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { description: '修订后待审版本', expectedRevision: staleRev },
+        });
+        expect(editedPending.statusCode).toBe(200);
+        const latestRev = editedPending.json().resource.editRevision;
+        expect(latestRev).not.toBe(staleRev);
+
+        // Stale approval card/page with old editRevision is rejected with 409 (P1-9)
+        const staleApprove = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'approve', expectedEditRevision: staleRev },
+        });
+        expect(staleApprove.statusCode).toBe(409);
+
+        // Admin approves latest revision -> Bob & Exec see it; unapproved prior snapshot remains hidden from Bob (P1-10)
+        const app1 = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}/review`,
+            headers: { authorization: 'Bearer web:hubadmin1' },
+            payload: { decision: 'approve', expectedEditRevision: latestRev },
+        });
+        expect(app1.statusCode).toBe(200);
+        expect(app1.json().alreadyDecided).toBe(false);
+        expect(app1.json().resource.reviewStatus).toBe('approved');
+        expect(app1.json().resource.permissions.read).toBe('all');
+
+        const bobDetail = (await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).json();
+        expect(bobDetail.resource.revisions ?? []).toEqual([]);
+
+        const app2 = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/resources/${pendingItem.id}/review`,
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { decision: 'approve', expectedEditRevision: latestRev },
+        });
+        expect(app2.statusCode).toBe(200);
+        expect(app2.json().alreadyDecided).toBe(true);
+
+        const bobLib2 = (await app.inject({ method: 'GET', url: '/v1/lmc/resource-hub/library', headers: { authorization: 'Bearer web:bob' } })).json();
+        expect(bobLib2.resources.some((r: { id: string }) => r.id === pendingItem.id)).toBe(true);
+        const execDeck2 = (await app.inject({ method: 'GET', url: '/v1/lmc/resource-hub/executive-overview', headers: { authorization: 'Bearer web:exec1' } })).json();
+        expect(execDeck2.pendingReview.some((r: { id: string }) => r.id === pendingItem.id)).toBe(true);
+
+        // P1-8: Moving an inherited-private resource to a public project/type forces pending review
+        const taxonomySave = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/taxonomy',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: {
+                projects: ['Ops', 'PrivateLab'],
+                types: ['Report'],
+            },
+        });
+        expect(taxonomySave.statusCode).toBe(200);
+        const privPolicySave = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/default-policies',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: {
+                project: 'PrivateLab',
+                permissions: { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+            },
+        });
+        expect(privPolicySave.statusCode).toBe(200);
+        const privCreate = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'link',
+                name: 'Inherited Private Doc',
+                project: 'PrivateLab',
+                type: 'Report',
+                description: 'Starts inherited private',
+                url: 'https://example.test/priv-inherited',
+                inheritPermissions: true,
+            },
+        });
+        expect(privCreate.statusCode).toBe(201);
+        expect(privCreate.json().resource.reviewStatus).toBe('approved');
+        const movedToPublic = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/resource-hub/resources/${privCreate.json().resource.id}`,
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { expectedRevision: privCreate.json().resource.editRevision, project: 'Ops' },
+        });
+        expect(movedToPublic.statusCode).toBe(200);
+        expect(movedToPublic.json().resource.reviewStatus).toBe('pending');
 
         await app.close();
     });

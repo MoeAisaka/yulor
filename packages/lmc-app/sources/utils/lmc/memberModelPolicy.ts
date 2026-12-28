@@ -160,7 +160,7 @@ export function isEngineWorkerOnly(
     policy: EffectiveMemberPolicy | null | undefined,
     accountRole?: AccountRole | null,
 ): boolean {
-    if (accountRole === 'admin' || !policy) return false;
+    if (accountRole === 'admin' || accountRole === 'executive' || !policy) return false;
     const engine = asPolicyEngine(flavor);
     if (!engine) return false;
     const list = policy.modelPolicy.workerOnlyEngines;
@@ -177,7 +177,7 @@ export function isModelWorkerOnly(
     policy: EffectiveMemberPolicy | null | undefined,
     accountRole?: AccountRole | null,
 ): boolean {
-    if (accountRole === 'admin' || !policy) return false;
+    if (accountRole === 'admin' || accountRole === 'executive' || !policy) return false;
     const engine = asPolicyEngine(flavor);
     if (!engine) return false;
     if (isEngineWorkerOnly(engine, policy, accountRole)) return true;
@@ -191,7 +191,7 @@ export function filterEnginesForInteractive<T extends string>(
     policy: EffectiveMemberPolicy | null | undefined,
     accountRole?: AccountRole | null,
 ): T[] {
-    if (accountRole === 'admin' || !policy) return [...engines];
+    if (accountRole === 'admin' || accountRole === 'executive' || !policy) return [...engines];
     return engines.filter((engine) => !isEngineWorkerOnly(engine, policy, accountRole));
 }
 
@@ -203,7 +203,7 @@ export function filterModelsByPolicy(
 ): ModelMode[] {
     const engine = asPolicyEngine(flavor);
     if (!engine || !policy) return models;
-    if (options?.accountRole === 'admin') return models;
+    if (options?.accountRole === 'admin' || options?.accountRole === 'executive') return models;
 
     const sessionRole: ModelPolicySessionRole = options?.sessionRole ?? 'interactive';
     const allowedSet = toLowerSet(policy.modelPolicy.allowedModels?.[engine]);

@@ -576,13 +576,18 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     executive_intel_search: {
         title: 'Executive & Admin Cross-Team Intelligence Search',
-        description: 'Read-only cross-team intelligence search strictly for administrators and granted executives (same permission gate as Yulor Reading Room). Aggregates live team sources in one call: (1) team published capabilities & knowledge (`knowledge` — also pair with Nowledge Mem `shared-all` when mounted), (2) published weekly briefings & team scheduled routine recaps (`briefings_routines`), (3) community plaza & product feedback (`community_feedback`), (4) shared work sessions (`shared_sessions`), (5) members\' non-private open work digests (`open_work_digests`), (6) on-duty Digital Specialists & public deliverable ledger (`specialists`), and (7) built-in Resource Center reports & links (`resources`). Private/locked chats are strictly excluded.',
+        description: 'Read-only cross-team intelligence search for full administrators and executives. Full `admin` accounts are completely unrestricted across all team accounts and all session types (including confidential, worker, group, and disabled-account sessions, higher limits, no rate limit, raw troubleshooting paths) for holistic analysis & debugging; `executive` accounts get curated read-only access to non-admin, non-confidential team sessions (scrubbed). Mode 1 (Search across 8 live team sources): (1) `knowledge`, (2) `briefings_routines`, (3) `community_feedback`, (4) `shared_sessions`, (5) `open_work_digests`, (6) `specialists`, (7) `resources`, and (8) `member_sessions`. Mode 2 (Read member session transcript): pass `session_id` (from `member_sessions`) and optional `before_seq` / `limit` to inspect conversation turns.',
         inputSchema: {
             query: z.string().max(160).optional().describe('Optional search keywords (matches across all selected sources). Omit for a latest cross-team snapshot.'),
             department: z.string().max(64).optional().describe('Optional department filter.'),
-            sources: z.array(z.enum(['knowledge', 'briefings_routines', 'community_feedback', 'shared_sessions', 'open_work_digests', 'specialists', 'resources'])).max(7).optional()
-                .describe('Optional subset of sources to query (defaults to all 7).'),
-            limit: z.number().int().min(1).max(20).optional().describe('Maximum items returned per source (1–20, default 8).'),
+            member: z.string().max(64).optional().describe('Optional member name, username, or accountId filter (great for listing one person\'s recent sessions).'),
+            sources: z.array(z.enum(['knowledge', 'briefings_routines', 'community_feedback', 'shared_sessions', 'open_work_digests', 'specialists', 'resources', 'member_sessions'])).max(8).optional()
+                .describe('Optional subset of sources to query (defaults to all 8).'),
+            session_id: z.string().regex(/^[\w-]{1,191}$/).optional()
+                .describe('Optional member session ID (from `member_sessions`) to read conversation turns instead of running a search.'),
+            before_seq: z.number().int().min(1).optional()
+                .describe('Optional pagination cursor when reading a member session transcript with `session_id`.'),
+            limit: z.number().int().min(1).max(200).optional().describe('Maximum items returned per source (1–100 for admin / 1–20 for executive search) or turns for `session_id` transcript (1–200 for admin / 1–80 for executive).'),
         },
     },
     team_specialist: {

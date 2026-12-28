@@ -65,6 +65,21 @@ export const BriefingHighlightSchema = z.object({
     askPrompt: z.string().trim().max(200).optional(),
 }).strict();
 
+export const BriefingWeeklyTopicSchema = z.object({
+    id: z.string().trim().min(1).max(48),
+    slot: z.string().trim().min(1).max(40),
+    title: z.string().trim().min(1).max(60),
+    status: z.enum(['on_track', 'highlight', 'watch', 'risk']).default('on_track'),
+    statusLabel: z.string().trim().max(24).optional(),
+    summary: z.string().trim().min(1).max(160),
+    keyMetric: z.string().trim().max(32).optional(),
+    bullets: z.array(z.string().trim().min(1).max(140)).max(5).default([]),
+    owner: z.string().trim().max(40).optional(),
+    resourceId: z.string().trim().regex(SAFE_LINKED_RESOURCE_ID_RE).optional(),
+    askPrompt: z.string().trim().max(200).optional(),
+    updatedAtLabel: z.string().trim().max(32).optional(),
+}).strict();
+
 export const BriefingAdoptionSchema = z.object({
     totalUsers: z.number().int().min(0).max(1_000_000),
     activeUsers: z.number().int().min(0).max(1_000_000),
@@ -103,6 +118,7 @@ export const BriefingIssueSchema = z.object({
     productionLine: BriefingProductionLineSchema.nullable().optional(),
     digitalStaff: z.array(BriefingDigitalStaffSchema).max(12).default([]),
     highlights: z.array(BriefingHighlightSchema).max(12).default([]),
+    weeklyTopics: z.array(BriefingWeeklyTopicSchema).max(8).default([]),
     adoption: BriefingAdoptionSchema.nullable().optional(),
     askPrompts: z.array(z.string().trim().min(1).max(120)).max(6).default([]),
     publishedAt: z.number().int().nonnegative().nullable().optional(),
@@ -204,6 +220,11 @@ export const ExecutiveInfraServerSchema = z.object({
     id: z.string().trim().min(1).max(48),
     name: z.string().trim().min(1).max(64),
     role: z.string().trim().min(1).max(64),
+    nodeRole: z.enum(['gateway', 'agent', 'intranet']).optional(),
+    services: z.array(z.string().trim().min(1).max(36)).max(8).optional(),
+    egressLabel: z.string().trim().max(48).optional(),
+    egressStatus: z.enum(['ok', 'warn', 'down', 'unknown']).optional(),
+    egressNote: z.string().trim().max(120).optional(),
     hostHint: z.string().trim().max(48).optional(),
     machineId: z.string().trim().max(191).optional(),
     statusUrl: SafeHttpUrlSchema.optional(),
@@ -218,6 +239,32 @@ export const ExecutiveInfraServerSchema = z.object({
     fallbackRamPercent: z.number().min(0).max(100).optional(),
     fallbackDiskPercent: z.number().min(0).max(100).optional(),
     stability24h: z.array(z.enum(['ok', 'warn', 'down', 'unknown'])).max(24).optional(),
+}).strict();
+
+export const ExecutiveTopologyWorkstationGroupSchema = z.object({
+    id: z.string().trim().min(1).max(64),
+    name: z.string().trim().min(1).max(48),
+    total: z.number().int().min(0).max(10_000),
+    active: z.number().int().min(0).max(10_000),
+}).strict();
+
+export const ExecutiveTopologySummarySchema = z.object({
+    totalMembers: z.number().int().min(0).max(10_000),
+    activeMembers: z.number().int().min(0).max(10_000),
+    activeWindowLabel: z.string().trim().max(32).optional(),
+    workstationGroups: z.array(ExecutiveTopologyWorkstationGroupSchema).max(16).default([]),
+}).strict();
+
+export const ExecutiveMemberUsageHighlightSchema = z.object({
+    id: z.string().trim().min(1).max(48),
+    scope: z.enum(['all', 'department', 'role', 'member']).default('all'),
+    scopeKey: z.string().trim().min(1).max(120),
+    title: z.string().trim().min(1).max(72),
+    summary: z.string().trim().min(1).max(200),
+    metricTag: z.string().trim().max(32).optional(),
+    periodLabel: z.string().trim().max(32).optional(),
+    authorName: z.string().trim().max(40).optional(),
+    resourceId: z.string().trim().regex(SAFE_LINKED_RESOURCE_ID_RE).optional(),
 }).strict();
 
 export const ExecutiveInfraProjectSchema = z.object({
@@ -236,6 +283,7 @@ export const ExecutiveInfraProjectSchema = z.object({
 
 export const ExecutiveInfraLedgerSchema = z.object({
     dataSovereigntyNote: z.string().trim().max(120).optional(),
+    topologySummary: ExecutiveTopologySummarySchema.nullable().optional(),
     servers: z.array(ExecutiveInfraServerSchema).max(16).default([]),
     projects: z.array(ExecutiveInfraProjectSchema).max(40).default([]),
 }).strict();
@@ -247,11 +295,15 @@ export const ExecutiveHomeConfigSchema = z.object({
     efficiencySummary: ExecutiveEfficiencySummarySchema.nullable().optional(),
     leverageSummary: ExecutiveLeverageSummarySchema.nullable().optional(),
     infraLedger: ExecutiveInfraLedgerSchema.nullable().optional(),
+    memberUsageHighlights: z.array(ExecutiveMemberUsageHighlightSchema).max(40).optional(),
 }).strict();
 
 export type ExecutiveEfficiencySummary = z.infer<typeof ExecutiveEfficiencySummarySchema>;
 export type ExecutiveLeverageSummary = z.infer<typeof ExecutiveLeverageSummarySchema>;
 export type ExecutiveInfraServer = z.infer<typeof ExecutiveInfraServerSchema>;
+export type ExecutiveTopologyWorkstationGroup = z.infer<typeof ExecutiveTopologyWorkstationGroupSchema>;
+export type ExecutiveTopologySummary = z.infer<typeof ExecutiveTopologySummarySchema>;
+export type ExecutiveMemberUsageHighlight = z.infer<typeof ExecutiveMemberUsageHighlightSchema>;
 export type ExecutiveInfraProject = z.infer<typeof ExecutiveInfraProjectSchema>;
 export type ExecutiveInfraLedger = z.infer<typeof ExecutiveInfraLedgerSchema>;
 export type ExecutiveHomeConfig = z.infer<typeof ExecutiveHomeConfigSchema>;
@@ -282,6 +334,7 @@ export type BriefingKpi = z.infer<typeof BriefingKpiSchema>;
 export type BriefingProductionLine = z.infer<typeof BriefingProductionLineSchema>;
 export type BriefingDigitalStaff = z.infer<typeof BriefingDigitalStaffSchema>;
 export type BriefingHighlight = z.infer<typeof BriefingHighlightSchema>;
+export type BriefingWeeklyTopic = z.infer<typeof BriefingWeeklyTopicSchema>;
 export type BriefingAdoption = z.infer<typeof BriefingAdoptionSchema>;
 export type BriefingIssue = z.infer<typeof BriefingIssueSchema>;
 type BriefingStoreState = z.infer<typeof BriefingStoreStateSchema>;
@@ -303,6 +356,7 @@ const BriefingIssueBaseFieldsSchema = z.object({
     productionLine: BriefingProductionLineSchema.nullable().optional(),
     digitalStaff: z.array(BriefingDigitalStaffSchema).max(12).optional(),
     highlights: z.array(BriefingHighlightSchema).max(12).optional(),
+    weeklyTopics: z.array(BriefingWeeklyTopicSchema).max(8).optional(),
     adoption: BriefingAdoptionSchema.nullable().optional(),
     askPrompts: z.array(z.string().trim().min(1).max(120)).max(6).optional(),
     publishedAt: z.number().int().nonnegative().nullable().optional(),
@@ -355,6 +409,7 @@ export interface ClientBriefingIssue {
     productionLine?: BriefingProductionLine | null;
     digitalStaff: ClientBriefingDigitalStaff[];
     highlights: BriefingHighlight[];
+    weeklyTopics: BriefingWeeklyTopic[];
     adoption?: BriefingAdoption | null;
     askPrompts: string[];
     publishedAt: number | null;
@@ -485,6 +540,7 @@ export function toClientBriefingIssue(
             avatarUrl: s.avatarFile ? briefingAssetUrl(s.avatarFile) : null,
         })),
         highlights: issue.highlights,
+        weeklyTopics: issue.weeklyTopics ?? [],
         adoption: issue.adoption ?? null,
         askPrompts: issue.askPrompts,
         publishedAt: issue.publishedAt ?? null,
@@ -675,6 +731,7 @@ export const briefingStore = {
             productionLine: input.productionLine ?? null,
             digitalStaff: input.digitalStaff ?? [],
             highlights: input.highlights ?? [],
+            weeklyTopics: input.weeklyTopics ?? existing?.weeklyTopics ?? [],
             adoption: input.adoption ?? null,
             askPrompts: input.askPrompts ?? [],
             publishedAt: resolvedStatus === 'published'
@@ -727,6 +784,7 @@ export const briefingStore = {
             ...(patch.productionLine !== undefined ? { productionLine: patch.productionLine } : {}),
             ...(patch.digitalStaff !== undefined ? { digitalStaff: patch.digitalStaff } : {}),
             ...(patch.highlights !== undefined ? { highlights: patch.highlights } : {}),
+            ...(patch.weeklyTopics !== undefined ? { weeklyTopics: patch.weeklyTopics } : {}),
             ...(patch.adoption !== undefined ? { adoption: patch.adoption } : {}),
             ...(patch.askPrompts !== undefined ? { askPrompts: patch.askPrompts } : {}),
             publishedAt: nextStatus === 'published'

@@ -135,4 +135,36 @@ describe('startHappyServer bidirectional peer isolation gates', () => {
         // Reading own transcript still works cleanly.
         expect((await callTool(mcp, 'read_session_transcript', {})).isError).toBe(false);
     });
+
+    it('allows executive confidential sessions to run executive_intel_search and read-only resource_hub_sync while staying isolated from peer sessions', async () => {
+        const mail = makeMail(sampleEntries);
+        const requests: string[] = [];
+        const port = {
+            ...makeYulorPort(sampleEntries),
+            marketplaceRequest: async (method: string, path: string) => {
+                requests.push(`${method} ${path}`);
+                return { ok: true };
+            },
+        };
+        const mcp = createMcpServer(
+            async () => ({ success: true }),
+            mail,
+            null,
+            null,
+            () => null,
+            null,
+            { metadata: () => ({ path: '/a', host: 'm1', confidential: { mode: 'executive' } }) as any } as any,
+            null,
+            null,
+            null,
+            port as any,
+            null,
+            { isConfidential: true },
+        );
+
+        expect((await callTool(mcp, 'executive_intel_search', { sources: ['member_sessions'], member: '张三' })).isError).toBe(false);
+        expect((await callTool(mcp, 'resource_hub_sync', { action: 'search', query: '周报' })).isError).toBe(false);
+        expect((await callTool(mcp, 'resource_hub_sync', { action: 'auto_sync_html', file_path: '/tmp/a.html', stage: 'final' })).isError).toBe(true);
+        expect(requests.some((r) => r.startsWith('GET /v1/lmc/executive/intelligence'))).toBe(true);
+    });
 });

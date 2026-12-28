@@ -43,6 +43,7 @@ export interface SpecialistRun {
     specialistName: string;
     specialistRole: string;
     specialistIcon: SpecialistIcon;
+    specialistAvatarUrl?: string | null;
     triggerKind: SpecialistTriggerKind;
     triggeredByAccountId: string | null;
     triggeredByName: string;
@@ -117,6 +118,8 @@ export interface DigitalSpecialist {
     duty: string;
     description: string;
     icon: SpecialistIcon;
+    avatarFile?: string | null;
+    avatarUrl?: string | null;
     enabled: boolean;
     ownerAccountId: string;
     ownerName: string;
@@ -141,6 +144,8 @@ export interface LiveReadingRoomSpecialist {
     role: string;
     duty: string;
     icon: SpecialistIcon;
+    avatarFile?: string | null;
+    avatarUrl?: string | null;
     status: 'active' | 'scheduled' | 'needs_approval' | 'standby';
     runs7d: number;
     completed7d: number;
@@ -177,6 +182,8 @@ export interface SpecialistInput {
     duty: string;
     description: string;
     icon: SpecialistIcon;
+    avatarFile?: string | null;
+    avatarUrl?: string | null;
     enabled: boolean;
     ownerAccountId?: string;
     approverAccountIds: string[];
