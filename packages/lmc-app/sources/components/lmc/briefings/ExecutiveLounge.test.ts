@@ -475,7 +475,9 @@ describe('the executive home', () => {
                 ...executiveHome.infraLedger,
                 servers: [
                     server('gate', { nodeRole: 'gateway', services: ['Gateway'] }),
+                    server('gate-probe', { nodeRole: 'gateway', cpuPercent: null, ramPercent: null, diskPercent: null, services: [], stability24h: ['ok', 'ok'] }),
                     server('worker-a', { nodeRole: 'agent', services: ['Gemini', 'Codex'], egressLabel: 'Exit A', egressStatus: 'ok' }),
+                    server('worker-gpu', { nodeRole: 'agent', cpuPercent: null, ramPercent: null, diskPercent: null, services: ['Local LLM', 'FLUX'], stability24h: ['ok', 'ok'], egressLabel: 'Intranet Only', egressStatus: 'ok' }),
                     server('biz-app', { nodeRole: 'intranet', cpuPercent: null, ramPercent: null, diskPercent: null, services: ['Pipeline', 'Graph'], stability24h: ['ok', 'ok'] }),
                     server('bare-box', { nodeRole: 'intranet', cpuPercent: null, ramPercent: null, diskPercent: null, services: [], stability24h: [] }),
                 ],
@@ -483,8 +485,14 @@ describe('the executive home', () => {
         };
         state.overview = overview({ executiveHome: enriched });
         await lounge();
+        expect($('topology-gateway-stability-gate-probe')).not.toBeNull();
+        expect($('infra-server-gate-probe')!.textContent).not.toContain('暂无遥测数据');
         expect($('topology-agent-services-worker-a')!.textContent).toContain('Gemini');
         expect($('topology-agent-services-worker-a')!.textContent).toContain('Codex');
+        expect($('topology-agents')!.contains($('infra-server-worker-gpu'))).toBe(true);
+        expect($('topology-agent-services-worker-gpu')!.textContent).toContain('Local LLM');
+        expect($('topology-agent-stability-worker-gpu')).not.toBeNull();
+        expect($('infra-server-worker-gpu')!.textContent).not.toContain('暂无遥测数据');
         expect($('topology-intranet-services-biz-app')!.textContent).toContain('Pipeline');
         expect($('topology-intranet-stability-biz-app')).not.toBeNull();
         expect($('infra-server-biz-app')!.textContent).not.toContain('暂无遥测数据');

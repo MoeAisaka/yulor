@@ -43,7 +43,8 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
     const gatewayCenters = flow || gateway.length > gatewayColumns ? middle : columnCenters(width, gateway.length, gatewayWidth, GAP);
     const agentCenters = flow || agent.length > agents ? middle : columnCenters(width, agent.length, agentWidth, GAP);
 
-    const intranetColumns = width >= 960 ? 3 : width >= 600 ? 2 : 1;
+    const maxIntranetColumns = width >= 960 ? 3 : width >= 600 ? 2 : 1;
+    const intranetColumns = intranet.length === 2 && width >= 600 ? 2 : maxIntranetColumns;
     const intranetWidth = Math.floor((width - GAP * (intranetColumns - 1)) / intranetColumns);
 
     return (
@@ -69,7 +70,7 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
                             ))}
                         </View>
                     ) : null}
-                    {agent.length > 0 ? <Text style={{ marginTop: 12, textAlign: 'center', fontSize: 12, lineHeight: 18, color: c.mute }}>{zh ? '一机一号一出口：每个算力节点使用各自独立的网络出口' : 'One machine, one account, one way out: every node has its own network egress'}</Text> : null}
+                    {agent.length > 0 ? <Text style={{ marginTop: 12, textAlign: 'center', fontSize: 12, lineHeight: 18, color: c.mute }}>{zh ? '一机一号一出口：每个算力节点使用独立网络出口或纯内网隔离运行' : 'Isolated compute egress: each compute node uses its own egress or runs intranet-only'}</Text> : null}
                 </View>
             ) : null}
             {intranet.length > 0 ? (
@@ -220,20 +221,27 @@ function StabilityStrip({ slots, testID }: { slots: ExecutiveInfraServer['stabil
 }
 
 function GatewayNode({ server, width, onPress }: { server: ExecutiveInfraServer; width: number; onPress: () => void }) {
+    const hasMeters = hasTelemetryMeters(server, false);
+    const hasServices = Boolean(server.services?.length);
+    const hasStability = server.stability24h.length > 0;
     return (
         <NodeCard strong server={server} width={width} onPress={onPress}>
-            <Meters server={server} cpu={false} />
+            {hasMeters || (!hasServices && !hasStability) ? <Meters server={server} cpu={false} /> : null}
             <ServicePills services={server.services} testID={`topology-gateway-services-${server.id}`} />
+            {!hasMeters && !hasServices && hasStability ? <StabilityStrip slots={server.stability24h} testID={`topology-gateway-stability-${server.id}`} /> : null}
         </NodeCard>
     );
 }
 
 function AgentNode({ server, onPress }: { server: ExecutiveInfraServer; onPress: () => void }) {
+    const hasMeters = hasTelemetryMeters(server);
+    const hasServices = Boolean(server.services?.length);
+    const hasStability = server.stability24h.length > 0;
     return (
         <NodeCard fill server={server} onPress={onPress}>
-            <Meters server={server} />
+            {hasMeters || (!hasServices && !hasStability) ? <Meters server={server} /> : null}
             <ServicePills services={server.services} testID={`topology-agent-services-${server.id}`} />
-            <StabilityStrip slots={server.stability24h} />
+            <StabilityStrip slots={server.stability24h} testID={`topology-agent-stability-${server.id}`} />
         </NodeCard>
     );
 }
@@ -256,7 +264,7 @@ function EgressCard({ server }: { server: ExecutiveInfraServer }) {
     const zh = isZh();
     const ink = server.egressStatus === 'ok' ? c.live : server.egressStatus === 'warn' ? c.caution : server.egressStatus === 'down' ? c.danger : c.mute;
     return (
-        <View testID={`topology-egress-${server.id}`} style={{ minHeight: 76, borderRadius: 12, padding: 12, gap: 3, backgroundColor: c.soft }}>
+        <View testID={`topology-egress-${server.id}`} style={{ minHeight: 82, borderRadius: 12, padding: 12, gap: 3, backgroundColor: c.soft }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
                 <Ionicons name="globe-outline" size={14} color={c.sub} />
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 19, color: server.egressLabel ? c.ink : c.mute, ...Typography.default('semiBold') }}>{server.egressLabel || (zh ? '出口未登记' : 'Egress not recorded')}</Text>
