@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
 import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
-import { AttentionNotifier, createSessionAttentionNotifier, notifySessionTurnDone } from './attentionEvents';
+import {
+  AttentionNotifier,
+  createDebouncedDoneNotifier,
+  createSessionAttentionNotifier,
+  hasActiveDispatchedWorker,
+  notifySessionTurnDone,
+} from './attentionEvents';
 
 vi.mock('@/modules/yulor/pushEvent', () => ({
   postSessionPushEvent: vi.fn(async () => ({ success: true })),
@@ -232,5 +238,109 @@ describe('notifySessionTurnDone', () => {
       getMetadata: () => ({ name: 'Group', dingtalkBot: { mode: 'group' } }),
     })).toBe(false);
     expect(postSessionPushEvent).not.toHaveBeenCalled();
+  });
+
+  it('skips Hub sessions with recent dispatched workers, and resumes once accepted or stale (>24h)', async () => {
+    const now = Date.now();
+    const busyMeta = {
+      name: 'Hub',
+      orchestration: {
+        role: 'hub',
+        board: [{ id: 'task-1', state: 'dispatched', updatedAt: now - 5_000 }],
+      },
+    };
+    expect(hasActiveDispatchedWorker(busyMeta, now)).toBe(true);
+    expect(await notifySessionTurnDone({
+      sessionId: 'sess-hub-busy',
+      getAuthToken: () => 'tok-h',
+      getMetadata: () => busyMeta,
+    })).toBe(false);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+    // A stale >24h dispatched entry must NOT mute done indefinitely
+    const staleMeta = {
+      name: 'Hub',
+      orchestration: {
+        role: 'hub',
+        board: [{ id: 'task-stale', state: 'dispatched', updatedAt: now - 25 * 3600_000 }],
+      },
+    };
+    expect(hasActiveDispatchedWorker(staleMeta, now)).toBe(false);
+    expect(await notifySessionTurnDone({
+      sessionId: 'sess-hub-stale',
+      getAuthToken: () => 'tok-h',
+      getMetadata: () => staleMeta,
+    })).toBe(true);
+    expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+    vi.mocked(postSessionPushEvent).mockClear();
+
+    const idleMeta = {
+      name: 'Hub',
+      orchestration: {
+        role: 'hub',
+        board: [{ id: 'task-1', state: 'accepted', updatedAt: now }],
+      },
+    };
+    expect(hasActiveDispatchedWorker(idleMeta, now)).toBe(false);
+    expect(await notifySessionTurnDone({
+      sessionId: 'sess-hub-idle',
+      getAuthToken: () => 'tok-h',
+      getMetadata: () => idleMeta,
+    })).toBe(true);
+    expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('createDebouncedDoneNotifier', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(postSessionPushEvent).mockReset();
+    vi.mocked(postSessionPushEvent).mockResolvedValue({ success: true });
+  });
+
+  it('debounces done by 5s, cancels on resume, and re-checks suppression at fire time', async () => {
+    vi.useFakeTimers();
+    let busy = false;
+    let meta: Record<string, unknown> = { summary: { text: 'Work' } };
+    const notifier = createDebouncedDoneNotifier({
+      getClient: () => ({
+        sessionId: 'sess-db-1',
+        getAuthToken: () => 'tok-db',
+        getMetadata: () => meta,
+      }),
+      shouldSuppress: () => busy,
+    });
+
+    // Fires after 5s quiet window
+    notifier.schedule({ data: { provider: 'claude' } });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+
+    // Cancelled before 5s -> never fires
+    vi.mocked(postSessionPushEvent).mockClear();
+    notifier.schedule();
+    await vi.advanceTimersByTimeAsync(2000);
+    notifier.cancel();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+    // Becomes suppressed mid-window (e.g., worker dispatched or queue populated) -> skipped at fire time
+    notifier.schedule();
+    await vi.advanceTimersByTimeAsync(2500);
+    busy = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+    // Hub dispatched worker detected at fire time -> skipped
+    busy = false;
+    notifier.schedule();
+    await vi.advanceTimersByTimeAsync(2500);
+    meta = { summary: { text: 'Work' }, orchestration: { role: 'hub', board: [{ id: 't1', state: 'dispatched', updatedAt: Date.now() }] } };
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+    notifier.stop();
   });
 });

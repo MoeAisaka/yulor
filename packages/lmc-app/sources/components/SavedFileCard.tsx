@@ -30,6 +30,7 @@ import { isImageAttachmentInput } from '@/utils/lmc/isImageAttachment';
 import { loadSavedFileImage } from '@/utils/markdownImage';
 import { openImagePreview } from '@/components/ImagePreviewModal';
 import { useSavedFileHubAction } from '@/components/lmc/resourceHub/useSavedFileHubAction';
+import { canCopyImageToClipboard, copyImageUriToClipboard, useWebCopyableImageUri } from '@/utils/lmc/webImageClipboard';
 
 export { fileSize } from '@/utils/fileSize';
 
@@ -74,6 +75,28 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
     const preview = useSavedImagePreview(id, name);
     const [previewFailed, setPreviewFailed] = React.useState<string | null>(null);
     const shownPreview = preview && previewFailed !== preview.uri ? preview : null;
+    const displayPreviewUri = useWebCopyableImageUri(shownPreview?.uri);
+    const canCopyPreviewImage = Platform.OS === 'web' && Boolean(shownPreview) && canCopyImageToClipboard();
+    const [copiedImage, setCopiedImage] = React.useState(false);
+    const copyImageResetRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    React.useEffect(() => () => {
+        if (copyImageResetRef.current) clearTimeout(copyImageResetRef.current);
+    }, []);
+    const handleCopyPreviewImage = React.useCallback(() => {
+        if (!shownPreview) return;
+        setMenuAnchor(null);
+        void copyImageUriToClipboard(shownPreview.uri).then(
+            () => {
+                setCopiedImage(true);
+                showToast(t('markdown.tableImageCopied'));
+                if (copyImageResetRef.current) clearTimeout(copyImageResetRef.current);
+                copyImageResetRef.current = setTimeout(() => setCopiedImage(false), 1800);
+            },
+            () => {
+                showToast(t('markdown.copyFailed'), 'error');
+            },
+        );
+    }, [shownPreview]);
     const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
     const zh = isChineseLanguage();
     const extLower = name.match(/\.([a-z0-9]{1,10})$/i)?.[1].toLowerCase() ?? '';
@@ -177,6 +200,12 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
             label: zh ? '应用内预览' : 'Preview',
             onPress: handlePrimaryOpen,
         },
+        ...(canCopyPreviewImage ? [{
+            key: 'copy-image',
+            icon: 'copy-outline' as const,
+            label: t('markdown.copyImage'),
+            onPress: handleCopyPreviewImage,
+        }] : []),
         ...(canOpenBrowserTab ? [{
             key: 'browser-tab',
             icon: 'globe-outline' as const,
@@ -229,7 +258,9 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
     return (
         <View testID={`saved-file-card-${id}`} style={{ width: '100%', maxWidth: 520, alignSelf: 'flex-start', marginVertical: 4 }}>
             <View
+                {...(canCopyPreviewImage ? { dataSet: { yulorActionHost: 'true' } } : {})}
                 style={{
+                    position: 'relative',
                     width: '100%',
                     borderRadius: 12,
                     overflow: 'hidden',
@@ -257,14 +288,63 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
                         ...(Platform.OS === 'web' ? { cursor: 'zoom-in' as never } : null),
                     })}
                 >
-                    <Image
-                        source={{ uri: shownPreview.uri }}
-                        resizeMode="contain"
-                        accessibilityIgnoresInvertColors
-                        onError={() => setPreviewFailed(shownPreview.uri)}
-                        style={{ width: '100%', aspectRatio: shownPreview.ratio ?? 16 / 9, maxHeight: inline ? 280 : 340 }}
-                    />
+                    {Platform.OS === 'web' ? (
+                        <img
+                            src={displayPreviewUri ?? shownPreview.uri}
+                            alt={name}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={() => setPreviewFailed(shownPreview.uri)}
+                            style={{
+                                width: '100%',
+                                aspectRatio: String(shownPreview.ratio ?? 16 / 9),
+                                maxHeight: inline ? 280 : 340,
+                                objectFit: 'contain',
+                                display: 'block',
+                            }}
+                        />
+                    ) : (
+                        <Image
+                            source={{ uri: shownPreview.uri }}
+                            resizeMode="contain"
+                            accessibilityIgnoresInvertColors
+                            onError={() => setPreviewFailed(shownPreview.uri)}
+                            style={{ width: '100%', aspectRatio: shownPreview.ratio ?? 16 / 9, maxHeight: inline ? 280 : 340 }}
+                        />
+                    )}
                 </Pressable>
+            ) : null}
+            {canCopyPreviewImage ? (
+                <View
+                    {...{ dataSet: { yulorActionReveal: 'true', imageExportIgnore: 'true', lmcCopyIgnore: 'true' } }}
+                    style={{ position: 'absolute', top: 8, right: 8, zIndex: 2 }}
+                >
+                    <Pressable
+                        testID={`saved-file-copy-image-${id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={copiedImage ? t('markdown.tableImageCopied') : t('markdown.copyImage')}
+                        onPress={handleCopyPreviewImage}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            paddingHorizontal: 9,
+                            paddingVertical: 5,
+                            borderRadius: 999,
+                            backgroundColor: 'rgba(17, 24, 39, 0.74)',
+                            borderWidth: 1,
+                            borderColor: 'rgba(255, 255, 255, 0.16)',
+                            opacity: pressed ? 0.78 : 1,
+                            ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', cursor: 'pointer' } as any) : {}),
+                        })}
+                    >
+                        <Ionicons name={copiedImage ? 'checkmark-outline' : 'copy-outline'} size={13} color="#ffffff" />
+                        <Text style={{ color: '#ffffff', fontSize: 12, lineHeight: 16, fontWeight: '500' }}>
+                            {copiedImage ? t('markdown.tableImageCopied') : t('markdown.copyImage')}
+                        </Text>
+                    </Pressable>
+                </View>
             ) : null}
             <View
                 style={{

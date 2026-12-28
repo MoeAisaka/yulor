@@ -8,6 +8,8 @@ const env = vi.hoisted(() => ({
     load: vi.fn(),
     lightbox: vi.fn(),
     open: vi.fn(),
+    copyImage: vi.fn(async (_uri: string) => {}),
+    canCopyImage: true,
     size: null as null | [number, number],
 }));
 
@@ -41,6 +43,11 @@ vi.mock('@/text', () => ({ t: (key: string, params?: { name?: string }) => (para
 vi.mock('@/components/lmc/resourceHub/useSavedFileHubAction', () => ({ useSavedFileHubAction: env.hub }));
 vi.mock('@/utils/markdownImage', () => ({ loadSavedFileImage: env.load }));
 vi.mock('@/components/ImagePreviewModal', () => ({ openImagePreview: env.lightbox }));
+vi.mock('@/utils/lmc/webImageClipboard', () => ({
+    useWebCopyableImageUri: (uri: string | null | undefined) => (uri?.startsWith('data:image/') ? 'blob:https://yulor.local/mock-1' : uri ?? null),
+    canCopyImageToClipboard: () => env.canCopyImage,
+    copyImageUriToClipboard: (uri: string) => env.copyImage(uri),
+}));
 
 import { SavedFileCard } from './SavedFileCard';
 
@@ -49,7 +56,8 @@ const mount = async (props: Record<string, unknown>) => {
     await act(async () => { tree = create(React.createElement(SavedFileCard as any, { id: 'f1', size: 2048, ...props })); });
 };
 const preview = () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'saved-file-preview-f1');
-const picture = () => preview()[0].findAll((n: any) => n.props.resizeMode === 'contain')[0];
+const picture = () => preview()[0].findAll((n: any) => n.type === 'img')[0];
+const copyButton = () => tree.root.findAll((n: any) => n.type === 'Pressable' && n.props.testID === 'saved-file-copy-image-f1');
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -64,21 +72,24 @@ afterEach(() => {
 });
 
 describe('SavedFileCard image preview', () => {
-    it('shows the whole picture above the file row, inside the one card', async () => {
+    it('shows the whole picture above the file row as a web blob img with a sibling copy button', async () => {
         await mount({ name: 'shot.png' });
         expect(env.load).toHaveBeenCalledWith('f1');
         expect(preview()).toHaveLength(1);
-        // Contained at its own shape: never cropped.
-        expect(picture().props.style).toEqual({ width: '100%', aspectRatio: 1600 / 900, maxHeight: 340 });
-        expect(picture().props.source).toEqual({ uri: 'data:image/png;base64,AAAA' });
-        // One bordered card holds the picture and the file row with its split open pill.
+        // Contained at its own shape via native <img> + blob: URI so right-click Copy Image works natively.
+        expect(picture().props.style).toMatchObject({ width: '100%', aspectRatio: String(1600 / 900), maxHeight: 340, objectFit: 'contain' });
+        expect(picture().props.src).toBe('blob:https://yulor.local/mock-1');
+        // One bordered card holds the picture, sibling hover copy button, and the file row with its split open pill.
         const card = preview()[0].parent;
         expect(card.props.style).toMatchObject({ borderWidth: 1, borderRadius: 12, overflow: 'hidden' });
         for (const id of ['saved-file-main-f1', 'saved-file-open-f1', 'saved-file-menu-toggle-f1']) {
             expect(card.findAll((n: any) => n.type === 'Pressable' && n.props.testID === id)).toHaveLength(1);
         }
-        // No pressable sits inside another.
+        // Sibling hover copy button sits outside the preview Pressable (never nested inside another Pressable).
         expect(preview()[0].findAll((n: any) => n.type === 'Pressable')).toHaveLength(1);
+        expect(copyButton()).toHaveLength(1);
+        await act(async () => { copyButton()[0].props.onPress(); });
+        expect(env.copyImage).toHaveBeenCalledWith('data:image/png;base64,AAAA');
     });
 
     it('keeps the picture shorter inside a reply and opens the lightbox on press', async () => {
@@ -117,7 +128,7 @@ describe('SavedFileCard image preview', () => {
     it('uses a neutral shape until the picture reports its size', async () => {
         env.size = null;
         await mount({ name: 'shot.png' });
-        expect(picture().props.style.aspectRatio).toBe(16 / 9);
+        expect(picture().props.style.aspectRatio).toBe(String(16 / 9));
     });
 });
 

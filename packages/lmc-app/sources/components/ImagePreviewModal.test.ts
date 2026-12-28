@@ -3,6 +3,12 @@ import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const clipboardMocks = vi.hoisted(() => ({
+    copyImage: vi.fn(async (_uri: string) => {}),
+    showToast: vi.fn((_msg: string, _tone?: string) => {}),
+    canCopy: true,
+}));
+
 vi.mock('react-native', () => {
     const ReactLib = require('react');
     const host = (name: string) => ReactLib.forwardRef(({ children, style, ...props }: any, _ref: unknown) =>
@@ -62,6 +68,12 @@ vi.mock('@/sync/personalization', () => ({ motionDuration: () => 0 }));
 vi.mock('@/components/AnimatedOverlay', () => ({ AnimatedBlurBackdrop: 'Backdrop' }));
 vi.mock('@/components/lmc/HoverTooltip', () => ({ hideHoverTooltip: () => {}, showHoverTooltip: () => {}, updateHoverTooltipText: () => {} }));
 vi.mock('@/components/lmc/onboardingPortal', () => ({ renderOnboardingOverlayPortal: (children: React.ReactNode) => children }));
+vi.mock('@/components/lmc/Toast', () => ({ showToast: clipboardMocks.showToast }));
+vi.mock('@/utils/lmc/webImageClipboard', () => ({
+    useWebCopyableImageUri: (uri: string | null | undefined) => (uri?.startsWith('data:image/') ? 'blob:https://yulor.local/lightbox-1' : uri ?? null),
+    canCopyImageToClipboard: () => clipboardMocks.canCopy,
+    copyImageUriToClipboard: (uri: string) => clipboardMocks.copyImage(uri),
+}));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
 
 import { Modal } from '@/modal/ModalManager';
@@ -256,5 +268,28 @@ describe('ImagePreviewLayer stacking above ModalProvider', () => {
         } finally {
             (globalThis as any).window = prevWindow;
         }
+    });
+
+    it('renders a right-clickable blob img without pointerEvents:none and exposes a toolbar copy button', async () => {
+        clipboardMocks.copyImage.mockClear();
+        clipboardMocks.showToast.mockClear();
+        act(() => {
+            tree = create(React.createElement(ModalProvider, null, React.createElement(ModalProbe)));
+        });
+        act(() => {
+            openImagePreview('data:image/png;base64,AAAA', 'Chart shot');
+        });
+        const imgs = tree.root.findAll((node: any) => node.type === 'img');
+        expect(imgs).toHaveLength(1);
+        expect(imgs[0].props.src).toBe('blob:https://yulor.local/lightbox-1');
+        expect(imgs[0].props.style?.pointerEvents).toBeUndefined();
+
+        const [copyBtn] = findHost('image-preview-copy');
+        expect(copyBtn).toBeDefined();
+        await act(async () => {
+            copyBtn.props.onPress();
+        });
+        expect(clipboardMocks.copyImage).toHaveBeenCalledWith('data:image/png;base64,AAAA');
+        expect(clipboardMocks.showToast).toHaveBeenCalledWith('markdown.tableImageCopied');
     });
 });

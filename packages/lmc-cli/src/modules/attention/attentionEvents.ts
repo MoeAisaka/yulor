@@ -180,11 +180,106 @@ export function createSessionAttentionNotifier(
   });
 }
 
+export const MAX_ACTIVE_DISPATCHED_WORKER_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Returns true when a Hub session still has at least one recent bound Worker executing a dispatched task.
+ * Entries without a fresh timestamp (older than 24h) are treated as stale so a crashed/unreported worker
+ * never mutes `done` notifications indefinitely.
+ */
+export function hasActiveDispatchedWorker(metadata: unknown, nowMs = Date.now()): boolean {
+  if (!metadata || typeof metadata !== 'object') return false;
+  const orch = (metadata as { orchestration?: { role?: unknown; board?: unknown } | null }).orchestration;
+  if (!orch || orch.role !== 'hub' || !Array.isArray(orch.board)) return false;
+  return orch.board.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const rec = entry as { state?: unknown; updatedAt?: unknown; firstAt?: unknown };
+    if (rec.state !== 'dispatched') return false;
+    const ts = typeof rec.updatedAt === 'number'
+      ? rec.updatedAt
+      : typeof rec.firstAt === 'number'
+        ? rec.firstAt
+        : null;
+    if (ts === null || !Number.isFinite(ts)) return false;
+    return nowMs - ts < MAX_ACTIVE_DISPATCHED_WORKER_AGE_MS;
+  });
+}
+
+export const DEFAULT_DONE_DEBOUNCE_MS = 5_000;
+
+export interface DebouncedDoneNotifier {
+  schedule: (notifyOptions?: Parameters<typeof notifySessionTurnDone>[1]) => void;
+  cancel: () => void;
+  stop: () => void;
+}
+
+/**
+ * Delays `done` notifications by a short quiet window (default 5s) and re-checks suppression
+ * guards both when armed and when the window expires. Cancels silently if a background command
+ * callback, autonomous wakeup, worker report, queued prompt, or abort resumes the session.
+ */
+export function createDebouncedDoneNotifier(options: {
+  getClient: () => AttentionSessionSource | null | undefined;
+  shouldSuppress?: () => boolean;
+  delayMs?: number;
+  notifyDone?: typeof notifySessionTurnDone;
+  setTimer?: typeof setTimeout;
+  clearTimer?: typeof clearTimeout;
+}): DebouncedDoneNotifier {
+  const delay = Math.max(0, options.delayMs ?? DEFAULT_DONE_DEBOUNCE_MS);
+  const sendDone = options.notifyDone ?? notifySessionTurnDone;
+  const setTimer = options.setTimer ?? setTimeout;
+  const clearTimer = options.clearTimer ?? clearTimeout;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+
+  const cancel = () => {
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+  };
+
+  const isSuppressedNow = (): boolean => {
+    if (stopped) return true;
+    const client = options.getClient();
+    if (!client?.sessionId) return true;
+    const meta = client.getMetadata?.();
+    if (meta?.orchestration?.role === 'worker') return true;
+    if (meta?.dingtalkBot?.mode === 'group') return true;
+    if (hasActiveDispatchedWorker(meta)) return true;
+    if (options.shouldSuppress?.() === true) return true;
+    return false;
+  };
+
+  return {
+    schedule(notifyOptions) {
+      cancel();
+      if (isSuppressedNow()) return;
+      if (delay === 0) {
+        void sendDone(options.getClient(), notifyOptions);
+        return;
+      }
+      timer = setTimer(() => {
+        timer = null;
+        if (isSuppressedNow()) return;
+        void sendDone(options.getClient(), notifyOptions);
+      }, delay);
+      (timer as { unref?: () => void })?.unref?.();
+    },
+    cancel,
+    stop() {
+      stopped = true;
+      cancel();
+    },
+  };
+}
+
 /**
  * Notify the server that an interactive session cleanly completed a turn (`kind: 'done'`).
  * Server-side presence suppression hides Web Push while the user is actively viewing a client,
  * and DingTalk completion DM remains opt-in per member (`dingtalkSessionDone`).
- * Always skips worker sessions and group-bot sandboxes.
+ * Always skips worker sessions, group-bot sandboxes, and Hubs with actively dispatched workers.
  */
 export async function notifySessionTurnDone(
   client: AttentionSessionSource | null | undefined,
@@ -200,6 +295,7 @@ export async function notifySessionTurnDone(
   const meta = client.getMetadata?.();
   if (meta?.orchestration?.role === 'worker') return false;
   if (meta?.dingtalkBot?.mode === 'group') return false;
+  if (hasActiveDispatchedWorker(meta)) return false;
   const token = client.getAuthToken?.();
   if (!token) return false;
   const language = options?.language ?? 'zh';

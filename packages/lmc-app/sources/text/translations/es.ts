@@ -1465,6 +1465,7 @@ export const es: TranslationStructure = {
         codeCopied: "Código copiado",
         copyFailed: "Error al copiar",
         copyTable: "Copiar tabla",
+        copyImage: "Copiar imagen",
         copyTableImage: "Copiar como imagen",
         saveTableImage: "Guardar imagen",
         tableCopied: "Tabla copiada",

@@ -27,6 +27,7 @@ import {
 } from './binaryFingerprint';
 import { resolveAgyBin } from './constants';
 import { resolveDefaultAgyHomeDir } from './conversationRepair';
+import { extractAsyncWorkSettledFromSystemMessage } from './turnNotifications';
 import {
   buildAgyAcpArgs,
   isSkipPermissionsMode,
@@ -408,6 +409,7 @@ interface ActiveTurnState {
   errorWatchOffset: number;
   errorWatchSkipPartialFirstLine: boolean;
   lastReportedErrorStepIdx: number;
+  lastProcessedSystemStepIdx: number;
   emittedToolCalls: Set<string>;
   completedToolCalls: Set<string>;
   toolNames: Map<string, string>;
@@ -1242,6 +1244,7 @@ export class AgyAcpSession {
       errorWatchOffset: 0,
       errorWatchSkipPartialFirstLine: false,
       lastReportedErrorStepIdx: -1,
+      lastProcessedSystemStepIdx: -1,
       emittedToolCalls: new Set<string>(),
       completedToolCalls: new Set<string>(),
       toolNames: new Map<string, string>(),
@@ -1438,6 +1441,7 @@ export class AgyAcpSession {
         promptResult = asPlainObject(rawResult);
       } finally {
         clearTurnWatchdog?.();
+        this.pollMidTurnErrorTranscript(turn);
         this.clearTurnTimers(turn);
       }
 
@@ -3756,6 +3760,19 @@ export class AgyAcpSession {
       return;
     }
 
+    if (source === 'SYSTEM' && type === 'SYSTEM_MESSAGE') {
+      const content = typeof parsed.content === 'string' ? parsed.content : '';
+      const settled = extractAsyncWorkSettledFromSystemMessage(content);
+      if (settled.clearAll || (settled.ids && settled.ids.length > 0)) {
+        this.emit({
+          type: 'event',
+          name: 'async-work-settled',
+          payload: settled,
+        });
+      }
+      return;
+    }
+
     if (source === 'SYSTEM' && type === 'ERROR_MESSAGE') {
       const errBanner =
         (typeof parsed.content === 'string' && parsed.content.trim()) ||
@@ -3811,16 +3828,18 @@ export class AgyAcpSession {
   }
 
   private armMidTurnErrorWatcher(sessionId: string, turn: ActiveTurnState): void {
-    if (this.midTurnErrorPollMs <= 0 || this.disposed || !VALID_CONVERSATION_ID.test(sessionId)) {
+    if (this.disposed || !VALID_CONVERSATION_ID.test(sessionId)) {
       return;
     }
     const homeDir = this.agyHomeDir ?? resolveDefaultAgyHomeDir();
     const compactPath = join(homeDir, 'brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl');
     turn.errorWatchPath = compactPath;
-    turn.lastReportedErrorStepIdx =
+    const baseStepIdx =
       turn.prePromptSnap?.readOk && typeof turn.prePromptSnap.maxStepIdx === 'number'
         ? turn.prePromptSnap.maxStepIdx
         : -1;
+    turn.lastReportedErrorStepIdx = baseStepIdx;
+    turn.lastProcessedSystemStepIdx = baseStepIdx;
     turn.errorWatchSkipPartialFirstLine = false;
     try {
       const st = statSync(compactPath);
@@ -3828,6 +3847,7 @@ export class AgyAcpSession {
     } catch {
       turn.errorWatchOffset = 0;
     }
+    if (this.midTurnErrorPollMs <= 0) return;
     const timer = setInterval(() => {
       this.pollMidTurnErrorTranscript(turn);
     }, this.midTurnErrorPollMs);
@@ -3902,21 +3922,36 @@ export class AgyAcpSession {
           const line = rawLines[i].trim();
           if (!line || !line.startsWith('{')) continue;
           // Fast substring pre-filter avoids JSON.parse on normal planner/tool steps.
-          if (!line.includes('"ERROR_MESSAGE"')) continue;
+          const hasErrorMsg = line.includes('"ERROR_MESSAGE"');
+          const hasSystemMsg = line.includes('"SYSTEM_MESSAGE"');
+          if (!hasErrorMsg && !hasSystemMsg) continue;
           let parsed: unknown;
           try {
             parsed = JSON.parse(line);
           } catch {
             continue;
           }
-          if (!isPlainObject(parsed)) continue;
-          if (parsed.source !== 'SYSTEM' || parsed.type !== 'ERROR_MESSAGE') continue;
+          if (!isPlainObject(parsed) || parsed.source !== 'SYSTEM') continue;
           const stepIndex = parsed.step_index;
-          if (
-            typeof stepIndex !== 'number' ||
-            !Number.isSafeInteger(stepIndex) ||
-            stepIndex <= turn.lastReportedErrorStepIdx
-          ) {
+          if (typeof stepIndex !== 'number' || !Number.isSafeInteger(stepIndex)) continue;
+
+          if (parsed.type === 'SYSTEM_MESSAGE') {
+            if (stepIndex <= turn.lastProcessedSystemStepIdx) continue;
+            turn.lastProcessedSystemStepIdx = stepIndex;
+            const content = typeof parsed.content === 'string' ? parsed.content : '';
+            const settled = extractAsyncWorkSettledFromSystemMessage(content);
+            if (settled.clearAll || (settled.ids && settled.ids.length > 0)) {
+              this.emit({
+                type: 'event',
+                name: 'async-work-settled',
+                payload: settled,
+              });
+            }
+            continue;
+          }
+
+          if (parsed.type !== 'ERROR_MESSAGE' || this.midTurnErrorPollMs <= 0) continue;
+          if (stepIndex <= turn.lastReportedErrorStepIdx) {
             continue;
           }
           turn.lastReportedErrorStepIdx = stepIndex;

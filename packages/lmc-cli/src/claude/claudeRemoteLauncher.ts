@@ -20,7 +20,7 @@ import { RemoteModeDisplay } from "@/ui/ink/RemoteModeDisplay";
 import React from "react";
 import { claudeRemote } from "./claudeRemote";
 import { PermissionHandler } from "./utils/permissionHandler";
-import { createSessionAttentionNotifier, notifySessionTurnDone } from "@/modules/attention/attentionEvents";
+import { createDebouncedDoneNotifier, createSessionAttentionNotifier } from "@/modules/attention/attentionEvents";
 import { mergeUsageLimits } from "./utils/usageLimits";
 import { Future } from "@/utils/future";
 import { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "./sdk";
@@ -113,6 +113,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     }
 
     async function abort() {
+        doneNotifier.cancel();
         cancelLaunchBackoff();
         if (abortController && !abortController.signal.aborted) {
             abortController.abort();
@@ -149,6 +150,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
 
     // True only before input is consumed or after the SDK emits a result.
     let safeIdle = true;
+    let lastTurnWasRoutine = false;
     let pending: Awaited<ReturnType<typeof session.queue.waitForMessagesAndGetAsString>> = null;
     let backgroundTasks: BackgroundTasks = new Map();
 
@@ -200,6 +202,20 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         }
     };
     const nativeSchedules = createNativeScheduleTracker({ onChange: publishSleepState });
+    const doneNotifier = createDebouncedDoneNotifier({
+        getClient: () => session.client,
+        shouldSuppress: () => (
+            Boolean(exitReason)
+            || !safeIdle
+            || Boolean(pending)
+            || session.queue.size() > 0
+            || backgroundTasks.size > 0
+            || permissionHandler.hasPendingRequests()
+            || nativeSchedules.getSleepState() !== null
+            || lastTurnWasRoutine
+            || Boolean(session.missionRuntime?.isRunning() || session.dynamicMission?.getAttachedRuntime()?.isRunning())
+        ),
+    });
     // Clear any stale sleepState persisted by a previous crashed/restarted CLI process.
     try {
         void session.client.updateAgentState((current) => ({ ...current, sleepState: null }));
@@ -673,6 +689,8 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         // Check if mode has changed
                         if (msg) {
                             safeIdle = false;
+                            lastTurnWasRoutine = msg.isRoutineTurn === true;
+                            doneNotifier.cancel();
                             // Claude SDK enforces `default` permissionMode below before executing any mission turn.
                             await session.dynamicMission?.onTurnStart(msg.message, { permissionMode: 'default' });
                             session.onTurnStarted?.(msg.message);
@@ -793,7 +811,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                             await q.setPermissionMode(mode);
                         });
                     },
-                    onThinkingChange: session.onThinkingChange,
+                    onThinkingChange: (isThinking) => {
+                        if (isThinking) doneNotifier.cancel();
+                        session.onThinkingChange(isThinking);
+                    },
                     claudeEnvVars: session.claudeEnvVars,
                     claudeArgs: session.claudeArgs,
                     onMessage,
@@ -822,7 +843,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         await refresh.drain();
                         if (!pending && session.queue.size() === 0) {
                             if (turnClean) {
-                                void notifySessionTurnDone(session.client, {
+                                doneNotifier.schedule({
                                     data: {
                                         sessionId: session.client.sessionId,
                                         type: 'ready',
@@ -942,6 +963,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         // Clean up permission handler
         permissionHandler.reset();
         attention.stop();
+        doneNotifier.stop();
 
         // Reset Terminal
         const t0 = Date.now();

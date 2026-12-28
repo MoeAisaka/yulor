@@ -1465,6 +1465,7 @@ export const zhSG: TranslationStructure = {
         codeCopied: "代码已复制",
         copyFailed: "复制失败",
         copyTable: "复制表格",
+        copyImage: "复制图片",
         copyTableImage: "复制为图片",
         saveTableImage: "储存图片",
         tableCopied: "已复制表格",

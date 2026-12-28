@@ -1221,6 +1221,7 @@ export const en = {
         codeCopied: 'Code copied',
         copyFailed: 'Copy failed',
         copyTable: 'Copy table',
+        copyImage: 'Copy image',
         copyTableImage: 'Copy as image',
         saveTableImage: 'Save image',
         tableCopied: 'Table copied',

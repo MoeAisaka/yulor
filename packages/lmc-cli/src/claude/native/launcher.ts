@@ -1,7 +1,7 @@
 import { nativeRefresh, type BackgroundWorkChoice } from './refresh';
 import { nativeAccessPromptVisible, nativePermissionHook, nativePreToolUseAttention } from './permissions';
 import { PermissionHandler } from '../utils/permissionHandler';
-import { createSessionAttentionNotifier, notifySessionTurnDone } from '@/modules/attention/attentionEvents';
+import { createDebouncedDoneNotifier, createSessionAttentionNotifier } from '@/modules/attention/attentionEvents';
 import { watchSessionConfiguration } from '@/modules/orchestration/workerConfig';
 import { normalizeRemotePermissionMode } from '../utils/permissionMode';
 import { claudeTurnFailure } from '@/modules/orchestration/quota';
@@ -30,7 +30,8 @@ import { hashObject } from '@/utils/deterministicJson';
 import { logger } from '@/ui/logger';
 import { startNativeInteractiveProcess, type NativeHook } from './interactiveProcess';
 import { encodeNativeInput, nativeBlockingMenu, nativeBlockingMenuNotice, nativeComposerHasDraft, nativeStaleResumeChoice, sanitizeNativeText, unwrapNativePaste, NATIVE_TEXT_LIMIT, type NativeInputRequest } from './terminalRelay';
-import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
+import { LMC_OPTIONS_SYSTEM_PROMPT, type AgentSleepState } from 'lmc-wire';
+import { createNativeScheduleTracker } from '@/modules/orchestration/workerAutoArchive';
 import { isHub } from '@/modules/orchestration/hubGuard';
 import { extractTaskTargetFromPrompt } from '@/modules/orchestration/activeTaskTarget';
 import { publishEngineDiagnostic, startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
@@ -134,6 +135,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     let phase: 'starting' | 'idle' | 'busy' | 'stopping' | 'sending' | 'unconfirmed' | 'unresponsive' | 'exited' = 'starting';
     let turnStatus: 'completed' | 'failed' = 'completed';
     let cleanStopCompleted = false;
+    let lastTurnWasRoutine = false;
     let exitRefusedAt = 0;
     let exitRefusedWork: string[] = [];
     let exitPurpose: 'switch' | 'restart' | 'refresh' = 'switch';
@@ -240,6 +242,38 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         if (nativeVersion === '2.1.285') commands = [...commands, 'goal'];
     }
     const tasks = new NativeBackgroundTasks();
+    let lastPublishedSleepJson = 'null';
+    const publishSleepState = (next: AgentSleepState | null) => {
+        const serialized = JSON.stringify(next ?? null);
+        if (serialized === lastPublishedSleepJson) return;
+        lastPublishedSleepJson = serialized;
+        try {
+            void session.client.updateAgentState((current) => ({ ...current, sleepState: next ?? null }));
+        } catch {
+            // Best-effort agentState publish during shutdown
+        }
+    };
+    const nativeSchedules = createNativeScheduleTracker({ onChange: publishSleepState });
+    try {
+        void session.client.updateAgentState((current) => ({ ...current, sleepState: null }));
+    } catch {
+        // Best-effort clear on startup
+    }
+    const doneNotifier = createDebouncedDoneNotifier({
+        getClient: () => session.client,
+        shouldSuppress: () => (
+            stopped
+            || phase !== 'idle'
+            || pending.length > 0
+            || session.queue.size() > 0
+            || tasks.active
+            || permissions.hasPendingRequests()
+            || exitRefused()
+            || nativeSchedules.getSleepState() !== null
+            || lastTurnWasRoutine
+            || Boolean(session.missionRuntime?.isRunning() || session.dynamicMission?.getAttachedRuntime()?.isRunning())
+        ),
+    });
     // The SDK queue hash intentionally ignores live permission changes. A PTY
     // child has fixed startup permissions, so native boundaries must include them.
     const runtimeHash = (mode: EnhancedMode) => hashObject(nativeRuntimeMode(mode));
@@ -375,11 +409,22 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         if (hadTasks && !tasks.active) schedule();
         const content = (raw as any).message?.content;
         if (raw.type === 'assistant' && Array.isArray(content)) {
-            const parts = content
-                .filter((block: any) => block?.type === 'text' && typeof block.text === 'string')
-                .map((block: any) => block.text as string);
+            const parts: string[] = [];
+            for (const block of content) {
+                if (block?.type === 'tool_use' && typeof block.name === 'string') {
+                    nativeSchedules.observeToolCall(block.name, block.input, typeof block.id === 'string' ? block.id : undefined);
+                } else if (block?.type === 'text' && typeof block.text === 'string') {
+                    parts.push(block.text as string);
+                }
+            }
             if (parts.length > 0) {
                 lastAssistantText = parts.join('\n').slice(-8000);
+            }
+        } else if (raw.type === 'user' && Array.isArray(content)) {
+            for (const block of content) {
+                if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+                    nativeSchedules.observeToolResult(block.tool_use_id, block.content, block.is_error === true);
+                }
             }
         }
         // Bang commands skip UserPromptSubmit: their exact, fresh transcript
@@ -394,6 +439,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             if (phase === 'sending' || phase === 'unconfirmed' || phase === 'unresponsive') {
                 turnSerial++; turnIsHub = isHub(session.client.getMetadata());
                 interruptRevision = null; turnStatus = 'completed'; cleanStopCompleted = false;
+                doneNotifier.cancel();
                 phase = 'busy'; session.onThinkingChange(true); progress.setBusy(true);
             }
             // A delayed scanner receipt must not undo an already observed Stop.
@@ -460,6 +506,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         await exitGuard.leave(choice);
     };
     function schedule() {
+        if (phase !== 'idle' || session.queue.size() > 0 || pending.length > 0) doneNotifier.cancel();
         if (timer) clearTimeout(timer);
         if (!stopped) timer = setTimeout(() => { void pump().catch(error => warn(String(error))); }, 180);
     }
@@ -506,8 +553,9 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 settleHookAttention(); attention.settleAll();
                 if (finishedStatus === 'completed') {
                     session.onTurnCompleted?.(finalReply);
+                    nativeSchedules.refresh();
                     if (shouldNotifyDone && !isWorkerSession() && session.queue.size() === 0) {
-                        void notifySessionTurnDone(session.client, {
+                        doneNotifier.schedule({
                             data: {
                                 sessionId: session.client.sessionId,
                                 type: 'ready',
@@ -740,6 +788,8 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 parts.push(part); chars = nextChars;
             }
             const text = pending.map(item => item.message).join('\n\n');
+            lastTurnWasRoutine = pending.some(item => item.coalesceKey?.startsWith('routine:') === true);
+            doneNotifier.cancel();
             const message = parts.join('\n\n');
             const prepared = await session.prepareGoalMessage?.({ message, mode, goalText: text }, commands);
             pendingText = sanitizeNativeText(typeof prepared?.message === 'string' ? prepared.message : message);
@@ -885,6 +935,8 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                     interruptRevision = null;
                     turnStatus = 'completed';
                     cleanStopCompleted = false;
+                    if (pending.length === 0) lastTurnWasRoutine = false;
+                    doneNotifier.cancel();
                     // Fresh interactive sessions may sit at the composer for
                     // hours before a transcript exists. Start watching on the
                     // first real submission, not SessionStart's 60s timeout.
@@ -947,6 +999,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         const interrupt = async () => {
             if (phase === 'sending' || guidance?.writing) throw new Error('原生消息正在交付');
             settleHookAttention();
+            doneNotifier.cancel();
             if (phase === 'busy' && !interruptPending()) {
                 cleanStopCompleted = false;
                 process!.write(encodeNativeInput({ type: 'key', key: 'escape' }));
@@ -1086,7 +1139,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         return 'switch';
     } finally {
         stopped = true; exitGuard.exited(-1); stopWatchingConfiguration(); permissions.reset();
-        pendingHookAttention.clear(); attention.stop();
+        pendingHookAttention.clear(); attention.stop(); doneNotifier.stop(); nativeSchedules.dispose();
         while (spilledPromptPaths.length) {
             const spillPath = spilledPromptPaths.pop();
             if (spillPath) { try { unlinkSync(spillPath); } catch { /* best-effort cleanup */ } }

@@ -8,6 +8,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BaseModal } from '@/modal/components/BaseModal';
 import { renderOnboardingOverlayPortal } from '@/components/lmc/onboardingPortal';
+import { showToast } from '@/components/lmc/Toast';
+import { canCopyImageToClipboard, copyImageUriToClipboard, useWebCopyableImageUri } from '@/utils/lmc/webImageClipboard';
 import { Text } from './StyledText';
 import { t } from '@/text';
 
@@ -99,6 +101,29 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
     const [size, setSize] = React.useState({ width: 1, height: 1 });
     const [pose, setPose] = React.useState(initialPose);
     const [isWebDragging, setIsWebDragging] = React.useState(false);
+    const displayUri = useWebCopyableImageUri(uri);
+    const showCopyButton = Platform.OS === 'web' && canCopyImageToClipboard();
+    const [copied, setCopied] = React.useState(false);
+    const copyResetRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    React.useEffect(() => () => {
+        if (copyResetRef.current) clearTimeout(copyResetRef.current);
+    }, []);
+    React.useEffect(() => {
+        setCopied(false);
+    }, [uri]);
+    const handleCopyImage = React.useCallback(() => {
+        void copyImageUriToClipboard(uri).then(
+            () => {
+                setCopied(true);
+                showToast(t('markdown.tableImageCopied'));
+                if (copyResetRef.current) clearTimeout(copyResetRef.current);
+                copyResetRef.current = setTimeout(() => setCopied(false), 1800);
+            },
+            () => {
+                showToast(t('markdown.copyFailed'), 'error');
+            },
+        );
+    }, [uri]);
     const current = React.useRef(initialPose);
     const panOrigin = React.useRef(initialPose);
     const pinchOrigin = React.useRef(1);
@@ -301,7 +326,7 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
         >
             {Platform.OS === 'web' ? (
                 <img
-                    src={uri}
+                    src={displayUri ?? uri}
                     alt={label}
                     referrerPolicy="no-referrer"
                     draggable={false}
@@ -310,7 +335,6 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
                         height: imageHeight,
                         objectFit: 'contain',
                         transform: `translate(${pose.x}px, ${pose.y}px) scale(${pose.scale})`,
-                        pointerEvents: 'none',
                         userSelect: 'none',
                         WebkitUserDrag: 'none',
                     } as React.CSSProperties}
@@ -331,6 +355,18 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
           <GestureHandlerRootView style={{ flex: 1 }}>
             <View style={styles.toolbar}>
                 <Text numberOfLines={1} style={styles.title}>{label}</Text>
+                {showCopyButton ? (
+                    <Pressable
+                        testID="image-preview-copy"
+                        accessibilityRole="button"
+                        accessibilityLabel={copied ? t('markdown.tableImageCopied') : t('markdown.copyImage')}
+                        onPress={handleCopyImage}
+                        style={({ pressed }) => [styles.copyAction, pressed && { opacity: 0.72 }]}
+                    >
+                        <Ionicons name={copied ? 'checkmark-outline' : 'copy-outline'} size={16} color="white" />
+                        <Text style={styles.copyActionText}>{copied ? t('markdown.tableImageCopied') : t('markdown.copyImage')}</Text>
+                    </Pressable>
+                ) : null}
                 <Pressable testID="image-preview-close" accessibilityRole="button" accessibilityLabel={t('lmc.common.close')} onPress={onClose} style={[{ borderRadius: 12 }, styles.button]}>
                     <Ionicons name="close" size={24} color="white" />
                 </Pressable>
@@ -393,8 +429,21 @@ const styles = StyleSheet.create({
             default: {},
         }),
     },
-    toolbar: { height: 50, flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 4 },
+    toolbar: { height: 50, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 16, paddingRight: 4 },
     title: { color: 'white', flex: 1, fontSize: 14 },
+    copyAction: {
+        height: 32,
+        paddingHorizontal: 10,
+        borderRadius: 999,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        backgroundColor: 'rgba(255, 255, 255, 0.12)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.18)',
+        ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : {}),
+    },
+    copyActionText: { color: 'white', fontSize: 12, fontWeight: '500' },
     button: { minWidth: 44, height: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
     frame: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
     controls: { height: 50, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 },

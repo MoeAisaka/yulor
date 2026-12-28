@@ -886,10 +886,17 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
   }
   const agyTaskMeter = createTaskMeter();
+  let lastTurnWasRoutine = false;
   const turnNotifications = createAgyTurnNotificationCoordinator({
     getSession: () => session,
     isGroupBot: () => marketplaceBundle?.groupSafeOnly === true,
     hasQueuedMessages: () => messageQueue.size() > 0,
+    hasActiveScheduledTask: () => nativeSchedules.getSleepState() !== null,
+    isMissionRunning: () => Boolean(
+      liveMissionRuntime?.isRunning()
+      || dynamicMission?.getAttachedRuntime()?.isRunning(),
+    ),
+    isRoutineTurn: () => lastTurnWasRoutine,
   });
   let lastTurnAssistantText = '';
   let workerFailures: ReturnType<typeof createWorkerFailureReporter> | null = null;
@@ -901,10 +908,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
     if (msg.type === 'tool-call') {
       nativeSchedules.observeToolCall(msg.toolName, msg.args, msg.callId);
-      turnNotifications.observeToolCall(msg.toolName, msg.callId);
+      turnNotifications.observeToolCall(msg.toolName, msg.callId, msg.args);
     }
     if (msg.type === 'tool-result') {
       nativeSchedules.observeToolResult(msg.callId, msg.result);
+      turnNotifications.observeToolResult(msg.callId, msg.result);
     }
 
     if (msg.type === 'token-count' && msg.scope === 'step' && typeof msg.usageKey === 'string') {
@@ -989,6 +997,14 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
     if (msg.type === 'event' && msg.name === 'acp-process-exit') {
       nativeSchedules.clear();
+      turnNotifications.onAsyncWorkSettled({ clearAll: true });
+      return;
+    }
+    if (msg.type === 'event' && msg.name === 'async-work-settled') {
+      const payload = (msg.payload && typeof msg.payload === 'object')
+        ? (msg.payload as { ids?: string[]; clearAll?: boolean })
+        : {};
+      turnNotifications.onAsyncWorkSettled(payload);
       return;
     }
     if (msg.type === 'event' && msg.name === 'acp-available-commands') {
@@ -1055,6 +1071,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         hadUserInteraction = true;
         clearIdleAcpHibernateTimer();
         nativeSchedules.onAutonomousWakeup();
+        lastTurnWasRoutine = false;
         turnNotifications.onTurnStarted();
         lastTurnAssistantText = '';
         autonomousTurnActive = true;
@@ -1090,8 +1107,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (endStatus === 'completed') {
           void unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
         }
-        turnNotifications.onTurnSettled(endStatus);
         nativeSchedules.refresh();
+        turnNotifications.onTurnSettled(endStatus);
         session.sendSessionEvent({ type: 'ready' });
         notifyAutonomousTurnSettled();
         void refresh.drain();
@@ -1594,6 +1611,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           allowPromptNotice: !isSlashCommand,
         });
         const isRoutineTurn = batch.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, batch.message));
+        lastTurnWasRoutine = isRoutineTurn;
         const missionTurnStartedAt = Date.now();
         // Run independent pre-turn checks concurrently to trim per-turn TTFT overhead.
         const [catalogDeltaNotice, peerAwarenessNotice] = await Promise.all([
@@ -1654,7 +1672,6 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));
         await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
-        turnNotifications.onTurnSettled('completed');
         if (liveMissionRuntime) {
           await liveMissionRuntime.onTurnCompleted({
             lastAssistantText: lastTurnAssistantText,
@@ -1666,6 +1683,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
             deltaActiveWallMs: Math.max(0, Date.now() - missionTurnStartedAt),
           });
         }
+        nativeSchedules.refresh();
+        turnNotifications.onTurnSettled('completed');
       } catch (error) {
         if (isAgyTurnCancelledError(error)) {
           log('Turn cancelled');

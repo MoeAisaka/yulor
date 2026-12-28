@@ -1465,6 +1465,7 @@ export const ja: TranslationStructure = {
         codeCopied: "コードをコピーしました",
         copyFailed: "コピーに失敗しました",
         copyTable: "表をコピー",
+        copyImage: "画像をコピー",
         copyTableImage: "画像としてコピー",
         saveTableImage: "画像を保存",
         tableCopied: "表をコピーしました",

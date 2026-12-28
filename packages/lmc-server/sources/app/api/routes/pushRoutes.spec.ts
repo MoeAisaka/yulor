@@ -10,11 +10,18 @@ const {
     resetState
 } = vi.hoisted(() => {
     const state = {
-        sessions: [] as Array<{ id: string; accountId: string }>,
+        sessions: [] as Array<{
+            id: string;
+            accountId: string;
+            metadata?: string | null;
+            agentState?: string | null;
+            dataEncryptionKey?: Uint8Array | null;
+        }>,
         tokens: [] as Array<{ id: string; token: string }>,
         // Sockets the presence check sees, as socket.data shapes.
         sockets: [] as Array<{ data: Record<string, unknown> }>,
         sent: [] as Array<{ to: string; title?: string }>,
+        ephemerals: [] as Array<unknown>,
         ticketOverride: null as null | Array<{ status: 'ok' | 'error'; message?: string; details?: { error?: string } }>,
         presenceError: null as string | null,
     };
@@ -24,6 +31,7 @@ const {
         state.tokens = [];
         state.sockets = [];
         state.sent = [];
+        state.ephemerals = [];
         state.ticketOverride = null;
         state.presenceError = null;
     };
@@ -65,7 +73,7 @@ function stubIo() {
             if (state.presenceError) throw new Error(state.presenceError);
             return state.sockets;
         },
-        emit: () => undefined
+        emit: (_event: string, payload: unknown) => { state.ephemerals.push(payload); }
     };
     return { in: () => room, to: () => room, except: () => room } as any;
 }
@@ -84,12 +92,12 @@ async function buildApp(): Promise<Fastify> {
     return typed;
 }
 
-async function postPushEvent(app: Fastify, sessionId = SESSION) {
+async function postPushEvent(app: Fastify, sessionId = SESSION, kind: 'done' | 'permission' | 'question' = 'done') {
     return app.inject({
         method: 'POST',
         url: `/v1/sessions/${sessionId}/push-event`,
         headers: { authorization: 'Bearer t' },
-        payload: { kind: 'done', title: 'It is ready!', body: 'session title' }
+        payload: { kind, title: 'It is ready!', body: 'session title' }
     });
 }
 
@@ -173,5 +181,62 @@ describe('POST /v1/sessions/:sessionId/push-event', () => {
         const res = await postPushEvent(app, 'someone-elses-session');
         expect(res.statusCode).toBe(404);
         expect(state.sent).toHaveLength(0);
+    });
+
+    it('suppresses done when Hub still has a recent dispatched worker, allows stale (>24h) rows, and keeps permission/question alerts', async () => {
+        state.sessions[0].metadata = JSON.stringify({
+            orchestration: {
+                role: 'hub',
+                board: [{ id: 'cr-1', state: 'dispatched', updatedAt: Date.now() - 10_000 }],
+            },
+        });
+        const doneRes = await postPushEvent(app, SESSION, 'done');
+        expect(doneRes.statusCode).toBe(200);
+        expect(doneRes.json()).toMatchObject({ success: true, result: 'suppressed', reason: 'session_still_working' });
+        expect(state.sent).toHaveLength(0);
+        expect(state.ephemerals).toHaveLength(0);
+
+        const qRes = await postPushEvent(app, SESSION, 'question');
+        expect(qRes.statusCode).toBe(200);
+        expect(qRes.json()).toMatchObject({ success: true, result: 'sent' });
+        expect(state.sent).toHaveLength(1);
+
+        // Stale dispatched entry (>24h old) must not suppress done permanently
+        state.sent.length = 0;
+        state.sessions[0].metadata = JSON.stringify({
+            orchestration: {
+                role: 'hub',
+                board: [{ id: 'cr-old', state: 'dispatched', updatedAt: Date.now() - 25 * 3600_000 }],
+            },
+        });
+        const staleRes = await postPushEvent(app, SESSION, 'done');
+        expect(staleRes.statusCode).toBe(200);
+        expect(staleRes.json()).toMatchObject({ success: true, result: 'sent' });
+        expect(state.sent).toHaveLength(1);
+    });
+
+    it('suppresses done when sleepState is active, and allows done once expired or completed', async () => {
+        state.sessions[0].agentState = JSON.stringify({
+            sleepState: { kind: 'timer', startedAt: Date.now() - 1000, wakeAt: Date.now() + 60_000 },
+        });
+        const activeTimerRes = await postPushEvent(app, SESSION, 'done');
+        expect(activeTimerRes.json()).toMatchObject({ success: true, result: 'suppressed', reason: 'session_still_working' });
+        expect(state.sent).toHaveLength(0);
+
+        // Indefinite cron (wakeAt: null) also suppresses done
+        state.sessions[0].agentState = JSON.stringify({
+            sleepState: { kind: 'cron', startedAt: Date.now() - 1000, wakeAt: null, cronExpression: '*/5 * * * *' },
+        });
+        const cronRes = await postPushEvent(app, SESSION, 'done');
+        expect(cronRes.json()).toMatchObject({ success: true, result: 'suppressed', reason: 'session_still_working' });
+        expect(state.sent).toHaveLength(0);
+
+        // Expired past 10s grace -> allows done
+        state.sessions[0].agentState = JSON.stringify({
+            sleepState: { kind: 'timer', startedAt: Date.now() - 60_000, wakeAt: Date.now() - 20_000 },
+        });
+        const expiredRes = await postPushEvent(app, SESSION, 'done');
+        expect(expiredRes.json()).toMatchObject({ success: true, result: 'sent' });
+        expect(state.sent).toHaveLength(1);
     });
 });

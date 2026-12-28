@@ -30,7 +30,7 @@ import { ApiClient } from '@/api/api';
 import { CodexAppServerClient } from './codexAppServerClient';
 import type { ReasoningEffort } from './codexAppServerTypes';
 import { CodexPermissionHandler } from './utils/permissionHandler';
-import { createSessionAttentionNotifier, notifySessionTurnDone } from '@/modules/attention/attentionEvents';
+import { createDebouncedDoneNotifier, createSessionAttentionNotifier } from '@/modules/attention/attentionEvents';
 import { ReasoningProcessor } from './utils/reasoningProcessor';
 import { DiffProcessor } from './utils/diffProcessor';
 import { randomUUID } from 'node:crypto';
@@ -612,6 +612,7 @@ export async function runCodex(opts: {
         };
         const intent = readMessageIntent(message.meta);
         const queueKey = message.localKey;
+        doneNotifier.cancel();
         const turnRunning = activeTurnModeHash !== null || thinking || client.turnId !== null;
         if (intent === 'interrupt') {
             // Goes next: head of the queue, and the running turn is stopped.
@@ -719,10 +720,24 @@ export async function runCodex(opts: {
     }, 2000);
 
     let lastTurnFailed = false;
+    let lastTurnWasRoutine = false;
+    const doneNotifier = createDebouncedDoneNotifier({
+        getClient: () => session,
+        shouldSuppress: () => (
+            shouldExit
+            || thinking
+            || Boolean(client?.turnId)
+            || activeTurnModeHash !== null
+            || messageQueue.size() > 0
+            || codexActiveSubagents.size > 0
+            || lastTurnWasRoutine
+            || Boolean(liveMissionRuntime?.isRunning() || dynamicMission?.getAttachedRuntime()?.isRunning())
+        ),
+    });
     const sendReady = (opts?: { notifyDone?: boolean }) => {
         session.sendSessionEvent({ type: 'ready' });
         if (opts?.notifyDone === true) {
-            void notifySessionTurnDone(session, {
+            doneNotifier.schedule({
                 isGroupBot: marketplaceBundle?.groupSafeOnly === true,
                 data: {
                     sessionId: session.sessionId,
@@ -846,6 +861,7 @@ export async function runCodex(opts: {
      * happening but keeps the session alive for new prompts.
      */
     async function handleAbort() {
+        doneNotifier.cancel();
         if (abortInProgress) {
             await abortInProgress;
             return;
@@ -2344,6 +2360,8 @@ export async function runCodex(opts: {
                 }
                 const isSlashCommand = message.message.trimStart().startsWith('/');
                 const isRoutineTurn = message.isRoutineTurn === true || Boolean(deriveRoutineCoalesceKey(undefined, message.message));
+                lastTurnWasRoutine = isRoutineTurn;
+                doneNotifier.cancel();
                 const includeAppendSystemPrompt = Boolean(
                     !isSlashCommand && !isRoutineTurn && message.mode.appendSystemPrompt && !appendSystemPromptInjected,
                 );
@@ -2493,6 +2511,7 @@ export async function runCodex(opts: {
     } finally {
         // Clean up resources when main loop exits
         attention.stop();
+        doneNotifier.stop();
         progress.stop();
         client.setActivityHandler(null);
         resolveClientReady(false);

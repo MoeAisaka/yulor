@@ -49,6 +49,7 @@ import { inferQuestionOptions } from './inferQuestionOptions';
 import { useMarkdownImage } from '@/hooks/useMarkdownImage';
 import { openImagePreview } from '../ImagePreviewModal';
 import { parseMarkdownImageSource } from '@/utils/markdownImage';
+import { canCopyImageToClipboard, copyImageUriToClipboard, useWebCopyableImageUri } from '@/utils/lmc/webImageClipboard';
 import { canCopyImage, copyTable, copyTableImage, renderTableImage, saveTableImage } from './tableCopy';
 import { splitQuoteMetaCaption, type CopyAction, type QuoteSource } from './quoteCopy';
 import { useQuoteActions } from './useQuoteActions';
@@ -886,8 +887,31 @@ function RenderImageBlock(props: RenderImageBlockProps) {
 function RenderMarkdownImage(props: RenderImageBlockProps) {
     const accessibleLabel = props.alt || 'Markdown image';
     const image = useMarkdownImage(props.url, props.sessionId);
+    const displayUri = useWebCopyableImageUri(image.uri);
     const savedId = React.useMemo(() => currentSavedFileId(props.url), [props.url]);
     const isWebReady = Platform.OS === 'web' && Boolean(image.uri) && image.status === 'ready';
+    const showCopyOverlay = isWebReady && canCopyImageToClipboard();
+    const [copied, setCopied] = React.useState(false);
+    const copyResetRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    React.useEffect(() => () => {
+        if (copyResetRef.current) clearTimeout(copyResetRef.current);
+    }, []);
+
+    const handleCopyImage = React.useCallback(() => {
+        if (!image.uri) return;
+        void copyImageUriToClipboard(image.uri).then(
+            () => {
+                setCopied(true);
+                showToast(t('markdown.tableImageCopied'));
+                if (copyResetRef.current) clearTimeout(copyResetRef.current);
+                copyResetRef.current = setTimeout(() => setCopied(false), 1800);
+            },
+            () => {
+                showToast(t('markdown.copyFailed'), 'error');
+            },
+        );
+    }, [image.uri]);
 
     // Link-promoted previews are progressive enhancements:
     // - Inside list items (`compact`), the clickable link is already rendered above, so omit
@@ -910,15 +934,19 @@ function RenderMarkdownImage(props: RenderImageBlockProps) {
 
     return (
         <View style={[style.imageBlock, props.compact && style.imageBlockCompact, props.first && style.first, props.last && style.last]}>
-            <View style={[style.image, isWebReady && style.imageWebReady, props.compact && !isWebReady && style.imageCompactPlaceholder]}>
+            <View
+                {...(showCopyOverlay ? { dataSet: { yulorActionHost: 'true' } } : {})}
+                style={[style.image, isWebReady && style.imageWebReady, props.compact && !isWebReady && style.imageCompactPlaceholder]}
+            >
                 {image.uri && <Pressable accessibilityRole="button" accessibilityLabel={accessibleLabel}
                     onPress={() => openImagePreview(image.uri!, accessibleLabel)}
                     style={isWebReady ? { borderRadius: 12, maxWidth: '100%' } : { borderRadius: 12, width: '100%', height: '100%' }}>
                     {Platform.OS === 'web' ? (
-                        // Native <img> avoids RNW <Image>'s duplicate CSS background-image + <img>
-                        // data-URI copy and preserves natural aspect ratio without letterboxing.
+                        // Native <img> with a ref-counted blob: URL avoids RNW <Image>'s duplicate
+                        // CSS background-image copy and lets right-click "Copy image" paste cleanly
+                        // into desktop chat apps instead of saving a raw data-URI .txt file.
                         <img
-                            src={image.uri}
+                            src={displayUri ?? image.uri}
                             alt={accessibleLabel}
                             loading="lazy"
                             decoding="async"
@@ -944,6 +972,23 @@ function RenderMarkdownImage(props: RenderImageBlockProps) {
                         />
                     )}
                 </Pressable>}
+                {showCopyOverlay && (
+                    <View
+                        {...{ dataSet: { yulorActionReveal: 'true', imageExportIgnore: 'true', lmcCopyIgnore: 'true' } }}
+                        style={style.imageCopyOverlay}
+                    >
+                        <Pressable
+                            testID="markdown-image-copy"
+                            accessibilityRole="button"
+                            accessibilityLabel={copied ? t('markdown.tableImageCopied') : t('markdown.copyImage')}
+                            onPress={handleCopyImage}
+                            style={({ pressed }) => [style.imageCopyButton, pressed && style.imageCopyButtonPressed]}
+                        >
+                            <Ionicons name={copied ? 'checkmark-outline' : 'copy-outline'} size={13} color="#ffffff" />
+                            <Text style={style.imageCopyButtonText}>{copied ? t('markdown.tableImageCopied') : t('markdown.copyImage')}</Text>
+                        </Pressable>
+                    </View>
+                )}
                 {image.status === 'loading' && <ActivityIndicator accessibilityLabel={t('common.loading')} />}
                 {image.status === 'failed' && <Pressable accessibilityRole="button" onPress={image.retry} style={{ borderRadius: 8, padding: 12 }}>
                     <Text style={style.imageCaption}>{t('common.retry')}</Text>
@@ -1756,6 +1801,7 @@ const style = StyleSheet.create((theme) => ({
         marginVertical: 6,
     },
     image: {
+        position: 'relative',
         width: '100%',
         minHeight: 160,
         height: 240,
@@ -1766,6 +1812,33 @@ const style = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
         overflow: 'hidden',
+    },
+    imageCopyOverlay: {
+        position: 'absolute',
+        top: 8,
+        right: 8,
+        zIndex: 2,
+    },
+    imageCopyButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+        paddingHorizontal: 9,
+        paddingVertical: 5,
+        borderRadius: 999,
+        backgroundColor: 'rgba(17, 24, 39, 0.74)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
+        ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', cursor: 'pointer' } as any) : {}),
+    },
+    imageCopyButtonPressed: {
+        opacity: 0.78,
+    },
+    imageCopyButtonText: {
+        ...Typography.default('semiBold'),
+        color: '#ffffff',
+        fontSize: 12,
+        lineHeight: 16,
     },
     imageCompactPlaceholder: {
         minHeight: 120,

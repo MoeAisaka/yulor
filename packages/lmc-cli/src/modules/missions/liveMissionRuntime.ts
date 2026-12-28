@@ -95,6 +95,8 @@ export interface LiveMissionRuntime {
     }) => Promise<{ handoffCreated: boolean }>;
     /** Called when a turn fails with an error: feeds 3-same-error circuit breaker and handles interrupted Red-Gate grants. */
     onTurnError: (errorText: string) => Promise<{ circuitBroken: boolean }>;
+    /** True while the bound mission is actively running (not paused, completed, cancelled, or fenced). */
+    isRunning: () => boolean;
     /** Stops background lease renewal timer cleanly on session exit. */
     dispose: () => void;
 }
@@ -659,6 +661,7 @@ export async function attachLiveMissionRuntime(
         authorizeToolCall,
         onTurnCompleted,
         onTurnError,
+        isRunning: () => !permanentlyFenced && !temporarilySuspended && currentMission.status === 'running',
         dispose: () => {
             clearInterval(renewTimer);
         },

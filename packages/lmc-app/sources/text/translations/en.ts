@@ -1189,6 +1189,7 @@ export const en: TranslationStructure = {
         codeCopied: 'Code copied',
         copyFailed: 'Failed to copy',
         copyTable: 'Copy table',
+        copyImage: 'Copy image',
         copyTableImage: 'Copy as image',
         saveTableImage: 'Save image',
         tableCopied: 'Table copied',

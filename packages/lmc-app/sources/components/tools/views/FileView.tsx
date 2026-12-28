@@ -28,6 +28,7 @@ import { fileSize } from '@/utils/fileSize';
 import { encodeBase64 } from '@/encryption/base64';
 import { deliverResourceFile } from '@/utils/deliverResourceFile';
 import { showToast } from '@/components/lmc/Toast';
+import { useWebCopyableImageUri } from '@/utils/lmc/webImageClipboard';
 import { t } from '@/text';
 import type { ToolCallMessage } from '@/sync/typesMessage';
 
@@ -169,6 +170,7 @@ const ImageFileView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
     const { name, image, ref } = parsed.data;
 
     const { uri, loading, error, placeholder } = useAttachmentPicture(sessionId, ref, image?.thumbhash);
+    const displayUri = useWebCopyableImageUri(uri);
 
     // Pick display dimensions. Real w/h drives the aspect ratio when present,
     // but a missing image{} block (older messages, iOS picker that didn't
@@ -191,13 +193,24 @@ const ImageFileView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
             <Pressable accessibilityRole="button" accessibilityLabel={name} disabled={!uri}
                 onPress={() => { if (uri) openImagePreview(uri, name); }}
                 style={[styles.inlineWrapper, { borderColor: theme.colors.divider, backgroundColor: theme.colors.surface }]}>
-                <Image
-                    source={uri ? { uri } : undefined}
-                    placeholder={placeholder}
-                    style={[{ width: displayW, height: displayH }, styles.inlineImage]}
-                    contentFit="cover"
-                    transition={150}
-                />
+                {Platform.OS === 'web' && displayUri ? (
+                    <img
+                        src={displayUri}
+                        alt={name}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        style={{ width: displayW, height: displayH, objectFit: 'cover', display: 'block' }}
+                    />
+                ) : (
+                    <Image
+                        source={uri ? { uri } : undefined}
+                        placeholder={placeholder}
+                        style={[{ width: displayW, height: displayH }, styles.inlineImage]}
+                        contentFit="cover"
+                        transition={150}
+                    />
+                )}
                 {!uri && !placeholder && (
                     <View style={styles.placeholderCenter} pointerEvents="none">
                         {loading ? (
@@ -231,6 +244,7 @@ type BubbleFile = z.infer<typeof fileInputSchema> & { id: string };
 function BubblePicture({ sessionId, file, width, height }: { sessionId: string; file: BubbleFile; width: number; height: number }) {
     const { theme } = useUnistyles();
     const { uri, loading, error, placeholder } = useAttachmentPicture(sessionId, file.ref, file.image?.thumbhash);
+    const displayUri = useWebCopyableImageUri(uri);
     return (
         <Pressable
             testID={`bubble-image-${file.id}`}
@@ -240,7 +254,18 @@ function BubblePicture({ sessionId, file, width, height }: { sessionId: string; 
             onPress={() => { if (uri) openImagePreview(uri, file.name); }}
             style={[styles.bubblePicture, { width, height }]}
         >
-            <Image source={uri ? { uri } : undefined} placeholder={placeholder} style={{ width: '100%', height: '100%' }} contentFit="cover" transition={150} />
+            {Platform.OS === 'web' && displayUri ? (
+                <img
+                    src={displayUri}
+                    alt={file.name}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                />
+            ) : (
+                <Image source={uri ? { uri } : undefined} placeholder={placeholder} style={{ width: '100%', height: '100%' }} contentFit="cover" transition={150} />
+            )}
             {!uri && !placeholder && !error ? (
                 <View style={styles.placeholderCenter} pointerEvents="none">
                     {loading ? <ActivityIndicator size="small" color={theme.colors.textSecondary} /> : <FileIcon fileName={file.name} size={24} />}

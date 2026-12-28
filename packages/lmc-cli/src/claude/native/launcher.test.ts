@@ -1013,27 +1013,39 @@ describe('native LMC lifecycle', () => {
         await vi.advanceTimersByTimeAsync(6000);
         expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
     });
-    it('sends a done push only after a clean Stop with idle queue, and never after StopFailure or Escape interrupt', async () => {
+    it('sends a done push only after a clean Stop with idle queue (5s debounced), and never after StopFailure or Escape interrupt', async () => {
         const f = await setup();
         f.hook('SessionStart');
         f.hook('UserPromptSubmit');
         f.screen(false);
         f.hook('Stop');
         f.screen(true);
+        // Not emitted immediately (5s debounce prevents premature done alerts)
         await vi.advanceTimersByTimeAsync(500);
+        expect(postSessionPushEvent).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(5000);
         expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
         expect(postSessionPushEvent).toHaveBeenLastCalledWith(expect.objectContaining({
             sessionId: 'lmc-same',
             payload: expect.objectContaining({ kind: 'done', title: 'Native Session' }),
         }));
 
-        // StopFailure must never send done.
+        // Resuming a new turn within the 5s window cancels the pending done push.
         vi.mocked(postSessionPushEvent).mockClear();
         f.hook('UserPromptSubmit');
         f.screen(false);
+        f.hook('Stop');
+        f.screen(true);
+        await vi.advanceTimersByTimeAsync(2000);
+        f.hook('UserPromptSubmit');
+        f.screen(false);
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+        // StopFailure must never send done.
         f.hook('StopFailure');
         f.screen(true);
-        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(6000);
         expect(postSessionPushEvent).not.toHaveBeenCalled();
 
         // User Escape interrupt returning to idle composer must never send done.
@@ -1041,8 +1053,39 @@ describe('native LMC lifecycle', () => {
         f.screen(false);
         await f.handlers.get('abort')!({});
         f.screen(true);
-        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(6000);
         expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+        // Active ScheduleWakeup publishes sleepState and suppresses done until cleared.
+        vi.mocked(postSessionPushEvent).mockClear();
+        f.hook('UserPromptSubmit');
+        f.screen(false);
+        fixture.scanner.onMessage({
+            type: 'assistant',
+            message: {
+                content: [{ type: 'tool_use', id: 'sw-1', name: 'ScheduleWakeup', input: { delaySeconds: 120, reason: 'check CI build' } }],
+            },
+        });
+        expect(f.state().sleepState).toMatchObject({ kind: 'wakeup', label: 'check CI build' });
+        f.hook('Stop');
+        f.screen(true);
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+        // Clearing ScheduleWakeup restores sleepState=null and allows done on the next clean Stop.
+        f.hook('UserPromptSubmit');
+        f.screen(false);
+        fixture.scanner.onMessage({
+            type: 'assistant',
+            message: {
+                content: [{ type: 'tool_use', id: 'sw-2', name: 'ScheduleWakeup', input: { stop: true } }],
+            },
+        });
+        expect(f.state().sleepState).toBeNull();
+        f.hook('Stop');
+        f.screen(true);
+        await vi.advanceTimersByTimeAsync(5500);
+        expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
     });
     it('keeps yulor-desktop and lmc-computer MCP tools available and only injects desktop guidance when granted', async () => {
         await setup(false, {

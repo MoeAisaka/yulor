@@ -1465,6 +1465,7 @@ export const ru: TranslationStructure = {
         codeCopied: "Код скопирован",
         copyFailed: "Ошибка копирования",
         copyTable: "Копировать таблицу",
+        copyImage: "Копировать изображение",
         copyTableImage: "Копировать как картинку",
         saveTableImage: "Сохранить картинку",
         tableCopied: "Таблица скопирована",

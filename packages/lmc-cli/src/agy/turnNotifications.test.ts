@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
-import { createAgyTurnNotificationCoordinator } from './turnNotifications';
+import {
+  createAgyTurnNotificationCoordinator,
+  extractAsyncWorkSettledFromSystemMessage,
+} from './turnNotifications';
 
 vi.mock('@/modules/yulor/pushEvent', () => ({
   postSessionPushEvent: vi.fn(async () => ({ success: true })),
@@ -70,7 +73,8 @@ describe('createAgyTurnNotificationCoordinator', () => {
     coord.stop();
   });
 
-  it('emits done on ordinary completed turn with an idle queue, and skips when follow-up is queued', async () => {
+  it('emits done after 5s quiet debounce on ordinary completed turn with an idle queue, and skips when follow-up is queued', async () => {
+    vi.useFakeTimers();
     let queued = true;
     const coord = createAgyTurnNotificationCoordinator({
       getSession: () => makeSession(),
@@ -80,11 +84,15 @@ describe('createAgyTurnNotificationCoordinator', () => {
 
     coord.onTurnStarted();
     coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(6000);
     expect(postSessionPushEvent).not.toHaveBeenCalled();
 
     queued = false;
     coord.onTurnStarted();
     coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
     expect(postSessionPushEvent).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'agy-sess-1',
@@ -143,11 +151,12 @@ describe('createAgyTurnNotificationCoordinator', () => {
       hasQueuedMessages: () => false,
     });
 
-    // Later non-question tool clears stale question flag -> emits done instead of question.
+    // Later non-question tool clears stale question flag -> emits done after 5s instead of question.
     coord.onTurnStarted();
     coord.observeToolCall('ask_question', 'q-early');
     coord.observeToolCall('read_file', 'rf-1');
     coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(5000);
     expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
     expect(postSessionPushEvent).toHaveBeenLastCalledWith(expect.objectContaining({
       payload: expect.objectContaining({ kind: 'done' }),
@@ -171,5 +180,130 @@ describe('createAgyTurnNotificationCoordinator', () => {
     coord.stop();
     await vi.advanceTimersByTimeAsync(6000);
     expect(postSessionPushEvent).not.toHaveBeenCalled();
+  });
+
+  it('suppresses done when Hub has dispatched workers, async tools, active schedules, running missions, or silent routines', async () => {
+    vi.useFakeTimers();
+    let metaOverrides: Record<string, unknown> = {};
+    let scheduled = false;
+    let missionRunning = false;
+    let routineTurn = false;
+    const coord = createAgyTurnNotificationCoordinator({
+      getSession: () => makeSession(metaOverrides),
+      isGroupBot: () => false,
+      hasQueuedMessages: () => false,
+      hasActiveScheduledTask: () => scheduled,
+      isMissionRunning: () => missionRunning,
+      isRoutineTurn: () => routineTurn,
+    });
+
+    // 1. Dispatched worker on Hub board (fresh timestamp)
+    metaOverrides = { orchestration: { role: 'hub', board: [{ id: 't1', state: 'dispatched', updatedAt: Date.now() }] } };
+    coord.onTurnStarted();
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+    metaOverrides = {};
+
+    // 2. Background run_command launched and still running (including real Antigravity Status: RUNNING header with "Completed At:") -> suppresses done
+    coord.onTurnStarted();
+    coord.observeToolCall('run_command', 'cmd-1');
+    coord.observeToolResult('cmd-1', 'Command is running as a background task with task ID sess-1/task-101');
+    coord.observeToolCall('manage_task', 'mt-run', { Action: 'status', TaskId: 'sess-1/task-101' });
+    coord.observeToolResult('mt-run', 'Created At: 2026-12-28T04:00:00Z\nCompleted At: 2026-12-28T04:00:00Z\nTask: sess-1/task-101\nStatus: RUNNING\nLog:\nstep 1 completed');
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+    // 2a. Follow-up quick turn while sess-1/task-101 is STILL running keeps suppressing done (P3-A)
+    coord.onTurnStarted();
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+    // 2b. Explicit Status: DONE clears the tracked task ID and restores done
+    coord.onTurnStarted();
+    coord.observeToolCall('manage_task', 'mt-done', { Action: 'status', TaskId: 'sess-1/task-101' });
+    coord.observeToolResult('mt-done', 'Created At: 2026-12-28T04:00:00Z\nCompleted At: 2026-12-28T04:01:00Z\nTask: sess-1/task-101\nStatus: DONE\nLog:\nok');
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+    vi.mocked(postSessionPushEvent).mockClear();
+
+    // 2c. Background run_command that ends by itself via SYSTEM_MESSAGE (no manage_task call) -> DOES emit done!
+    coord.onTurnStarted();
+    coord.observeToolCall('run_command', 'cmd-1b');
+    coord.observeToolResult('cmd-1b', 'Command is running as a background task with task ID sess-1/task-auto');
+    const stillRunningNotice = extractAsyncWorkSettledFromSystemMessage(
+      '[Message] timestamp=2026-12-28T04:00:30Z sender=sess-1/task-auto priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 30s: npm test',
+    );
+    expect(stillRunningNotice).toEqual({ ids: [], clearAll: false });
+    coord.onAsyncWorkSettled(stillRunningNotice);
+    const finishedNotice = extractAsyncWorkSettledFromSystemMessage(
+      '[Message] timestamp=2026-12-28T04:00:45Z sender=sess-1/task-auto priority=MESSAGE_PRIORITY_HIGH content=Task id "sess-1/task-auto" finished with result:\nCommand exited with code 0.',
+    );
+    expect(finishedNotice).toEqual({ ids: ['sess-1/task-auto'], clearAll: false });
+    coord.onAsyncWorkSettled(finishedNotice);
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+    vi.mocked(postSessionPushEvent).mockClear();
+
+    // 2d. User force-cancel notice clears all tracked async work IDs
+    expect(extractAsyncWorkSettledFromSystemMessage(
+      '[Message] timestamp=2026-12-28T04:01:00Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to user force cancellation.',
+    )).toEqual({ ids: [], clearAll: true });
+
+    // 3. Synchronous run_command that finished normally does NOT suppress done
+    coord.onTurnStarted();
+    coord.observeToolCall('run_command', 'cmd-2');
+    coord.observeToolResult('cmd-2', 'Command exited with code 0.\nAll tests passed.');
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+    vi.mocked(postSessionPushEvent).mockClear();
+
+    // 4. assign_task + await_report settled in same turn (board accepted) -> DOES emit done
+    metaOverrides = { orchestration: { role: 'hub', board: [{ id: 'cr-1', state: 'accepted', updatedAt: Date.now() }] } };
+    coord.onTurnStarted();
+    coord.observeToolCall('call_mcp_tool', 'mcp-1');
+    coord.observeToolResult('mcp-1', 'Task cr-1 (attempt 1) dispatched to worker-1.');
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
+    vi.mocked(postSessionPushEvent).mockClear();
+    metaOverrides = {};
+
+    // 5. Active schedule / running mission / silent routine turn
+    scheduled = true;
+    coord.onTurnStarted();
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+    scheduled = false;
+
+    missionRunning = true;
+    coord.onTurnStarted();
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+    missionRunning = false;
+
+    routineTurn = true;
+    coord.onTurnStarted();
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+    routineTurn = false;
+
+    // 6. Autonomous wakeup starting within 5s cancels armed done
+    coord.onTurnStarted();
+    coord.onTurnSettled('completed');
+    await vi.advanceTimersByTimeAsync(2000);
+    coord.onTurnStarted();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(postSessionPushEvent).not.toHaveBeenCalled();
+
+    coord.stop();
   });
 });

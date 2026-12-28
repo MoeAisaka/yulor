@@ -1465,6 +1465,7 @@ export const zhTW: TranslationStructure = {
         codeCopied: "程式碼已複製",
         copyFailed: "複製失敗",
         copyTable: "複製表格",
+        copyImage: "複製圖片",
         copyTableImage: "複製為圖片",
         saveTableImage: "儲存圖片",
         tableCopied: "已複製表格",
