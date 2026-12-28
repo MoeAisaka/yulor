@@ -2,8 +2,8 @@ import { APP_NAME } from '@/brand';
 import { uiTones } from '@/components/ui/tokens';
 import { YulorLogo } from '@/components/lmc/YulorLogo';
 import { Text } from '@/components/StyledText';
-import React, { useEffect, useMemo, useState } from 'react';
-import { View, TextInput, ScrollView } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Modal, Platform, View, TextInput, ScrollView } from 'react-native';
 import { YulorIcon } from '@/components/lmc/YulorIcon';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { BusySlot } from '@/components/ui/BusySlot';
@@ -134,6 +134,36 @@ export function LmcLogin() {
     const [explicitLangPicked, setExplicitLangPicked] = useState<boolean>(() => Boolean(initialParams.lang));
     const [langPickerOpen, setLangPickerOpen] = useState(false);
     const [, setLangTick] = useState(0);
+    const langPickerRef = useRef<any>(null);
+    const langTriggerRef = useRef<any>(null);
+
+    useEffect(() => {
+        if (!langPickerOpen || Platform.OS !== 'web' || typeof document === 'undefined') return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setLangPickerOpen(false);
+                langTriggerRef.current?.focus?.();
+            }
+        };
+        const isOutside = (target: EventTarget | null) => {
+            const container = langPickerRef.current;
+            return Boolean(container && typeof container.contains === 'function' && target instanceof Node && !container.contains(target));
+        };
+        const onPointerDown = (event: Event) => {
+            if (isOutside(event.target)) setLangPickerOpen(false);
+        };
+        const onFocusIn = (event: FocusEvent) => {
+            if (isOutside(event.target)) setLangPickerOpen(false);
+        };
+        document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('focusin', onFocusIn, true);
+        return () => {
+            document.removeEventListener('keydown', onKeyDown);
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            document.removeEventListener('focusin', onFocusIn, true);
+        };
+    }, [langPickerOpen]);
 
     const applyPreAuthLanguage = React.useCallback((next: SupportedLanguage, markExplicit: boolean) => {
         setSelectedLang(next);
@@ -310,20 +340,73 @@ export function LmcLogin() {
         {!!error && <Text accessibilityRole="alert" style={{ color: theme.colors.textDestructive }}>{error}</Text>}
     </View>;
 
+    const renderLanguageMenuItems = () => (
+        <ScrollView
+            nestedScrollEnabled
+            style={{ maxHeight: 286 }}
+            contentContainerStyle={{ padding: 5, gap: 2 }}
+            keyboardShouldPersistTaps="handled"
+        >
+            {SUPPORTED_LANGUAGE_CODES.map((code) => {
+                const active = code === selectedLang;
+                return (
+                    <Pressable
+                        key={code}
+                        testID={`login-lang-${code}`}
+                        interaction="control"
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        {...(Platform.OS === 'web' ? ({ 'aria-pressed': active } as any) : null)}
+                        onPress={() => applyPreAuthLanguage(code, true)}
+                        style={({ pressed }) => ({
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            paddingHorizontal: 10,
+                            paddingVertical: 8,
+                            borderRadius: 8,
+                            backgroundColor: active
+                                ? (theme.dark ? 'rgba(59,130,246,0.16)' : 'rgba(0,96,240,0.08)')
+                                : (pressed ? theme.colors.surfacePressed : 'transparent'),
+                        })}
+                    >
+                        <Text
+                            numberOfLines={1}
+                            style={{
+                                flex: 1,
+                                fontSize: 13,
+                                lineHeight: 18,
+                                fontWeight: active ? '600' : '400',
+                                color: active ? theme.colors.textLink : theme.colors.text,
+                            }}
+                        >
+                            {getLanguageNativeName(code)}
+                        </Text>
+                        {active && <YulorIcon name="check-circle" size={14} color={theme.colors.textLink} />}
+                    </Pressable>
+                );
+            })}
+        </ScrollView>
+    );
+
     return <ScrollView
         style={{ flex: 1, backgroundColor: theme.colors.surface }}
         contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}
         keyboardShouldPersistTaps="handled"
     >
         <View style={{ width: '100%', maxWidth: 400 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, position: 'relative', zIndex: langPickerOpen ? 40 : 1 }}>
                 <YulorLogo size={52} borderRadius={14} accessibilityLabel={APP_NAME} />
-                <View style={{ position: 'relative' }}>
+                <View ref={langPickerRef} style={{ position: 'relative', zIndex: 40 }}>
                     <Pressable
+                        ref={langTriggerRef}
                         testID="login-language-picker"
                         interaction="control"
                         accessibilityRole="button"
                         accessibilityLabel={t('settingsLanguage.currentLanguage')}
+                        accessibilityState={{ expanded: langPickerOpen }}
+                        {...(Platform.OS === 'web' ? ({ 'aria-expanded': langPickerOpen, 'aria-haspopup': 'menu' } as any) : null)}
                         onPress={() => setLangPickerOpen((prev) => !prev)}
                         style={({ pressed }) => ({
                             flexDirection: 'row',
@@ -333,61 +416,86 @@ export function LmcLogin() {
                             paddingVertical: 7,
                             borderRadius: 999,
                             borderWidth: 1,
-                            borderColor: theme.colors.divider,
+                            borderColor: langPickerOpen ? theme.colors.textLink : theme.colors.divider,
                             backgroundColor: pressed ? theme.colors.surfacePressed : theme.colors.surfaceHigh,
                         })}
                     >
-                        <YulorIcon name="globe" size={14.5} color={theme.colors.textSecondary} />
+                        <YulorIcon name="globe" size={14} color={theme.colors.textSecondary} />
                         <Text style={{ fontSize: 13, fontWeight: '600', color: theme.colors.text }}>
                             {getLanguageNativeName(selectedLang)}
                         </Text>
-                        <YulorIcon name="chevron-down" size={13} color={theme.colors.textSecondary} />
+                        <View style={{ transform: [{ rotate: langPickerOpen ? '180deg' : '0deg' }] }}>
+                            <YulorIcon name="chevron-down" size={13} color={theme.colors.textSecondary} />
+                        </View>
                     </Pressable>
+                    {langPickerOpen && Platform.OS === 'web' && (
+                        <View
+                            testID="login-language-menu"
+                            style={{
+                                position: 'absolute',
+                                top: '100%',
+                                right: 0,
+                                marginTop: 6,
+                                width: 212,
+                                maxHeight: 288,
+                                borderRadius: 12,
+                                borderWidth: 1,
+                                borderColor: theme.colors.divider,
+                                backgroundColor: theme.colors.surface,
+                                shadowColor: '#000',
+                                shadowOpacity: theme.dark ? 0.36 : 0.12,
+                                shadowRadius: 16,
+                                shadowOffset: { width: 0, height: 8 },
+                                elevation: 8,
+                                overflow: 'hidden',
+                                zIndex: 50,
+                            }}
+                        >
+                            {renderLanguageMenuItems()}
+                        </View>
+                    )}
+                    {Platform.OS !== 'web' && (
+                        <Modal
+                            visible={langPickerOpen}
+                            transparent
+                            animationType="fade"
+                            onRequestClose={() => setLangPickerOpen(false)}
+                        >
+                            <Pressable
+                                testID="login-language-backdrop"
+                                accessibilityRole="button"
+                                accessibilityLabel={t('common.cancel')}
+                                onPress={() => setLangPickerOpen(false)}
+                                style={{
+                                    flex: 1,
+                                    justifyContent: 'center',
+                                    alignItems: 'center',
+                                    padding: 24,
+                                    backgroundColor: 'rgba(0,0,0,0.32)',
+                                }}
+                            >
+                                <View
+                                    testID="login-language-menu"
+                                    onStartShouldSetResponder={() => true}
+                                    style={{
+                                        width: '100%',
+                                        maxWidth: 280,
+                                        maxHeight: 320,
+                                        borderRadius: 14,
+                                        borderWidth: 1,
+                                        borderColor: theme.colors.divider,
+                                        backgroundColor: theme.colors.surface,
+                                        overflow: 'hidden',
+                                        elevation: 8,
+                                    }}
+                                >
+                                    {renderLanguageMenuItems()}
+                                </View>
+                            </Pressable>
+                        </Modal>
+                    )}
                 </View>
             </View>
-            {langPickerOpen && (
-                <View
-                    testID="login-language-menu"
-                    style={{
-                        marginBottom: 14,
-                        padding: 8,
-                        borderRadius: 14,
-                        borderWidth: 1,
-                        borderColor: theme.colors.divider,
-                        backgroundColor: theme.colors.surfaceHigh,
-                        flexDirection: 'row',
-                        flexWrap: 'wrap',
-                        gap: 6,
-                    }}
-                >
-                    {SUPPORTED_LANGUAGE_CODES.map((code) => {
-                        const active = code === selectedLang;
-                        return (
-                            <Pressable
-                                key={code}
-                                testID={`login-lang-${code}`}
-                                interaction="control"
-                                accessibilityRole="button"
-                                onPress={() => applyPreAuthLanguage(code, true)}
-                                style={({ pressed }) => ({
-                                    paddingHorizontal: 10,
-                                    paddingVertical: 6,
-                                    borderRadius: 9,
-                                    borderWidth: 1,
-                                    borderColor: active ? theme.colors.textLink : theme.colors.divider,
-                                    backgroundColor: active
-                                        ? (theme.dark ? 'rgba(59,130,246,0.18)' : 'rgba(0,96,240,0.09)')
-                                        : (pressed ? theme.colors.surfacePressed : theme.colors.surface),
-                                })}
-                            >
-                                <Text style={{ fontSize: 12, lineHeight: 18, fontWeight: '600', color: active ? theme.colors.textLink : theme.colors.text }}>
-                                    {getLanguageNativeName(code)}
-                                </Text>
-                            </Pressable>
-                        );
-                    })}
-                </View>
-            )}
             {isFirstRunSetup && (
                 <View testID="first-run-stepper" style={{ gap: 6, marginBottom: 20 }}>
                     {[t('lmc.login.firstRunStepNow'), t('lmc.login.firstRunStepNext')].map((step, index) => {

@@ -75,11 +75,9 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
             {intranet.length > 0 ? (
                 <View testID="topology-intranet" style={{ gap: 14, paddingTop: hasDiagram ? 24 : 0, borderTopWidth: hasDiagram ? 1 : 0, borderTopColor: c.line }}>
                     <Text style={{ fontSize: 16, lineHeight: 22, color: c.ink, ...serif }}>{zh ? '其他内网机器' : 'Other intranet machines'}</Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: GAP }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: GAP }}>
                         {intranet.map((server) => (
-                            <NodeCard key={server.id} server={server} width={intranetWidth} onPress={() => onOpenServer(server)}>
-                                <Meters server={server} />
-                            </NodeCard>
+                            <IntranetNode key={server.id} server={server} width={intranetWidth} onPress={() => onOpenServer(server)} />
                         ))}
                     </View>
                 </View>
@@ -187,40 +185,68 @@ function NodeCard({ server, width, onPress, children, fill = false, strong = fal
     );
 }
 
-function GatewayNode({ server, width, onPress }: { server: ExecutiveInfraServer; width: number; onPress: () => void }) {
+function hasTelemetryMeters(server: ExecutiveInfraServer, cpu = true): boolean {
+    return (cpu && server.cpuPercent !== null) || server.ramPercent !== null || server.diskPercent !== null;
+}
+
+function ServicePills({ services, testID }: { services?: readonly string[]; testID?: string }) {
     const c = useLoungePalette();
+    if (!services?.length) return null;
+    return (
+        <View testID={testID} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {services.map((service) => (
+                <View key={service} style={{ maxWidth: '100%', borderRadius: 11, paddingHorizontal: 9, paddingVertical: 3, backgroundColor: c.soft }}>
+                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: c.ink }}>{service}</Text>
+                </View>
+            ))}
+        </View>
+    );
+}
+
+function StabilityStrip({ slots, testID }: { slots: ExecutiveInfraServer['stability24h']; testID?: string }) {
+    const c = useLoungePalette();
+    const recent = slots.slice(-24);
+    if (recent.length === 0) return null;
+    return (
+        <View testID={testID} style={{ gap: 4, marginTop: 'auto' }}>
+            <Text style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{isZh() ? '近 24 小时' : 'Last 24 hours'}</Text>
+            <View style={{ flexDirection: 'row', gap: 2, height: 10 }}>
+                {recent.map((slot, index) => (
+                    <View key={index} style={{ flex: 1, borderRadius: 2, backgroundColor: slot === 'ok' ? c.live : slot === 'warn' ? c.caution : slot === 'down' ? c.danger : c.line }} />
+                ))}
+            </View>
+        </View>
+    );
+}
+
+function GatewayNode({ server, width, onPress }: { server: ExecutiveInfraServer; width: number; onPress: () => void }) {
     return (
         <NodeCard strong server={server} width={width} onPress={onPress}>
             <Meters server={server} cpu={false} />
-            {server.services?.length ? (
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                    {server.services.map((service) => (
-                        <View key={service} style={{ maxWidth: '100%', borderRadius: 11, paddingHorizontal: 9, paddingVertical: 3, backgroundColor: c.soft }}>
-                            <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: c.ink }}>{service}</Text>
-                        </View>
-                    ))}
-                </View>
-            ) : null}
+            <ServicePills services={server.services} testID={`topology-gateway-services-${server.id}`} />
         </NodeCard>
     );
 }
 
 function AgentNode({ server, onPress }: { server: ExecutiveInfraServer; onPress: () => void }) {
-    const c = useLoungePalette();
-    const slots = server.stability24h.slice(-24);
     return (
         <NodeCard fill server={server} onPress={onPress}>
             <Meters server={server} />
-            {slots.length > 0 ? (
-                <View style={{ gap: 4, marginTop: 'auto' }}>
-                    <Text style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{isZh() ? '近 24 小时' : 'Last 24 hours'}</Text>
-                    <View style={{ flexDirection: 'row', gap: 2, height: 10 }}>
-                        {slots.map((slot, index) => (
-                            <View key={index} style={{ flex: 1, borderRadius: 2, backgroundColor: slot === 'ok' ? c.live : slot === 'warn' ? c.caution : slot === 'down' ? c.danger : c.line }} />
-                        ))}
-                    </View>
-                </View>
-            ) : null}
+            <ServicePills services={server.services} testID={`topology-agent-services-${server.id}`} />
+            <StabilityStrip slots={server.stability24h} />
+        </NodeCard>
+    );
+}
+
+function IntranetNode({ server, width, onPress }: { server: ExecutiveInfraServer; width: number; onPress: () => void }) {
+    const hasMeters = hasTelemetryMeters(server);
+    const hasServices = Boolean(server.services?.length);
+    const hasStability = server.stability24h.length > 0;
+    return (
+        <NodeCard server={server} width={width} onPress={onPress}>
+            {hasMeters || (!hasServices && !hasStability) ? <Meters server={server} /> : null}
+            <ServicePills services={server.services} testID={`topology-intranet-services-${server.id}`} />
+            <StabilityStrip slots={server.stability24h} testID={`topology-intranet-stability-${server.id}`} />
         </NodeCard>
     );
 }

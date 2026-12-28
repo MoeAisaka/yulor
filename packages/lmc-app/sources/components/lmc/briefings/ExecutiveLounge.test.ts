@@ -468,6 +468,29 @@ describe('the executive home', () => {
         expect(state.usage.mock.lastCall![0].filter.deptId).toBeNull();
     });
 
+    it('renders hosted service pills on compute nodes and swaps empty intranet telemetry for services + 24h stability', async () => {
+        const enriched = {
+            ...executiveHome,
+            infraLedger: {
+                ...executiveHome.infraLedger,
+                servers: [
+                    server('gate', { nodeRole: 'gateway', services: ['Gateway'] }),
+                    server('worker-a', { nodeRole: 'agent', services: ['Gemini', 'Codex'], egressLabel: 'Exit A', egressStatus: 'ok' }),
+                    server('biz-app', { nodeRole: 'intranet', cpuPercent: null, ramPercent: null, diskPercent: null, services: ['Pipeline', 'Graph'], stability24h: ['ok', 'ok'] }),
+                    server('bare-box', { nodeRole: 'intranet', cpuPercent: null, ramPercent: null, diskPercent: null, services: [], stability24h: [] }),
+                ],
+            },
+        };
+        state.overview = overview({ executiveHome: enriched });
+        await lounge();
+        expect($('topology-agent-services-worker-a')!.textContent).toContain('Gemini');
+        expect($('topology-agent-services-worker-a')!.textContent).toContain('Codex');
+        expect($('topology-intranet-services-biz-app')!.textContent).toContain('Pipeline');
+        expect($('topology-intranet-stability-biz-app')).not.toBeNull();
+        expect($('infra-server-biz-app')!.textContent).not.toContain('暂无遥测数据');
+        expect($('infra-server-bare-box')!.textContent).toContain('暂无遥测数据');
+    });
+
     it('opens on the usage of one member by address, on a phone too', async () => {
         state.params = { tab: 'usage', member: 'a1', dept: 'd1' };
         state.width = 390;
