@@ -31,7 +31,8 @@ import { LoungeButton } from './loungeControls';
 import { installLoungeStyle } from './loungeMotion';
 import { Dot } from './LoungeSections';
 import { isWeb, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
-import { closeLoungeQuickAsk, markLoungeQuickAskUnsent, minimizeLoungeQuickAsk, restoreLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
+import { closeLoungeQuickAsk, markLoungeQuickAskUnsent, minimizeLoungeQuickAsk, releaseQuickAskWarmSession, restoreLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
+import { upgradeQuickAskSessionToDeep } from './quickAskModel';
 import { QUICK_ASK_SLOW_MS, quickAskRows, quickAskStatus, resolveRunningToolWait, turnMessages, unansweredSince, type QuickAskRow, type QuickAskStatus, type RunningToolWait } from './quickAskView';
 
 const DESKTOP = 768;
@@ -129,7 +130,12 @@ function QuickAsk({ sessionId, open, minimized, lift }: { sessionId: string; ope
     });
     const waitLabel = status === 'thinking' ? wait?.waitLabel ?? null : null;
 
-    const deep = () => { closeLoungeQuickAsk(); navigateToSession(sessionId); };
+    const deep = () => {
+        upgradeQuickAskSessionToDeep(sessionId);
+        releaseQuickAskWarmSession(sessionId);
+        closeLoungeQuickAsk();
+        navigateToSession(sessionId);
+    };
     const restore = () => { setRestored(true); restoreLoungeQuickAsk(); };
     const send = async (raw: string) => {
         const text = raw.trim();

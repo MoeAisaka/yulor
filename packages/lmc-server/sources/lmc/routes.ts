@@ -954,20 +954,147 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
                 }
                 const onlineNodeIds = new Set(nodes.map((n) => n.machineId));
-                const preferredOrder: Array<'agy' | 'claude' | 'codex'> = ['agy', 'claude', 'codex'];
+                // Quick Ask strictly uses Gemini (`agy`), never falling back to Claude or Codex.
+                const preferredOrder: Array<'agy'> = ['agy'];
                 const interactiveAllowed = preferredOrder.filter(
                     (eng) => allowedEngines.includes(eng)
                         && !workerOnly.has(eng)
                         && nodes.some((n) => n.cliAvailability[eng] === true),
                 );
-                const chosenEngine = requestedEngine && interactiveAllowed.includes(requestedEngine)
-                    ? requestedEngine
+                const chosenEngine = requestedEngine === 'agy' && interactiveAllowed.includes('agy')
+                    ? 'agy'
                     : interactiveAllowed[0];
                 if (!chosenEngine) {
                     return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
                 }
 
-                // Try instant reuse of an already-active lightweight Quick Ask session on a healthy online node.
+                // Pick lowest-latency authorized Gemini model + effort for fast Reading Room Q&A without violating member policy.
+                const canUse = (modelMode?: string, effortLevel?: string): boolean => {
+                    try {
+                        assertModelSelectionAllowed({
+                            role,
+                            policy,
+                            engine: chosenEngine,
+                            modelMode: modelMode ?? null,
+                            effortLevel: effortLevel ?? null,
+                            fastMode: null,
+                            sessionRole: 'interactive',
+                        });
+                        return true;
+                    } catch {
+                        return false;
+                    }
+                };
+                const isGeminiQuickModel = (id: string): boolean => {
+                    const lower = id.trim().toLowerCase();
+                    return lower.startsWith('gemini-') && !lower.includes('orchestrator');
+                };
+                const rankFastGemini = (id: string): number => {
+                    const lower = id.trim().toLowerCase();
+                    if (lower.includes('hydrogen') || lower.includes('flash-lite')) return 0;
+                    if (lower.includes('helium') || lower.includes('flash')) return 1;
+                    if (lower.includes('neon')) return 2;
+                    return 3;
+                };
+                const liveEffortsByModel = new Map<string, string[] | null>();
+                const collectCatalogModels = (includeStale: boolean): string[] => {
+                    const seen = new Set<string>();
+                    const out: string[] = [];
+                    for (const node of nodes) {
+                        if (node.cliAvailability.agy !== true) continue;
+                        const rawCat = node.modelCatalogs?.agy;
+                        const isStale = Boolean(
+                            rawCat && typeof rawCat === 'object' && !Array.isArray(rawCat)
+                            && (rawCat as { stale?: unknown }).stale === true,
+                        );
+                        if (isStale && !includeStale) continue;
+                        const models = Array.isArray(rawCat)
+                            ? rawCat
+                            : (rawCat && typeof rawCat === 'object' && Array.isArray((rawCat as { models?: unknown }).models)
+                                ? (rawCat as { models: unknown[] }).models
+                                : []);
+                        for (const entry of models) {
+                            const id = typeof entry === 'string'
+                                ? entry.trim()
+                                : (entry && typeof entry === 'object' && typeof (entry as { id?: unknown }).id === 'string'
+                                    ? (entry as { id: string }).id.trim()
+                                    : '');
+                            if (!id || !isGeminiQuickModel(id)) continue;
+                            if (entry && typeof entry === 'object' && Array.isArray((entry as { efforts?: unknown }).efforts)) {
+                                const efforts = (entry as { efforts: unknown[] }).efforts
+                                    .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+                                    .map((e) => e.trim());
+                                if (!liveEffortsByModel.has(id)) {
+                                    liveEffortsByModel.set(id, efforts);
+                                }
+                            } else if (!liveEffortsByModel.has(id)) {
+                                liveEffortsByModel.set(id, null);
+                            }
+                            if (seen.has(id)) continue;
+                            seen.add(id);
+                            out.push(id);
+                        }
+                    }
+                    return out.sort((a, b) => rankFastGemini(a) - rankFastGemini(b));
+                };
+                const freshNodeGeminiModels = collectCatalogModels(false);
+                const liveNodeGeminiModels = freshNodeGeminiModels.length > 0
+                    ? freshNodeGeminiModels
+                    : collectCatalogModels(true);
+                const workerOnlyModels = new Set(
+                    role === 'admin'
+                        ? []
+                        : (policy.modelPolicy.workerOnlyModels?.[chosenEngine] ?? []).map((m) => m.trim().toLowerCase()),
+                );
+                const rawAllowedModels = (policy.modelPolicy.allowedModels?.[chosenEngine] ?? [])
+                    .map((m) => m.trim())
+                    .filter(Boolean);
+                const allowedEngineModels = rawAllowedModels
+                    .filter((m) => isGeminiQuickModel(m) && !workerOnlyModels.has(m.toLowerCase()))
+                    .sort((a, b) => rankFastGemini(a) - rankFastGemini(b));
+                const orderedModels = Array.from(new Set(
+                    liveNodeGeminiModels.length > 0
+                        ? liveNodeGeminiModels
+                        : (rawAllowedModels.length > 0
+                            ? allowedEngineModels
+                            : [
+                                'gemini-4-hydrogen',
+                                'gemini-3.1-flash-lite-preview',
+                                'gemini-helium',
+                                'gemini-3-flash-preview',
+                                'gemini-4-neon',
+                            ]),
+                ))
+                    .filter((m) => isGeminiQuickModel(m) && !workerOnlyModels.has(m.toLowerCase()))
+                    .sort((a, b) => rankFastGemini(a) - rankFastGemini(b));
+                const fastCandidates: Array<{ modelMode: string; effortLevel?: string }> = [];
+                for (const m of orderedModels) {
+                    const advertisedEfforts = liveEffortsByModel.get(m);
+                    if (Array.isArray(advertisedEfforts)) {
+                        if (advertisedEfforts.length === 0) {
+                            fastCandidates.push({ modelMode: m });
+                        } else {
+                            for (const want of ['low', 'medium', 'high']) {
+                                if (advertisedEfforts.includes(want)) {
+                                    fastCandidates.push({ modelMode: m, effortLevel: want });
+                                }
+                            }
+                            fastCandidates.push({ modelMode: m });
+                        }
+                    } else {
+                        fastCandidates.push(
+                            { modelMode: m, effortLevel: 'low' },
+                            { modelMode: m, effortLevel: 'medium' },
+                            { modelMode: m },
+                        );
+                    }
+                }
+                const chosenProfile = fastCandidates.find((c) => canUse(c.modelMode, c.effortLevel));
+                if (!chosenProfile) {
+                    return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
+                }
+
+                // Try instant reuse of an already-active lightweight Gemini Quick Ask session on a healthy online node.
                 if (!forceNew) {
                     const cutoff = new Date(Date.now() - 12 * 60 * 60 * 1000);
                     const recentRuns = await db.lmcDeviceRun.findMany({
@@ -997,17 +1124,33 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                     { accountId, ownerKey: s.dataEncryptionKey!, keyMode: 'sealed' },
                                     (key) => decryptResourceJson(key, s.metadata),
                                 )) as Record<string, unknown> | null;
+                                if (typeof meta?.flavor === 'string' && meta.flavor !== 'agy') continue;
                                 const qa = meta?.loungeQuickAsk as { mode?: unknown } | null | undefined;
                                 if (qa?.mode === 'quick_ask') {
                                     const sl = meta?.sharedLaunch as { modelMode?: unknown; effortLevel?: unknown } | null | undefined;
+                                    const launchedModel = typeof sl?.modelMode === 'string' ? sl.modelMode : null;
+                                    const launchedEffort = typeof sl?.effortLevel === 'string' ? sl.effortLevel : null;
+                                    const currentModel = typeof meta?.modelMode === 'string'
+                                        ? meta.modelMode
+                                        : launchedModel;
+                                    const currentEffort = typeof meta?.effortLevel === 'string'
+                                        ? meta.effortLevel
+                                        : launchedEffort;
+                                    // Skip sessions promoted/mutated away from their lightweight launch profile or running a slower tier.
+                                    if (currentEffort === 'high' || currentEffort === 'xhigh') continue;
+                                    if (launchedEffort && currentEffort && currentEffort !== launchedEffort) continue;
+                                    if (launchedModel && currentModel && currentModel !== launchedModel) continue;
+                                    if (chosenProfile.modelMode && currentModel && rankFastGemini(currentModel) > rankFastGemini(chosenProfile.modelMode)) {
+                                        continue;
+                                    }
                                     return {
                                         mode: 'cluster',
                                         sessionId: s.id,
                                         reused: true,
                                         ready: true,
                                         engine: chosenEngine,
-                                        modelMode: typeof sl?.modelMode === 'string' ? sl.modelMode : null,
-                                        effortLevel: typeof sl?.effortLevel === 'string' ? sl.effortLevel : null,
+                                        modelMode: currentModel,
+                                        effortLevel: currentEffort,
                                     };
                                 }
                             } catch {
@@ -1015,47 +1158,6 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                             }
                         }
                     }
-                }
-
-                // Pick lowest-latency authorized model + effort for fast Reading Room Q&A without violating member policy.
-                const canUse = (modelMode?: string, effortLevel?: string): boolean => {
-                    try {
-                        assertModelSelectionAllowed({
-                            role,
-                            policy,
-                            engine: chosenEngine,
-                            modelMode: modelMode ?? null,
-                            effortLevel: effortLevel ?? null,
-                            fastMode: null,
-                            sessionRole: 'interactive',
-                        });
-                        return true;
-                    } catch {
-                        return false;
-                    }
-                };
-                const workerOnlyModels = new Set(
-                    role === 'admin' ? [] : (policy.modelPolicy.workerOnlyModels?.[chosenEngine] ?? []),
-                );
-                const allowedEngineModels = (policy.modelPolicy.allowedModels?.[chosenEngine] ?? [])
-                    .filter((m) => m && !workerOnlyModels.has(m));
-                const fastCandidates: Array<{ modelMode?: string; effortLevel?: string }> = chosenEngine === 'agy'
-                    ? [
-                        { modelMode: 'gemini-4-neon', effortLevel: 'low' },
-                        { effortLevel: 'low' },
-                        { modelMode: 'gemini-4-neon', effortLevel: 'medium' },
-                        {},
-                    ]
-                    : [
-                        { effortLevel: 'low' },
-                        {},
-                    ];
-                for (const m of allowedEngineModels) {
-                    fastCandidates.push({ modelMode: m, effortLevel: 'low' }, { modelMode: m });
-                }
-                const chosenProfile = fastCandidates.find((c) => canUse(c.modelMode, c.effortLevel));
-                if (!chosenProfile) {
-                    return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
                 }
 
                 const created = await createClusterRun({

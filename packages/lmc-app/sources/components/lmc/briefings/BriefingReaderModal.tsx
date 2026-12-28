@@ -15,13 +15,13 @@ import { IssueCover } from './IssueCover';
 import { AskCapsule, LoungeButton } from './loungeControls';
 import { KpiGrid } from './LoungeSections';
 import { Appear, ProgressLine, installLoungeStyle, play, useScrollProgress, type LoungeMotion } from './loungeMotion';
-import { isWeb, isZh, serif, useBriefingImage, useLoungePalette, useLoungeSerifFont, webData, webStyle } from './loungeTheme';
+import { LOUNGE_MASTHEAD_HEIGHT, isWeb, isZh, serif, useBriefingImage, useLoungePalette, useLoungeSerifFont, webData, webStyle } from './loungeTheme';
 import { useDesktopPane } from '../desktopShell';
 import { LoungeQuickAskOverlay } from './LoungeQuickAskOverlay';
 import { quickAskExpanded } from './loungeQuickAskStore';
 import { useExecutiveAsk } from './useExecutiveAsk';
 
-const BAR = 60;
+const BAR = LOUNGE_MASTHEAD_HEIGHT;
 const ZOOM_GAP = 2;
 
 /**
@@ -152,7 +152,7 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
 
     return (
         <View ref={rootRef} testID="briefing-reader" role="dialog" aria-label={`${number} ${issue.title}`} style={{ flex: 1, backgroundColor: c.dark ? c.band : c.canvas, paddingTop: insets.top }}>
-            <View style={{ height: BAR, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: roomy ? 24 : 10, borderBottomWidth: 1, borderBottomColor: c.line, backgroundColor: c.canvas, zIndex: 1 }}>
+            <View testID="reader-masthead" style={{ height: BAR, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: roomy ? 32 : 14, borderBottomWidth: 1, borderBottomColor: c.line, backgroundColor: c.canvas, zIndex: 1 }}>
                 <ProgressLine ref={progress.bar} testID="reader-progress" color={c.ink} />
                 <RoundButton testID="reader-close" icon="close" label={zh ? '关闭' : 'Close'} onPress={onClose} />
                 <View style={{ flex: 1, minWidth: 0 }}>

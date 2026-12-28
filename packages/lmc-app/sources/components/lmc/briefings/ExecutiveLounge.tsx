@@ -30,7 +30,7 @@ import { AskCapsule, LoungeButton, SectionHeading } from './loungeControls';
 import type { SpecialistDeliverable } from '@/sync/apiSpecialists';
 import { AdoptionPulse, HighlightGrid, IssueShelf, IssueShowcase, LiveSpecialistsLedger, ProductionBand, StaffWall } from './LoungeSections';
 import { ProgressLine, Settled, installLoungeStyle, motionAllowed, play, useScrollProgress } from './loungeMotion';
-import { isWeb, isZh, serif, useLoungePalette, useLoungeSerifFont, webData, webStyle } from './loungeTheme';
+import { LOUNGE_MASTHEAD_HEIGHT, isWeb, isZh, serif, useLoungePalette, useLoungeSerifFont, webData, webStyle } from './loungeTheme';
 import { useDesktopPane } from '../desktopShell';
 import { useLoungeExit } from './ExecutiveLoungeExit';
 import { LoungeQuickAskOverlay } from './LoungeQuickAskOverlay';
@@ -40,7 +40,7 @@ import { smoothScroll, usePaneMotion } from '@/hooks/usePaneMotion';
 
 type SectionKey = 'focus' | 'library';
 const LIBRARY_ORDER: readonly LibraryTab[] = ['shelf', 'reports', 'knowledge', 'team'];
-const MASTHEAD = 68;
+const MASTHEAD = LOUNGE_MASTHEAD_HEIGHT;
 const TAB_PADDING = 14;
 const COLUMN_GAP = 64;
 /** Longer than the browser takes to scroll the page from one end to the other. */
@@ -217,7 +217,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
         <View ref={pageRef} testID="executive-lounge" style={{ flex: 1, backgroundColor: c.canvas, paddingTop: insets.top }}>
             {/* First in the page, so everything else lies on it, the masthead included. */}
             {overview.backdrop ? <LoungeBackdrop backdrop={overview.backdrop} width={Math.round(windowWidth * (windowWidth >= 700 ? 0.64 : 0.88))} height={insets.top + (windowWidth >= 700 ? 480 : 330)} shown={section === 'focus'} /> : null}
-            <View style={{ height: MASTHEAD, borderBottomWidth: 1, borderBottomColor: c.line, alignItems: 'center', zIndex: 1 }}>
+            <View testID="lounge-masthead" style={{ height: MASTHEAD, borderBottomWidth: 1, borderBottomColor: c.line, alignItems: 'center', zIndex: 1 }}>
                 {isWeb ? <View pointerEvents="none" {...webData({ lmcLoungeEdge: 'true' })} style={[{ position: 'absolute', left: 0, right: 0, top: MASTHEAD, height: 16 }, webStyle({ backgroundImage: `linear-gradient(180deg, ${c.dark ? 'rgba(0,0,0,.34)' : 'rgba(24,24,27,.07)'}, rgba(0,0,0,0))` })]} /> : null}
                 <ProgressLine ref={progress.bar} testID="lounge-progress" color={c.ink} />
                 <View style={{ width: windowWidth - (windowWidth >= 700 ? 64 : 28), height: MASTHEAD, flexDirection: 'row', alignItems: 'center', gap: 12 }}>

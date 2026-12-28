@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ModelCatalogs } from 'lmc-wire';
 import { randomUUID } from 'expo-crypto';
 import { useRouter } from 'expo-router';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
@@ -7,16 +8,17 @@ import { useStartSessionFromDraft } from '@/hooks/useStartSessionFromDraft';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { fetchBriefingQuickAskContext, warmBriefingQuickAsk, type BriefingQuickAskFocus } from '@/sync/apiBriefings';
 import { createClusterSession } from '@/sync/apiCluster';
-import { collectMachineChoices, findMachineChoice, resolveAgentMachine, resolveChoiceAgent } from '@/sync/machineChoices';
+import { collectMachineChoices, findMachineChoice, resolveAgentMachine } from '@/sync/machineChoices';
 import { storage, useAllMachines, useSharedCluster } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { mergeDraftInput } from '@/utils/lmc/briefingsViewModel';
-import { isMachineOnline } from '@/utils/machineUtils';
-import { markLoungeQuickAskUnsent, noteLoungeQuickAskSent, openLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
+import { isQuickAskSessionPromoted, markLoungeQuickAskUnsent, noteLoungeQuickAskSent, openLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
 import { isZh } from './loungeTheme';
+import { canMachineRunQuickAskGemini, resolveDeepChatGeminiProfile, resolveQuickAskGeminiProfile } from './quickAskModel';
 import { QUICK_ASK_SLOW_MS, turnMessages, unansweredSince } from './quickAskView';
 
-const CLUSTER_ENGINE_PREFERENCE = ['agy', 'claude', 'codex'] as const;
+/** Quick Ask and Reading Room interpretations strictly use Gemini (`agy`), never Codex or Claude. */
+const CLUSTER_ENGINE_PREFERENCE = ['agy'] as const;
 /** The server lets a Quick Ask chat grow no longer than this either. */
 const WARM_MAX_SEQ = 40;
 /** The server answers in a fraction of this; a question never waits longer for its evidence. */
@@ -49,19 +51,27 @@ function occupied(sessionId: string): boolean {
     return turn?.sessionId === sessionId && Date.now() - turn.askedAt < QUICK_ASK_SLOW_MS
         && unansweredSince(turnMessages(messagesOf(sessionId), turn).messages, turn.askedAt) !== null;
 }
-const idle = (sessionId: string): boolean => storage.getState().sessions[sessionId]?.active === true && !occupied(sessionId);
+const isReusableQuickAskSession = (sessionId: string): boolean => {
+    if (isQuickAskSessionPromoted(sessionId)) return false;
+    const session = storage.getState().sessions[sessionId];
+    if (!session?.active || occupied(sessionId)) return false;
+    const flavor = session.metadata?.flavor;
+    if (flavor && flavor !== 'agy') return false;
+    const effort = session.effortLevel ?? session.metadata?.effortLevel;
+    return effort !== 'high' && effort !== 'xhigh';
+};
 
 const refresh = () => sync.refreshSessions().catch(() => {});
 
 /** A cluster chat ready for a question, or `null` where the server has none to give. */
 async function acquireWarm(forceNew: boolean): Promise<string | null> {
     const cached = useLoungeQuickAskStore.getState().warmSessionId;
-    if (!forceNew && cached && idle(cached) && storage.getState().sessions[cached].seq < WARM_MAX_SEQ) return cached;
-    let warm = await warmBriefingQuickAsk(forceNew ? { forceNew: true } : {});
+    if (!forceNew && cached && isReusableQuickAskSession(cached) && storage.getState().sessions[cached].seq < WARM_MAX_SEQ) return cached;
+    let warm = await warmBriefingQuickAsk(forceNew ? { engine: 'agy', forceNew: true } : { engine: 'agy' });
     if (warm.mode !== 'cluster' || !warm.sessionId) return null;
     if (!storage.getState().sessions[warm.sessionId]) await refresh();
-    if (!forceNew && occupied(warm.sessionId)) {
-        warm = await warmBriefingQuickAsk({ forceNew: true });
+    if (!forceNew && (occupied(warm.sessionId) || isQuickAskSessionPromoted(warm.sessionId))) {
+        warm = await warmBriefingQuickAsk({ engine: 'agy', forceNew: true });
         if (warm.mode !== 'cluster' || !warm.sessionId) return null;
         await refresh();
     }
@@ -201,48 +211,68 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
                     return true;
                 }
             }
+            const accountRole = currentAccount.isAdmin ? 'admin' : currentAccount.role;
             const choices = collectMachineChoices(machines);
             const preferred = findMachineChoice(choices, draft.selectedMachineId);
             const target = [...(preferred ? [preferred] : []), ...choices]
-                .map((choice) => ({ choice, machine: resolveAgentMachine(choice, resolveChoiceAgent(choice, draft.agentType)) }))
-                .find(({ machine }) => machine && isMachineOnline(machine));
+                .map((choice) => ({ choice, machine: resolveAgentMachine(choice, 'agy') }))
+                .find(({ machine }) => canMachineRunQuickAskGemini(machine));
             if (target?.machine) {
-                const ownKey = `${target.machine.id}:${resolveChoiceAgent(target.choice, draft.agentType)}`;
+                const ownKey = `${target.machine.id}:agy`;
                 const own = useLoungeQuickAskStore.getState().ownWarm;
-                if (floating && !forceNew && own?.key === ownKey && idle(own.sessionId)) {
+                if (floating && !forceNew && own?.key === ownKey && isReusableQuickAskSession(own.sessionId)) {
                     await askOnCard(own.sessionId, shown, false)(prompt);
                     return true;
                 }
-                borrowed = true;
-                if (target.choice !== preferred) {
-                    draft.setMachineId(target.choice.id);
-                    draft.setPath(target.machine.metadata?.defaultWorkspaceDir ?? null);
-                }
-                // Files and a branch picked for another task do not belong to this question.
-                draft.setSessionType('simple');
-                draft.setWorktreeKey(null);
-                draft.setAttachments([]);
-                let send: ReturnType<typeof askOnCard> | null = null;
-                // The card sends it itself, so the chat can start before the evidence is there.
-                draft.setInput(floating ? '' : text);
-                const started = await (floating
-                    ? startSession({
-                        skipNavigate: true,
-                        effortOverride: 'low',
-                        onSessionCreated: (sessionId) => {
-                            useLoungeQuickAskStore.setState({ ownWarm: { sessionId, key: ownKey } });
-                            send = askOnCard(sessionId, shown, true);
-                        },
+                const geminiProfile = floating
+                    ? resolveQuickAskGeminiProfile({
+                        machine: target.machine,
+                        policy: currentAccount.effectivePolicy,
+                        accountRole,
                     })
-                    : startSession());
-                if (!started) return fallback();
-                giveBack();
-                draft.setInput(before.input);
-                draft.setAttachments(before.attachments);
-                await (send as ReturnType<typeof askOnCard> | null)?.(prompt);
-                return true;
+                    : resolveDeepChatGeminiProfile({
+                        machine: target.machine,
+                        policy: currentAccount.effectivePolicy,
+                        accountRole,
+                    });
+                if (geminiProfile.modelMode) {
+                    borrowed = true;
+                    if (target.choice !== preferred) {
+                        draft.setMachineId(target.choice.id);
+                        draft.setPath(target.machine.metadata?.defaultWorkspaceDir ?? null);
+                    }
+                    // Files and a branch picked for another task do not belong to this question.
+                    draft.setSessionType('simple');
+                    draft.setWorktreeKey(null);
+                    draft.setAttachments([]);
+                    let send: ReturnType<typeof askOnCard> | null = null;
+                    // The card sends it itself, so the chat can start before the evidence is there.
+                    draft.setInput(floating ? '' : text);
+                    const started = await (floating
+                        ? startSession({
+                            skipNavigate: true,
+                            agentOverride: 'agy',
+                            modelOverride: geminiProfile.modelMode,
+                            ...(geminiProfile.effortLevel ? { effortOverride: geminiProfile.effortLevel } : {}),
+                            onSessionCreated: (sessionId) => {
+                                useLoungeQuickAskStore.setState({ ownWarm: { sessionId, key: ownKey } });
+                                send = askOnCard(sessionId, shown, true);
+                            },
+                        })
+                        : startSession({
+                            agentOverride: 'agy',
+                            modelOverride: geminiProfile.modelMode,
+                            ...(geminiProfile.effortLevel ? { effortOverride: geminiProfile.effortLevel } : {}),
+                        }));
+                    if (!started) return fallback();
+                    giveBack();
+                    draft.setInput(before.input);
+                    draft.setAttachments(before.attachments);
+                    await (send as ReturnType<typeof askOnCard> | null)?.(prompt);
+                    return true;
+                }
             }
-            // Cluster-backed executive accounts have no owned machine: launch straight on an authorized cluster engine.
+            // Cluster-backed accounts with no owned Gemini machine launch strictly on cluster Gemini (`agy`).
             if (clusterOn) {
                 const workerOnly = currentAccount.isAdmin
                     ? new Set<string>()
@@ -253,31 +283,45 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
                         && !workerOnly.has(eng)
                         && (availableSet.size === 0 || availableSet.has(eng)),
                 ) as ClusterEngine[];
-                const preferredEngine = (candidateEngines as readonly string[]).includes(draft.agentType)
-                    ? (draft.agentType as ClusterEngine)
-                    : CLUSTER_ENGINE_PREFERENCE.find((eng) => candidateEngines.includes(eng));
+                const preferredEngine = CLUSTER_ENGINE_PREFERENCE.find((eng) => candidateEngines.includes(eng));
                 if (preferredEngine) {
-                    const created = await createClusterSession({
-                        requestId: `exec-ask-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-                        engine: preferredEngine,
-                        project: 'default',
-                    });
-                    if (created?.sessionId) {
-                        // Once the cluster session exists, open it directly and never fall back to /new
-                        // (falling back would orphan the created session and risk duplicate sends).
-                        await sync.refreshSessions().catch(() => {});
-                        if (floating) {
-                            await askOnCard(created.sessionId, shown, true)(prompt);
+                    const clusterCatalogs = (sharedCluster.modelCatalogs as ModelCatalogs | undefined) ?? null;
+                    const clusterProfile = floating
+                        ? resolveQuickAskGeminiProfile({
+                            modelCatalogs: clusterCatalogs,
+                            policy: currentAccount.effectivePolicy,
+                            accountRole,
+                        })
+                        : resolveDeepChatGeminiProfile({
+                            modelCatalogs: clusterCatalogs,
+                            policy: currentAccount.effectivePolicy,
+                            accountRole,
+                        });
+                    if (clusterProfile.modelMode) {
+                        const created = await createClusterSession({
+                            requestId: `exec-ask-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+                            engine: preferredEngine,
+                            project: 'default',
+                            modelMode: clusterProfile.modelMode,
+                            ...(clusterProfile.effortLevel ? { effortLevel: clusterProfile.effortLevel } : {}),
+                        });
+                        if (created?.sessionId) {
+                            // Once the cluster session exists, open it directly and never fall back to /new
+                            // (falling back would orphan the created session and risk duplicate sends).
+                            await sync.refreshSessions().catch(() => {});
+                            if (floating) {
+                                await askOnCard(created.sessionId, shown, true)(prompt);
+                                return true;
+                            }
+                            navigateToSession(created.sessionId);
+                            try {
+                                await sync.sendMessage(created.sessionId, text);
+                            } catch {
+                                const { showToast } = await import('../Toast');
+                                showToast(isZh() ? '会话已创建，首条消息发送超时，请在会话内重试' : 'Chat opened, but the first message timed out. Send it again here.', 'error');
+                            }
                             return true;
                         }
-                        navigateToSession(created.sessionId);
-                        try {
-                            await sync.sendMessage(created.sessionId, text);
-                        } catch {
-                            const { showToast } = await import('../Toast');
-                            showToast(isZh() ? '会话已创建，首条消息发送超时，请在会话内重试' : 'Chat opened, but the first message timed out. Send it again here.', 'error');
-                        }
-                        return true;
                     }
                 }
             }
@@ -288,7 +332,7 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
             busy.current = false;
             setPending(null);
         }
-    }, [canViewBriefings, currentAccount.effectivePolicy?.modelPolicy?.workerOnlyEngines, currentAccount.isAdmin, machines, mode, navigateToSession, router, sharedCluster, startSession]);
+    }, [canViewBriefings, currentAccount.effectivePolicy, currentAccount.isAdmin, currentAccount.role, machines, mode, navigateToSession, router, sharedCluster, startSession]);
 
     return { ask, pending: pending ?? (isStarting ? 'starting' : null) };
 }

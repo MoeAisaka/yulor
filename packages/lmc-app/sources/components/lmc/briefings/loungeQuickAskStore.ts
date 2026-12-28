@@ -32,10 +32,12 @@ export interface LoungeQuickAskState {
     warmSessionId: string | null;
     /** The same on the person's own computer, with the computer and engine it was started for. */
     ownWarm: { sessionId: string; key: string } | null;
+    /** Sessions promoted to Deep Chat in this browser session — never reused by Quick Ask even under capped policies. */
+    promotedSessionIds: Record<string, true>;
 }
 
 const CLOSED = { sessionId: null, open: false, minimized: false, displayQuestion: '', askedAt: 0, unsent: null } satisfies Partial<LoungeQuickAskState>;
-const EMPTY: LoungeQuickAskState = { ...CLOSED, turnId: 0, turn: null, warmSessionId: null, ownWarm: null };
+const EMPTY: LoungeQuickAskState = { ...CLOSED, turnId: 0, turn: null, warmSessionId: null, ownWarm: null, promotedSessionIds: {} };
 
 export const useLoungeQuickAskStore = create<LoungeQuickAskState>(() => EMPTY);
 
@@ -60,6 +62,17 @@ export function restoreLoungeQuickAsk(): void {
 /** Only puts the card away; the chat stays in the list. */
 export function closeLoungeQuickAsk(): void {
     useLoungeQuickAskStore.setState(CLOSED);
+}
+/** Detaches a promoted deep-chat session from the warm quick-ask cache so the next quick ask starts fresh. */
+export function releaseQuickAskWarmSession(sessionId: string): void {
+    useLoungeQuickAskStore.setState((state) => ({
+        ...(state.warmSessionId === sessionId ? { warmSessionId: null } : {}),
+        ...(state.ownWarm?.sessionId === sessionId ? { ownWarm: null } : {}),
+        promotedSessionIds: { ...state.promotedSessionIds, [sessionId]: true },
+    }));
+}
+export function isQuickAskSessionPromoted(sessionId: string): boolean {
+    return useLoungeQuickAskStore.getState().promotedSessionIds[sessionId] === true;
 }
 /** `null` once it has gone out after all. A question asked since then is left alone. */
 export function markLoungeQuickAskUnsent(sessionId: string, text: string | null): void {

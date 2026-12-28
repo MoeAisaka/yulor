@@ -11,6 +11,9 @@ import { loadUIFont } from '@/utils/personalizationFontAssets';
 /** Ink on paper, for what is printed: covers and portraits look the same in both themes. */
 export const print = { paper: '#FAFAFA', ink: '#18181B', mute: '#666666', line: '#BBBBBB' };
 
+/** Shared top bar height across Reading Room and Issue Reader so the hairline divider never jumps. */
+export const LOUNGE_MASTHEAD_HEIGHT = 68;
+
 export const isWeb = Platform.OS === 'web';
 export const isZh = () => isChineseLanguage(getCurrentLanguage());
 

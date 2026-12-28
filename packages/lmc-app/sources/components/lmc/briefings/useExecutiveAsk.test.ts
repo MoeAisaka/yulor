@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
     context: vi.fn(async (_input?: any): Promise<any> => { throw Object.assign(new Error('404'), { status: 404 }); }),
     store: { sessions: {} as Record<string, any>, sessionMessages: {} as Record<string, any> },
     toast: vi.fn(),
-    account: { canViewBriefings: true },
+    account: { canViewBriefings: true, isAdmin: false, role: 'member' as const, effectivePolicy: { modelPolicy: { workerOnlyEngines: [] } } as any },
     machine: null as any,
     draft: {
         input: 'prior draft',
@@ -53,8 +53,11 @@ vi.mock('@/hooks/useNewSessionDraft', () => ({
     },
 }));
 vi.mock('@/sync/adminSharingOverview', () => ({
-    useCurrentLmcAccount: () => ({ canViewBriefings: mocks.account.canViewBriefings, isAdmin: false, effectivePolicy: { modelPolicy: { workerOnlyEngines: [] } } }),
+    useCurrentLmcAccount: () => ({ canViewBriefings: mocks.account.canViewBriefings, isAdmin: mocks.account.isAdmin, role: mocks.account.role, effectivePolicy: mocks.account.effectivePolicy }),
+    getAdminSharingOverviewSnapshot: () => ({ isAdmin: mocks.account.isAdmin, accountRole: mocks.account.role, effectivePolicy: mocks.account.effectivePolicy }),
 }));
+vi.mock('@/sync/ops', () => ({ sessionSetAgentModes: vi.fn() }));
+vi.mock('@/text', () => ({ t: (key: string) => key }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => `anchor-${++uuid}` }));
 vi.mock('@/sync/apiBriefings', () => ({ warmBriefingQuickAsk: mocks.warm, fetchBriefingQuickAskContext: mocks.context }));
 vi.mock('@/sync/apiCluster', () => ({ createClusterSession: mocks.createCluster }));
@@ -152,7 +155,13 @@ describe('useExecutiveAsk', () => {
         mocks.machine = { id: 'm1', online: true };
         mocks.startSession.mockImplementation(async (options) => { options?.onSessionCreated?.('own-1'); return true; });
         await act(async () => { expect(await askFn('Why?\n\nContext', 'hero', { displayQuestion: 'Why?' })).toBe(true); });
-        expect(mocks.startSession).toHaveBeenCalledWith({ skipNavigate: true, effortOverride: 'low', onSessionCreated: expect.any(Function) });
+        expect(mocks.startSession).toHaveBeenCalledWith({
+            skipNavigate: true,
+            agentOverride: 'agy',
+            modelOverride: 'gemini-4-hydrogen',
+            effortOverride: 'low',
+            onSessionCreated: expect.any(Function),
+        });
         expect(mocks.sendMessage.mock.calls).toEqual([['own-1', 'Why?\n\nContext', { clientMessageId: 'anchor-1', displayText: 'Why?' }]]);
         // The draft of the new-chat page is as it was.
         expect(mocks.draft.setInput).toHaveBeenLastCalledWith('prior draft');
@@ -161,7 +170,11 @@ describe('useExecutiveAsk', () => {
         closeLoungeQuickAsk();
         act(() => { root.render(React.createElement(Harness, { mode: 'navigate' })); });
         await act(async () => { await askFn('Why?', 'hero'); });
-        expect(mocks.startSession.mock.lastCall).toEqual([]);
+        expect(mocks.startSession.mock.lastCall).toEqual([{
+            agentOverride: 'agy',
+            modelOverride: 'gemini-4-neon',
+            effortOverride: 'high',
+        }]);
         expect(useLoungeQuickAskStore.getState().open).toBe(false);
     });
 
@@ -181,7 +194,7 @@ describe('useExecutiveAsk', () => {
         mocks.warm.mockResolvedValue(cluster('w1'));
         mocks.context.mockResolvedValue({ ok: true, prompt: 'EVIDENCE\nWhy?', evidenceCount: 1, sourcesUsed: ['briefing_issue'], elapsedMs: 80 });
         await act(async () => { expect(await askFn('Why?\n\nContext', 'hero', { displayQuestion: 'Why?', issueId: 'i1', focusKind: 'issue' })).toBe(true); });
-        expect(mocks.warm.mock.calls).toEqual([[{}]]);
+        expect(mocks.warm.mock.calls).toEqual([[{ engine: 'agy' }]]);
         expect(mocks.context.mock.calls).toEqual([[{ question: 'Why?', issueId: 'i1', focusKind: 'issue', lang: 'zh' }]]);
         expect(mocks.sendMessage.mock.calls).toEqual([['w1', 'EVIDENCE\nWhy?', { clientMessageId: 'anchor-1', displayText: 'Why?' }]]);
         expect(useLoungeQuickAskStore.getState()).toMatchObject({ sessionId: 'w1', displayQuestion: 'Why?', warmSessionId: 'w1', turn: { anchorId: 'anchor-1', sentText: 'EVIDENCE\nWhy?' } });
@@ -246,7 +259,7 @@ describe('useExecutiveAsk', () => {
         mocks.store.sessions = { w1: chat(over) };
         mocks.warm.mockResolvedValueOnce(cluster('w1', { reused: true })).mockResolvedValueOnce(cluster('w2'));
         await act(async () => { await askFn('Next?', 'hero'); });
-        expect(mocks.warm.mock.calls).toEqual([[{}], [{ forceNew: true }]]);
+        expect(mocks.warm.mock.calls).toEqual([[{ engine: 'agy' }], [{ engine: 'agy', forceNew: true }]]);
         expect(mocks.sendMessage.mock.lastCall![0]).toBe('w2');
         expect(useLoungeQuickAskStore.getState().warmSessionId).toBe('w2');
     });
@@ -258,7 +271,7 @@ describe('useExecutiveAsk', () => {
         // Not picked up yet, so it does not say it is thinking.
         await act(async () => { await askFn('Two?', 'hero'); });
         await act(async () => { await askFn('Three?', 'hero', { forceNew: true }); });
-        expect(mocks.warm.mock.calls.map(([input]) => input)).toEqual([{}, {}, { forceNew: true }, { forceNew: true }]);
+        expect(mocks.warm.mock.calls.map(([input]) => input)).toEqual([{ engine: 'agy' }, { engine: 'agy' }, { engine: 'agy', forceNew: true }, { engine: 'agy', forceNew: true }]);
         expect(mocks.sendMessage.mock.calls.map(([id]) => id)).toEqual(['w1', 'w2', 'w3']);
     });
 
@@ -335,5 +348,79 @@ describe('useExecutiveAsk', () => {
             await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
             expect(mocks.warm).not.toHaveBeenCalled();
         } finally { vi.useRealTimers(); }
+    });
+
+    it('strictly forces Gemini fastest model even when /new draft holds Codex gpt-6.1-sol and never falls back to non-Gemini engines', async () => {
+        Object.assign(mocks.draft, { agentType: 'codex', modelMode: 'gpt-6.1-sol', effortLevel: 'low' });
+        mocks.machine = {
+            id: 'm1',
+            online: true,
+            metadata: {
+                cliAvailability: { agy: true, codex: true },
+                modelCatalogs: {
+                    agy: {
+                        models: [
+                            { id: 'gemini-4-neon', name: 'Gemini Neon', efforts: ['low', 'medium', 'high'] },
+                            { id: 'gemini-4-hydrogen', name: 'Gemini Hydrogen', efforts: ['low', 'medium', 'high'] },
+                        ],
+                    },
+                },
+            },
+        };
+        mocks.startSession.mockImplementation(async (options) => { options?.onSessionCreated?.('own-agy'); return true; });
+        await act(async () => { expect(await askFn('解读这份报告', 'hub-1')).toBe(true); });
+        expect(mocks.startSession).toHaveBeenCalledWith(expect.objectContaining({
+            skipNavigate: true,
+            agentOverride: 'agy',
+            modelOverride: 'gemini-4-hydrogen',
+            effortOverride: 'low',
+        }));
+
+        // When no owned Gemini machine exists and cluster only exposes Claude/Codex, never launch non-Gemini.
+        mocks.machine = { id: 'm-codex-only', online: true, metadata: { cliAvailability: { agy: false, codex: true } } };
+        mocks.cluster.allowedEngines = ['claude', 'codex'];
+        mocks.cluster.availableEngines = ['claude', 'codex'];
+        mocks.createCluster.mockClear();
+        await act(async () => { expect(await askFn('解读这份报告', 'hub-2')).toBe(false); });
+        expect(mocks.createCluster).not.toHaveBeenCalled();
+
+        // When policy excludes Gemini models altogether, neither owned nor cluster launches run.
+        const { releaseQuickAskWarmSession, resetLoungeQuickAsk } = await import('./loungeQuickAskStore');
+        resetLoungeQuickAsk();
+        mocks.machine = { id: 'm1', online: true, metadata: { cliAvailability: { agy: true } } };
+        mocks.cluster.allowedEngines = ['claude', 'agy'];
+        mocks.cluster.availableEngines = ['claude', 'agy'];
+        (mocks.account as any).effectivePolicy = {
+            modelPolicy: {
+                allowedModels: { agy: ['claude-opus-5-5'] },
+                allowedEffortLevels: ['low', 'medium'],
+                modelEffortLevels: {},
+                workerOnlyEngines: [],
+                workerOnlyModels: {},
+            },
+        };
+        act(() => { root.render(React.createElement(Harness)); });
+        mocks.startSession.mockClear();
+        mocks.createCluster.mockClear();
+        await act(async () => { expect(await askFn('解读这份报告', 'hub-3')).toBe(false); });
+        expect(mocks.startSession).not.toHaveBeenCalled();
+        expect(mocks.createCluster).not.toHaveBeenCalled();
+        mocks.account.effectivePolicy = { modelPolicy: { workerOnlyEngines: [] } };
+        act(() => { root.render(React.createElement(Harness)); });
+
+        // A session promoted to Deep Chat is never reused even if the server hands it back on warm().
+        mocks.cluster.enabled = true;
+        mocks.cluster.onlineNodeCount = 1;
+        mocks.store.sessions.w1 = { active: true, seq: 2, metadata: { flavor: 'agy', effortLevel: 'medium' } };
+        mocks.store.sessions.w2 = { active: true, seq: 0, metadata: { flavor: 'agy', effortLevel: 'low' } };
+        releaseQuickAskWarmSession('w1');
+        mocks.warm.mockClear();
+        mocks.warm
+            .mockResolvedValueOnce({ mode: 'cluster', sessionId: 'w1' })
+            .mockResolvedValueOnce({ mode: 'cluster', sessionId: 'w2' });
+        await act(async () => { expect(await askFn('再问一个问题', 'hub-4')).toBe(true); });
+        expect(mocks.warm).toHaveBeenNthCalledWith(1, { engine: 'agy' });
+        expect(mocks.warm).toHaveBeenNthCalledWith(2, { engine: 'agy', forceNew: true });
+        expect(useLoungeQuickAskStore.getState().sessionId).toBe('w2');
     });
 });

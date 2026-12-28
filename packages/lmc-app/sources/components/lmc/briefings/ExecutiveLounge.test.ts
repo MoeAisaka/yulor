@@ -34,9 +34,14 @@ function flat(style: any): any {
     return Array.isArray(value) ? Object.assign({}, ...value.map(flat)) : value ?? {};
 }
 function dom(tag: string) {
-    return ({ children, testID, onPress, accessibilityLabel, disabled, style }: any) => React.createElement(tag, {
-        'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, disabled, 'data-radius': tag === 'button' ? String(flat(style).borderRadius) : undefined,
-    }, children);
+    return ({ children, testID, onPress, accessibilityLabel, disabled, style }: any) => {
+        const s = flat(style);
+        return React.createElement(tag, {
+            'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, disabled,
+            'data-radius': tag === 'button' ? String(s.borderRadius) : undefined,
+            'data-height': s.height !== undefined ? String(s.height) : undefined,
+        }, children);
+    };
 }
 vi.mock('react-native', () => ({
     Platform: { OS: 'web', select: (options: any) => options.web ?? options.default },
@@ -463,5 +468,13 @@ describe('BriefingReaderModal', () => {
         expect($('reader-type-edition')).toBeTruthy();
         expect($('reader-zoom')).toBeNull();
         expect(state.loadUIFont).toHaveBeenCalledWith('songti');
+    });
+    it('keeps the Reading Room and Briefing Reader top divider bar at identical height', async () => {
+        await lounge();
+        const loungeHeight = $('lounge-masthead')?.dataset.height;
+        await reader(newest);
+        const readerHeight = $('reader-masthead')?.dataset.height;
+        expect(loungeHeight).toBe('68');
+        expect(readerHeight).toBe(loungeHeight);
     });
 });

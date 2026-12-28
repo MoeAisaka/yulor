@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
     width: 1200, focused: true, path: '/briefings',
     store: null as any,
-    navigate: vi.fn(), send: vi.fn(async (_id: string, _text: string) => {}), visible: vi.fn(), abort: vi.fn(async (_id: string) => {}), toast: vi.fn(), scroll: vi.fn(),
+    navigate: vi.fn(), send: vi.fn(async (_id: string, _text: string) => {}), visible: vi.fn(), abort: vi.fn(async (_id: string) => {}), setModes: vi.fn(), toast: vi.fn(), scroll: vi.fn(),
 }));
 
 vi.mock('react-native', async () => {
@@ -46,7 +46,10 @@ vi.mock('@/components/MultiTextInput', async () => {
 vi.mock('@/components/ui/tokens', () => ({ lmcColors: () => ({}) }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
 vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => state.navigate }));
-vi.mock('@/sync/ops', () => ({ sessionAbort: state.abort }));
+vi.mock('@/sync/ops', () => ({ sessionAbort: state.abort, sessionSetAgentModes: state.setModes }));
+vi.mock('@/sync/adminSharingOverview', () => ({
+    getAdminSharingOverviewSnapshot: () => ({ isAdmin: false, accountRole: 'member', effectivePolicy: null }),
+}));
 vi.mock('@/sync/rig', () => ({ rigCanAbort: () => true }));
 vi.mock('@/sync/sync', () => ({ sync: { onSessionVisible: state.visible, sendMessage: state.send, getCredentials: () => null } }));
 vi.mock('@/sync/storage', async () => {
@@ -383,5 +386,23 @@ describe('LoungeQuickAskOverlay', () => {
         await put({ socket: 'disconnected' });
         await put({ socket: 'connected' });
         expect(state.visible.mock.calls.length).toBe(calls + 3);
+    });
+
+    it('upgrades Gemini Quick Ask session to Gemini Neon high and detaches warm cache on Deep Chat', async () => {
+        await put({
+            sessions: {
+                s1: { id: 's1', metadata: { flavor: 'agy' } },
+            },
+        });
+        useLoungeQuickAskStore.setState({ warmSessionId: 's1', ownWarm: { sessionId: 's1', key: 'm1:agy' } });
+        await ask();
+        state.setModes.mockClear();
+        state.navigate.mockClear();
+
+        await press('-deep');
+        expect(state.setModes).toHaveBeenCalledWith('s1', { modelMode: 'gemini-4-neon', effortLevel: 'high' });
+        expect(useLoungeQuickAskStore.getState().warmSessionId).toBeNull();
+        expect(useLoungeQuickAskStore.getState().ownWarm).toBeNull();
+        expect(state.navigate).toHaveBeenCalledWith('s1');
     });
 });

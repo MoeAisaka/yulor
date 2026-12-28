@@ -106,6 +106,10 @@ export type StartSessionOptions = {
     skipNavigate?: boolean;
     /** Called once the session exists, right before its first message goes out. */
     onSessionCreated?: (sessionId: string) => void;
+    /** For this session only. Forces the engine without mutating the user's /new draft. */
+    agentOverride?: 'agy';
+    /** For this session only. Preferred model key when offered by the chosen engine. */
+    modelOverride?: string;
     /** For this session only. Ignored where the model or the engine does not offer it. */
     effortOverride?: string;
 };
@@ -169,8 +173,8 @@ export function useStartSessionFromDraft() {
         // The draft survives machine changes and app upgrades. Resolve it again
         // at launch time so a stale Claude selection cannot spawn Claude while
         // the selected computer only reports Codex (the Android 1.7.0 regression).
-        const agentType = resolveChoiceAgent(choice, draft.agentType);
-        const agentChanged = agentType !== draft.agentType;
+        const agentType = options?.agentOverride ?? resolveChoiceAgent(choice, draft.agentType);
+        const agentChanged = Boolean(options?.agentOverride) || agentType !== draft.agentType;
         const machine = resolveAgentMachine(choice, agentType);
         if (!machine) {
             Modal.alert(
@@ -192,6 +196,11 @@ export function useStartSessionFromDraft() {
             Modal.alert(t('common.error'), getV21036Copy().errors.cannotStartAgent);
             return false;
         }
+        // When the concurrency dialog resumes later (after a caller like Quick Ask has already fallen
+        // back to /new), preserve engine/model/effort overrides but navigate directly to the new chat.
+        const continueOptions: StartSessionOptions | undefined = options
+            ? { ...options, skipNavigate: false, onSessionCreated: undefined }
+            : undefined;
         if (!rigCreation) {
             const liveSessions: Session[] = typeof storage?.getState === 'function'
                 ? Object.values(storage.getState().sessions)
@@ -208,18 +217,23 @@ export function useStartSessionFromDraft() {
                     machineName: machine.metadata?.displayName || machine.metadata?.host || undefined,
                     isSharedMachine: false,
                     actionKind: 'create',
-                    onContinue: () => { void startSessionRef.current(); },
+                    onContinue: () => { void startSessionRef.current(continueOptions); },
                 });
                 return false;
             }
         }
+        // Antigravity publishes its model catalog independently of Claude/Codex `modelDiscovery`.
+        const baseModelMeta = machineModelMetadata(machine.metadata);
+        const launchModelMeta = agentType === 'agy' && machine.metadata?.modelCatalogs?.agy
+            ? { ...baseModelMeta, modelCatalogs: machine.metadata.modelCatalogs }
+            : baseModelMeta;
         const defaults = rigCreation
             ? {
                 permissionMode: rigCreation.defaultPermissionMode ?? '',
                 modelMode: rigCreation.defaultModelKey ?? '',
                 effortLevel: rigCreation.defaultEffortForModel(rigCreation.defaultModelKey),
             }
-            : resolveAgentDefaultConfig(defaultOverrides, agentType, machine.metadata?.happyCliVersion, machineModelMetadata(machine.metadata).modelCatalogs);
+            : resolveAgentDefaultConfig(defaultOverrides, agentType, machine.metadata?.happyCliVersion, launchModelMeta.modelCatalogs);
         const permission = resolveOption<{ key: string }>(
             // The daemon machine's CLI is what will parse the mode; older CLIs
             // drop the whole prompt on modes they do not know (e.g. `auto`).
@@ -237,12 +251,14 @@ export function useStartSessionFromDraft() {
         const model = resolveOption<{ key: string }>(
             rigCreation?.models ?? includeConfiguredModel(
                 agentType,
-                getAvailableModels(agentType, machineModelMetadata(machine.metadata), t, agentChanged ? defaults.modelMode : draft.modelMode ?? defaults.modelMode),
-                defaults.modelMode,
+                getAvailableModels(agentType, launchModelMeta, t, agentChanged ? (options?.modelOverride ?? defaults.modelMode) : draft.modelMode ?? defaults.modelMode),
+                options?.modelOverride ?? defaults.modelMode,
             ),
-            agentChanged
-                ? [defaults.modelMode]
-                : [draft.modelMode, defaults.modelMode],
+            options?.modelOverride
+                ? [options.modelOverride, defaults.modelMode]
+                : agentChanged
+                    ? [defaults.modelMode]
+                    : [draft.modelMode, defaults.modelMode],
         );
         const effortDefault = rigCreation?.defaultEffortForModel(model?.key)
             ?? getCatalogDefaultEffort(agentType, model?.key, machine.metadata, defaults.effortLevel);
@@ -261,7 +277,7 @@ export function useStartSessionFromDraft() {
             : resolveOption<{ key: string }>(
                 rigCreation
                     ? rigCreation.effortsForModel(model?.key).map((key) => ({ key, name: key }))
-                    : getEffortLevelsForModel(agentType, model?.key ?? 'default', machineModelMetadata(machine.metadata), t),
+                    : getEffortLevelsForModel(agentType, model?.key ?? 'default', launchModelMeta, t),
                 agentChanged
                     ? [effortDefault]
                     : [draft.effortLevel, effortDefault],
@@ -269,7 +285,7 @@ export function useStartSessionFromDraft() {
         const offersEffort = (key: string): boolean => {
             const offered = rigCreation
                 ? rigCreation.effortsForModel(model?.key)
-                : getEffortLevelsForModel(agentType, model?.key ?? 'default', machineModelMetadata(machine.metadata), t).map((level) => level.key);
+                : getEffortLevelsForModel(agentType, model?.key ?? 'default', launchModelMeta, t).map((level) => level.key);
             if (!offered.includes(key)) return false;
             try {
                 assertModelEffort(agentType, model?.key, key, machine.metadata?.modelCatalogs);
@@ -464,7 +480,7 @@ export function useStartSessionFromDraft() {
                             isSharedMachine: false,
                             limitError: limitHit,
                             actionKind: 'create',
-                            onContinue: () => { void startSessionRef.current(); },
+                            onContinue: () => { void startSessionRef.current(continueOptions); },
                         });
                     } else {
                         Modal.alert(t('common.error'), result.errorMessage);
