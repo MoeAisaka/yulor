@@ -89,6 +89,7 @@ import {
   startSharedAccountPolicyRuntime,
 } from '@/daemon/sharedAccountPolicyProxy';
 import { configuration } from '@/configuration';
+import { migrateOwnerRegisteredStockAgyBridges } from '@/codex/antigravityBridgeScript';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { projectPath } from '@/projectPath';
 import { readModelCatalogs } from '@/runtime/modelCatalogCache';
@@ -633,6 +634,15 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         lmcHomeDir: configuration.lmcHomeDir,
       })
     : null;
+  if (!policyAccountId) {
+    // Non-shared owner sessions invoke `antigravity-mcp.cjs` registered in `~/.gemini/config/mcp_config.json`
+    // (which defaults to `~/.lmc/agent/antigravity-mcp.cjs` even when LMC_HOME_DIR is `~/.lmc/agent-company`).
+    // Atomically migrate exact known legacy stock spawnSync shims to the current release bridge while preserving custom scripts.
+    const mig = migrateOwnerRegisteredStockAgyBridges(configuration.lmcHomeDir);
+    if (mig.migratedPaths.length > 0) {
+      logger.debug(`[agy] Migrated legacy stock antigravity-mcp.cjs (${mig.migratedPaths.length}) to current release bridge.`);
+    }
+  }
   if (!policyAccountId && marketplaceBundle) {
     const hostAgyCliDir = join(os.homedir(), '.gemini', 'antigravity-cli');
     materializeMarketplaceSkillsAndWorkflows(marketplaceBundle, {
@@ -1308,6 +1318,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     machineId: settings.machineId,
     meter: agyTaskMeter,
     pollMail: () => agentMail.pollNow(),
+    takeQueuedReportBody: (id, attempt, dispatchId) => consumeQueuedReport.takeBody(id, attempt, dispatchId),
     consumeQueuedReport,
     onReportDone: (taskId) => {
       unreportedTurnGuard?.markExplicitReport();
@@ -1510,7 +1521,16 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       logger.warn('[agy] Auto-reload backend startup failed; rolling back in-process to LKG MCP allowlist', startErr);
       await backend.closeForHandoff().catch(() => {});
       marketplaceBundle = applyLastKnownGoodMcpSnapshot(rawMarketplaceBundle, fallbackLkg);
-      if (!policyAccountId && marketplaceBundle) {
+      if (!policyAccountId) {
+    // Non-shared owner sessions invoke `antigravity-mcp.cjs` registered in `~/.gemini/config/mcp_config.json`
+    // (which defaults to `~/.lmc/agent/antigravity-mcp.cjs` even when LMC_HOME_DIR is `~/.lmc/agent-company`).
+    // Atomically migrate exact known legacy stock spawnSync shims to the current release bridge while preserving custom scripts.
+    const mig = migrateOwnerRegisteredStockAgyBridges(configuration.lmcHomeDir);
+    if (mig.migratedPaths.length > 0) {
+      logger.debug(`[agy] Migrated legacy stock antigravity-mcp.cjs (${mig.migratedPaths.length}) to current release bridge.`);
+    }
+  }
+  if (!policyAccountId && marketplaceBundle) {
         const prevOwnerBlind = ownerBlindMcpProxy;
         const nextOwnerBlind = await startOwnerMarketplaceBlindProxy({
           servers: marketplaceBundle.mcpServers,

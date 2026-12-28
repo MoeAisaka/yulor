@@ -3,7 +3,7 @@ import * as React from 'react';
 import { storage, useSession, useSessionMessages, useSetting } from "@/sync/storage";
 import { isSessionTurnRunning } from '@/sync/sessionState';
 import { useHasWorkingHubWorkers } from '@/hooks/useHubWorkerActivity';
-import { TurnLivenessRow } from './lmc/TurnLivenessRow';
+import { TURN_STATUS_SLOT_HEIGHT, TurnLivenessRow } from './lmc/TurnLivenessRow';
 import { SessionSleepPill } from './lmc/SessionSleepPill';
 import { SessionLiaisonApprovalBar } from './lmc/InChatLiaisonCards';
 import { sync } from '@/sync/sync';
@@ -213,8 +213,10 @@ const ListFooter = React.memo((props: { sessionId: string; stoppedByUser?: boole
     const chatWidth = useChatMaxWidth();
     return (
         <View>
-            <TurnLivenessRow sessionId={props.sessionId} maxWidth={chatWidth} />
-            <SessionSleepPill sessionId={props.sessionId} maxWidth={chatWidth} />
+            <View testID="chat-turn-status-slot" style={{ minHeight: TURN_STATUS_SLOT_HEIGHT, justifyContent: 'center' }}>
+                <TurnLivenessRow sessionId={props.sessionId} maxWidth={chatWidth} />
+                <SessionSleepPill sessionId={props.sessionId} maxWidth={chatWidth} />
+            </View>
             <SessionLiaisonApprovalBar key={props.sessionId} sessionId={props.sessionId} maxWidth={chatWidth} />
             <ChatFooter
                 controlledByUser={usesControlledSessionUi(session.metadata) && (session.agentState?.controlledByUser || false)}

@@ -1910,6 +1910,7 @@ export async function runCodex(opts: {
         machineId,
         meter,
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
+        takeQueuedReportBody: (id, attempt, dispatchId) => consumeQueuedReport.takeBody(id, attempt, dispatchId),
         consumeQueuedReport,
         onReportDone: (taskId) => {
             unreportedTurnGuard?.markExplicitReport();

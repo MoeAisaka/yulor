@@ -69,16 +69,28 @@ export async function removeHubResource(item: HubResource): Promise<boolean> {
 }
 
 /** Starts a private chat with what the server says about the entry. `busy` holds the entry being asked about. */
-export function useHubAsk(ask: ExecutiveAsk['ask'], /** The issue it is linked from, which lets every reader of that issue ask. */ issueId?: string): { busy: string | null; askAbout: (item: HubResource) => Promise<boolean> } {
+export function useHubAsk(ask: ExecutiveAsk['ask'], /** The issue it is linked from, which lets every reader of that issue ask. */ issueId?: string): { busy: string | null; askAbout: (item: HubResource, revision?: string | null) => Promise<boolean> } {
     const [busy, setBusy] = React.useState<string | null>(null);
     const running = React.useRef(false);
-    const askAbout = React.useCallback(async (item: HubResource) => {
+    const askAbout = React.useCallback(async (item: HubResource, revision?: string | null) => {
         if (running.current) return false;
         running.current = true;
         setBusy(item.id);
         try {
-            const context = await getHubAiContext(item.id);
-            return await ask(composeHubAsk(context, isChineseLanguage(getCurrentLanguage()), hubAddress(item)), `hub-${item.id}`, { displayQuestion: t('lmc.quickAsk.aboutResource', { name: context.name }), resourceId: item.id, ...(issueId ? { issueId } : {}) });
+            const targetRev = revision?.trim() || undefined;
+            const isHistoricalRev = Boolean(targetRev && targetRev !== item.editRevision);
+            const context = await getHubAiContext(item.id, targetRev);
+            const revKey = isHistoricalRev ? `-${targetRev!.slice(0, 12)}` : '';
+            return await ask(
+                composeHubAsk(context, isChineseLanguage(getCurrentLanguage()), hubAddress(item)),
+                `hub-${item.id}${revKey}`,
+                {
+                    displayQuestion: t('lmc.quickAsk.aboutResource', { name: context.name }),
+                    resourceId: item.id,
+                    ...(isHistoricalRev ? { complete: true } : {}),
+                    ...(issueId ? { issueId } : {}),
+                },
+            );
         } catch (error) {
             showToast(hubActionFailure(error), 'error');
             return false;

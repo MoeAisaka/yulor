@@ -744,6 +744,90 @@ describe('await_report and queued report cleanup', () => {
         expect(consumed).toEqual([['t1', 1, 'disp-9']]);
     });
 
+    it('returns the full report body directly from consumeQueuedReport even when transcript moved >100 entries ahead', async () => {
+        const { awaitReport } = await import('./tools');
+        const fullBody = [
+            '[from your worker · MacMini · Codex · 【cr】repo]',
+            '[report deep-1 · attempt 1 · done]',
+            'dispatch  disp-deep',
+            'summary   VERDICT: CHANGES_REQUESTED with 3 detailed P1 findings',
+        ].join('\n');
+        const p = port(
+            { orchestration: { role: 'hub', workers: [{ sessionId: 'W1', boundAt: 1, by: 'auto' }], board: [{ id: 'deep-1', title: 'deep review', state: 'done', attempt: 1, dispatchId: 'disp-deep', counterpart: 'W1', firstAt: 1, updatedAt: 2 }] } } as unknown as Metadata,
+            {
+                consumeQueuedReport: () => fullBody,
+                transcript: async () => ({ entries: [] }),
+            },
+        );
+        const res = await awaitReport(p, { id: 'deep-1', timeout_seconds: 5 });
+        expect(res.isError).toBe(false);
+        expect(res.text).toContain('VERDICT: CHANGES_REQUESTED with 3 detailed P1 findings');
+    });
+
+    it('pages backwards across multiple transcript pages when report is older than the latest 100 entries', async () => {
+        const { awaitReport } = await import('./tools');
+        const oldReport = [
+            '[from your worker · MacMini · Codex · 【cr】repo]',
+            '[report old-1 · attempt 1 · done]',
+            'dispatch  disp-old',
+            'summary   FOUND ON PAGE 2',
+        ].join('\n');
+        const transcriptCalls: Array<{ limit: number; beforeSeq?: number }> = [];
+        const p = port(
+            { orchestration: { role: 'hub', workers: [{ sessionId: 'W1', boundAt: 1, by: 'auto' }], board: [{ id: 'old-1', title: 'paged review', state: 'done', attempt: 1, dispatchId: 'disp-old', counterpart: 'W1', firstAt: 1, updatedAt: 2 }] } } as unknown as Metadata,
+            {
+                consumeQueuedReport: () => null,
+                transcript: async (opts) => {
+                    transcriptCalls.push(opts);
+                    if (!opts.beforeSeq) {
+                        return { entries: [{ seq: 200, body: { role: 'agent', content: { text: 'tool noise' } } }], hasMore: true };
+                    }
+                    return { entries: [{ seq: 150, body: { role: 'user', content: { text: oldReport } } }], hasMore: false };
+                },
+            },
+        );
+        const res = await awaitReport(p, { id: 'old-1', timeout_seconds: 5 });
+        expect(res.isError).toBe(false);
+        expect(res.text).toContain('FOUND ON PAGE 2');
+        expect(transcriptCalls).toEqual([{ limit: 100 }, { limit: 100, beforeSeq: 200 }]);
+    });
+
+    it('waits during grace poll when board finishes ahead of mail without prematurely suppressing late mail (P2-2)', async () => {
+        const { awaitReport } = await import('./tools');
+        const lateBody = [
+            '[from your worker · MacMini · Codex · 【cr】repo]',
+            '[report late-1 · attempt 1 · done]',
+            'dispatch  disp-late',
+            'summary   VERDICT: ACCEPTED arrived 1 poll after board update',
+        ].join('\n');
+        let mailPolls = 0;
+        let queued: string | null = null;
+        const consumed: string[] = [];
+        const p = port(
+            { orchestration: { role: 'hub', workers: [{ sessionId: 'W1', boundAt: 1, by: 'auto' }], board: [{ id: 'late-1', title: 'late mail', state: 'done', attempt: 1, dispatchId: 'disp-late', counterpart: 'W1', firstAt: 1, updatedAt: 2 }] } } as unknown as Metadata,
+            {
+                sleep: async () => {},
+                takeQueuedReportBody: () => {
+                    const out = queued;
+                    queued = null;
+                    return out;
+                },
+                consumeQueuedReport: (id) => consumed.push(id),
+                pollMail: async () => {
+                    mailPolls += 1;
+                    if (mailPolls >= 2) queued = lateBody;
+                },
+                transcript: async () => ({ entries: [] }),
+            },
+        );
+        const res = await awaitReport(p, { id: 'late-1', timeout_seconds: 10 });
+        expect(res.isError).toBe(false);
+        expect(mailPolls).toBe(2);
+        expect(res.text).toContain('VERDICT: ACCEPTED arrived 1 poll after board update');
+        // consumeQueuedReport should NOT have been called prematurely before mail arrived
+        expect(consumed).toEqual([]);
+    });
+
     it('auto-wakes an auto-archived bound worker (local or remote) when assign_task runs so mail never strands', async () => {
         const resumeLocal = vi.fn(async () => ({ success: true, sessionId: 'W-local' }));
         const localPort = port(

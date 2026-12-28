@@ -44,6 +44,9 @@ export interface HubResource {
     createdAt: number;
     updatedAt: number;
     editRevision: string;
+    versionNumber?: number;
+    versionLabel?: string;
+    changeNote?: string;
     archived: boolean;
     archivedAt?: number;
     archivedByName?: string;
@@ -97,6 +100,9 @@ export interface HubTopic {
 }
 export interface HubResourceRevision {
     revision: string;
+    versionNumber?: number;
+    versionLabel?: string;
+    changeNote?: string;
     savedAt: number;
     savedBy: string;
     savedByName: string;
@@ -110,6 +116,10 @@ export interface HubResourceRevision {
     ownerName: string;
     audiences: string[];
     url: string;
+    hosted?: boolean;
+    hasAsset?: boolean;
+    previewPath?: string;
+    downloadPath?: string;
     filename?: string;
     sha256?: string;
     size?: number;
@@ -172,6 +182,8 @@ export interface HubResourceInput {
     inheritPermissions?: boolean;
     permissions?: HubPermissions;
     submittedToExecutive?: boolean;
+    versionLabel?: string;
+    changeNote?: string | null;
 }
 
 export interface HubAiContext {
@@ -179,6 +191,8 @@ export interface HubAiContext {
     name: string;
     project: string;
     type: string;
+    editRevision?: string;
+    versionLabel?: string;
     updatedAt: number;
     ownerName: string;
     description: string;
@@ -239,6 +253,7 @@ function claim(): string | null {
     if (useNativeHubStore.getState().token !== token) {
         useNativeHubStore.setState({ ...EMPTY, token });
         previews.clear();
+        revisionPreviews.clear();
     }
     return token;
 }
@@ -489,28 +504,45 @@ export const reviewHubResource = async (
         },
     );
     putHubResource(resource);
-    patchingLibrary((library) => ({
-        pendingApprovalCount: library.resources.filter((r) => !r.archived && r.reviewStatus === 'pending').length,
-    }));
+    if (!alreadyDecided) {
+        patchingLibrary((library) => ({
+            pendingApprovalCount: Math.max(0, (library.pendingApprovalCount ?? 1) - 1),
+        }));
+    }
+    void loadHubLibrary(true).catch(() => {});
     syncExecutiveDeckIfLoaded();
     return { resource, alreadyDecided };
 };
-export const submitHubResourceForReview = async (id: string) => {
+export const submitHubResourceForReview = async (id: string, expectedEditRevision: string) => {
     const { resource, enteredPending } = await hubRequest<{ resource: HubResource; enteredPending: boolean }>(
         `/resources/${at(id)}/submit-review`,
-        { method: 'POST', body: {} },
+        { method: 'POST', body: { expectedEditRevision } },
     );
     putHubResource(resource);
-    patchingLibrary((library) => ({
-        pendingApprovalCount: library.resources.filter((r) => !r.archived && r.reviewStatus === 'pending').length,
-    }));
+    void loadHubLibrary(true).catch(() => {});
     syncExecutiveDeckIfLoaded();
     return { resource, enteredPending };
 };
 export const sendHubFollowUp = (id: string, input: { recipientAccountId: string; note: string }) =>
     hubRequest<{ recipientName: string; inboxDelivered: boolean; dingtalkDelivered: boolean }>(`/resources/${at(id)}/follow-up`, { method: 'POST', body: input });
-export const getHubAiContext = (id: string) => hubRequest<HubAiContext>(`/resources/${at(id)}/ai-context`);
+export const getHubAiContext = (id: string, revision?: string) => {
+    const query = revision?.trim() ? `?revision=${at(revision.trim())}` : '';
+    return hubRequest<HubAiContext>(`/resources/${at(id)}/ai-context${query}`);
+};
 export const fetchHubResourceRevisions = (id: string) => hubRequest<HubResourceRevisionsResponse>(`/resources/${at(id)}/revisions`);
+export const restoreHubRevision = async (id: string, revision: string, expectedRevision?: string): Promise<HubResource> => {
+    const { resource } = await hubRequest<{ resource: HubResource }>(
+        `/resources/${at(id)}/revisions/${at(revision)}/restore`,
+        { method: 'POST', body: expectedRevision ? { expectedRevision } : {} },
+    );
+    previews.delete(id);
+    const saved = putHubResource(resource);
+    if (saved.reviewStatus === 'pending') {
+        void loadHubLibrary(true).catch(() => {});
+    }
+    syncExecutiveDeckIfLoaded();
+    return saved;
+};
 
 export const setHubTopicSubscription = async (topicId: string, subscribed: boolean): Promise<string[]> => {
     const before = useNativeHubStore.getState().library;
@@ -574,6 +606,7 @@ export const deleteHubPolicy = async (id: string) => { await hubRequest(`/admin/
 // ---------------------------------------------------------------------------
 
 const previews = new Map<string, { revision: string; html: Promise<string> }>();
+const revisionPreviews = new Map<string, Promise<string>>();
 const KEPT_PREVIEWS = 16;
 
 async function hubBytes(path: string): Promise<Response> {
@@ -611,6 +644,36 @@ export async function downloadHubOriginal(resource: Pick<HubResource, 'id' | 'na
     const link = document.createElement('a');
     link.href = url;
     link.download = resource.filename || `${resource.name}.html`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** Loads a specific historical revision's sandboxed HTML preview. */
+export function loadHubRevisionPreview(resourceId: string, revision: string): Promise<string> {
+    claim();
+    const cacheKey = `${resourceId}::${revision}`;
+    const existing = revisionPreviews.get(cacheKey);
+    if (existing) return existing;
+    const req = hubBytes(`/resources/${at(resourceId)}/revisions/${at(revision)}/preview`).then((response) => response.text());
+    revisionPreviews.set(cacheKey, req);
+    if (revisionPreviews.size > KEPT_PREVIEWS) revisionPreviews.delete(revisionPreviews.keys().next().value!);
+    req.catch(() => { if (revisionPreviews.get(cacheKey) === req) revisionPreviews.delete(cacheKey); });
+    return req;
+}
+
+/** Downloads a specific historical revision's byte-identical HTML original. */
+export async function downloadHubRevision(
+    resource: Pick<HubResource, 'id' | 'name' | 'filename'>,
+    rev: Pick<HubResourceRevision, 'revision' | 'versionLabel' | 'versionNumber' | 'filename'>,
+): Promise<void> {
+    const blob = await (await hubBytes(`/resources/${at(resource.id)}/revisions/${at(rev.revision)}/download`)).blob();
+    const verTag = (rev.versionLabel || (rev.versionNumber ? `V${rev.versionNumber}` : rev.revision.slice(0, 8))).replace(/[^A-Za-z0-9._-]/g, '_');
+    const baseName = rev.filename || resource.filename || `${resource.name}.html`;
+    const downloadName = /\.html?$/i.test(baseName) ? baseName.replace(/(\.html?)$/i, `-${verTag}$1`) : `${baseName}-${verTag}.html`;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = downloadName;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

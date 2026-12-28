@@ -62,7 +62,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const reviewCopy = useReviewCopy();
     const [chosen, setChosen] = React.useState<string | null>(null);
     const [sheet, setSheet] = React.useState<{ id: string; list: string[] } | null>(null);
-    const [reading, setReading] = React.useState<{ id: string; from: HubRect | null; list: string[] } | null>(null);
+    const [reading, setReading] = React.useState<{ id: string; from: HubRect | null; list: string[]; revision?: import('@/sync/apiNativeHub').HubResourceRevision | null } | null>(null);
     const [digestOpen, setDigestOpen] = React.useState(false);
     const [ticked, setTicked] = React.useState<ReadonlySet<string>>(() => new Set());
     const lastTick = React.useRef<string | null>(null);
@@ -90,7 +90,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
         const found = wantId ? library.resources.find((r) => r.id === wantId) : null;
         if (wantId && !found) return;
         handledDeepLinkRef.current = key;
-        if (wantPending && library.canManage) {
+        if (wantPending && pendingHubCount(library, account.accountId) > 0) {
             lastView = 'list';
             setViewNow('list');
             setFilter({ ...EVERYTHING, pending: true });
@@ -124,7 +124,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const setStage = (open: boolean) => { lastStage = open; setStageNow(open); };
 
     const resources = library?.resources ?? [];
-    const waiting = library?.canManage ? pendingHubCount(library) : 0;
+    const waiting = library ? pendingHubCount(library, account.accountId) : 0;
     // Once the last one is decided there is nothing left to narrow to, so the whole list is back.
     const filter = React.useMemo<HubFilter>(() => (wanted.pending && waiting === 0 ? { ...wanted, pending: false } : wanted), [wanted, waiting]);
     const query = React.useDeferredValue(filter.query);
@@ -155,14 +155,14 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const limit = Math.max(more, ordered.findIndex((item) => item.id === chosen) + 1);
     const visible = ordered.slice(0, limit);
 
-    const read = (item: HubResource, from: HubRect | null = null, list: readonly HubResource[] = ordered) => {
-        if (item.hosted) setReading({ id: item.id, from, list: list.map((entry) => entry.id) });
+    const read = (item: HubResource, from: HubRect | null = null, list: readonly HubResource[] = ordered, revision: import('@/sync/apiNativeHub').HubResourceRevision | null = null) => {
+        if (item.hosted) setReading({ id: item.id, from, list: list.map((entry) => entry.id), revision });
         else void openHubLink(item);
     };
     const show = (item: HubResource, list: readonly HubResource[] = ordered) => {
         if (roomForStage && browsing) { setChosen(item.id); setStage(true); } else setSheet({ id: item.id, list: list.map((entry) => entry.id) });
     };
-    const askFrom = (item: HubResource) => { void askAbout(item).then((started) => { if (started) setSheet(null); }); };
+    const askFrom = (item: HubResource, revision?: string | null) => { void askAbout(item, revision).then((started) => { if (started) setSheet(null); }); };
     const edit = (item: HubResource) => (isWeb && item.canEdit ? () => openHubEditor(item) : null);
     const set = (patch: Partial<HubFilter>) => { setMore(FIRST); setFilter((known) => ({ ...known, ...patch })); };
     const narrowed = filter.query !== '' || filter.project !== '' || filter.type !== '' || filter.scope !== 'all' || Boolean(filter.only) || Boolean(filter.pending);
@@ -272,7 +272,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
                     </View>
                     {stage ? (
                         <View style={[{ width: STAGE_WIDTH }, webStyle({ position: 'sticky', top: 12, height: 'min(900px, calc(100dvh - 24px))' })]}>
-                            <HubInspector active={focused} resource={stage} list={ordered} asking={asking === stage.id} onAsk={() => askFrom(stage)} onRead={(from) => read(stage, from)} onTurn={turn} onEdit={edit(stage)} onClose={() => setStage(false)} />
+                            <HubInspector active={focused} resource={stage} list={ordered} asking={asking === stage.id} onAsk={() => askFrom(stage)} onRead={(from, rev) => read(stage, from, ordered, rev ?? null)} onTurn={turn} onEdit={edit(stage)} onClose={() => setStage(false)} />
                         </View>
                     ) : null}
                 </View>
@@ -281,10 +281,10 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
             {ticking ? <HubBatchBar chosen={picked} total={ordered.length} library={library} bottom={Math.max(20, insets.bottom + 8)} onAll={tickAll} onClear={clearTicks} /> : null}
             {/* A chat opened from here must not find the reader still covering the window. */}
             {reader && reading && focused ? (
-                <HubReader resource={reader} list={all(reading.list)} from={reading.from} asking={asking === reader.id} onAsk={() => askFrom(reader)}
-                    onTurn={(next) => { setReading({ ...reading, id: next.id }); setChosen(next.id); }} onDetails={() => setSheet({ id: reader.id, list: reading.list })} onClose={() => setReading(null)}>{answer}</HubReader>
+                <HubReader resource={reader} list={all(reading.list)} from={reading.from} initialRevision={reading.revision ?? null} asking={asking === reader.id} onAsk={(rev) => askFrom(reader, rev)}
+                    onTurn={(next) => { setReading({ ...reading, id: next.id, revision: null }); setChosen(next.id); }} onDetails={() => setSheet({ id: reader.id, list: reading.list })} onClose={() => setReading(null)}>{answer}</HubReader>
             ) : answer}
-            {details && sheet && focused ? <HubDetailsSheet resource={details} list={all(sheet.list)} asking={asking === details.id} onAsk={() => askFrom(details)} onRead={() => { setSheet(null); read(details, null, all(sheet.list)); }} onTurn={(next) => setSheet({ ...sheet, id: next.id })} onEdit={edit(details)} onClose={() => setSheet(null)} /> : null}
+            {details && sheet && focused ? <HubDetailsSheet resource={details} list={all(sheet.list)} asking={asking === details.id} onAsk={() => askFrom(details)} onRead={(_from, rev) => { setSheet(null); read(details, null, all(sheet.list), rev ?? null); }} onTurn={(next) => setSheet({ ...sheet, id: next.id })} onEdit={edit(details)} onClose={() => setSheet(null)} /> : null}
             {digestOpen && library && focused ? (
                 <HubWeeklyDigestModal
                     library={library}

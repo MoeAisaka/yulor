@@ -631,7 +631,7 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     resource_hub_sync: {
         title: 'Yulor Native Resource Hub Search, Read, Publish & Update',
-        description: 'Interact with Yulor\'s built-in Resource Hub: search visible reports/dashboards/links (`action="search"`), read verified report metadata & plain-text excerpt (`action="read"`), list valid projects/types/topics (`action="list_categories"`), create a new link entry (`action="create_link"`), publish a finalized single-file UTF-8 HTML report (`action="create_hosted_html"`, `stage="final"`), update metadata or replace hosted HTML in-place preserving ID & URL (`action="update_resource"` with `expected_revision`), inspect bound publications (`action="list_bindings"`), or auto-sync a bound finalized report (`action="auto_sync_html"`). Reading Room Quick Ask sessions are restricted to read-only `search` and `read`.',
+        description: 'Interact with Yulor\'s built-in Resource Hub: search visible reports/dashboards/links (`action="search"`), read verified report metadata & plain-text excerpt (`action="read"`), list valid projects/types/topics (`action="list_categories"`), create a new link entry (`action="create_link"`), publish a finalized single-file UTF-8 HTML report (`action="create_hosted_html"`, `stage="final"`), update metadata or upload a new version preserving ID, URL, and full historical HTML versions (`action="update_resource"` with `expected_revision`, optional `version_label` & `change_note` — ALWAYS prefer `update_resource` over creating duplicate "(V2)" entries when iterating on an existing report), inspect bound publications (`action="list_bindings"`), or auto-sync a bound finalized report (`action="auto_sync_html"`). Non-private AI creations/updates enter owner self-approval so the owner confirms visibility before colleagues see them. Reading Room Quick Ask sessions are restricted to read-only `search` and `read`.',
         inputSchema: {
             action: z.enum([
                 'search',
@@ -657,6 +657,8 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
             description: z.string().max(250).optional().describe('Concise summary description.'),
             background: z.string().max(600).optional().describe('Optional background context.'),
             conclusion: z.string().max(600).optional().describe('Optional one-line key conclusion.'),
+            version_label: z.string().max(32).optional().describe('Optional version label (e.g. "V1", "V2", "V2.1 定稿") when creating or uploading a new version.'),
+            change_note: z.string().max(240).optional().describe('Optional concise changelog note explaining what changed in this version.'),
             read_scope: z.string().max(60).optional().describe('Optional read access scope for create (omit to inherit project/type default policy; accepts "all" or "private").'),
             download_scope: z.string().max(60).optional().describe('Optional download access scope for create (omit to inherit default policy; accepts "all", "readers", or "private").'),
             lan_only: z.enum(['unset', '是', '否']).optional().describe('Optional intranet-only marker ("是", "否", or "unset" to clear).'),

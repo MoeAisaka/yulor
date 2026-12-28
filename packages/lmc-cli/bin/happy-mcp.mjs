@@ -1,32 +1,21 @@
 #!/usr/bin/env node
 
-import { execFileSync } from 'child_process';
-import { fileURLToPath } from 'url';
-import { join, dirname } from 'path';
-
-// Ensure Node flags to reduce noisy warnings on stdout (which could interfere with MCP)
-const hasNoWarnings = process.execArgv.includes('--no-warnings');
-const hasNoDeprecation = process.execArgv.includes('--no-deprecation');
-
-if (!hasNoWarnings || !hasNoDeprecation) {
-  const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-  const entrypoint = join(projectRoot, 'dist', 'codex', 'happyMcpStdioBridge.mjs');
-
-  try {
-    execFileSync(process.execPath, [
-      '--no-warnings',
-      '--no-deprecation',
-      entrypoint,
-      ...process.argv.slice(2)
-    ], {
-      stdio: 'inherit',
-      env: process.env
-    });
-  } catch (error) {
-    process.exit(error.status || 1);
-  }
-} else {
-  // Already have desired flags; import module directly
-  import('../dist/codex/happyMcpStdioBridge.mjs');
+// Capture host PPID and early stdin EOF synchronously before async module import so parent death
+// during startup never leaks an orphaned bridge process.
+const bootPpid = process.ppid;
+if (!process.env.LMC_MCP_PARENT_PID && Number.isInteger(bootPpid) && bootPpid > 1) {
+  process.env.LMC_MCP_BOOT_PPID = String(bootPpid);
 }
+const markEarlyClose = () => { globalThis.__lmcMcpEarlyStdioClosed = true; };
+process.stdin.once('end', markEarlyClose);
+process.stdin.once('close', markEarlyClose);
 
+// Suppress deprecation chatter in-process instead of re-spawning a duplicate child Node process
+// (which doubled node + conhost processes on Windows and obscured process.ppid for orphan guards).
+process.noDeprecation = true;
+import('../dist/codex/happyMcpStdioBridge.mjs').catch((err) => {
+  try {
+    process.stderr.write(`[happy-mcp] Fatal: ${err instanceof Error ? err.message : String(err)}\n`);
+  } catch {}
+  process.exit(1);
+});

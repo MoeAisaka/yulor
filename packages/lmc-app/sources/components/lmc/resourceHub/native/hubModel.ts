@@ -50,7 +50,7 @@ export function filterHubResources(resources: readonly HubResource[], filter: Hu
     return resources.filter((item) => {
         if (item.archived !== (filter.scope === 'archived')) return false;
         if (only && !only.has(item.id)) return false;
-        if (filter.pending && item.reviewStatus !== 'pending') return false;
+        if (filter.pending && (item.reviewStatus !== 'pending' || (accountId !== null && item.createdBy !== accountId))) return false;
         if (filter.scope === 'favorites' && !item.favorite) return false;
         if (filter.scope === 'mine' && item.createdBy !== accountId) return false;
         if (filter.project && item.project !== filter.project) return false;
@@ -114,7 +114,7 @@ const quote = (value: string) => value.replace(/`{3,}/g, '``');
 /** Asks for a reading in three parts and hands over the server's own reference text, marked as material. */
 export function composeHubAsk(context: HubAiContext, zh: boolean, address: string): string {
     const facts = [
-        [zh ? '项目' : 'Project', context.project], [zh ? '类型' : 'Type', context.type], [zh ? '对接人' : 'Owner', context.ownerName],
+        [zh ? '项目' : 'Project', context.project], [zh ? '类型' : 'Type', context.type], [zh ? '版本' : 'Version', context.versionLabel], [zh ? '对接人' : 'Owner', context.ownerName],
         [zh ? '结论' : 'Conclusion', context.conclusion], [zh ? '背景' : 'Background', context.background], [zh ? '数据来源' : 'Source', context.provenance],
         [zh ? '说明' : 'Description', context.description], [zh ? '地址' : 'Address', address],
     ].filter(([, value]) => value).map(([label, value]) => `- ${label}${zh ? '：' : ': '}${value}`);

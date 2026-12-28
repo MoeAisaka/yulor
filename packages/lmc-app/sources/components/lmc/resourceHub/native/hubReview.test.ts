@@ -30,27 +30,34 @@ import { HubReviewBar } from './HubReview';
 
 const entry = (id: string, patch: object = {}): any => ({ id, name: id, archived: false, canEdit: true, createdBy: 'ada', updatedAt: 1, audiences: [], ...patch });
 
-describe('who may do what with an entry under review', () => {
-    it('lets a manager decide, and its publisher hand it in', () => {
+describe('who may do what with an entry under owner self-approval', () => {
+    it('lets the resource owner self-approve, keeps admin fallback, and blocks other colleagues', () => {
         const pending = entry('a', { reviewStatus: 'pending' });
         const rejected = entry('b', { reviewStatus: 'rejected' });
+        // Owner (ada) can decide her own pending entry; manager (boss) also retains governance fallback; colleague (bob) cannot
+        expect(hubReviewState(pending, false, 'ada')).toMatchObject({ badge: 'pending', canDecide: true, canSubmit: false });
         expect(hubReviewState(pending, true, 'boss')).toMatchObject({ badge: 'pending', canDecide: true, canSubmit: false });
-        expect(hubReviewState(pending, false, 'ada')).toMatchObject({ badge: 'pending', canDecide: false, canSubmit: false });
+        expect(hubReviewState(pending, false, 'bob')).toMatchObject({ badge: 'pending', canDecide: false, canSubmit: false });
         expect(hubReviewState(rejected, false, 'ada')).toMatchObject({ badge: 'rejected', canSubmit: true, again: true });
         expect(hubReviewState(rejected, true, 'boss').canSubmit).toBe(false);
         expect(hubReviewState({ ...rejected, canEdit: false }, false, 'x').canSubmit).toBe(false);
     });
-    it('offers a private draft for review, and leaves a public or archived entry alone', () => {
+    it('offers a private draft for public release, and leaves a public or archived entry alone', () => {
         expect(hubReviewState(entry('a', { permissions: { read: 'private' } }), false, 'ada')).toMatchObject({ badge: null, canSubmit: true, again: false });
         expect(hubReviewState(entry('a', { permissions: { read: 'all' }, reviewStatus: 'approved' }), false, 'ada')).toMatchObject({ badge: null, canSubmit: false });
         expect(hubReviewState(entry('a', { archived: true, reviewStatus: 'pending' }), true, 'boss')).toMatchObject({ badge: null, canDecide: false });
     });
-    it('counts and filters what waits', () => {
-        const resources = [entry('a', { reviewStatus: 'pending' }), entry('b'), entry('c', { reviewStatus: 'pending', archived: true })];
-        expect([pendingHubCount({ resources }), pendingHubCount({ resources, pendingApprovalCount: 4 })]).toEqual([1, 4]);
-        expect(filterHubResources(resources, { ...EVERYTHING, pending: true }, null).map((item) => item.id)).toEqual(['a']);
-        expect(hubReviewCopy(true).waiting(3)).toBe('3 份新资源待审核公开');
-        expect(hubReviewCopy(false).waiting(1)).toBe('1 new entry is waiting for review');
+    it('counts and filters only the owner pending entries when accountId is provided', () => {
+        const resources = [
+            entry('a', { reviewStatus: 'pending', createdBy: 'ada' }),
+            entry('d', { reviewStatus: 'pending', createdBy: 'bob' }),
+            entry('b', { createdBy: 'ada' }),
+            entry('c', { reviewStatus: 'pending', archived: true, createdBy: 'ada' }),
+        ];
+        expect([pendingHubCount({ resources }, 'ada'), pendingHubCount({ resources, pendingApprovalCount: 4 }, 'ada')]).toEqual([1, 4]);
+        expect(filterHubResources(resources, { ...EVERYTHING, pending: true }, 'ada').map((item) => item.id)).toEqual(['a']);
+        expect(hubReviewCopy(true).waiting(3)).toBe('3 份资源待你确认公开');
+        expect(hubReviewCopy(false).waiting(1)).toBe('1 entry is waiting for your confirmation');
     });
 });
 
@@ -65,19 +72,24 @@ describe('the review bar', () => {
         vi.clearAllMocks();
         Object.assign(state, { canManage: true, accountId: 'boss' });
         state.review.mockResolvedValue({ alreadyDecided: false });
-        state.submit.mockResolvedValue({ enteredPending: true });
+        state.submit.mockResolvedValue({ enteredPending: false });
         host = document.body.appendChild(document.createElement('div'));
         root = createRoot(host);
     });
     afterEach(() => { act(() => root.unmount()); host.remove(); });
 
-    it('publishes with one press', async () => {
-        await show(entry('a', { reviewStatus: 'pending', editRevision: 2 }), 'list');
+    it('lets owner confirm public or keep private with one press each', async () => {
+        Object.assign(state, { canManage: false, accountId: 'ada' });
+        await show(entry('a', { reviewStatus: 'pending', editRevision: 'rev-2' }), 'list');
         await press('hub-review-approve-list-a');
-        expect(state.review.mock.calls).toEqual([['a', 'approve', undefined, 2]]);
-        expect(state.toast).toHaveBeenCalledWith('已通过，现已公开', 'success');
+        expect(state.review.mock.calls).toEqual([['a', 'approve', undefined, 'rev-2']]);
+        expect(state.toast).toHaveBeenCalledWith('已确认公开，团队成员现在可见', 'success');
+
+        await press('hub-review-reject-list-a');
+        expect(state.review).toHaveBeenLastCalledWith('a', 'reject', undefined, 'rev-2');
+        expect(state.toast).toHaveBeenLastCalledWith('已设为仅本人可见', 'success');
     });
-    it('sends back with a reason, and says when it failed', async () => {
+    it('lets admin send back with an optional reason, and says when it failed', async () => {
         state.review.mockRejectedValueOnce(new Error('off'));
         await show(entry('a', { reviewStatus: 'pending', editRevision: 3 }));
         await press('hub-review-reject-stage-a');
@@ -91,14 +103,14 @@ describe('the review bar', () => {
         expect(state.toast).toHaveBeenLastCalledWith('failed', 'error');
         await press('hub-review-confirm-stage-a');
         expect(state.review).toHaveBeenLastCalledWith('a', 'reject', 'No source', 3);
-        expect(state.toast).toHaveBeenLastCalledWith('已退回给发布人', 'success');
+        expect(state.toast).toHaveBeenLastCalledWith('已设为仅本人可见', 'success');
     });
-    it('tells the publisher why it came back and takes it again', async () => {
+    it('shows confirmation note and allows direct republish for owner', async () => {
         Object.assign(state, { canManage: false, accountId: 'ada' });
-        await show(entry('a', { reviewStatus: 'rejected', reviewNote: 'No source', reviewedByName: 'Boss' }));
-        expect(host.textContent).toMatch(/已退回 · 仅本人可见.*重新提交审核.*Boss.*No source/);
+        await show(entry('a', { reviewStatus: 'rejected', editRevision: 'rev-4', reviewNote: 'No source', reviewedByName: 'Boss' }));
+        expect(host.textContent).toMatch(/仅本人可见.*重新公开.*Boss.*No source/);
         await press('hub-review-submit-stage-a');
-        expect(state.submit).toHaveBeenCalledWith('a');
+        expect(state.submit).toHaveBeenCalledWith('a', 'rev-4');
         expect(get('hub-review-approve-stage-a')).toBeNull();
     });
     it('says nothing about an entry that is simply public', async () => {

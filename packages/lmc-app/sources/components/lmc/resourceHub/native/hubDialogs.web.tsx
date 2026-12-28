@@ -14,7 +14,7 @@ import {
     type HubDownloadScope, type HubGroupAccessAnswer, type HubGroupMode, type HubGroupSkip, type HubLibrary, type HubMember, type HubPermissions, type HubReadScope, type HubResource, type HubResourceInput, type HubTopic,
 } from '@/sync/apiNativeHub';
 import { isRevisionConflict, loadResourceHubConfig, type ResourceHubError } from '@/sync/apiResourceHub';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { fileSize } from '@/utils/fileSize';
 import { lmcColors } from '../../lmcColors';
 import { MissionButton, MissionField, MissionNotice, MissionSegmented } from '../../missionUi';
@@ -181,13 +181,16 @@ async function readPage(file: File, limit: number): Promise<Page> {
 
 export function HubEditorDialog({ resource, onClose }: { resource?: HubResource; onClose?: () => void }) {
     const { theme, colors } = useLook();
+    const zh = isChineseLanguage(getCurrentLanguage());
     const library = useNativeHubStore((state) => state.library);
     const [kind, setKind] = React.useState<HubResource['kind']>(resource?.kind ?? 'hosted_html');
     const [page, setPage] = React.useState<Page | null>(null);
     const [url, setUrl] = React.useState(resource && !resource.hosted ? resource.url : '');
+    const nextVersionSuggestion = resource ? `V${(resource.versionNumber ?? (resource.revisionCount ?? 0) + 1) + 1}` : 'V1';
     const [form, setForm] = React.useState({
         name: resource?.name ?? '', project: resource?.project ?? library?.projects[0] ?? '', type: resource?.type ?? library?.types[0] ?? '', conclusion: resource?.conclusion ?? '', background: resource?.background ?? '',
         provenance: resource?.provenance ?? '', description: resource?.description ?? '', ownerName: resource?.ownerName ?? '',
+        versionLabel: resource ? '' : 'V1', changeNote: '',
     });
     const [topicIds, setTopicIds] = React.useState<string[]>([]);
     const [audiences, setAudiences] = React.useState<string[]>(resource?.audiences ?? []);
@@ -231,6 +234,8 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
         const body: HubResourceInput = {
             name: text(form.name), project: form.project, type: form.type, description: text(form.description), audiences,
             ...(text(form.ownerName) ? { ownerName: text(form.ownerName) } : {}),
+            ...(text(form.versionLabel) ? { versionLabel: text(form.versionLabel) } : {}),
+            ...(text(form.changeNote) ? { changeNote: text(form.changeNote) } : {}),
             ...(kind === 'link' ? { url: text(url) } : page ? { filename: page.filename, htmlBase64: page.htmlBase64 } : {}),
             inheritPermissions: inherit, ...(inherit ? {} : { permissions: normalizedPerms }), submittedToExecutive: submitted,
         };
@@ -299,6 +304,28 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
                 </div>
             ) : <MissionField testID="hub-url" label={t('lmc.hub.address')} placeholder="https://" value={url} onChangeText={setUrl} maxLength={2048} autoCapitalize="none" />}
             <MissionField testID="hub-name" label={t('lmc.hub.name')} value={form.name} maxLength={120} onChangeText={(name) => set({ name })} />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+                <View style={{ flexGrow: 1, flexBasis: 140 }}>
+                    <MissionField
+                        testID="hub-version-label"
+                        label={zh ? '版本标签（选填）' : 'Version label (optional)'}
+                        placeholder={nextVersionSuggestion}
+                        value={form.versionLabel}
+                        maxLength={32}
+                        onChangeText={(versionLabel) => set({ versionLabel })}
+                    />
+                </View>
+                <View style={{ flexGrow: 2, flexBasis: 220 }}>
+                    <MissionField
+                        testID="hub-change-note"
+                        label={zh ? '本版更新说明（选填）' : 'Version note (optional)'}
+                        placeholder={resource ? (zh ? '例如：补充最新留存数据与结论' : 'e.g. Added Q1 cohort data') : (zh ? '例如：初版定稿' : 'e.g. Initial release')}
+                        value={form.changeNote}
+                        maxLength={240}
+                        onChangeText={(changeNote) => set({ changeNote })}
+                    />
+                </View>
+            </View>
             <MissionField testID="hub-conclusion" label={t('lmc.hub.conclusion')} hint={t('lmc.hub.conclusionHint')} value={form.conclusion} maxLength={600} onChangeText={(conclusion) => set({ conclusion })} />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
                 <Choice testID="hub-editor-project" label={t('lmc.hub.project')} value={form.project} options={[...new Set([form.project, ...library.projects])].filter(Boolean).map((value) => ({ value, label: value }))} onChange={(project) => set({ project })} />

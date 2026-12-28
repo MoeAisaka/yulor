@@ -9,7 +9,7 @@ import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
 import { t } from '@/text';
 import { LEADERBOARD_AXES, type LeaderboardAxesMap, type LeaderboardAxisKey } from '@/sync/apiLeaderboard';
-import { leaderboardAxisColors, leaderboardAxisLabel } from './leaderboardTheme';
+import { leaderboardAxisColors, leaderboardAxisLabel, leaderboardBoardGuide } from './leaderboardTheme';
 import { currentMotion } from '@/hooks/usePaneMotion';
 import { motionDuration } from '@/sync/personalization';
 
@@ -172,16 +172,22 @@ export const RadarChart = React.memo(function RadarChart({ axes, compareAxes, si
                     />
                 );
             }) : null}
-            {activeAxis && active ? (
-                <View pointerEvents="none" style={[styles.tip, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
-                    <Text style={[styles.tipTitle, { color: axisColors[activeAxis].ink }]}>{leaderboardAxisLabel(activeAxis)}</Text>
-                    <Text style={[styles.tipText, { color: theme.colors.text }]}>
-                        {active.topPercent !== null
-                            ? t('lmc.leaderboard.axisHint', { score: Math.round(active.score), top: active.topPercent })
-                            : String(Math.round(active.score))}
-                    </Text>
-                </View>
-            ) : null}
+            {activeAxis && active ? (() => {
+                const guide = leaderboardBoardGuide(activeAxis);
+                return (
+                    <View testID="leaderboard-radar-tooltip" pointerEvents="none" style={[styles.tip, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
+                        <Text style={[styles.tipTitle, { color: axisColors[activeAxis].ink }]}>
+                            {leaderboardAxisLabel(activeAxis)}
+                            {' · '}
+                            {active.topPercent !== null
+                                ? t('lmc.leaderboard.axisHint', { score: Math.round(active.score), top: active.topPercent })
+                                : String(Math.round(active.score))}
+                        </Text>
+                        <Text style={[styles.tipDesc, { color: theme.colors.text }]}>{guide.summary}</Text>
+                        <Text style={[styles.tipHint, { color: theme.colors.textSecondary }]}>{guide.tip}</Text>
+                    </View>
+                );
+            })() : null}
         </View>
     );
 });
@@ -191,13 +197,15 @@ const styles = StyleSheet.create(() => ({
     tip: {
         position: 'absolute',
         top: 4,
-        right: 4,
-        paddingHorizontal: 8,
-        paddingVertical: 5,
-        borderRadius: 8,
+        left: 8,
+        right: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 7,
+        borderRadius: 10,
         borderWidth: 1,
         gap: 2,
     },
-    tipTitle: { fontSize: 11, lineHeight: 15, ...Typography.default('semiBold') },
-    tipText: { fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default() },
+    tipTitle: { fontSize: 11, lineHeight: 15, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
+    tipDesc: { fontSize: 11, lineHeight: 15, ...Typography.default() },
+    tipHint: { fontSize: 10, lineHeight: 14, ...Typography.default() },
 }));

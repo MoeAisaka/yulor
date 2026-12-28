@@ -207,12 +207,21 @@ function parseQueuedWorkerReport<T>(item: QueueItem<T>) {
     return env?.kind === 'report' ? env : null;
 }
 
+export interface QueuedReportConsumer {
+    (id: string, attempt: number, dispatchId?: string): number;
+    /**
+     * Pops a matching queued worker report body if present right now, marking it consumed ONLY
+     * when a matching message was actually removed (so a late-arriving mail is never silently dropped).
+     */
+    takeBody(id: string, attempt: number, dispatchId?: string): string | null;
+}
+
 /**
  * Purge unconsumed `[from your worker …]` prompts once the hub has already
  * handled that exact `(id, attempt, dispatchId)` in-turn via `await_report` or
  * `review_report`, preventing stale QueueStrip entries and duplicate turns.
  */
-export function bindQueuedReportConsumer<T>(queue: MessageQueue2<T>): (id: string, attempt: number, dispatchId?: string) => number {
+export function bindQueuedReportConsumer<T>(queue: MessageQueue2<T>): QueuedReportConsumer {
     const consumed = new Map<string, { id: string; attempt: number; dispatchId?: string }>();
     const matches = (item: QueueItem<T>, target: { id: string; attempt: number; dispatchId?: string }) => {
         const env = parseQueuedWorkerReport(item);
@@ -225,7 +234,7 @@ export function bindQueuedReportConsumer<T>(queue: MessageQueue2<T>): (id: strin
         }
         return false;
     });
-    return (id: string, attempt: number, dispatchId?: string) => {
+    const rememberConsumed = (id: string, attempt: number, dispatchId?: string) => {
         const recordKey = `${id}\0${attempt}\0${dispatchId ?? ''}`;
         consumed.delete(recordKey);
         consumed.set(recordKey, { id, attempt, dispatchId });
@@ -234,7 +243,18 @@ export function bindQueuedReportConsumer<T>(queue: MessageQueue2<T>): (id: strin
             if (oldest === undefined) break;
             consumed.delete(oldest);
         }
-        const target = { id, attempt, dispatchId };
-        return queue.consumeWhere((item) => matches(item, target));
     };
+    const fn = ((id: string, attempt: number, dispatchId?: string) => {
+        rememberConsumed(id, attempt, dispatchId);
+        const target = { id, attempt, dispatchId };
+        return queue.consumeMessagesWhere((item) => matches(item, target)).length;
+    }) as QueuedReportConsumer;
+    fn.takeBody = (id: string, attempt: number, dispatchId?: string) => {
+        const target = { id, attempt, dispatchId };
+        const bodies = queue.consumeMessagesWhere((item) => matches(item, target));
+        if (bodies.length === 0) return null;
+        rememberConsumed(id, attempt, dispatchId);
+        return bodies[bodies.length - 1];
+    };
+    return fn;
 }

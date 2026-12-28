@@ -99,13 +99,15 @@ export interface OrchestrationPort {
     /** Called on a worker after report_task(done) succeeds so its idle auto-archive fallback timer arms. */
     onReportDone?: (taskId?: string) => void;
     sendMail: (sessionId: string, text: string) => Promise<{ ok: true } | { ok: false; error: string }>;
-    transcript: (opts: { limit: number }) => Promise<{ entries: TranscriptEntry[] }>;
+    transcript: (opts: { limit: number; beforeSeq?: number }) => Promise<{ entries: TranscriptEntry[]; hasMore?: boolean }>;
     /** The live sessions on the account, to tell a standing worker from a dead one. */
     listPeers?: () => Promise<{ sessionId: string; title: string }[]>;
     /** Trigger an immediate agent-mail poll while waiting in-turn for a worker report. */
     pollMail?: () => Promise<void>;
+    /** Non-destructively pop a matching queued worker report body (marks consumed ONLY when present). */
+    takeQueuedReportBody?: (id: string, attempt: number, dispatchId?: string) => string | null;
     /** Mark a matching `[from your worker …]` queue item as consumed so it clears the strip and skips a duplicate turn. */
-    consumeQueuedReport?: (id: string, attempt: number, dispatchId?: string) => void;
+    consumeQueuedReport?: (id: string, attempt: number, dispatchId?: string) => string | number | void | null;
     /** Turn-by-turn usage, so a report can say what the task cost. */
     meter?: TaskMeter;
     now?: () => number;
@@ -864,12 +866,61 @@ export async function awaitReport(port: OrchestrationPort, args: AwaitReportArgs
         return waiting.length ? { kind: 'waiting' as const, waiting } : { kind: 'idle' as const };
     };
 
+    const findReportInTranscript = async (id: string, attempt: number, dispatchId?: string): Promise<string | null> => {
+        let beforeSeq: number | undefined;
+        // Page back across up to 500 transcript entries so heavy tool-call turns never lose a worker report.
+        for (let pageIdx = 0; pageIdx < 5; pageIdx++) {
+            const page = await port.transcript(beforeSeq !== undefined ? { limit: 100, beforeSeq } : { limit: 100 })
+                .catch(() => ({ entries: [] as TranscriptEntry[], hasMore: false }));
+            const hit = extractReportFromTranscript(page.entries, id, attempt, dispatchId);
+            if (hit) return hit;
+            if (!page.hasMore || page.entries.length === 0) break;
+            const minSeq = page.entries.reduce((min, e) => (e.seq < min ? e.seq : min), page.entries[0].seq);
+            if (!Number.isFinite(minSeq) || minSeq <= 1 || (beforeSeq !== undefined && minSeq >= beforeSeq)) break;
+            beforeSeq = minSeq;
+        }
+        return null;
+    };
+
+    const tryReadReportBody = async (entry: BoardEntry): Promise<string | null> => {
+        // 1. Prefer popping the lossless full body directly from MessageQueue2 (marks consumed ONLY if present).
+        const popped = port.takeQueuedReportBody?.(entry.id, entry.attempt, entry.dispatchId);
+        if (typeof popped === 'string' && popped.trim().length > 0) return popped;
+        // 2. Otherwise locate the full report in up to 500 transcript entries, then mark consumed once found.
+        const fromTx = await findReportInTranscript(entry.id, entry.attempt, entry.dispatchId);
+        if (fromTx) {
+            port.consumeQueuedReport?.(entry.id, entry.attempt, entry.dispatchId);
+            return fromTx;
+        }
+        return null;
+    };
+
     const finishReady = async (entry: BoardEntry): Promise<ToolResult> => {
-        port.consumeQueuedReport?.(entry.id, entry.attempt, entry.dispatchId);
-        const page = await port.transcript({ limit: 30 }).catch(() => ({ entries: [] as TranscriptEntry[] }));
-        const raw = extractReportFromTranscript(page.entries, entry.id, entry.attempt, entry.dispatchId);
-        const body = raw ?? `[report ${entry.id} · attempt ${entry.attempt} · ${entry.state}]${entry.title && entry.title !== entry.id ? `\ngoal     ${entry.title}` : ''}`;
-        return ok(`Report arrived for ${entry.id} (attempt ${entry.attempt}, ${entry.state}). Review it now with review_report.\n\n${body}`);
+        // First attempt (handles both live queue pop and already-persisted transcript).
+        let raw = await tryReadReportBody(entry);
+        // Back-compat: if a test/caller only wired `consumeQueuedReport` returning a string body directly.
+        if (!raw && !port.takeQueuedReportBody && port.consumeQueuedReport) {
+            const legacyBody = port.consumeQueuedReport(entry.id, entry.attempt, entry.dispatchId);
+            if (typeof legacyBody === 'string' && legacyBody.trim().length > 0) raw = legacyBody;
+        }
+        // If board metadata updated ahead of the agent-mail body, poll briefly before giving up
+        // (WITHOUT marking consumed so a late-arriving mail can still deliver the report cleanly).
+        if (!raw && port.pollMail) {
+            const graceMs = Math.min(Math.max(timeoutMs - elapsed, 0), 6000);
+            let waited = 0;
+            while (!raw && waited < graceMs) {
+                const step = Math.min(500, graceMs - waited);
+                await sleep(step);
+                waited += step;
+                await port.pollMail();
+                raw = await tryReadReportBody(entry);
+            }
+        }
+        if (!raw) {
+            const fallbackHeader = `[report ${entry.id} · attempt ${entry.attempt} · ${entry.state}]${entry.title && entry.title !== entry.id ? `\ngoal     ${entry.title}` : ''}`;
+            return ok(`Board recorded ${entry.id} (attempt ${entry.attempt}, ${entry.state}), but the full report body has not arrived in the queue or transcript yet (kept unconsumed so arriving mail will still deliver it). Call await_report again shortly or inspect the worker transcript.\n\n${fallbackHeader}`);
+        }
+        return ok(`Report arrived for ${entry.id} (attempt ${entry.attempt}, ${entry.state}). Review it now with review_report.\n\n${raw}`);
     };
 
     const first = inspect();

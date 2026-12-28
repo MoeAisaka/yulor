@@ -998,7 +998,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // mid-session, and the one being left is the one running now.
         return { engine: 'Claude Code', id, transcriptPath: join(getProjectPath(workingDirectory), `${id}.jsonl`) };
     });
-    let consumeQueuedReport: ((id: string, attempt: number, dispatchId?: string) => void) | undefined;
+    let takeQueuedReportBody: ((id: string, attempt: number, dispatchId?: string) => string | null) | undefined;
+    let consumeQueuedReport: ((id: string, attempt: number, dispatchId?: string) => number | void) | undefined;
     const liveMissionRuntime: LiveMissionRuntime | null = missionBirth
         ? await attachLiveMissionRuntime({
             missionId: missionBirth.missionId,
@@ -1032,6 +1033,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         machineId,
         meter,
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
+        takeQueuedReportBody: (id, attempt, dispatchId) => takeQueuedReportBody?.(id, attempt, dispatchId) ?? null,
         consumeQueuedReport: (id, attempt, dispatchId) => consumeQueuedReport?.(id, attempt, dispatchId),
         onReportDone: (taskId) => {
             unreportedTurnGuard?.markExplicitReport();
@@ -1144,7 +1146,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // The app sees the queue through agentState; the consumption mode survives
     // relaunches through metadata.
     attachQueuePublisher(messageQueue, session, session.getMetadata()?.queueMode);
-    consumeQueuedReport = bindQueuedReportConsumer(messageQueue);
+    const queuedReportConsumer = bindQueuedReportConsumer(messageQueue);
+    takeQueuedReportBody = (id, attempt, dispatchId) => queuedReportConsumer.takeBody(id, attempt, dispatchId);
+    consumeQueuedReport = (id, attempt, dispatchId) => queuedReportConsumer(id, attempt, dispatchId);
 
     // Forward messages to the queue
     // Permission modes: Use the unified 7-mode type, mapping happens at SDK boundary in claudeRemote.ts

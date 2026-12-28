@@ -92,7 +92,7 @@ export function EvidenceDrawer({ open, items, roomy, onRead, onClose }: { open: 
 export function EvidenceReader({ item, items, issueId, ask, onTurn, onClose }: { item: HubResource; items: readonly HubResource[]; issueId: string; ask: ExecutiveAsk['ask']; onTurn: (next: HubResource) => void; onClose: () => void }) {
     const { busy, askAbout } = useHubAsk(ask, issueId);
     return (
-        <HubReader resource={item} list={items} asking={busy === item.id} onAsk={() => void askAbout(item)} onTurn={onTurn} onClose={onClose}>
+        <HubReader resource={item} list={items} asking={busy === item.id} onAsk={(rev) => void askAbout(item, rev)} onTurn={onTurn} onClose={onClose}>
             <LoungeQuickAskOverlay lift={60} />
         </HubReader>
     );

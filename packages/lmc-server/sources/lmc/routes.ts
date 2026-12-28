@@ -505,26 +505,28 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
 
             if (record.kind === 'resource_hub') {
                 const isHubManager = actor.role === 'admin' || memberPolicyStore.getResourceHubAdmin(actor.accountId);
-                if (!isHubManager) {
-                    return { outcome: 'forbidden', statusLine: '仅资源中心管理员或系统管理员可审批该资源' };
-                }
                 const resourceId = typeof record.meta.resourceId === 'string' ? record.meta.resourceId : '';
                 if (!resourceId) return { outcome: 'unavailable', statusLine: '资源编号缺失' };
                 const expectedEditRevision = typeof record.meta.editRevision === 'string' && record.meta.editRevision.trim()
                     ? record.meta.editRevision.trim()
                     : '';
                 if (!expectedEditRevision) {
-                    return { outcome: 'already_resolved', statusLine: '该旧版审批卡片缺少版本校验信息，请前往资源中心管理页审批最新版本' };
+                    return { outcome: 'already_resolved', statusLine: '该旧版审批卡片缺少版本校验信息，请前往资源中心确认最新版本' };
                 }
                 const decision = slot.action === 'approve' ? 'approve' : slot.action === 'reject' ? 'reject' : null;
                 if (!decision) return { outcome: 'unavailable', statusLine: '未识别的审批动作' };
                 try {
+                    const existingMeta = nativeResourceHubStore.findRawResourceById(resourceId);
+                    const isSelfOwner = existingMeta?.createdBy === actor.accountId;
+                    const rejectNote = decision === 'reject'
+                        ? (isSelfOwner ? '发布者已通过钉钉卡片选择保持仅本人可见' : '管理员已通过钉钉审批卡片退回为仅本人可见')
+                        : undefined;
                     const outcome = nativeResourceHubStore.reviewResource(
                         resourceId,
                         {
                             decision,
                             expectedEditRevision,
-                            ...(decision === 'reject' ? { note: '管理员已通过钉钉审批卡片退回为仅本人可见' } : {}),
+                            ...(rejectNote ? { note: rejectNote } : {}),
                         },
                         {
                             accountId: actor.accountId,
@@ -536,17 +538,20 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                         Date.now(),
                     );
                     if (outcome.alreadyDecided) {
-                        return { outcome: 'already_resolved', statusLine: '该资源已完成审核处理' };
+                        return { outcome: 'already_resolved', statusLine: '该资源已完成确认处理' };
                     }
-                    void notifyResourceReviewAuthor({
-                        resourceId: outcome.resource.id,
-                        resourceName: outcome.resource.name,
-                        authorAccountId: outcome.resource.createdBy,
-                        decision,
-                        reviewerAccountId: actor.accountId,
-                        reviewerDisplayName: actor.displayName,
-                        note: decision === 'reject' ? '管理员已通过钉钉审批卡片退回为仅本人可见' : undefined,
-                    }).catch(() => {});
+                    const actedByOwner = outcome.resource.createdBy === actor.accountId;
+                    if (!actedByOwner) {
+                        void notifyResourceReviewAuthor({
+                            resourceId: outcome.resource.id,
+                            resourceName: outcome.resource.name,
+                            authorAccountId: outcome.resource.createdBy,
+                            decision,
+                            reviewerAccountId: actor.accountId,
+                            reviewerDisplayName: actor.displayName,
+                            note: rejectNote,
+                        }).catch(() => {});
+                    }
                     if (decision === 'approve' && outcome.resource.topicIds.length > 0) {
                         void (async () => {
                             const activeAccts = await db.account.findMany({
@@ -588,9 +593,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     }
                     return {
                         outcome: 'resolved',
-                        statusLine: decision === 'approve'
-                            ? `已由 ${actor.displayName} 审批通过并向全员公开`
-                            : `已由 ${actor.displayName} 退回为仅本人可见`,
+                        statusLine: actedByOwner
+                            ? (decision === 'approve' ? '已确认公开，团队成员现在可在资源中心查看' : '已确认保持仅本人可见')
+                            : (decision === 'approve'
+                                ? `已由 ${actor.displayName} 审批通过并向全员公开`
+                                : `已由 ${actor.displayName} 退回为仅本人可见`),
                     };
                 } catch (err) {
                     if (err instanceof AccessError) {
@@ -3057,13 +3064,14 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 if (!liveState || liveState.reviewStatus !== 'pending') return;
                 if (input.editRevision && liveState.editRevision !== input.editRevision) return;
                 const effectiveRevision = input.editRevision || liveState.editRevision;
+                const verPrefix = input.versionLabel ? `[${input.versionLabel}] ` : '';
                 notificationInboxStore.appendMany(
                     input.reviewerAccountIds.map((accountId) => ({
                         accountId,
                         kind: 'resource_hub_review' as const,
-                        title: `待审资源：${input.resourceName}`,
-                        body: `${input.authorName} 提交了「${input.project} / ${input.type}」，点击进入资源中心一键审批`,
-                        statusBadge: '待审核',
+                        title: `待确认公开：${input.resourceName}`,
+                        body: `${verPrefix}AI 已提交到「${input.project} / ${input.type}」，暂仅本人可见，点击确认公开或保持私密`,
+                        statusBadge: '待确认',
                         target: { type: 'resource_hub' as const, id: input.resourceId },
                     })),
                 );
@@ -3086,13 +3094,14 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     type: input.type,
                     authorName: input.authorName,
                     summary: input.summary,
+                    versionLabel: input.versionLabel,
                     resourceUrl,
                     editRevision: effectiveRevision,
                 });
                 if (input.superseded) {
                     await dingtalkApprovalCards.markTargetPrefixResolved(
                         `resource_hub:${input.resourceId}`,
-                        '资源内容已更新，旧审批卡片已失效，请审批最新卡片',
+                        '资源已更新至新版本，旧确认卡片已失效，请确认最新卡片',
                         input.authorAccountId,
                         descriptor.targetKey,
                     ).catch(() => {});
@@ -3115,11 +3124,33 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                 robotCode: dtCreds.appKey,
                                 userId: b.userId,
                                 title: descriptor.title,
-                                text: `${descriptor.body}\n\n[前往资源中心审批](${resourceUrl})`,
+                                text: `${descriptor.body}\n\n[前往资源中心确认](${resourceUrl})`,
                             },
                         ).catch(() => false);
                     }
                 }));
+                // Post-delivery reconciliation (P2-4): if a concurrent Web decision resolved, hid, archived, or
+                // superseded this revision while deliverCard was in flight, immediately close the freshly-registered card
+                // with an accurate status matching the resource's real effective ACL and revision.
+                const livePost = nativeResourceHubStore.getResourceRevisionState(input.resourceId);
+                if (!livePost || livePost.archived || livePost.reviewStatus !== 'pending' || livePost.editRevision !== effectiveRevision) {
+                    const postLine = !livePost
+                        ? '该待确认资源已删除'
+                        : livePost.archived
+                            ? '该资源已归档，本版确认已结束'
+                            : livePost.reviewStatus === 'rejected'
+                                ? '该资源已设为仅本人可见'
+                                : livePost.reviewStatus === 'approved' && livePost.effectiveRead === 'private'
+                                    ? '该资源已改为仅本人可见，本版确认已结束'
+                                    : livePost.reviewStatus === 'approved' && livePost.editRevision === effectiveRevision
+                                        ? '该资源已完成确认并公开'
+                                        : '资源已更新至新版本，本版确认已结束';
+                    await dingtalkApprovalCards.markTargetResolved(
+                        descriptor.targetKey,
+                        postLine,
+                        input.authorAccountId,
+                    ).catch(() => {});
+                }
             });
             pendingResourceReviewNotifChains.set(input.resourceId, nextChain);
             try {
@@ -3131,17 +3162,29 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
         },
         onResourceReviewed: async (input) => {
+            const actedByOwner = input.reviewerAccountId === input.authorAccountId;
             const statusLine = input.decision === 'approve'
-                ? `已由 ${input.reviewerDisplayName} 在网页端审批通过并公开`
+                ? (actedByOwner ? '已由发布者在网页端确认公开' : `已由 ${input.reviewerDisplayName} 在网页端审批通过并公开`)
                 : input.decision === 'reject'
-                    ? `已由 ${input.reviewerDisplayName} 在网页端退回为仅本人可见`
-                    : '该待审资源已被发布者撤回或删除';
-            await dingtalkApprovalCards.markTargetPrefixResolved(
-                `resource_hub:${input.resourceId}`,
-                statusLine,
-                input.reviewerAccountId,
-            ).catch(() => {});
-            if (input.decision === 'approve' || input.decision === 'reject') {
+                    ? (actedByOwner ? '已由发布者在网页端设为仅本人可见' : `已由 ${input.reviewerDisplayName} 在网页端退回为仅本人可见`)
+                    : '该待确认资源已改为私密或已删除';
+            const prevChain = pendingResourceReviewNotifChains.get(input.resourceId) ?? Promise.resolve();
+            const nextChain = prevChain.catch(() => {}).then(async () => {
+                await dingtalkApprovalCards.markTargetPrefixResolved(
+                    `resource_hub:${input.resourceId}`,
+                    statusLine,
+                    input.reviewerAccountId,
+                ).catch(() => {});
+            });
+            pendingResourceReviewNotifChains.set(input.resourceId, nextChain);
+            try {
+                await nextChain;
+            } finally {
+                if (pendingResourceReviewNotifChains.get(input.resourceId) === nextChain) {
+                    pendingResourceReviewNotifChains.delete(input.resourceId);
+                }
+            }
+            if (!actedByOwner && (input.decision === 'approve' || input.decision === 'reject')) {
                 await notifyResourceReviewAuthor({
                     resourceId: input.resourceId,
                     resourceName: input.resourceName,

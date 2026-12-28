@@ -36,9 +36,9 @@ function useDeck(given: ExecutiveResourceDeck, ask: ExecutiveAsk['ask']) {
     const open = reading ? find(reading.id) : null;
     const read = (item: HubResource, list: readonly HubResource[], from: HubRect | null = null) => setReading({ id: item.id, from, list: list.map((entry) => entry.id) });
     const follow = (item: HubResource, list: readonly HubResource[]) => setReading({ id: item.id, from: null, list: list.map((entry) => entry.id), follow: true });
-    const askFrom = (item: HubResource) => { void askAbout(item).then((started) => { if (started) setReading(null); }); };
+    const askFrom = (item: HubResource, revision?: string | null) => { void askAbout(item, revision).then((started) => { if (started) setReading(null); }); };
     const reader = open && reading && focused ? (
-        <HubReader executive start={reading.follow ? 'follow' : null} resource={open} list={reading.list.map(find).filter((item): item is HubResource => item !== null)} from={reading.from} asking={asking === open.id} onAsk={() => askFrom(open)} onTurn={(next) => setReading({ ...reading, id: next.id })} onClose={() => setReading(null)} />
+        <HubReader executive start={reading.follow ? 'follow' : null} resource={open} list={reading.list.map(find).filter((item): item is HubResource => item !== null)} from={reading.from} asking={asking === open.id} onAsk={(rev) => askFrom(open, rev)} onTurn={(next) => setReading({ ...reading, id: next.id })} onClose={() => setReading(null)} />
     ) : null;
     return { deck, waiting, others: otherReports(deck), asking, read, follow, askFrom, reader };
 }

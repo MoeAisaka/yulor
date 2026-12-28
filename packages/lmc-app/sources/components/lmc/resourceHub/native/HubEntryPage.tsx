@@ -2,7 +2,7 @@ import * as React from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useNavigation, useRouter } from 'expo-router';
-import { fetchHubResource, findHubResource, loadHubLibrary, useNativeHubStore } from '@/sync/apiNativeHub';
+import { fetchHubResource, findHubResource, loadHubLibrary, useNativeHubStore, type HubResourceRevision } from '@/sync/apiNativeHub';
 import type { ResourceHubError } from '@/sync/apiResourceHub';
 import { t } from '@/text';
 import { Notice } from '../../briefings/ExecutiveLounge';
@@ -26,6 +26,7 @@ export const HubEntryPage = React.memo(function HubEntryPage({ id }: { id: strin
     const [fetched, setFetched] = React.useState<{ id: string; failed: 'gone' | 'network' | null } | null>(null);
     const [attempt, setAttempt] = React.useState(0);
     const [details, setDetails] = React.useState(false);
+    const [initialRevision, setInitialRevision] = React.useState<HubResourceRevision | null>(null);
     const { ask } = useExecutiveAsk({ mode: 'floating' });
     const { busy, askAbout } = useHubAsk(ask);
     React.useLayoutEffect(installLoungeStyle, []);
@@ -54,9 +55,9 @@ export const HubEntryPage = React.memo(function HubEntryPage({ id }: { id: strin
         <View testID="hub-entry" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.canvas }}>
             {/* Another screen on top must not find the reader still covering the window. */}
             {resource && focused
-                ? <HubReader resource={resource} list={list} asking={busy === resource.id} onAsk={() => void askAbout(resource)} onTurn={(next) => router.setParams({ id: next.id })} onDetails={() => setDetails(true)} onClose={close}><LoungeQuickAskOverlay lift={60} /></HubReader>
+                ? <HubReader resource={resource} list={list} initialRevision={initialRevision} asking={busy === resource.id} onAsk={(rev) => void askAbout(resource, rev)} onTurn={(next) => { setInitialRevision(null); router.setParams({ id: next.id }); }} onDetails={() => setDetails(true)} onClose={close}><LoungeQuickAskOverlay lift={60} /></HubReader>
                 : <ActivityIndicator color={c.sub} />}
-            {resource && focused && details ? <HubDetailsSheet resource={resource} list={list} asking={busy === resource.id} onAsk={() => void askAbout(resource).then((started) => { if (started) setDetails(false); })} onTurn={(next) => router.setParams({ id: next.id })} onRead={() => setDetails(false)} onEdit={isWeb && resource.canEdit ? () => openHubEditor(resource) : null} onClose={() => setDetails(false)} /> : null}
+            {resource && focused && details ? <HubDetailsSheet resource={resource} list={list} asking={busy === resource.id} onAsk={() => void askAbout(resource).then((started) => { if (started) setDetails(false); })} onTurn={(next) => { setInitialRevision(null); router.setParams({ id: next.id }); }} onRead={(_from, rev) => { setInitialRevision(rev ?? null); setDetails(false); }} onEdit={isWeb && resource.canEdit ? () => openHubEditor(resource) : null} onClose={() => setDetails(false)} /> : null}
         </View>
     );
 });

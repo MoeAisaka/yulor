@@ -18,6 +18,7 @@ export type InboxNotificationKind =
     | 'resource_hub_conflict'
     | 'resource_hub_followup'
     | 'resource_hub_topic'
+    | 'resource_hub_review'
     | 'specialist_approval'
     | 'specialist_completed'
     | 'specialist_failed';

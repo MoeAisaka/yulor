@@ -1,12 +1,12 @@
-/** Pure rules for making an entry public: who decides, who waits, and what each of them is told. */
+/** Pure rules for making an entry public: owner self-approval with admin governance fallback. */
 import type { HubResource } from '@/sync/apiNativeHub';
 
 export interface HubReviewState {
     /** What the pill says; null where there is nothing to say. */
     badge: 'pending' | 'rejected' | null;
-    /** This reader may let it through or send it back. */
+    /** This reader may confirm public visibility or keep private. */
     canDecide: boolean;
-    /** This reader may hand it in, for the first time or again. */
+    /** This reader may make a private/rejected draft public. */
     canSubmit: boolean;
     again: boolean;
 }
@@ -15,35 +15,39 @@ type Reviewed = Pick<HubResource, 'archived' | 'reviewStatus' | 'canEdit' | 'cre
 
 export function hubReviewState(resource: Reviewed, canManage: boolean, accountId: string | null): HubReviewState {
     const badge = !resource.archived && (resource.reviewStatus === 'pending' || resource.reviewStatus === 'rejected') ? resource.reviewStatus : null;
-    const mine = !canManage || (accountId !== null && resource.createdBy === accountId);
+    const mine = accountId !== null ? resource.createdBy === accountId : (!canManage && resource.canEdit);
     const rejected = badge === 'rejected';
     return {
         badge,
-        canDecide: canManage && badge === 'pending',
+        canDecide: (mine || canManage) && badge === 'pending',
         canSubmit: mine && resource.canEdit && !resource.archived && badge !== 'pending' && (rejected || resource.permissions?.read === 'private'),
         again: rejected,
     };
 }
 
-export const pendingHubResources = (resources: readonly HubResource[]): HubResource[] => resources.filter((item) => !item.archived && item.reviewStatus === 'pending');
+export const pendingHubResources = (resources: readonly HubResource[], accountId?: string | null): HubResource[] =>
+    resources.filter((item) => !item.archived && item.reviewStatus === 'pending' && (!accountId || item.createdBy === accountId));
 
-/** The server's own count when it sends one; the list itself on an older server. */
-export const pendingHubCount = (library: { pendingApprovalCount?: number; resources: readonly HubResource[] }): number => library.pendingApprovalCount ?? pendingHubResources(library.resources).length;
+/** The server's own owner-scoped count when it sends one; owner-filtered list on an older server. */
+export const pendingHubCount = (
+    library: { pendingApprovalCount?: number; resources: readonly HubResource[] },
+    accountId?: string | null,
+): number => library.pendingApprovalCount ?? pendingHubResources(library.resources, accountId).length;
 
 export function hubReviewCopy(zh: boolean) {
     return zh ? {
-        pending: '待审核', pendingMine: '待管理员审核 · 暂仅本人可见', rejected: '已退回', rejectedMine: '已退回 · 仅本人可见',
-        approve: '通过公开', reject: '退回', confirmReject: '确认退回', cancel: '取消', note: '退回原因（可不填）', noteLabel: '审核意见',
-        submit: '提交公开审核', resubmit: '重新提交审核', onlyPending: '只看待审核', showAll: '显示全部',
-        waiting: (count: number) => `${count} 份新资源待审核公开`, filter: (count: number) => `待审核 (${count})`,
-        approved: '已通过，现已公开', sentBack: '已退回给发布人', already: '这份资源已经处理过了', submitted: '已提交，等待管理员审核', opened: '已公开，无需审核',
-        by: (name: string) => `审核人 ${name}`,
+        pending: '待确认公开', pendingMine: '待你确认公开 · 暂仅本人可见', rejected: '仅本人可见', rejectedMine: '仅本人可见',
+        approve: '确认公开', reject: '保持仅本人', rejectAdmin: '退回私密', confirmReject: '确认退回', cancel: '取消', note: '说明原因（可不填）', noteLabel: '确认说明',
+        submit: '设为团队公开', resubmit: '重新公开', onlyPending: '只看待确认', showAll: '显示全部',
+        waiting: (count: number) => `${count} 份资源待你确认公开`, filter: (count: number) => `待确认 (${count})`,
+        approved: '已确认公开，团队成员现在可见', sentBack: '已设为仅本人可见', already: '这份资源已经处理过了', submitted: '已提交待确认', opened: '已设为团队公开',
+        by: (name: string) => `处理人 ${name}`,
     } : {
-        pending: 'Awaiting review', pendingMine: 'Awaiting review · only you can see it', rejected: 'Sent back', rejectedMine: 'Sent back · only you can see it',
-        approve: 'Make public', reject: 'Send back', confirmReject: 'Send back', cancel: 'Cancel', note: 'Reason (optional)', noteLabel: 'Review note',
-        submit: 'Submit for review', resubmit: 'Submit again', onlyPending: 'Show only these', showAll: 'Show all',
-        waiting: (count: number) => (count === 1 ? '1 new entry is waiting for review' : `${count} new entries are waiting for review`), filter: (count: number) => `Awaiting review (${count})`,
-        approved: 'Approved and public now', sentBack: 'Sent back to the publisher', already: 'This entry has already been decided', submitted: 'Submitted, waiting for an administrator', opened: 'Public now, no review needed',
-        by: (name: string) => `Reviewed by ${name}`,
+        pending: 'Awaiting confirmation', pendingMine: 'Awaiting your confirmation · private for now', rejected: 'Private only', rejectedMine: 'Kept private · only you can see it',
+        approve: 'Confirm public', reject: 'Keep private', rejectAdmin: 'Return private', confirmReject: 'Confirm', cancel: 'Cancel', note: 'Note (optional)', noteLabel: 'Confirmation note',
+        submit: 'Make public', resubmit: 'Make public again', onlyPending: 'Show only these', showAll: 'Show all',
+        waiting: (count: number) => (count === 1 ? '1 entry is waiting for your confirmation' : `${count} entries are waiting for your confirmation`), filter: (count: number) => `To confirm (${count})`,
+        approved: 'Confirmed and public now', sentBack: 'Kept private', already: 'This entry has already been decided', submitted: 'Submitted for confirmation', opened: 'Public now',
+        by: (name: string) => `Handled by ${name}`,
     };
 }

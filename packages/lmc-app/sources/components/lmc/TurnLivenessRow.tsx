@@ -19,6 +19,8 @@ import { formatPillClock } from './PlatformNoticePill';
 import { SessionStatusRing } from './SessionStatusRing';
 
 export const TURN_LIVENESS_HEIGHT = 28;
+/** Reserved slot height above the composer so thinking/tool/idle transitions never bounce the transcript. */
+export const TURN_STATUS_SLOT_HEIGHT = 34;
 /** A timer on every two-second step is flicker, not information. */
 const TIMER_AFTER_SECONDS = 8;
 const CONFIRM_STOP_MS = 3_000;
@@ -151,7 +153,7 @@ function RunningTurnRow({ sessionId, maxWidth }: { sessionId: string; maxWidth?:
     const text = turnLivenessText(liveness, getV21036Copy().liveness);
     const canStop = liveness.canStop && rigCanAbort(session.metadata) && (!session.shared || Boolean(session.accessActions?.includes('stop')));
     return (
-        <View testID="turn-liveness-row" style={{ alignSelf: 'center', width: '100%', maxWidth: maxWidth as number | undefined, minHeight: TURN_LIVENESS_HEIGHT, paddingHorizontal: 20, marginBottom: 6, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <View testID="turn-liveness-row" style={{ alignSelf: 'center', width: '100%', maxWidth: maxWidth as number | undefined, minHeight: TURN_LIVENESS_HEIGHT, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Pulse liveness={liveness} />
             {/* The timer sits outside, so a change of stage is announced and a tick is not. */}
             <View accessibilityLiveRegion="polite" style={{ flexShrink: 1, minWidth: 0 }}>

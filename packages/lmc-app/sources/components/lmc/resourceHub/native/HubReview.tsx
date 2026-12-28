@@ -82,13 +82,18 @@ export function HubReviewBar({ resource, where, onStage = false }: { resource: H
         );
         return alreadyDecided ? copy.already : decision === 'approve' ? copy.approved : copy.sentBack;
     });
-    const submit = () => run('submit', async () => ((await submitHubResourceForReview(resource.id)).enteredPending ? copy.submitted : copy.opened));
+    const submit = () => run('submit', async () => ((await submitHubResourceForReview(resource.id, resource.editRevision)).enteredPending ? copy.submitted : copy.opened));
 
     const mine = accountId !== null && resource.createdBy === accountId;
-    const label = state.badge === 'pending' ? (canManage || !mine ? copy.pending : copy.pendingMine) : mine ? copy.rejectedMine : copy.rejected;
+    const label = state.badge === 'pending' ? (mine ? copy.pendingMine : copy.pending) : mine ? copy.rejectedMine : copy.rejected;
     const id = `${where}-${resource.id}`;
     const ink = onStage ? stage.ink : c.ink;
     const quiet = onStage ? stage.sub : c.sub;
+    const onPressReject = () => {
+        // Owner self-confirmation keeps private in 1 tap; admin acting on someone else's resource can leave an optional note.
+        if (mine) void decide('reject');
+        else setNoting(true);
+    };
     return (
         <View testID={`hub-review-${id}`} style={{ gap: 10 }}>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
@@ -96,7 +101,7 @@ export function HubReviewBar({ resource, where, onStage = false }: { resource: H
                 {state.canDecide && !noting ? (
                     <>
                         <Answer testID={`hub-review-approve-${id}`} strong onStage={onStage} label={copy.approve} busy={busy === 'approve'} disabled={busy !== null} onPress={() => void decide('approve')} />
-                        <Answer testID={`hub-review-reject-${id}`} onStage={onStage} label={copy.reject} busy={busy === 'reject'} disabled={busy !== null} onPress={() => setNoting(true)} />
+                        <Answer testID={`hub-review-reject-${id}`} onStage={onStage} label={mine ? copy.reject : copy.rejectAdmin} busy={busy === 'reject'} disabled={busy !== null} onPress={onPressReject} />
                     </>
                 ) : null}
                 {state.canSubmit ? <Answer testID={`hub-review-submit-${id}`} strong onStage={onStage} label={state.again ? copy.resubmit : copy.submit} busy={busy === 'submit'} disabled={busy !== null} onPress={() => void submit()} /> : null}

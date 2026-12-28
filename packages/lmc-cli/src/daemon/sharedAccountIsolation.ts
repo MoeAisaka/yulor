@@ -25,6 +25,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { isDeepStrictEqual } from 'node:util';
 import { parse as parseToml } from 'smol-toml';
 import { configuration } from '@/configuration';
+import { isExactKnownStockAgyBridge } from '@/codex/antigravityBridgeScript';
 import { projectPath } from '@/projectPath';
 import { logger } from '@/ui/logger';
 import { resolveNodeExecutable } from '@/utils/nodeExecutable';
@@ -755,8 +756,24 @@ function ensureDirectoryLink(targetPath: string, linkPath: string, platform: Nod
 
 function resolveAgyBridgeScriptPath(lmcHomeDir: string): string {
     const installedBridge = join(lmcHomeDir, 'antigravity-mcp.cjs');
-    if (existsSync(installedBridge)) return installedBridge;
-    return resolve(projectPath(), 'scripts', 'antigravity-mcp.cjs');
+    const releaseBridge = resolve(projectPath(), 'scripts', 'antigravity-mcp.cjs');
+    if (existsSync(installedBridge)) {
+        // Preserve any custom user-authored bridge script (exact hash check — even appended
+        // custom lines are preserved); automatically prefer the current release bridge (already
+        // mounted RO in Linux bwrap via agentProjectDir) over exact known stock legacy shims.
+        try {
+            const existing = readFileSync(installedBridge);
+            const releaseBuf = existsSync(releaseBridge) ? readFileSync(releaseBridge) : null;
+            if (!isExactKnownStockAgyBridge(existing, releaseBuf)) {
+                return installedBridge;
+            }
+        } catch {
+            return installedBridge;
+        }
+        if (existsSync(releaseBridge)) return releaseBridge;
+        return installedBridge;
+    }
+    return releaseBridge;
 }
 
 function normalizeMcpServersForAgy(

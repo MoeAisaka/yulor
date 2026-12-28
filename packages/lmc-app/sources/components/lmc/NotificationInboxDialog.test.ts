@@ -217,6 +217,27 @@ describe('NotificationInboxDialog & NotificationInboxButton', () => {
         await vi.waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/resources/res%2F1'));
     });
 
+    it('renders resource_hub_review badge & icon cleanly and routes pending confirmations to the pending resource view', async () => {
+        mocks.push.mockClear();
+        mocks.inboxState = {
+            ...mocks.inboxState,
+            items: [{
+                ...mocks.inboxState.items[0],
+                id: 'r1',
+                kind: 'resource_hub_review',
+                statusBadge: '待审核',
+                title: '待确认公开：复盘报告 V2',
+                target: { type: 'resource_hub', id: 'res_v2' },
+            }],
+        };
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(NotificationInboxDialog, { onClose: vi.fn() })); });
+        await flush();
+        expect(byTestId(tree, 'inbox-open-r1')[0].props.accessibilityLabel).toBe('待确认 待确认公开：复盘报告 V2');
+        await act(async () => { byTestId(tree, 'inbox-open-r1')[0].props.onPress(); });
+        await vi.waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/resources?review=pending&id=res_v2'));
+    });
+
     it('opens the chat of a resource conflict, and refreshes its receipts only where a hub is connected', async () => {
         const notice = { ...mocks.inboxState.items[0], id: 'c1', kind: 'resource_hub_conflict', statusBadge: null, title: 'c1', target: { type: 'session', id: 'chat/1' } };
         mocks.inboxState = { ...mocks.inboxState, items: [notice] };

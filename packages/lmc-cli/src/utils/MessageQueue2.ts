@@ -296,15 +296,25 @@ export class MessageQueue2<T> {
      * transcript keeps the report card while the strip clears immediately.
      */
     consumeWhere(predicate: (item: QueueItem<T>) => boolean): number {
+        return this.consumeMessagesWhere(predicate).length;
+    }
+
+    /**
+     * Same as `consumeWhere`, returning the exact message bodies removed from
+     * the queue so callers like `await_report` never lose the full report text
+     * even after many intervening tool calls or context compaction.
+     */
+    consumeMessagesWhere(predicate: (item: QueueItem<T>) => boolean): string[] {
         const matched = this.queue.filter(predicate);
-        if (matched.length === 0) return 0;
+        if (matched.length === 0) return [];
         const keys = matched.map((item) => item.key);
+        const messages = matched.map((item) => item.message);
         this.onConsumeHandler?.(keys);
         const drop = new Set(keys);
         this.queue = this.queue.filter((item) => !drop.has(item.key));
         logger.debug(`[MessageQueue2] consumeWhere() consumed ${keys.length} item(s). Queue size: ${this.queue.length}`);
         this.emitChange();
-        return keys.length;
+        return messages;
     }
 
     /**

@@ -1,6 +1,6 @@
 import type { Theme } from '@/theme';
 import { withAlpha } from '@/components/lmc/lmcColors';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import {
     formatLeaderboardNumber,
     type LeaderboardAchievementKey,
@@ -98,6 +98,88 @@ export function leaderboardAxisLabel(axis: LeaderboardAxisKey): string {
 
 export function leaderboardBoardLabel(board: LeaderboardBoardKey): string {
     return board === 'total' ? t('lmc.leaderboard.boardTotal') : leaderboardAxisLabel(board);
+}
+
+export interface LeaderboardBoardGuide {
+    /** Plain-language explanation of what this dimension counts. */
+    summary: string;
+    /** Actionable guidance on how to raise this score. */
+    tip: string;
+    /** Combined concise text for desktop hover tooltips and accessibility labels. */
+    tooltip: string;
+}
+
+/** Plain-language metric definition + improvement tip for every leaderboard tab and radar axis. */
+export function leaderboardBoardGuide(board: LeaderboardBoardKey, zh?: boolean): LeaderboardBoardGuide {
+    const isZh = zh ?? (() => {
+        try { return isChineseLanguage(getCurrentLanguage()); } catch { return true; }
+    })();
+    const entry = isZh
+        ? ({
+            total: {
+                summary: '综合「使用深度 + 知识沉淀 + 共享贡献」总分，决定段位与团队总排名。',
+                tip: '保持日常用 AI 协同、沉淀高纯业务知识、分享能力与反馈即可稳步升段。',
+            },
+            focus: {
+                summary: '按活跃天数与每日净活跃时长计算（每日最多计 8 小时）。',
+                tip: '每天用 AI 推进核心工作，稳定累积活跃天数与深度协同时间。',
+            },
+            throughput: {
+                summary: '按有效 AI 请求次数（每日上限 200 次）与 Token 吞吐量综合计算。',
+                tip: '把分析、写码、排查、文档起草多交给 AI 协同，提升有效对话产出。',
+            },
+            reach: {
+                summary: '统计使用的入口渠道数（网页端 / 钉钉单聊 / 钉钉群聊，满分 3/3）。',
+                tip: '除网页端外，在钉钉私聊与群聊中唤起 Yulor 即可拿满三端分。',
+            },
+            crystals: {
+                summary: '按沉淀的业务记忆条数与入选全员知识库（shared-all）的贡献计算。',
+                tip: '把复用口径、排障结论和业务规范沉淀为记忆或贡献进全员知识库。',
+            },
+            purity: {
+                summary: '衡量有效业务记忆占比与高重要度比例（满 5 条业务记忆入榜）。',
+                tip: '少存一次性流水账，多提炼高价值规则并定期清理过时噪声记忆。',
+            },
+            influence: {
+                summary: '按共享能力、同事订阅与调用、获赞、被采纳产品反馈及社区精华计算。',
+                tip: '发布可复用能力到市场、提交高质量产品反馈或在广场分享实践经验。',
+            },
+        } as const)[board]
+        : ({
+            total: {
+                summary: 'Combined score across active usage, knowledge crystals, and shared team impact.',
+                tip: 'Grow steadily through daily AI collaboration, clean work memories, and reusable shares.',
+            },
+            focus: {
+                summary: 'Counts active days and net daily active hours (capped at 8 hours per day).',
+                tip: 'Use AI consistently on real workdays to build steady depth and attendance.',
+            },
+            throughput: {
+                summary: 'Combines effective AI request volume (up to 200/day) and token throughput.',
+                tip: 'Delegate analysis, coding, debugging, and drafting to raise effective output.',
+            },
+            reach: {
+                summary: 'Tracks how many channels you collaborate across (Web, DingTalk DM, Group; max 3/3).',
+                tip: 'Use Yulor in both Web and DingTalk DM/groups to unlock full multi-channel credit.',
+            },
+            crystals: {
+                summary: 'Counts durable work memories plus contributions promoted to shared team knowledge.',
+                tip: 'Capture reusable business definitions, root causes, and SOPs into memory.',
+            },
+            purity: {
+                summary: 'Measures work-memory ratio and high-importance share (requires at least 5 work memories).',
+                tip: 'Keep memories crisp and reusable; prune noisy one-off scratch notes.',
+            },
+            influence: {
+                summary: 'Counts shared skills/MCPs, teammate uses & subscriptions, likes, adopted feedback, and featured posts.',
+                tip: 'Publish reusable capabilities, file actionable feedback, or share practical workflows.',
+            },
+        } as const)[board];
+    return {
+        summary: entry.summary,
+        tip: entry.tip,
+        tooltip: isZh ? `${entry.summary} 提升方式：${entry.tip}` : `${entry.summary} How to improve: ${entry.tip}`,
+    };
 }
 
 export function leaderboardArchetypeLabel(key: LeaderboardArchetypeKey): string {

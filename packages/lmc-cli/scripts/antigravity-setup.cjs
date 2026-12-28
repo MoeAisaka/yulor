@@ -8,10 +8,25 @@ const home = os.homedir();
 const run = args => execFileSync(agy, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, windowsHide: true });
 const version = run(['--version']).trim();
 const directory = path.join(home, '.lmc', 'agent'); fs.mkdirSync(directory, { recursive: true });
+const { createHash } = require('node:crypto');
 const bridge = path.join(directory, 'antigravity-mcp.cjs');
 const content = fs.readFileSync(path.join(__dirname, 'antigravity-mcp.cjs'));
-if (fs.existsSync(bridge) && !fs.readFileSync(bridge).equals(content)) throw new Error('Existing Antigravity bridge differs; refusing overwrite');
-if (!fs.existsSync(bridge)) fs.writeFileSync(bridge, content, { mode: 0o600, flag: 'wx' });
+// Exact LF-normalized SHA-256 digests of known legacy stock Yulor bridges; any custom user edit is preserved.
+const KNOWN_LEGACY_STOCK_HASHES = new Set([
+  'e0530d9daba606100e79292a1038fa7fe14340334478ba25fec5a1079fa05d73',
+]);
+const sha256Lf = (buf) => createHash('sha256').update(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8').digest('hex');
+if (fs.existsSync(bridge)) {
+  const existing = fs.readFileSync(bridge);
+  if (sha256Lf(existing) !== sha256Lf(content)) {
+    if (!KNOWN_LEGACY_STOCK_HASHES.has(sha256Lf(existing))) throw new Error('Existing Antigravity bridge differs; refusing overwrite');
+    const tmp = `${bridge}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, content, { mode: 0o600 });
+    fs.renameSync(tmp, bridge);
+  }
+} else {
+  fs.writeFileSync(bridge, content, { mode: 0o600, flag: 'wx' });
+}
 const configPath = path.join(home, '.gemini', 'config', 'mcp_config.json');
 const nodeBin = (process.platform === 'darwin' && /\/Cellar\/node(?:@\d+)?\//.test(process.execPath))
   ? ([`${process.execPath.split('/Cellar/')[0]}/bin/node`, '/opt/homebrew/bin/node', '/usr/local/bin/node'].find(p => fs.existsSync(p)) || process.execPath)

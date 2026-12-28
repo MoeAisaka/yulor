@@ -64,6 +64,10 @@ function inboxCopy(zh: boolean) {
                 promote_to_team: '入选团队',
                 royalty: '分成到账',
                 medal: '特别勋章',
+                '待审核': '待确认',
+                '待确认': '待确认',
+                '已公开': '已公开',
+                '已退回': '仅本人',
                 [RUN_STOPPED]: '专员已中止',
             } as Record<string, string>,
             kindFallback: {
@@ -82,6 +86,7 @@ function inboxCopy(zh: boolean) {
                 resource_hub_conflict: '资源更新冲突',
                 resource_hub_followup: '交代跟进',
                 resource_hub_topic: '订阅专题更新',
+                resource_hub_review: '资源确认',
                 specialist_approval: '专员待审批',
                 specialist_completed: '专员已结单',
                 specialist_failed: '专员异常',
@@ -117,6 +122,10 @@ function inboxCopy(zh: boolean) {
                 promote_to_team: 'Team catalog',
                 royalty: 'Royalty',
                 medal: 'Medal',
+                '待审核': 'Confirm',
+                '待确认': 'Confirm',
+                '已公开': 'Published',
+                '已退回': 'Private',
                 [RUN_STOPPED]: 'Specialist stopped',
             } as Record<string, string>,
             kindFallback: {
@@ -135,6 +144,7 @@ function inboxCopy(zh: boolean) {
                 resource_hub_conflict: 'Update conflict',
                 resource_hub_followup: 'Follow-up',
                 resource_hub_topic: 'Topic update',
+                resource_hub_review: 'Resource review',
                 specialist_approval: 'Approval needed',
                 specialist_completed: 'Specialist done',
                 specialist_failed: 'Specialist failed',
@@ -144,6 +154,11 @@ function inboxCopy(zh: boolean) {
 
 function badgeToneFor(item: InboxNotificationItem): UiTone {
     if (item.kind === 'liaison_request' || item.kind === 'resource_hub_conflict' || item.kind === 'specialist_approval') return 'warning';
+    if (item.kind === 'resource_hub_review') {
+        if (item.statusBadge === '已公开' || item.statusBadge === 'approve') return 'success';
+        if (item.statusBadge === '已退回' || item.statusBadge === 'reject') return 'danger';
+        return 'warning';
+    }
     if (item.kind === 'specialist_completed') return 'success';
     if (item.kind === 'specialist_failed') return item.statusBadge === RUN_STOPPED ? 'neutral' : 'danger';
     if (item.kind === 'liaison_reply') return 'accent';
@@ -182,12 +197,16 @@ function kindIconFor(kind: InboxNotificationKind): React.ComponentProps<typeof I
             return 'bookmark-outline';
         case 'resource_hub_conflict':
             return 'cloud-offline-outline';
+        case 'resource_hub_review':
+            return 'document-text-outline';
         case 'specialist_approval':
             return 'shield-checkmark-outline';
         case 'specialist_completed':
             return 'sparkles-outline';
         case 'specialist_failed':
             return 'alert-circle-outline';
+        default:
+            return 'notifications-outline';
     }
 }
 
@@ -225,8 +244,12 @@ function openInboxTarget(item: InboxNotificationItem, resourceHub: boolean): voi
         return;
     }
     if (target.type === 'resource_hub') {
+        const pendingReview = item.kind === 'resource_hub_review' && (item.statusBadge === '待审核' || item.statusBadge === '待确认');
+        const nextRoute = target.id
+            ? (pendingReview ? `/resources?review=pending&id=${encodeURIComponent(target.id)}` : `/resources/${encodeURIComponent(target.id)}`)
+            : '/resources';
         void import('expo-router')
-            .then(({ router }) => router.push(target.id ? `/resources/${encodeURIComponent(target.id)}` : '/resources'))
+            .then(({ router }) => router.push(nextRoute as any))
             .catch(() => {});
         return;
     }
@@ -396,7 +419,7 @@ export const NotificationInboxDialog = React.memo(function NotificationInboxDial
                         {visibleItems.map((item) => {
                             const unread = item.readAt === null;
                             const tone = tones[badgeToneFor(item)];
-                            const badgeText = (item.statusBadge && copy.badges[item.statusBadge]) || copy.kindFallback[item.kind];
+                            const badgeText = (item.statusBadge && copy.badges[item.statusBadge]) || copy.kindFallback[item.kind] || item.statusBadge || (zh ? '通知' : 'Notice');
                             const age = formatRelativeShort(item.createdAt, Date.now());
                             return (
                                 <View

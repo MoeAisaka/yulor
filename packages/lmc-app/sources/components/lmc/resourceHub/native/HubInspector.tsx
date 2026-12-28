@@ -5,8 +5,8 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { SmoothChevron, SmoothCollapsible } from '../../SmoothCollapsible';
 import { smoothScroll } from '@/hooks/usePaneMotion';
-import { fetchHubResource, useNativeHubStore, type HubAccessGroup, type HubResource } from '@/sync/apiNativeHub';
-import { getDateLocale, t } from '@/text';
+import { fetchHubResource, useNativeHubStore, type HubAccessGroup, type HubResource, type HubResourceRevision } from '@/sync/apiNativeHub';
+import { getCurrentLanguage, getDateLocale, isChineseLanguage, t } from '@/text';
 import { fileSize } from '@/utils/fileSize';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { isWeb, webData, webStyle } from '../../briefings/loungeTheme';
@@ -36,7 +36,7 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
     list: readonly HubResource[];
     asking: boolean;
     onAsk: () => void;
-    onRead: (from: HubRect | null) => void;
+    onRead: (from: HubRect | null, revision?: HubResourceRevision | null) => void;
     onTurn: (next: HubResource) => void;
     onEdit: (() => void) | null;
     onClose: () => void;
@@ -71,6 +71,8 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
     const canManage = resource.canEdit || resource.canDelete || resource.canExecutiveControl;
     // Pages are published and arranged on the web; the phone app only reads.
     const canWrite = isWeb && resource.canEdit;
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const totalVersions = (resource.revisionCount ?? 0) + 1;
     return (
         <View testID="hub-inspector" role="complementary" aria-label={resource.name} style={[{ flex: sheet ? undefined : 1, flexShrink: 1, minHeight: 0, borderRadius: 22, overflow: 'hidden', backgroundColor: stage.floor, borderWidth: 1, borderColor: stage.line }, sheet ? { borderBottomLeftRadius: 0, borderBottomRightRadius: 0 } : null]}>
             <View {...webData({ lmcHubVitrine: 'true' })} style={[{ height: sheet ? 230 : undefined, aspectRatio: sheet ? undefined : 1.25, minHeight: 190, flexShrink: 0, overflow: 'hidden' }, sheet ? null : webStyle({ maxHeight: '42vh' })]}>
@@ -114,16 +116,25 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
                 </View>
                 <HubOpening id="stage" onStage fill name={resource.name} asking={asking} onAsk={onAsk} onOpen={read} />
                 <Specs key={resource.id} resource={resource} canWrite={canWrite} />
+                {resource.changeNote ? <Fact label={zh ? '本版更新说明' : 'Version note'} text={resource.changeNote} /> : null}
                 {resource.background && resource.background !== resource.conclusion ? <Fact label={t('lmc.hub.background')} text={resource.background} /> : null}
                 {resource.provenance ? <Fact label={t('lmc.hub.provenance')} text={resource.provenance} /> : null}
                 <People resource={resource} onLike={() => void toggleLike(resource)} />
                 <View style={{ marginHorizontal: -8 }}>
-                    {(resource.revisionCount ?? 0) > 0 ? (
+                    {totalVersions > 1 || canWrite ? (
                         <CaseRow
                             testID="hub-inspector-revisions"
-                            icon="git-compare-outline"
-                            label={t('lmc.hub.revCompareButton', { count: resource.revisionCount ?? 0 })}
+                            icon="layers-outline"
+                            label={zh ? `版本管理（${resource.versionLabel || `V${resource.versionNumber ?? 1}`} · 共 ${totalVersions} 版）` : `Versions (${resource.versionLabel || `V${resource.versionNumber ?? 1}`} · ${totalVersions})`}
                             onPress={() => setComparingRevisions(true)}
+                        />
+                    ) : null}
+                    {canWrite && onEdit ? (
+                        <CaseRow
+                            testID="hub-inspector-new-version"
+                            icon="cloud-upload-outline"
+                            label={zh ? '上传 / 发布新版本' : 'Upload new version'}
+                            onPress={onEdit}
                         />
                     ) : null}
                     {isWeb && resource.hosted && resource.canDownload ? <CaseRow testID="hub-inspector-download" icon="download-outline" label={t('lmc.hub.download')} onPress={() => void downloadOriginal(resource)} /> : null}
@@ -141,7 +152,12 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
                 </View>
             </ScrollView>
             {comparingRevisions ? (
-                <HubRevisionCompareModal resource={resource} onClose={() => setComparingRevisions(false)} />
+                <HubRevisionCompareModal
+                    resource={resource}
+                    onPreviewRevision={resource.hosted ? (rev) => onRead(rectOf(board.current), rev) : undefined}
+                    onUploadNewVersion={canWrite ? onEdit : null}
+                    onClose={() => setComparingRevisions(false)}
+                />
             ) : null}
         </View>
     );
@@ -183,8 +199,11 @@ function Specs({ resource, canWrite }: { resource: HubResource; canWrite: boolea
         setEditing(nextEditing);
     };
     const pick = (patch: { type: string } | { project: string }) => { setEditing(null); void saveInline(resource, patch); };
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const versionText = `${resource.versionLabel || `V${resource.versionNumber ?? 1}`}${(resource.revisionCount ?? 0) > 0 ? (zh ? ` · 共 ${(resource.revisionCount ?? 0) + 1} 版` : ` · ${(resource.revisionCount ?? 0) + 1} versions`) : ''}`;
     const cells: { label: string; value: string | null | undefined; edit?: Editing }[] = [
         { label: t('lmc.hub.type'), value: resource.type, edit: 'type' }, { label: t('lmc.hub.project'), value: resource.project, edit: 'project' },
+        { label: zh ? '版本' : 'Version', value: versionText },
         { label: t('lmc.hub.audiences'), value: resource.audiences.join(', ') || (canWrite ? t('lmc.hub.notSet') : null), edit: 'audiences' },
         { label: t('lmc.hub.owner'), value: resource.ownerName }, { label: t('lmc.hub.publisher'), value: resource.createdByName === resource.ownerName ? null : resource.createdByName },
         { label: t('lmc.hub.updated'), value: new Date(resource.updatedAt).toLocaleString(getDateLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) },

@@ -16,6 +16,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { z } from 'zod';
+import { installStdioBridgeLifecycleGuards } from '@/codex/mcpBridgeLifecycle';
 import { ORCHESTRATION_TOOL_DEFS, ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
 import {
   getYulorToolNamesForActor,
@@ -82,9 +83,15 @@ function resolveBridgeActor(parsed: {
 }
 
 async function main() {
-  // Resolve target HTTP MCP URL and role-scoped tool surface
-  const parsed = parseArgs(process.argv.slice(2));
-  const baseUrl = parsed.url || process.env.HAPPY_HTTP_MCP_URL || '';
+  // Resolve target HTTP MCP URL and role-scoped tool surface.
+  // When launched via antigravity-mcp.cjs, strictly bind to the validated target URL & env role
+  // so inherited CLI arguments can never override the validated loopback endpoint.
+  const lockedUrl = process.env.LMC_MCP_LOCKED_URL || '';
+  const ignoreArgv = process.env.LMC_MCP_IGNORE_ARGV === '1' || Boolean(lockedUrl);
+  const parsed = ignoreArgv
+    ? { url: null, role: null, noAdmin: false, noAccountTools: false }
+    : parseArgs(process.argv.slice(2));
+  const baseUrl = lockedUrl || parsed.url || process.env.HAPPY_HTTP_MCP_URL || '';
   const authToken = process.env.HAPPY_HTTP_MCP_TOKEN || '';
   const actor = resolveBridgeActor(parsed);
 
@@ -98,6 +105,8 @@ async function main() {
 
   let httpClient: Client | null = null;
   let connectingPromise: Promise<Client> | null = null;
+  let connectingTransport: StreamableHTTPClientTransport | null = null;
+  let shuttingDown = false;
 
   const READONLY_BRIDGE_TOOLS = new Set([
     'list_sessions',
@@ -147,6 +156,9 @@ async function main() {
   }
 
   async function ensureHttpClient(): Promise<Client> {
+    if (shuttingDown) {
+      throw new Error('MCP bridge is shutting down');
+    }
     if (httpClient) return httpClient;
     if (connectingPromise) return connectingPromise;
     connectingPromise = (async () => {
@@ -158,7 +170,17 @@ async function main() {
         new URL(baseUrl),
         authToken ? { requestInit: { headers: { Authorization: `Bearer ${authToken}` } } } : undefined,
       );
-      await client.connect(transport);
+      connectingTransport = transport;
+      try {
+        await client.connect(transport);
+      } finally {
+        if (connectingTransport === transport) connectingTransport = null;
+      }
+      if (shuttingDown) {
+        try { await client.close(); } catch {}
+        try { await transport.close(); } catch {}
+        throw new Error('MCP bridge is shutting down');
+      }
       httpClient = client;
       return client;
     })().finally(() => {
@@ -360,6 +382,29 @@ async function main() {
   // Start STDIO transport
   const stdio = new StdioServerTransport();
   await server.connect(stdio);
+
+  // Guard lifecycle AFTER server.connect(stdio) so we chain onto Protocol's transport.onclose
+  // instead of being overwritten by it, and immediately exit on stdin EOF / pipe break / parent death.
+  installStdioBridgeLifecycleGuards({
+    transport: stdio,
+    onShutdown: async () => {
+      shuttingDown = true;
+      const activeClient = httpClient;
+      httpClient = null;
+      const pendingTransport = connectingTransport;
+      connectingTransport = null;
+      const pendingConnect = connectingPromise;
+      connectingPromise = null;
+      if (pendingConnect) {
+        void pendingConnect.then((c) => c.close().catch(() => {}), () => {});
+      }
+      await Promise.allSettled([
+        pendingTransport ? pendingTransport.close().catch(() => {}) : Promise.resolve(),
+        activeClient ? activeClient.close().catch(() => {}) : Promise.resolve(),
+        server.close().catch(() => {}),
+      ]);
+    },
+  });
 }
 
 // Start and surface fatal errors to stderr only

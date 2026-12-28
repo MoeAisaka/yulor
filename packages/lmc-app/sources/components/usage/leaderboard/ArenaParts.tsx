@@ -28,7 +28,7 @@ import {
 import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { leaderboardTierName } from './ChaseBar';
 import { TierCrest } from './TierCrest';
-import { formatBoardDelta, LEADERBOARD_AXIS_ICONS, leaderboardBoardColor, leaderboardBoardLabel } from './leaderboardTheme';
+import { formatBoardDelta, LEADERBOARD_AXIS_ICONS, leaderboardBoardColor, leaderboardBoardGuide, leaderboardBoardLabel } from './leaderboardTheme';
 import { PROGRESS_FILL } from './progressMotion';
 
 const pad2 = (value: number) => String(value).padStart(2, '0');
@@ -77,17 +77,24 @@ export interface BoardTabInfo { board: LeaderboardBoardKey; leader: string | nul
 /** The tab's 10px padding plus the underline's own 2px margin. */
 const TAB_UNDERLINE_INSET = 12;
 
-/** Underlined board rail: overall + six axes, icon + label + 2px active underline + a compact leader hint. */
-export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onChange, showHints }: {
+/** Underlined board rail: overall + six axes, icon + label + 2px active underline + a compact leader hint + hover/selected guide bar. */
+export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onChange, showHints, narrow }: {
     tabs: BoardTabInfo[];
     value: LeaderboardBoardKey;
     onChange: (board: LeaderboardBoardKey) => void;
     showHints: boolean;
+    narrow?: boolean;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const underline = useSlidingThumb(value, tabs.map((tab) => tab.board).join('|'));
+    const [hoveredBoard, setHoveredBoard] = React.useState<LeaderboardBoardKey | null>(null);
+    const [mobileGuideOpen, setMobileGuideOpen] = React.useState(false);
+    const previewBoard = hoveredBoard ?? value;
+    const guide = leaderboardBoardGuide(previewBoard);
+    const guideAccent = leaderboardBoardColor(theme, previewBoard, colors.brandInk);
     return (
+        <View style={{ width: '100%' }}>
         <HorizontalScrollRail
             testID="leaderboard-board"
             accessibilityRole="tablist"
@@ -106,6 +113,7 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
             {tabs.map((tab) => {
                 const active = tab.board === value;
                 const accent = leaderboardBoardColor(theme, tab.board, colors.brandInk);
+                const tabGuide = leaderboardBoardGuide(tab.board);
                 return (
                     <Pressable
                         key={tab.board}
@@ -113,7 +121,10 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
                         testID={`leaderboard-board-${tab.board}`}
                         accessibilityRole="tab"
                         accessibilityState={{ selected: active }}
-                        accessibilityLabel={`${leaderboardBoardLabel(tab.board)}${tab.leader ? ` · ${tab.leader}` : ''} · ${t('lmc.leaderboard.axisCount', { count: tab.count })}`}
+                        accessibilityLabel={`${leaderboardBoardLabel(tab.board)}${tab.leader ? ` · ${tab.leader}` : ''} · ${t('lmc.leaderboard.axisCount', { count: tab.count })} · ${tabGuide.summary}`}
+                        tooltip={tabGuide.tooltip}
+                        onHoverIn={Platform.OS === 'web' ? () => setHoveredBoard(tab.board) : undefined}
+                        onHoverOut={Platform.OS === 'web' ? () => setHoveredBoard((prev) => (prev === tab.board ? null : prev)) : undefined}
                         onPress={() => onChange(tab.board)}
                         style={({ pressed }) => [styles.tab, { backgroundColor: 'transparent', opacity: pressed ? 0.7 : 1 }]}
                     >
@@ -129,6 +140,30 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
                 );
             })}
         </HorizontalScrollRail>
+        <View testID="leaderboard-board-guide" style={[styles.guideBar, { borderBottomColor: theme.colors.divider }]}>
+            <View style={[styles.guideDot, { backgroundColor: guideAccent }]} />
+            <Text
+                numberOfLines={narrow && !mobileGuideOpen ? 1 : 2}
+                style={[styles.guideText, { color: theme.colors.textSecondary }]}
+            >
+                <Text style={[styles.guideName, { color: guideAccent }]}>{leaderboardBoardLabel(previewBoard)}</Text>
+                {' · '}
+                {guide.summary}
+                {(!narrow || mobileGuideOpen) ? ` ${guide.tip}` : ''}
+            </Text>
+            {narrow ? (
+                <Pressable
+                    testID="leaderboard-board-guide-toggle"
+                    accessibilityRole="button"
+                    accessibilityLabel={guide.tooltip}
+                    onPress={() => setMobileGuideOpen((open) => !open)}
+                    style={styles.guideToggle}
+                >
+                    <Ionicons name={mobileGuideOpen ? 'chevron-up' : 'help-circle-outline'} size={15} color={theme.colors.textSecondary} />
+                </Pressable>
+            ) : null}
+        </View>
+        </View>
     );
 });
 
@@ -330,6 +365,11 @@ const styles = StyleSheet.create(() => ({
     tabHint: { fontSize: 11, lineHeight: 15, maxWidth: 88, ...Typography.default() },
     railUnderline: { bottom: 0, height: 2, borderRadius: 1 },
     tabUnderline: { height: 2, borderRadius: 1, marginHorizontal: 2 },
+    guideBar: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
+    guideDot: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
+    guideText: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 17, ...Typography.default() },
+    guideName: { fontSize: 12, lineHeight: 17, ...Typography.default('semiBold') },
+    guideToggle: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     gallery: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12, marginTop: 4 },
     galleryItem: { flex: 1, minWidth: 0, alignItems: 'center', gap: 4 },
     galleryName: { fontSize: 11, lineHeight: 15, textAlign: 'center', ...Typography.default('semiBold') },

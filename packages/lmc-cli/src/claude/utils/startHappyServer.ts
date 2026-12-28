@@ -489,7 +489,8 @@ export function createMcpServer(
             // Inside a binding nothing is relayed, so the hop counter does not
             // apply: a hub and its worker may go back and forth as many times
             // as a task needs.
-            const bound = relation(args.sessionId) !== null;
+            const rel = relation(args.sessionId);
+            const bound = rel !== null;
             if (!bound) {
                 const denied = await checkCrossSessionAccess(args.sessionId);
                 if (denied) {
@@ -499,9 +500,45 @@ export function createMcpServer(
             const result = await mail.send(args.sessionId, args.text, bound ? 1 : (args.hop ?? 1));
             // A task or report that went out moves the board.
             if (result.ok && bound) { const update = boardUpdate(args.text, args.sessionId); if (update) await onBoard?.(update); }
-            return result.ok
-                ? { content: [{ type: 'text', text: `Delivered to ${args.sessionId}.` }], isError: false }
-                : { content: [{ type: 'text', text: result.error }], isError: true };
+            if (!result.ok) {
+                return { content: [{ type: 'text', text: result.error }], isError: true };
+            }
+            // Warn immediately when messaging an inactive/archived session or a worker (workers have
+            // no send_to_session tool and cannot send an automatic reply back unless given assign_task).
+            let targetInactive = false;
+            try {
+                const allPeers = await mail.list({ includeInactive: true });
+                const targetEntry = allPeers.find((p) => p.sessionId === args.sessionId);
+                if (targetEntry && targetEntry.active === false) {
+                    targetInactive = true;
+                }
+            } catch {
+                // Best-effort status hint only
+            }
+            const trimmedText = args.text.trimStart();
+            const isProtocolEnvelope = /^\[(task|config|review|report)\s+/i.test(trimmedText);
+            if (rel === 'worker' && !isProtocolEnvelope) {
+                const statusLead = targetInactive
+                    ? `Queued for archived/offline worker ${args.sessionId} (it will NOT run until woken via spawn_worker).`
+                    : `Delivered to worker ${args.sessionId}.`;
+                return {
+                    content: [{
+                        type: 'text',
+                        text: `${statusLead} Note: workers cannot call send_to_session back — they only wake the hub via report_task for an assign_task. Do NOT end your turn waiting for a wakeup reply from this message; use assign_task for tracked work, or inspect the worker's reply with read_session_transcript.`,
+                    }],
+                    isError: false,
+                };
+            }
+            if (targetInactive) {
+                return {
+                    content: [{
+                        type: 'text',
+                        text: `Queued for inactive/archived session ${args.sessionId} (it will not process this until resumed; do not wait idly for an automatic reply).`,
+                    }],
+                    isError: false,
+                };
+            }
+            return { content: [{ type: 'text', text: `Delivered to ${args.sessionId}.` }], isError: false };
         });
 
         // Hub and worker tools. Registered for every session that has mail:
@@ -674,7 +711,8 @@ export interface OrchestrationHost {
     machineId: string;
     meter?: TaskMeter;
     pollMail?: () => Promise<void>;
-    consumeQueuedReport?: (id: string, attempt: number, dispatchId?: string) => void;
+    takeQueuedReportBody?: (id: string, attempt: number, dispatchId?: string) => string | null;
+    consumeQueuedReport?: (id: string, attempt: number, dispatchId?: string) => string | number | void | null;
     onReportDone?: (taskId?: string) => void;
     sharedTerminalEnv?: Record<string, string>;
     actorRole?: YulorActorRole;
@@ -955,6 +993,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         transcript: (opts) => client.readTranscript(opts),
         listPeers: async () => (await mail.list()).map((entry) => ({ sessionId: entry.sessionId, title: entry.descriptor.title })),
         pollMail: host.pollMail,
+        takeQueuedReportBody: host.takeQueuedReportBody,
         consumeQueuedReport: host.consumeQueuedReport,
         meter: host.meter,
     } : null;

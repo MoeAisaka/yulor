@@ -363,4 +363,25 @@ describe('bindQueuedReportConsumer', () => {
         queue.push(workerMail('t1', 2, 'd1-retry'), 'm', undefined, { key: 'agent-mail-attempt2' });
         expect(queue.snapshot().map(s => s.key)).toEqual(['agent-mail-attempt2']);
     });
+
+    it('takeBody returns the full queued report body losslessly while clearing the queue item, and does NOT suppress late mail on a miss (P2-2)', () => {
+        const queue = new MessageQueue2<string>(m => m);
+        const f = fakeClient();
+        attachQueuePublisher(queue, f.client, 'batch');
+        const consume = bindQueuedReportConsumer(queue);
+        const fullMail = workerMail('t9', 1, 'd9');
+
+        // Miss before mail arrives MUST NOT mark the report consumed!
+        expect(consume.takeBody('t9', 1, 'd9')).toBeNull();
+        queue.push(fullMail, 'm', undefined, { key: 'agent-mail-r9' });
+        expect(queue.size()).toBe(1);
+
+        // Once mail arrives, takeBody pops it losslessly and marks it consumed.
+        expect(consume.takeBody('t9', 1, 'd9')).toBe(fullMail);
+        expect(queue.size()).toBe(0);
+        expect(consume.takeBody('t9', 1, 'd9')).toBeNull();
+        // Duplicate late echo after takeBody succeeded IS suppressed.
+        queue.push(fullMail, 'm', undefined, { key: 'agent-mail-r9-dup' });
+        expect(queue.size()).toBe(0);
+    });
 });

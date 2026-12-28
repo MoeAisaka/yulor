@@ -3455,6 +3455,8 @@ export async function runResourceHubSync(
         topic_id?: string;
         submitted_to_executive?: boolean;
         auto_sync_enabled?: boolean;
+        version_label?: string;
+        change_note?: string;
     },
 ): Promise<YulorToolResponse> {
     if (!port.marketplaceRequest) {
@@ -3518,6 +3520,8 @@ export async function runResourceHubSync(
                 ...(args.account_required !== undefined ? { accountRequired: mapAccessFlag(args.account_required) } : {}),
                 ...(args.topic_id?.trim() ? { topicId: args.topic_id.trim().slice(0, 80) } : {}),
                 ...(args.submitted_to_executive !== undefined ? { submittedToExecutive: args.submitted_to_executive } : {}),
+                ...(args.version_label?.trim() ? { versionLabel: args.version_label.trim().slice(0, 32) } : {}),
+                ...(args.change_note?.trim() ? { changeNote: args.change_note.trim().slice(0, 240) } : {}),
             });
             return { isError: false, text: compactJson(res) };
         }
@@ -3552,6 +3556,8 @@ export async function runResourceHubSync(
                 ...(args.topic_id?.trim() ? { topicId: args.topic_id.trim().slice(0, 80) } : {}),
                 ...(args.submitted_to_executive !== undefined ? { submittedToExecutive: args.submitted_to_executive } : {}),
                 ...(args.auto_sync_enabled !== undefined ? { autoSyncEnabled: args.auto_sync_enabled } : {}),
+                ...(args.version_label?.trim() ? { versionLabel: args.version_label.trim().slice(0, 32) } : {}),
+                ...(args.change_note?.trim() ? { changeNote: args.change_note.trim().slice(0, 240) } : {}),
             });
             return { isError: false, text: compactJson(res) };
         }
@@ -3593,6 +3599,8 @@ export async function runResourceHubSync(
                 ...(args.url?.trim() ? { url: args.url.trim().slice(0, 2048) } : {}),
                 ...(args.lan_only !== undefined ? { lanOnly: mapAccessFlag(args.lan_only) } : {}),
                 ...(args.account_required !== undefined ? { accountRequired: mapAccessFlag(args.account_required) } : {}),
+                ...(args.version_label?.trim() ? { versionLabel: args.version_label.trim().slice(0, 32) } : {}),
+                ...(args.change_note !== undefined ? { changeNote: args.change_note.trim().slice(0, 240) } : {}),
                 ...(htmlFields ?? {}),
             };
             if (Object.keys(patchPayload).length === 0) {
@@ -3636,6 +3644,8 @@ export async function runResourceHubSync(
                 htmlBase64: file.bytes.toString('base64'),
                 ...(args.name?.trim() ? { name: args.name.trim().slice(0, 60) } : {}),
                 ...(args.description !== undefined ? { description: args.description.trim().slice(0, 250) } : {}),
+                ...(args.version_label?.trim() ? { versionLabel: args.version_label.trim().slice(0, 32) } : {}),
+                ...(args.change_note?.trim() ? { changeNote: args.change_note.trim().slice(0, 240) } : {}),
             });
             return { isError: false, text: compactJson(res) };
         }

@@ -99,9 +99,9 @@ describe('flex card geometry', () => {
     it('notices the collision this layout replaced', () => {
         const svg = buildFlexCardSvg(cardFor(zhHans));
         const { bar } = shapeBoxes(svg);
-        const label = textBoxes(svg).find((box) => box.id === '交互效能')!;
+        const label = textBoxes(svg).find((box) => box.id === '对话产出')!;
         const moved = svg.split(`y="${bar.top}"`).join(`y="${label.top}"`);
-        expect(collisions(moved).some((pair) => pair.includes('交互效能'))).toBe(true);
+        expect(collisions(moved).some((pair) => pair.includes('对话产出'))).toBe(true);
     });
 
     it('centres four equal columns above the radar and turns side labels outwards', () => {

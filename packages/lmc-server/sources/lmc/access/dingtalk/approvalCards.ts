@@ -910,8 +910,8 @@ export function buildSessionApprovalCardDescriptor(input: {
 }
 
 /**
- * Pure descriptor builder for Resource Center publish review approval cards sent to
- * Resource Center managers (`resourceHubAdmin` / full `admin`).
+ * Pure descriptor builder for Resource Center owner self-approval confirmation cards sent to
+ * the resource owner when AI submits or updates a non-private resource.
  */
 export function buildResourceHubReviewCardDescriptor(input: {
     resourceId: string;
@@ -920,6 +920,7 @@ export function buildResourceHubReviewCardDescriptor(input: {
     type: string;
     authorName: string;
     summary?: string | null;
+    versionLabel?: string | null;
     resourceUrl: string;
     editRevision?: string;
 }): ApprovalCardDescriptor {
@@ -927,29 +928,32 @@ export function buildResourceHubReviewCardDescriptor(input: {
     const safeProject = cleanCardLine(input.project, 40) || '默认项目';
     const safeType = cleanCardLine(input.type, 32) || '资源';
     const safeAuthor = cleanCardLine(input.authorName, 40) || '团队成员';
+    const safeVersion = cleanCardLine(input.versionLabel ?? '', 24);
     const safeSummary = cleanCardLine(input.summary ?? '', 140);
     const webHint = input.resourceUrl
-        ? `可在卡片内一键审批，或前往 [资源中心管理页](${input.resourceUrl}) 预览全文后处理。`
-        : '可在卡片内一键审批，或前往 Yulor 资源中心管理页预览全文后处理。';
+        ? `当前暂仅本人可见。可在卡片内一键确认公开，或前往 [资源中心预览全文](${input.resourceUrl}) 后决定。`
+        : '当前暂仅本人可见。可在卡片内一键确认公开，或前往 Yulor 资源中心预览全文后决定。';
     const cleanRev = typeof input.editRevision === 'string' ? input.editRevision.trim() : '';
     return {
         kind: 'resource_hub',
         targetKey: cleanRev ? `resource_hub:${input.resourceId}:rev:${cleanRev}` : `resource_hub:${input.resourceId}`,
-        title: `资源中心待审 · ${safeName}`,
+        title: `待你确认公开 · ${safeName}${safeVersion ? ` (${safeVersion})` : ''}`,
         body: [
-            `- **提交人**：${escapeCardMd(safeAuthor)}`,
             `- **分类**：${escapeCardMd(safeProject)} / ${escapeCardMd(safeType)}`,
+            ...(safeVersion ? [`- **版本**：${escapeCardMd(safeVersion)}`] : []),
+            `- **发布者**：${escapeCardMd(safeAuthor)}`,
             ...(safeSummary ? [`- **摘要**：${escapeCardMd(safeSummary)}`] : []),
             '',
             webHint,
         ].join('\n'),
         buttons: [
-            { action: 'approve', label: '通过并公开', primary: true },
-            { action: 'reject', label: '退回仅本人' },
+            { action: 'approve', label: '确认公开', primary: true },
+            { action: 'reject', label: '保持仅本人' },
         ],
         meta: {
             resourceId: input.resourceId,
             resourceName: safeName,
+            ...(safeVersion ? { versionLabel: safeVersion } : {}),
             ...(cleanRev ? { editRevision: cleanRev } : {}),
         },
         ttlMs: 7 * 24 * 60 * 60 * 1000,

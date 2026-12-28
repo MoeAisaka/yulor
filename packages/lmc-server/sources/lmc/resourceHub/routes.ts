@@ -76,6 +76,7 @@ export interface ResourceHubRouteDeps {
         authorAccountId: string;
         authorName: string;
         summary: string;
+        versionLabel?: string;
         editRevision?: string;
         superseded?: boolean;
         reviewerAccountIds: string[];
@@ -141,6 +142,8 @@ const PublishBodySchema = z.object({
     readScope: z.string().trim().max(60).optional(),
     downloadScope: z.string().trim().max(60).optional(),
     autoSyncEnabled: z.boolean().optional(),
+    versionLabel: z.string().trim().max(32).optional(),
+    changeNote: z.string().trim().max(240).optional(),
 }).strict();
 
 const UpdateBodySchema = z.object({
@@ -170,6 +173,8 @@ const UpdateBodySchema = z.object({
     readScope: z.string().trim().max(60).optional(),
     downloadScope: z.string().trim().max(60).optional(),
     autoSyncEnabled: z.boolean().optional(),
+    versionLabel: z.string().trim().max(32).optional(),
+    changeNote: z.string().trim().max(240).nullable().optional(),
 }).strict();
 
 const AutoSyncToggleBodySchema = z.object({
@@ -186,6 +191,8 @@ const AutoSyncReportBodySchema = z.object({
     sourceAssetId: z.string().trim().max(191).optional(),
     name: z.string().trim().min(1).max(60).optional(),
     description: z.string().trim().max(250).optional(),
+    versionLabel: z.string().trim().max(32).optional(),
+    changeNote: z.string().trim().max(240).optional(),
 }).strict();
 
 const SsoLaunchBodySchema = z.object({
@@ -211,6 +218,8 @@ const AgentCreateBodySchema = z.object({
     readScope: z.string().trim().max(60).optional(),
     downloadScope: z.string().trim().max(60).optional(),
     autoSyncEnabled: z.boolean().optional(),
+    versionLabel: z.string().trim().max(32).optional(),
+    changeNote: z.string().trim().max(240).optional(),
 }).strict();
 
 const AgentUpdateBodySchema = z.object({
@@ -228,6 +237,8 @@ const AgentUpdateBodySchema = z.object({
     htmlBase64: z.string().min(4).max(14 * 1024 * 1024).optional(),
     accountRequired: ACCESS_ENUM.optional(),
     lanOnly: ACCESS_ENUM.optional(),
+    versionLabel: z.string().trim().max(32).optional(),
+    changeNote: z.string().trim().max(240).nullable().optional(),
 }).strict();
 
 function extractBearer(req: FastifyRequest): string | null {
@@ -910,6 +921,8 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                                 permissions: permMapping.permissions,
                                 topicIds: input.topicId ? [input.topicId] : undefined,
                                 submittedToExecutive: input.submittedToExecutive,
+                                versionLabel: input.versionLabel,
+                                changeNote: input.changeNote,
                             },
                             { ...toViewerContext(actor), displayName: actor.displayName },
                             ts,
@@ -920,24 +933,19 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                         }
                         throw createErr;
                     }
-                    if (createdRec.reviewStatus === 'pending' && deps.onResourcePendingReview && deps.listActiveMembers) {
-                        void deps.listActiveMembers().then((members) => {
-                            const reviewerAccountIds = members
-                                .filter((m) => (m.role === 'admin' || m.resourceHubAdmin === true) && m.id !== actor.id)
-                                .map((m) => m.id);
-                            if (reviewerAccountIds.length === 0) return;
-                            return deps.onResourcePendingReview!({
-                                resourceId: createdRec.id,
-                                resourceName: createdRec.name,
-                                project: createdRec.project,
-                                type: createdRec.type,
-                                authorAccountId: actor.id,
-                                authorName: actor.displayName,
-                                summary: createdRec.conclusion || createdRec.description || '',
-                                editRevision: createdRec.editRevision,
-                                reviewerAccountIds,
-                            });
-                        }).catch(() => {});
+                    if (createdRec.reviewStatus === 'pending' && deps.onResourcePendingReview) {
+                        void Promise.resolve(deps.onResourcePendingReview({
+                            resourceId: createdRec.id,
+                            resourceName: createdRec.name,
+                            project: createdRec.project,
+                            type: createdRec.type,
+                            authorAccountId: createdRec.createdBy,
+                            authorName: createdRec.createdByName,
+                            summary: createdRec.conclusion || createdRec.description || '',
+                            versionLabel: createdRec.versionLabel,
+                            editRevision: createdRec.editRevision,
+                            reviewerAccountIds: [createdRec.createdBy],
+                        })).catch(() => {});
                     }
                     const targetKey = input.kind === 'hosted_html'
                         ? (input.sourceAssetId ? `file:${input.sourceAssetId}` : `file_name:${normalizeTargetFilename(htmlPayload?.filename)}`)
@@ -1245,6 +1253,8 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                                     inheritPermissions: permPatch.inheritPermissions,
                                     ...(permPatch.permissions ? { permissions: permPatch.permissions } : {}),
                                 } : {}),
+                                ...(input.versionLabel !== undefined ? { versionLabel: input.versionLabel } : {}),
+                                ...(input.changeNote !== undefined ? { changeNote: input.changeNote } : {}),
                             },
                             { ...viewer, displayName: actor.displayName },
                             ts,
@@ -1256,25 +1266,20 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                         throw updateErr;
                     }
                     const pendingRevisionChanged = wasPendingBefore && updatedRec.reviewStatus === 'pending' && prevEditRevisionBefore !== null && prevEditRevisionBefore !== updatedRec.editRevision;
-                    if ((!wasPendingBefore || pendingRevisionChanged) && updatedRec.reviewStatus === 'pending' && deps.onResourcePendingReview && deps.listActiveMembers) {
-                        void deps.listActiveMembers().then((members) => {
-                            const reviewerAccountIds = members
-                                .filter((m) => (m.role === 'admin' || m.resourceHubAdmin === true) && m.id !== actor.id)
-                                .map((m) => m.id);
-                            if (reviewerAccountIds.length === 0) return;
-                            return deps.onResourcePendingReview!({
-                                resourceId: updatedRec.id,
-                                resourceName: updatedRec.name,
-                                project: updatedRec.project,
-                                type: updatedRec.type,
-                                authorAccountId: actor.id,
-                                authorName: actor.displayName,
-                                summary: updatedRec.conclusion || updatedRec.description || '',
-                                editRevision: updatedRec.editRevision,
-                                superseded: pendingRevisionChanged,
-                                reviewerAccountIds,
-                            });
-                        }).catch(() => {});
+                    if ((!wasPendingBefore || pendingRevisionChanged) && updatedRec.reviewStatus === 'pending' && deps.onResourcePendingReview) {
+                        void Promise.resolve(deps.onResourcePendingReview({
+                            resourceId: updatedRec.id,
+                            resourceName: updatedRec.name,
+                            project: updatedRec.project,
+                            type: updatedRec.type,
+                            authorAccountId: updatedRec.createdBy,
+                            authorName: updatedRec.createdByName,
+                            summary: updatedRec.changeNote || updatedRec.conclusion || updatedRec.description || '',
+                            versionLabel: updatedRec.versionLabel,
+                            editRevision: updatedRec.editRevision,
+                            superseded: pendingRevisionChanged,
+                            reviewerAccountIds: [updatedRec.createdBy],
+                        })).catch(() => {});
                     }
                     if (input.topicId) {
                         try {
@@ -1671,7 +1676,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                     if (!liveRevision || !existing.lastKnownRevision || liveRevision !== existing.lastKnownRevision) {
                         return await pauseAndAlertConflict(liveRevision);
                     }
-                    if (existing.sha256 && existing.sha256 === htmlPayload.sha256 && !input.name && !input.description) {
+                    if (existing.sha256 && existing.sha256 === htmlPayload.sha256 && !input.name && !input.description && !input.versionLabel && !input.changeNote) {
                         return { publication: existing, skipped: true };
                     }
                     const wasPendingBefore = (found.record.reviewStatus ?? 'approved') === 'pending';
@@ -1685,10 +1690,13 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                                 expectedRevision: liveRevision,
                                 ...(input.name ? { name: input.name } : {}),
                                 ...(input.description !== undefined ? { description: input.description } : {}),
+                                ...(input.versionLabel !== undefined ? { versionLabel: input.versionLabel } : {}),
+                                ...(input.changeNote !== undefined ? { changeNote: input.changeNote } : {}),
                                 assetFile: savedAsset.assetFile,
                                 filename: htmlPayload.filename,
                                 sha256: savedAsset.sha256,
                                 size: savedAsset.size,
+                                requireOwnerReview: true,
                             },
                             { ...viewer, displayName: actor.displayName },
                             ts,
@@ -1701,25 +1709,20 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                         throw updateErr;
                     }
                     const pendingRevisionChanged = wasPendingBefore && updatedRec.reviewStatus === 'pending' && liveRevision !== updatedRec.editRevision;
-                    if ((!wasPendingBefore || pendingRevisionChanged) && updatedRec.reviewStatus === 'pending' && deps.onResourcePendingReview && deps.listActiveMembers) {
-                        void deps.listActiveMembers().then((members) => {
-                            const reviewerAccountIds = members
-                                .filter((m) => (m.role === 'admin' || m.resourceHubAdmin === true) && m.id !== actor.id)
-                                .map((m) => m.id);
-                            if (reviewerAccountIds.length === 0) return;
-                            return deps.onResourcePendingReview!({
-                                resourceId: updatedRec.id,
-                                resourceName: updatedRec.name,
-                                project: updatedRec.project,
-                                type: updatedRec.type,
-                                authorAccountId: actor.id,
-                                authorName: actor.displayName,
-                                summary: updatedRec.conclusion || updatedRec.description || '',
-                                editRevision: updatedRec.editRevision,
-                                superseded: pendingRevisionChanged,
-                                reviewerAccountIds,
-                            });
-                        }).catch(() => {});
+                    if ((!wasPendingBefore || pendingRevisionChanged) && updatedRec.reviewStatus === 'pending' && deps.onResourcePendingReview) {
+                        void Promise.resolve(deps.onResourcePendingReview({
+                            resourceId: updatedRec.id,
+                            resourceName: updatedRec.name,
+                            project: updatedRec.project,
+                            type: updatedRec.type,
+                            authorAccountId: updatedRec.createdBy,
+                            authorName: updatedRec.createdByName,
+                            summary: updatedRec.changeNote || updatedRec.conclusion || updatedRec.description || '',
+                            versionLabel: updatedRec.versionLabel,
+                            editRevision: updatedRec.editRevision,
+                            superseded: pendingRevisionChanged,
+                            reviewerAccountIds: [updatedRec.createdBy],
+                        })).catch(() => {});
                     }
                     const latest = store.findById(actor.id, existing.id) ?? existing;
                     const updated: ResourceHubPublication = store.upsertPublication({
@@ -2010,6 +2013,9 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                             permissions: permMapping.permissions,
                             topicIds: input.topicId ? [input.topicId] : undefined,
                             submittedToExecutive: input.submittedToExecutive,
+                            versionLabel: input.versionLabel,
+                            changeNote: input.changeNote,
+                            requireOwnerReview: true,
                         },
                         { ...viewer, displayName: actor.displayName },
                         ts,
@@ -2045,7 +2051,8 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                     ...(input.topicId ? { topicId: input.topicId } : {}),
                     ...(input.readScope ? { readScope: input.readScope } : {}),
                     ...(input.downloadScope ? { downloadScope: input.downloadScope } : {}),
-                    autoSyncEnabled: input.kind === 'hosted_html' && input.autoSyncEnabled === true,
+                    // AI sessions must never self-enable auto-sync; only explicit owner Web opt-in may enable it.
+                    autoSyncEnabled: false,
                     createdAt: ts,
                     updatedAt: ts,
                     lastSyncedAt: ts,
@@ -2062,24 +2069,19 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                 });
                 return { ok: true, created: true, resource: createdRec, publication };
             });
-            if (out && typeof out === 'object' && 'resource' in out && out.resource?.reviewStatus === 'pending' && deps.onResourcePendingReview && deps.listActiveMembers) {
-                const members = await deps.listActiveMembers().catch(() => []);
-                const reviewerAccountIds = members
-                    .filter((m) => (m.role === 'admin' || m.resourceHubAdmin === true) && m.id !== actor.id)
-                    .map((m) => m.id);
-                if (reviewerAccountIds.length > 0) {
-                    void Promise.resolve(deps.onResourcePendingReview({
-                        resourceId: out.resource.id,
-                        resourceName: out.resource.name,
-                        project: out.resource.project,
-                        type: out.resource.type,
-                        authorAccountId: actor.id,
-                        authorName: actor.displayName,
-                        summary: out.resource.conclusion || out.resource.description || '',
-                        editRevision: out.resource.editRevision,
-                        reviewerAccountIds,
-                    })).catch(() => {});
-                }
+            if (out && typeof out === 'object' && 'resource' in out && out.resource?.reviewStatus === 'pending' && deps.onResourcePendingReview) {
+                void Promise.resolve(deps.onResourcePendingReview({
+                    resourceId: out.resource.id,
+                    resourceName: out.resource.name,
+                    project: out.resource.project,
+                    type: out.resource.type,
+                    authorAccountId: out.resource.createdBy,
+                    authorName: out.resource.createdByName,
+                    summary: out.resource.changeNote || out.resource.conclusion || out.resource.description || '',
+                    versionLabel: out.resource.versionLabel,
+                    editRevision: out.resource.editRevision,
+                    reviewerAccountIds: [out.resource.createdBy],
+                })).catch(() => {});
             }
             return reply.code(201).send(out);
         } catch (err) {
@@ -2130,6 +2132,8 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
             || normalizedUrl !== undefined
             || input.accountRequired !== undefined
             || input.lanOnly !== undefined
+            || input.versionLabel !== undefined
+            || input.changeNote !== undefined
             || htmlPayload !== null;
         if (!hasMutableField) {
             return reply.code(400).send({ error: 'empty_update', message: '请至少提供一个需要修改的字段或新的 HTML 文件' });
@@ -2190,6 +2194,9 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                                         size: savedAsset.size,
                                     }
                                     : {}),
+                                ...(input.versionLabel !== undefined ? { versionLabel: input.versionLabel } : {}),
+                                ...(input.changeNote !== undefined ? { changeNote: input.changeNote } : {}),
+                                requireOwnerReview: true,
                             },
                             { ...viewer, displayName: actor.displayName },
                             ts,
@@ -2201,25 +2208,20 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                         throw updateErr;
                     }
                     const pendingRevisionChanged = wasPendingBefore && updatedRec.reviewStatus === 'pending' && prevEditRevisionBefore !== updatedRec.editRevision;
-                    if ((!wasPendingBefore || pendingRevisionChanged) && updatedRec.reviewStatus === 'pending' && deps.onResourcePendingReview && deps.listActiveMembers) {
-                        void deps.listActiveMembers().then((members) => {
-                            const reviewerAccountIds = members
-                                .filter((m) => (m.role === 'admin' || m.resourceHubAdmin === true) && m.id !== actor.id)
-                                .map((m) => m.id);
-                            if (reviewerAccountIds.length === 0) return;
-                            return deps.onResourcePendingReview!({
-                                resourceId: updatedRec.id,
-                                resourceName: updatedRec.name,
-                                project: updatedRec.project,
-                                type: updatedRec.type,
-                                authorAccountId: actor.id,
-                                authorName: actor.displayName,
-                                summary: updatedRec.conclusion || updatedRec.description || '',
-                                editRevision: updatedRec.editRevision,
-                                superseded: pendingRevisionChanged,
-                                reviewerAccountIds,
-                            });
-                        }).catch(() => {});
+                    if ((!wasPendingBefore || pendingRevisionChanged) && updatedRec.reviewStatus === 'pending' && deps.onResourcePendingReview) {
+                        void Promise.resolve(deps.onResourcePendingReview({
+                            resourceId: updatedRec.id,
+                            resourceName: updatedRec.name,
+                            project: updatedRec.project,
+                            type: updatedRec.type,
+                            authorAccountId: updatedRec.createdBy,
+                            authorName: updatedRec.createdByName,
+                            summary: updatedRec.changeNote || updatedRec.conclusion || updatedRec.description || '',
+                            versionLabel: updatedRec.versionLabel,
+                            editRevision: updatedRec.editRevision,
+                            superseded: pendingRevisionChanged,
+                            reviewerAccountIds: [updatedRec.createdBy],
+                        })).catch(() => {});
                     }
                     // Keep matching session publication revision in sync when present.
                     const matchingPub = store.listByAccount(actor.id, { sessionId: input.sessionId })

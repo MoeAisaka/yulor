@@ -76,7 +76,7 @@ function SleepCapsule({ sleep, linked, maxWidth }: { sleep: SessionSleep; linked
         void import('./ScheduledRoutinesDialog').then((hub) => (sleep.missionId ? hub.openMissionsDashboard(sleep.missionId) : hub.openScheduledRoutines()));
     };
     return (
-        <View testID="session-sleep" style={{ alignSelf: 'center', width: '100%', maxWidth: maxWidth as number | undefined, paddingHorizontal: 16, marginBottom: 8, alignItems: 'flex-start' }}>
+        <View testID="session-sleep" style={{ alignSelf: 'center', width: '100%', maxWidth: maxWidth as number | undefined, paddingHorizontal: 16, paddingVertical: 1, alignItems: 'flex-start' }}>
             <Pressable
                 testID="session-sleep-pill"
                 accessibilityRole="button"

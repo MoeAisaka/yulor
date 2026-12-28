@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import Svg, { Defs, Ellipse, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -13,7 +13,7 @@ import { useMemberHonor } from '@/sync/useMemberHonors';
 import { leaderboardV3Palette, metalForPlace } from '@/utils/lmc/leaderboardV3Tokens';
 import { withAlpha } from '@/components/lmc/lmcColors';
 import { HonorMemberAvatar, HonorNameBadge } from '@/components/lmc/honors/LeaderboardHonors';
-import { formatBoardValue, leaderboardBoardLabel } from './leaderboardTheme';
+import { formatBoardValue, leaderboardBoardGuide, leaderboardBoardLabel } from './leaderboardTheme';
 import { currentMotion } from '@/hooks/usePaneMotion';
 
 const ENTRANCE = { duration: 240, easing: Easing.bezier(0.16, 1, 0.3, 1) };
@@ -145,10 +145,12 @@ export const Podium = React.memo(function Podium({ top, board, narrow, selectedI
                                 </View>
                                 <Text numberOfLines={1} style={[styles.name, first && !narrow && styles.nameFirst, { color: theme.colors.text }]}>{entry.displayName}</Text>
                                 {!narrow ? <HonorNameBadge accountId={entry.accountId} /> : null}
-                                <Text numberOfLines={1} style={[styles.value, first && !narrow && styles.valueFirst, { color: first ? metal.ink : theme.colors.text }]}>
-                                    {formatBoardValue(board, points)}
-                                    {!narrow ? <Text style={[styles.unit, { color: theme.colors.textSecondary }]}>{` ${board === 'total' ? t('lmc.leaderboard.pointsUnit') : leaderboardBoardLabel(board)}`}</Text> : null}
-                                </Text>
+                                <View {...(Platform.OS === 'web' ? ({ title: leaderboardBoardGuide(board).tooltip } as object) : {})}>
+                                    <Text numberOfLines={1} style={[styles.value, first && !narrow && styles.valueFirst, { color: first ? metal.ink : theme.colors.text }]}>
+                                        {formatBoardValue(board, points)}
+                                        {!narrow ? <Text style={[styles.unit, { color: theme.colors.textSecondary }]}>{` ${board === 'total' ? t('lmc.leaderboard.pointsUnit') : leaderboardBoardLabel(board)}`}</Text> : null}
+                                    </Text>
+                                </View>
                                 {archetype ? (
                                     <Text numberOfLines={1} style={[styles.archetype, { color: palette.champagneInk, borderColor: palette.champagneBorder }]}>{archetype}</Text>
                                 ) : null}

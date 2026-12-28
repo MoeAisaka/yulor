@@ -655,7 +655,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
 
             {data ? (
                 <View testID="leaderboard-arena" style={[styles.arena, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
-                    <BoardTabRail tabs={tabs} value={board} onChange={setBoard} showHints={listWidth >= TAB_HINT_WIDTH} />
+                    <BoardTabRail tabs={tabs} value={board} onChange={setBoard} showHints={listWidth >= TAB_HINT_WIDTH} narrow={narrow} />
                     {ranked.length > 0 ? (
                         <Podium key={podiumKey} top={ranked.slice(0, 3)} board={board} narrow={narrow} selectedId={selectedEntry?.accountId ?? null} onSelect={onRowPress} archetypeOf={archetypeOf} />
                     ) : (
