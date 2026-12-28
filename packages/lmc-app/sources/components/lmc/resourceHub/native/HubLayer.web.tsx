@@ -40,7 +40,7 @@ export function HubLayer({ children, onClose, leaving = false }: { children: Rea
         return () => window.removeEventListener('keydown', onKeyDown, true);
     }, []);
     return createPortal(
-        <View ref={ref} tabIndex={-1} {...(leaving ? { dataSet: { lmcHubLeaving: 'true' } } as object : {})} style={{ position: 'fixed' as 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 5000, ...({ outlineStyle: 'none' } as object) }}>{children}</View>,
+        <View ref={ref} tabIndex={-1} {...({ dataSet: { lmcHubLayer: 'true', ...(leaving ? { lmcHubLeaving: 'true' } : {}) } } as object)} style={{ position: 'fixed' as 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 5000, ...({ outlineStyle: 'none' } as object) }}>{children}</View>,
         document.body,
     );
 }

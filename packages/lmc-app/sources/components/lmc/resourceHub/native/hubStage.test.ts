@@ -263,6 +263,59 @@ describe('the keys of the stage', () => {
         await key('Escape');
         expect([keys.next.mock.calls.length, keys.close.mock.calls.length]).toEqual([1, 0]);
     });
+
+    it('opens on Space from stale sidebar nav focus, zoom surface, full-width IME Space, and mouse-clicked buttons', async () => {
+        const WithPage = () => {
+            useStageKeys({ layer: false, ...keys });
+            return React.createElement(
+                'div',
+                null,
+                React.createElement('button', { 'data-testid': 'nav-resources' }),
+                React.createElement(
+                    'div',
+                    { 'data-testid': 'hub-page' },
+                    React.createElement('button', { 'data-testid': 'stage-next' }),
+                    React.createElement('button', { 'data-testid': 'hub-inspector-read' }),
+                    React.createElement('button', { 'data-testid': 'hub-tick', role: 'checkbox' }),
+                ),
+            );
+        };
+        show(React.createElement(WithPage));
+        // Stale focus left on the sidebar navigation button after entering /resources still opens.
+        get('nav-resources')!.focus();
+        await key(' ');
+        expect(keys.open).toHaveBeenCalledTimes(1);
+        // Focus on the zoom surface itself opens.
+        get('hub-inspector-read')!.focus();
+        await key(' ');
+        expect(keys.open).toHaveBeenCalledTimes(2);
+        // Full-width IME Space (code === 'Space', not composing) opens.
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        await key('\u3000', window, { code: 'Space' });
+        expect(keys.open).toHaveBeenCalledTimes(3);
+        // In browsers supporting :focus-visible, mouse-clicked buttons (not :focus-visible) open,
+        // while keyboard-tabbed buttons (:focus-visible) and checkboxes yield Space cleanly.
+        const origCss = (globalThis as any).CSS;
+        (globalThis as any).CSS = { supports: (q: string) => q === 'selector(:focus-visible)' };
+        try {
+            const nextBtn = get('stage-next')!;
+            const origMatches = nextBtn.matches.bind(nextBtn);
+            let focusVis = false;
+            nextBtn.matches = ((sel: string) => (sel === ':focus-visible' ? focusVis : origMatches(sel))) as typeof nextBtn.matches;
+            nextBtn.focus();
+            await key(' ');
+            expect(keys.open).toHaveBeenCalledTimes(4);
+            focusVis = true;
+            await key(' ');
+            expect(keys.open).toHaveBeenCalledTimes(4);
+            // Checkbox always yields Space.
+            get('hub-tick')!.focus();
+            await key(' ');
+            expect(keys.open).toHaveBeenCalledTimes(4);
+        } finally {
+            (globalThis as any).CSS = origCss;
+        }
+    });
 });
 
 describe('changing text where it stands', () => {
