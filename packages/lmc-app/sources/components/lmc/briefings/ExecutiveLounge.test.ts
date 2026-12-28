@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
     history: undefined as any,
     sessions: {} as Record<string, any>,
     locked: [] as string[],
+    sharedCluster: { enabled: true, onlineNodeCount: 1 } as any,
     drawer: vi.fn(),
     show: vi.fn(),
     fetch: vi.fn(),
@@ -55,7 +56,10 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: {} } }) }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push, replace: state.replace, dismiss: state.dismiss }), useNavigation: () => ({ getState: () => state.history }) }));
-vi.mock('@/sync/storage', () => ({ storage: { getState: () => ({ sessions: state.sessions, settings: { lockedSessionIds: state.locked } }) } }));
+vi.mock('@/sync/storage', () => ({
+    storage: { getState: () => ({ sessions: state.sessions, settings: { lockedSessionIds: state.locked } }) },
+    useSharedCluster: () => state.sharedCluster,
+}));
 vi.mock('@/hooks/useNavigateToSession', () => ({ navigateToSession: (router: any, id: string, options: any) => (options?.replace ? router.replace : router.push)(`/session/${id}`) }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: dom('i') }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: dom('button') }));
@@ -98,7 +102,15 @@ vi.mock('../resourceHub/native/HubReader', () => ({ HubReader: ({ resource, list
     React.createElement('button', { 'data-testid': 'hub-close', onClick: onClose }), React.createElement('button', { 'data-testid': 'hub-next', onClick: () => onTurn(list[1]) }), React.createElement('button', { 'data-testid': 'hub-ask', onClick: onAsk }), children) }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: ({ ask, pending, width }: any) => React.createElement('div', { 'data-testid': 'executive-intel', 'data-ready': String(ask === state.ask && pending === null && width > 0) }) }));
 vi.mock('./LoungeQuickAskOverlay', () => ({ LoungeQuickAskOverlay: () => React.createElement('div', { 'data-testid': 'quick-ask-overlay' }) }));
-vi.mock('./useExecutiveAsk', () => ({ useBriefingQuickAskWarm: state.warm, useExecutiveAsk: () => ({ ask: state.ask, pending: null }) }));
+vi.mock('./useExecutiveAsk', () => ({
+    useBriefingQuickAskWarm: state.warm,
+    useExecutiveAsk: () => ({ ask: state.ask, pending: null }),
+    resolveConfidentialClusterCandidate: ({ sharedCluster, account }: any) => (
+        account?.canViewBriefings && sharedCluster?.enabled === true && sharedCluster.onlineNodeCount > 0
+            ? { engine: 'agy', modelMode: 'gemini-4-hydrogen', effortLevel: 'low' }
+            : null
+    ),
+}));
 vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
 vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont: state.loadUIFont }));
 
@@ -136,7 +148,7 @@ const lounge = () => act(async () => { root.render(React.createElement(Executive
 beforeEach(() => {
     vi.clearAllMocks();
     state.width = 1440;
-    Object.assign(state, { desktop: false, history: undefined, sessions: {}, locked: [] });
+    Object.assign(state, { desktop: false, history: undefined, sessions: {}, locked: [], sharedCluster: { enabled: true, onlineNodeCount: 1 } });
     state.account = { loaded: true, canViewBriefings: true, displayName: 'Sam', username: 'sam' };
     state.overview = overview();
     useBriefingsStore.setState({ token: null, overview: null, error: null, fetchedAt: 0 });
@@ -245,25 +257,43 @@ describe('ExecutiveLounge', () => {
         expect(state.ask).toHaveBeenLastCalledWith('How is it going?', 'hero', { displayQuestion: 'How is it going?', focusKind: 'general' });
         expect(($('lounge-ask') as HTMLInputElement).value).toBe('');
         await press('lounge-prompt-0');
-        expect(state.ask.mock.lastCall![0]).toMatch(/^What changed\?\n\n参考：NO\. 3/);
+        expect(state.ask.mock.lastCall![0]).toMatch(/^昨天海外和国内核心业务表现怎么样？有没有异常？\n\n参考：NO\. 3/);
         await press('lounge-library-team');
         await press('lounge-staff-ask-ada');
         expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('What failed?'), 'staff-ada', { displayQuestion: 'What failed?', issueId: expect.any(String), focusKind: 'staff' }]);
     });
-    it('always offers at least four questions, the publisher\'s first, and sends what the room knows with them', async () => {
-        const chips = () => [...host.querySelectorAll('[data-testid^="lounge-prompt-"]')].map((chip) => chip.textContent);
+    it('offers rotating daily prompts, the fixed optimization shortcut, and gates the confidential badge on active cluster', async () => {
+        const dailyChips = () => [...host.querySelectorAll('[data-testid^="lounge-prompt-"]')]
+            .filter((el) => /^lounge-prompt-\d+$/.test((el as HTMLElement).dataset.testid ?? ''))
+            .map((chip) => chip.textContent);
         await lounge();
-        expect(chips()).toEqual(['What changed?', 'promptIssue', 'promptStaff', 'promptWeek']);
-        await press('lounge-prompt-2');
-        expect(state.ask.mock.lastCall).toEqual([expect.stringMatching(/^promptStaff\n\n参考：在岗数字员工\n- Ada（Tester）/), 'prompt-2', expect.objectContaining({ displayQuestion: 'promptStaff', focusKind: 'staff' })]);
+        expect(dailyChips()).toHaveLength(6);
+        const batch0First = dailyChips()[0];
+        expect($('lounge-prompt-optimize')!.textContent).toContain('提优化项');
+        expect($('lounge-confidential-badge')).toBeTruthy();
+        await press('lounge-prompts-rotate');
+        expect(dailyChips()[0]).not.toBe(batch0First);
+        await press('lounge-prompt-optimize');
+        expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('优化项'), 'prompt-optimize', expect.objectContaining({ focusKind: 'optimize' })]);
+
+        // Without active cluster, the confidential badge is NOT falsely promised
         act(() => root.unmount());
         root = createRoot(host);
-        useBriefingsStore.setState({ token: null, overview: null, error: null, fetchedAt: 0 });
-        state.overview = overview({ latestIssue: null, issues: [], unreadCount: 0 });
+        state.sharedCluster = { enabled: false, onlineNodeCount: 0 };
         await lounge();
-        expect(chips()).toEqual(['promptWeek', 'promptFollowUp', 'promptRisks', 'promptMeeting']);
-        await press('lounge-prompt-0');
-        expect(state.ask.mock.lastCall).toEqual(['promptWeek', 'prompt-0', { displayQuestion: 'promptWeek', focusKind: 'general' }]);
+        expect($('lounge-confidential-badge')).toBeNull();
+    });
+    it('cold-loads cleanly from loading state to loaded overview without React hook-order crashes', async () => {
+        state.overview = null;
+        // Simulate an in-flight cold load (store starts with overview=null, error=null, token='test' so loadBriefings skips immediate error)
+        useBriefingsStore.setState({ token: 'test', overview: null, error: null, fetchedAt: Date.now() });
+        await lounge();
+        expect($('lounge-loading')).toBeTruthy();
+        await act(async () => {
+            useBriefingsStore.setState({ token: 'test', overview: overview() as any, error: null, fetchedAt: Date.now() });
+        });
+        expect($('executive-lounge')).toBeTruthy();
+        expect($('lounge-headline')!.textContent).toContain('想了解团队和业务，直接问就行');
     });
     it('lays the chosen picture behind the page, out of reach, and nothing when there is none', async () => {
         await lounge();

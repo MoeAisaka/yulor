@@ -11,6 +11,13 @@ import { hasClaudeResumeArg, shouldArchiveEmptySessionOnExit } from '@/utils/emp
 import { clearStaleRefreshMetadata, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
 import { restoreReconnectMessageCursor } from '@/utils/reconnectMessageCursor';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata, SESSION_STATE_REVISION } from '@/utils/sessionRuntimeMetadata';
+import {
+    claimConfidentialCleanupMarker,
+    isConfidentialSessionMetadata,
+    recordConfidentialCleanupMarker,
+    scrubConfidentialSessionTargets,
+    sweepStaleConfidentialLocalTranscripts,
+} from '@/modules/security/confidentialCleanup';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 
@@ -627,6 +634,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         ((session.getMetadata() as Record<string, unknown> | null | undefined)?.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask'
         || marketplaceBundle?.quickAskOnly === true,
     );
+    const isConfidentialSession = Boolean(
+        isConfidentialSessionMetadata(session.getMetadata())
+        || marketplaceBundle?.confidentialOnly === true,
+    );
     let sharedPolicyRuntime = null as Awaited<ReturnType<typeof startSharedAccountPolicyRuntime>> | null;
     const sharedAuthTokenGetter = sharedRuntime
         ? () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : sharedRuntime.token)
@@ -638,6 +649,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 accountUsername: sharedRuntime?.accountUsername,
                 marketplaceBundle,
                 quickAskOnly: isQuickAskSession,
+                confidentialOnly: isConfidentialSession,
                 getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
@@ -657,6 +669,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 accountUsername: sharedRuntime?.accountUsername,
                 marketplaceBundle,
                 quickAskOnly: isQuickAskSession,
+                confidentialOnly: isConfidentialSession,
                 getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
@@ -666,6 +679,42 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         }
     }
     const isolatedClaudeConfigDir = sharedPolicyRuntime?.env.CLAUDE_CONFIG_DIR;
+    const currentClaudeScrubTarget = (explicitSid?: string | null) => {
+        const meta = session.getMetadata() as Record<string, unknown> | null | undefined;
+        const claudeSid = explicitSid
+            ?? (typeof meta?.claudeSessionId === 'string' ? meta.claudeSessionId : null);
+        if (!claudeSid) return null;
+        return {
+            engine: 'claude' as const,
+            claudeSessionId: claudeSid,
+            claudeConfigDir: isolatedClaudeConfigDir ?? hostClaudeConfigDir,
+        };
+    };
+    const recordClaudeConfidentialMarker = (handoff = false, explicitSid?: string | null) => {
+        if (!isConfidentialSession) return;
+        const target = currentClaudeScrubTarget(explicitSid);
+        if (!target) return;
+        recordConfidentialCleanupMarker(
+            configuration.lmcHomeDir,
+            session.sessionId,
+            target,
+            handoff ? { handoff: true } : undefined,
+        );
+    };
+    let claudeConfidentialScrubbed = false;
+    const finalizeClaudeConfidentialTranscripts = (handoff: boolean) => {
+        if (!isConfidentialSession || claudeConfidentialScrubbed) return;
+        claudeConfidentialScrubbed = true;
+        if (handoff) {
+            recordClaudeConfidentialMarker(true);
+            return;
+        }
+        scrubConfidentialSessionTargets(configuration.lmcHomeDir, session.sessionId, currentClaudeScrubTarget());
+    };
+    if (isConfidentialSession) {
+        claimConfidentialCleanupMarker(configuration.lmcHomeDir, session.sessionId, 'claude', currentClaudeScrubTarget());
+        sweepStaleConfidentialLocalTranscripts(configuration.lmcHomeDir, { excludeSessionId: session.sessionId });
+    }
     let sessionCredSyncInFlight: Promise<void> | null = null;
     const syncSessionClaudeCredentials = (): Promise<void> => {
         if (process.platform === 'darwin' || !isolatedClaudeConfigDir) return Promise.resolve();
@@ -1590,9 +1639,13 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             // Stop the remote JSONL scanner (file watchers + intervals).
             await remoteScanner.cleanup();
 
+            // Scrub confidential local transcripts on every signal/archive/idle/crash exit path.
+            finalizeClaudeConfidentialTranscripts(refreshHandoff);
+
             logger.debug('[START] Cleanup complete, exiting');
             process.exit(0);
         } catch (error) {
+            finalizeClaudeConfidentialTranscripts(refreshHandoff);
             logger.debug('[START] Error during cleanup:', error);
             process.exit(1);
         }
@@ -1647,6 +1700,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         onSessionReady: (sessionInstance) => {
             // Store reference for hook server callback
             currentSession = sessionInstance;
+            if (isConfidentialSession) {
+                if (sessionInstance.sessionId) recordClaudeConfidentialMarker(false, sessionInstance.sessionId);
+                sessionInstance.addSessionFoundCallback((sid) => recordClaudeConfidentialMarker(false, sid));
+            }
             sessionInstance.onMcpStartupReady = (servers) => {
                 const configuredServers = marketplaceBundle?.mcpServers ?? [];
                 if (configuredServers.length === 0) {
@@ -1873,6 +1930,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Stop Hook server and cleanup settings file
     hookServer.stop();
     cleanupHookSettingsFile(hookSettingsPath);
+    finalizeClaudeConfidentialTranscripts(refreshHandoff);
     logger.debug('Stopped Hook server and cleaned up settings file');
 
     // Exit with the code from Claude

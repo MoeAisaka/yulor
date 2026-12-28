@@ -13,6 +13,13 @@ import { registerEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
 import { shouldArchiveEmptySessionOnExit } from '@/utils/emptySessionCleanup';
 import { reportSessionRefreshFailure } from './reportSessionRefreshFailure';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/utils/sessionRuntimeMetadata';
+import {
+    claimConfidentialCleanupMarker,
+    isConfidentialSessionMetadata,
+    recordConfidentialCleanupMarker,
+    scrubConfidentialSessionTargets,
+    sweepStaleConfidentialLocalTranscripts,
+} from '@/modules/security/confidentialCleanup';
 import { SessionRefreshQueue } from './sessionRefresh';
 import { checkEngineAuth } from '@/utils/engineAuth';
 import { EngineAuthPreflightError, refreshErrorKind, tagRefreshError } from '@/utils/refreshErrors';
@@ -550,6 +557,7 @@ export async function runCodex(opts: {
     let thinking = false;
     let hadUserInteraction = Boolean(reconnectSessionId || opts.resumeThreadId || session.getMetadata()?.codexThreadId);
     let ownershipLost = false;
+    let finalizeCodexConfidentialTranscripts: ((handoff: boolean) => void) | null = null;
     const handleUserMessage = createSerialAsyncHandler<UserMessage>(async (message) => {
         hadUserInteraction = true;
         const metadata = session.getMetadata();
@@ -957,10 +965,12 @@ export async function runCodex(opts: {
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration?.();
+            finalizeCodexConfidentialTranscripts?.(false);
 
             logger.debug('[Codex] Session termination complete, exiting');
             process.exit(0);
         } catch (error) {
+            finalizeCodexConfidentialTranscripts?.(false);
             logger.debug('[Codex] Error during session termination:', error);
             process.exit(1);
         }
@@ -1020,8 +1030,10 @@ export async function runCodex(opts: {
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration?.();
+            finalizeCodexConfidentialTranscripts?.(false);
             process.exit(0);
         } catch (error) {
+            finalizeCodexConfidentialTranscripts?.(false);
             logger.debug('[Codex] Error during ownership yield:', error);
             process.exit(0);
         }
@@ -1083,8 +1095,10 @@ export async function runCodex(opts: {
             await sharedPolicyRuntime?.stop();
             agentMail.stop();
             stopWatchingConfiguration?.();
+            finalizeCodexConfidentialTranscripts?.(refreshHandoff);
             process.exit(0);
         } catch (error) {
+            finalizeCodexConfidentialTranscripts?.(refreshHandoff);
             logger.debug('[Codex] Error during idle detach:', error);
             process.exit(0);
         }
@@ -1158,18 +1172,59 @@ export async function runCodex(opts: {
         ((session.getMetadata() as Record<string, unknown> | null | undefined)?.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask'
         || marketplaceBundle?.quickAskOnly === true,
     );
+    const isConfidentialSession = Boolean(
+        isConfidentialSessionMetadata(session.getMetadata())
+        || marketplaceBundle?.confidentialOnly === true,
+    );
     sharedPolicyRuntime = policyAccountId
         ? await startSharedAccountPolicyRuntime({
             accountId: policyAccountId,
             accountUsername: sharedRuntime?.accountUsername,
             marketplaceBundle,
             quickAskOnly: isQuickAskSession,
+            confidentialOnly: isConfidentialSession,
             getAuthToken: sharedAuthTokenGetter,
             workspaceDir: sharedRuntime ? process.cwd() : undefined,
             engine: 'codex',
             lmcHomeDir: configuration.lmcHomeDir,
         })
         : null;
+    const currentCodexScrubTarget = (explicitTid?: string | null) => {
+        const meta = session.getMetadata() as Record<string, unknown> | null | undefined;
+        const codexTid = explicitTid
+            ?? (typeof meta?.codexThreadId === 'string' ? meta.codexThreadId : null);
+        if (!codexTid) return null;
+        return {
+            engine: 'codex' as const,
+            codexThreadId: codexTid,
+            codexHomeDir: sharedPolicyRuntime?.env.CODEX_HOME ?? hostCodexHomeDir,
+        };
+    };
+    const recordCodexConfidentialMarker = (handoff = false, explicitTid?: string | null) => {
+        if (!isConfidentialSession) return;
+        const target = currentCodexScrubTarget(explicitTid);
+        if (!target) return;
+        recordConfidentialCleanupMarker(
+            configuration.lmcHomeDir,
+            session.sessionId,
+            target,
+            handoff ? { handoff: true } : undefined,
+        );
+    };
+    let codexConfidentialScrubbed = false;
+    finalizeCodexConfidentialTranscripts = (handoff: boolean) => {
+        if (!isConfidentialSession || codexConfidentialScrubbed) return;
+        codexConfidentialScrubbed = true;
+        if (handoff) {
+            recordCodexConfidentialMarker(true);
+            return;
+        }
+        scrubConfidentialSessionTargets(configuration.lmcHomeDir, session.sessionId, currentCodexScrubTarget());
+    };
+    if (isConfidentialSession) {
+        claimConfidentialCleanupMarker(configuration.lmcHomeDir, session.sessionId, 'codex', currentCodexScrubTarget());
+        sweepStaleConfidentialLocalTranscripts(configuration.lmcHomeDir, { excludeSessionId: session.sessionId });
+    }
     if (!policyAccountId && marketplaceBundle) {
         materializeMarketplaceSkillsAndWorkflows(marketplaceBundle, {
             skillDirs: [join(hostCodexHomeDir, 'skills'), join(os.homedir(), '.agents', 'skills')],
@@ -1922,6 +1977,22 @@ export async function runCodex(opts: {
         listPeers: () => agentMail.mail.list(),
     });
 
+    let codexSignalExiting = false;
+    const onCodexTerminationSignal = (sig: 'SIGTERM' | 'SIGINT') => {
+        logger.debug(`[codex] Received ${sig}, shutting down cleanly`);
+        if (codexSignalExiting) return;
+        codexSignalExiting = true;
+        shouldExit = true;
+        messageQueue.close();
+        void handleAbort();
+    };
+    const onCodexSigTerm = () => onCodexTerminationSignal('SIGTERM');
+    const onCodexSigInt = () => onCodexTerminationSignal('SIGINT');
+    if (process.env.VITEST !== 'true') {
+        process.on('SIGTERM', onCodexSigTerm);
+        process.on('SIGINT', onCodexSigInt);
+    }
+
     try {
         logger.debug('[codex]: client.connect begin');
         const connectWithAutoReloadBudget = async () => {
@@ -2107,6 +2178,7 @@ export async function runCodex(opts: {
                 ...currentMetadata,
                 codexThreadId: forkCodexThreadId,
             }));
+            recordCodexConfidentialMarker(false, forkCodexThreadId);
         }
 
         let pending: { message: string; mode: EnhancedMode; isolate: boolean; hash: string; attachments?: PendingAttachment[]; isRoutineTurn?: boolean } | null = null;
@@ -2318,6 +2390,7 @@ export async function runCodex(opts: {
                         ...currentMetadata,
                         codexThreadId: startedThread.threadId,
                     }));
+                    recordCodexConfidentialMarker(false, startedThread.threadId);
                 }
 
                 // Promotion/dissolution changes the bridge trust and thread
@@ -2509,6 +2582,10 @@ export async function runCodex(opts: {
         }
         throw error;
     } finally {
+        if (process.env.VITEST !== 'true') {
+            process.off('SIGTERM', onCodexSigTerm);
+            process.off('SIGINT', onCodexSigInt);
+        }
         // Clean up resources when main loop exits
         attention.stop();
         doneNotifier.stop();
@@ -2585,6 +2662,7 @@ export async function runCodex(opts: {
         await ownerBlindMcpProxy?.stop();
         await ownerDirectSqlBridge?.stop();
         await sharedPolicyRuntime?.stop();
+        finalizeCodexConfidentialTranscripts?.(refreshHandoff);
 
         // Clean up ink UI
         if (process.stdin.isTTY) {

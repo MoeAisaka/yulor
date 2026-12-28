@@ -23,6 +23,7 @@ import { decideRefresh } from '@/runtime/refreshDecision';
 import { runtimeVersion, runsSelectedAgent, readRuntimeSelection, refreshSupported, claudeExecutable, codexExecutable } from '@/runtime/managedRuntime';
 import { RefreshJournal, type RefreshJob } from './refreshJournal';
 import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapshot';
+import { sweepStaleConfidentialLocalTranscripts } from '@/modules/security/confidentialCleanup';
 import { recoverLateRefreshes } from './lateRefreshRecovery';
 import { ActiveSessionJournal, StartupSessionRecovery } from './sessionRecovery';
 import { canRefreshSession, resumeAfterExit, preserveRefreshSelection, type SessionRefreshOptions } from './sessionRefresh';
@@ -218,6 +219,9 @@ export async function startDaemon(): Promise<void> {
     hostHomeDir: os.homedir(),
     env: ambientEnvironment,
   });
+
+  // Sweep any local transcripts orphaned by crashed confidential executive sessions.
+  sweepStaleConfidentialLocalTranscripts(configuration.lmcHomeDir);
 
   // We don't have cleanup function at the time of server construction
   // Control flow is:

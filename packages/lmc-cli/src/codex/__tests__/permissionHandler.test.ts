@@ -198,8 +198,8 @@ describe('CodexPermissionHandler', () => {
             expect(send).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(1);
             expect(send).toHaveBeenCalledTimes(2);
-            expect(send).toHaveBeenCalledWith({ kind: 'permission', title: 'Codex Task', body: '此会话正在等待工具授权: CodexPatch' });
-            expect(send).toHaveBeenCalledWith({ kind: 'question', title: 'Codex Task', body: '此会话有问题需要您回答: McpTool' });
+            expect(send).toHaveBeenCalledWith({ kind: 'permission', title: 'Codex Task', body: '此会话正在等待工具授权: CodexPatch', requestId: 'exec-slow' });
+            expect(send).toHaveBeenCalledWith({ kind: 'question', title: 'Codex Task', body: '此会话有问题需要您回答: McpTool', requestId: 'mcp-q' });
 
             // Aborted before 5s never notifies.
             const aborted = handler.handleToolCall('exec-abort', 'CodexBash', {});

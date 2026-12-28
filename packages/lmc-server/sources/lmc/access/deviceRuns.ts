@@ -64,7 +64,8 @@ import { getCachedTeamQuotaByMachine } from '@/app/api/quotaHistory';
 import { trafficEgressStore } from './trafficEgress';
 import type { AccountRole } from './policy';
 import { transferProvenanceStore } from './transferProvenance';
-import { botScopeFromSessionMetadata, parseRuntimeScope, quickAskScopeFromSessionMetadata, shouldSyncPortableSshForRun, shouldSyncPortableSshForSessionMetadata, type SharedRunBotContext, type SharedRunQuickAskContext } from './runtimeScope';
+import { botScopeFromSessionMetadata, confidentialScopeFromSessionMetadata, isConfidentialSessionTag, parseRuntimeScope, quickAskScopeFromSessionMetadata, shouldSyncPortableSshForRun, shouldSyncPortableSshForSessionMetadata, type SharedRunBotContext, type SharedRunConfidentialContext, type SharedRunQuickAskContext } from './runtimeScope';
+import { createConfidentialSessionTag } from './confidentialSession';
 export type { SharedRunBotContext } from './runtimeScope';
 import {
     buildLocalConnectAppsManifest,
@@ -1102,6 +1103,8 @@ export async function createAndDispatchSharedWorkerRun(input: {
     botContext?: SharedRunBotContext;
     /** Set only by the server-side Reading Room Quick Ask endpoint; never taken from a client request. */
     quickAskContext?: SharedRunQuickAskContext;
+    /** Marks an executive confidential session with per-session DEK encryption and zero cross-account/admin grants. */
+    confidentialContext?: SharedRunConfidentialContext;
 }): Promise<{ sessionId: string }> {
     const safePermissionMode = input.permissionMode && SHARED_PERMISSION_MODE_SET.has(input.permissionMode)
         ? input.permissionMode
@@ -1125,7 +1128,10 @@ export async function createAndDispatchSharedWorkerRun(input: {
         sessionRole: effectiveSessionRole,
     });
     await sharedMachineTarget(access.machine.accountId, input.machineId);
-    if (shouldSyncPortableSshForRun(input.botContext, input.quickAskContext)) {
+    const confidentialContext: SharedRunConfidentialContext | undefined = input.confidentialContext?.mode === 'executive'
+        ? { mode: 'executive' }
+        : undefined;
+    if (shouldSyncPortableSshForRun(input.botContext, input.quickAskContext, confidentialContext)) {
         await ensurePortableSshProfileOnHost(input.actorId, input.machineId).catch(() => {});
     }
     const botContext: SharedRunBotContext | undefined = input.botContext
@@ -1223,12 +1229,13 @@ export async function createAndDispatchSharedWorkerRun(input: {
                 ...(Object.keys(sharedLaunch).length > 0 ? { sharedLaunch } : {}),
                 ...(botContext ? { dingtalkBot: botContext } : {}),
                 ...(quickAskContext ? { loungeQuickAsk: quickAskContext } : {}),
+                ...(confidentialContext ? { confidential: confidentialContext } : {}),
             };
             const ownerWrappedKey = new Uint8Array(await lmcAuth.wrapNewResourceKey(tx, input.actorId, key));
             const session = await tx.session.create({
                 data: {
                     accountId: input.actorId,
-                    tag: randomUUID(),
+                    tag: confidentialContext ? createConfidentialSessionTag() : randomUUID(),
                     metadata: encryptResourceJson(key, metadata),
                     metadataVersion: 1,
                     dataEncryptionKey: ownerWrappedKey,
@@ -1258,13 +1265,15 @@ export async function createAndDispatchSharedWorkerRun(input: {
                         engine: input.engine,
                         ...(input.hubSessionId ? { hubSessionId: input.hubSessionId, crossMachine: true } : {}),
                         ...(input.cluster ? { clusterManaged: true } : {}),
+                        ...(confidentialContext ? { confidential: true } : {}),
                         ...(sharedLaunch.project ? { project: sharedLaunch.project } : {}),
                     },
                 },
             });
             const autoCollabActions = ['read', 'send', 'stop', 'approve', 'configure'];
             const autoReadRecipients: string[] = [];
-            if (current.machine.accountId !== input.actorId) {
+            // Confidential executive sessions NEVER re-wrap their DEK or grant auto-read to admins or host owners.
+            if (!confidentialContext && current.machine.accountId !== input.actorId) {
                 const candidates = await tx.account.findMany({
                     where: {
                         enabled: true,
@@ -3114,6 +3123,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 effortLevel: z.string().max(64).optional(),
                 permissionMode: sharedPermissionModeSchema.optional(),
                 fastMode: z.boolean().optional(),
+                confidential: z.boolean().optional(),
                 hubSessionId: z.string().regex(/^[\w-]{1,191}$/).optional(),
                 worktreeSubdir: z.string()
                     .regex(/^[A-Za-z0-9._/\u4e00-\u9fff-]{1,240}$/)
@@ -3152,9 +3162,17 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 sessionRole: effectiveSessionRole,
             });
             await sharedMachineTarget(access.machine.accountId, machineId);
+            if (input.confidential === true && actorRole !== 'admin' && !memberPolicyStore.getExecutiveBriefing(actor.userId)) {
+                throw new AccessError(403, 'confidential_forbidden', '仅高管阅览室账号或管理员可创建高管机密专属会话');
+            }
+            const confidentialContext: SharedRunConfidentialContext | undefined = input.confidential === true
+                ? { mode: 'executive' }
+                : undefined;
             // Automatically materialize the member's portable SSH keypair, personal PCs, and
             // Companion config on this host right before spawning a session (idempotent no-op when synced).
-            await ensureHostSyncedBeforeSshOp(actor.userId, machineId, 'web').catch(() => {});
+            if (!confidentialContext) {
+                await ensureHostSyncedBeforeSshOp(actor.userId, machineId, 'web').catch(() => {});
+            }
             const created = await accessTransaction(async tx => {
                 const current = await requireMachineExecution(tx, actor.userId, machineId, input.engine);
                 const parentSessionIdToCheck = input.hubSessionId ?? callerSessionId;
@@ -3211,14 +3229,15 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                             },
                         } : {}),
                         ...(Object.keys(sharedLaunch).length > 0 ? { sharedLaunch } : {}),
+                        ...(confidentialContext ? { confidential: confidentialContext } : {}),
                     };
                     const ownerWrappedKey = new Uint8Array(await lmcAuth.wrapNewResourceKey(tx, actor.userId, key));
-                    const session = await tx.session.create({ data: { accountId: actor.userId, tag: randomUUID(), metadata: encryptResourceJson(key, metadata), metadataVersion: 1, dataEncryptionKey: ownerWrappedKey, active: false } });
+                    const session = await tx.session.create({ data: { accountId: actor.userId, tag: confidentialContext ? createConfidentialSessionTag() : randomUUID(), metadata: encryptResourceJson(key, metadata), metadataVersion: 1, dataEncryptionKey: ownerWrappedKey, active: false } });
                     await tx.lmcDeviceRun.create({ data: { sessionId: session.id, accountId: actor.userId, machineId, hostOwnerId: current.machine.accountId, engine: input.engine, requestId: input.requestId, launchId: randomUUID(), policyVersion: current.version } });
-                    await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'machine', targetId: machineId, action: 'device.session.create', after: { sessionId: session.id, engine: input.engine, ...(sharedLaunch.project ? { project: sharedLaunch.project } : {}) } } });
+                    await tx.lmcAccessAudit.create({ data: { actorId: actor.userId, kind: 'machine', targetId: machineId, action: 'device.session.create', after: { sessionId: session.id, engine: input.engine, ...(confidentialContext ? { confidential: true } : {}), ...(sharedLaunch.project ? { project: sharedLaunch.project } : {}) } } });
                     const autoCollabActions = ['read', 'send', 'stop', 'approve', 'configure'];
                     const autoReadRecipients: string[] = [];
-                    if (current.machine.accountId !== actor.userId) {
+                    if (!confidentialContext && current.machine.accountId !== actor.userId) {
                         const candidates = await tx.account.findMany({
                             where: {
                                 enabled: true,
@@ -3343,7 +3362,11 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                         const meta = decryptResourceJson(metaKey, session.metadata);
                         const botScope = botScopeFromSessionMetadata(meta);
                         const quickAskScope = quickAskScopeFromSessionMetadata(meta);
-                        return (botScope || quickAskScope) ? { ...botScope, ...quickAskScope } : undefined;
+                        const confidentialScope = confidentialScopeFromSessionMetadata(meta)
+                            ?? (isConfidentialSessionTag(session.tag) ? { confidential: true as const } : undefined);
+                        return (botScope || quickAskScope || confidentialScope)
+                            ? { ...botScope, ...quickAskScope, ...confidentialScope }
+                            : undefined;
                     },
                 );
                 const token = await lmcAuth.createSessionToken(tx, run.accountId, sessionId, run.machineId, sessionScopeExtras);
@@ -4054,8 +4077,9 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 const isQuickAskSource = Boolean(
                     sourceMeta?.loungeQuickAsk && typeof sourceMeta.loungeQuickAsk === 'object' && !Array.isArray(sourceMeta.loungeQuickAsk),
                 );
-                if (isGroupBotSource || isQuickAskSource) {
-                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人或阅览室快问等隔离会话不支持分叉为普通会话');
+                const isConfidentialSource = Boolean(confidentialScopeFromSessionMetadata(sourceMeta));
+                if (isGroupBotSource || isQuickAskSource || isConfidentialSource) {
+                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人、阅览室快问或机密专属会话不支持分叉为普通会话');
                 }
                 const directory = typeof sourceMeta?.path === 'string' ? sourceMeta.path.trim() : '';
                 if (!directory) {
@@ -4180,8 +4204,9 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 const isQuickAskSource = Boolean(
                     sourceMeta?.loungeQuickAsk && typeof sourceMeta.loungeQuickAsk === 'object' && !Array.isArray(sourceMeta.loungeQuickAsk),
                 );
-                if (isGroupBotSource || isQuickAskSource) {
-                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人或阅览室快问等隔离会话不支持分叉为普通会话');
+                const isConfidentialSource = Boolean(confidentialScopeFromSessionMetadata(sourceMeta));
+                if (isGroupBotSource || isQuickAskSource || isConfidentialSource) {
+                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人、阅览室快问或机密专属会话不支持分叉为普通会话');
                 }
                 const directory = typeof sourceMeta?.path === 'string' ? sourceMeta.path.trim() : '';
                 if (!directory) {
@@ -4873,10 +4898,14 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return accessTransaction(async tx => {
                 const target = await tx.session.findUnique({
                     where: { id: targetSessionId },
-                    select: { id: true, accountId: true, dataEncryptionKey: true },
+                    select: { id: true, accountId: true, tag: true, dataEncryptionKey: true },
                 });
                 if (!target || target.accountId !== actor.userId) {
                     throw new AccessError(404, 'session_not_found', '目标会话不存在或不属于当前账号');
+                }
+                const callerScope = actor.kind === 'session' ? parseRuntimeScope(actor.extras) : null;
+                if (isConfidentialSessionTag(target.tag) && (!callerScope || callerScope.sessionId !== target.id)) {
+                    throw new AccessError(403, 'confidential_transcript_isolated', '机密专属会话仅限本会话访问，禁止跨会话读取');
                 }
                 if (!target.dataEncryptionKey) {
                     throw new AccessError(409, 'transcript_unsealed', '目标会话未托管跨机密钥，无法跨宿主机读取');

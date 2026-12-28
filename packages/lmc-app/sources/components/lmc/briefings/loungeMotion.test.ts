@@ -43,6 +43,7 @@ vi.mock('@/text', () => ({ t: (key: string, args?: Record<string, unknown>) => k
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn() } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ loaded: true, canViewBriefings: true, displayName: 'Sam' }) }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'test' }) } }));
+vi.mock('@/sync/storage', () => ({ useSharedCluster: () => ({ enabled: true, onlineNodeCount: 1 }) }));
 vi.mock('@/sync/apiBriefings', () => ({
     fetchBriefingsOverview: () => Promise.resolve(overview), markBriefingIssueRead: async () => ({ ok: true, readAt: 5, openCount: 1, unreadCount: 0 }),
     useBriefingAssetUrl: (url: string | null) => url ?? null, isBriefingAssetUrl: () => false, resolveBriefingAssetBlobUrl: async (url: string) => url,
@@ -64,7 +65,11 @@ vi.mock('@/sync/apiNativeHub', async () => {
 vi.mock('./BriefingEvidence', () => ({ useEvidence: (linked: any) => linked ?? [], EvidenceDrawer: () => null, EvidenceReader: () => null }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: host('section') }));
 vi.mock('./LoungeQuickAskOverlay', () => ({ LoungeQuickAskOverlay: () => React.createElement('div', { 'data-testid': 'quick-ask-overlay' }) }));
-vi.mock('./useExecutiveAsk', () => ({ useBriefingQuickAskWarm: () => {}, useExecutiveAsk: () => ({ ask: vi.fn(async () => true), pending: null }) }));
+vi.mock('./useExecutiveAsk', () => ({
+    useBriefingQuickAskWarm: () => {},
+    useExecutiveAsk: () => ({ ask: vi.fn(async () => true), pending: null }),
+    resolveConfidentialClusterCandidate: () => ({ engine: 'agy', modelMode: 'gemini-4-hydrogen', effortLevel: 'low' }),
+}));
 
 import { BriefingReaderModal } from './BriefingReaderModal';
 import { ExecutiveLounge } from './ExecutiveLounge';

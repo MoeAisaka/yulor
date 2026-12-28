@@ -9,6 +9,7 @@ import { randomKeyNaked } from "@/utils/randomKeyNaked";
 import { allocateUserSeq } from "@/storage/seq";
 import { sessionDelete } from "@/app/session/sessionDelete";
 import { loadSharedSessionGrants, readableSession, sessionResponse, visibleSessionRows } from '@/lmc/access/sessions';
+import { isConfidentialSessionTag } from '@/lmc/access/confidentialSession';
 import { activityCache } from "@/app/presence/sessionCache";
 
 const OWN_SESSIONS_DEFAULT_LIMIT = 250;
@@ -18,6 +19,7 @@ const SHARED_SESSIONS_POOL_LIMIT = 250;
 const SESSION_LIST_SELECT = {
     accountId: true,
     id: true,
+    tag: true,
     seq: true,
     createdAt: true,
     updatedAt: true,
@@ -357,32 +359,42 @@ export function sessionRoutes(app: Fastify) {
                 }
             });
         } else {
+            const confidential = isConfidentialSessionTag(tag);
+            const decodedKey = dataEncryptionKey ? new Uint8Array(Buffer.from(dataEncryptionKey, 'base64')) : undefined;
+            if (confidential && (!decodedKey || decodedKey.length < 32)) {
+                return reply.code(400).send({
+                    error: '机密专属会话必须使用独立会话数据密钥加密',
+                    code: 'confidential_dek_required',
+                });
+            }
 
             // Resolve seq
             const updSeq = await allocateUserSeq(userId);
 
             // Create session
-            log({ module: 'session-create', userId, tag }, `Creating new session for user ${userId} with tag ${tag}`);
+            log({ module: 'session-create', userId, ...(confidential ? { confidential: true } : { tag }) }, confidential ? `Creating confidential session for user ${userId}` : `Creating new session for user ${userId} with tag ${tag}`);
             const session = await db.session.create({
                 data: {
                     accountId: userId,
                     tag: tag,
                     metadata: metadata,
-                    dataEncryptionKey: dataEncryptionKey ? new Uint8Array(Buffer.from(dataEncryptionKey, 'base64')) : undefined,
+                    dataEncryptionKey: decodedKey,
                     projectId: projectId ?? null
                 }
             });
-            log({ module: 'session-create', sessionId: session.id, userId }, `Session created: ${session.id}`);
+            log({ module: 'session-create', sessionId: session.id, userId, ...(confidential ? { confidential: true } : {}) }, `Session created: ${session.id}`);
 
             // Emit new session update
             const updatePayload = buildNewSessionUpdate(session, updSeq, randomKeyNaked(12));
-            log({
-                module: 'session-create',
-                userId,
-                sessionId: session.id,
-                updateType: 'new-session',
-                updatePayload: JSON.stringify(updatePayload)
-            }, `Emitting new-session update to user-scoped connections`);
+            if (!confidential) {
+                log({
+                    module: 'session-create',
+                    userId,
+                    sessionId: session.id,
+                    updateType: 'new-session',
+                    updatePayload: JSON.stringify(updatePayload)
+                }, `Emitting new-session update to user-scoped connections`);
+            }
             eventRouter.emitUpdate({
                 userId,
                 payload: updatePayload,

@@ -343,6 +343,7 @@ export interface StartSharedAccountPolicyRuntimeOptions {
     nowMs?: () => number;
     /** Explicit Reading Room Quick Ask isolation signal from session metadata (keeps isolation fail-closed even if bundle fetch fails). */
     quickAskOnly?: boolean;
+    confidentialOnly?: boolean;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -2132,12 +2133,13 @@ export async function startSharedAccountPolicyRuntime(
         expandLeadingTilde(opts.codexHomeDir ?? process.env.CODEX_HOME ?? join(hostHomeDir, '.codex'), hostHomeDir),
     );
 
-    // Group-chat and Reading Room Quick Ask sessions never get personal memory or conversation capture.
+    // Group-chat, Quick Ask, and executive confidential sessions never get personal writable memory or conversation capture.
     const groupSafeOnly = opts.marketplaceBundle?.groupSafeOnly === true;
     const quickAskOnly = !groupSafeOnly && (opts.quickAskOnly === true || opts.marketplaceBundle?.quickAskOnly === true);
+    const confidentialOnly = !groupSafeOnly && (opts.confidentialOnly === true || opts.marketplaceBundle?.confidentialOnly === true);
     const restrictedBundle = groupSafeOnly || quickAskOnly;
     const isPersonalMemoryOff = (bundle: MarketplaceRuntimeBundle | null | undefined): boolean =>
-        quickAskOnly || Boolean(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
+        quickAskOnly || confidentialOnly || Boolean(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || bundle.confidentialOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
     const nmemDisabledByMarketplace = isPersonalMemoryOff(opts.marketplaceBundle);
     const defaultPolicy = loadSharedAccountDefaultPolicy(lmcHomeDir);
     const nmemAutoProvision = defaultPolicy?.nmemAutoProvision;
@@ -2146,6 +2148,7 @@ export async function startSharedAccountPolicyRuntime(
         && (
             (groupSafeOnly && opts.marketplaceBundle?.groupSafeSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
             || (quickAskOnly && opts.marketplaceBundle?.quickAskSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
+            || (confidentialOnly && opts.marketplaceBundle?.confidentialSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
         )
         ? nmemAutoProvision.sharedAllSpaceId
         : undefined;
@@ -2453,6 +2456,7 @@ export async function startSharedAccountPolicyRuntime(
                     && (
                         (nextBundle?.groupSafeOnly === true && nextBundle.groupSafeSharedMemorySpace === restrictedSharedSpaceId)
                         || (nextBundle?.quickAskOnly === true && nextBundle.quickAskSharedMemorySpace === restrictedSharedSpaceId)
+                        || (nextBundle?.confidentialOnly === true && nextBundle.confidentialSharedMemorySpace === restrictedSharedSpaceId)
                     );
                 const extraTargets = [isolatedCodexAgentsPath, isolatedClaudeMdPath].filter(
                     (p): p is string => Boolean(p),

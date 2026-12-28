@@ -1,7 +1,8 @@
 import { db } from '@/storage/db';
 import { multiAccountEnabled } from './features';
+import { isConfidentialSessionTag } from './confidentialSession';
 
-type SessionRow = { id: string; accountId: string; dataEncryptionKey: Uint8Array | null; projectId: string | null };
+type SessionRow = { id: string; accountId: string; tag?: string | null; dataEncryptionKey: Uint8Array | null; projectId: string | null };
 const allowsRead = (actions: unknown) => Array.isArray(actions) && actions.includes('read');
 
 export type SharedSessionGrantEntry = {
@@ -56,11 +57,12 @@ export async function loadSharedSessionGrants(accountId: string, authKind?: stri
     }
     const rows = await db.session.findMany({
         where: { id: { in: [...candidateById.keys()] }, dataEncryptionKey: { not: null } },
-        select: { id: true, accountId: true },
+        select: { id: true, accountId: true, tag: true },
     });
     const sharedIds: string[] = [];
     const grantsBySessionId = new Map<string, SharedSessionGrantEntry>();
     for (const row of rows) {
+        if (isConfidentialSessionTag(row.tag)) continue;
         const grant = candidateById.get(row.id);
         if (grant && grant.ownerAccountId === row.accountId) {
             sharedIds.push(row.id);
@@ -92,6 +94,7 @@ export async function visibleSessionRows<T extends SessionRow>(
     }
     return rows.flatMap(row => {
         if (row.accountId === accountId) return [{ ...row, ownerAccountId: row.accountId, shared: false, accessVersion: 0, accessActions: ['read', 'send', 'stop', 'approve', 'configure'] }];
+        if (isConfidentialSessionTag(row.tag)) return [];
         const grant = grantLookup.get(row.id);
         if (!grant || grant.ownerAccountId !== row.accountId || !row.dataEncryptionKey) return [];
         return [{ ...row, ownerAccountId: row.accountId, dataEncryptionKey: grant.key, projectId: null, shared: true, accessVersion: grant.version, accessActions: grant.actions }];

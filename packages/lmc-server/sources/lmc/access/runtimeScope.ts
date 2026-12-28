@@ -1,4 +1,11 @@
 import { db } from '@/storage/db';
+import {
+    confidentialScopeFromSessionMetadata,
+    isConfidentialSessionTag,
+    type SharedRunConfidentialContext,
+} from './confidentialSession';
+
+export { confidentialScopeFromSessionMetadata, isConfidentialSessionTag, type SharedRunConfidentialContext };
 
 export const SESSION_READABLE_KV_KEYS = new Set<string>([
     'lmc:routines:v1',
@@ -13,14 +20,15 @@ export const SESSION_WRITABLE_KV_KEYS = new Set<string>([
 
 /** `botMode` marks a session driven by the chat robot; `'group'` replies land in a company group chat. */
 export type RuntimeBotMode = 'dm' | 'group';
-export type RuntimeScope = { sessionId: string; machineId: string; botMode?: RuntimeBotMode; quickAsk?: true };
+export type RuntimeScope = { sessionId: string; machineId: string; botMode?: RuntimeBotMode; quickAsk?: true; confidential?: true };
 export function parseRuntimeScope(value: unknown): RuntimeScope | null {
-    const scope = value as (Partial<RuntimeScope> & { botMode?: unknown; quickAsk?: unknown }) | null;
+    const scope = value as (Partial<RuntimeScope> & { botMode?: unknown; quickAsk?: unknown; confidential?: unknown }) | null;
     if (!(scope && typeof scope.sessionId === 'string' && /^[\w-]{1,191}$/.test(scope.sessionId) && typeof scope.machineId === 'string' && /^[\w-]{1,191}$/.test(scope.machineId))) return null;
     const quickAsk = scope.quickAsk === true ? { quickAsk: true as const } : {};
-    if (scope.botMode === undefined || scope.botMode === null) return { sessionId: scope.sessionId, machineId: scope.machineId, ...quickAsk };
+    const confidential = scope.confidential === true ? { confidential: true as const } : {};
+    if (scope.botMode === undefined || scope.botMode === null) return { sessionId: scope.sessionId, machineId: scope.machineId, ...quickAsk, ...confidential };
     // The server alone writes this marker. An unreadable value gets the most restricted mode.
-    return { sessionId: scope.sessionId, machineId: scope.machineId, botMode: scope.botMode === 'dm' ? 'dm' : 'group', ...quickAsk };
+    return { sessionId: scope.sessionId, machineId: scope.machineId, botMode: scope.botMode === 'dm' ? 'dm' : 'group', ...quickAsk, ...confidential };
 }
 
 /** Where a chat-robot session answers. Stored in the session's encrypted metadata as `dingtalkBot`. */
@@ -48,18 +56,22 @@ export function quickAskScopeFromSessionMetadata(meta: unknown): { quickAsk: tru
     return (marker as Record<string, unknown>).mode === 'quick_ask' ? { quickAsk: true } : undefined;
 }
 
-/** Group-chat robot and lightweight Quick Ask sessions never get personal SSH keys or PC bindings. */
+/** Group-chat robot, Quick Ask, and confidential executive sessions never get personal SSH keys or PC bindings. */
 export function shouldSyncPortableSshForRun(
     botContext?: SharedRunBotContext | null,
     quickAskContext?: SharedRunQuickAskContext | null,
+    confidentialContext?: SharedRunConfidentialContext | null,
 ): boolean {
-    return botContext?.mode !== 'group' && quickAskContext?.mode !== 'quick_ask';
+    return botContext?.mode !== 'group'
+        && quickAskContext?.mode !== 'quick_ask'
+        && confidentialContext?.mode !== 'executive';
 }
 
 /** Shared check from decrypted session metadata used across resume, rebalance, engine switch, and drain. */
 export function shouldSyncPortableSshForSessionMetadata(meta: unknown): boolean {
     return botScopeFromSessionMetadata(meta)?.botMode !== 'group'
-        && quickAskScopeFromSessionMetadata(meta)?.quickAsk !== true;
+        && quickAskScopeFromSessionMetadata(meta)?.quickAsk !== true
+        && confidentialScopeFromSessionMetadata(meta)?.confidential !== true;
 }
 
 /**
@@ -134,6 +146,37 @@ function allowsQuickAskRuntimeHttp(
     if (method === 'GET' && pathname === '/v1/lmc/executive/intelligence') return true;
     if (method === 'GET' && pathname === '/v1/lmc/resource-hub/search') return true;
     if (method === 'GET' && /^\/v1\/lmc\/resource-hub\/resources\/[A-Za-z0-9][A-Za-z0-9._-]{1,79}\/ai-context$/.test(pathname)) return true;
+    // Allow submitting or inspecting product optimization items from the Executive Home "提优化项" shortcut.
+    // Strictly confine POST to the product feedback board (never the public company plaza).
+    if (method === 'GET' && pathname === '/v1/lmc/feedback') return true;
+    if (method === 'POST' && pathname === '/v1/lmc/feedback') {
+        const board = body?.board;
+        return board === undefined || board === null || board === 'feedback';
+    }
+    return false;
+}
+
+/**
+ * Confidential executive sessions stay strictly isolated from cross-session broadcasts,
+ * team liaison channels, shared resource auto-publish, missions, worker/sub-run spawning,
+ * KV routines, and personal SSH profiles.
+ */
+function deniedForConfidentialSession(scope: RuntimeScope, method: string, pathname: string, body?: any): boolean {
+    const transcript = pathname.match(/^\/v3\/sessions\/([^/]+)\/messages$/) ?? pathname.match(/^\/v1\/lmc\/sessions\/([^/]+)\/transcript$/);
+    if (transcript && transcript[1] !== encodeURIComponent(scope.sessionId)) return true;
+    if (pathname === '/v1/lmc/ssh/profile' || pathname === '/v1/lmc/ssh/setup-ticket' || /^\/v1\/lmc\/machines\/[^/]+\/ssh(?:\/|$)/.test(pathname)) return true;
+    if (pathname.startsWith('/v1/lmc/agent/')) return true;
+    if (pathname === '/v1/lmc/liaison' || pathname.startsWith('/v1/lmc/liaison/')) return true;
+    if (pathname === '/v1/lmc/missions' || pathname.startsWith('/v1/lmc/missions/')) return true;
+    if (pathname === '/v1/lmc/orchestration/spawn-worker' || pathname === '/v1/lmc/cluster/runs' || /^\/v1\/lmc\/machines\/[^/]+\/runs$/.test(pathname)) return true;
+    if (method === 'POST' && pathname === '/v1/kv') return true;
+    if (method === 'POST' && pathname === '/v1/lmc/feedback') {
+        const board = body?.board;
+        if (board !== undefined && board !== null && board !== 'feedback') return true;
+    }
+    if (method === 'POST' && (pathname === '/v1/lmc/marketplace/custom' || pathname.startsWith('/v1/lmc/marketplace/custom/'))) return true;
+    if (pathname === '/v1/lmc/resource-hub/auto-sync-report' || pathname === '/v1/lmc/resource-hub/agent/create' || pathname === '/v1/lmc/resource-hub/agent/update') return true;
+    if (pathname === '/v1/lmc/browser-cookies/sync') return true;
     return false;
 }
 
@@ -150,18 +193,21 @@ export async function allowsRuntimeHttp(
     const mid = encodeURIComponent(scope.machineId);
     if (scope.botMode === 'group' && deniedForGroupBot(scope, method, pathname)) return false;
     if (scope.quickAsk === true) return allowsQuickAskRuntimeHttp(scope, method, pathname, body);
+    if (scope.confidential === true && deniedForConfidentialSession(scope, method, pathname, body)) return false;
     if (method === 'GET' && pathname === `/v1/sessions/${sid}`) return true;
     if (['GET', 'POST'].includes(method) && pathname === `/v3/sessions/${sid}/messages`) return true;
     // Allow read-only transcript fetch (`read_session_transcript` / `recall_interactive_block`)
     // for another session owned by the exact same account (`accountId`). Cross-account
-    // sessions (owner, other members, web-shared sessions) and all writes remain denied.
+    // sessions (owner, other members, web-shared sessions), confidential sessions, and all writes remain denied.
     const transcriptMatch = method === 'GET'
         ? (pathname.match(/^\/v3\/sessions\/([\w-]{1,191})\/messages$/)
             ?? pathname.match(/^\/v1\/lmc\/sessions\/([\w-]{1,191})\/transcript$/))
         : null;
     if (transcriptMatch && accountId) {
-        const row = await db.session.findUnique({ where: { id: transcriptMatch[1] }, select: { accountId: true } });
-        return row?.accountId === accountId;
+        const row = await db.session.findUnique({ where: { id: transcriptMatch[1] }, select: { accountId: true, tag: true } });
+        if (!row || row.accountId !== accountId) return false;
+        if (isConfidentialSessionTag(row.tag)) return false;
+        return true;
     }
     if (method === 'POST' && pathname === `/v1/sessions/${sid}/push-event`) return true;
     if (method === 'POST' && pathname === `/v1/sessions/${sid}/archive`) return true;

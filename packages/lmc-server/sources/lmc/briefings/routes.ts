@@ -15,9 +15,12 @@ import {
     BriefingDmLinkHintSchema,
     BriefingIssuePatchInputSchema,
     BriefingIssueUpsertInputSchema,
+    ExecutiveHomeConfigSchema,
     SAFE_LINKED_RESOURCE_ID_RE,
     briefingStore,
     toClientBriefingIssue,
+    type ClientExecutiveHomeConfig,
+    type ExecutiveHomeConfig,
 } from './store';
 import {
     buildQuickAskContextPack,
@@ -101,6 +104,13 @@ export interface BriefingRouteDeps {
             forceNew?: boolean;
         }) => Promise<QuickAskWarmResult>;
     };
+    hydrateExecutiveHome?: (config: ExecutiveHomeConfig) => Promise<ClientExecutiveHomeConfig>;
+    checkCoreResourcesAndAlert?: (opts?: { force?: boolean }) => Promise<{
+        checkedCount: number;
+        issues: Array<{ id: string; status: string; name?: string; url?: string; detail?: string }>;
+        alertSent: boolean;
+        skippedReason?: string;
+    }>;
     dingtalkDm?: BriefingDingtalkDmDeps;
     audit?: (entry: { actorId: string; targetId: string; action: string; after?: Record<string, unknown> }) => Promise<void>;
 }
@@ -151,7 +161,8 @@ const UploadAssetBodySchema = z.object({
 const UpdateBriefingSettingsBodySchema = z.object({
     backdrop: BriefingBackdropSchema.nullable().optional(),
     dmLinkHint: BriefingDmLinkHintSchema.nullable().optional(),
-}).strict().refine((v) => 'backdrop' in v || 'dmLinkHint' in v, {
+    executiveHome: ExecutiveHomeConfigSchema.nullable().optional(),
+}).strict().refine((v) => 'backdrop' in v || 'dmLinkHint' in v || 'executiveHome' in v, {
     message: '至少需要提供一个设置项',
 });
 
@@ -159,7 +170,7 @@ const QuickAskContextBodySchema = z.object({
     question: z.string().trim().min(1).max(2_000),
     issueId: z.string().regex(BRIEFING_ISSUE_ID_RE).optional(),
     resourceId: z.string().trim().regex(SAFE_LINKED_RESOURCE_ID_RE).optional(),
-    focusKind: z.enum(['pending', 'issue', 'knowledge', 'staff', 'general']).optional(),
+    focusKind: z.enum(['pending', 'issue', 'knowledge', 'staff', 'optimize', 'general']).optional(),
     lang: z.enum(['zh', 'en']).optional(),
 }).strict();
 
@@ -393,7 +404,8 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             const unreadCount = briefingStore.countUnread(actor.id, actor.canManage);
             const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
             const isExecutiveViewer = actor.role === 'admin' || actor.isExecutiveDefault;
-            const [sharedKnowledge, resourceDeck, quickAskMcpHints] = await Promise.all([
+            const rawExecutiveHome = briefingStore.getExecutiveHome();
+            const [sharedKnowledge, resourceDeck, quickAskMcpHints, executiveHome] = await Promise.all([
                 deps.getSharedKnowledgeOverview
                     ? deps.getSharedKnowledgeOverview().catch(() => EMPTY_SHARED_KNOWLEDGE_OVERVIEW)
                     : Promise.resolve(EMPTY_SHARED_KNOWLEDGE_OVERVIEW),
@@ -407,7 +419,16 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 deps.listQuickAskMcpHints
                     ? deps.listQuickAskMcpHints({ accountId: actor.id, role: actor.role }).catch(() => [])
                     : Promise.resolve([]),
+                rawExecutiveHome
+                    ? (deps.hydrateExecutiveHome
+                        ? deps.hydrateExecutiveHome(rawExecutiveHome).catch(() => null)
+                        : Promise.resolve(null))
+                    : Promise.resolve(null),
             ]);
+            // Fire-and-forget core resource health audit (server enforces cooldown so overview stays fast).
+            if (rawExecutiveHome && rawExecutiveHome.defaultPinnedResourceIds.length > 0 && deps.checkCoreResourcesAndAlert) {
+                void deps.checkCoreResourcesAndAlert({ force: false }).catch(() => {});
+            }
             return {
                 canView: actor.canView,
                 canManage: actor.canManage,
@@ -421,6 +442,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 ...(actor.canManage ? { dmLinkHint: briefingStore.getDmLinkHint() } : {}),
                 ...(quickAskMcpHints.length > 0 ? { quickAskMcpHints } : {}),
                 ...(resourceDeck ? { resourceDeck } : {}),
+                ...(executiveHome ? { executiveHome } : {}),
             };
         });
 
@@ -465,7 +487,8 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             if (!issue) {
                 issue = briefingStore.listIssues({ includeDrafts: false })[0] ?? null;
             }
-            const [linkedResources, resourceDeck, sharedKnowledgeOverview, focusedResource] = await Promise.all([
+            const rawExecutiveHome = briefingStore.getExecutiveHome();
+            const [linkedResources, resourceDeck, sharedKnowledgeOverview, focusedResource, executiveHome] = await Promise.all([
                 deps.resolveLinkedResources && issue && issue.linkedResourceIds.length > 0
                     ? deps.resolveLinkedResources(issue.linkedResourceIds, resViewer).catch(() => [])
                     : Promise.resolve([]),
@@ -477,6 +500,9 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                     : Promise.resolve(null),
                 body.resourceId && deps.readResourceExcerpt
                     ? deps.readResourceExcerpt(body.resourceId, resViewer).catch(() => null)
+                    : Promise.resolve(null),
+                rawExecutiveHome && deps.hydrateExecutiveHome
+                    ? deps.hydrateExecutiveHome(rawExecutiveHome).catch(() => null)
                     : Promise.resolve(null),
             ]);
             const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
@@ -497,6 +523,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                     ? (q, limit) => deps.querySharedKnowledge!({ q, limit }).catch(() => null)
                     : undefined,
                 liveSpecialists,
+                executiveHome,
             });
             return { ok: true, ...built };
         });
@@ -816,7 +843,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             return { ok: true, ...saved };
         });
 
-        scope.put('/v1/lmc/briefings/admin/settings', { bodyLimit: 16 * 1024 }, async (req, reply) => {
+        scope.put('/v1/lmc/briefings/admin/settings', { bodyLimit: 128 * 1024 }, async (req, reply) => {
             const actor = await requireAdmin(req);
             checkRateLimit(`settings:${actor.id}`, 30);
             reply.header('Cache-Control', 'no-store');
@@ -824,8 +851,25 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             const saved = briefingStore.setSettings({
                 ...('backdrop' in body ? { backdrop: body.backdrop ?? null } : {}),
                 ...('dmLinkHint' in body ? { dmLinkHint: body.dmLinkHint ?? null } : {}),
+                ...('executiveHome' in body ? { executiveHome: body.executiveHome ?? null } : {}),
             });
-            return { ok: true, backdrop: saved.backdrop, dmLinkHint: saved.dmLinkHint };
+            return {
+                ok: true,
+                backdrop: saved.backdrop,
+                dmLinkHint: saved.dmLinkHint,
+                executiveHome: saved.executiveHome,
+            };
+        });
+
+        scope.post('/v1/lmc/briefings/admin/check-core-resources', { bodyLimit: 4 * 1024 }, async (req, reply) => {
+            const actor = await requireAdmin(req);
+            checkRateLimit(`check-core:${actor.id}`, 10);
+            reply.header('Cache-Control', 'no-store');
+            if (!deps.checkCoreResourcesAndAlert) {
+                return { ok: true, checkedCount: 0, issues: [], alertSent: false, skippedReason: 'not_configured' };
+            }
+            const report = await deps.checkCoreResourcesAndAlert({ force: true });
+            return { ok: true, ...report };
         });
 
         scope.post('/v1/lmc/briefings/admin/issues', { bodyLimit: 256 * 1024 }, async (req, reply) => {

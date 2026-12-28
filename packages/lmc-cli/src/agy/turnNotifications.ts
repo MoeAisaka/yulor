@@ -416,6 +416,7 @@ export function createAgyTurnNotificationCoordinator(
         attention.pending(askCallId, {
           kind: 'question',
           what: 'owner_question',
+          requestId: askCallId,
           coalesce: 'question',
         });
         return;

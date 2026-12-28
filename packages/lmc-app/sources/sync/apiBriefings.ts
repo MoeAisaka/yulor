@@ -160,6 +160,106 @@ export interface BriefingBackdrop {
 }
 export type BriefingBackdropInput = Pick<BriefingBackdrop, 'imageFile' | 'opacity' | 'blurPx'>;
 
+export interface ExecutiveDepthTier {
+    label: string;
+    count: number;
+    percent?: number;
+    hint?: string;
+    tone?: 'brand' | 'success' | 'muted';
+}
+
+export interface ExecutiveEfficiencyCase {
+    id: string;
+    title: string;
+    role?: string;
+    before: string;
+    after: string;
+    impact: string;
+}
+
+export interface ExecutiveEfficiencySummary {
+    headline?: string;
+    coverageRateLabel: string;
+    activeUsersLabel?: string;
+    hoursSavedWeekly: string;
+    depthTiers: ExecutiveDepthTier[];
+    cases: ExecutiveEfficiencyCase[];
+}
+
+export interface ExecutiveUsageShare {
+    name: string;
+    activeUsers: number;
+    quotaSharePercent: number;
+}
+
+export interface ExecutivePoolExpiry {
+    name: string;
+    expiresAtLabel: string;
+    status?: 'ok' | 'expiring';
+}
+
+export interface ExecutiveLeverageSummary {
+    monthlySubscriptionCostLabel: string;
+    noPerTokenBillingNote?: string;
+    equivalentApiValueLabel: string;
+    leverageMultiplierLabel: string;
+    managerNote?: string;
+    poolExpiries: ExecutivePoolExpiry[];
+    byDepartment: ExecutiveUsageShare[];
+    byRole: ExecutiveUsageShare[];
+}
+
+export interface ExecutiveInfraServer {
+    id: string;
+    name: string;
+    role: string;
+    hostHint?: string;
+    machineId?: string;
+    statusUrl?: string;
+    accountsNote?: string;
+    storageNote?: string;
+    backupNote?: string;
+    adminPolicyNote?: string;
+    dbAccessNote?: string;
+    recentActivityNote?: string;
+    liveStatus: 'online' | 'degraded' | 'offline' | 'unknown';
+    cpuPercent: number | null;
+    ramPercent: number | null;
+    diskPercent: number | null;
+    stability24h: Array<'ok' | 'warn' | 'down' | 'unknown'>;
+    telemetrySource: 'live_agent' | 'http_probe' | 'configured' | 'unavailable';
+    checkedAt: number | null;
+}
+
+export interface ExecutiveInfraProject {
+    id: string;
+    name: string;
+    serverId?: string;
+    serverName?: string;
+    creator: string;
+    maintainer: string;
+    status: 'online' | 'degraded' | 'maintenance';
+    repoUrl?: string | null;
+    repoName?: string;
+    summary?: string;
+    url?: string;
+}
+
+export interface ExecutiveInfraLedger {
+    dataSovereigntyNote?: string;
+    servers: ExecutiveInfraServer[];
+    projects: ExecutiveInfraProject[];
+}
+
+export interface ExecutiveHomeConfig {
+    defaultPinnedResourceIds: string[];
+    resourceMaintainerAccountId?: string | null;
+    rotatingPromptBatches?: string[][];
+    efficiencySummary?: ExecutiveEfficiencySummary | null;
+    leverageSummary?: ExecutiveLeverageSummary | null;
+    infraLedger?: ExecutiveInfraLedger | null;
+}
+
 export interface BriefingsOverviewResponse {
     canView: boolean;
     canManage: boolean;
@@ -173,6 +273,8 @@ export interface BriefingsOverviewResponse {
     sharedKnowledge?: SharedKnowledgeOverview;
     /** Reports handed in and dashboards kept at hand. Only where the server has its own resource hub. */
     resourceDeck?: ExecutiveResourceDeck;
+    /** Hydrated executive console sections (efficiency, leverage, intranet servers & projects). */
+    executiveHome?: ExecutiveHomeConfig | null;
     /** Absent on older servers, null where no administrator chose one. */
     backdrop?: BriefingBackdrop | null;
     /** What stands in brackets after the link in a DingTalk message. Only for managers; absent on older servers. */
@@ -292,7 +394,7 @@ export const updateBriefingSettings = (patch: { backdrop?: BriefingBackdropInput
         { method: 'PUT', body: JSON.stringify(patch) },
     );
 
-export type BriefingQuickAskFocus = 'pending' | 'issue' | 'knowledge' | 'staff' | 'general';
+export type BriefingQuickAskFocus = 'pending' | 'issue' | 'knowledge' | 'staff' | 'optimize' | 'general';
 
 /** The question with what the server knows about it, ready to be sent to an engine. */
 export const fetchBriefingQuickAskContext = (input: { question: string; issueId?: string; resourceId?: string; focusKind?: BriefingQuickAskFocus; lang?: 'zh' | 'en' }) =>

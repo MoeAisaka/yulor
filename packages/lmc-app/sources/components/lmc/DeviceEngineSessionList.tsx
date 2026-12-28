@@ -208,6 +208,7 @@ const styles = StyleSheet.create((theme) => ({
     searchPanelInner: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 14, paddingRight: 6 },
     searchInput: { flex: 1, minWidth: 0, height: 32, fontSize: 15, color: theme.colors.text, ...Typography.default(), ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
     newButton: { width: 32, height: 32, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+    searchClose: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
     deviceHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 10 },
     memberAvatar: { width: 22, height: 22, borderRadius: 11, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     memberAvatarText: { fontSize: 11, lineHeight: 14, ...Typography.default('semiBold') },
@@ -350,7 +351,7 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
                             onChangeText={onQueryChange}
                             style={styles.searchInput}
                         />
-                        <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.list.closeSearch')} onPress={close} hitSlop={8} style={styles.newButton}>
+                        <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.list.closeSearch')} onPress={close} hitSlop={8} style={styles.searchClose}>
                             <Ionicons name="close" size={18} color={colors.tertiary} />
                         </Pressable>
                     </Animated.View>

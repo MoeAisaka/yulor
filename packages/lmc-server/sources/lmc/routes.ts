@@ -27,6 +27,7 @@ import { loadClusterNodes, resolveClusterAllowedEngines } from './access/cluster
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
+import { isConfidentialSessionTag } from './access/confidentialSession';
 import { notifyAccountAccessChanged, notifyInboxChanged, notifyLiaisonChanged, notifySpecialistsChanged } from './access/sessionNotifications';
 import { assertModelSelectionAllowed, memberPolicyStore, resolveEffectiveMemberPolicy } from './access/memberPolicies';
 import { isUserActive } from '@/app/push/focusTracker';
@@ -44,6 +45,12 @@ import { missionStore } from './missions/store';
 import { registerVoiceRoutes } from './voice/routes';
 import { registerNotificationRoutes } from './notifications/routes';
 import { notificationInboxStore } from './notifications/inboxStore';
+import { briefingStore } from './briefings/store';
+import {
+    checkExecutiveCoreResourcesAndAlert,
+    hydrateExecutiveHomeConfig,
+    type LiveMachineTelemetrySample,
+} from './briefings/executiveHomeRuntime';
 import {
     notifyCommunityPostFeatured,
     notifyCommunityPostReply,
@@ -1414,10 +1421,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 const full = [row.firstName, row.lastName].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join(' ').trim();
                 memberNames[row.id] = memberPolicyStore.getAdminNote(row.id)?.trim() || full || row.username?.trim() || row.id.slice(0, 8);
             }
+            const defaultPinnedResourceIds = briefingStore.getExecutiveHome()?.defaultPinnedResourceIds ?? [];
             return nativeResourceHubStore.buildExecutiveResourceDeck({
                 ...viewer,
                 isResourceHubAdmin: viewer.role === 'admin' || memberPolicyStore.getResourceHubAdmin(viewer.accountId),
-            }, memberNames);
+            }, memberNames, { defaultPinnedResourceIds });
         },
         resolveLinkedResources: async (resourceIds, viewer) => {
             if (!isNativeResourceHubEnabled() || resourceIds.length === 0) return [];
@@ -1634,6 +1642,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     return { mode: 'client_owned', sessionId: null, reused: false, ready: false };
                 }
 
+                const wantConfidential = role === 'admin' || memberPolicyStore.getExecutiveBriefing(accountId);
                 // Try instant reuse of an already-active lightweight Gemini Quick Ask session on a healthy online node.
                 if (!forceNew) {
                     const cutoff = new Date(Date.now() - 12 * 60 * 60 * 1000);
@@ -1653,11 +1662,13 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     if (candidateIds.length > 0) {
                         const liveSessions = await db.session.findMany({
                             where: { id: { in: candidateIds }, accountId, active: true },
-                            select: { id: true, seq: true, metadata: true, dataEncryptionKey: true, updatedAt: true },
+                            select: { id: true, tag: true, seq: true, metadata: true, dataEncryptionKey: true, updatedAt: true },
                             orderBy: { updatedAt: 'desc' },
                         });
                         for (const s of liveSessions) {
                             if (s.seq >= 40 || !s.dataEncryptionKey) continue;
+                            // Executive Quick Ask sessions must never reuse legacy pre-confidential warm sessions.
+                            if (wantConfidential && !isConfidentialSessionTag(s.tag)) continue;
                             try {
                                 const meta = await db.$transaction((tx) => lmcAuth.withResourceKey(
                                     tx,
@@ -1713,6 +1724,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                         ...(chosenProfile.effortLevel ? { effortLevel: chosenProfile.effortLevel } : {}),
                     },
                     quickAskContext: { mode: 'quick_ask' },
+                    ...(wantConfidential ? { confidentialContext: { mode: 'executive' } } : {}),
                 });
                 return {
                     mode: 'cluster',
@@ -1724,6 +1736,86 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     effortLevel: chosenProfile.effortLevel ?? null,
                 };
             },
+        },
+        hydrateExecutiveHome: async (config) => {
+            const nodes = await loadClusterNodes().catch(() => []);
+            const now = Date.now();
+            const samples: LiveMachineTelemetrySample[] = nodes.map((node) => {
+                const ramPct = node.memory && node.memory.totalBytes > 0
+                    ? ((node.memory.totalBytes - node.memory.availableBytes) / node.memory.totalBytes) * 100
+                    : null;
+                return {
+                    machineId: node.machineId,
+                    active: node.active === true,
+                    cpuPercent: typeof node.cpu?.usagePct === 'number' ? node.cpu.usagePct : null,
+                    ramPercent: ramPct,
+                    diskPercent: null,
+                    checkedAt: now,
+                };
+            });
+            return hydrateExecutiveHomeConfig(config, samples);
+        },
+        checkCoreResourcesAndAlert: async (opts) => {
+            const config = briefingStore.getExecutiveHome();
+            return checkExecutiveCoreResourcesAndAlert(config, {
+                force: opts?.force === true,
+                inspectHealth: (ids) => nativeResourceHubStore.inspectCoreResourceHealth(ids),
+                sendMaintainerAlert: async ({ maintainerAccountId, issues }) => {
+                    const summaryLines = issues.map((it) =>
+                        `- **${it.name || it.id}**：${it.detail || it.status}${it.url ? `（${it.url}）` : ''}`,
+                    );
+                    const title = `高管首页核心资源巡检告警（${issues.length} 项待补齐）`;
+                    const bodyText = [
+                        `### ${title}`,
+                        '检测到高管首页默认必展的核心资源出现缺失、归档或无法访问情况，请尽快补齐或恢复链接：',
+                        summaryLines.join('\n'),
+                        origin ? `[前往资源中心处理](${origin.replace(/\/+$/, '')}/resources)` : '',
+                    ].filter(Boolean).join('\n\n');
+
+                    let delivered = false;
+                    // 1. Always push into maintainer's Yulor Message Box inbox.
+                    try {
+                        notificationInboxStore.appendMany([{
+                            accountId: maintainerAccountId,
+                            kind: 'resource_hub_topic',
+                            title,
+                            body: issues.map((it) => `${it.name || it.id}：${it.detail || it.status}`).join('；').slice(0, 260),
+                            target: { type: 'resource_hub' },
+                        }]);
+                        notifyInboxChanged([maintainerAccountId]);
+                        delivered = true;
+                    } catch {
+                        // Best-effort inbox notification.
+                    }
+
+                    // 2. Send DingTalk DM to maintainer when company bot is active and maintainer is bound.
+                    const runtime = resolveDingtalkRuntime();
+                    const creds = runtime.botActive ? runtime.credentials : null;
+                    if (creds?.corpId) {
+                        const binding = await db.lmcDingtalkBinding.findFirst({
+                            where: { accountId: maintainerAccountId, corpId: creds.corpId, offboardedAt: null },
+                            select: { userId: true },
+                        }).catch(() => null);
+                        if (binding?.userId) {
+                            const dmRes = await sendProactiveDmMessage(
+                                {
+                                    fetch: fetch as unknown as FetchLike,
+                                    getAppToken: () => dingtalkClientFor(creds).getAppToken(),
+                                    onFailure: (detail) => logDingtalkDmFailure('core-resource-alert', detail),
+                                },
+                                {
+                                    robotCode: creds.appKey,
+                                    userId: binding.userId,
+                                    msgKey: 'sampleMarkdown',
+                                    msgParam: { title, text: bodyText },
+                                },
+                            ).catch(() => ({ ok: false as const }));
+                            if (dmRes.ok) delivered = true;
+                        }
+                    }
+                    return delivered;
+                },
+            });
         },
         dingtalkDm: {
             isAvailable: () => {
@@ -2864,15 +2956,15 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             });
         },
         ownsSession: async (accountId: string, sessionId: string) => {
-            const row = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true } });
-            return Boolean(row);
+            const row = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true, tag: true } });
+            return Boolean(row && !isConfidentialSessionTag(row.tag));
         },
         isSessionLive: async (accountId: string, sessionId: string) => {
             const row = await db.session.findFirst({
                 where: { id: sessionId, accountId, active: true },
-                select: { id: true },
+                select: { id: true, tag: true },
             });
-            return Boolean(row);
+            return Boolean(row && !isConfidentialSessionTag(row.tag));
         },
         listLiveSessionIds: async (accountIds?: string[]) => {
             const rows = await db.session.findMany({
@@ -2880,10 +2972,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     active: true,
                     ...(accountIds && accountIds.length > 0 ? { accountId: { in: accountIds } } : {}),
                 },
-                select: { id: true },
+                select: { id: true, tag: true },
                 take: 2000,
             });
-            return new Set(rows.map((r) => r.id));
+            return new Set(rows.filter((r) => !isConfidentialSessionTag(r.tag)).map((r) => r.id));
         },
         listTeamKnowledge: async (viewer) => {
             const audienceCtx = viewer.role === 'admin'

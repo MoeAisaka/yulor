@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { useNewSessionDraft } from '@/hooks/useNewSessionDraft';
 import { useStartSessionFromDraft } from '@/hooks/useStartSessionFromDraft';
+import type { AccountRole } from '@/sync/apiAccounts';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { fetchBriefingQuickAskContext, warmBriefingQuickAsk, type BriefingQuickAskFocus } from '@/sync/apiBriefings';
 import { createClusterSession } from '@/sync/apiCluster';
@@ -155,6 +156,63 @@ function askOnCard(sessionId: string, displayQuestion: string, fresh: boolean): 
  * `navigate` goes to the chat itself: the last computer used if it is on, otherwise any own computer
  * that is on, otherwise the cluster. If nothing can take it, the question waits on `/new`.
  */
+export type ConfidentialClusterCandidate = {
+    engine: ClusterEngine;
+    modelMode: string;
+    effortLevel?: string | null;
+};
+
+/**
+ * Single authoritative check shared by `ExecutiveLounge` (badge visibility) and
+ * `useExecutiveAsk` (launcher): returns the exact confidential Gemini cluster profile
+ * when an executive account can genuinely launch a server-enforced confidential cluster
+ * session, or `null` otherwise (preventing false promises or silent downgrades).
+ */
+export function resolveConfidentialClusterCandidate(input: {
+    sharedCluster: ReturnType<typeof useSharedCluster>;
+    account: {
+        canViewBriefings?: boolean;
+        isAdmin?: boolean;
+        role?: AccountRole | null;
+        effectivePolicy?: ReturnType<typeof useCurrentLmcAccount>['effectivePolicy'];
+    };
+    mode?: 'floating' | 'navigate';
+}): ConfidentialClusterCandidate | null {
+    const { sharedCluster, account, mode = 'floating' } = input;
+    if (!account.canViewBriefings) return null;
+    if (sharedCluster?.enabled !== true || sharedCluster.onlineNodeCount <= 0) return null;
+    const accountRole = account.isAdmin ? 'admin' : account.role;
+    const workerOnly = account.isAdmin
+        ? new Set<string>()
+        : new Set(account.effectivePolicy?.modelPolicy?.workerOnlyEngines ?? []);
+    const availableSet = new Set<string>(sharedCluster.availableEngines ?? []);
+    const candidateEngines = (sharedCluster.allowedEngines ?? []).filter(
+        (eng) => (CLUSTER_ENGINE_PREFERENCE as readonly string[]).includes(eng)
+            && !workerOnly.has(eng)
+            && (availableSet.size === 0 || availableSet.has(eng)),
+    ) as ClusterEngine[];
+    const preferredEngine = CLUSTER_ENGINE_PREFERENCE.find((eng) => candidateEngines.includes(eng));
+    if (!preferredEngine) return null;
+    const clusterCatalogs = (sharedCluster.modelCatalogs as ModelCatalogs | undefined) ?? null;
+    const clusterProfile = mode === 'floating'
+        ? resolveQuickAskGeminiProfile({
+            modelCatalogs: clusterCatalogs,
+            policy: account.effectivePolicy,
+            accountRole,
+        })
+        : resolveDeepChatGeminiProfile({
+            modelCatalogs: clusterCatalogs,
+            policy: account.effectivePolicy,
+            accountRole,
+        });
+    if (!clusterProfile.modelMode) return null;
+    return {
+        engine: preferredEngine,
+        modelMode: clusterProfile.modelMode,
+        effortLevel: clusterProfile.effortLevel,
+    };
+}
+
 export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'navigate' } = {}) {
     const router = useRouter();
     const navigateToSession = useNavigateToSession();
@@ -200,18 +258,91 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
         };
         try {
             const clusterOn = sharedCluster?.enabled === true && sharedCluster.onlineNodeCount > 0;
+            const accountRole = currentAccount.isAdmin ? 'admin' : currentAccount.role;
+            const confidentialCandidate = resolveConfidentialClusterCandidate({
+                sharedCluster,
+                account: currentAccount,
+                mode,
+            });
+            const mustStayConfidential = Boolean(confidentialCandidate);
             // On its way while a chat is found for it.
             const prompt = floating && !options?.complete && canViewBriefings ? serverPrompt(shown, options ?? {}).then((found) => found ?? text) : Promise.resolve(text);
-            if (floating && clusterOn && canViewBriefings) {
-                // One that is being warmed up right now is for this question.
-                if (warming && !forceNew) await warming;
-                const sessionId = await acquireWarm(forceNew).catch(() => null);
-                if (sessionId) {
-                    await askOnCard(sessionId, shown, false)(prompt);
+            const launchClusterGemini = async (confidential: boolean): Promise<boolean> => {
+                if (!clusterOn) return false;
+                const candidate = confidential
+                    ? confidentialCandidate
+                    : (() => {
+                        const workerOnly = currentAccount.isAdmin
+                            ? new Set<string>()
+                            : new Set(currentAccount.effectivePolicy?.modelPolicy?.workerOnlyEngines ?? []);
+                        const availableSet = new Set<string>(sharedCluster.availableEngines ?? []);
+                        const candidateEngines = (sharedCluster.allowedEngines ?? []).filter(
+                            (eng) => (CLUSTER_ENGINE_PREFERENCE as readonly string[]).includes(eng)
+                                && !workerOnly.has(eng)
+                                && (availableSet.size === 0 || availableSet.has(eng)),
+                        ) as ClusterEngine[];
+                        const preferredEngine = CLUSTER_ENGINE_PREFERENCE.find((eng) => candidateEngines.includes(eng));
+                        if (!preferredEngine) return null;
+                        const clusterCatalogs = (sharedCluster.modelCatalogs as ModelCatalogs | undefined) ?? null;
+                        const clusterProfile = floating
+                            ? resolveQuickAskGeminiProfile({ modelCatalogs: clusterCatalogs, policy: currentAccount.effectivePolicy, accountRole })
+                            : resolveDeepChatGeminiProfile({ modelCatalogs: clusterCatalogs, policy: currentAccount.effectivePolicy, accountRole });
+                        return clusterProfile.modelMode ? { engine: preferredEngine, modelMode: clusterProfile.modelMode, effortLevel: clusterProfile.effortLevel } : null;
+                    })();
+                if (!candidate) return false;
+                const created = await createClusterSession({
+                    requestId: `exec-ask-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+                    engine: candidate.engine,
+                    project: 'default',
+                    modelMode: candidate.modelMode,
+                    ...(candidate.effortLevel ? { effortLevel: candidate.effortLevel } : {}),
+                    ...(confidential ? { confidential: true } : {}),
+                });
+                if (!created?.sessionId) return false;
+                // Once the cluster session exists, open it directly and never fall back to /new
+                // (falling back would orphan the created session and risk duplicate sends).
+                await sync.refreshSessions().catch(() => {});
+                if (floating) {
+                    await askOnCard(created.sessionId, shown, true)(prompt);
                     return true;
                 }
+                navigateToSession(created.sessionId);
+                try {
+                    await sync.sendMessage(created.sessionId, text);
+                } catch {
+                    const { showToast } = await import('../Toast');
+                    showToast(isZh() ? '会话已创建，首条消息发送超时，请在会话内重试' : 'Chat opened, but the first message timed out. Send it again here.', 'error');
+                }
+                return true;
+            };
+            const notifyConfidentialUnavailable = async (): Promise<false> => {
+                const { showToast } = await import('../Toast');
+                showToast(
+                    isZh()
+                        ? '专属机密会话暂时不可用，未自动降级为普通会话，请稍后重试'
+                        : 'Confidential session is temporarily unavailable and was not downgraded to a regular chat. Please retry.',
+                    'error',
+                );
+                return false;
+            };
+            if (mustStayConfidential) {
+                if (floating) {
+                    // One that is being warmed up right now is for this question.
+                    if (warming && !forceNew) await warming;
+                    const sessionId = await acquireWarm(forceNew).catch(() => null);
+                    if (sessionId) {
+                        await askOnCard(sessionId, shown, false)(prompt);
+                        return true;
+                    }
+                }
+                try {
+                    if (await launchClusterGemini(true)) return true;
+                } catch {
+                    return await notifyConfidentialUnavailable();
+                }
+                // Never silently downgrade an executive confidential launch onto an unencrypted owned machine or /new.
+                return await notifyConfidentialUnavailable();
             }
-            const accountRole = currentAccount.isAdmin ? 'admin' : currentAccount.role;
             const choices = collectMachineChoices(machines);
             const preferred = findMachineChoice(choices, draft.selectedMachineId);
             const target = [...(preferred ? [preferred] : []), ...choices]
@@ -272,58 +403,9 @@ export function useExecutiveAsk({ mode = 'floating' }: { mode?: 'floating' | 'na
                     return true;
                 }
             }
-            // Cluster-backed accounts with no owned Gemini machine launch strictly on cluster Gemini (`agy`).
-            if (clusterOn) {
-                const workerOnly = currentAccount.isAdmin
-                    ? new Set<string>()
-                    : new Set(currentAccount.effectivePolicy?.modelPolicy?.workerOnlyEngines ?? []);
-                const availableSet = new Set<string>(sharedCluster.availableEngines ?? []);
-                const candidateEngines = (sharedCluster.allowedEngines ?? []).filter(
-                    (eng) => (CLUSTER_ENGINE_PREFERENCE as readonly string[]).includes(eng)
-                        && !workerOnly.has(eng)
-                        && (availableSet.size === 0 || availableSet.has(eng)),
-                ) as ClusterEngine[];
-                const preferredEngine = CLUSTER_ENGINE_PREFERENCE.find((eng) => candidateEngines.includes(eng));
-                if (preferredEngine) {
-                    const clusterCatalogs = (sharedCluster.modelCatalogs as ModelCatalogs | undefined) ?? null;
-                    const clusterProfile = floating
-                        ? resolveQuickAskGeminiProfile({
-                            modelCatalogs: clusterCatalogs,
-                            policy: currentAccount.effectivePolicy,
-                            accountRole,
-                        })
-                        : resolveDeepChatGeminiProfile({
-                            modelCatalogs: clusterCatalogs,
-                            policy: currentAccount.effectivePolicy,
-                            accountRole,
-                        });
-                    if (clusterProfile.modelMode) {
-                        const created = await createClusterSession({
-                            requestId: `exec-ask-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-                            engine: preferredEngine,
-                            project: 'default',
-                            modelMode: clusterProfile.modelMode,
-                            ...(clusterProfile.effortLevel ? { effortLevel: clusterProfile.effortLevel } : {}),
-                        });
-                        if (created?.sessionId) {
-                            // Once the cluster session exists, open it directly and never fall back to /new
-                            // (falling back would orphan the created session and risk duplicate sends).
-                            await sync.refreshSessions().catch(() => {});
-                            if (floating) {
-                                await askOnCard(created.sessionId, shown, true)(prompt);
-                                return true;
-                            }
-                            navigateToSession(created.sessionId);
-                            try {
-                                await sync.sendMessage(created.sessionId, text);
-                            } catch {
-                                const { showToast } = await import('../Toast');
-                                showToast(isZh() ? '会话已创建，首条消息发送超时，请在会话内重试' : 'Chat opened, but the first message timed out. Send it again here.', 'error');
-                            }
-                            return true;
-                        }
-                    }
-                }
+            // Cluster-backed accounts with no owned Gemini machine (or non-executive accounts) fall back to cluster Gemini (`agy`).
+            if (clusterOn && !canViewBriefings && await launchClusterGemini(false)) {
+                return true;
             }
             return fallback();
         } catch {

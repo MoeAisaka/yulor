@@ -386,6 +386,10 @@ export class CodexAppServerClient {
         return this.request('account/rateLimits/read', {}, 10_000);
     }
 
+    async refreshAccount(): Promise<unknown> {
+        return this.request('account/read', { refreshToken: true }, 10_000);
+    }
+
     setApprovalHandler(handler: ApprovalHandler): void {
         this.approvalHandler = handler;
     }

@@ -146,11 +146,136 @@ export function sanitizeBriefingDmLinkHint(raw: string | null | undefined): stri
 
 export const BriefingDmLinkHintSchema = z.string().max(96).transform((val) => sanitizeBriefingDmLinkHint(val));
 
+const SafeHttpUrlSchema = z.string().trim().max(512).refine(
+    (u) => /^https?:\/\/[^\s"'<>]+$/i.test(u),
+    '仅支持 http/https 链接',
+);
+
+export const ExecutiveDepthTierSchema = z.object({
+    label: z.string().trim().min(1).max(32),
+    count: z.number().int().min(0).max(1_000_000),
+    percent: z.number().min(0).max(100).optional(),
+    hint: z.string().trim().max(80).optional(),
+    tone: z.enum(['brand', 'success', 'muted']).optional(),
+}).strict();
+
+export const ExecutiveEfficiencyCaseSchema = z.object({
+    id: z.string().trim().min(1).max(48),
+    title: z.string().trim().min(1).max(72),
+    role: z.string().trim().max(40).optional(),
+    before: z.string().trim().min(1).max(160),
+    after: z.string().trim().min(1).max(160),
+    impact: z.string().trim().min(1).max(40),
+}).strict();
+
+export const ExecutiveEfficiencySummarySchema = z.object({
+    headline: z.string().trim().max(96).optional(),
+    coverageRateLabel: z.string().trim().min(1).max(32),
+    activeUsersLabel: z.string().trim().max(48).optional(),
+    hoursSavedWeekly: z.string().trim().min(1).max(36),
+    depthTiers: z.array(ExecutiveDepthTierSchema).max(6).default([]),
+    cases: z.array(ExecutiveEfficiencyCaseSchema).max(6).default([]),
+}).strict();
+
+export const ExecutiveUsageShareSchema = z.object({
+    name: z.string().trim().min(1).max(48),
+    activeUsers: z.number().int().min(0).max(100_000),
+    quotaSharePercent: z.number().min(0).max(100),
+}).strict();
+
+export const ExecutivePoolExpirySchema = z.object({
+    name: z.string().trim().min(1).max(48),
+    expiresAtLabel: z.string().trim().min(1).max(32),
+    status: z.enum(['ok', 'expiring']).optional(),
+}).strict();
+
+export const ExecutiveLeverageSummarySchema = z.object({
+    monthlySubscriptionCostLabel: z.string().trim().min(1).max(48),
+    noPerTokenBillingNote: z.string().trim().max(96).optional(),
+    equivalentApiValueLabel: z.string().trim().min(1).max(48),
+    leverageMultiplierLabel: z.string().trim().min(1).max(32),
+    managerNote: z.string().trim().max(96).optional(),
+    poolExpiries: z.array(ExecutivePoolExpirySchema).max(8).default([]),
+    byDepartment: z.array(ExecutiveUsageShareSchema).max(16).default([]),
+    byRole: z.array(ExecutiveUsageShareSchema).max(16).default([]),
+}).strict();
+
+export const ExecutiveInfraServerSchema = z.object({
+    id: z.string().trim().min(1).max(48),
+    name: z.string().trim().min(1).max(64),
+    role: z.string().trim().min(1).max(64),
+    hostHint: z.string().trim().max(48).optional(),
+    machineId: z.string().trim().max(191).optional(),
+    statusUrl: SafeHttpUrlSchema.optional(),
+    accountsNote: z.string().trim().max(240).optional(),
+    storageNote: z.string().trim().max(240).optional(),
+    backupNote: z.string().trim().max(240).optional(),
+    adminPolicyNote: z.string().trim().max(240).optional(),
+    dbAccessNote: z.string().trim().max(240).optional(),
+    recentActivityNote: z.string().trim().max(240).optional(),
+    fallbackStatus: z.enum(['online', 'degraded', 'offline', 'unknown']).optional(),
+    fallbackCpuPercent: z.number().min(0).max(100).optional(),
+    fallbackRamPercent: z.number().min(0).max(100).optional(),
+    fallbackDiskPercent: z.number().min(0).max(100).optional(),
+    stability24h: z.array(z.enum(['ok', 'warn', 'down', 'unknown'])).max(24).optional(),
+}).strict();
+
+export const ExecutiveInfraProjectSchema = z.object({
+    id: z.string().trim().min(1).max(48),
+    name: z.string().trim().min(1).max(72),
+    serverId: z.string().trim().max(48).optional(),
+    serverName: z.string().trim().max(64).optional(),
+    creator: z.string().trim().min(1).max(48),
+    maintainer: z.string().trim().min(1).max(48),
+    status: z.enum(['online', 'degraded', 'maintenance']).default('online'),
+    repoUrl: SafeHttpUrlSchema.nullable().optional(),
+    repoName: z.string().trim().max(80).optional(),
+    summary: z.string().trim().max(160).optional(),
+    url: SafeHttpUrlSchema.optional(),
+}).strict();
+
+export const ExecutiveInfraLedgerSchema = z.object({
+    dataSovereigntyNote: z.string().trim().max(120).optional(),
+    servers: z.array(ExecutiveInfraServerSchema).max(16).default([]),
+    projects: z.array(ExecutiveInfraProjectSchema).max(40).default([]),
+}).strict();
+
+export const ExecutiveHomeConfigSchema = z.object({
+    defaultPinnedResourceIds: z.array(z.string().trim().regex(SAFE_LINKED_RESOURCE_ID_RE)).max(8).default([]),
+    resourceMaintainerAccountId: z.string().trim().min(1).max(191).nullable().optional(),
+    rotatingPromptBatches: z.array(z.array(z.string().trim().min(1).max(120)).min(1).max(6)).max(6).optional(),
+    efficiencySummary: ExecutiveEfficiencySummarySchema.nullable().optional(),
+    leverageSummary: ExecutiveLeverageSummarySchema.nullable().optional(),
+    infraLedger: ExecutiveInfraLedgerSchema.nullable().optional(),
+}).strict();
+
+export type ExecutiveEfficiencySummary = z.infer<typeof ExecutiveEfficiencySummarySchema>;
+export type ExecutiveLeverageSummary = z.infer<typeof ExecutiveLeverageSummarySchema>;
+export type ExecutiveInfraServer = z.infer<typeof ExecutiveInfraServerSchema>;
+export type ExecutiveInfraProject = z.infer<typeof ExecutiveInfraProjectSchema>;
+export type ExecutiveInfraLedger = z.infer<typeof ExecutiveInfraLedgerSchema>;
+export type ExecutiveHomeConfig = z.infer<typeof ExecutiveHomeConfigSchema>;
+
+export interface ClientExecutiveInfraServer extends ExecutiveInfraServer {
+    liveStatus: 'online' | 'degraded' | 'offline' | 'unknown';
+    cpuPercent: number | null;
+    ramPercent: number | null;
+    diskPercent: number | null;
+    stability24h: Array<'ok' | 'warn' | 'down' | 'unknown'>;
+    telemetrySource: 'live_agent' | 'http_probe' | 'configured' | 'unavailable';
+    checkedAt: number | null;
+}
+
+export interface ClientExecutiveHomeConfig extends Omit<ExecutiveHomeConfig, 'infraLedger'> {
+    infraLedger?: (Omit<ExecutiveInfraLedger, 'servers'> & { servers: ClientExecutiveInfraServer[] }) | null;
+}
+
 const BriefingStoreStateSchema = z.object({
     version: z.literal(1),
     issues: z.array(BriefingIssueSchema).max(BRIEFING_MAX_ISSUES),
     backdrop: BriefingBackdropSchema.nullable().optional(),
     dmLinkHint: z.string().max(BRIEFING_DM_LINK_HINT_MAX_CHARS).nullable().optional(),
+    executiveHome: ExecutiveHomeConfigSchema.nullable().optional(),
 }).strict();
 
 export type BriefingKpi = z.infer<typeof BriefingKpiSchema>;
@@ -385,16 +510,18 @@ export function toClientBriefingIssue(
 
 function buildNextState(
     base: BriefingStoreState,
-    overrides: Partial<Pick<BriefingStoreState, 'issues' | 'backdrop' | 'dmLinkHint'>>,
+    overrides: Partial<Pick<BriefingStoreState, 'issues' | 'backdrop' | 'dmLinkHint' | 'executiveHome'>>,
 ): BriefingStoreState {
     const issues = overrides.issues ?? base.issues;
     const backdrop = 'backdrop' in overrides ? overrides.backdrop : base.backdrop;
     const dmLinkHint = 'dmLinkHint' in overrides ? overrides.dmLinkHint : base.dmLinkHint;
+    const executiveHome = 'executiveHome' in overrides ? overrides.executiveHome : base.executiveHome;
     return {
         version: 1,
         issues,
         ...(backdrop ? { backdrop } : {}),
         ...(dmLinkHint ? { dmLinkHint } : {}),
+        ...(executiveHome ? { executiveHome } : {}),
     };
 }
 
@@ -433,10 +560,15 @@ export const briefingStore = {
         return sanitizeBriefingDmLinkHint(process.env.LMC_BRIEFING_DM_LINK_HINT);
     },
 
+    getExecutiveHome(): ExecutiveHomeConfig | null {
+        return readState(false).executiveHome ?? null;
+    },
+
     setSettings(patch: {
         backdrop?: BriefingBackdrop | null;
         dmLinkHint?: string | null;
-    }): { backdrop: ClientBriefingBackdrop | null; dmLinkHint: string | null } {
+        executiveHome?: ExecutiveHomeConfig | null;
+    }): { backdrop: ClientBriefingBackdrop | null; dmLinkHint: string | null; executiveHome: ExecutiveHomeConfig | null } {
         const state = readState(true);
         const prevFile = state.backdrop?.imageFile ?? null;
         let nextBackdrop: BriefingBackdrop | null | undefined = state.backdrop ?? null;
@@ -451,9 +583,16 @@ export const briefingStore = {
         const nextDmLinkHint = 'dmLinkHint' in patch
             ? sanitizeBriefingDmLinkHint(patch.dmLinkHint)
             : (sanitizeBriefingDmLinkHint(state.dmLinkHint) ?? null);
+        let nextExecutiveHome: ExecutiveHomeConfig | null | undefined = state.executiveHome ?? null;
+        if ('executiveHome' in patch) {
+            nextExecutiveHome = patch.executiveHome === null || patch.executiveHome === undefined
+                ? null
+                : ExecutiveHomeConfigSchema.parse(patch.executiveHome);
+        }
         const nextState = buildNextState(state, {
             backdrop: nextBackdrop,
             dmLinkHint: nextDmLinkHint,
+            executiveHome: nextExecutiveHome,
         });
         writeState(nextState);
         if ('backdrop' in patch && prevFile && prevFile !== nextBackdrop?.imageFile) {
@@ -462,6 +601,7 @@ export const briefingStore = {
         return {
             backdrop: nextBackdrop ? { ...nextBackdrop, imageUrl: briefingAssetUrl(nextBackdrop.imageFile) } : null,
             dmLinkHint: nextDmLinkHint ?? sanitizeBriefingDmLinkHint(process.env.LMC_BRIEFING_DM_LINK_HINT),
+            executiveHome: nextExecutiveHome ?? null,
         };
     },
 

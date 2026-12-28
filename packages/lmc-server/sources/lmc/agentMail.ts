@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { db } from '@/storage/db';
 import { lmcAuth } from './auth';
 import { parseRuntimeScope } from './access/runtimeScope';
+import { isConfidentialSessionTag } from './access/confidentialSession';
 import { AGENT_MAIL_RECEIPT_PROTOCOL } from 'lmc-wire';
 
 /**
@@ -38,9 +39,11 @@ async function agentAccount(request: FastifyRequest): Promise<{ accountId: strin
     return null;
 }
 
-/** Sessions an agent may name: only ones on its own account. */
+/** Sessions an agent may name: only non-confidential ones on its own account. */
 async function ownSession(accountId: string, sessionId: string) {
-    return db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true } });
+    const row = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true, tag: true } });
+    if (!row || isConfidentialSessionTag(row.tag)) return null;
+    return { id: row.id };
 }
 
 export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
@@ -84,11 +87,12 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
             orderBy: { updatedAt: 'desc' },
             take: 200,
         });
-        // Always the caller's own account, and only sessions that still exist.
+        // Always the caller's own account, and only non-confidential sessions that still exist.
         const sessions = new Map((await db.session.findMany({
             where: { accountId: auth.accountId, id: { in: entries.map((entry) => entry.sessionId) } },
-            select: { id: true, active: true, updatedAt: true },
-        })).map((session) => [session.id, { active: session.active === true, updatedAt: session.updatedAt }] as const));
+            select: { id: true, tag: true, active: true, updatedAt: true },
+        })).filter((session) => !isConfidentialSessionTag(session.tag))
+            .map((session) => [session.id, { active: session.active === true, updatedAt: session.updatedAt }] as const));
         // By default only sessions that are still live: a directory full of finished sessions would
         // have agents writing to nobody. `includeInactive=1` adds the ended ones (to look back at
         // earlier work), each marked with `active` so a caller can tell them apart. Reflect the

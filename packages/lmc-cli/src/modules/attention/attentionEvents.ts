@@ -43,7 +43,7 @@ import { postSessionPushEvent } from '@/modules/yulor/pushEvent';
 
 export type AttentionWhat = 'tool_permission' | 'owner_question' | 'desktop_approval' | 'plan_review' | 'interactive_handoff';
 export type AttentionKind = 'permission' | 'question';
-export interface AttentionEvent { kind: AttentionKind; title: string; body: string }
+export interface AttentionEvent { kind: AttentionKind; title: string; body: string; requestId?: string }
 export interface AttentionNotifierOptions {
   title: () => string | undefined;
   send: (event: AttentionEvent) => Promise<unknown>;
@@ -87,7 +87,7 @@ export class AttentionNotifier {
   }
   /** `confirm` is asked when the delay is over: a caller that can see whether the wait is still real
    * (a prompt still on screen) answers there, instead of guessing from unrelated events. */
-  pending(key: string, item: { kind: AttentionKind; what: AttentionWhat; name?: string; confirm?: () => boolean; coalesce?: string }): void {
+  pending(key: string, item: { kind: AttentionKind; what: AttentionWhat; name?: string; requestId?: string; confirm?: () => boolean; coalesce?: string }): void {
     if (this.stopped || this.pendingItems.has(key)) return;
     const timer = this.setTimer(() => {
       if (!this.pendingItems.has(key) || this.stopped) return;
@@ -101,9 +101,12 @@ export class AttentionNotifier {
         this.lastSent.set(item.coalesce, now);
       }
       const safeName = typeof item.name === 'string' && item.name.length <= 60 && /^[A-Za-z0-9 ._-]+$/.test(item.name) ? item.name.trim() : '';
+      const safeRequestId = typeof item.requestId === 'string' && item.requestId.trim().length > 0 && item.requestId.trim().length <= 191
+        ? item.requestId.trim()
+        : undefined;
       const language = this.options.language ?? 'zh';
       const body = `${labels[language][item.what]}${safeName ? `: ${safeName}` : ''}`;
-      try { void Promise.resolve(this.options.send({ kind: item.kind, title: this.options.title()?.trim() || 'Session', body })).catch(() => undefined); } catch {}
+      try { void Promise.resolve(this.options.send({ kind: item.kind, title: this.options.title()?.trim() || 'Session', body, ...(safeRequestId ? { requestId: safeRequestId } : {}) })).catch(() => undefined); } catch {}
     }, this.delay);
     (timer as { unref?: () => void })?.unref?.();
     this.pendingItems.set(key, timer);
@@ -164,7 +167,12 @@ export function createSessionAttentionNotifier(
         await postSessionPushEvent({
           token,
           sessionId: client.sessionId,
-          payload: { kind: event.kind, title: event.title, body: event.body },
+          payload: {
+            kind: event.kind,
+            title: event.title,
+            body: event.body,
+            ...(event.requestId ? { data: { requestId: event.requestId } } : {}),
+          },
           serverUrl: options?.serverUrl,
           timeoutMs: options?.timeoutMs ?? 10_000,
         });

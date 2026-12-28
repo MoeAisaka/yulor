@@ -15,14 +15,15 @@ import { useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import type { BriefingIssue, BriefingQuickAskFocus, SharedKnowledgeItem } from '@/sync/apiBriefings';
+import type { BriefingIssue, SharedKnowledgeItem } from '@/sync/apiBriefings';
 import { t } from '@/text';
-import { composeBriefingAsk, formatIssueNumber, highlightAsk, holdsSection, loungeGreeting, resolveLoungeAskPrompts, shelfIssues, staffAsk, staffOnDuty, withLoungeFacts, type LoungePrompt } from '@/utils/lmc/briefingsViewModel';
+import { composeBriefingAsk, formatIssueNumber, highlightAsk, holdsSection, loungeGreeting, shelfIssues, staffAsk, staffOnDuty } from '@/utils/lmc/briefingsViewModel';
 import { openSessionDrawer } from '../sessionDrawerStore';
 import { BriefingPublisherDialog } from './BriefingPublisherDialog';
 import { loadBriefings, useBriefings } from './briefingsStore';
 import { ExecutiveDeck, ExecutiveSpotlight, deckHasReports } from '../resourceHub/native/ExecutiveDeck';
 import { useNativeHubStore } from '@/sync/apiNativeHub';
+import { useSharedCluster } from '@/sync/storage';
 import { ExecutiveIntelPanel } from './ExecutiveIntelPanel';
 import { LoungeBackdrop } from './LoungeBackdrop';
 import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
@@ -35,9 +36,15 @@ import { LOUNGE_MASTHEAD_HEIGHT, isWeb, isZh, serif, useLoungePalette, useLounge
 import { useDesktopPane } from '../desktopShell';
 import { useLoungeExit } from './ExecutiveLoungeExit';
 import { LoungeQuickAskOverlay } from './LoungeQuickAskOverlay';
-import { useBriefingQuickAskWarm, useExecutiveAsk } from './useExecutiveAsk';
+import { resolveConfidentialClusterCandidate, useBriefingQuickAskWarm, useExecutiveAsk } from './useExecutiveAsk';
 import { LibraryTabs, type LibraryTab } from './LibraryTabs';
 import { smoothScroll, usePaneMotion } from '@/hooks/usePaneMotion';
+import { ExecutiveInsightsBand } from './ExecutiveInsightsBand';
+import {
+    getOptimizationShortcut,
+    resolveExecutivePromptBatches,
+    selectExecutivePromptBatch,
+} from './executiveHomePrompts';
 
 type SectionKey = 'focus' | 'library';
 const LIBRARY_ORDER: readonly LibraryTab[] = ['shelf', 'reports', 'knowledge', 'team'];
@@ -46,10 +53,6 @@ const TAB_PADDING = 14;
 const COLUMN_GAP = 64;
 /** Longer than the browser takes to scroll the page from one end to the other. */
 const TRAVEL_MS = 900;
-
-const PROMPT_FOCUS: Record<LoungePrompt['kind'], BriefingQuickAskFocus> = {
-    printed: 'issue', issue: 'issue', pending: 'pending', knowledge: 'knowledge', staff: 'staff', week: 'general', followUp: 'general', risks: 'general', meeting: 'general',
-};
 
 const openPublisher = () => Modal.show({ component: BriefingPublisherDialog, props: {}, blurBackdrop: true });
 
@@ -68,6 +71,8 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     useBriefingQuickAskWarm(overview !== null);
     const exit = useLoungeExit();
     const [aboutIssue, setAboutIssue] = React.useState(false);
+    const [promptBatchIndex, setPromptBatchIndex] = React.useState(0);
+    const [showSecurityNote, setShowSecurityNote] = React.useState(false);
     const [section, setSection] = React.useState<SectionKey>('focus');
     const [chosen, setChosen] = React.useState<LibraryTab | null>(null);
     const scrollRef = React.useRef<ScrollView | null>(null);
@@ -93,7 +98,15 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const width = Math.min(1200, windowWidth - (windowWidth >= 700 ? 96 : 40));
     const gap = windowWidth >= 700 ? 72 : 52;
     const liveDeck = useNativeHubStore((state) => state.deck);
+    const sharedCluster = useSharedCluster();
     const deck = overview?.resourceDeck?.enabled ? (liveDeck ?? overview.resourceDeck) : null;
+    const promptBatches = React.useMemo(() => resolveExecutivePromptBatches(overview?.executiveHome, zh), [overview?.executiveHome, zh]);
+    const dailyPrompts = React.useMemo(() => selectExecutivePromptBatch(promptBatches, promptBatchIndex), [promptBatches, promptBatchIndex]);
+    const optimizeShortcut = React.useMemo(() => getOptimizationShortcut(zh), [zh]);
+    const hasConfidentialCluster = React.useMemo(
+        () => resolveConfidentialClusterCandidate({ sharedCluster, account, mode: 'floating' }) !== null,
+        [account, sharedCluster],
+    );
 
     const sections = [
         { key: 'focus' as const, label: t('lmc.lounge.focus') },
@@ -174,23 +187,13 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const split = wide && deck !== null;
     const column = split ? Math.floor((width - COLUMN_GAP) / 2) : width;
     const asked = (question: string, about?: string, issue: BriefingIssue | null = latest) => composeBriefingAsk(question, issue, zh, about, knowledge !== null);
-    const waiting = deck?.pendingReview ?? [];
-    const prompts = resolveLoungeAskPrompts({
-        latest, pendingReviewCount: waiting.length, hasSharedKnowledge: knowledge !== null && knowledge.totalCount > 0, hasDigitalStaff: live.length > 0 || printedStaff !== null,
-        words: {
-            pending: t('lmc.lounge.promptPending', { count: waiting.length }), issue: t('lmc.lounge.promptIssue'), knowledge: t('lmc.lounge.promptKnowledge'), staff: t('lmc.lounge.promptStaff'),
-            week: t('lmc.lounge.promptWeek'), followUp: t('lmc.lounge.promptFollowUp'), risks: t('lmc.lounge.promptRisks'), meeting: t('lmc.lounge.promptMeeting'),
-        },
-    });
-    const promptQuestion = ({ kind, text }: LoungePrompt): string => {
-        if (kind === 'pending') return withLoungeFacts(text, zh ? '参考：资源中心里待过目的资料' : 'Context: waiting for review in the resource center', waiting.map((item) => `${zh ? `《${item.name}》` : `"${item.name}"`} ${item.project}${item.conclusion ? `${zh ? '：' : ': '}${item.conclusion}` : ''}`));
-        if (kind === 'knowledge') return withLoungeFacts(text, zh ? '参考：团队共享知识（nmem）近期条目，如能检索请一并查阅' : 'Context: recent entries in the team\'s shared knowledge (nmem); search it if you can', (knowledge?.featured ?? []).map((item) => `${item.title}${item.summary ? `${zh ? '：' : ': '}${item.summary}` : ''}`));
-        if (kind === 'staff') return withLoungeFacts(text, zh ? '参考：在岗数字员工' : 'Context: digital staff on duty', [
-            ...live.map((item) => `${item.name}（${item.role}）${item.lastSummary ?? item.duty}`),
-            ...(printedStaff ?? []).map((item) => `${item.name}（${item.role}）${item.duty}`),
-        ]);
-        return asked(text);
-    };
+    const hasInsights = Boolean(
+        overview?.executiveHome && (
+            overview.executiveHome.efficiencySummary
+            || overview.executiveHome.leverageSummary
+            || (overview.executiveHome.infraLedger && (overview.executiveHome.infraLedger.servers.length > 0 || overview.executiveHome.infraLedger.projects.length > 0))
+        ),
+    );
     const impactWidth = wide && latest?.highlights.length && latest.adoption ? Math.floor((width - 64) * 0.66) : width;
 
     const team = (
@@ -259,24 +262,70 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
             </View>
             <ScrollView ref={attachScroll} testID="lounge-scroll" onScroll={onScroll} scrollEventThrottle={64} keyboardShouldPersistTaps="handled" style={{ flex: 1 }}
                 contentContainerStyle={{ width, alignSelf: 'center', paddingTop: wide ? 36 : 26, paddingBottom: insets.bottom + 96, gap }}>
-                <View style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'flex-start' : 'stretch', gap: wide ? 64 : 20 }}>
-                    <View {...webData({ lmcLoungeEnter: '0' })} style={{ width: wide ? Math.round(width * 0.34) : undefined, gap: 6 }}>
-                        <Text testID="lounge-greeting" style={{ fontSize: wide ? 32 : 28, lineHeight: wide ? 44 : 38, color: c.ink, ...serif }}>{loungeGreeting(new Date().getHours(), zh)}{name ? (zh ? `，${name}` : `, ${name}`) : ''}</Text>
-                        <Text style={{ fontSize: 15, lineHeight: 24, color: c.sub }}>{status ? (zh ? `${status}，想了解什么直接问。` : `${status}. Ask anything.`) : (zh ? '想了解什么，直接问就好。' : 'Ask anything.')}</Text>
+                <View style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'flex-start' : 'stretch', gap: wide ? 56 : 20 }}>
+                    <View {...webData({ lmcLoungeEnter: '0' })} style={{ width: wide ? Math.round(width * 0.35) : undefined, gap: 8 }}>
+                        <Text testID="lounge-greeting" style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>
+                            {loungeGreeting(new Date().getHours(), zh)}{name ? (zh ? `，${name}` : `, ${name}`) : ''}{status ? ` · ${status}` : ''}
+                        </Text>
+                        <Text testID="lounge-headline" style={{ fontSize: wide ? 30 : 25, lineHeight: wide ? 42 : 35, color: c.ink, ...serif }}>
+                            {zh ? '想了解团队和业务，直接问就行' : 'Ask directly about team & business'}
+                        </Text>
+                        <Text style={{ fontSize: 14, lineHeight: 22, color: c.sub }}>
+                            {zh ? '已连通全员 AI 上下文、已产出报告、业务数据与公司内网节点，聚合参谋口径保护团队试错草稿。' : 'Connected to team reports, shared knowledge, business metrics, and company intranet nodes.'}
+                        </Text>
                     </View>
-                    <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 14 }}>
+                    <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 12 }}>
                         <View {...webData({ lmcLoungeEnter: '1' })}><AskCapsule ref={askRef} testID="lounge-ask" busy={pending === 'hero'} scope={aboutIssue && number ? number : null} onClearScope={() => setAboutIssue(false)}
-                            placeholder={wide ? (zh ? '问一个问题，或交代一件事' : 'Ask a question or hand over a task') : (zh ? '问一个问题' : 'Ask a question')}
+                            placeholder={wide ? (zh ? '问团队进展、业务数据、经营风险，或直接提操作台优化想法…' : 'Ask about team progress, business data, risks, or request console tweaks…') : (zh ? '问团队进展、业务数据或提优化想法…' : 'Ask about team, business, or improvements…')}
                             onAsk={(question) => ask(asked(question, undefined, aboutIssue ? latest : null), 'hero', { displayQuestion: question, ...(aboutIssue && latest ? { issueId: latest.id, focusKind: 'issue' } : { focusKind: 'general' }) })} /></View>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 4 }}>
+                            {hasConfidentialCluster ? (
+                                <Pressable testID="lounge-confidential-badge" accessibilityRole="button" onPress={() => setShowSecurityNote((v) => !v)}
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, borderRadius: 10 }}>
+                                    <Ionicons name="lock-closed-outline" size={13} color={c.live} />
+                                    <Text style={{ flexShrink: 1, fontSize: 12, lineHeight: 18, color: c.mute }}>
+                                        {zh ? '专属会话采用特殊加密与权限隔离，对话内容任何员工均不可见' : 'Confidential session encrypted & strictly isolated — invisible to all employees'}
+                                    </Text>
+                                </Pressable>
+                            ) : <View />}
+                            {promptBatches.length > 1 ? (
+                                <Pressable testID="lounge-prompts-rotate" accessibilityRole="button" onPress={() => setPromptBatchIndex((i) => (i + 1) % promptBatches.length)}
+                                    style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12, opacity: pressed ? 0.65 : 1 })}>
+                                    <Ionicons name="refresh-outline" size={13} color={c.sub} />
+                                    <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{zh ? '换一批' : 'More ideas'}</Text>
+                                </Pressable>
+                            ) : null}
+                        </View>
+                        {hasConfidentialCluster && showSecurityNote ? (
+                            <View testID="lounge-confidential-details" style={{ paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: c.soft, borderWidth: 1, borderColor: c.line, gap: 4 }}>
+                                <Text style={{ fontSize: 12, lineHeight: 19, color: c.sub }}>
+                                    {zh
+                                        ? '• 独立会话密钥（AES-256-GCM）加密落盘，数据库直接查询仅见密文，不向管理员或宿主机自动授信。\n• 服务端硬拦截跨账号/管理员读取、共享、转移与检索，同时排除出团队复盘、共享记忆与知识蒸馏。\n• 宿主机运行退场后自动清理本地临时转录文件，日志严禁记录明文内容。'
+                                        : '• Encrypted at rest with a per-session AES-256-GCM DEK sealed exclusively to your account (no admin/host grants).\n• Server-enforced block against sharing, cross-account reads, team recaps, and shared-knowledge distillation.\n• Local provider transcripts on compute hosts are scrubbed on exit and omitted from logs.'}
+                                </Text>
+                            </View>
+                        ) : null}
                         <View testID="lounge-prompts" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                            {prompts.map((prompt, index) => (
-                                <Pressable key={prompt.text} testID={`lounge-prompt-${index}`} {...webData({ lmcLoungeChip: 'true', lmcLoungeEnter: String(2 + Math.min(index, 3)) })} accessibilityRole="button" disabled={pending !== null} onPress={() => void ask(promptQuestion(prompt), `prompt-${index}`, { displayQuestion: prompt.text, issueId: latest?.id, focusKind: PROMPT_FOCUS[prompt.kind] })}
+                            {dailyPrompts.map((promptText, index) => (
+                                <Pressable key={`${promptBatchIndex}-${index}`} testID={`lounge-prompt-${index}`} {...webData({ lmcLoungeChip: 'true', lmcLoungeEnter: String(2 + Math.min(index, 3)) })} accessibilityRole="button" disabled={pending !== null}
+                                    onPress={() => void ask(asked(promptText), `prompt-${index}`, { displayQuestion: promptText, issueId: latest?.id, focusKind: 'general' })}
                                     style={({ pressed }) => ({ maxWidth: '100%', minHeight: 36, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: c.line, opacity: pressed || (pending !== null && pending !== `prompt-${index}`) ? 0.6 : 1 })}>
                                     <BusySlot busy={pending === `prompt-${index}`} color={c.ink} style={{ flexShrink: 1, minWidth: 0 }}>
-                                        <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 20, color: c.ink }}>{prompt.text}</Text>
+                                        <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 20, color: c.ink }}>{promptText}</Text>
                                     </BusySlot>
                                 </Pressable>
                             ))}
+                            <Pressable testID="lounge-prompt-optimize" {...webData({ lmcLoungeChip: 'true' })} accessibilityRole="button" disabled={pending !== null}
+                                onPress={() => void ask(optimizeShortcut.promptText, 'prompt-optimize', { displayQuestion: optimizeShortcut.displayQuestion, focusKind: 'optimize' })}
+                                style={({ pressed }) => ({ maxWidth: '100%', minHeight: 36, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: c.accent, backgroundColor: c.soft, opacity: pressed || (pending !== null && pending !== 'prompt-optimize') ? 0.6 : 1 })}>
+                                <BusySlot busy={pending === 'prompt-optimize'} color={c.accent} style={{ flexShrink: 1, minWidth: 0 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                        <Ionicons name="sparkles-outline" size={14} color={c.accent} />
+                                        <Text style={{ fontSize: 13, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{optimizeShortcut.label}</Text>
+                                        <Text style={{ fontSize: 11, lineHeight: 16, color: c.accent }}>{optimizeShortcut.etaBadge}</Text>
+                                    </View>
+                                </BusySlot>
+                            </Pressable>
                         </View>
                     </View>
                 </View>
@@ -296,6 +345,14 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     </View>
                     {deck ? <View style={{ width: column }}><ExecutiveSpotlight deck={deck} width={column} ask={ask} /></View> : null}
                 </View>
+
+                {hasInsights && overview.executiveHome ? (
+                    <ExecutiveInsightsBand
+                        config={overview.executiveHome}
+                        width={width}
+                        onAsk={(question, key) => void ask(asked(question), key, { displayQuestion: question, focusKind: 'general' })}
+                    />
+                ) : null}
 
                 <View {...anchor('library')} testID="lounge-library" style={{ gap: 36 }}>
                     <ExecutiveIntelPanel width={width} ask={ask} pending={pending} />

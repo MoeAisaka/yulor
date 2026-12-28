@@ -205,7 +205,11 @@ export function formatSameFolderPeerDeltaNotice(newSameFolderPeers: readonly Col
 }
 
 export function isMetadataPeerIsolated(metadata: Metadata | null | undefined): boolean {
-    return metadata?.peerCollaborationIsolated === true || metadata?.peerCollaborationLocked === true;
+    if (metadata?.peerCollaborationIsolated === true || metadata?.peerCollaborationLocked === true) return true;
+    const conf = (metadata as Record<string, unknown> | null | undefined)?.confidential;
+    if (conf === true) return true;
+    if (conf && typeof conf === 'object' && !Array.isArray(conf) && (conf as Record<string, unknown>).mode === 'executive') return true;
+    return false;
 }
 
 function isAwarenessEligible(opts: PeerAwarenessTurnOptions): boolean {

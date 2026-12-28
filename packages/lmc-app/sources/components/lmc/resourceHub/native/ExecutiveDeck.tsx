@@ -10,7 +10,8 @@ import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { LoungeButton, SectionHeading } from '../../briefings/loungeControls';
 import { CardGlow } from '../../briefings/LoungeSections';
-import { serif, useLoungePalette, webData } from '../../briefings/loungeTheme';
+import { isZh, serif, useLoungePalette, webData } from '../../briefings/loungeTheme';
+import { selectExecutiveSpotlightResources } from '../../briefings/executiveHomePrompts';
 import type { ExecutiveAsk } from '../../briefings/useExecutiveAsk';
 import { showToast } from '../../Toast';
 import { hubActionFailure, toggleDeskPin, useHubAsk } from './hubActions';
@@ -19,7 +20,7 @@ import { rectOf, type HubRect } from './hubMotion';
 import { HubReader } from './HubReader';
 
 const SHOWN = 4;
-const SPOTLIGHT_ROWS = 2;
+const SPOTLIGHT_ROWS = 3;
 const OTHERS = 8;
 
 /** One reader for whichever list an entry was opened from. */
@@ -29,7 +30,7 @@ function useDeck(given: ExecutiveResourceDeck, ask: ExecutiveAsk['ask']) {
     const [reading, setReading] = React.useState<{ id: string; from: HubRect | null; list: string[]; follow?: boolean } | null>(null);
     const { busy: asking, askAbout } = useHubAsk(ask);
     const waiting = deck.pendingReview;
-    const known = [...waiting, ...deck.pinnedDashboards, ...deck.globalPinned, ...deck.recentHighlights];
+    const known = [...(deck.frequentResources ?? []), ...(deck.defaultCoreResources ?? []), ...waiting, ...deck.pinnedDashboards, ...deck.globalPinned, ...deck.recentHighlights];
     const find = (id: string) => known.find((item) => item.id === id) ?? null;
     // Archived from the reader, it leaves the lists at once; the reader closes with it.
     const open = reading ? find(reading.id) : null;
@@ -49,7 +50,7 @@ export function otherReports(deck: Pick<ExecutiveResourceDeck, 'pendingReview' |
 }
 
 /** Whether there is any report to show at all. */
-export const deckHasReports = (deck: ExecutiveResourceDeck): boolean => deck.pendingReview.length + deck.pinnedDashboards.length + deck.globalPinned.length + deck.recentHighlights.length > 0;
+export const deckHasReports = (deck: ExecutiveResourceDeck): boolean => (deck.frequentResources?.length ?? 0) + (deck.defaultCoreResources?.length ?? 0) + deck.pendingReview.length + deck.pinnedDashboards.length + deck.globalPinned.length + deck.recentHighlights.length > 0;
 
 function UnreadAndLibrary({ unread, testID }: { unread: number; testID: string }) {
     const c = useLoungePalette();
@@ -84,10 +85,16 @@ export const ExecutiveSpotlight = React.memo(function ExecutiveSpotlight({ deck:
         document.addEventListener('visibilitychange', onVisible);
         return () => document.removeEventListener('visibilitychange', onVisible);
     }, [focused]);
-    const list = [...waiting, ...others, ...deck.pinnedDashboards];
+    const { items: list, defaultCoreIds } = React.useMemo(() => selectExecutiveSpotlightResources(deck), [deck]);
     const [lead, ...rest] = list;
     const frame = React.useRef<View>(null);
     const roomy = width >= 460;
+    const zh = isZh();
+    const badgeLabel = (item: HubResource): string | null => {
+        if ((item.myOpenCount ?? 0) > 0) return zh ? `常用 · ${item.myOpenCount} 次` : `Used · ${item.myOpenCount}x`;
+        if (defaultCoreIds.has(item.id)) return zh ? '核心入口' : 'Core';
+        return null;
+    };
     return (
         <View testID="executive-spotlight" style={{ gap: 22 }}>
             <SectionHeading small title={t('lmc.hub.title')} aside={<UnreadAndLibrary unread={deck.unreadSubmittedCount} testID="spotlight" />} />
@@ -101,7 +108,7 @@ export const ExecutiveSpotlight = React.memo(function ExecutiveSpotlight({ deck:
                             </View>
                         </Pressable>
                         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                            <Kicker item={lead} />
+                            <Kicker item={lead} tag={badgeLabel(lead)} />
                             <Pressable testID={`spotlight-read-${lead.id}`} accessibilityRole="button" onPress={() => read(lead, list, rectOf(frame.current))} style={{ borderRadius: 8 }}>
                                 <Text accessibilityRole="header" numberOfLines={2} style={{ fontSize: roomy ? 21 : 18, lineHeight: roomy ? 31 : 27, color: c.ink, ...serif }}>{lead.name}</Text>
                             </Pressable>
@@ -117,7 +124,7 @@ export const ExecutiveSpotlight = React.memo(function ExecutiveSpotlight({ deck:
                         <View key={item.id} {...webData({ lmcLoungeEnter: String(6 + index) })} style={{ borderTopWidth: 1, borderTopColor: c.line, paddingVertical: 4 }}>
                             <Pressable testID={`spotlight-item-${item.id}`} accessibilityRole="button" accessibilityLabel={item.name} onPress={() => read(item, list)} style={{ borderRadius: 12, marginHorizontal: -10, paddingHorizontal: 10, paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                                    <Kicker item={item} />
+                                    <Kicker item={item} tag={badgeLabel(item)} />
                                     <Text numberOfLines={1} style={{ fontSize: 16, lineHeight: 25, color: c.ink, ...serif }}>{item.name}</Text>
                                 </View>
                                 <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute, fontVariant: ['tabular-nums'] }}>{formatRelativeShort(item.submittedToExecutiveAt ?? item.updatedAt, Date.now())}</Text>
@@ -214,12 +221,17 @@ export const ExecutiveDeck = React.memo(function ExecutiveDeck({ deck: given, wi
 
 const byline = (item: HubResource) => `${item.submittedToExecutiveByName ?? item.createdByName} · ${formatRelativeShort(item.submittedToExecutiveAt ?? item.updatedAt, Date.now())}`;
 
-function Kicker({ item }: { item: HubResource }) {
+function Kicker({ item, tag }: { item: HubResource; tag?: string | null }) {
     const c = useLoungePalette();
     return (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             {item.readByMe ? null : <View testID={`deck-new-${item.id}`} accessibilityLabel={t('lmc.hub.unread')} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: c.brand }} />}
             <Text numberOfLines={1} style={{ flex: 1, fontSize: 12, lineHeight: 18, color: c.mute }}>{item.project} · {item.type}</Text>
+            {tag ? (
+                <View style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: 9, backgroundColor: c.soft }}>
+                    <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: c.sub, fontVariant: ['tabular-nums'] }}>{tag}</Text>
+                </View>
+            ) : null}
         </View>
     );
 }

@@ -23,6 +23,7 @@ import { startSessionRoutineRunner } from '@/daemon/routineRunner';
 import { isRoutinePendingInQueue } from '@/modules/yulor/routines';
 import { isSpecialistSessionEnv, SPECIALIST_EXCLUDED_TOOL_NAMES } from '@/modules/yulor/specialistRuntime';
 import { isMetadataPeerIsolated } from '@/daemon/peerSessionAwareness';
+import { isConfidentialSessionMetadata } from '@/modules/security/confidentialCleanup';
 import { startSessionMissionLoop } from '@/daemon/missionLoop';
 import { formatConcurrencyLimitError, isCanonicalSharedPermissionMode } from '@/daemon/concurrencyLimits';
 import type { TaskMeter } from '@/modules/orchestration/meter';
@@ -174,6 +175,31 @@ export const QUICK_ASK_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set<string>
     'change_title',
     'executive_intel_search',
     'resource_hub_sync',
+    'manage_feedback',
+]);
+
+/**
+ * Tools structurally excluded from executive confidential sessions so confidential content
+ * never spills into peer sessions, team liaison channels, workers, SSH hosts, or missions.
+ */
+export const CONFIDENTIAL_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+    'team_liaison',
+    'send_to_session',
+    'read_session_transcript',
+    'list_sessions',
+    'search_sessions',
+    'get_workspace_recap',
+    'get_reflect_recap',
+    'manage_lan_ssh',
+    'lan_companion',
+    'manage_missions',
+    'spawn_worker',
+    'assign_task',
+    'await_report',
+    'review_report',
+    'configure_worker',
+    'propose_autopilot',
+    'submit_handoff',
 ]);
 
 function isQuickAskMetadata(metadata: unknown): boolean {
@@ -213,6 +239,7 @@ export function createMcpServer(
         directSqlAuditLog?: DirectSqlAuditLog;
         isGroupBot?: boolean;
         isQuickAsk?: boolean;
+        isConfidential?: boolean;
         isSpecialistSession?: boolean;
         missionPort?: MissionToolPort | null;
         inspectTargetIsolation?: (targetSessionId: string) => Promise<'isolated' | 'allowed' | 'error'>;
@@ -224,10 +251,12 @@ export function createMcpServer(
     });
     const groupBot = actorOptions?.isGroupBot === true;
     const quickAsk = actorOptions?.isQuickAsk === true;
+    const confidential = actorOptions?.isConfidential === true;
     const specialistSession = actorOptions?.isSpecialistSession === true;
     const offered = (name: string): boolean => {
         if (groupBot && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
         if (quickAsk && !QUICK_ASK_ALLOWED_TOOL_NAMES.has(name)) return false;
+        if (confidential && CONFIDENTIAL_EXCLUDED_TOOL_NAMES.has(name)) return false;
         if (specialistSession && SPECIALIST_EXCLUDED_TOOL_NAMES.has(name)) return false;
         return true;
     };
@@ -680,9 +709,11 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
     // Neither a group-bot session, a Quick Ask session, nor a Digital Specialist session ever gets admin governance tools.
     const isQuickAsk = host?.isQuickAsk === true
         || (typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' && isQuickAskMetadata(client.getMetadata()));
+    const isConfidential = typeof (client as Partial<ApiSessionClient>).getMetadata === 'function'
+        && isConfidentialSessionMetadata(client.getMetadata());
     const isSpecialistSession = isSpecialistSessionEnv()
         || Boolean(typeof (client as Partial<ApiSessionClient>).getMetadata === 'function' && client.getMetadata()?.specialist?.specialistId);
-    const includeAdminTools = actorRole === 'admin' && host?.isGroupBot !== true && !isQuickAsk && !isSpecialistSession;
+    const includeAdminTools = actorRole === 'admin' && host?.isGroupBot !== true && !isQuickAsk && !isConfidential && !isSpecialistSession;
 
     const handler = async (title: string) => {
         logger.debug('[happyMCP] Changing title to:', title);
@@ -938,7 +969,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             return true;
         }
         : undefined;
-    const stopSessionRoutines = isSharedRuntime && sessionAuthToken && deliverSelfRoutine && !isQuickAsk && process.env.VITEST !== 'true'
+    const stopSessionRoutines = isSharedRuntime && sessionAuthToken && deliverSelfRoutine && !isQuickAsk && !isConfidential && process.env.VITEST !== 'true'
         ? startSessionRoutineRunner({
             token: sessionAuthToken,
             sessionId: client.sessionId,
@@ -952,7 +983,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             mail,
         })
         : null;
-    const sessionMissionLoop = isSharedRuntime && sessionAuthToken && deliverSelfMission && host?.isGroupBot !== true && !isQuickAsk && !isLegacyOverrideMember && host?.machineId && process.env.VITEST !== 'true'
+    const sessionMissionLoop = isSharedRuntime && sessionAuthToken && deliverSelfMission && host?.isGroupBot !== true && !isQuickAsk && !isConfidential && !isLegacyOverrideMember && host?.machineId && process.env.VITEST !== 'true'
         ? startSessionMissionLoop({
             token: sessionAuthToken,
             machineId: host.machineId,
@@ -1031,6 +1062,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 directSqlAuditLog,
                 isGroupBot: host?.isGroupBot === true,
                 isQuickAsk,
+                isConfidential,
                 isSpecialistSession,
                 inspectTargetIsolation: (other) => typeof (client as Partial<ApiSessionClient>).inspectPeerIsolation === 'function'
                     ? client.inspectPeerIsolation(other)
@@ -1101,6 +1133,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         toolNames: HAPPY_MCP_TOOL_NAMES.filter(name => {
             if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
             if (isQuickAsk && !QUICK_ASK_ALLOWED_TOOL_NAMES.has(name)) return false;
+            if (isConfidential && CONFIDENTIAL_EXCLUDED_TOOL_NAMES.has(name)) return false;
             if (isSpecialistSession && SPECIALIST_EXCLUDED_TOOL_NAMES.has(name)) return false;
             if (name === 'propose_autopilot' && isLegacyOverrideMember) return false;
             if (name === 'submit_handoff') return !!handoff;

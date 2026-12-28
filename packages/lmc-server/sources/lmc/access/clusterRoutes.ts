@@ -89,6 +89,7 @@ const ClusterRunBodySchema = z.object({
     effortLevel: z.string().max(64).optional(),
     permissionMode: z.string().max(64).optional(),
     fastMode: z.boolean().optional(),
+    confidential: z.boolean().optional(),
     hubSessionId: z.string().regex(/^[\w-]{1,191}$/).optional(),
     preferredMachineId: z.string().regex(/^[\w-]{1,191}$/).optional(),
     requiredTags: ClusterMachineTagsSchema.optional(),
@@ -959,6 +960,9 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             const sessionRole: PolicySessionRole = (actor.kind === 'session' && Boolean(body.hubSessionId))
                 ? 'worker'
                 : 'interactive';
+            if (body.confidential === true && actor.role !== 'admin' && !memberPolicyStore.getExecutiveBriefing(actor.userId)) {
+                throw new AccessError(403, 'confidential_forbidden', '仅高管阅览室账号或管理员可创建高管机密专属会话');
+            }
             return createClusterRun({
                 actor: { userId: actor.userId, role: actor.role as AccountRole },
                 sessionRole,

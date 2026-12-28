@@ -62,6 +62,7 @@ export interface HubResource {
     likeCount: number;
     readByMe: boolean;
     lastReadAt: number | null;
+    myOpenCount?: number;
     viewCount: number;
     revisionCount?: number;
     topicIds: string[];
@@ -141,6 +142,8 @@ export interface ExecutiveResourceDeck {
     pinnedDashboards: HubResource[];
     globalPinned: HubResource[];
     recentHighlights: HubResource[];
+    frequentResources?: HubResource[];
+    defaultCoreResources?: HubResource[];
     unreadSubmittedCount: number;
     totalVisibleCount: number;
 }
@@ -433,8 +436,13 @@ export const setHubLike = async (id: string, likedByMe: boolean) => {
 };
 /** Called when someone really opens it, which is what a read receipt says. */
 export const recordHubView = async (id: string) => {
-    const answer = await optimistic(id, (item) => ({ ...item, readByMe: true }), () => hubRequest<{ lastReadAt: number; viewCount: number }>(`/views/${at(id)}`, { method: 'POST' }));
-    patchHubResource(id, (item) => ({ ...item, lastReadAt: answer.lastReadAt, viewCount: answer.viewCount }));
+    const answer = await optimistic(id, (item) => ({ ...item, readByMe: true, myOpenCount: (item.myOpenCount ?? 0) + 1 }), () => hubRequest<{ lastReadAt: number; openCount?: number; viewCount: number }>(`/views/${at(id)}`, { method: 'POST' }));
+    patchHubResource(id, (item) => ({
+        ...item,
+        lastReadAt: answer.lastReadAt,
+        viewCount: answer.viewCount,
+        ...(typeof answer.openCount === 'number' ? { myOpenCount: answer.openCount } : {}),
+    }));
 };
 export const setExecutivePin = async (id: string, executivePinned: boolean) => {
     await optimistic(id, (item) => ({ ...item, executivePinned }), () => hubRequest(`/executive/pins/${at(id)}`, { method: executivePinned ? 'PUT' : 'DELETE' }));

@@ -1113,6 +1113,16 @@ export interface MarketplaceRuntimeBundle {
      * (mirrors `groupSafeSharedMemorySpace`, double-locked by host policy).
      */
     quickAskSharedMemorySpace?: string;
+    /**
+     * Present (and true) only on the bundle of an executive confidential session: disables writable
+     * personal memory and signals the host CLI to scrub local provider transcripts on session exit.
+     */
+    confidentialOnly?: true;
+    /**
+     * Server-attested read-only shared memory space a confidential session may query without
+     * ever writing back to any shared or personal memory store.
+     */
+    confidentialSharedMemorySpace?: string;
     summary: {
         revision: number;
         mcpCount: number;

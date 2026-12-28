@@ -1,5 +1,6 @@
 import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { readableSession } from '@/lmc/access/sessions';
+import { isConfidentialSessionTag } from '@/lmc/access/confidentialSession';
 import { authorizeDeviceRun } from '@/lmc/access/deviceRuns';
 import { getMessageRouteDrainHandler } from '@/lmc/access/sessionDrainGrace';
 import { accessTransaction } from '@/lmc/access/transaction';
@@ -94,6 +95,13 @@ export function v3SessionRoutes(app: Fastify) {
             return reply.code(404).send({ error: 'Session not found' });
         }
 
+        if (isConfidentialSessionTag(session.tag) && request.authKind !== 'web') {
+            const callerSessionId = (request as { runtimeScope?: { sessionId?: string } }).runtimeScope?.sessionId;
+            if (request.authKind !== 'session' || callerSessionId !== sessionId) {
+                return reply.code(403).send({ error: '机密专属会话仅限本人网页端或本会话访问', code: 'confidential_transcript_isolated' });
+            }
+        }
+
         // Backward direction is opt-in via `before_seq`; everything else (no
         // params, or explicit `after_seq`) keeps the legacy forward semantics.
         const isBackward = before_seq !== undefined;
@@ -179,11 +187,18 @@ export function v3SessionRoutes(app: Fastify) {
                 id: sessionId,
                 accountId: userId
             },
-            select: { id: true, metadata: true, dataEncryptionKey: true }
+            select: { id: true, tag: true, metadata: true, dataEncryptionKey: true }
         });
 
         if (!session) {
             return reply.code(404).send({ error: 'Session not found' });
+        }
+
+        if (isConfidentialSessionTag(session.tag) && request.authKind !== 'web') {
+            const callerSessionId = (request as { runtimeScope?: { sessionId?: string } }).runtimeScope?.sessionId;
+            if (request.authKind !== 'session' || callerSessionId !== sessionId) {
+                return reply.code(403).send({ error: '机密专属会话仅限本人网页端或本会话访问', code: 'confidential_transcript_isolated' });
+            }
         }
 
         const firstMessageByLocalId = new Map<string, { localId: string; content: string }>();

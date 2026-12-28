@@ -21,7 +21,7 @@ import {
     type EffectiveMemberPolicy,
 } from "@/lmc/access/memberPolicies";
 import { resolveSharedRuntimeLaunchModes } from "@/lmc/access/launchModes";
-import { botScopeFromSessionMetadata, quickAskScopeFromSessionMetadata } from "@/lmc/access/runtimeScope";
+import { botScopeFromSessionMetadata, confidentialScopeFromSessionMetadata, quickAskScopeFromSessionMetadata } from "@/lmc/access/runtimeScope";
 import { notifySessionAgentStateUpdated } from "@/lmc/access/dingtalk/approvalCards";
 import { clearActiveBotTurnChannel } from "@/lmc/access/dingtalk/botTurnAttribution";
 
@@ -61,6 +61,22 @@ export function assertBotScopeNotMutated(input: {
     storedMeta: Record<string, unknown> | null;
     nextMeta: Record<string, unknown>;
 }): void {
+    const storedConfidential = confidentialScopeFromSessionMetadata(input.storedMeta);
+    const nextConfidential = confidentialScopeFromSessionMetadata(input.nextMeta);
+    if (storedConfidential && !nextConfidential) {
+        throw new AccessError(
+            403,
+            'confidential_scope_immutable',
+            '机密专属会话隔离标记不可通过元数据更新移除或修改',
+        );
+    }
+    if (!storedConfidential && nextConfidential) {
+        throw new AccessError(
+            403,
+            'confidential_scope_immutable',
+            '普通会话不可通过元数据更新事后伪造机密隔离标记',
+        );
+    }
     const storedQuickAsk = quickAskScopeFromSessionMetadata(input.storedMeta);
     if (storedQuickAsk && !quickAskScopeFromSessionMetadata(input.nextMeta)) {
         throw new AccessError(

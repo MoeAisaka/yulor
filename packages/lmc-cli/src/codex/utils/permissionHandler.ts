@@ -127,6 +127,7 @@ export class CodexPermissionHandler extends BasePermissionHandler {
                 kind,
                 what: kind === 'question' ? 'owner_question' : 'tool_permission',
                 name: toolName,
+                requestId: toolCallId,
             });
 
             // Update agent state with pending request

@@ -50,6 +50,7 @@ describe('createAgyTurnNotificationCoordinator', () => {
         kind: 'question',
         title: 'Agy Task',
         body: '此会话有问题需要您回答',
+        data: { requestId: 'call-q-1' },
       },
     }));
     coord.stop();

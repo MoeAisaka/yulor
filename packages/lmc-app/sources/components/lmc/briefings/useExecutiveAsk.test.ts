@@ -80,7 +80,7 @@ vi.mock('./loungeTheme', () => ({ isZh: () => true }));
 vi.mock('@/utils/machineUtils', () => ({ isMachineOnline: (machine: any) => machine.online }));
 
 import { closeLoungeQuickAsk, resetLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
-import { useBriefingQuickAskWarm, useExecutiveAsk, type ExecutiveAsk } from './useExecutiveAsk';
+import { resolveConfidentialClusterCandidate, useBriefingQuickAskWarm, useExecutiveAsk, type ExecutiveAsk } from './useExecutiveAsk';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let uuid = 0;
@@ -107,10 +107,14 @@ describe('useExecutiveAsk', () => {
         mocks.store.sessions = {};
         mocks.store.sessionMessages = {};
         mocks.sendMessage.mockReset().mockResolvedValue(undefined);
+        mocks.createCluster.mockReset();
         mocks.warm.mockReset().mockResolvedValue({ mode: 'client_owned', sessionId: null, reused: false, ready: false });
         mocks.context.mockReset().mockRejectedValue(Object.assign(new Error('404'), { status: 404 }));
         mocks.machine = null;
         mocks.cluster.enabled = true;
+        mocks.cluster.allowedEngines = ['claude', 'agy'];
+        mocks.cluster.availableEngines = ['claude', 'agy'];
+        mocks.account.effectivePolicy = { modelPolicy: { workerOnlyEngines: [] } };
         host = document.body.appendChild(document.createElement('div'));
         root = createRoot(host);
         act(() => { root.render(React.createElement(Harness)); });
@@ -151,7 +155,8 @@ describe('useExecutiveAsk', () => {
         expect([mocks.navigate, mocks.push, mocks.toast].map((call) => call.mock.calls.length)).toEqual([0, 0, 0]);
     });
 
-    it('stays in the Reading Room with an own computer, and leaves other pages to the chat itself', async () => {
+    it('stays in the Reading Room with an own computer when cluster is unavailable, and leaves other pages to the chat itself', async () => {
+        mocks.cluster.enabled = false;
         mocks.machine = { id: 'm1', online: true };
         mocks.startSession.mockImplementation(async (options) => { options?.onSessionCreated?.('own-1'); return true; });
         await act(async () => { expect(await askFn('Why?\n\nContext', 'hero', { displayQuestion: 'Why?' })).toBe(true); });
@@ -275,8 +280,39 @@ describe('useExecutiveAsk', () => {
         expect(mocks.sendMessage.mock.calls.map(([id]) => id)).toEqual(['w1', 'w2', 'w3']);
     });
 
+    it('prioritizes confidential cluster session for Reading Room executives in both floating and navigate modes even when an own computer is online', async () => {
+        mocks.machine = { id: 'm1', online: true };
+        mocks.createCluster.mockResolvedValue({ sessionId: 'conf-c1' });
+        await act(async () => { expect(await askFn('机密战略问题', 'hero')).toBe(true); });
+        expect(mocks.createCluster).toHaveBeenCalledWith(expect.objectContaining({ engine: 'agy', confidential: true }));
+        expect(mocks.startSession).not.toHaveBeenCalled();
+
+        closeLoungeQuickAsk();
+        mocks.createCluster.mockResolvedValue({ sessionId: 'conf-c2' });
+        act(() => { root.render(React.createElement(Harness, { mode: 'navigate' })); });
+        await act(async () => { expect(await askFn('深度机密对话', 'hero')).toBe(true); });
+        expect(mocks.createCluster).toHaveBeenLastCalledWith(expect.objectContaining({ engine: 'agy', confidential: true }));
+        expect(mocks.startSession).not.toHaveBeenCalled();
+
+        // P2-A: when confidential cluster launch fails or throws, NEVER silently downgrade to an unencrypted owned machine or /new
+        mocks.createCluster.mockRejectedValueOnce(new Error('cluster busy'));
+        mocks.toast.mockClear();
+        mocks.push.mockClear();
+        await act(async () => { expect(await askFn('不能降级的问题', 'hero')).toBe(false); });
+        expect(mocks.startSession).not.toHaveBeenCalled();
+        expect(mocks.push).not.toHaveBeenCalled();
+        expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining('未自动降级'), 'error');
+
+        // Shared badge gate returns null when agy is not in allowedEngines
+        expect(resolveConfidentialClusterCandidate({
+            sharedCluster: { enabled: true, onlineNodeCount: 1, allowedEngines: ['claude'], availableEngines: ['claude'] } as any,
+            account: { canViewBriefings: true, isAdmin: false, role: 'member' },
+        })).toBeNull();
+    });
+
     it.each([['has no cluster chat', false], ['is older', true]])('goes to the own computer when the server %s, and asks again in the same chat', async (_name, fails) => {
         if (fails) mocks.warm.mockRejectedValue(Object.assign(new Error('404'), { status: 404 }));
+        mocks.cluster.enabled = false;
         mocks.machine = { id: 'm1', online: true };
         mocks.startSession.mockImplementation(async (options) => { options?.onSessionCreated?.('own-1'); return true; });
         await act(async () => { await askFn('One?', 'hero'); });
@@ -324,6 +360,7 @@ describe('useExecutiveAsk', () => {
     });
 
     it.each([['starts', true], ['does not start', false]])('gives the new-chat page its computer, folder, kind and branch back when the own computer %s', async (_name, starts) => {
+        mocks.cluster.enabled = false;
         Object.assign(mocks.draft, { selectedMachineId: 'm9', selectedPath: '/work/app', sessionType: 'worktree', worktreeKey: 'branch-a' });
         mocks.machine = { id: 'm1', online: true };
         mocks.startSession.mockImplementation(async (options) => { if (starts) options?.onSessionCreated?.('own-1'); return starts; });
@@ -351,6 +388,7 @@ describe('useExecutiveAsk', () => {
     });
 
     it('strictly forces Gemini fastest model even when /new draft holds Codex gpt-6.1-sol and never falls back to non-Gemini engines', async () => {
+        mocks.cluster.enabled = false;
         Object.assign(mocks.draft, { agentType: 'codex', modelMode: 'gpt-6.1-sol', effortLevel: 'low' });
         mocks.machine = {
             id: 'm1',

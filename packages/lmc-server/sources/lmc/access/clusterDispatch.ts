@@ -8,7 +8,7 @@ import { buildClusterCandidates, loadClusterNodes, resolveAccountPreferredCluste
 import { loadAccountAudienceContext } from '../marketplace/audienceContext';
 import { clusterPoolLoadOpts, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess, type AccountClusterPoolAccess } from './clusterPools';
 import { createAndDispatchSharedWorkerRun } from './deviceRuns';
-import type { SharedRunBotContext, SharedRunQuickAskContext } from './runtimeScope';
+import type { SharedRunBotContext, SharedRunConfidentialContext, SharedRunQuickAskContext } from './runtimeScope';
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy, type PolicySessionRole } from './memberPolicies';
 
 /**
@@ -28,6 +28,8 @@ export interface ClusterRunRequest {
     permissionMode?: string;
     fastMode?: boolean;
     hubSessionId?: string;
+    /** Marks an executive confidential session with DEK-only isolation and zero cross-account grants. */
+    confidential?: boolean;
     /** Honoured for admins only. */
     preferredMachineId?: string;
     /** Honoured for admins only. */
@@ -66,6 +68,7 @@ export async function createClusterRun(input: {
     request: ClusterRunRequest;
     botContext?: SharedRunBotContext;
     quickAskContext?: SharedRunQuickAskContext;
+    confidentialContext?: SharedRunConfidentialContext;
     /**
      * Server-internal only (never taken from a request): schedule inside this pool instead of the
      * actor's own. The chat robot uses it for shared group sessions; null means every pool.
@@ -278,6 +281,9 @@ export async function createClusterRun(input: {
                 sessionRole,
                 ...(input.botContext ? { botContext: input.botContext } : {}),
                 ...(input.quickAskContext ? { quickAskContext: input.quickAskContext } : {}),
+                ...(input.confidentialContext || body.confidential === true
+                    ? { confidentialContext: input.confidentialContext ?? { mode: 'executive' } }
+                    : {}),
             });
             const node = choice.nodeList.find((n) => n.machineId === choice.machineId);
             const actualPoolId = choice.isFallback ? DEFAULT_CLUSTER_POOL_ID : clusterStore.getMachinePoolId(choice.machineId);

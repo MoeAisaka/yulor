@@ -24,8 +24,19 @@ export function parseCodexCredits(value: any, now = Date.now()): CodexCredits | 
 async function probeCredits(): Promise<CodexCredits | null> {
     const { CodexAppServerClient } = await import('@/codex/codexAppServerClient');
     const client = new CodexAppServerClient(undefined, undefined, undefined, codexExecutable(runtimeRelease('codex', true) ?? null));
-    try { await client.connect(); return parseCodexCredits(await client.readRateLimits()); }
-    finally { await client.disconnect(); }
+    try {
+        await client.connect();
+        try {
+            return parseCodexCredits(await client.readRateLimits());
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (!/token_expired|401\s+Unauthorized/i.test(msg)) throw err;
+            await client.refreshAccount();
+            return parseCodexCredits(await client.readRateLimits());
+        }
+    } finally {
+        await client.disconnect();
+    }
 }
 export function createCreditsReader(probe = probeCredits, now = Date.now) {
     let cached: CodexCredits | null = null;

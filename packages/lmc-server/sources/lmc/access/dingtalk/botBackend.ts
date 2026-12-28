@@ -20,7 +20,7 @@ import { specialistStore } from '../../specialists/store';
 import { enforceEncryptedUserMessageGovernance } from '../messageGovernance';
 import { AccessError, type AccountRole } from '../policy';
 import { decryptResourceJson, encryptResourceJson } from '../resourceCrypto';
-import { botScopeFromSessionMetadata } from '../runtimeScope';
+import { botScopeFromSessionMetadata, confidentialScopeFromSessionMetadata } from '../runtimeScope';
 import { accessTransaction } from '../transaction';
 import { isSessionCurrentlyThinking } from '../userTelemetry';
 import { botPermissionMode, type BotAllowedModel, type BotRecentSession, type DingtalkBotBackend } from './botBridge';
@@ -54,7 +54,7 @@ function strictBotScope(meta: unknown): 'dm' | 'group' | null {
     return botScopeFromSessionMetadata(meta)?.botMode ?? 'group';
 }
 
-/** A member's own conversation: not a group session, not a delegated worker, not a digital specialist run, not a Reading Room quick-ask session, not a hidden side chat. */
+/** A member's own conversation: not a group session, not a delegated worker, not a digital specialist run, not a Reading Room quick-ask or confidential session, not a hidden side chat. */
 function isContinuableMeta(meta: SessionMeta | null): meta is SessionMeta {
     const quickAsk = meta && typeof meta.loungeQuickAsk === 'object' && meta.loungeQuickAsk && !Array.isArray(meta.loungeQuickAsk)
         ? (meta.loungeQuickAsk as Record<string, unknown>).mode === 'quick_ask'
@@ -64,6 +64,7 @@ function isContinuableMeta(meta: SessionMeta | null): meta is SessionMeta {
         && !isStoredSessionWorker(meta)
         && !isStoredSessionSpecialist(meta)
         && !quickAsk
+        && !confidentialScopeFromSessionMetadata(meta)
         && meta.isSideChat !== true;
 }
 

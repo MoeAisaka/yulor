@@ -389,9 +389,9 @@ export class PermissionHandler {
             };
             this.pendingRequests.set(id, pending);
             if (toolName === 'AskUserQuestion') {
-                this.attention?.pending(id, { kind: 'question', what: 'owner_question', coalesce: 'question' });
+                this.attention?.pending(id, { kind: 'question', what: 'owner_question', requestId: id, coalesce: 'question' });
             } else {
-                this.attention?.pending(id, { kind: 'permission', what: 'tool_permission', name: toolName });
+                this.attention?.pending(id, { kind: 'permission', what: 'tool_permission', name: toolName, requestId: id });
             }
 
             // Trigger callback to send delayed messages immediately

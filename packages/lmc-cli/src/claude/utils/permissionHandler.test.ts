@@ -363,8 +363,8 @@ describe('PermissionHandler', () => {
             expect(send).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(1);
             expect(send).toHaveBeenCalledTimes(2);
-            expect(send).toHaveBeenCalledWith({ kind: 'permission', title: 'Claude Task', body: '此会话正在等待工具授权: Bash' });
-            expect(send).toHaveBeenCalledWith({ kind: 'question', title: 'Claude Task', body: '此会话有问题需要您回答' });
+            expect(send).toHaveBeenCalledWith({ kind: 'permission', title: 'Claude Task', body: '此会话正在等待工具授权: Bash', requestId: 'slow-bash' });
+            expect(send).toHaveBeenCalledWith({ kind: 'question', title: 'Claude Task', body: '此会话有问题需要您回答', requestId: 'slow-q' });
 
             const aborted = new AbortController();
             const pendingAbort = handler.handleToolCall('Edit', {}, mode, { signal: aborted.signal, toolUseID: 'abort-edit' });

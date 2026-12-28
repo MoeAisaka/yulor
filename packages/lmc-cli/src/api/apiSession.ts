@@ -14,6 +14,7 @@ import { logger } from '@/ui/logger'
 import { getSharedRuntime, authorizeSharedRuntimeRpc, handleSharedRuntimeAuthError } from '@/daemon/sharedRuntime';
 import { notifyDaemonSessionActivity } from '@/daemon/controlClient';
 import { createSessionActivityReporter } from '@/daemon/engineConcurrency';
+import { isMetadataPeerIsolated } from '@/daemon/peerSessionAwareness';
 import { EventEmitter } from 'node:events'
 import { io, Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, FileEventMessage, FileEventMessageSchema, Metadata, ServerToClientEvents, Session, Update, UserMessage, UserMessageSchema, Usage } from './types'
@@ -1259,9 +1260,7 @@ export class ApiSessionClient extends EventEmitter {
      */
     async inspectPeerIsolation(targetSessionId: string): Promise<'isolated' | 'allowed' | 'error'> {
         if (targetSessionId === this.sessionId) {
-            return (this.metadata?.peerCollaborationIsolated === true || this.metadata?.peerCollaborationLocked === true)
-                ? 'isolated'
-                : 'allowed';
+            return isMetadataPeerIsolated(this.metadata) ? 'isolated' : 'allowed';
         }
         const persisted = readPersistedSessions()[targetSessionId];
         if (!persisted) return 'allowed';
@@ -1275,9 +1274,7 @@ export class ApiSessionClient extends EventEmitter {
             const key = decodeBase64(persisted.encryptionKey);
             const meta = decrypt(key, persisted.encryptionVariant, decodeBase64(rawMeta)) as Metadata | null;
             if (!meta || typeof meta !== 'object') return 'error';
-            return (meta.peerCollaborationIsolated === true || meta.peerCollaborationLocked === true)
-                ? 'isolated'
-                : 'allowed';
+            return isMetadataPeerIsolated(meta) ? 'isolated' : 'allowed';
         } catch (error) {
             if (axios.isAxiosError(error)) {
                 const status = error.response?.status;

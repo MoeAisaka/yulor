@@ -5790,6 +5790,7 @@ export const marketplaceStore = {
         options?: {
             groupSafeOnly?: boolean;
             quickAskOnly?: boolean;
+            confidentialOnly?: boolean;
             skipCommunityUsage?: boolean;
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
@@ -5797,6 +5798,7 @@ export const marketplaceStore = {
     ): MarketplaceRuntimeBundle {
         const groupSafeOnly = options?.groupSafeOnly === true;
         const quickAskOnly = !groupSafeOnly && options?.quickAskOnly === true;
+        const confidentialOnly = !groupSafeOnly && options?.confidentialOnly === true;
         const restrictedBundle = groupSafeOnly || quickAskOnly;
         const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
         const sanitizedAllowedPersonalPrivateIps: string[] = [];
@@ -5944,6 +5946,11 @@ export const marketplaceStore = {
 
             if (entry.kind === 'mcp' && entry.mcp) {
                 if (entry.mcp.transport === 'builtin') {
+                    // Confidential sessions must NEVER mount writable personal `nowledge-mem`;
+                    // they receive read-only shared memory only via `confidentialSharedMemorySpace`.
+                    if (confidentialOnly && entry.id === MEMORY_BUILTIN_ITEM_ID) {
+                        continue;
+                    }
                     builtinRequiredMcps.push(entry.mcp.serverName);
                     activeMcpsSummary.push({
                         id: entry.id,
@@ -6241,6 +6248,9 @@ export const marketplaceStore = {
         const quickAskSharedMemorySpace = quickAskOnly && sharedMemoryAllowedByAdmin
             ? GROUP_SAFE_SHARED_MEMORY_SPACE
             : undefined;
+        const confidentialSharedMemorySpace = confidentialOnly && sharedMemoryAllowedByAdmin
+            ? GROUP_SAFE_SHARED_MEMORY_SPACE
+            : undefined;
 
         // Ensure role param keeps single-user parity & future policy hooks.
         void role;
@@ -6250,11 +6260,13 @@ export const marketplaceStore = {
         const sortedFailedPreflight = [...new Set(failedPreflightMcpIds)].sort();
         const mcpFingerprintInput = {
             builtinRequiredMcps: sortedBuiltins,
-            // Only on a group-safe / quick-ask bundle, so every other bundle keeps the revision it had; a change of
-            // the memory policy moves the revision and the runner remounts.
+            // Only on a group-safe / quick-ask / confidential bundle, so every other bundle keeps the revision it had;
+            // a change of the memory policy moves the revision and the runner remounts.
             ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
             ...(quickAskOnly ? { quickAskOnly: true } : {}),
             ...(quickAskSharedMemorySpace ? { quickAskSharedMemorySpace } : {}),
+            ...(confidentialOnly ? { confidentialOnly: true } : {}),
+            ...(confidentialSharedMemorySpace ? { confidentialSharedMemorySpace } : {}),
             failedPreflightMcpIds: sortedFailedPreflight,
             mcpServers: sortedMcps.map((s) => ({
                 serverName: s.serverName,
@@ -6324,6 +6336,8 @@ export const marketplaceStore = {
             ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
             ...(quickAskOnly ? { quickAskOnly: true as const } : {}),
             ...(quickAskSharedMemorySpace ? { quickAskSharedMemorySpace } : {}),
+            ...(confidentialOnly ? { confidentialOnly: true as const } : {}),
+            ...(confidentialSharedMemorySpace ? { confidentialSharedMemorySpace } : {}),
             summary: {
                 revision: state.revision,
                 mcpCount: activeMcpsSummary.length,
@@ -6349,6 +6363,7 @@ export const marketplaceStore = {
         options?: {
             groupSafeOnly?: boolean;
             quickAskOnly?: boolean;
+            confidentialOnly?: boolean;
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
         },
@@ -6357,13 +6372,14 @@ export const marketplaceStore = {
         if (checked.ok) {
             const groupSafeOnly = options?.groupSafeOnly === true;
             const quickAskOnly = !groupSafeOnly && options?.quickAskOnly === true;
+            const confidentialOnly = !groupSafeOnly && options?.confidentialOnly === true;
             const restrictedBundle = groupSafeOnly || quickAskOnly;
             const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
             const deptKey = resolvedAudienceCtx?.deptIds?.length
                 ? [...resolvedAudienceCtx.deptIds].sort().join(',')
                 : '';
             let ipKey = '';
-            if (!restrictedBundle && Array.isArray(options?.allowedPersonalPrivateIps) && options.allowedPersonalPrivateIps.length > 0) {
+            if (!restrictedBundle && !confidentialOnly && Array.isArray(options?.allowedPersonalPrivateIps) && options.allowedPersonalPrivateIps.length > 0) {
                 const seen = new Set<string>();
                 const ips: string[] = [];
                 for (const rawIp of options.allowedPersonalPrivateIps) {
@@ -6376,7 +6392,7 @@ export const marketplaceStore = {
                 ips.sort();
                 ipKey = ips.join(',');
             }
-            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${deptKey}\0${ipKey}\0${getMarketplaceSecretEnvDigest()}`;
+            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\0${deptKey}\0${ipKey}\0${getMarketplaceSecretEnvDigest()}`;
             const cached = revisionsMemoCache.get(memoKey);
             if (cached) {
                 return { ...cached };

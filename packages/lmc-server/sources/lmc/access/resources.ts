@@ -28,6 +28,7 @@ import {
     type MachineRevocationScope,
 } from './sessionDrain';
 import { transferProvenanceStore } from './transferProvenance';
+import { isConfidentialSessionTag } from './confidentialSession';
 
 export const sharingChanges = new EventEmitter();
 sharingChanges.setMaxListeners(0);
@@ -57,7 +58,7 @@ export const resourcesService = {
         // Metadata necessary for access management only. No encrypted content/key.
         const [files, sessions, machines, policies] = await Promise.all([
             db.fileAsset.findMany({ where: { accountId: ownerId, state: 'ready' }, select: { id: true, createdAt: true, size: true }, orderBy: { createdAt: 'desc' }, take: 200 }),
-            db.session.findMany({ where: { accountId: ownerId }, select: { id: true, createdAt: true, updatedAt: true, active: true }, orderBy: { updatedAt: 'desc' }, take: 200 }),
+            db.session.findMany({ where: { accountId: ownerId }, select: { id: true, tag: true, createdAt: true, updatedAt: true, active: true }, orderBy: { updatedAt: 'desc' }, take: 200 }),
             db.machine.findMany({ where: { accountId: ownerId }, select: { id: true, createdAt: true, updatedAt: true, active: true }, orderBy: { updatedAt: 'desc' }, take: 200 }),
             db.lmcResourcePolicy.findMany({ where: { ownerAccountId: ownerId }, include: { grants: true }, take: 1000 }),
         ]);
@@ -68,10 +69,11 @@ export const resourcesService = {
         const extraSharedSessions = missingPolicySessionIds.length > 0
             ? await db.session.findMany({
                 where: { accountId: ownerId, id: { in: missingPolicySessionIds } },
-                select: { id: true, createdAt: true, updatedAt: true, active: true },
+                select: { id: true, tag: true, createdAt: true, updatedAt: true, active: true },
             })
             : [];
-        const allSessions = [...sessions, ...extraSharedSessions];
+        const allSessions = [...sessions, ...extraSharedSessions]
+            .filter(s => actor.id === ownerId || !isConfidentialSessionTag(s.tag));
         const policyByKey = new Map(
             policies.map(p => [
                 `${p.kind}:${p.resourceId}`,
@@ -95,7 +97,20 @@ export const resourcesService = {
         const actor = await loadActor(actorId), owner = await resourceOwner(kind, resourceId, db);
         const { policy } = await policyFor(kind, resourceId, owner, db);
         if (actor.id !== owner && actor.role !== 'admin') throw new AccessError(404, 'not_found', '资源不存在');
-        const session = kind === 'session' ? await db.session.findUnique({ where: { id: resourceId }, select: { dataEncryptionKey: true } }) : null;
+        const session = kind === 'session' ? await db.session.findUnique({ where: { id: resourceId }, select: { dataEncryptionKey: true, tag: true } }) : null;
+        if (session && isConfidentialSessionTag(session.tag)) {
+            if (actor.id !== owner) throw new AccessError(404, 'not_found', '资源不存在');
+            return {
+                ...policy,
+                grants: [],
+                adminManaged: false,
+                kind,
+                resourceId,
+                canManage: false,
+                sharingSupported: false,
+                unavailableReason: '高管专属机密会话已锁定权限隔离，禁止共享或转移',
+            };
+        }
         const machine = kind === 'machine' ? await db.machine.findUnique({ where: { id: resourceId }, select: { dataEncryptionKey: true } }) : null;
         const supported = kind === 'file' || (kind === 'session' && !!session?.dataEncryptionKey) || (kind === 'machine' && !!machine?.dataEncryptionKey);
         return { ...policy, kind, resourceId, canManage: canManage(actor, policy), sharingSupported: supported,
@@ -111,6 +126,12 @@ export const resourcesService = {
             if (kind === 'session' && input.grants.some(g => !g.actions.includes('read'))) throw new AccessError(400, 'invalid_actions', '共享会话须包含查看权限');
             const file = kind === 'file' ? await tx.fileAsset.findUniqueOrThrow({ where: { id: resourceId } }) : null;
             const session = kind === 'session' ? await tx.session.findUniqueOrThrow({ where: { id: resourceId } }) : null;
+            if (session && isConfidentialSessionTag(session.tag)) {
+                if (actor.id !== owner) throw new AccessError(404, 'not_found', '资源不存在');
+                if (input.grants.length > 0 || input.adminManaged) {
+                    throw new AccessError(403, 'confidential_session_locked', '机密专属会话严禁共享给任何其他成员或交由管理员代管');
+                }
+            }
             const machine = kind === 'machine' ? await tx.machine.findUniqueOrThrow({ where: { id: resourceId } }) : null;
             if (machine && !machine.dataEncryptionKey && input.grants.length) throw new AccessError(409, 'legacy_key', '设备密钥版本不支持共享，请升级并重新连接');
             if (session && !session.dataEncryptionKey && input.grants.length) throw new AccessError(409, 'legacy_key', '旧会话需要迁移为独立会话密钥后才能共享');
@@ -199,6 +220,9 @@ export const resourcesService = {
             const actor = await loadActor(actorId, tx);
             const session = await tx.session.findUnique({ where: { id: sessionId } });
             if (!session) throw new AccessError(404, 'not_found', '会话不存在');
+            if (isConfidentialSessionTag(session.tag)) {
+                throw new AccessError(403, 'confidential_session_locked', '机密专属会话严禁转移归属');
+            }
             const oldOwnerId = session.accountId;
             if (actor.id !== oldOwnerId && actor.role !== 'admin') {
                 throw new AccessError(403, 'transfer_forbidden', '只有会话拥有者或管理员可以转移归属');

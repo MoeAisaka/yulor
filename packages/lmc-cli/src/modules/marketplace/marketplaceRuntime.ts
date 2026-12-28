@@ -363,6 +363,10 @@ export interface MarketplaceRuntimeBundle {
     quickAskOnly?: boolean;
     /** Shared company memory Space the center lets a Reading Room Quick Ask session read (double-locked by host policy). */
     quickAskSharedMemorySpace?: string;
+    /** Set by the center for an executive confidential session: disables writable personal memory and triggers local transcript cleanup. */
+    confidentialOnly?: boolean;
+    /** Shared company memory Space a confidential session may read without ever writing back. */
+    confidentialSharedMemorySpace?: string;
     builtinRequiredMcps: string[];
     mcpServers: RuntimeMcpServerSpec[];
     failedPreflightMcpIds?: string[];
@@ -886,16 +890,17 @@ export function renderAiPersonalizationPromptBlock(
  */
 export function renderMarketplaceCatalogPromptBlock(
     bundle: Pick<MarketplaceRuntimeBundle, 'catalogDigest'>
-        & Partial<Pick<MarketplaceRuntimeBundle, 'builtinRequiredMcps' | 'groupSafeOnly' | 'groupSafeSharedMemorySpace' | 'quickAskOnly' | 'quickAskSharedMemorySpace'>> | null | undefined,
+        & Partial<Pick<MarketplaceRuntimeBundle, 'builtinRequiredMcps' | 'groupSafeOnly' | 'groupSafeSharedMemorySpace' | 'quickAskOnly' | 'quickAskSharedMemorySpace' | 'confidentialOnly' | 'confidentialSharedMemorySpace'>> | null | undefined,
     opts: { maxAvailableItems?: number; actorRole?: 'admin' | 'member'; actorUsername?: string } = {},
 ): string {
     const digest = bundle?.catalogDigest;
     if (!Array.isArray(digest) || digest.length === 0) return '';
-    // A group or quick-ask session with shared company memory is told about it in the managed rules block instead.
+    // A group, quick-ask, or confidential session with shared company memory is told about it in the managed rules block instead.
     const memoryEnabled = !Array.isArray(bundle?.builtinRequiredMcps)
         || bundle.builtinRequiredMcps.includes('nowledge-mem')
         || Boolean(bundle.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace)
-        || Boolean(bundle.quickAskOnly === true && bundle.quickAskSharedMemorySpace);
+        || Boolean(bundle.quickAskOnly === true && bundle.quickAskSharedMemorySpace)
+        || Boolean(bundle.confidentialOnly === true && bundle.confidentialSharedMemorySpace);
 
     const enabledItems = digest.filter((item) => item.enabled);
     const availableItems = digest.filter((item) => !item.enabled);
@@ -1010,7 +1015,7 @@ export function renderMarketplaceSessionPromptBlocks(
 
 export type MarketplaceCatalogFingerprintInput = Partial<Pick<
     MarketplaceRuntimeBundle,
-    'catalogDigest' | 'builtinRequiredMcps' | 'contexts' | 'aiPersonalization' | 'groupSafeSharedMemorySpace' | 'quickAskOnly' | 'quickAskSharedMemorySpace' | 'summary'
+    'catalogDigest' | 'builtinRequiredMcps' | 'contexts' | 'aiPersonalization' | 'groupSafeSharedMemorySpace' | 'quickAskOnly' | 'quickAskSharedMemorySpace' | 'confidentialOnly' | 'confidentialSharedMemorySpace' | 'summary'
 >> | null | undefined;
 
 /**
@@ -1076,6 +1081,8 @@ export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogF
             ...(bundle.groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace: bundle.groupSafeSharedMemorySpace } : {}),
             ...(bundle.quickAskOnly ? { quickAskOnly: true } : {}),
             ...(bundle.quickAskSharedMemorySpace ? { quickAskSharedMemorySpace: bundle.quickAskSharedMemorySpace } : {}),
+            ...(bundle.confidentialOnly ? { confidentialOnly: true } : {}),
+            ...(bundle.confidentialSharedMemorySpace ? { confidentialSharedMemorySpace: bundle.confidentialSharedMemorySpace } : {}),
         }))
         .digest('hex');
 }

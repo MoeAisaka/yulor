@@ -242,6 +242,7 @@ export interface ClientNativeResource {
     likeCount: number;
     readByMe: boolean;
     lastReadAt: number | null;
+    myOpenCount?: number;
     viewCount: number;
     revisionCount?: number;
     topicIds: string[];
@@ -279,8 +280,20 @@ export interface ExecutiveResourceDeck {
     pinnedDashboards: ClientNativeResource[];
     globalPinned: ClientNativeResource[];
     recentHighlights: ClientNativeResource[];
+    /** Ranked by the current executive's personal openCount DESC, backfilled with configured core entries. */
+    frequentResources?: ClientNativeResource[];
+    /** Configured default core entries (in admin-configured order) available on cold start. */
+    defaultCoreResources?: ClientNativeResource[];
     unreadSubmittedCount: number;
     totalVisibleCount: number;
+}
+
+export interface CoreResourceHealthEntry {
+    id: string;
+    status: 'ok' | 'missing' | 'archived' | 'empty_url';
+    name?: string;
+    kind?: 'hosted_html' | 'link';
+    url?: string;
 }
 
 export interface BatchUpdateSkip {
@@ -934,6 +947,7 @@ function presentResource(
         likeCount: likeEntries.length,
         readByMe: Boolean(myView),
         lastReadAt: myView?.lastReadAt ?? null,
+        myOpenCount: myView?.openCount ?? 0,
         viewCount: viewEntries.length,
         revisionCount: visibleRevisionsForViewer(record, viewer).length,
         topicIds: [...(opts.topicIdsByResource.get(record.id) ?? [])],
@@ -1463,9 +1477,35 @@ export const nativeResourceHubStore = {
             .slice(0, limit);
     },
 
+    inspectCoreResourceHealth(resourceIds: readonly string[]): CoreResourceHealthEntry[] {
+        const state = readState();
+        const byId = new Map(state.resources.map((r) => [r.id, r]));
+        const out: CoreResourceHealthEntry[] = [];
+        for (const rawId of resourceIds) {
+            const id = rawId.trim();
+            if (!id) continue;
+            const rec = byId.get(id);
+            if (!rec) {
+                out.push({ id, status: 'missing' });
+                continue;
+            }
+            if (rec.archived) {
+                out.push({ id, status: 'archived', name: rec.name, kind: rec.kind, url: rec.url });
+                continue;
+            }
+            if (rec.kind === 'link' && !/^https?:\/\/\S+/i.test((rec.url ?? '').trim())) {
+                out.push({ id, status: 'empty_url', name: rec.name, kind: rec.kind, url: rec.url });
+                continue;
+            }
+            out.push({ id, status: 'ok', name: rec.name, kind: rec.kind, url: rec.hosted ? `/resources/${encodeURIComponent(rec.id)}` : rec.url });
+        }
+        return out;
+    },
+
     buildExecutiveResourceDeck(
         viewer: NativeViewerContext,
         memberNames?: Readonly<Record<string, string>>,
+        opts?: { defaultPinnedResourceIds?: readonly string[] },
     ): ExecutiveResourceDeck {
         if (!viewer.isExecutive && !isHubAdmin(viewer)) {
             return {
@@ -1474,6 +1514,8 @@ export const nativeResourceHubStore = {
                 pinnedDashboards: [],
                 globalPinned: [],
                 recentHighlights: [],
+                frequentResources: [],
+                defaultCoreResources: [],
                 unreadSubmittedCount: 0,
                 totalVisibleCount: 0,
             };
@@ -1504,12 +1546,42 @@ export const nativeResourceHubStore = {
             .sort((a, b) => b.updatedAt - a.updatedAt)
             .slice(0, 8);
 
+        const defaultCoreResources = (opts?.defaultPinnedResourceIds ?? [])
+            .map((id) => byId.get(id))
+            .filter((r): r is ClientNativeResource => Boolean(r));
+
+        const frequentSeen = new Set<string>();
+        const frequentResources: ClientNativeResource[] = [];
+        const personalMostOpened = lib.resources
+            .filter((r) => (r.myOpenCount ?? 0) > 0)
+            .sort((a, b) => {
+                const countDiff = (b.myOpenCount ?? 0) - (a.myOpenCount ?? 0);
+                if (countDiff !== 0) return countDiff;
+                const readDiff = (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0);
+                if (readDiff !== 0) return readDiff;
+                return b.updatedAt - a.updatedAt;
+            });
+        for (const item of personalMostOpened) {
+            if (frequentResources.length >= 6) break;
+            if (frequentSeen.has(item.id)) continue;
+            frequentSeen.add(item.id);
+            frequentResources.push(item);
+        }
+        for (const item of defaultCoreResources) {
+            if (frequentResources.length >= 6) break;
+            if (frequentSeen.has(item.id)) continue;
+            frequentSeen.add(item.id);
+            frequentResources.push(item);
+        }
+
         return {
             enabled: true,
             pendingReview,
             pinnedDashboards,
             globalPinned,
             recentHighlights,
+            frequentResources,
+            defaultCoreResources,
             unreadSubmittedCount: pendingReview.filter((r) => !r.readByMe).length,
             totalVisibleCount: lib.resources.length,
         };

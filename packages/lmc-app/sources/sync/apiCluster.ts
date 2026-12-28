@@ -215,6 +215,7 @@ export type ClusterRunRequest = {
     effortLevel?: string;
     permissionMode?: string;
     fastMode?: boolean;
+    confidential?: boolean;
     hubSessionId?: string;
     preferredMachineId?: string;
     /** Only hosts carrying every one of these tags are eligible. */

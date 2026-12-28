@@ -33,6 +33,13 @@ import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import type { Metadata, Session as ApiSession } from '@/api/types';
 import { UNKNOWN_RECONNECT_REVISION, refreshSessionRuntimeMetadata } from '@/utils/sessionRuntimeMetadata';
+import {
+  claimConfidentialCleanupMarker,
+  isConfidentialSessionMetadata,
+  recordConfidentialCleanupMarker,
+  scrubConfidentialSessionTargets,
+  sweepStaleConfidentialLocalTranscripts,
+} from '@/modules/security/confidentialCleanup';
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
 import { buildAutoTitleInstruction, shouldAutoTitleSession } from '@/modules/common/sessionAutoTitle';
 import { startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
@@ -608,12 +615,17 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     ((session.getMetadata() as Record<string, unknown> | null | undefined)?.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask'
     || marketplaceBundle?.quickAskOnly === true,
   );
+  const isConfidentialSession = Boolean(
+    isConfidentialSessionMetadata(session.getMetadata())
+    || marketplaceBundle?.confidentialOnly === true,
+  );
   let sharedPolicyRuntime = policyAccountId
     ? await startSharedAccountPolicyRuntime({
         accountId: policyAccountId,
         accountUsername: sharedRuntime?.accountUsername,
         marketplaceBundle,
         quickAskOnly: isQuickAskSession,
+        confidentialOnly: isConfidentialSession,
         getAuthToken: sharedAuthTokenGetter,
         workspaceDir: sharedRuntime ? process.cwd() : undefined,
         engine: 'agy',
@@ -690,6 +702,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         portRange: sharedPolicyRuntime?.portRange,
         marketplaceBundle,
         quickAskOnly: isQuickAskSession,
+        confidentialOnly: isConfidentialSession,
         preserveManagedMcpsOnMissingBundle: initialMarketplaceFetch.fetchFailed,
       })
     : null;
@@ -733,6 +746,42 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   }
   if (sharedPolicyRuntime) {
     applySharedRuntimeProcessEnv(sharedPolicyRuntime.env);
+  }
+  const currentAgyScrubTarget = () => {
+    const convId = activeConversationId
+      ?? (typeof session.getMetadata()?.agyConversationId === 'string' ? session.getMetadata()?.agyConversationId : null);
+    if (!convId) return null;
+    return {
+      engine: 'agy' as const,
+      conversationId: convId,
+      agyAppDataDir: agyIsolation?.agyCliHomeDir ?? null,
+    };
+  };
+  const recordAgyConfidentialMarker = (handoff = false) => {
+    if (!isConfidentialSession) return;
+    const target = currentAgyScrubTarget();
+    if (!target) return;
+    recordConfidentialCleanupMarker(
+      configuration.lmcHomeDir,
+      session.sessionId,
+      target,
+      handoff ? { handoff: true } : undefined,
+    );
+  };
+  let confidentialScrubbed = false;
+  const finalizeAgyConfidentialTranscripts = (handoff: boolean) => {
+    if (!isConfidentialSession || confidentialScrubbed) return;
+    confidentialScrubbed = true;
+    if (handoff) {
+      recordAgyConfidentialMarker(true);
+      return;
+    }
+    scrubConfidentialSessionTargets(configuration.lmcHomeDir, session.sessionId, currentAgyScrubTarget());
+  };
+  if (isConfidentialSession) {
+    // Claim our own marker (and scrub prior-engine artifacts after any engine switch) BEFORE sweeping stale markers.
+    claimConfidentialCleanupMarker(configuration.lmcHomeDir, session.sessionId, 'agy', currentAgyScrubTarget());
+    sweepStaleConfidentialLocalTranscripts(configuration.lmcHomeDir, { excludeSessionId: session.sessionId });
   }
   const ownerAgyManagedEnv: Record<string, string> = {};
   if (!policyAccountId && marketplaceBundle?.managedEnv) {
@@ -804,6 +853,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     onConversationId: id => {
       activeConversationId = id;
       session.updateMetadata(m => ({ ...m, agyConversationId: id }));
+      recordAgyConfidentialMarker(false);
     },
     confirmUsageDurable: () => session.ensureUsageDurable(),
     loadFallbackHandoff: (id) => session.getMetadata()?.agyUsageHandoffs?.[id] ?? null,
@@ -1387,9 +1437,23 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   };
   const onUncaughtException = (error: Error) => onFatalProcessError('uncaughtException', error);
   const onUnhandledRejection = (reason: unknown) => onFatalProcessError('unhandledRejection', reason);
+  let terminationRequested = false;
+  const onTerminationSignal = (sig: 'SIGTERM' | 'SIGINT') => {
+    logger.debug(`[agy] Received ${sig}, shutting down cleanly`);
+    if (terminationRequested) return;
+    terminationRequested = true;
+    archiveRequested = false;
+    shouldExit = true;
+    messageQueue.close();
+    void handleAbort();
+  };
+  const onSigTerm = () => onTerminationSignal('SIGTERM');
+  const onSigInt = () => onTerminationSignal('SIGINT');
   if (process.env.VITEST !== 'true') {
     process.on('uncaughtException', onUncaughtException);
     process.on('unhandledRejection', onUnhandledRejection);
+    process.on('SIGTERM', onSigTerm);
+    process.on('SIGINT', onSigInt);
   }
 
   try {
@@ -1582,6 +1646,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                     accountUsername: sharedRuntime.accountUsername,
                     marketplaceBundle: recovered.bundle,
                     quickAskOnly: isQuickAskSession,
+                    confidentialOnly: isConfidentialSession,
                     getAuthToken: sharedAuthTokenGetter,
                     workspaceDir: process.cwd(),
                     engine: 'agy',
@@ -1724,6 +1789,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     if (process.env.VITEST !== 'true') {
       process.off('uncaughtException', onUncaughtException);
       process.off('unhandledRejection', onUnhandledRejection);
+      process.off('SIGTERM', onSigTerm);
+      process.off('SIGINT', onSigInt);
     }
     refresh.dispose();
     nativeSchedules.dispose();
@@ -1744,35 +1811,42 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     if (archiveRequested || autoArchiveEmpty) {
       clearLastKnownGoodMcpSnapshot(session.sessionId);
     }
-    const shutdownOutcome = await finalizeAgyRunnerShutdown({
-      backend,
-      onBackendMessage,
-      getSession: () => session,
-      persistFallbackHandoff,
-      archiveRequested: archiveRequested || autoArchiveEmpty,
-      archiveReason: archiveRequested ? 'User terminated' : 'Empty session exited',
-      refreshHandoff,
-      ownershipLost,
-      onAfterBackendSettled: () => {
-        if (afterSettledCleaned) return;
-        afterSettledCleaned = true;
-        reconnectionHandle?.cancel();
-        liveMissionRuntime?.dispose();
-        dynamicMission?.dispose();
-        happyServer.stop();
-        void ownerBlindMcpProxy?.stop();
-        void sharedPolicyRuntime?.stop();
-        if (process.stdin.isTTY) {
-          try { process.stdin.setRawMode(false); } catch {}
-        }
-        if (hasTTY) {
-          try { process.stdin.pause(); } catch {}
-        }
-        inkInstance?.unmount();
-        messageBuffer.clear();
-      },
-    });
-    refreshHandoff = shutdownOutcome.refreshHandoff;
+    let effectiveRefreshHandoff = refreshHandoff;
+    try {
+      const shutdownOutcome = await finalizeAgyRunnerShutdown({
+        backend,
+        onBackendMessage,
+        getSession: () => session,
+        persistFallbackHandoff,
+        archiveRequested: archiveRequested || autoArchiveEmpty,
+        archiveReason: archiveRequested ? 'User terminated' : 'Empty session exited',
+        refreshHandoff,
+        ownershipLost,
+        onAfterBackendSettled: () => {
+          if (afterSettledCleaned) return;
+          afterSettledCleaned = true;
+          reconnectionHandle?.cancel();
+          liveMissionRuntime?.dispose();
+          dynamicMission?.dispose();
+          happyServer.stop();
+          void ownerBlindMcpProxy?.stop();
+          void sharedPolicyRuntime?.stop();
+          if (process.stdin.isTTY) {
+            try { process.stdin.setRawMode(false); } catch {}
+          }
+          if (hasTTY) {
+            try { process.stdin.pause(); } catch {}
+          }
+          inkInstance?.unmount();
+          messageBuffer.clear();
+        },
+      });
+      refreshHandoff = shutdownOutcome.refreshHandoff;
+      effectiveRefreshHandoff = shutdownOutcome.refreshHandoff;
+    } finally {
+      // Scrub local provider transcripts AFTER session.close() / clusterSyncer.flush completes.
+      finalizeAgyConfidentialTranscripts(effectiveRefreshHandoff);
+    }
   }
 
   if (fatalCrashLogged) return 'crashed';

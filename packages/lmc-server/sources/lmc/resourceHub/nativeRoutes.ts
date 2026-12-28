@@ -21,6 +21,7 @@ import {
 } from './nativeStore';
 import { ResourceHubClientError } from './client';
 import type { ResourceHubActor } from './routes';
+import { briefingStore } from '../briefings/store';
 
 const MAX_UPLOAD_BODY_LIMIT = 15 * 1024 * 1024;
 const ACCESS_ENUM = z.enum(['', '是', '否']);
@@ -413,7 +414,8 @@ export function registerNativeResourceHubRoutes(
         reply.header('Cache-Control', 'no-store');
         try {
             const { members, memberNames } = await loadMembersSnapshot();
-            const deck = store.buildExecutiveResourceDeck(toViewerContext(actor), memberNames);
+            const defaultPinnedResourceIds = briefingStore.getExecutiveHome()?.defaultPinnedResourceIds ?? [];
+            const deck = store.buildExecutiveResourceDeck(toViewerContext(actor), memberNames, { defaultPinnedResourceIds });
             return reply.send({
                 ...deck,
                 members: members.map((m) => ({
