@@ -59,6 +59,15 @@ export interface ResourceHubRouteDeps {
         note: string;
         notifyDingtalk: boolean;
     }) => Promise<{ inboxDelivered: boolean; dingtalkDelivered: boolean }>;
+    onTopicItemAdded?: (input: {
+        actorAccountId: string;
+        actorDisplayName: string;
+        topicId: string;
+        topicName: string;
+        resourceId: string;
+        resourceName: string;
+        subscriberAccountIds: string[];
+    }) => Promise<void> | void;
     requestImpl?: PinnedRequestImpl;
     readSecret?: (serverName: string) => string;
     store?: typeof resourceHubStore;
@@ -524,6 +533,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         withResourceLock,
         listActiveMembers: deps.listActiveMembers,
         onExecutiveFollowUp: deps.onExecutiveFollowUp,
+        onTopicItemAdded: deps.onTopicItemAdded,
         nativeStore,
         now,
     });

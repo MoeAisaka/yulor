@@ -1,4 +1,5 @@
 import type { AccountRole } from '../access/policy';
+import type { ApprovalCardDescriptor } from '../access/dingtalk/approvalCards';
 import type { CommunityBoard, FeedbackCategory, FeedbackStatus } from '../feedback/types';
 import { notificationPrefsStore, type AccountNotificationPrefs, type NotificationGlobalPolicy } from './store';
 import type {
@@ -32,6 +33,22 @@ export interface UnifiedNotifierDeps {
         message: { title: string; body: string; kind: string; sessionId: string | null; url: string },
     ) => Promise<unknown>;
     deliverDingtalkDm?: (input: { userId: string; title: string; text: string; accountId?: string }) => Promise<boolean>;
+    /** Optional interactive approval card sender; returns true on card delivery, false to fall back to Markdown DM. */
+    deliverDingtalkApprovalCard?: (input: {
+        accountId: string;
+        userId: string;
+        descriptor: ApprovalCardDescriptor;
+    }) => Promise<boolean>;
+    /** Optional builder resolving pending permission / <=4-option question metadata into an interactive card. */
+    resolveSessionApprovalCard?: (input: {
+        userId: string;
+        sessionId: string;
+        kind: 'permission' | 'question';
+        title: string;
+        body: string;
+        data?: Record<string, unknown>;
+        sessionUrl: string;
+    }) => Promise<ApprovalCardDescriptor | null>;
     loadRecipient?: (accountId: string) => Promise<NotificationRecipient | null>;
     listAdmins?: () => Promise<NotificationRecipient[]>;
     listManagers?: () => Promise<NotificationRecipient[]>;
@@ -129,6 +146,7 @@ async function fanOutToRecipients(
         pushUrl?: string;
         dingtalkTitle: string;
         dingtalkMarkdown: string;
+        approvalCard?: ApprovalCardDescriptor | null;
         shouldSendWebPush?: (recipient: NotificationRecipient, prefs: AccountNotificationPrefs, policy: NotificationGlobalPolicy) => boolean;
         shouldSendDingtalk: (recipient: NotificationRecipient, prefs: AccountNotificationPrefs, policy: NotificationGlobalPolicy) => boolean;
         realtimeRefresh?: boolean;
@@ -204,30 +222,45 @@ async function fanOutToRecipients(
         }
 
         const dtUserId = recipient.dingtalkUserId?.trim();
+        const canSendDingtalk = Boolean(deps.deliverDingtalkDm || (options.approvalCard && deps.deliverDingtalkApprovalCard));
         if (
-            deps.deliverDingtalkDm
+            canSendDingtalk
             && dtUserId
             && !seenDtUsers.has(dtUserId)
             && options.shouldSendDingtalk(recipient, prefs, policy)
         ) {
             seenDtUsers.add(dtUserId);
             dingtalkAttempted += 1;
-            tasks.push(
-                deps.deliverDingtalkDm({
-                    accountId: recipient.accountId,
-                    userId: dtUserId,
-                    title: options.dingtalkTitle,
-                    text: options.dingtalkMarkdown,
-                }).then((ok) => {
+            tasks.push((async () => {
+                if (options.approvalCard && deps.deliverDingtalkApprovalCard) {
+                    try {
+                        const cardSent = await deps.deliverDingtalkApprovalCard({
+                            accountId: recipient.accountId,
+                            userId: dtUserId,
+                            descriptor: options.approvalCard,
+                        });
+                        if (cardSent) return true;
+                    } catch {
+                        deps.log?.(`DingTalk approval card delivery threw for account=${recipient.accountId.slice(0, 12)}; falling back to DM`);
+                    }
+                }
+                if (!deps.deliverDingtalkDm) return false;
+                try {
+                    const ok = await deps.deliverDingtalkDm({
+                        accountId: recipient.accountId,
+                        userId: dtUserId,
+                        title: options.dingtalkTitle,
+                        text: options.dingtalkMarkdown,
+                    });
                     if (!ok) {
                         deps.log?.(`DingTalk notification delivery returned false for account=${recipient.accountId.slice(0, 12)}`);
                     }
                     return ok;
-                }).catch(() => {
+                } catch {
                     deps.log?.(`DingTalk notification delivery threw for account=${recipient.accountId.slice(0, 12)}`);
                     return false;
-                }),
-            );
+                }
+            })());
         }
     }
 
@@ -238,7 +271,7 @@ async function fanOutToRecipients(
 /** 1. Admin alert: a new member registered via DingTalk or OIDC and awaits manual approval. */
 export async function notifyPendingMemberApproval(
     deps: UnifiedNotifierDeps,
-    input: { source: 'dingtalk' | 'oidc'; displayName?: string | null; department?: string | null },
+    input: { source: 'dingtalk' | 'oidc'; pendingAccountId?: string | null; displayName?: string | null; department?: string | null },
 ): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
     const admins = await deps.listAdmins?.().catch(() => []) ?? [];
     const sourceLabel = input.source === 'oidc' ? '统一登录 OIDC' : '钉钉扫码';
@@ -257,11 +290,32 @@ export async function notifyPendingMemberApproval(
     lines.push('');
     lines.push(`请前往 ${markdownLink('Yulor 成员与权限', safeOriginUrl(deps.origin), 'Yulor 成员与权限')} 完成审核与权限分配。`);
 
+    const pendingAccountId = input.pendingAccountId?.trim() || null;
+    const approvalCard: ApprovalCardDescriptor | null = pendingAccountId
+        ? {
+            kind: 'member',
+            targetKey: `member:${pendingAccountId}`,
+            title: pushTitle,
+            body: [
+                `- **来源**：${escapeDingtalkMarkdown(sourceLabel)}`,
+                ...(who ? [`- **成员**：${escapeDingtalkMarkdown(who)}`] : []),
+                '',
+                `可直接点击下方按钮按默认预设批准，或前往 ${markdownLink('Yulor 成员管理', safeOriginUrl(deps.origin), 'Yulor 成员管理')} 精细配置。`,
+            ].join('\n'),
+            buttons: [
+                { action: 'approve_default', label: '按默认预设批准', primary: true },
+                { action: 'disable', label: '暂不通过（停用）' },
+            ],
+            meta: { pendingAccountId, who: who || pendingAccountId },
+        }
+        : null;
+
     return fanOutToRecipients(deps, admins, {
         pushTitle,
         pushBody,
         dingtalkTitle: pushTitle,
         dingtalkMarkdown: lines.join('\n'),
+        approvalCard,
         realtimeRefresh: true,
         shouldSendWebPush: (_r, prefs) => prefs.adminPendingMember,
         shouldSendDingtalk: (_r, prefs, policy) =>
@@ -301,12 +355,30 @@ export async function notifyMarketplacePendingReview(
         `请前往 ${markdownLink('Yulor 能力市场', safeOriginUrl(deps.origin), 'Yulor 能力市场')} 审核处理。`,
     ];
 
+    const approvalCard: ApprovalCardDescriptor = {
+        kind: 'marketplace',
+        targetKey: `marketplace:${input.sharedItemId}`,
+        title: heading,
+        body: [
+            `- **能力**：${escapeDingtalkMarkdown(itemName)}（${escapeDingtalkMarkdown(kindLabel)}）`,
+            `- **提交人**：${escapeDingtalkMarkdown(author)}`,
+            '',
+            `可直接在下方审核，或前往 ${markdownLink('Yulor 能力市场', safeOriginUrl(deps.origin), 'Yulor 能力市场')} 查看完整内容。`,
+        ].join('\n'),
+        buttons: [
+            { action: 'approve', label: '审核通过并发布', primary: true },
+            { action: 'reject', label: '退回修改' },
+        ],
+        meta: { sharedItemId: input.sharedItemId, itemName, kind: input.kind },
+    };
+
     return fanOutToRecipients(deps, managers, {
         excludeAccountId: input.authorAccountId,
         pushTitle: heading,
         pushBody,
         dingtalkTitle: heading,
         dingtalkMarkdown: lines.join('\n'),
+        approvalCard,
         realtimeRefresh: true,
         shouldSendWebPush: (_r, prefs) => prefs.adminMarketplaceReview,
         shouldSendDingtalk: (_r, prefs, policy) =>
@@ -892,7 +964,7 @@ export async function notifySessionEventDingtalk(
         data?: Record<string, unknown>;
     },
 ): Promise<{ sent: boolean; reason: string }> {
-    if (!deps.deliverDingtalkDm || !deps.loadRecipient) {
+    if ((!deps.deliverDingtalkDm && !deps.deliverDingtalkApprovalCard) || !deps.loadRecipient) {
         return { sent: false, reason: 'dingtalk_unconfigured' };
     }
     const channel = typeof input.data?.channel === 'string' ? input.data.channel.toLowerCase() : '';
@@ -959,6 +1031,33 @@ export async function notifySessionEventDingtalk(
     if (bodyText) lines.push(`- **摘要**：${escapeDingtalkMarkdown(bodyText)}`);
     lines.push('');
     lines.push(`点击 ${markdownLink('回到该会话处理', sessionUrl, '打开 Yulor 查看该会话')}。`);
+
+    if (blocking && deps.deliverDingtalkApprovalCard && deps.resolveSessionApprovalCard) {
+        const descriptor = await deps.resolveSessionApprovalCard({
+            userId: recipient.accountId,
+            sessionId: input.sessionId,
+            kind: input.kind as 'permission' | 'question',
+            title: titleText,
+            body: bodyText,
+            data: input.data,
+            sessionUrl,
+        }).catch(() => null);
+        if (descriptor) {
+            const cardOk = await deps.deliverDingtalkApprovalCard({
+                accountId: recipient.accountId,
+                userId: dtUserId,
+                descriptor,
+            }).catch(() => false);
+            if (cardOk) {
+                return { sent: true, reason: 'sent_card' };
+            }
+        }
+    }
+
+    if (!deps.deliverDingtalkDm) {
+        sessionDmCooldowns.delete(cooldownKey);
+        return { sent: false, reason: 'send_failed' };
+    }
 
     const ok = await deps.deliverDingtalkDm({
         accountId: recipient.accountId,
@@ -1028,6 +1127,28 @@ export async function notifyMissionApprovalRequired(
     lines.push('');
     lines.push(`请前往 ${markdownLink('Yulor 自主任务审批', targetUrl, 'Yulor 自主任务')} 查看详情并批准或拒绝。`);
 
+    const approvalCard: ApprovalCardDescriptor = {
+        kind: 'mission',
+        targetKey: `mission:${input.missionId}:${input.approvalId}`,
+        title: `自主任务红灯审批 · ${titleText}`,
+        body: [
+            `- **任务**：${escapeDingtalkMarkdown(titleText)}`,
+            `- **操作**：${escapeDingtalkMarkdown(toolText)}`,
+            ...(reasonText ? [`- **原因**：${escapeDingtalkMarkdown(reasonText)}`] : []),
+            '',
+            `可点击下方直接放行或暂停，也可前往 ${markdownLink('Yulor 自主任务', targetUrl, 'Yulor 自主任务')} 查看完整详情。`,
+        ].join('\n'),
+        buttons: [
+            { action: 'approve', label: '批准放行', primary: true },
+            { action: 'reject', label: '拒绝并暂停' },
+        ],
+        meta: {
+            missionId: input.missionId,
+            approvalId: input.approvalId,
+            missionTitle: titleText,
+        },
+    };
+
     return fanOutToRecipients(deps, [recipient], {
         pushTitle: '自主任务待审批',
         pushBody: '有自主任务触发红灯审批，请打开 Yulor 确认',
@@ -1035,6 +1156,7 @@ export async function notifyMissionApprovalRequired(
         pushUrl: targetPath,
         dingtalkTitle: `自主任务待审批 · ${titleText}`,
         dingtalkMarkdown: lines.join('\n'),
+        approvalCard,
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkSessionAttention,
     });
@@ -1083,6 +1205,29 @@ export async function notifyLiaisonApprovalRequired(
     lines.push('');
     lines.push(`请前往 ${markdownLink('Yulor 自动化中心 · AI 互联', url, 'Yulor 自动化中心 · AI 互联')} 确认交由 AI 应答、亲自回复或婉拒。`);
 
+    const approvalCard: ApprovalCardDescriptor = {
+        kind: 'liaison',
+        targetKey: `liaison:${input.requestId}`,
+        title: `${badge} · ${sender}`,
+        body: [
+            `- **发起人**：${escapeDingtalkMarkdown(senderLabel)}`,
+            `- **主题**：${escapeDingtalkMarkdown(subject)}`,
+            ...(preview ? [`- **内容**：${escapeDingtalkMarkdown(preview)}`] : []),
+            ...(escalated ? [`- **转确认原因**：${escapeDingtalkMarkdown(escalated)}`] : []),
+            '',
+            `可直接批准由你的在线开放会话 AI 应答，或前往 ${markdownLink('Yulor AI 互联', url, 'Yulor AI 互联')} 亲自回复。`,
+        ].join('\n'),
+        buttons: [
+            { action: 'approve_ai', label: '批准 AI 应答', primary: true },
+            { action: 'decline', label: '婉拒' },
+        ],
+        meta: {
+            requestId: input.requestId,
+            subject,
+            fromName: sender,
+        },
+    };
+
     return fanOutToRecipients(deps, [recipient], {
         excludeAccountId: input.fromAccountId,
         pushTitle: `${sender} 发来 AI 协同请求`,
@@ -1091,6 +1236,7 @@ export async function notifyLiaisonApprovalRequired(
         pushUrl: '/',
         dingtalkTitle: `${badge} · ${sender}：${subject}`,
         dingtalkMarkdown: lines.join('\n'),
+        approvalCard,
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkSessionAttention,
         inbox: {
@@ -1194,6 +1340,7 @@ export async function notifySpecialistApprovalRequired(
     deps: UnifiedNotifierDeps,
     input: {
         runId: string;
+        approvalId?: string | null;
         specialistName: string;
         specialistRole: string;
         inputTitle: string;
@@ -1229,6 +1376,28 @@ export async function notifySpecialistApprovalRequired(
     lines.push('');
     lines.push(`请前往 ${markdownLink('Yulor 自动化中心 · 数字专员', url, 'Yulor 自动化中心 · 数字专员')} 查看详情并批准继续或拒绝中止。`);
 
+    const approvalId = input.approvalId?.trim() || null;
+    const approvalCard: ApprovalCardDescriptor | null = approvalId
+        ? {
+            kind: 'specialist',
+            targetKey: `specialist:${input.runId}:${approvalId}`,
+            title: `数字专员待审批 · ${name}`,
+            body: [
+                `- **专员**：${escapeDingtalkMarkdown(role ? `${name} · ${role}` : name)}`,
+                `- **任务**：${escapeDingtalkMarkdown(taskTitle)}`,
+                ...(reason ? [`- **挂起原因**：${escapeDingtalkMarkdown(reason)}`] : []),
+                ...(proposed ? [`- **拟执行方案**：${escapeDingtalkMarkdown(proposed)}`] : []),
+                '',
+                `可直接审批，或前往 ${markdownLink('Yulor 数字专员', url, 'Yulor 数字专员')} 查看上下文。`,
+            ].join('\n'),
+            buttons: [
+                { action: 'approve', label: '批准继续', primary: true },
+                { action: 'reject', label: '拒绝并中止' },
+            ],
+            meta: { runId: input.runId, approvalId, specialistName: name },
+        }
+        : null;
+
     return fanOutToRecipients(deps, recipients, {
         pushTitle: `${name} 等待审批`,
         pushBody: reason ? `${taskTitle}：${reason}` : taskTitle,
@@ -1236,6 +1405,7 @@ export async function notifySpecialistApprovalRequired(
         pushUrl: '/',
         dingtalkTitle: `数字专员待审批 · ${name}`,
         dingtalkMarkdown: lines.join('\n'),
+        approvalCard,
         shouldSendDingtalk: (r, prefs, policy) =>
             canMemberReceiveDingtalkDm(r.role, policy, prefs) && prefs.dingtalkSessionAttention,
         inbox: {

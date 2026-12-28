@@ -40,6 +40,7 @@ import { registerHonorRoutes } from './honors/routes';
 import { createLeaderboardUsageBucketLoader, setLeaderboardUsageCacheInvalidator } from './leaderboard/usageBucketLoader';
 import { registerFeedbackRoutes } from './feedback/routes';
 import { registerMissionRoutes } from './missions/routes';
+import { missionStore } from './missions/store';
 import { registerVoiceRoutes } from './voice/routes';
 import { registerNotificationRoutes } from './notifications/routes';
 import { notificationInboxStore } from './notifications/inboxStore';
@@ -63,7 +64,7 @@ import {
 } from './notifications/service';
 import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
 import { parseRuntimeScope } from './access/runtimeScope';
-import { hasOnlineMachineRpc, ownerMachineRpcTarget, sharedMachineTarget } from './access/execution';
+import { hasOnlineMachineRpc, ownerMachineRpcTarget, ownerSessionRpcTarget, sharedMachineTarget } from './access/execution';
 import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
 import { registerHostNetworkRoutes } from './hostNetworkRoutes';
 import { registerTrafficEgressRoutes } from './access/trafficEgressRoutes';
@@ -104,6 +105,12 @@ import type { DingtalkMediaFetchLike } from './access/dingtalk/botReply';
 import { readableFile } from './access/resources';
 import { readableSession } from './access/sessions';
 import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
+import {
+    buildSessionApprovalCardDescriptor,
+    createDingtalkApprovalCardManager,
+    setSessionAgentStateObserver,
+    type ApprovalCardActionOutcome,
+} from './access/dingtalk/approvalCards';
 import { sendProactiveDmMarkdown, sendProactiveDmMessage, uploadDingtalkRobotMedia } from './access/dingtalk/botReply';
 import { getActiveBotTurnChannel } from './access/dingtalk/botTurnAttribution';
 import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
@@ -247,6 +254,490 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         console.warn(`[lmc-notifications] DingTalk proactive DM failed (${scope}): ${parts.join(' ')}`);
     };
 
+    let liaisonDecisionBridge:
+        | ((actor: { id: string; teamLiaisonEnabled: boolean }, id: string, body: { decision: 'approve_ai' | 'manual_reply' | 'decline'; targetSessionId?: string; message?: string }) => Promise<unknown>)
+        | null = null;
+    let specialistDecisionBridge:
+        | ((actor: { id: string; role: AccountRole; displayName: string }, runId: string, body: { approvalId: string; decision: 'approve' | 'reject'; note?: string }) => Promise<{ deliveryNote: string | null }>)
+        | null = null;
+
+    const decryptSessionAgentState = async (session: {
+        accountId: string;
+        agentState: string | null;
+        dataEncryptionKey: Uint8Array | null;
+    }): Promise<Record<string, unknown> | null> => {
+        if (!session.agentState) return null;
+        try {
+            if (session.dataEncryptionKey) {
+                const parsed = await db.$transaction((tx) =>
+                    lmcAuth.withResourceKey(
+                        tx,
+                        { accountId: session.accountId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+                        (key) => decryptResourceJson(key, session.agentState!),
+                    ),
+                );
+                return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+            }
+            const trimmed = session.agentState.trim();
+            if (!trimmed.startsWith('{')) return null;
+            const parsed = JSON.parse(trimmed);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+        } catch {
+            return null;
+        }
+    };
+
+    const sendSessionOwnerRpc = async (
+        ownerId: string,
+        session: { id: string; accountId: string; dataEncryptionKey: Uint8Array | null },
+        method: 'permission' | 'communication',
+        payload: Record<string, unknown>,
+    ): Promise<void> => {
+        const target = await ownerSessionRpcTarget(ownerId, session.id, method);
+        const params = session.dataEncryptionKey
+            ? await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: session.accountId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => encryptResourceJson(key, payload),
+                ),
+            )
+            : JSON.stringify(payload);
+        const raw = await target.timeout(15_000).emitWithAck('rpc-request', {
+            method: `${session.id}:${method}`,
+            params,
+        });
+        if (typeof raw === 'string' && raw.length > 0 && session.dataEncryptionKey) {
+            const decoded = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: session.accountId, ownerKey: session.dataEncryptionKey!, keyMode: 'sealed' },
+                    (key) => {
+                        try {
+                            return decryptResourceJson(key, raw);
+                        } catch {
+                            return null;
+                        }
+                    },
+                ),
+            ) as { error?: unknown } | null;
+            if (decoded && typeof decoded === 'object' && typeof decoded.error === 'string' && decoded.error.trim()) {
+                throw new AccessError(502, 'session_rpc_error', decoded.error.trim().slice(0, 140));
+            }
+        }
+    };
+
+    const dingtalkApprovalCards = createDingtalkApprovalCardManager({
+        fetch: fetch as unknown as FetchLike,
+        resolveDeliveryChannel: async (accountId) => {
+            const runtime = resolveDingtalkRuntime();
+            if (runtime.botActive && runtime.credentials && runtime.botControlCardTemplateId) {
+                const creds = runtime.credentials;
+                return {
+                    botScope: 'company',
+                    corpId: creds.corpId,
+                    robotCode: creds.appKey,
+                    cardTemplateId: runtime.botControlCardTemplateId,
+                    getAppToken: () => dingtalkClientFor(creds).getAppToken(),
+                };
+            }
+            const access = await personalBotAccess(accountId).catch(() => null);
+            if (!access?.enabled || access.approvalPending || !access.personalBot) return null;
+            const pRuntime = personalBotStore.runtime(accountId, true);
+            if (!pRuntime.botActive || !pRuntime.credentials || !pRuntime.botControlCardTemplateId) return null;
+            const pCreds = pRuntime.credentials;
+            return {
+                botScope: 'personal',
+                personalOwnerAccountId: accountId,
+                corpId: pCreds.corpId,
+                robotCode: pCreds.appKey,
+                cardTemplateId: pRuntime.botControlCardTemplateId,
+                getAppToken: () => personalBotAppTokenFor(pCreds),
+            };
+        },
+        resolveCardToken: async (record) => {
+            if (record.botScope === 'company') {
+                const runtime = resolveDingtalkRuntime();
+                if (!runtime.botActive || !runtime.credentials) return null;
+                const creds = runtime.credentials;
+                return () => dingtalkClientFor(creds).getAppToken();
+            }
+            const ownerId = record.personalOwnerAccountId;
+            if (!ownerId) return null;
+            const pCreds = await resolvePersonalBotCredentialsForAccount(ownerId);
+            if (!pCreds) return null;
+            return () => personalBotAppTokenFor(pCreds);
+        },
+        verifyActor: async ({ accountId, staffId, corpId, botScope }) => {
+            const [acct, binding] = await Promise.all([
+                db.account.findUnique({
+                    where: { id: accountId },
+                    select: { id: true, role: true, enabled: true, username: true, firstName: true, lastName: true },
+                }),
+                db.lmcDingtalkBinding.findUnique({
+                    where: { accountId },
+                    select: { userId: true, corpId: true, offboardedAt: true },
+                }),
+            ]);
+            if (!acct || !acct.enabled) return null;
+            const role = (multiAccountEnabled() ? acct.role : 'admin') as AccountRole;
+            if (multiAccountEnabled() && role !== 'admin' && memberPolicyStore.isApprovalPending(acct.id)) return null;
+            const botAccess = resolveDingtalkBotAccess(role, memberPolicyStore.getDingtalkBotAccess(acct.id));
+            if (botScope === 'company' ? !botAccess.companyBot : !botAccess.personalBot) return null;
+            if (!binding || binding.offboardedAt || binding.userId !== staffId) return null;
+            if (corpId && binding.corpId !== corpId) return null;
+            const fullName = [acct.firstName, acct.lastName]
+                .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                .join(' ')
+                .trim();
+            return {
+                accountId: acct.id,
+                role,
+                displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || fullName || acct.username?.trim() || acct.id.slice(0, 8),
+            };
+        },
+        executeAction: async ({ record, slot, actor }): Promise<ApprovalCardActionOutcome> => {
+            if (record.kind === 'member') {
+                if (actor.role !== 'admin') {
+                    return { outcome: 'forbidden', statusLine: '仅主管理员可审批新成员' };
+                }
+                const pendingAccountId = typeof record.meta.pendingAccountId === 'string' ? record.meta.pendingAccountId : '';
+                if (!pendingAccountId) return { outcome: 'unavailable', statusLine: '审批目标信息不完整' };
+                if (!memberPolicyStore.isApprovalPending(pendingAccountId)) {
+                    return { outcome: 'already_resolved', statusLine: '该成员已完成审批处理' };
+                }
+                try {
+                    if (slot.action === 'approve_default') {
+                        await accountsService.approveMember(actor.accountId, pendingAccountId, { useDefaultPreset: true });
+                        return { outcome: 'resolved', statusLine: `已由 ${actor.displayName} 按默认预设批准加入` };
+                    }
+                    if (slot.action === 'disable') {
+                        const targetRow = await db.account.findUnique({
+                            where: { id: pendingAccountId },
+                            select: { role: true, accessVersion: true, enabled: true },
+                        });
+                        if (!targetRow) return { outcome: 'already_resolved', statusLine: '该成员账号已不存在' };
+                        if (!targetRow.enabled) return { outcome: 'already_resolved', statusLine: '该成员账号已处于停用状态' };
+                        await accountsService.update(actor.accountId, pendingAccountId, {
+                            role: targetRow.role as AccountRole,
+                            enabled: false,
+                            version: targetRow.accessVersion,
+                        });
+                        return { outcome: 'resolved', statusLine: `已由 ${actor.displayName} 暂不通过并停用该账号` };
+                    }
+                    return { outcome: 'unavailable', statusLine: '未识别的审批动作' };
+                } catch (err) {
+                    if (err instanceof AccessError) {
+                        if (err.code === 'not_pending' || err.code === 'already_approved' || err.status === 404) {
+                            return { outcome: 'already_resolved', statusLine: '该成员已完成处理或已移除' };
+                        }
+                        if (err.status === 403) return { outcome: 'forbidden', statusLine: err.message };
+                        return { outcome: 'retryable_error', statusLine: err.message };
+                    }
+                    throw err;
+                }
+            }
+
+            if (record.kind === 'marketplace') {
+                if (actor.role !== 'admin' && actor.role !== 'co_admin') {
+                    return { outcome: 'forbidden', statusLine: '仅管理员或协管员可审核能力市场提交' };
+                }
+                const sharedItemId = typeof record.meta.sharedItemId === 'string' ? record.meta.sharedItemId : '';
+                if (!sharedItemId) return { outcome: 'unavailable', statusLine: '能力条目编号缺失' };
+                const before = marketplaceStore.getCommunityItemSummary(sharedItemId);
+                if (!before) return { outcome: 'unavailable', statusLine: '该能力条目已不存在' };
+                if (before.status !== 'pending_review') {
+                    return { outcome: 'already_resolved', statusLine: '该能力审核已处理完成' };
+                }
+                const action = slot.action === 'approve' ? 'approve' : slot.action === 'reject' ? 'reject' : null;
+                if (!action) return { outcome: 'unavailable', statusLine: '未识别的审核动作' };
+                const reason = action === 'reject' ? '管理员已通过钉钉审批卡片退回，请修改后重新提交' : undefined;
+                try {
+                    const result = marketplaceStore.reviewCommunityItem(actor.accountId, sharedItemId, action, reason, actor.role);
+                    if (multiAccountEnabled()) {
+                        void db.lmcAccessAudit.create({
+                            data: {
+                                actorId: actor.accountId,
+                                targetId: result.item.authorAccountId,
+                                kind: 'account',
+                                action: `marketplace.community.${action}`,
+                                after: { sharedItemId, status: result.item.status, channel: 'dingtalk_card' } as unknown as Prisma.InputJsonValue,
+                            },
+                        }).catch(() => {});
+                        notifyAccountAccessChanged([actor.accountId, result.item.authorAccountId]);
+                    }
+                    void notifyMarketplaceReviewOutcome(createUnifiedNotifierDeps(), {
+                        actorAccountId: actor.accountId,
+                        authorAccountId: result.item.authorAccountId,
+                        itemId: sharedItemId,
+                        itemName: before.name,
+                        kind: before.kind,
+                        action,
+                        reason: reason ?? null,
+                    }).catch(() => {});
+                    return {
+                        outcome: 'resolved',
+                        statusLine: action === 'approve'
+                            ? `已由 ${actor.displayName} 审核通过并发布`
+                            : `已由 ${actor.displayName} 退回修改`,
+                    };
+                } catch (err) {
+                    if (err instanceof AccessError) {
+                        if (err.status === 404 || err.status === 409) {
+                            return { outcome: 'already_resolved', statusLine: err.message };
+                        }
+                        if (err.status === 403) return { outcome: 'forbidden', statusLine: err.message };
+                        return { outcome: 'retryable_error', statusLine: err.message };
+                    }
+                    throw err;
+                }
+            }
+
+            if (record.kind === 'mission') {
+                if (record.accountId !== actor.accountId) {
+                    return { outcome: 'forbidden', statusLine: '仅任务所属人可审批该自主任务' };
+                }
+                const missionId = typeof record.meta.missionId === 'string' ? record.meta.missionId : '';
+                const approvalId = typeof record.meta.approvalId === 'string' ? record.meta.approvalId : '';
+                if (!missionId || !approvalId) return { outcome: 'unavailable', statusLine: '审批单号缺失' };
+                try {
+                    if (slot.action === 'approve') {
+                        missionStore.approvePending(actor.accountId, missionId, actor.accountId, { approvalId });
+                        return { outcome: 'resolved', statusLine: '已批准放行，自主任务继续推进' };
+                    }
+                    if (slot.action === 'reject') {
+                        missionStore.rejectPending(actor.accountId, missionId, actor.accountId, {
+                            approvalId,
+                            note: '已通过钉钉审批卡片拒绝',
+                        });
+                        return { outcome: 'resolved', statusLine: '已拒绝并暂停该自主任务' };
+                    }
+                    return { outcome: 'unavailable', statusLine: '未识别的审批动作' };
+                } catch (err) {
+                    if (err instanceof AccessError) {
+                        if (err.status === 404 || err.status === 409) {
+                            return { outcome: 'already_resolved', statusLine: '该红灯审批已处理或任务状态已变更' };
+                        }
+                        if (err.status === 403) return { outcome: 'forbidden', statusLine: err.message };
+                        return { outcome: 'retryable_error', statusLine: err.message };
+                    }
+                    throw err;
+                }
+            }
+
+            if (record.kind === 'liaison') {
+                if (record.accountId !== actor.accountId) {
+                    return { outcome: 'forbidden', statusLine: '仅被请求人本人可处理该协同请求' };
+                }
+                const requestId = typeof record.meta.requestId === 'string' ? record.meta.requestId : '';
+                if (!requestId || !liaisonDecisionBridge) {
+                    return { outcome: 'unavailable', statusLine: '协同审批服务暂不可用' };
+                }
+                const decision = slot.action === 'approve_ai' ? 'approve_ai' : slot.action === 'decline' ? 'decline' : null;
+                if (!decision) return { outcome: 'unavailable', statusLine: '未识别的协同动作' };
+                const teamLiaisonEnabled = resolveTeamLiaisonEnabled(actor.role, memberPolicyStore.getTeamLiaisonPolicy(actor.accountId));
+                try {
+                    await liaisonDecisionBridge({ id: actor.accountId, teamLiaisonEnabled }, requestId, { decision });
+                    return {
+                        outcome: 'resolved',
+                        statusLine: decision === 'approve_ai'
+                            ? '已批准由你的在线开放会话 AI 应答'
+                            : '已婉拒该协同请求',
+                    };
+                } catch (err) {
+                    if (err instanceof AccessError) {
+                        if (err.code === 'target_session_unavailable') {
+                            return { outcome: 'retryable_error', statusLine: err.message };
+                        }
+                        if (err.status === 403) return { outcome: 'forbidden', statusLine: err.message };
+                        if (err.status === 404 || err.status === 409) {
+                            return { outcome: 'already_resolved', statusLine: '该协同请求已处理或已过期' };
+                        }
+                        return { outcome: 'retryable_error', statusLine: err.message };
+                    }
+                    throw err;
+                }
+            }
+
+            if (record.kind === 'specialist') {
+                const runId = typeof record.meta.runId === 'string' ? record.meta.runId : '';
+                const approvalId = typeof record.meta.approvalId === 'string' ? record.meta.approvalId : '';
+                if (!runId || !approvalId || !specialistDecisionBridge) {
+                    return { outcome: 'unavailable', statusLine: '专员审批服务暂不可用' };
+                }
+                const decision = slot.action === 'approve' ? 'approve' : slot.action === 'reject' ? 'reject' : null;
+                if (!decision) return { outcome: 'unavailable', statusLine: '未识别的审批动作' };
+                try {
+                    const res = await specialistDecisionBridge(
+                        { id: actor.accountId, role: actor.role, displayName: actor.displayName },
+                        runId,
+                        {
+                            approvalId,
+                            decision,
+                            ...(decision === 'reject' ? { note: '已通过钉钉审批卡片拒绝' } : {}),
+                        },
+                    );
+                    const suffix = res.deliveryNote ? `（${res.deliveryNote}）` : '';
+                    return {
+                        outcome: 'resolved',
+                        statusLine: decision === 'approve'
+                            ? `已由 ${actor.displayName} 批准继续执行${suffix}`
+                            : `已由 ${actor.displayName} 拒绝并中止`,
+                    };
+                } catch (err) {
+                    if (err instanceof AccessError) {
+                        if (err.status === 403) return { outcome: 'forbidden', statusLine: err.message };
+                        if (err.status === 404 || err.status === 409) {
+                            return { outcome: 'already_resolved', statusLine: '该专员审批已处理或已结束' };
+                        }
+                        return { outcome: 'retryable_error', statusLine: err.message };
+                    }
+                    throw err;
+                }
+            }
+
+            if (record.kind === 'session_permission' || record.kind === 'session_question') {
+                if (record.accountId !== actor.accountId) {
+                    return { outcome: 'forbidden', statusLine: '仅会话所属人可处理该会话审批' };
+                }
+                const sessionId = typeof record.meta.sessionId === 'string' ? record.meta.sessionId : '';
+                const requestId = typeof record.meta.requestId === 'string' ? record.meta.requestId : '';
+                if (!sessionId || !requestId) return { outcome: 'unavailable', statusLine: '会话审批标识缺失' };
+                const session = await db.session.findFirst({
+                    where: { id: sessionId, accountId: actor.accountId },
+                    select: { id: true, accountId: true, agentState: true, dataEncryptionKey: true },
+                });
+                if (!session) return { outcome: 'unavailable', statusLine: '目标会话已不存在' };
+
+                const agentState = await decryptSessionAgentState(session);
+                if (record.kind === 'session_permission') {
+                    const reqs = agentState?.requests as Record<string, unknown> | undefined;
+                    const done = agentState?.completedRequests as Record<string, unknown> | undefined;
+                    if (!reqs || !Object.prototype.hasOwnProperty.call(reqs, requestId) || (done && Object.prototype.hasOwnProperty.call(done, requestId))) {
+                        return { outcome: 'already_resolved', statusLine: '该权限请求已在其他端处理或已结束' };
+                    }
+                    const toolName = typeof record.meta.toolName === 'string' ? record.meta.toolName : '';
+                    let rpcPayload: Record<string, unknown>;
+                    let statusLine: string;
+                    if (slot.action === 'deny') {
+                        rpcPayload = { id: requestId, approved: false, decision: 'denied' };
+                        statusLine = '已拒绝该工具调用';
+                    } else if (slot.action === 'approve_session') {
+                        if (toolName === 'Bash') {
+                            const reqEntry = reqs[requestId] as { arguments?: { command?: unknown } } | undefined;
+                            const rawCmd = typeof reqEntry?.arguments?.command === 'string' ? reqEntry.arguments.command : '';
+                            if (rawCmd.trim() && !/[\r\n]/.test(rawCmd)) {
+                                rpcPayload = {
+                                    id: requestId,
+                                    approved: true,
+                                    decision: 'approved_for_session',
+                                    allowTools: [`Bash(${rawCmd})`],
+                                };
+                                statusLine = '已批准并在本会话允许此命令';
+                            } else {
+                                rpcPayload = { id: requestId, approved: true, decision: 'approved' };
+                                statusLine = rawCmd.trim()
+                                    ? '已批准本次操作（多行命令仅放行本次）'
+                                    : '已批准本次操作（未读取到具体命令，仅放行本次）';
+                            }
+                        } else {
+                            rpcPayload = {
+                                id: requestId,
+                                approved: true,
+                                decision: 'approved_for_session',
+                                ...(toolName && toolName !== 'ExitPlanMode' ? { allowTools: [toolName] } : {}),
+                            };
+                            statusLine = '已批准并在本会话允许同类操作';
+                        }
+                    } else {
+                        rpcPayload = { id: requestId, approved: true, decision: 'approved' };
+                        statusLine = '已批准本次操作';
+                    }
+                    try {
+                        await sendSessionOwnerRpc(actor.accountId, session, 'permission', rpcPayload);
+                        return { outcome: 'resolved', statusLine };
+                    } catch (err) {
+                        const msg = err instanceof AccessError ? err.message : '会话响应超时，请稍后重试或前往网页端处理';
+                        return { outcome: 'retryable_error', statusLine: msg };
+                    }
+                }
+
+                // session_question
+                const qMode = record.meta.questionMode === 'communication' ? 'communication' : 'permission';
+                if (qMode === 'communication') {
+                    const comms = agentState?.communications as Record<string, unknown> | undefined;
+                    const doneComms = agentState?.completedCommunications as Record<string, unknown> | undefined;
+                    if (!comms || !Object.prototype.hasOwnProperty.call(comms, requestId) || (doneComms && Object.prototype.hasOwnProperty.call(doneComms, requestId))) {
+                        return { outcome: 'already_resolved', statusLine: '该提问已在其他端处理或已结束' };
+                    }
+                    const commKind = typeof record.meta.communicationKind === 'string' ? record.meta.communicationKind : 'form';
+                    const questionId = typeof record.meta.questionId === 'string' ? record.meta.questionId : 'question-0';
+                    const answerText = slot.payload?.answer ?? slot.label;
+                    const rpcPayload: Record<string, unknown> = slot.action === 'decline'
+                        ? { id: requestId, kind: commKind, status: 'cancelled' }
+                        : { id: requestId, kind: commKind, status: 'answered', answers: { [questionId]: { options: [answerText] } } };
+                    try {
+                        await sendSessionOwnerRpc(actor.accountId, session, 'communication', rpcPayload);
+                        return {
+                            outcome: 'resolved',
+                            statusLine: slot.action === 'decline' ? '已取消该提问' : `已选择：${answerText}`,
+                        };
+                    } catch (err) {
+                        const msg = err instanceof AccessError ? err.message : '会话响应超时，请稍后重试或前往网页端处理';
+                        return { outcome: 'retryable_error', statusLine: msg };
+                    }
+                }
+
+                const reqs = agentState?.requests as Record<string, unknown> | undefined;
+                const done = agentState?.completedRequests as Record<string, unknown> | undefined;
+                if (!reqs || !Object.prototype.hasOwnProperty.call(reqs, requestId) || (done && Object.prototype.hasOwnProperty.call(done, requestId))) {
+                    return { outcome: 'already_resolved', statusLine: '该提问已在其他端处理或已结束' };
+                }
+                const questionKey = typeof record.meta.questionKey === 'string' ? record.meta.questionKey : '';
+                const answerText = slot.payload?.answer ?? slot.label;
+                const rpcPayload: Record<string, unknown> = slot.action === 'decline'
+                    ? { id: requestId, approved: false, decision: 'denied', reason: 'User declined via DingTalk card' }
+                    : { id: requestId, approved: true, decision: 'approved', updatedInput: { answers: { [questionKey]: answerText } } };
+                try {
+                    await sendSessionOwnerRpc(actor.accountId, session, 'permission', rpcPayload);
+                    return {
+                        outcome: 'resolved',
+                        statusLine: slot.action === 'decline' ? '已拒绝回答该提问' : `已选择：${answerText}`,
+                    };
+                } catch (err) {
+                    const msg = err instanceof AccessError ? err.message : '会话响应超时，请稍后重试或前往网页端处理';
+                    return { outcome: 'retryable_error', statusLine: msg };
+                }
+            }
+
+            return { outcome: 'unavailable', statusLine: '暂不支持的审批卡片类型' };
+        },
+        log: (message) => console.warn(message),
+    });
+
+    const sessionAgentStateObserver = ({ userId, sessionId, agentState }: { userId: string; sessionId: string; agentState: string | null }) => {
+        if (!dingtalkApprovalCards.hasUnresolvedForSession(sessionId)) return;
+        void (async () => {
+            const row = await db.session.findFirst({
+                where: { id: sessionId, accountId: userId },
+                select: { accountId: true, dataEncryptionKey: true },
+            }).catch(() => null);
+            if (!row) return;
+            const decoded = await decryptSessionAgentState({
+                accountId: row.accountId,
+                agentState,
+                dataEncryptionKey: row.dataEncryptionKey,
+            });
+            // Fail safe: if encrypted state failed to decrypt, do not close live cards.
+            if (agentState !== null && !decoded) return;
+            await dingtalkApprovalCards.reconcileSessionAgentState(sessionId, decoded);
+        })().catch(() => {});
+    };
+    setSessionAgentStateObserver(sessionAgentStateObserver);
+    app.addHook('onClose', async () => {
+        setSessionAgentStateObserver(null, sessionAgentStateObserver);
+    });
+
     const createUnifiedNotifierDeps = (): UnifiedNotifierDeps => {
         const runtime = resolveDingtalkRuntime();
         const dtCredentials = runtime.botActive && runtime.credentials ? runtime.credentials : null;
@@ -285,6 +776,25 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     })).filter((r) => r.role === 'admin' || !memberPolicyStore.isApprovalPending(r.id))
                     : await db.account.findMany({ where: { enabled: true }, select: { id: true, role: true }, take: 10 });
                 return hydrateNotificationRecipients(rows, dtCredentials?.corpId ?? null);
+            },
+            deliverDingtalkApprovalCard: ({ accountId, userId, descriptor }) =>
+                dingtalkApprovalCards.deliverCard({ accountId, staffId: userId, descriptor }),
+            resolveSessionApprovalCard: async ({ userId, sessionId, kind, title, body, data, sessionUrl }) => {
+                const session = await db.session.findFirst({
+                    where: { id: sessionId, accountId: userId },
+                    select: { accountId: true, agentState: true, dataEncryptionKey: true },
+                });
+                if (!session) return null;
+                const agentState = await decryptSessionAgentState(session);
+                return buildSessionApprovalCardDescriptor({
+                    sessionId,
+                    kind,
+                    sessionTitle: title,
+                    summaryBody: body,
+                    sessionUrl,
+                    data,
+                    agentState,
+                });
             },
             deliverDingtalkDm: async (input) => {
                 if (dtCredentials) {
@@ -331,7 +841,12 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             const department = pendingAccountId
                 ? ((await resolveAccountDepartments([pendingAccountId]).catch(() => null))?.get(pendingAccountId)?.topDeptName ?? null)
                 : null;
-            await notifyPendingMemberApproval(createUnifiedNotifierDeps(), { source, displayName, department });
+            await notifyPendingMemberApproval(createUnifiedNotifierDeps(), {
+                source,
+                pendingAccountId: pendingAccountId ?? null,
+                displayName,
+                department,
+            });
         } catch {
             // Notification only; the pending account itself is already safely gated.
         }
@@ -417,6 +932,13 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     registerAccountRoutes(app, {
         ...accessDeps,
         accounts: accountsService,
+        onMemberApprovalSettled: ({ actorId, targetAccountId, action }) => {
+            void dingtalkApprovalCards.markTargetResolved(
+                `member:${targetAccountId}`,
+                action === 'approved' ? '已在网页端批准加入' : '已在网页端停用该账号',
+                actorId,
+            ).catch(() => {});
+        },
         extraCapabilities: (): Record<string, true> => ({
             ...(dingtalk.active() ? { dingtalkLogin: true as const } : {}),
             ...(multiAccountEnabled() && dingtalk.active() && resolveDingtalkRuntime().botActive ? { dingtalkForward: true as const } : {}),
@@ -529,6 +1051,14 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 reason: pending.reason,
                 sessionId: mission.sessionId ?? null,
             });
+        },
+        onApprovalResolved: ({ accountId, missionId, approvalId, action }) => {
+            const label = action === 'approved'
+                ? '已在网页端批准放行'
+                : action === 'rejected'
+                    ? '已在网页端拒绝并暂停'
+                    : '任务已在网页端取消';
+            void dingtalkApprovalCards.markTargetResolved(`mission:${missionId}:${approvalId}`, label, accountId).catch(() => {});
         },
     });
     registerVoiceRoutes(app, {
@@ -758,6 +1288,13 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             await notifyMarketplacePendingReview(createUnifiedNotifierDeps(), input);
         },
         onCommunityReviewed: async (input) => {
+            if (input.itemId && (input.action === 'approve' || input.action === 'reject' || input.action === 'promote_to_team')) {
+                void dingtalkApprovalCards.markTargetResolved(
+                    `marketplace:${input.itemId}`,
+                    input.action === 'reject' ? '已在网页端退回修改' : '已在网页端审核通过',
+                    input.actorAccountId,
+                ).catch(() => {});
+            }
             await notifyMarketplaceReviewOutcome(createUnifiedNotifierDeps(), input);
         },
         onCommentCreated: async (input) => {
@@ -1859,6 +2396,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         onGroupTitleSeen: (conversationId, title) => {
             rememberDingtalkAllowedGroupName(conversationId, title);
         },
+        onApprovalCardCallback: (payload) => dingtalkApprovalCards.handleCallback(payload, { botScope: 'company' }),
         log: (message: string) => console.log(message),
     });
     const listFeedbackAdminIds = async (): Promise<string[]> => {
@@ -1961,6 +2499,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         appTokenFor: personalBotAppTokenFor,
         fetch: fetch as unknown as FetchLike,
         origin,
+        onApprovalCardCallback: (payload, ownerAccountId) =>
+            dingtalkApprovalCards.handleCallback(payload, { botScope: 'personal', personalOwnerAccountId: ownerAccountId }),
         log: (message: string) => console.log(message),
     });
     installPersonalBotManager(personalBots);
@@ -2088,6 +2628,20 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 }
             }
             return { inboxDelivered: true, dingtalkDelivered };
+        },
+        onTopicItemAdded: async (input) => {
+            if (input.subscriberAccountIds.length === 0) return;
+            notificationInboxStore.appendMany(
+                input.subscriberAccountIds.map((accountId) => ({
+                    accountId,
+                    kind: 'resource_hub_topic' as const,
+                    title: `订阅专题「${input.topicName}」新增条目`,
+                    body: `${input.actorDisplayName} 加入了《${input.resourceName}》`,
+                    statusBadge: '专题更新',
+                    target: { type: 'resource_hub' as const, id: input.resourceId },
+                })),
+            );
+            notifyInboxChanged(input.subscriberAccountIds);
         },
         verifySessionOwner: async (accountId: string, sessionId: string) => {
             const row = await db.session.findFirst({
@@ -2236,7 +2790,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         log: (message: string) => console.warn(message),
     });
-    registerLiaisonAndExecutiveRoutes(app, {
+    const liaisonRoutesHandle = registerLiaisonAndExecutiveRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         multiAccountEnabled,
@@ -2513,6 +3067,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             });
         },
         onReplyReceived: async (rec) => {
+            void dingtalkApprovalCards.markTargetResolved(
+                `liaison:${rec.id}`,
+                rec.status === 'declined' ? '已在网页端婉拒' : rec.status === 'expired' ? '协同请求已过期' : '已在网页端完成回复',
+                rec.toAccountId,
+            ).catch(() => {});
             await notifyLiaisonReplyReceived(createUnifiedNotifierDeps(), {
                 requestId: rec.id,
                 requesterAccountId: rec.fromAccountId,
@@ -2525,6 +3084,13 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         notifyRealtime: (accountIds: string[]) => notifyLiaisonChanged(accountIds),
         audit: async (entry) => {
+            if (entry.action === 'liaison.decision.approve_ai' && typeof entry.after?.id === 'string') {
+                void dingtalkApprovalCards.markTargetResolved(
+                    `liaison:${entry.after.id}`,
+                    '已在网页端批准由 AI 应答',
+                    entry.actorId,
+                ).catch(() => {});
+            }
             await db.lmcAccessAudit.create({
                 data: {
                     actorId: entry.actorId,
@@ -2537,7 +3103,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         log: (message: string) => console.warn(message),
     });
-    const { scheduler: specialistScheduler } = registerSpecialistRoutes(app, {
+    liaisonDecisionBridge = liaisonRoutesHandle.applyOwnerDecision;
+    const { scheduler: specialistScheduler, applyDecision: applySpecialistDecision } = registerSpecialistRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         loadAccount: async (userId: string) => {
@@ -2836,6 +3403,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         onApprovalRequired: async ({ specialist, run, recipientAccountIds }) => {
             await notifySpecialistApprovalRequired(createUnifiedNotifierDeps(), {
                 runId: run.id,
+                approvalId: run.pendingApproval?.id ?? null,
                 specialistName: specialist.name,
                 specialistRole: specialist.role,
                 inputTitle: run.inputTitle,
@@ -2843,6 +3411,15 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 proposedAction: run.pendingApproval?.proposedAction || '',
                 recipientAccountIds,
             });
+        },
+        onApprovalResolved: ({ runId, approvalId, decision, actorId, actorDisplayName }) => {
+            void dingtalkApprovalCards.markTargetResolved(
+                `specialist:${runId}:${approvalId}`,
+                decision === 'approve'
+                    ? `已由 ${actorDisplayName} 在网页端批准继续`
+                    : `已由 ${actorDisplayName} 在网页端拒绝并中止`,
+                actorId,
+            ).catch(() => {});
         },
         onRunFinished: async ({ specialist, run, recipientAccountIds }) => {
             if (run.status !== 'completed' && run.status !== 'failed' && run.status !== 'cancelled') return;
@@ -2872,6 +3449,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         log: (message: string) => console.warn(message),
     });
+    specialistDecisionBridge = applySpecialistDecision;
     onShutdown('lmc-specialists-scheduler', async () => specialistScheduler.stop());
     app.addHook('onClose', async () => specialistScheduler.stop());
     dingtalk.reconcileScheduler();

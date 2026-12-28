@@ -43,6 +43,8 @@ export interface MissionRouteDeps {
     resolveSessionBinding?: (accountId: string, sessionId: string) => Promise<ResolvedMissionSessionBinding | null>;
     /** Best-effort notification hook when a mission parks on Red-Gate `awaiting_approval`. */
     onApprovalParked?: (input: { accountId: string; mission: AutopilotMission }) => Promise<void> | void;
+    /** Best-effort hook when a pending Red-Gate approval is settled via Web (approve/reject/cancel). */
+    onApprovalResolved?: (input: { accountId: string; missionId: string; approvalId: string; action: 'approved' | 'rejected' | 'cancelled' }) => void;
 }
 
 const createDraftBodySchema = z.object({
@@ -601,6 +603,7 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             const { id } = req.params as { id: string };
             const body = approveRejectBodySchema.parse(req.body ?? {});
             const mission = missionStore.approvePending(account.id, id, account.id, body);
+            deps.onApprovalResolved?.({ accountId: account.id, missionId: id, approvalId: body.approvalId, action: 'approved' });
             return { ok: true, mission };
         });
 
@@ -609,6 +612,7 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             const { id } = req.params as { id: string };
             const body = approveRejectBodySchema.parse(req.body ?? {});
             const mission = missionStore.rejectPending(account.id, id, account.id, body);
+            deps.onApprovalResolved?.({ accountId: account.id, missionId: id, approvalId: body.approvalId, action: 'rejected' });
             return { ok: true, mission };
         });
 
@@ -655,7 +659,11 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
         scope.post('/v1/lmc/missions/:id/cancel', { bodyLimit: 16 * 1024 }, async (req) => {
             const { account } = await requireWebControlAuth(req);
             const { id } = req.params as { id: string };
+            const pendingApprovalId = missionStore.listForAccount(account.id).find((m) => m.id === id)?.pendingApproval?.approvalId ?? null;
             const mission = missionStore.cancelMission(account.id, id, account.id);
+            if (pendingApprovalId) {
+                deps.onApprovalResolved?.({ accountId: account.id, missionId: id, approvalId: pendingApprovalId, action: 'cancelled' });
+            }
             return { ok: true, mission };
         });
 

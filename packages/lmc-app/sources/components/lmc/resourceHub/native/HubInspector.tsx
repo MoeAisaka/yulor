@@ -16,7 +16,8 @@ import { HubLabelPicker, HubTypePicker } from './HubLabels';
 import { HubLayer } from './HubLayer';
 import { HubMiniature } from './HubMiniature';
 import { audienceLabels } from './hubModel';
-import { HubChip, HubOpening, HubTool } from './HubOpening';
+import { HubOpening, HubTool, HubChip } from './HubOpening';
+import { HubRevisionCompareModal } from './HubRevisionCompareModal';
 import { HubTurntable } from './HubTurntable';
 import { medium, plain, stage, useHubPalette } from './hubTheme';
 import { useStageKeys } from './useStageKeys';
@@ -47,6 +48,7 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
 }) {
     const board = React.useRef<View>(null);
     const [managing, setManaging] = React.useState(false);
+    const [comparingRevisions, setComparingRevisions] = React.useState(false);
     // Its rows open below the edge of the stage, so the stage follows them while they do.
     const scroll = React.useRef<ScrollView>(null);
     const followUntil = React.useRef(0);
@@ -55,6 +57,7 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
     // Likes and receipts by name come with the entry itself, not with the list.
     React.useEffect(() => {
         setManaging(false);
+        setComparingRevisions(false);
         scroll.current?.scrollTo?.({ y: 0, animated: false });
         const timer = setTimeout(() => { fetchHubResource(resource.id).catch(() => {}); }, 260);
         return () => clearTimeout(timer);
@@ -113,6 +116,14 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
                 {resource.provenance ? <Fact label={t('lmc.hub.provenance')} text={resource.provenance} /> : null}
                 <People resource={resource} onLike={() => void toggleLike(resource)} />
                 <View style={{ marginHorizontal: -8 }}>
+                    {(resource.revisionCount ?? 0) > 0 ? (
+                        <CaseRow
+                            testID="hub-inspector-revisions"
+                            icon="git-compare-outline"
+                            label={t('lmc.hub.revCompareButton', { count: resource.revisionCount ?? 0 })}
+                            onPress={() => setComparingRevisions(true)}
+                        />
+                    ) : null}
                     {isWeb && resource.hosted && resource.canDownload ? <CaseRow testID="hub-inspector-download" icon="download-outline" label={t('lmc.hub.download')} onPress={() => void downloadOriginal(resource)} /> : null}
                     <CaseRow testID="hub-inspector-copy" icon="copy-outline" label={t('lmc.hub.copyLink')} onPress={() => void copyHubAddress(resource)} />
                     {canManage ? <CaseRow testID="hub-inspector-manage" icon="options-outline" label={t('lmc.hub.manage')} expanded={managing} onPress={() => { followUntil.current = managing ? 0 : Date.now() + 400; setManaging(!managing); }} /> : null}
@@ -127,6 +138,9 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
                     </SmoothCollapsible>
                 </View>
             </ScrollView>
+            {comparingRevisions ? (
+                <HubRevisionCompareModal resource={resource} onClose={() => setComparingRevisions(false)} />
+            ) : null}
         </View>
     );
 });

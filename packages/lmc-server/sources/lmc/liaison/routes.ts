@@ -270,7 +270,7 @@ const ALL_EXEC_SOURCES = new Set([
 export function registerLiaisonAndExecutiveRoutes(
     app: FastifyInstance<any, any, any, any>,
     deps: LiaisonAndExecutiveRouteDeps,
-): void {
+) {
     const store = deps.store ?? teamLiaisonStore;
     const now = deps.now ?? Date.now;
     const log = deps.log ?? (() => {});
@@ -353,6 +353,70 @@ export function registerLiaisonAndExecutiveRoutes(
         );
         return presentLiaisonRequestForViewer(rec, viewerAccountId, { hasOpenDigest });
     };
+
+    async function applyOwnerDecisionForActor(
+        actor: { id: string; teamLiaisonEnabled: boolean },
+        id: string,
+        body: z.infer<typeof ownerDecisionSchema>,
+    ) {
+        sweepAndFlush();
+        let resolvedApproveSessionId: string | null = null;
+        if ((body.decision === 'manual_reply' || body.decision === 'decline') && body.message?.trim()) {
+            const existing = store.getRequest(id);
+            const requester = existing ? await deps.loadActor(existing.fromAccountId).catch(() => null) : null;
+            screenLiaisonPrompt(
+                [{ raw: body.message, maxChars: body.decision === 'decline' ? 400 : 4_000, allowNewlines: body.decision === 'manual_reply' }],
+                { actorRole: requester?.role ?? 'member' },
+            );
+        }
+        if (body.decision === 'approve_ai') {
+            if (!actor.teamLiaisonEnabled) {
+                throw new AccessError(403, 'liaison_disabled_by_admin', '管理员已关闭当前账号的团队 AI 互联权限');
+            }
+            const current = store.getRequest(id);
+            if (!current || current.toAccountId !== actor.id) {
+                throw new AccessError(404, 'not_found', '互联请求不存在或无权操作');
+            }
+            const candidateSessionId = body.targetSessionId?.trim() || current.targetSessionId || null;
+            if (candidateSessionId) {
+                if (!(await deps.ownsSession(actor.id, candidateSessionId))) {
+                    throw new AccessError(404, 'not_found', '所选应答会话不存在或不属于当前账号');
+                }
+                const openDigest = store.findDigest(candidateSessionId);
+                const live = await deps.isSessionLive(actor.id, candidateSessionId).catch(() => false);
+                if (!openDigest || openDigest.accountId !== actor.id || !live) {
+                    throw new AccessError(409, 'target_session_unavailable', '所选会话当前不在线或处于私密隔离状态，请先唤醒开放会话或改为亲自回复');
+                }
+                resolvedApproveSessionId = candidateSessionId;
+            } else {
+                const liveSet = await deps.listLiveSessionIds([actor.id]).catch(() => new Set<string>());
+                const liveOpen = store.listDigests(now()).find((d) => d.accountId === actor.id && liveSet.has(d.sessionId));
+                if (!liveOpen) {
+                    throw new AccessError(409, 'target_session_unavailable', '当前暂无在线的开放工作会话可代答，请直接亲自回复或先唤醒一个开放会话');
+                }
+                resolvedApproveSessionId = liveOpen.sessionId;
+            }
+        }
+        const updated = store.applyOwnerDecision({
+            requestId: id,
+            ownerAccountId: actor.id,
+            decision: body.decision,
+            targetSessionId: resolvedApproveSessionId,
+            message: body.message ?? null,
+        }, now());
+
+        deps.notifyRealtime?.([updated.fromAccountId, updated.toAccountId]);
+        if (updated.status === 'answered' || updated.status === 'declined') {
+            void deps.onReplyReceived?.(updated).catch(() => {});
+        }
+        void deps.audit?.({
+            actorId: actor.id,
+            targetId: updated.fromAccountId,
+            action: `liaison.decision.${body.decision}`,
+            after: { id: updated.id, status: updated.status },
+        }).catch(() => {});
+        return updated;
+    }
 
     app.register(async (scope) => {
         scope.addHook('onRequest', async (req, reply) => {
@@ -815,65 +879,9 @@ export function registerLiaisonAndExecutiveRoutes(
         // 8. Owner Web-ONLY decision (`approve_ai` / `manual_reply` / `decline`)
         scope.post<{ Params: { id: string } }>('/v1/lmc/liaison/requests/:id/decision', { bodyLimit: 32_768 }, async (req) => {
             const actor = await requireActor(req, { webOnly: true });
-            sweepAndFlush();
             const id = parseInput(SAFE_ID, req.params.id);
             const body = parseInput(ownerDecisionSchema, req.body);
-            let resolvedApproveSessionId: string | null = null;
-            if ((body.decision === 'manual_reply' || body.decision === 'decline') && body.message?.trim()) {
-                const existing = store.getRequest(id);
-                const requester = existing ? await deps.loadActor(existing.fromAccountId).catch(() => null) : null;
-                screenLiaisonPrompt(
-                    [{ raw: body.message, maxChars: body.decision === 'decline' ? 400 : 4_000, allowNewlines: body.decision === 'manual_reply' }],
-                    { actorRole: requester?.role ?? 'member' },
-                );
-            }
-            if (body.decision === 'approve_ai') {
-                if (!actor.teamLiaisonEnabled) {
-                    throw new AccessError(403, 'liaison_disabled_by_admin', '管理员已关闭当前账号的团队 AI 互联权限');
-                }
-                const current = store.getRequest(id);
-                if (!current || current.toAccountId !== actor.id) {
-                    throw new AccessError(404, 'not_found', '互联请求不存在或无权操作');
-                }
-                const candidateSessionId = body.targetSessionId?.trim() || current.targetSessionId || null;
-                if (candidateSessionId) {
-                    if (!(await deps.ownsSession(actor.id, candidateSessionId))) {
-                        throw new AccessError(404, 'not_found', '所选应答会话不存在或不属于当前账号');
-                    }
-                    const openDigest = store.findDigest(candidateSessionId);
-                    const live = await deps.isSessionLive(actor.id, candidateSessionId).catch(() => false);
-                    if (!openDigest || openDigest.accountId !== actor.id || !live) {
-                        throw new AccessError(409, 'target_session_unavailable', '所选会话当前不在线或处于私密隔离状态，请先唤醒开放会话或改为亲自回复');
-                    }
-                    resolvedApproveSessionId = candidateSessionId;
-                } else {
-                    const liveSet = await deps.listLiveSessionIds([actor.id]).catch(() => new Set<string>());
-                    const liveOpen = store.listDigests(now()).find((d) => d.accountId === actor.id && liveSet.has(d.sessionId));
-                    if (!liveOpen) {
-                        throw new AccessError(409, 'target_session_unavailable', '当前暂无在线的开放工作会话可代答，请直接亲自回复或先唤醒一个开放会话');
-                    }
-                    resolvedApproveSessionId = liveOpen.sessionId;
-                }
-            }
-            const updated = store.applyOwnerDecision({
-                requestId: id,
-                ownerAccountId: actor.id,
-                decision: body.decision,
-                targetSessionId: resolvedApproveSessionId,
-                message: body.message ?? null,
-            }, now());
-
-            deps.notifyRealtime?.([updated.fromAccountId, updated.toAccountId]);
-            if (updated.status === 'answered' || updated.status === 'declined') {
-                void deps.onReplyReceived?.(updated).catch(() => {});
-            }
-            void deps.audit?.({
-                actorId: actor.id,
-                targetId: updated.fromAccountId,
-                action: `liaison.decision.${body.decision}`,
-                after: { id: updated.id, status: updated.status },
-            }).catch(() => {});
-
+            const updated = await applyOwnerDecisionForActor(actor, id, body);
             return { request: await viewRequest(updated, actor.id) };
         });
 
@@ -1198,4 +1206,6 @@ export function registerLiaisonAndExecutiveRoutes(
             };
         });
     });
+
+    return { applyOwnerDecision: applyOwnerDecisionForActor };
 }

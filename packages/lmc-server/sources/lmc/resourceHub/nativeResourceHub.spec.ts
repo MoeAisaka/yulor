@@ -42,6 +42,7 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
     let nowMs = 1_798_300_000_000;
     const followUps: Array<Record<string, unknown>> = [];
     const conflicts: Array<Record<string, unknown>> = [];
+    const topicAlerts: Array<Record<string, unknown>> = [];
 
     function buildApp() {
         const app = fastify();
@@ -101,6 +102,9 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
             onExecutiveFollowUp: async (payload) => {
                 followUps.push(payload);
                 return { inboxDelivered: true, dingtalkDelivered: payload.notifyDingtalk };
+            },
+            onTopicItemAdded: async (payload) => {
+                topicAlerts.push(payload);
             },
             onAutoSyncConflict: async (payload) => {
                 conflicts.push(payload);
@@ -1554,6 +1558,250 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
                 url: 'https://group.example.test',
             },
         })).statusCode).toBe(403);
+        await app.close();
+    });
+
+    it('records capped revision history with ACL enforcement and supports server-persisted topic subscriptions', async () => {
+        topicAlerts.length = 0;
+        const app = buildApp();
+        await app.ready();
+
+        // 1. Create a public report and make substantive updates vs ACL-only updates
+        const createdRes = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'link',
+                name: 'Q4 Retention Analysis v1',
+                project: 'General',
+                type: 'Report',
+                conclusion: 'Initial v1 conclusion',
+                description: 'First draft',
+                url: 'https://reports.example.test/q4-v1',
+            },
+        });
+        expect(createdRes.statusCode).toBe(201);
+        let resObj = createdRes.json().resource;
+        expect(resObj.revisionCount).toBe(0);
+
+        // Pure ACL change should NOT create a content revision
+        const aclOnly = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/resource-hub/resources/${resObj.id}`,
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                expectedRevision: resObj.editRevision,
+                inheritPermissions: false,
+                permissions: { read: 'all', download: 'readers', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+            },
+        });
+        expect(aclOnly.statusCode).toBe(200);
+        resObj = aclOnly.json().resource;
+        expect(resObj.revisionCount).toBe(0);
+
+        // 12 substantive updates while public -> capped at 10 historical revisions
+        for (let i = 2; i <= 13; i += 1) {
+            nowMs += 60_000;
+            const upd = await app.inject({
+                method: 'PATCH',
+                url: `/v1/lmc/resource-hub/resources/${resObj.id}`,
+                headers: { authorization: 'Bearer web:alice' },
+                payload: {
+                    expectedRevision: resObj.editRevision,
+                    name: `Q4 Retention Analysis v${i}`,
+                    conclusion: `Updated v${i} conclusion`,
+                },
+            });
+            expect(upd.statusCode).toBe(200);
+            resObj = upd.json().resource;
+        }
+        expect(resObj.revisionCount).toBe(10);
+
+        // Bob (allowed reader) can read public revision history; Private resource blocks Bob with 404
+        const bobHist = await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${resObj.id}/revisions`,
+            headers: { authorization: 'Bearer web:bob' },
+        });
+        expect(bobHist.statusCode).toBe(200);
+        const histBody = bobHist.json();
+        expect(histBody.current.name).toBe('Q4 Retention Analysis v13');
+        expect(histBody.revisions).toHaveLength(10);
+        expect(histBody.revisions[0].name).toBe('Q4 Retention Analysis v12');
+        expect(histBody.revisions[9].name).toBe('Q4 Retention Analysis v3');
+
+        // P2-3 regression: private-era edits scrubbed before opening to `all` MUST NOT leak via /revisions
+        const privToPub = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'link',
+                name: 'Sensitive Draft',
+                project: 'General',
+                type: 'Report',
+                conclusion: 'TOP SECRET SALARY DATA',
+                url: 'https://internal.example.test/secret-draft',
+                inheritPermissions: false,
+                permissions: { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+            },
+        })).json().resource;
+        const scrubbed = (await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/resource-hub/resources/${privToPub.id}`,
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                expectedRevision: privToPub.editRevision,
+                name: 'Sanitized Public Summary',
+                conclusion: 'Public-safe conclusion',
+                url: 'https://reports.example.test/public-summary',
+                inheritPermissions: false,
+                permissions: { read: 'all', download: 'readers', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+            },
+        })).json().resource;
+        // Creator Alice still sees the restricted snapshot, Bob sees 0 restricted snapshots and revisionCount=0
+        const alicePrivHist = (await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${scrubbed.id}/revisions`,
+            headers: { authorization: 'Bearer web:alice' },
+        })).json();
+        expect(alicePrivHist.revisions).toHaveLength(1);
+        expect(alicePrivHist.revisions[0].restricted).toBe(true);
+
+        const bobPubHist = (await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${scrubbed.id}/revisions`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).json();
+        expect(bobPubHist.revisions).toHaveLength(0);
+        const bobLibCheck = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:bob' },
+        })).json();
+        expect(bobLibCheck.resources.find((r: { id: string }) => r.id === scrubbed.id)?.revisionCount).toBe(0);
+
+        // P3-1: batch metadata change creates a public revision visible to Bob
+        await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/batch-update',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { ids: [scrubbed.id], type: 'Dashboard' },
+        });
+        const bobAfterBatch = (await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${scrubbed.id}/revisions`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).json();
+        expect(bobAfterBatch.revisions).toHaveLength(1);
+        expect(bobAfterBatch.revisions[0].type).toBe('Report');
+        expect(bobAfterBatch.revisions[0].conclusion).toBe('Public-safe conclusion');
+
+        const privateRes = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'link',
+                name: 'Secret Draft',
+                project: 'General',
+                type: 'Report',
+                url: 'https://reports.example.test/secret',
+                inheritPermissions: false,
+                permissions: { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+            },
+        })).json().resource;
+        expect((await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/resource-hub/resources/${privateRes.id}/revisions`,
+            headers: { authorization: 'Bearer web:bob' },
+        })).statusCode).toBe(404);
+
+        // 2. Topic subscription persistence, visibility filtering, ACL-safe alerts, and delete cleanup
+        const topic = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/topics',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { name: 'Retention Series', note: 'Weekly tracking', items: [{ resourceId: resObj.id, day: '2026-12-20' }] },
+        })).json().topic;
+
+        // Bob subscribes to the visible topic
+        const subOn = await app.inject({
+            method: 'PUT',
+            url: `/v1/lmc/resource-hub/topics/${topic.id}/subscription`,
+            headers: { authorization: 'Bearer web:bob' },
+        });
+        expect(subOn.statusCode).toBe(200);
+        expect(subOn.json().subscribedTopics).toEqual([topic.id]);
+
+        const bobLib = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:bob' },
+        })).json();
+        expect(bobLib.subscribedTopics).toEqual([topic.id]);
+        expect(bobLib.topics.find((t: { id: string }) => t.id === topic.id)?.subscribed).toBe(true);
+
+        // Adding a PRIVATE resource to the topic MUST NOT alert Bob
+        const addPriv = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/resource-hub/topics/${topic.id}/items`,
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { resourceId: privateRes.id, day: '2026-12-21' },
+        });
+        expect(addPriv.statusCode).toBe(200);
+        expect(topicAlerts).toHaveLength(0);
+
+        // Adding a PUBLIC resource alerts Bob (and excludes actor Alice)
+        const pubRes = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'link',
+                name: 'Public Follow-up',
+                project: 'General',
+                type: 'Report',
+                url: 'https://reports.example.test/pub',
+                topicIds: [topic.id],
+            },
+        })).json().resource;
+        expect(pubRes.topicIds).toContain(topic.id);
+        expect(topicAlerts).toHaveLength(1);
+        expect(topicAlerts[0]).toMatchObject({
+            topicId: topic.id,
+            resourceId: pubRes.id,
+            subscriberAccountIds: ['bob'],
+        });
+
+        // Unsubscribe removes from subscribedTopics
+        const subOff = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/resource-hub/topics/${topic.id}/subscription`,
+            headers: { authorization: 'Bearer web:bob' },
+        });
+        expect(subOff.statusCode).toBe(200);
+        expect(subOff.json().subscribedTopics).toEqual([]);
+
+        // Re-subscribe then delete topic -> cleans up subscription list
+        await app.inject({
+            method: 'PUT',
+            url: `/v1/lmc/resource-hub/topics/${topic.id}/subscription`,
+            headers: { authorization: 'Bearer web:bob' },
+        });
+        expect((await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/resource-hub/topics/${topic.id}`,
+            headers: { authorization: 'Bearer web:alice' },
+        })).statusCode).toBe(200);
+        const bobLibAfter = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:bob' },
+        })).json();
+        expect(bobLibAfter.subscribedTopics).toEqual([]);
+
         await app.close();
     });
 });

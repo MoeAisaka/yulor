@@ -63,6 +63,7 @@ export interface HubResource {
     readByMe: boolean;
     lastReadAt: number | null;
     viewCount: number;
+    revisionCount?: number;
     topicIds: string[];
     inheritPermissions?: boolean;
     permissions?: HubPermissions;
@@ -85,6 +86,32 @@ export interface HubTopic {
     createdAt: number;
     updatedAt: number;
     canManage: boolean;
+    subscribed?: boolean;
+}
+export interface HubResourceRevision {
+    revision: string;
+    savedAt: number;
+    savedBy: string;
+    savedByName: string;
+    name: string;
+    project: string;
+    type: string;
+    description: string;
+    background?: string;
+    conclusion?: string;
+    provenance?: string;
+    ownerName: string;
+    audiences: string[];
+    url: string;
+    filename?: string;
+    sha256?: string;
+    size?: number;
+}
+export interface HubResourceRevisionsResponse {
+    resourceId: string;
+    name: string;
+    current: HubResourceRevision;
+    revisions: HubResourceRevision[];
 }
 export interface HubMember { id: string; displayName: string; department: string | null }
 export interface HubAccessGroup { id: string; name: string; memberCount: number; memberIds?: string[]; updatedAt: number }
@@ -100,6 +127,8 @@ export interface HubLibrary {
     favorites: string[];
     /** Labels this account follows. A server that is not updated yet does not send them. */
     following?: string[];
+    /** Topic IDs this account subscribed to across devices. */
+    subscribedTopics?: string[];
     executivePins: string[];
     accessGroups: HubAccessGroup[];
     defaultPolicies?: HubDefaultPolicy[];
@@ -430,6 +459,40 @@ export const runExecutiveAction = async (id: string, action: ExecutiveAction) =>
 export const sendHubFollowUp = (id: string, input: { recipientAccountId: string; note: string }) =>
     hubRequest<{ recipientName: string; inboxDelivered: boolean; dingtalkDelivered: boolean }>(`/resources/${at(id)}/follow-up`, { method: 'POST', body: input });
 export const getHubAiContext = (id: string) => hubRequest<HubAiContext>(`/resources/${at(id)}/ai-context`);
+export const fetchHubResourceRevisions = (id: string) => hubRequest<HubResourceRevisionsResponse>(`/resources/${at(id)}/revisions`);
+
+export const setHubTopicSubscription = async (topicId: string, subscribed: boolean): Promise<string[]> => {
+    const before = useNativeHubStore.getState().library;
+    const prevList = before?.subscribedTopics ?? [];
+    const optimisticList = subscribed
+        ? [topicId, ...prevList.filter((id) => id !== topicId)]
+        : prevList.filter((id) => id !== topicId);
+    patchingLibrary((library) => ({
+        subscribedTopics: optimisticList,
+        topics: library.topics.map((topic) => (topic.id === topicId ? { ...topic, subscribed } : topic)),
+    }));
+    try {
+        const { subscribedTopics } = await hubRequest<{ subscribedTopics: string[] }>(
+            `/topics/${at(topicId)}/subscription`,
+            { method: subscribed ? 'PUT' : 'DELETE' },
+        );
+        const set = new Set(subscribedTopics);
+        patchingLibrary((library) => ({
+            subscribedTopics,
+            topics: library.topics.map((topic) => ({ ...topic, subscribed: set.has(topic.id) })),
+        }));
+        return subscribedTopics;
+    } catch (error) {
+        if (before) {
+            const set = new Set(prevList);
+            patchingLibrary((library) => ({
+                subscribedTopics: prevList,
+                topics: library.topics.map((topic) => ({ ...topic, subscribed: set.has(topic.id) })),
+            }));
+        }
+        throw error;
+    }
+};
 
 const putTopic = (topic: HubTopic) => {
     useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, topics: library.topics.some((item) => item.id === topic.id) ? library.topics.map((item) => (item.id === topic.id ? topic : item)) : [topic, ...library.topics] } }));

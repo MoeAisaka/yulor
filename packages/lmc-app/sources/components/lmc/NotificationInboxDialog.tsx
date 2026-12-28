@@ -81,6 +81,7 @@ function inboxCopy(zh: boolean) {
                 liaison_auto_reply: '自动回复',
                 resource_hub_conflict: '资源更新冲突',
                 resource_hub_followup: '交代跟进',
+                resource_hub_topic: '订阅专题更新',
                 specialist_approval: '专员待审批',
                 specialist_completed: '专员已结单',
                 specialist_failed: '专员异常',
@@ -133,6 +134,7 @@ function inboxCopy(zh: boolean) {
                 liaison_auto_reply: 'Auto-reply',
                 resource_hub_conflict: 'Update conflict',
                 resource_hub_followup: 'Follow-up',
+                resource_hub_topic: 'Topic update',
                 specialist_approval: 'Approval needed',
                 specialist_completed: 'Specialist done',
                 specialist_failed: 'Specialist failed',
@@ -176,6 +178,8 @@ function kindIconFor(kind: InboxNotificationKind): React.ComponentProps<typeof I
             return 'people-outline';
         case 'resource_hub_followup':
             return 'paper-plane-outline';
+        case 'resource_hub_topic':
+            return 'bookmark-outline';
         case 'resource_hub_conflict':
             return 'cloud-offline-outline';
         case 'specialist_approval':

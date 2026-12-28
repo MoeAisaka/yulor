@@ -14,6 +14,8 @@ export const NATIVE_MAX_DEFAULT_POLICIES = 128;
 export const NATIVE_MAX_EXECUTIVE_PINS = 12;
 export const NATIVE_MAX_FAVORITES_PER_ACCOUNT = 500;
 export const NATIVE_MAX_FOLLOWED_AUDIENCES = 32;
+export const NATIVE_MAX_SUBSCRIBED_TOPICS = 64;
+export const NATIVE_MAX_REVISIONS_PER_RESOURCE = 10;
 export const NATIVE_MAX_BATCH_IDS = 200;
 export const NATIVE_BATCH_UNDO_TTL_MS = 10 * 60 * 1000;
 export const NATIVE_BATCH_UNDO_MAX_PER_ADMIN = 16;
@@ -65,6 +67,29 @@ const DefaultPolicySchema = z.object({
 }).strict();
 export type NativeDefaultPolicy = z.infer<typeof DefaultPolicySchema>;
 
+const NativeResourceRevisionSchema = z.object({
+    revision: z.string().min(4).max(128),
+    savedAt: z.number().int().nonnegative(),
+    savedBy: z.string().trim().min(1).max(191),
+    savedByName: z.string().max(80).default(''),
+    name: z.string().max(120),
+    project: z.string().max(60),
+    type: z.string().max(60),
+    description: z.string().max(400).default(''),
+    background: z.string().max(600).optional(),
+    conclusion: z.string().max(600).optional(),
+    provenance: z.string().max(240).optional(),
+    ownerName: z.string().max(80).default(''),
+    audiences: z.array(z.string().max(40)).max(12).default([]),
+    url: z.string().max(2048).default(''),
+    filename: z.string().max(180).optional(),
+    sha256: z.string().max(64).optional(),
+    size: z.number().int().nonnegative().optional(),
+    /** True when the resource was NOT open to all (`read !== 'all'`) at the time this snapshot was taken. */
+    restricted: z.boolean().optional(),
+}).strict();
+export type NativeResourceRevision = z.infer<typeof NativeResourceRevisionSchema>;
+
 const NativeResourceRecordSchema = z.object({
     id: z.string().regex(NATIVE_ID_RE),
     kind: z.enum(['hosted_html', 'link']),
@@ -107,6 +132,7 @@ const NativeResourceRecordSchema = z.object({
     pinnedGlobally: z.boolean().default(false),
     pinnedGloballyAt: z.number().int().nonnegative().optional(),
     pinnedGloballyBy: z.string().max(191).optional(),
+    revisions: z.array(NativeResourceRevisionSchema).max(NATIVE_MAX_REVISIONS_PER_RESOURCE).optional(),
 }).strict();
 export type NativeResourceRecord = z.infer<typeof NativeResourceRecordSchema>;
 
@@ -150,6 +176,7 @@ interface PersistedNativeResourceHubState {
     topics: NativeTopicRecord[];
     favoritesByAccount: Record<string, string[]>;
     followedAudiencesByAccount: Record<string, string[]>;
+    subscribedTopicsByAccount: Record<string, string[]>;
     executivePinsByAccount: Record<string, string[]>;
     likesByResource: Record<string, Record<string, number>>;
     viewsByResource: Record<string, Record<string, NativeViewReceipt>>;
@@ -216,6 +243,7 @@ export interface ClientNativeResource {
     readByMe: boolean;
     lastReadAt: number | null;
     viewCount: number;
+    revisionCount?: number;
     topicIds: string[];
     inheritPermissions?: boolean;
     permissions?: ResourcePermissions;
@@ -242,6 +270,7 @@ export interface ClientNativeTopic {
     createdAt: number;
     updatedAt: number;
     canManage: boolean;
+    subscribed?: boolean;
 }
 
 export interface ExecutiveResourceDeck {
@@ -388,6 +417,7 @@ function createEmptyState(): PersistedNativeResourceHubState {
         topics: [],
         favoritesByAccount: {},
         followedAudiencesByAccount: {},
+        subscribedTopicsByAccount: {},
         executivePinsByAccount: {},
         likesByResource: {},
         viewsByResource: {},
@@ -593,6 +623,7 @@ function readState(): PersistedNativeResourceHubState {
         topics: topics.slice(0, NATIVE_MAX_TOPICS),
         favoritesByAccount: normalizeIdMap(parsed.favoritesByAccount, NATIVE_MAX_FAVORITES_PER_ACCOUNT),
         followedAudiencesByAccount: normalizeStringListMap(parsed.followedAudiencesByAccount, NATIVE_MAX_FOLLOWED_AUDIENCES, 40),
+        subscribedTopicsByAccount: normalizeIdMap(parsed.subscribedTopicsByAccount, NATIVE_MAX_SUBSCRIBED_TOPICS),
         executivePinsByAccount: normalizeIdMap(parsed.executivePinsByAccount, NATIVE_MAX_EXECUTIVE_PINS),
         likesByResource,
         viewsByResource,
@@ -904,6 +935,7 @@ function presentResource(
         readByMe: Boolean(myView),
         lastReadAt: myView?.lastReadAt ?? null,
         viewCount: viewEntries.length,
+        revisionCount: visibleRevisionsForViewer(record, viewer).length,
         topicIds: [...(opts.topicIdsByResource.get(record.id) ?? [])],
     };
 
@@ -939,6 +971,7 @@ function presentTopicsForViewer(
     visibleResourceIds: ReadonlySet<string>,
 ): ClientNativeTopic[] {
     const isAdmin = isHubAdmin(viewer);
+    const subscribedSet = new Set(state.subscribedTopicsByAccount[viewer.accountId] ?? []);
     const out: ClientNativeTopic[] = [];
     for (const topic of state.topics) {
         const canManage = isAdmin || topic.createdBy === viewer.accountId;
@@ -969,9 +1002,75 @@ function presentTopicsForViewer(
             createdAt: topic.createdAt,
             updatedAt: topic.updatedAt,
             canManage,
+            subscribed: subscribedSet.has(topic.id),
         });
     }
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function visibleRevisionsForViewer(
+    record: NativeResourceRecord,
+    viewer: NativeViewerContext,
+): NativeResourceRevision[] {
+    const list = record.revisions ?? [];
+    if (isHubAdmin(viewer) || record.createdBy === viewer.accountId) {
+        return list;
+    }
+    return list.filter((rev) => rev.restricted !== true);
+}
+
+function snapshotResourceRevision(
+    state: PersistedNativeResourceHubState,
+    record: NativeResourceRecord,
+    memberNames?: Readonly<Record<string, string>>,
+): NativeResourceRevision {
+    const savedByName = (memberNames?.[record.updatedBy]
+        || (record.updatedBy === record.createdBy ? record.createdByName : '')
+        || record.ownerName
+        || record.updatedBy.slice(0, 8)).slice(0, 80);
+    const effective = resolveEffectivePermissions(state, record);
+    const restricted = !effective || effective.read !== 'all';
+    return {
+        revision: record.editRevision,
+        savedAt: record.updatedAt,
+        savedBy: record.updatedBy,
+        savedByName,
+        name: record.name,
+        project: record.project,
+        type: record.type,
+        description: record.description,
+        ...(record.background ? { background: record.background } : {}),
+        ...(record.conclusion ? { conclusion: record.conclusion } : {}),
+        ...(record.provenance ? { provenance: record.provenance } : {}),
+        ownerName: record.ownerName || record.createdByName,
+        audiences: [...record.audiences],
+        url: record.hosted ? '' : record.url,
+        ...(record.filename ? { filename: record.filename } : {}),
+        ...(record.sha256 ? { sha256: record.sha256 } : {}),
+        ...(record.size !== undefined ? { size: record.size } : {}),
+        ...(restricted ? { restricted: true } : {}),
+    };
+}
+
+function hasSubstantiveContentDiff(a: NativeResourceRecord, b: NativeResourceRecord): boolean {
+    if (
+        a.name !== b.name
+        || a.project !== b.project
+        || a.type !== b.type
+        || a.description !== b.description
+        || (a.background ?? '') !== (b.background ?? '')
+        || (a.conclusion ?? '') !== (b.conclusion ?? '')
+        || (a.provenance ?? '') !== (b.provenance ?? '')
+        || a.ownerName !== b.ownerName
+        || a.url !== b.url
+        || (a.filename ?? '') !== (b.filename ?? '')
+        || (a.sha256 ?? '') !== (b.sha256 ?? '')
+        || (a.size ?? 0) !== (b.size ?? 0)
+    ) {
+        return true;
+    }
+    if (a.audiences.length !== b.audiences.length) return true;
+    return a.audiences.some((val, idx) => val !== b.audiences[idx]);
 }
 
 function matchesQuery(q: string, fields: ReadonlyArray<string | undefined>): boolean {
@@ -1221,6 +1320,7 @@ export const nativeResourceHubStore = {
         topics: ClientNativeTopic[];
         favorites: string[];
         following: string[];
+        subscribedTopics: string[];
         executivePins: string[];
         accessGroups: Array<{ id: string; name: string; memberCount: number; memberIds?: string[]; updatedAt: number }>;
         defaultPolicies?: NativeDefaultPolicy[];
@@ -1259,6 +1359,8 @@ export const nativeResourceHubStore = {
         });
 
         const topics = presentTopicsForViewer(state, viewer, visibleIds);
+        const visibleTopicIds = new Set(topics.map((t) => t.id));
+        const rawSubscribed = state.subscribedTopicsByAccount[viewer.accountId] ?? [];
         const isAdmin = isHubAdmin(viewer);
         return {
             projects: [...state.settings.projects],
@@ -1267,9 +1369,38 @@ export const nativeResourceHubStore = {
             topics,
             favorites: rawFavs.filter((id) => visibleIds.has(id)),
             following: [...(state.followedAudiencesByAccount[viewer.accountId] ?? [])],
+            subscribedTopics: rawSubscribed.filter((id) => visibleTopicIds.has(id)),
             executivePins: viewer.isExecutive ? rawPins.filter((id) => visibleNonArchivedIds.has(id)) : [],
             accessGroups: this.listAccessGroups(isAdmin),
             ...(isAdmin ? { defaultPolicies: this.listDefaultPolicies() } : {}),
+        };
+    },
+
+    getResourceRevisionsForViewer(
+        id: string,
+        viewer: NativeViewerContext,
+        opts?: { memberNames?: Readonly<Record<string, string>> },
+    ): {
+        resourceId: string;
+        name: string;
+        current: NativeResourceRevision;
+        revisions: NativeResourceRevision[];
+    } | null {
+        const state = readState();
+        const record = state.resources.find((r) => r.id === id);
+        if (!record) return null;
+        const groupIds = viewerGroupIds(state, viewer.accountId);
+        if (!evaluateNativeResourceAccess(state, record, viewer, groupIds).canRead) {
+            return null;
+        }
+        return {
+            resourceId: record.id,
+            name: record.name,
+            current: snapshotResourceRevision(state, record, opts?.memberNames),
+            revisions: visibleRevisionsForViewer(record, viewer).map((rev) => ({
+                ...rev,
+                audiences: [...rev.audiences],
+            })),
         };
     },
 
@@ -1761,6 +1892,11 @@ export const nativeResourceHubStore = {
                 }
             }
 
+            if (touchesContentOrAcl && hasSubstantiveContentDiff(current, updatedCandidate)) {
+                const prevSnapshot = snapshotResourceRevision(draft, current, opts?.memberNames);
+                updatedCandidate.revisions = [prevSnapshot, ...(current.revisions ?? [])].slice(0, NATIVE_MAX_REVISIONS_PER_RESOURCE);
+            }
+
             const validated = assertValidResourceRecord(updatedCandidate);
             draft.resources[idx] = validated;
             return prevAsset && prevAsset !== validated.assetFile ? prevAsset : undefined;
@@ -2019,9 +2155,76 @@ export const nativeResourceHubStore = {
                 throw new AccessError(403, 'topic_manage_forbidden', '仅专题创建者或管理员可删除专题');
             }
             draft.topics.splice(idx, 1);
+            for (const uid of Object.keys(draft.subscribedTopicsByAccount)) {
+                draft.subscribedTopicsByAccount[uid] = draft.subscribedTopicsByAccount[uid].filter((tid) => tid !== topicId);
+                if (draft.subscribedTopicsByAccount[uid].length === 0) {
+                    delete draft.subscribedTopicsByAccount[uid];
+                }
+            }
             return true;
         });
         return result;
+    },
+
+    setTopicSubscription(topicId: string, viewer: NativeViewerContext, subscribed: boolean): string[] {
+        const { result } = commitState((draft) => {
+            const gIds = viewerGroupIds(draft, viewer.accountId);
+            const visibleIds = new Set(
+                draft.resources.filter((r) => evaluateNativeResourceAccess(draft, r, viewer, gIds).canRead).map((r) => r.id),
+            );
+            const visibleTopics = presentTopicsForViewer(draft, viewer, visibleIds);
+            const visibleTopicIds = new Set(visibleTopics.map((t) => t.id));
+            const currentList = [...(draft.subscribedTopicsByAccount[viewer.accountId] ?? [])];
+            if (subscribed) {
+                if (!visibleTopicIds.has(topicId)) {
+                    throw new AccessError(404, 'topic_not_found', '找不到该专题或暂无权限订阅');
+                }
+                if (!currentList.includes(topicId)) {
+                    currentList.unshift(topicId);
+                }
+                draft.subscribedTopicsByAccount[viewer.accountId] = currentList.slice(0, NATIVE_MAX_SUBSCRIBED_TOPICS);
+            } else {
+                const next = currentList.filter((id) => id !== topicId);
+                if (next.length > 0) draft.subscribedTopicsByAccount[viewer.accountId] = next;
+                else delete draft.subscribedTopicsByAccount[viewer.accountId];
+            }
+            return (draft.subscribedTopicsByAccount[viewer.accountId] ?? []).filter((id) => visibleTopicIds.has(id));
+        }, { broadcast: false });
+        return result;
+    },
+
+    listTopicSubscribersForResource(
+        topicId: string,
+        resourceId: string,
+        candidates: ReadonlyArray<{ id: string; role: AccountRole; isExecutive: boolean; isResourceHubAdmin?: boolean }>,
+        excludeAccountId?: string | null,
+    ): { topicName: string; resourceName: string; subscriberAccountIds: string[] } | null {
+        const state = readState();
+        const topic = state.topics.find((t) => t.id === topicId);
+        const record = state.resources.find((r) => r.id === resourceId);
+        if (!topic || !record) return null;
+        const candidateById = new Map(candidates.map((c) => [c.id, c]));
+        const subscriberAccountIds: string[] = [];
+        for (const [accountId, topicIds] of Object.entries(state.subscribedTopicsByAccount)) {
+            if (accountId === excludeAccountId) continue;
+            if (!topicIds.includes(topicId)) continue;
+            const member = candidateById.get(accountId);
+            if (!member) continue;
+            const access = evaluateNativeResourceAccess(state, record, {
+                accountId: member.id,
+                role: member.role,
+                isExecutive: member.isExecutive,
+                isResourceHubAdmin: member.isResourceHubAdmin,
+            });
+            if (access.canRead) {
+                subscriberAccountIds.push(accountId);
+            }
+        }
+        return {
+            topicName: topic.name,
+            resourceName: record.name,
+            subscriberAccountIds,
+        };
     },
 
     upsertTopicItem(
@@ -2108,6 +2311,7 @@ export const nativeResourceHubStore = {
                 createdAt: topic.createdAt,
                 updatedAt: topic.updatedAt,
                 canManage: isHubAdmin(actor) || topic.createdBy === actor.accountId,
+                subscribed: (draft.subscribedTopicsByAccount[actor.accountId] ?? []).includes(topic.id),
             };
         });
         return result;
@@ -2208,6 +2412,10 @@ export const nativeResourceHubStore = {
                     updatedBy: metadataChanged ? actor.accountId : current.updatedBy,
                     editRevision: metadataChanged ? makeNativeRevision(nowMs) : current.editRevision,
                 };
+                if (metadataChanged) {
+                    const prevSnapshot = snapshotResourceRevision(draft, current, opts?.memberNames);
+                    candidate.revisions = [prevSnapshot, ...(current.revisions ?? [])].slice(0, NATIVE_MAX_REVISIONS_PER_RESOURCE);
+                }
                 // Fail-closed: if moving project/type would detach a resource from a restrictive default policy,
                 // snapshot the prior policy as explicit permissions so a batch move never silently widens access.
                 if (prevPolicy) {

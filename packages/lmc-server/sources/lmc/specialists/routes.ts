@@ -97,6 +97,13 @@ export interface SpecialistRouteDeps {
         run: SpecialistRun;
         recipientAccountIds: string[];
     }) => Promise<void>;
+    onApprovalResolved?: (input: {
+        runId: string;
+        approvalId: string;
+        decision: 'approve' | 'reject';
+        actorId: string;
+        actorDisplayName: string;
+    }) => void;
     onRunFinished?: (input: {
         specialist: DigitalSpecialist | null;
         run: SpecialistRun;
@@ -283,7 +290,7 @@ const listRunsQuerySchema = z.object({
 export function registerSpecialistRoutes(
     app: FastifyInstance<any, any, any, any>,
     deps: SpecialistRouteDeps,
-): { scheduler: SpecialistSchedulerHandle } {
+) {
     const checkRate = createRateLimiter();
     const now = deps.now ?? Date.now;
     const seenWebhookNonces = new Map<string, number>();
@@ -475,6 +482,87 @@ export function registerSpecialistRoutes(
     };
 
     // Authenticated API routes (strict Origin check)
+    async function applyDecisionForActor(
+        actor: Pick<SpecialistActor, 'id' | 'role' | 'displayName'>,
+        runId: string,
+        body: z.infer<typeof SpecialistDecisionInputSchema>,
+    ) {
+        if (!SPECIALIST_RUN_ID_RE.test(runId)) {
+            throw new AccessError(400, 'invalid_run_id', '运行单号格式无效');
+        }
+        specialistStore.assertReadable();
+        const preRun = specialistStore.getRun(runId);
+        if (!preRun) throw new AccessError(404, 'specialist_run_not_found', '找不到对应的专员运行记录');
+
+        const { run, specialist, resolvedApproval } = await withSpecialistLock(preRun.specialistId, async () => {
+            const spec = specialistStore.getSpecialist(preRun.specialistId);
+            const allowed = spec
+                ? canAccountApproveSpecialist(spec, actor.id, actor.role)
+                : actor.role === 'admin';
+            if (!allowed) {
+                throw new AccessError(403, 'approver_required', '仅该专员负责人、指定审批人或主管理员可审批');
+            }
+            return specialistStore.applyApprovalDecision({
+                runId,
+                approvalId: body.approvalId,
+                actorId: actor.id,
+                actorName: actor.displayName,
+                decision: body.decision,
+                note: body.note ?? null,
+            }, now());
+        });
+
+        let deliveryNote: string | null = null;
+        const snapshotMachineId = run.executionSnapshot?.machineId || run.machineId || specialist?.execution.machineId || '';
+        const snapshotAllowedItems = run.executionSnapshot?.allowedMarketplaceItemIds ?? specialist?.execution.allowedMarketplaceItemIds ?? [];
+        const snapshotPermissionMode = run.executionSnapshot?.permissionMode ?? specialist?.execution.permissionMode ?? 'default';
+
+        if (run.sessionId && snapshotMachineId) {
+            if (body.decision === 'reject') {
+                // Rejecting stops the running specialist agent cleanly so it cannot continue.
+                void stopSessionBestEffort(snapshotMachineId, run.sessionId);
+            } else if (specialist && deps.continueSpecialistSession) {
+                const prompt = buildSpecialistContinuationPrompt(specialist, run, resolvedApproval);
+                const title = `${specialist.name} · 审批回执`;
+                const cont = await deps.continueSpecialistSession({
+                    specialist,
+                    run,
+                    machineId: snapshotMachineId,
+                    allowedMarketplaceItemIds: snapshotAllowedItems,
+                    permissionMode: snapshotPermissionMode,
+                    sessionId: run.sessionId,
+                    prompt,
+                    title,
+                }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : '回传审批结果失败' }));
+                if (!cont.ok) {
+                    deliveryNote = cont.error || '审批已通过，但暂未触达运行中的专员会话，请打开对应会话继续';
+                }
+            }
+        }
+
+        deps.notifyRealtime?.(collectNotifyAccounts(specialist, run));
+        deps.onApprovalResolved?.({
+            runId: run.id,
+            approvalId: resolvedApproval.id,
+            decision: body.decision,
+            actorId: actor.id,
+            actorDisplayName: actor.displayName,
+        });
+        if (body.decision === 'reject' && run.triggeredByAccountId && run.triggeredByAccountId !== actor.id) {
+            void deps.onRunFinished?.({
+                specialist,
+                run,
+                recipientAccountIds: [run.triggeredByAccountId],
+            }).catch(() => {});
+        }
+        await deps.onAudit?.(actor.id, `specialist.approval.${body.decision}`, {
+            specialistId: run.specialistId,
+            runId: run.id,
+            approvalId: resolvedApproval.id,
+        });
+        return { run, specialist, resolvedApproval, deliveryNote };
+    }
+
     app.register(async (scope) => {
         if (deps.origin) {
             scope.addHook('onRequest', async (req, reply) => {
@@ -784,73 +872,8 @@ export function registerSpecialistRoutes(
         scope.post<{ Params: { runId: string } }>('/v1/lmc/specialists/runs/:runId/decision', { bodyLimit: 32 * 1024 }, async (req) => {
             const actor = await requireActor(req, { webOnly: true });
             const runId = String(req.params.runId ?? '');
-            if (!SPECIALIST_RUN_ID_RE.test(runId)) {
-                throw new AccessError(400, 'invalid_run_id', '运行单号格式无效');
-            }
             const body = SpecialistDecisionInputSchema.parse(req.body ?? {});
-            specialistStore.assertReadable();
-            const preRun = specialistStore.getRun(runId);
-            if (!preRun) throw new AccessError(404, 'specialist_run_not_found', '找不到对应的专员运行记录');
-
-            const { run, specialist, resolvedApproval } = await withSpecialistLock(preRun.specialistId, async () => {
-                const spec = specialistStore.getSpecialist(preRun.specialistId);
-                const allowed = spec
-                    ? canAccountApproveSpecialist(spec, actor.id, actor.role)
-                    : actor.role === 'admin';
-                if (!allowed) {
-                    throw new AccessError(403, 'approver_required', '仅该专员负责人、指定审批人或主管理员可审批');
-                }
-                return specialistStore.applyApprovalDecision({
-                    runId,
-                    approvalId: body.approvalId,
-                    actorId: actor.id,
-                    actorName: actor.displayName,
-                    decision: body.decision,
-                    note: body.note ?? null,
-                }, now());
-            });
-
-            let deliveryNote: string | null = null;
-            const snapshotMachineId = run.executionSnapshot?.machineId || run.machineId || specialist?.execution.machineId || '';
-            const snapshotAllowedItems = run.executionSnapshot?.allowedMarketplaceItemIds ?? specialist?.execution.allowedMarketplaceItemIds ?? [];
-            const snapshotPermissionMode = run.executionSnapshot?.permissionMode ?? specialist?.execution.permissionMode ?? 'default';
-
-            if (run.sessionId && snapshotMachineId) {
-                if (body.decision === 'reject') {
-                    // Rejecting stops the running specialist agent cleanly so it cannot continue.
-                    void stopSessionBestEffort(snapshotMachineId, run.sessionId);
-                } else if (specialist && deps.continueSpecialistSession) {
-                    const prompt = buildSpecialistContinuationPrompt(specialist, run, resolvedApproval);
-                    const title = `${specialist.name} · 审批回执`;
-                    const cont = await deps.continueSpecialistSession({
-                        specialist,
-                        run,
-                        machineId: snapshotMachineId,
-                        allowedMarketplaceItemIds: snapshotAllowedItems,
-                        permissionMode: snapshotPermissionMode,
-                        sessionId: run.sessionId,
-                        prompt,
-                        title,
-                    }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : '回传审批结果失败' }));
-                    if (!cont.ok) {
-                        deliveryNote = cont.error || '审批已通过，但暂未触达运行中的专员会话，请打开对应会话继续';
-                    }
-                }
-            }
-
-            deps.notifyRealtime?.(collectNotifyAccounts(specialist, run));
-            if (body.decision === 'reject' && run.triggeredByAccountId && run.triggeredByAccountId !== actor.id) {
-                void deps.onRunFinished?.({
-                    specialist,
-                    run,
-                    recipientAccountIds: [run.triggeredByAccountId],
-                }).catch(() => {});
-            }
-            await deps.onAudit?.(actor.id, `specialist.approval.${body.decision}`, {
-                specialistId: run.specialistId,
-                runId: run.id,
-                approvalId: resolvedApproval.id,
-            });
+            const { run, specialist, deliveryNote } = await applyDecisionForActor(actor, runId, body);
             return {
                 ok: true,
                 ...(deliveryNote ? { deliveryWarning: deliveryNote } : {}),
@@ -892,6 +915,15 @@ export function registerSpecialistRoutes(
                 void stopSessionBestEffort(machineId, run.sessionId);
             }
             deps.notifyRealtime?.(collectNotifyAccounts(specialist, run));
+            if (preRun.pendingApproval?.id) {
+                deps.onApprovalResolved?.({
+                    runId: run.id,
+                    approvalId: preRun.pendingApproval.id,
+                    decision: 'reject',
+                    actorId: actor.id,
+                    actorDisplayName: actor.displayName,
+                });
+            }
             await deps.onAudit?.(actor.id, 'specialist.run.cancel', {
                 specialistId: run.specialistId,
                 runId: run.id,
@@ -1201,5 +1233,5 @@ export function registerSpecialistRoutes(
         );
     });
 
-    return { scheduler };
+    return { scheduler, applyDecision: applyDecisionForActor };
 }

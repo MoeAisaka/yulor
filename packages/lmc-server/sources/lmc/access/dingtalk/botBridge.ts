@@ -915,6 +915,8 @@ export function createDingtalkBotBridge(deps: {
     sessionTtlMs?: () => number | null;
     /** Optional passive hook invoked whenever an allowlisted group delivers a non-empty conversationTitle. */
     onGroupTitleSeen?: (conversationId: string, title: string) => void;
+    /** Optional interceptor for proactive interactive approval cards (v2.10.191); returns true if handled. */
+    onApprovalCardCallback?: (payload: Record<string, unknown>) => Promise<boolean>;
 }): DingtalkBotControl & {
     handleMessage: (payload: Record<string, unknown>) => Promise<void>;
     /** One click on a card the robot delivered (stream topic `/v1.0/card/instances/callback`). */
@@ -1934,6 +1936,10 @@ export function createDingtalkBotBridge(deps: {
     async function handleCardCallback(payload: Record<string, unknown>): Promise<void> {
         const runtime = deps.runtime();
         if (!runtime.botActive || !runtime.credentials) return;
+        if (deps.onApprovalCardCallback) {
+            const handled = await deps.onApprovalCardCallback(payload).catch(() => false);
+            if (handled) return;
+        }
         const click = parseDingtalkCardCallback(payload);
         if (!click.userId || !DINGTALK_USER_ID_RE.test(click.userId)) return;
         if (click.spaceType === 'im_group' || click.spaceType === 'group') return;

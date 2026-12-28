@@ -31,7 +31,9 @@ import { AccessError } from './policy';
 type Dependencies = { enabled: () => boolean; origin: string; accounts: typeof accountsService;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string } | null>;
     /** Optional feature flags; an empty object keeps the response byte-identical. */
-    extraCapabilities?: () => Record<string, true> };
+    extraCapabilities?: () => Record<string, true>;
+    /** Optional hook invoked when a pending member is approved or disabled via Web. */
+    onMemberApprovalSettled?: (input: { actorId: string; targetAccountId: string; action: 'approved' | 'disabled' }) => void };
 const idParams = z.object({ id: z.string().min(1).max(191) }).strict();
 const memberParams = z.object({ accountId: z.string().min(1).max(191) }).strict();
 const profileParams = z.object({ profileId: z.string().regex(ROLE_PROFILE_ID_RE) }).strict();
@@ -104,7 +106,11 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             const actorId = await user(req);
             const { id } = parse(idParams, req.params);
             const patch = parse(z.object({ role, enabled: z.boolean(), version: z.number().int().nonnegative() }).strict(), req.body);
-            return { account: await deps.accounts.update(actorId, id, patch) };
+            const account = await deps.accounts.update(actorId, id, patch);
+            if (!patch.enabled) {
+                deps.onMemberApprovalSettled?.({ actorId, targetAccountId: id, action: 'disabled' });
+            }
+            return { account };
         });
         scope.put('/v1/lmc/accounts/:id/note', { bodyLimit: 2048 }, async req => {
             const actorId = await user(req);
@@ -167,7 +173,9 @@ export function registerAccountRoutes(app: FastifyInstance, deps: Dependencies) 
             const actorId = await user(req);
             const { id } = parse(idParams, req.params);
             const body = parse(ApproveMemberBodySchema, req.body ?? {});
-            return deps.accounts.approveMember(actorId, id, body);
+            const result = await deps.accounts.approveMember(actorId, id, body);
+            deps.onMemberApprovalSettled?.({ actorId, targetAccountId: id, action: 'approved' });
+            return result;
         });
         scope.get('/v1/lmc/onboarding/defaults', async req => deps.accounts.getOnboardingDefaults(await user(req)));
         scope.put('/v1/lmc/onboarding/defaults', { bodyLimit: 32 * 1024 }, async req => {

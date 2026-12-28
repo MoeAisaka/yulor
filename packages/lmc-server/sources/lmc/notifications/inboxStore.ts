@@ -26,6 +26,7 @@ export const INBOX_NOTIFICATION_KINDS = [
     'liaison_auto_reply',
     'resource_hub_conflict',
     'resource_hub_followup',
+    'resource_hub_topic',
     'specialist_approval',
     'specialist_completed',
     'specialist_failed',

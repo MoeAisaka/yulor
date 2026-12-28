@@ -4,13 +4,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Modal } from '@/modal';
-import { deleteHubTopic, removeHubTopicItem, updateHubTopic, type HubResource, type HubTopic } from '@/sync/apiNativeHub';
+import { deleteHubTopic, removeHubTopicItem, setHubTopicSubscription, updateHubTopic, type HubResource, type HubTopic } from '@/sync/apiNativeHub';
 import { t } from '@/text';
 import { isWeb } from '../../briefings/loungeTheme';
 import { showToast } from '../../Toast';
 import { hubActionFailure } from './hubActions';
 import { openHubTopicDialog, openHubTopicItemDialog } from './hubDialogs';
-import { HubButton, HubOpening } from './HubOpening';
+import { HubButton, HubChip, HubOpening } from './HubOpening';
 import { digits, medium, useHubPalette } from './hubTheme';
 import { modelArt } from './hubWhiteModels';
 import { topicTimeline } from './hubModel';
@@ -20,6 +20,10 @@ interface Ways { resources: readonly HubResource[]; roomy: boolean; asking: stri
 /** A subject and the entries that tell its story, along one line. */
 export function HubTopics({ topics, ...rest }: { topics: readonly HubTopic[] } & Ways) {
     const c = useHubPalette();
+    const [onlySubscribed, setOnlySubscribed] = React.useState(false);
+    const subscribedCount = topics.filter((topic) => topic.subscribed).length;
+    const shownTopics = onlySubscribed ? topics.filter((topic) => topic.subscribed) : topics;
+
     if (topics.length === 0) return (
         <View testID="hub-topics-empty" style={{ alignItems: 'center', gap: 10, paddingVertical: 72 }}>
             <Text style={{ fontSize: 22, lineHeight: 32, color: c.ink, ...medium }}>{t('lmc.hub.topicsEmpty')}</Text>
@@ -29,8 +33,27 @@ export function HubTopics({ topics, ...rest }: { topics: readonly HubTopic[] } &
     );
     return (
         <View testID="hub-topics" style={{ gap: 16 }}>
-            {isWeb ? <View style={{ alignSelf: 'flex-start' }}><HubButton onCanvas testID="hub-topic-new" size={36} icon="add" label={t('lmc.hub.topicNew')} onPress={() => openHubTopicDialog()} /></View> : null}
-            {topics.map((topic) => <Topic key={topic.id} topic={topic} {...rest} />)}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                {isWeb ? <HubButton onCanvas testID="hub-topic-new" size={36} icon="add" label={t('lmc.hub.topicNew')} onPress={() => openHubTopicDialog()} /> : null}
+                <HubChip
+                    testID="hub-topics-filter-all"
+                    label={`${t('lmc.hub.topicsAll')} (${topics.length})`}
+                    on={!onlySubscribed}
+                    onPress={() => setOnlySubscribed(false)}
+                />
+                <HubChip
+                    testID="hub-topics-filter-subscribed"
+                    label={`${t('lmc.hub.topicSubscribedOnly')} (${subscribedCount})`}
+                    on={onlySubscribed}
+                    onPress={() => setOnlySubscribed(true)}
+                />
+            </View>
+            {shownTopics.length === 0 ? (
+                <View testID="hub-topics-subscribed-empty" style={{ alignItems: 'center', gap: 8, paddingVertical: 48 }}>
+                    <Text style={{ fontSize: 16, lineHeight: 24, color: c.ink, ...medium }}>{t('lmc.hub.topicSubscribedEmpty')}</Text>
+                    <Text style={{ maxWidth: 400, textAlign: 'center', fontSize: 13, lineHeight: 21, color: c.sub }}>{t('lmc.hub.topicSubscribedEmptyBody')}</Text>
+                </View>
+            ) : shownTopics.map((topic) => <Topic key={topic.id} topic={topic} {...rest} />)}
         </View>
     );
 }
@@ -40,6 +63,12 @@ function Topic({ topic, resources, roomy, asking, onAsk, onOpen, onShow }: { top
     const entries = topicTimeline(topic, resources);
     const list = entries.map((entry) => entry.resource);
     const run = (call: () => Promise<unknown>) => void call().catch((error) => showToast(hubActionFailure(error), 'error'));
+    const toggleSubscribe = () => {
+        const next = !topic.subscribed;
+        void setHubTopicSubscription(topic.id, next)
+            .then(() => showToast(next ? t('lmc.hub.topicSubscribedToast') : t('lmc.hub.topicUnsubscribedToast'), 'success'))
+            .catch((error) => showToast(hubActionFailure(error), 'error'));
+    };
     const remove = async () => {
         if (await Modal.confirm(t('lmc.hub.topicDeleteTitle', { name: topic.name }), t('lmc.hub.topicDeleteBody'), { confirmText: t('common.delete'), destructive: true })) run(() => deleteHubTopic(topic.id));
     };
@@ -50,13 +79,21 @@ function Topic({ topic, resources, roomy, asking, onAsk, onOpen, onShow }: { top
                     <Text accessibilityRole="header" style={{ fontSize: 18, lineHeight: 27, color: c.ink, ...medium }}>{topic.name}</Text>
                     {topic.note ? <Text style={{ fontSize: 14, lineHeight: 22, color: c.sub }}>{topic.note}</Text> : null}
                 </View>
-                {isWeb ? (
-                    <View style={{ flexDirection: 'row', gap: 2, marginRight: -8 }}>
-                        <HubButton testID={`hub-topic-add-${topic.id}`} size={34} icon="add" label={t('lmc.hub.topicAdd')} onPress={() => openHubTopicItemDialog(topic)} />
-                        {topic.canManage ? <Tool testID={`hub-topic-edit-${topic.id}`} icon="create-outline" label={t('lmc.hub.edit')} onPress={() => openHubTopicDialog(topic)} /> : null}
-                        {topic.canManage ? <Tool testID={`hub-topic-delete-${topic.id}`} icon="trash-outline" label={t('common.delete')} onPress={() => void remove()} /> : null}
-                    </View>
-                ) : null}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginRight: isWeb ? -8 : 0 }}>
+                    <HubChip
+                        testID={`hub-topic-subscribe-${topic.id}`}
+                        label={topic.subscribed ? t('lmc.hub.topicSubscribed') : t('lmc.hub.topicSubscribe')}
+                        on={Boolean(topic.subscribed)}
+                        onPress={toggleSubscribe}
+                    />
+                    {isWeb ? (
+                        <>
+                            <HubButton testID={`hub-topic-add-${topic.id}`} size={34} icon="add" label={t('lmc.hub.topicAdd')} onPress={() => openHubTopicItemDialog(topic)} />
+                            {topic.canManage ? <Tool testID={`hub-topic-edit-${topic.id}`} icon="create-outline" label={t('lmc.hub.edit')} onPress={() => openHubTopicDialog(topic)} /> : null}
+                            {topic.canManage ? <Tool testID={`hub-topic-delete-${topic.id}`} icon="trash-outline" label={t('common.delete')} onPress={() => void remove()} /> : null}
+                        </>
+                    ) : null}
+                </View>
             </View>
             {entries.length === 0 ? <Text style={{ paddingVertical: 14, fontSize: 14, lineHeight: 22, color: c.mute }}>{t('lmc.hub.topicNothing')}</Text> : entries.map(({ resource, day, stage, lead, canRemove }, index) => (
                 <View key={resource.id} style={{ flexDirection: 'row', gap: roomy ? 20 : 12 }}>

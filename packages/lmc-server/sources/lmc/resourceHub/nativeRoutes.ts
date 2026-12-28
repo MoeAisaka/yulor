@@ -183,6 +183,15 @@ export interface NativeResourceHubSubDeps {
         note: string;
         notifyDingtalk: boolean;
     }) => Promise<{ inboxDelivered: boolean; dingtalkDelivered: boolean }>;
+    onTopicItemAdded?: (input: {
+        actorAccountId: string;
+        actorDisplayName: string;
+        topicId: string;
+        topicName: string;
+        resourceId: string;
+        resourceName: string;
+        subscriberAccountIds: string[];
+    }) => Promise<void> | void;
     nativeStore?: typeof nativeResourceHubStore;
     now: () => number;
 }
@@ -546,6 +555,25 @@ export function registerNativeResourceHubRoutes(
         }
     });
 
+    // 7b. Revision history snapshots for side-by-side comparison (Web/Device, ACL-checked)
+    app.get('/v1/lmc/resource-hub/resources/:id/revisions', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const id = requireResourceId(req, reply);
+        if (!id) return;
+        reply.header('Cache-Control', 'no-store');
+        try {
+            const { memberNames } = await loadMembersSnapshot();
+            const history = store.getResourceRevisionsForViewer(id, toViewerContext(actor), { memberNames });
+            if (!history) {
+                return reply.code(404).send({ error: 'resource_not_found', message: '找不到该资源或暂无权限' });
+            }
+            return reply.send(history);
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
     // 8. Create native resource (Web/Device)
     app.post('/v1/lmc/resource-hub/resources', { bodyLimit: MAX_UPLOAD_BODY_LIMIT }, async (req, reply) => {
         const actor = await deps.authenticateNative(req, reply);
@@ -569,7 +597,7 @@ export function registerNativeResourceHubRoutes(
             }
             // Load active members BEFORE saving the HTML file so there is zero await between
             // saveNativeHtmlAsset and store.createResource (preventing concurrent DELETE races).
-            const { memberNames, activeMemberIds } = await loadMembersSnapshot();
+            const { members, memberNames, activeMemberIds } = await loadMembersSnapshot();
             const created: ClientNativeResource = await deps.withUploadSlot(actor.id, async () => {
                 let savedAsset: { assetFile: string; sha256: string; size: number; filename: string } | undefined;
                 if (decodedHtml) {
@@ -619,6 +647,28 @@ export function registerNativeResourceHubRoutes(
                     throw createErr;
                 }
             });
+            if (deps.onTopicItemAdded && created.topicIds.length > 0) {
+                const candidateMembers = members.map((m) => ({
+                    id: m.id,
+                    role: (m.role === 'admin' ? 'admin' : m.role === 'co_admin' ? 'co_admin' : 'member') as 'admin' | 'co_admin' | 'member',
+                    isExecutive: m.role === 'admin' || m.executiveBriefing === true,
+                    isResourceHubAdmin: m.role === 'admin' || m.resourceHubAdmin === true,
+                }));
+                for (const tid of created.topicIds) {
+                    const notifyInfo = store.listTopicSubscribersForResource(tid, created.id, candidateMembers, actor.id);
+                    if (notifyInfo && notifyInfo.subscriberAccountIds.length > 0) {
+                        void Promise.resolve(deps.onTopicItemAdded({
+                            actorAccountId: actor.id,
+                            actorDisplayName: actor.displayName,
+                            topicId: tid,
+                            topicName: notifyInfo.topicName,
+                            resourceId: created.id,
+                            resourceName: notifyInfo.resourceName,
+                            subscriberAccountIds: notifyInfo.subscriberAccountIds,
+                        })).catch(() => {});
+                    }
+                }
+            }
             return reply.code(201).send({ resource: created });
         } catch (err) {
             return sendNativeError(reply, err);
@@ -651,7 +701,7 @@ export function registerNativeResourceHubRoutes(
             const res = await deps.withResourceLock(`native:${id}`, async () => {
                 // Load active members BEFORE saving the HTML file so save + store.updateResource run
                 // synchronously with zero await in between (preventing concurrent DELETE races).
-                const { memberNames, activeMemberIds } = await loadMembersSnapshot();
+                const { members, memberNames, activeMemberIds } = await loadMembersSnapshot();
                 return deps.withUploadSlot(actor.id, async () => {
                     const existing = store.findRawResourceById(id);
                     if (existing) {
@@ -1086,8 +1136,61 @@ export function registerNativeResourceHubRoutes(
             return reply.code(400).send({ error: 'invalid_topic_item', message: '专题条目参数无效' });
         }
         try {
+            const existingBefore = store.getLibraryForViewer(toViewerContext(actor), { includeArchived: true })
+                .topics.find((t) => t.id === id)?.items.some((it) => it.resourceId === parsed.data.resourceId) ?? false;
             const topic = store.upsertTopicItem(id, parsed.data, toViewerContext(actor), now());
+            if (!existingBefore && deps.onTopicItemAdded) {
+                const { members } = await loadMembersSnapshot();
+                const notifyInfo = store.listTopicSubscribersForResource(
+                    id,
+                    parsed.data.resourceId,
+                    members.map((m) => ({
+                        id: m.id,
+                        role: m.role === 'admin' ? 'admin' : m.role === 'co_admin' ? 'co_admin' : 'member',
+                        isExecutive: m.role === 'admin' || m.executiveBriefing === true,
+                        isResourceHubAdmin: m.role === 'admin' || m.resourceHubAdmin === true,
+                    })),
+                    actor.id,
+                );
+                if (notifyInfo && notifyInfo.subscriberAccountIds.length > 0) {
+                    void Promise.resolve(deps.onTopicItemAdded({
+                        actorAccountId: actor.id,
+                        actorDisplayName: actor.displayName,
+                        topicId: id,
+                        topicName: notifyInfo.topicName,
+                        resourceId: parsed.data.resourceId,
+                        resourceName: notifyInfo.resourceName,
+                        subscriberAccountIds: notifyInfo.subscriberAccountIds,
+                    })).catch(() => {});
+                }
+            }
             return reply.send({ topic });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    app.put('/v1/lmc/resource-hub/topics/:id/subscription', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const id = requireResourceId(req, reply);
+        if (!id) return;
+        try {
+            const subscribedTopics = store.setTopicSubscription(id, toViewerContext(actor), true);
+            return reply.send({ ok: true, subscribedTopics });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    app.delete('/v1/lmc/resource-hub/topics/:id/subscription', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const id = requireResourceId(req, reply);
+        if (!id) return;
+        try {
+            const subscribedTopics = store.setTopicSubscription(id, toViewerContext(actor), false);
+            return reply.send({ ok: true, subscribedTopics });
         } catch (err) {
             return sendNativeError(reply, err);
         }

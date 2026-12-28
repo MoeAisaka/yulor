@@ -456,6 +456,8 @@ export function createPersonalBotManager(deps: {
     timers?: BotReplyTimers;
     now?: () => number;
     log?: (message: string) => void;
+    /** Optional interceptor for proactive interactive approval cards on personal bots. */
+    onApprovalCardCallback?: (payload: Record<string, unknown>, ownerAccountId: string) => Promise<boolean>;
 }): PersonalBotManager {
     const log = deps.log ?? (() => {});
     const createBridge = deps.createBridge ?? createDingtalkBotBridge;
@@ -489,6 +491,9 @@ export function createPersonalBotManager(deps: {
             onGroupTitleSeen: (conversationId, title) => {
                 personalBotStore.rememberAllowedGroupName(accountId, conversationId, title);
             },
+            ...(deps.onApprovalCardCallback
+                ? { onApprovalCardCallback: (payload: Record<string, unknown>) => deps.onApprovalCardCallback!(payload, accountId) }
+                : {}),
             ...(deps.createStream ? { createStream: deps.createStream } : {}),
             ...(deps.timers ? { timers: deps.timers } : {}),
             ...(deps.now ? { now: deps.now } : {}),

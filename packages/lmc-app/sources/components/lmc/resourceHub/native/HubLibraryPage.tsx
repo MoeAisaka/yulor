@@ -32,6 +32,7 @@ import { Segments } from './HubSegments';
 import { medium, plain, useHubPalette } from './hubTheme';
 import { HubTopics } from './HubTopics';
 import { HubTypeShelf } from './HubTypeShelf';
+import { HubWeeklyDigestModal } from './HubWeeklyDigestModal';
 import { HubWhen } from './HubWhen';
 import { HUB_PLINTH, modelArt } from './hubWhiteModels';
 
@@ -59,6 +60,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const [chosen, setChosen] = React.useState<string | null>(null);
     const [sheet, setSheet] = React.useState<{ id: string; list: string[] } | null>(null);
     const [reading, setReading] = React.useState<{ id: string; from: HubRect | null; list: string[] } | null>(null);
+    const [digestOpen, setDigestOpen] = React.useState(false);
     const [ticked, setTicked] = React.useState<ReadonlySet<string>>(() => new Set());
     const lastTick = React.useRef<string | null>(null);
     const [more, setMore] = React.useState(FIRST);
@@ -153,6 +155,15 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
             {desktop ? null : <Pressable testID="hub-history" accessibilityRole="button" accessibilityLabel={t('lmc.hub.menu')} onPress={openSessionDrawer} style={{ width: 40, height: 40, marginLeft: -8, borderRadius: 20, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="menu-outline" size={22} color={c.ink} /></Pressable>}
             <Text accessibilityRole="header" numberOfLines={1} style={{ flexShrink: 1, fontSize: roomy ? 26 : 21, lineHeight: roomy ? 38 : 32, color: c.ink, ...medium }}>{t('lmc.hub.title')}</Text>
             <View style={{ flex: 1 }} />
+            {library ? (
+                <HubTool
+                    testID="hub-weekly-digest"
+                    icon="calendar-outline"
+                    label={t('lmc.hub.digestButton')}
+                    pressed={digestOpen}
+                    onPress={() => setDigestOpen(true)}
+                />
+            ) : null}
             {library?.canManage && isWeb ? <HubTool testID="hub-settings" icon="settings-outline" label={t('lmc.hub.settings')} onPress={openHubSettings} /> : null}
             {roomForStage && browsing ? <HubTool testID="hub-stage-toggle" icon="albums-outline" label={stageOpen ? t('lmc.hub.hideDetails') : t('lmc.hub.showDetails')} pressed={stageOpen} onPress={() => setStage(!stageOpen)} /> : null}
             {isWeb && library ? <HubButton testID="hub-new" kind="ink" size={38} icon="add" label={roomy ? t('lmc.hub.publish') : t('lmc.hub.publishShort')} onPress={() => openHubEditor()} /> : null}
@@ -233,6 +244,15 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
                     onTurn={(next) => { setReading({ ...reading, id: next.id }); setChosen(next.id); }} onDetails={() => setSheet({ id: reader.id, list: reading.list })} onClose={() => setReading(null)}>{answer}</HubReader>
             ) : answer}
             {details && sheet && focused ? <HubDetailsSheet resource={details} list={all(sheet.list)} asking={asking === details.id} onAsk={() => askFrom(details)} onRead={() => { setSheet(null); read(details, null, all(sheet.list)); }} onTurn={(next) => setSheet({ ...sheet, id: next.id })} onEdit={edit(details)} onClose={() => setSheet(null)} /> : null}
+            {digestOpen && library && focused ? (
+                <HubWeeklyDigestModal
+                    library={library}
+                    asking={asking}
+                    onAsk={askFrom}
+                    onOpen={(item, list) => read(item, null, list)}
+                    onClose={() => setDigestOpen(false)}
+                />
+            ) : null}
         </View>
     );
 });

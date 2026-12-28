@@ -51,6 +51,31 @@ export async function sharedActionTarget(ownerId: string, sessionId: string, met
     if (targets.length !== 1) throw new AccessError(409, 'agent_unavailable', 'Agent 未连接、版本不支持或存在重复运行，请先处理');
     return targets[0];
 }
+export async function ownerSessionRpcTarget(ownerId: string, sessionId: string, method: string) {
+    if (!io) throw new AccessError(409, 'session_offline', '会话连接服务尚未就绪');
+    const prefixed = `${sessionId}:${method}`;
+    const sockets = await io.in(`rpc:${ownerId}:${prefixed}`).timeout(3000).fetchSockets();
+    const candidates = sockets.filter(
+        socket =>
+            socket.data.userId === ownerId
+            && socket.data.sessionId === sessionId
+            && socket.data.clientType === 'session-scoped'
+            && socket.data.authKind !== 'web',
+    );
+    if (candidates.length === 0) {
+        throw new AccessError(409, 'session_offline', '当前会话未在线或已断开');
+    }
+    let best = candidates[0];
+    let bestSeq = (best.data?.rpcRegisteredAt as Record<string, number> | undefined)?.[prefixed] ?? 0;
+    for (let i = 1; i < candidates.length; i += 1) {
+        const seq = (candidates[i].data?.rpcRegisteredAt as Record<string, number> | undefined)?.[prefixed] ?? 0;
+        if (seq >= bestSeq) {
+            best = candidates[i];
+            bestSeq = seq;
+        }
+    }
+    return best;
+}
 export async function requireCollaborationAgent(ownerId: string, sessionId: string, retryDelayMs = 1_200) {
     const fetchRunners = async () => {
         const sockets = io ? await io.in(`user:${ownerId}:session:${sessionId}`).timeout(3000).fetchSockets() : [];

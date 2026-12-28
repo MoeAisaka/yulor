@@ -22,6 +22,7 @@ import {
 } from "@/lmc/access/memberPolicies";
 import { resolveSharedRuntimeLaunchModes } from "@/lmc/access/launchModes";
 import { botScopeFromSessionMetadata, quickAskScopeFromSessionMetadata } from "@/lmc/access/runtimeScope";
+import { notifySessionAgentStateUpdated } from "@/lmc/access/dingtalk/approvalCards";
 import { clearActiveBotTurnChannel } from "@/lmc/access/dingtalk/botTurnAttribution";
 
 function extractSharedLaunchRecord(meta: Record<string, unknown> | null): Record<string, unknown> {
@@ -473,6 +474,7 @@ export function sessionUpdateHandler(userId: string, socket: Socket, connection:
 
             // Send success response with new version via callback
             callback({ result: 'success', version: expectedVersion + 1, agentState: agentState });
+            notifySessionAgentStateUpdated({ userId, sessionId: sid, agentState });
         } catch (error) {
             log({ module: 'websocket', level: 'error' }, `Error in update-state: ${error}`);
             if (callback) {
