@@ -59,6 +59,8 @@ import { parseTurnErrorNotice } from '@/utils/lmc/parseTurnErrorNotice';
 import { TurnErrorCallout } from './lmc/TurnErrorCallout';
 import { resolvePatrolWakeup, type PatrolWakeup } from '@/utils/lmc/patrolWakeup';
 import { quietPillTones } from './lmc/quietPill';
+import { parseLiaisonToolCall, parseLiaisonTranscriptMessage } from '@/utils/lmc/liaisonMessage';
+import { InChatLiaisonCallCard, InChatLiaisonDivider } from './lmc/InChatLiaisonCards';
 
 
 /**
@@ -304,6 +306,11 @@ function UserTextBlockBody(props: {
   // framing; drawn as a card that names the sender, not as the user's bubble.
   if (isMailDelivery(props.message.text)) {
     return <MailBlock text={props.message.text} sessionId={props.sessionId} />;
+  }
+  // A colleague's question or answer, handed in by the runner with framing only the engine needs.
+  const liaison = parseLiaisonTranscriptMessage(props.message);
+  if (liaison) {
+    return <InChatLiaisonDivider item={liaison} createdAt={props.message.createdAt} />;
   }
   // Sent by a routine or a mission: a line across the transcript, not something the user said.
   const patrol = props.attachedFiles?.length ? null : resolvePatrolWakeup(props.message);
@@ -917,6 +924,14 @@ function ToolCallBlock(props: {
     : envelopeFromToolInput(props.message.tool.name, props.message.tool.input);
   if (structured) {
     return <EnvelopeCard sessionId={props.sessionId} dispatchMessageId={props.message.id} envelope={structured.envelope} direction="out" counterpartId={structured.counterpartId} createdAt={props.message.createdAt} />;
+  }
+  const liaison = parseLiaisonToolCall(props.message.tool);
+  if (liaison) {
+    return (
+      <View style={styles.toolContainer}>
+        <InChatLiaisonCallCard call={liaison} running={props.message.tool.state === 'running'} sessionId={props.sessionId} />
+      </View>
+    );
   }
   return (
     <View style={styles.toolContainer}>

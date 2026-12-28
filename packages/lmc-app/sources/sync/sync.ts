@@ -3453,6 +3453,9 @@ class Sync {
         apiSocket.onMessage('lmc-specialists-changed', () => {
             void import('./apiSpecialists').then((m) => m.handleRealtimeSpecialistsChanged()).catch(() => {});
         });
+        apiSocket.onMessage('lmc-resource-hub-changed', () => {
+            void import('./apiNativeHub').then((m) => m.handleRealtimeResourceHubChanged()).catch(() => {});
+        });
         apiSocket.onMessage('lmc-policy-blocked', (payload: { sid?: string; code?: string; error?: string }) => {
             const msg = translateLmcServerMessage(payload?.error, payload?.code) || payload?.error || t('lmc.sharing.actionFailed');
             void import('@/components/lmc/Toast').then((m) => m.showToast(msg, 'error')).catch(() => {});
@@ -3483,6 +3486,7 @@ class Sync {
             void import('./apiInbox').then((m) => m.refreshInboxIfWatched()).catch(() => {});
             void import('./apiLiaison').then((m) => m.refreshLiaisonIfWatched()).catch(() => {});
             void import('./apiSpecialists').then((m) => m.refreshSpecialistsIfWatched()).catch(() => {});
+            void import('./apiNativeHub').then((m) => m.refreshResourceHubIfWatched()).catch(() => {});
             log.log('🔌 Socket reconnected: Invalidating artifacts sync');
             this.artifactsSync.invalidate();
             this.friendsSync.invalidate();
@@ -3555,7 +3559,7 @@ class Sync {
                         this.applySessions([{
                             ...session,
                             updatedAt: updateData.createdAt,
-                            seq: updateData.seq,
+                            seq: Math.max(session.seq, updateData.body.message.seq),
                             // Update thinking state based on task lifecycle events
                             ...(lifecycleChanged ? { thinking: lifecycle.thinking, turnLifecycle: lifecycle } : {})
                         }])
@@ -3668,7 +3672,6 @@ class Sync {
                         : session.metadataVersion,
                     projectId: nextProjectId,
                     updatedAt: updateData.createdAt,
-                    seq: updateData.seq
                 }]);
                 if (nextProjectId !== session.projectId) this.projectsSync.invalidate();
 

@@ -57,6 +57,10 @@ vi.mock('../resourceHub/native/ExecutiveDeck', () => ({
     ExecutiveDeck: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-deck', 'data-total': deck.totalVisibleCount, 'data-width': width }),
     ExecutiveSpotlight: ({ deck, width }: any) => React.createElement('section', { 'data-testid': 'executive-spotlight', 'data-total': deck.totalVisibleCount, 'data-width': width }),
 }));
+vi.mock('@/sync/apiNativeHub', async () => {
+    const { create } = await import('zustand');
+    return { useNativeHubStore: create(() => ({ library: null, deck: null })) };
+});
 vi.mock('./BriefingEvidence', () => ({ useEvidence: (linked: any) => linked ?? [], EvidenceDrawer: () => null, EvidenceReader: () => null }));
 vi.mock('./ExecutiveIntelPanel', () => ({ ExecutiveIntelPanel: host('section') }));
 vi.mock('./LoungeQuickAskOverlay', () => ({ LoungeQuickAskOverlay: () => React.createElement('div', { 'data-testid': 'quick-ask-overlay' }) }));

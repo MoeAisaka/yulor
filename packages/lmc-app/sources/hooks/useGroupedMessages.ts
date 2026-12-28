@@ -11,6 +11,7 @@ import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTool
 import { buildHubWorkerCardIndex } from '@/components/lmc/hubWorkerCardIndex';
 import { buildTurnSavedFilesIndex } from '@/utils/lmc/turnSavedFiles';
 import { isPatrolWakeup } from '@/utils/lmc/patrolWakeup';
+import { isLiaisonTranscriptMessage } from '@/utils/lmc/liaisonMessage';
 import { t } from '@/text';
 
 // Display item types for the grouped message list
@@ -179,7 +180,7 @@ function canHostAttachments(msg: Message): msg is UserTextMessage {
     if (isEngineSwitchRequest(text) || isMailDelivery(text)) return false;
     if (isHandoffDelivery(text, localId != null, displayText)) return false;
     // Drawn as a divider, which has no room for files.
-    if (isPatrolWakeup(msg)) return false;
+    if (isPatrolWakeup(msg) || isLiaisonTranscriptMessage(msg)) return false;
     // A raw slash-command echo may be hidden altogether; never hide files with it.
     if (isUserSlashCommandEcho(text, localId != null)) return false;
     const kind = parseLocalCommandMessage(displayText || text).kind;

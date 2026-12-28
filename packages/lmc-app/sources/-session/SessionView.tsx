@@ -181,6 +181,15 @@ import {
     shouldShowInteractivePanelPill,
 } from '@/utils/lmc/interactivePanelVisibility';
 import { isSessionLocked, useLockedChatsStore } from '@/utils/lmc/lockedChats';
+import {
+    closeLoungeQuickAsk,
+    releaseQuickAskWarmSession,
+    useLoungeQuickAskStore,
+} from '@/components/lmc/briefings/loungeQuickAskStore';
+import {
+    isUnpromotedQuickAskGeminiSession,
+    upgradeQuickAskSessionToDeep,
+} from '@/components/lmc/briefings/quickAskModel';
 
 const ALL_SWITCHABLE_ENGINES: readonly SwitchableEngine[] = ['claude', 'codex', 'agy'];
 
@@ -222,6 +231,25 @@ export const SessionView = React.memo((props: { id: string }) => {
     React.useEffect(() => {
         setHeaderBackdropVisible(false);
     }, [sessionId]);
+
+    const { loaded: accountPolicyLoaded } = useCurrentLmcAccount();
+    const quickAskTracked = useLoungeQuickAskStore((state) => (
+        state.quickAskSessionIds[sessionId] === true
+        || state.warmSessionId === sessionId
+        || state.ownWarm?.sessionId === sessionId
+    ));
+    const quickAskPromoted = useLoungeQuickAskStore((state) => state.promotedSessionIds[sessionId] === true);
+    React.useEffect(() => {
+        if (!isFocused || !accountPolicyLoaded || !session?.metadata) return;
+        if (!isUnpromotedQuickAskGeminiSession(session, quickAskTracked, quickAskPromoted)) return;
+        const upgraded = upgradeQuickAskSessionToDeep(sessionId);
+        if (upgraded) {
+            releaseQuickAskWarmSession(sessionId);
+            if (useLoungeQuickAskStore.getState().sessionId === sessionId) {
+                closeLoungeQuickAsk();
+            }
+        }
+    }, [isFocused, accountPolicyLoaded, sessionId, session, quickAskTracked, quickAskPromoted]);
 
     const isSharedRestricted = Boolean(session?.shared && !session.accessActions?.includes('send'));
     // Base condition: can we show the diff sidebar at all?

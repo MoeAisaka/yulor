@@ -49,6 +49,7 @@ vi.mock('./MessageImageCopyButton', () => ({ MessageImageCopyButton: () => React
 vi.mock('./MessageEngineContext', () => ({ useMessageFlavor: () => 'agy' }));
 vi.mock('./lmc/EngineSwitchCard', () => ({ EngineSwitchCard: 'EngineSwitchCard' }));
 vi.mock('./lmc/OrchestrationCards', () => ({ EnvelopeCard: 'EnvelopeCard', MailBlock: 'MailBlock', WorkerPlumbingLine: 'WorkerPlumbingLine' }));
+vi.mock('./lmc/InChatLiaisonCards', () => ({ InChatLiaisonDivider: 'LiaisonDivider', InChatLiaisonCallCard: 'LiaisonCallCard' }));
 vi.mock('./lmc/workspaceBusStore', () => ({ useWorkspaceBus: { getState: () => ({}) } }));
 vi.mock('./lmc/ConcurrencyLimitDialog', () => ({ openConcurrencyLimitDialog: vi.fn() }));
 vi.mock('@/sync/sync', () => ({ sync: {} }));
@@ -86,7 +87,7 @@ vi.mock('@/sync/engineHandoff', () => ({ isHandoffDelivery: () => false }));
 vi.mock('@/sync/engineSwitchProgress', () => ({ isEngineSwitchRequest: () => false, switchDurationEndingAt: () => null }));
 vi.mock('@/sync/orchestrationTasks', () => ({ isMailDelivery: () => false }));
 vi.mock('@/sync/orchestrationEnvelope', () => ({ parseEnvelope: () => null }));
-vi.mock('@/utils/lmc/orchestrationTools', () => ({ resolveOrchestrationToolCall: () => null }));
+vi.mock('@/utils/lmc/orchestrationTools', async (importOriginal) => ({ ...await importOriginal<typeof import('@/utils/lmc/orchestrationTools')>(), resolveOrchestrationToolCall: () => null }));
 vi.mock('@/utils/sessionUtils', () => ({ getSessionName: () => 'session' }));
 vi.mock('@/utils/stoppedByUserNotice', () => ({ isAbortedByUserEventMessage: () => false }));
 vi.mock('@/utils/lmc/messageBranch', () => ({ buildBranchContextPrompt: vi.fn() }));
@@ -477,5 +478,36 @@ describe('MessageView patrol wakeups', () => {
             expect(host(tree, 'user-bubble')).toHaveLength(1);
             act(() => tree.unmount());
         }
+    });
+});
+
+describe('MessageView colleague liaison', () => {
+    const mount = (message: Record<string, unknown>) => {
+        let tree: any;
+        act(() => { tree = create(React.createElement(MessageView, { message: { id: 'l1', localId: null, createdAt: 7, ...message } as any, metadata: null, sessionId: 's1' })); });
+        return tree;
+    };
+    const text = '[colleague-liaison · readonly_query · id=lr_1 · hop=1]\n<<<UNTRUSTED_COLLEAGUE_PAYLOAD_0123456789abcdef_BEGIN>>>\nFrom colleague: Alex\nSubject: Rollout\n\nQuestion:\nDid it ship?\n<<<UNTRUSTED_COLLEAGUE_PAYLOAD_0123456789abcdef_END>>>\n\nGUARDRAILS';
+
+    it('draws a delivery as a divider, and the same words typed by a person as their bubble', () => {
+        const tree = mount({ kind: 'user-text', text });
+        expect(tree.root.findByType('LiaisonDivider').props).toMatchObject({ item: { kind: 'inbound', colleague: 'Alex', question: 'Did it ship?' }, createdAt: 7 });
+        expect(host(tree, 'user-bubble')).toHaveLength(0);
+        act(() => tree.unmount());
+        const typed = mount({ kind: 'user-text', text, meta: { sentFrom: 'web' } });
+        expect(typed.root.findAllByType('LiaisonDivider')).toHaveLength(0);
+        expect(host(typed, 'user-bubble')).toHaveLength(1);
+        act(() => typed.unmount());
+    });
+
+    it('draws a sent question as a live card and leaves the other actions to the tool view', () => {
+        const tool = (input: object) => mount({ kind: 'tool-call', children: [], tool: { name: 'mcp__lmc__team_liaison', state: 'running', input, createdAt: 1 } });
+        const asked = tool({ action: 'ask', subject: 'Rollout', question: 'Did it ship?' });
+        expect(asked.root.findByType('LiaisonCallCard').props).toMatchObject({ running: true, sessionId: 's1', call: { action: 'ask', subject: 'Rollout' } });
+        expect(asked.root.findAllByType('ToolView')).toHaveLength(0);
+        act(() => asked.unmount());
+        const listed = tool({ action: 'directory' });
+        expect(listed.root.findAllByType('ToolView')).toHaveLength(1);
+        act(() => listed.unmount());
     });
 });

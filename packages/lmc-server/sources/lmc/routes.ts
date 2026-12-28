@@ -996,6 +996,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     if (lower.includes('neon')) return 2;
                     return 3;
                 };
+                // Antigravity writes effort-suffixed wire IDs (e.g. `gemini-4-hydrogen-low`) into metadata.modelMode.
+                const baseGeminiModelId = (id: string): string =>
+                    id.trim().toLowerCase().replace(/-(?:low|medium|high|xhigh|max)$/i, '');
                 const liveEffortsByModel = new Map<string, string[] | null>();
                 const collectCatalogModels = (includeStale: boolean): string[] => {
                     const seen = new Set<string>();
@@ -1127,6 +1130,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                 if (typeof meta?.flavor === 'string' && meta.flavor !== 'agy') continue;
                                 const qa = meta?.loungeQuickAsk as { mode?: unknown } | null | undefined;
                                 if (qa?.mode === 'quick_ask') {
+                                    if (meta?.quickAskPromotedAt) continue;
                                     const sl = meta?.sharedLaunch as { modelMode?: unknown; effortLevel?: unknown } | null | undefined;
                                     const launchedModel = typeof sl?.modelMode === 'string' ? sl.modelMode : null;
                                     const launchedEffort = typeof sl?.effortLevel === 'string' ? sl.effortLevel : null;
@@ -1139,7 +1143,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                     // Skip sessions promoted/mutated away from their lightweight launch profile or running a slower tier.
                                     if (currentEffort === 'high' || currentEffort === 'xhigh') continue;
                                     if (launchedEffort && currentEffort && currentEffort !== launchedEffort) continue;
-                                    if (launchedModel && currentModel && currentModel !== launchedModel) continue;
+                                    if (launchedModel && currentModel && baseGeminiModelId(currentModel) !== baseGeminiModelId(launchedModel)) continue;
                                     if (chosenProfile.modelMode && currentModel && rankFastGemini(currentModel) > rankFastGemini(chosenProfile.modelMode)) {
                                         continue;
                                     }

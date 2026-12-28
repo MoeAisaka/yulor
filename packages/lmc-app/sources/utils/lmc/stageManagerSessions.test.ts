@@ -116,6 +116,18 @@ describe('selectStageManagerSessions', () => {
         expect(selectStageManagerSessions({ sessions, keepOrder: ['a', 'b'] }).items[0].tone).toBe('idle');
     });
 
+    it('hides pre-warmed empty Quick Ask sessions until a message is sent', () => {
+        const sessions = [
+            make('plain', 2),
+            make('qa-empty', 1, { seq: 0 }, { loungeQuickAsk: { mode: 'quick_ask' } }),
+            make('qa-used', 1, { seq: 3 }, { loungeQuickAsk: { mode: 'quick_ask' } }),
+        ];
+        const result = selectStageManagerSessions({ sessions });
+        expect(ids(result)).toEqual(['qa-used', 'plain']);
+        expect(isStageManagerEligible(sessions[1])).toBe(false);
+        expect(isStageManagerEligible(sessions[2])).toBe(true);
+    });
+
     it('returns nothing for an empty account and never changes its input', () => {
         expect(selectStageManagerSessions({ sessions: [] })).toEqual({ items: [], overflowCount: 0 });
         const sessions = Object.freeze([make('b', 5), make('a', 1)]);

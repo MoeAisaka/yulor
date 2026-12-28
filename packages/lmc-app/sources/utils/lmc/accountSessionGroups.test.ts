@@ -330,4 +330,30 @@ describe('partitionSessionsByAccount', () => {
         expect(shouldUseMemberSessionsFolder(false, res.accountGroups)).toBe(false);
         expect(shouldUseMemberSessionsFolder(true, [])).toBe(false);
     });
+
+    it('hides pre-warmed empty Quick Ask sessions (seq === 0) until a message is sent', () => {
+        const emptyQa = makeSession({
+            id: 'qa-empty',
+            ownerAccountId: 'admin',
+            metadata: { path: '/workspace', host: 'MacMini', machineId: 'm1', flavor: 'agy', name: 'Quick Ask', loungeQuickAsk: { mode: 'quick_ask' } } as any,
+        });
+        emptyQa.seq = 0;
+        const usedQa = makeSession({
+            id: 'qa-used',
+            ownerAccountId: 'admin',
+            metadata: { path: '/workspace', host: 'MacMini', machineId: 'm1', flavor: 'agy', name: 'Quick Ask Used', loungeQuickAsk: { mode: 'quick_ask' } } as any,
+        });
+        usedQa.seq = 2;
+        const res = partitionSessionsByAccount({
+            sessions: [emptyQa, usedQa],
+            isAdmin: false,
+            groupByAccount: false,
+            currentAccountId: 'admin',
+            outboundGrantsBySessionId: {},
+            memberNameById,
+            unknownAccountLabel: 'Other account',
+            isArchived: () => false,
+        });
+        expect(res.ownRest.map((s) => s.id)).toEqual(['qa-used']);
+    });
 });

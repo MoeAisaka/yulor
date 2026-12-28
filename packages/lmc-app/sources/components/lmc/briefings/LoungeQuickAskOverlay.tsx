@@ -31,7 +31,7 @@ import { LoungeButton } from './loungeControls';
 import { installLoungeStyle } from './loungeMotion';
 import { Dot } from './LoungeSections';
 import { isWeb, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
-import { closeLoungeQuickAsk, markLoungeQuickAskUnsent, minimizeLoungeQuickAsk, releaseQuickAskWarmSession, restoreLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
+import { closeLoungeQuickAsk, detachQuickAskWarmCache, markLoungeQuickAskUnsent, minimizeLoungeQuickAsk, releaseQuickAskWarmSession, restoreLoungeQuickAsk, useLoungeQuickAskStore } from './loungeQuickAskStore';
 import { upgradeQuickAskSessionToDeep } from './quickAskModel';
 import { QUICK_ASK_SLOW_MS, quickAskRows, quickAskStatus, resolveRunningToolWait, turnMessages, unansweredSince, type QuickAskRow, type QuickAskStatus, type RunningToolWait } from './quickAskView';
 
@@ -131,8 +131,9 @@ function QuickAsk({ sessionId, open, minimized, lift }: { sessionId: string; ope
     const waitLabel = status === 'thinking' ? wait?.waitLabel ?? null : null;
 
     const deep = () => {
-        upgradeQuickAskSessionToDeep(sessionId);
-        releaseQuickAskWarmSession(sessionId);
+        const upgraded = upgradeQuickAskSessionToDeep(sessionId);
+        if (upgraded) releaseQuickAskWarmSession(sessionId);
+        else detachQuickAskWarmCache(sessionId);
         closeLoungeQuickAsk();
         navigateToSession(sessionId);
     };

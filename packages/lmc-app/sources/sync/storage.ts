@@ -2,6 +2,7 @@ import { compareDisplayMessages } from './messageDisplayOrder';
 import type { SharedMachinesClusterSummary } from './apiAccounts';
 import { normalizePermissionModeForEngine } from 'lmc-wire';
 import { isSessionArchived } from './sessionArchive';
+import { isHiddenPrewarmedQuickAskSession } from '@/utils/lmc/quickAskVisibility';
 import { resolveWorkerPermissionMode } from './workerPermission';
 import { create } from "zustand";
 import { log } from '@/log';
@@ -419,9 +420,9 @@ function buildSessionListViewData(
     const archivedSessions: Session[] = [];
 
     Object.values(sessions).forEach(session => {
-        // Side chats and bound worker sessions are hidden children of another
-        // session — they render inline inside their parent/hub, never in the top-level list.
-        if (session.metadata?.isSideChat || session.metadata?.orchestration?.role === 'worker') {
+        // Side chats, bound worker sessions, and unused pre-warmed Quick Ask sessions
+        // stay hidden from top-level lists and pickers.
+        if (session.metadata?.isSideChat || session.metadata?.orchestration?.role === 'worker' || isHiddenPrewarmedQuickAskSession(session)) {
             return;
         }
         // The archive is a flat chronological tail, not part of any project.

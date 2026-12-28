@@ -5,7 +5,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
-import { loadExecutiveDeck, orderExecutivePins, seedExecutiveDeck, useNativeHubStore, type ExecutiveResourceDeck, type HubResource } from '@/sync/apiNativeHub';
+import { loadExecutiveDeck, orderExecutivePins, seedExecutiveDeck, useNativeHubStore, useWatchExecutiveDeck, type ExecutiveResourceDeck, type HubResource } from '@/sync/apiNativeHub';
 import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { LoungeButton, SectionHeading } from '../../briefings/loungeControls';
@@ -68,11 +68,22 @@ function UnreadAndLibrary({ unread, testID }: { unread: number; testID: string }
  */
 export const ExecutiveSpotlight = React.memo(function ExecutiveSpotlight({ deck: given, width, ask }: { deck: ExecutiveResourceDeck; width: number; ask: ExecutiveAsk['ask'] }) {
     const c = useLoungePalette();
+    const focused = useIsFocused();
     const { deck, waiting, others, asking, read, follow, askFrom, reader } = useDeck(given, ask);
-    // Always on the page, so it keeps the store for the tab as well.
+    // Keep the shared store seeded and subscribed to real-time Resource Hub changes while Reading Room is open.
     React.useEffect(() => { seedExecutiveDeck(given); }, [given]);
-    // Brings the colleagues a follow-up can go to.
-    React.useEffect(() => { void loadExecutiveDeck().catch(() => {}); }, []);
+    useWatchExecutiveDeck(true);
+    // Refresh immediately whenever the Reading Room screen regains focus or browser tab visibility.
+    React.useEffect(() => {
+        if (!focused) return;
+        void loadExecutiveDeck().catch(() => {});
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+        const onVisible = () => {
+            if (document.visibilityState === 'visible') void loadExecutiveDeck().catch(() => {});
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => document.removeEventListener('visibilitychange', onVisible);
+    }, [focused]);
     const list = [...waiting, ...others, ...deck.pinnedDashboards];
     const [lead, ...rest] = list;
     const frame = React.useRef<View>(null);

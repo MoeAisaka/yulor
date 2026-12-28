@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     setModes: vi.fn(),
+    updateMeta: vi.fn().mockResolvedValue(undefined),
     overview: {
+        loaded: true,
         isAdmin: false,
         accountRole: 'member' as 'admin' | 'co_admin' | 'member' | null,
         effectivePolicy: null as any,
@@ -13,7 +15,7 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-vi.mock('@/sync/ops', () => ({ sessionSetAgentModes: mocks.setModes }));
+vi.mock('@/sync/ops', () => ({ sessionSetAgentModes: mocks.setModes, sessionUpdateMetadata: mocks.updateMeta }));
 vi.mock('@/sync/storage', () => ({ storage: { getState: () => mocks.store } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ getAdminSharingOverviewSnapshot: () => mocks.overview }));
 vi.mock('@/text', () => ({ t: (k: string) => k }));
@@ -21,6 +23,7 @@ vi.mock('@/text', () => ({ t: (k: string) => k }));
 import {
     canMachineRunQuickAskGemini,
     isQuickAskGeminiModelId,
+    isUnpromotedQuickAskGeminiSession,
     resolveDeepChatGeminiProfile,
     resolveQuickAskGeminiProfile,
     upgradeQuickAskSessionToDeep,
@@ -219,5 +222,41 @@ describe('quickAskModel', () => {
             modelMode: 'gemini-helium',
             effortLevel: 'low',
         });
+    });
+
+    it('detects unpromoted Quick Ask Gemini sessions (metadata or tracked, including effort-suffixed IDs) and waits for metadata hydration', () => {
+        const makeSession = (over: any = {}) => ({
+            id: 's1',
+            metadata: { flavor: 'agy', modelMode: 'gemini-4-hydrogen-low', loungeQuickAsk: { mode: 'quick_ask' } },
+            ...over,
+        }) as any;
+
+        expect(isUnpromotedQuickAskGeminiSession(makeSession(), false, false)).toBe(true);
+        expect(isUnpromotedQuickAskGeminiSession(makeSession(), false, true)).toBe(false);
+        expect(isUnpromotedQuickAskGeminiSession(makeSession({ metadata: { flavor: 'agy', modelMode: 'gemini-4-hydrogen', effortLevel: 'low' } }), true, false)).toBe(true);
+        expect(isUnpromotedQuickAskGeminiSession(makeSession({ metadata: { flavor: 'agy', modelMode: 'gemini-4-hydrogen', effortLevel: 'low' } }), false, false)).toBe(false);
+        expect(isUnpromotedQuickAskGeminiSession(makeSession({ metadata: { flavor: 'agy', modelMode: 'gemini-4-neon-low', loungeQuickAsk: { mode: 'quick_ask' } } }), false, false)).toBe(true);
+        expect(isUnpromotedQuickAskGeminiSession(makeSession({ metadata: { flavor: 'agy', modelMode: 'gemini-4-neon', effortLevel: 'high', loungeQuickAsk: { mode: 'quick_ask' } } }), false, false)).toBe(false);
+        expect(isUnpromotedQuickAskGeminiSession(makeSession({ metadata: { flavor: 'agy', modelMode: 'gemini-4-hydrogen', effortLevel: 'low', loungeQuickAsk: { mode: 'quick_ask' }, quickAskPromotedAt: 12345 } }), false, false)).toBe(false);
+        expect(isUnpromotedQuickAskGeminiSession(makeSession({ metadata: { flavor: 'codex', modelMode: 'gpt-5.6-terra', effortLevel: 'low' } }), true, false)).toBe(false);
+
+        // Waiting for hydration or policy load: missing session, null metadata, or unloaded policy returns null without mutating modes.
+        mocks.setModes.mockReset();
+        mocks.updateMeta.mockReset();
+        mocks.store.sessions = {
+            's-empty': { id: 's-empty', metadata: null },
+            's-ready': { id: 's-ready', metadata: { flavor: 'agy', modelMode: 'gemini-4-hydrogen', effortLevel: 'low' } },
+        };
+        expect(upgradeQuickAskSessionToDeep('s-missing')).toBeNull();
+        expect(upgradeQuickAskSessionToDeep('s-empty')).toBeNull();
+        mocks.overview.loaded = false;
+        expect(upgradeQuickAskSessionToDeep('s-ready')).toBeNull();
+        expect(mocks.setModes).not.toHaveBeenCalled();
+
+        // Once policy is loaded, upgrades modes and persists cross-device quickAskPromotedAt marker.
+        mocks.overview.loaded = true;
+        expect(upgradeQuickAskSessionToDeep('s-ready')).toEqual({ modelMode: 'gemini-4-neon', effortLevel: 'high' });
+        expect(mocks.setModes).toHaveBeenCalledWith('s-ready', { modelMode: 'gemini-4-neon', effortLevel: 'high' });
+        expect(mocks.updateMeta).toHaveBeenCalledWith('s-ready', expect.any(Function));
     });
 });

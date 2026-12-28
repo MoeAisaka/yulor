@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
     directory: vi.fn(async (..._args: any[]) => ({ available: true, colleagues: [] as any[] })),
     one: vi.fn(),
     toast: vi.fn(),
+    steps: [] as string[],
 }));
 const el = vi.hoisted(() => (tag: string) => ({ children, testID, onPress, accessibilityLabel, accessibilityRole, disabled }: any) => {
     const R = require('react');
@@ -39,6 +40,8 @@ vi.mock('@/sync/apiLiaison', () => ({
     decideLiaison: state.decide, cancelLiaison: state.cancel, sendLiaisonRequest: state.send, updateLiaisonPrefs: state.prefs, fetchLiaisonDirectory: state.directory, fetchLiaisonRequest: state.one, refreshLiaison: vi.fn(),
 }));
 vi.mock('@/sync/storage', () => ({ useAllSessions: () => state.sessions, useSetting: () => ['locked'] }));
+vi.mock('@/modal', () => ({ Modal: { hideAll: () => { state.steps.push('hide'); } } }));
+vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => (id: string) => { state.steps.push(`open ${id}`); } }));
 vi.mock('@/text', () => ({ t: (key: string, args?: any) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : '') }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
 vi.mock('@/utils/sessionUtils', () => ({ getSessionName: (session: any) => `Chat ${session.id}` }));
@@ -53,7 +56,7 @@ vi.mock('./missionUi', () => ({
     MissionField: ({ testID, value, onChangeText }: any) => React.createElement('input', { 'data-testid': testID, value, onChange: (event: any) => onChangeText(event.target.value) }),
 }));
 
-import { LiaisonHubPane, liaisonErrorText, liaisonSessionChoices, liaisonViewFor, splitLiaisonRequests } from './LiaisonHubPane';
+import { LiaisonHubPane, liaisonErrorText, liaisonSessionChoices, liaisonSessionId, liaisonViewFor, splitLiaisonRequests } from './LiaisonHubPane';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -79,6 +82,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     state.enabled = [];
+    state.steps = [];
     state.account = { accountId: 'me', canUseTeamLiaison: true };
     state.sessions = [{ id: 'a', active: true, updatedAt: 9 }, { id: 'b', active: true, updatedAt: 1 }, { id: 'locked', active: true }, { id: 'off', active: false }, { id: 'theirs', active: true, shared: {} }];
     state.store = { prefs: { adminAllowed: true, prefs: own, effective: own }, incoming: [request('r1'), request('r2', { status: 'answered', answer: 'All fine', answerSource: 'ai_auto_readonly' })], outgoing: [request('o1', { fromAccountId: 'me', toAccountId: 'ada', toDisplayName: 'Ada', status: 'pending_auto' })], pendingApprovalCount: 1, loaded: true, loading: false, error: null, revision: 0 };
@@ -181,7 +185,9 @@ describe('LiaisonHubPane', () => {
     it('asks a colleague about one piece of open work, and does not send twice after a timeout', async () => {
         state.store = { ...state.store, pendingApprovalCount: 0 };
         await render();
-        expect(selected()).toBe('liaison-tab-directory');
+        expect(selected()).toBe('liaison-tab-received');
+        expect($('liaison-hub-note')).toBeTruthy();
+        await press('liaison-tab-directory');
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });
         await press('liaison-ask-work-s9');
         expect(($('liaison-compose-subject') as HTMLInputElement).value).toBe('New cover');
@@ -194,6 +200,23 @@ describe('LiaisonHubPane', () => {
         expect(first).toMatchObject({ toAccountId: 'ada', targetSessionId: 's9', kind: 'readonly_query', subject: 'New cover', question: 'When is it ready?' });
         expect(second.clientRequestId).toBe(first.clientRequestId);
         expect(selected()).toBe('liaison-tab-sent');
+    });
+
+    it('opens the chat a request belongs to, once the dialog is out of the way, and only when it is still there', async () => {
+        expect(liaisonSessionId(request('x', { fromSessionId: 'mine' }), true)).toBe('mine');
+        expect(liaisonSessionId(request('x', { approvedTargetSessionId: 'a' }), false)).toBe('a');
+        state.store.incoming.push(request('r3', { status: 'answered', answeredBySessionId: 'gone' }));
+        // The chat a sent request asked about is the colleague's, whatever its id.
+        state.store.outgoing.push(request('o2', { fromAccountId: 'me', fromSessionId: 'a', status: 'answered' }));
+        await render();
+        await press('liaison-tab-received');
+        expect($('liaison-open-session-r3')).toBeNull();
+        await press('liaison-open-session-r2');
+        expect(state.steps).toEqual(['hide', 'open b']);
+        await press('liaison-tab-sent');
+        expect($('liaison-open-session-o1')).toBeNull();
+        await press('liaison-open-session-o2');
+        expect(state.steps.at(-1)).toBe('open a');
     });
 
     it('searches the directory after a pause', async () => {

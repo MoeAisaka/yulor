@@ -425,6 +425,19 @@ export function useLiaisonPendingCount(enabled: boolean): number {
     return enabled ? current.pendingApprovalCount : 0;
 }
 
+/**
+ * Live lookup of one liaison request by id for in-chat status cards.
+ * Subscribes lazily to the shared liaison store only when both `enabled` and `requestId` are present.
+ */
+export function useLiaisonRequest(requestId: string | null | undefined, enabled = true): LiaisonRequest | null {
+    const active = enabled && Boolean(requestId);
+    const current = useLiaisonStore(active);
+    if (!active || !requestId) return null;
+    return current.outgoing.find((item) => item.id === requestId)
+        ?? current.incoming.find((item) => item.id === requestId)
+        ?? null;
+}
+
 export function resetLiaisonStoreForTests(): void {
     state = INITIAL;
     owner = null;

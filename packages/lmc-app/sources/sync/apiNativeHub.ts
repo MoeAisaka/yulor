@@ -1,4 +1,5 @@
 /** The server's own resource hub: reports and links the whole team can open at /resources. */
+import * as React from 'react';
 import { create } from 'zustand';
 import { getServerUrl } from './serverConfig';
 import { BASE, ResourceHubError, hubRequest } from './apiResourceHub';
@@ -223,11 +224,61 @@ function putHubResource(resource: HubResource): HubResource {
 
 export function findHubResource(state: Pick<NativeHubState, 'library' | 'deck'>, id: string): HubResource | null {
     const { library, deck } = state;
-    for (const list of [library?.resources, deck?.pendingReview, deck?.pinnedDashboards, deck?.globalPinned]) {
+    for (const list of [library?.resources, deck?.pendingReview, deck?.pinnedDashboards, deck?.globalPinned, deck?.recentHighlights]) {
         const found = list?.find((item) => item.id === id);
         if (found) return found;
     }
     return null;
+}
+
+let deckWatchers = 0;
+let libraryWatchers = 0;
+
+/** Low-level watcher subscription for Reading Room deck real-time invalidations. */
+export function watchExecutiveDeck(): () => void {
+    deckWatchers += 1;
+    let active = true;
+    return () => {
+        if (!active) return;
+        active = false;
+        deckWatchers = Math.max(0, deckWatchers - 1);
+    };
+}
+
+/** Subscribes an open Reading Room deck to real-time Resource Hub invalidations. */
+export function useWatchExecutiveDeck(enabled = true): void {
+    React.useEffect(() => {
+        if (!enabled) return;
+        return watchExecutiveDeck();
+    }, [enabled]);
+}
+
+/** Subscribes an open Resource Center library screen to real-time Resource Hub invalidations. */
+export function useWatchHubLibrary(enabled = true): void {
+    React.useEffect(() => {
+        if (!enabled) return;
+        libraryWatchers += 1;
+        return () => { libraryWatchers = Math.max(0, libraryWatchers - 1); };
+    }, [enabled]);
+}
+
+/** Socket layer calls this for `lmc-resource-hub-changed` and reconnect catch-up. */
+export function handleRealtimeResourceHubChanged(): void {
+    if (!tokenNow()) return;
+    if (deckWatchers > 0) {
+        void loadExecutiveDeck().catch(() => {});
+    }
+    if (libraryWatchers > 0) {
+        void loadHubLibrary(true).catch(() => {});
+    }
+}
+
+export const refreshResourceHubIfWatched = handleRealtimeResourceHubChanged;
+
+function syncExecutiveDeckIfLoaded(): void {
+    if (deckWatchers > 0 || useNativeHubStore.getState().deck !== null) {
+        void loadExecutiveDeck().catch(() => {});
+    }
 }
 
 let loading: { token: string; request: Promise<void> } | null = null;
@@ -273,17 +324,23 @@ async function optimistic<T>(id: string, patch: (resource: HubResource) => HubRe
 }
 
 export const fetchHubResource = async (id: string) => putHubResource((await hubRequest<{ resource: HubResource }>(`/resources/${at(id)}`)).resource);
-export const createHubResource = async (input: HubResourceInput & { kind: HubResource['kind']; topicIds?: string[] }) =>
-    putHubResource((await hubRequest<{ resource: HubResource }>('/resources', { method: 'POST', body: input, timeoutMs: WRITE_TIMEOUT_MS })).resource);
+export const createHubResource = async (input: HubResourceInput & { kind: HubResource['kind']; topicIds?: string[] }) => {
+    const saved = putHubResource((await hubRequest<{ resource: HubResource }>('/resources', { method: 'POST', body: input, timeoutMs: WRITE_TIMEOUT_MS })).resource);
+    syncExecutiveDeckIfLoaded();
+    return saved;
+};
 export const updateHubResource = async (id: string, input: HubResourceInput & { expectedRevision: string; forceOverwrite?: boolean }) => {
     const { resource } = await hubRequest<{ resource: HubResource }>(`/resources/${at(id)}`, { method: 'PATCH', body: input, timeoutMs: WRITE_TIMEOUT_MS });
     previews.delete(id);
-    return putHubResource(resource);
+    const saved = putHubResource(resource);
+    syncExecutiveDeckIfLoaded();
+    return saved;
 };
 export const deleteHubResource = async (id: string) => {
     await hubRequest(`/resources/${at(id)}`, { method: 'DELETE' });
     previews.delete(id);
     useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, resources: library.resources.filter((item) => item.id !== id) } }));
+    syncExecutiveDeckIfLoaded();
 };
 
 const patchingLibrary = (patch: (library: HubLibrary) => Partial<HubLibrary>) => useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, ...patch(library) } }));
@@ -311,6 +368,7 @@ export const batchUpdateHub = async (ids: readonly string[], patch: HubBatchPatc
         const changed = new Map(part.resources.map((resource) => [resource.id, resource]));
         patchingLibrary((library) => ({ resources: library.resources.map((item) => ({ ...item, ...changed.get(item.id) })) }));
     }
+    syncExecutiveDeckIfLoaded();
     return answer;
 };
 
@@ -319,6 +377,7 @@ export const applyHubGroupAccess = async (input: HubGroupAccessInput) => {
     const answer = await hubRequest<HubGroupAccessAnswer>('/batch-group-access', { method: 'POST', body: { ...input, dryRun: false }, timeoutMs: WRITE_TIMEOUT_MS });
     if (answer.batchId && answer.undoExpiresAt) useNativeHubStore.setState({ accessUndo: { batchId: answer.batchId, expiresAt: answer.undoExpiresAt, count: answer.updatedIds.length } });
     await loadHubLibrary(true);
+    syncExecutiveDeckIfLoaded();
     return answer;
 };
 export const undoHubGroupAccess = async (batchId: string) => {
@@ -327,6 +386,7 @@ export const undoHubGroupAccess = async (batchId: string) => {
         const answer = await hubRequest<{ restoredIds: string[]; conflicts: { id: string; name?: string; reason: string }[] }>('/batch-group-access/undo', { method: 'POST', body: { batchId } });
         clear();
         await loadHubLibrary(true);
+        syncExecutiveDeckIfLoaded();
         return answer;
     } catch (error) {
         // Past its ten minutes there is nothing left to press.

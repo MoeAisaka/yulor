@@ -5,8 +5,8 @@ vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => (state.token ? { t
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.test' }));
 
 import {
-    HUB_BATCH_LIMIT, applyHubGroupAccess, batchUpdateHub, findHubResource, loadHubLibrary, loadHubPreview, previewHubGroupAccess, recordHubView, seedExecutiveDeck, sendHubFollowUp, setHubFollowing, setHubLike,
-    undoHubGroupAccess, useNativeHubStore,
+    HUB_BATCH_LIMIT, applyHubGroupAccess, batchUpdateHub, findHubResource, handleRealtimeResourceHubChanged, loadHubLibrary, loadHubPreview, previewHubGroupAccess, recordHubView, seedExecutiveDeck, sendHubFollowUp, setHubFollowing, setHubLike,
+    undoHubGroupAccess, useNativeHubStore, watchExecutiveDeck,
 } from './apiNativeHub';
 
 const entry = (over: object = {}): any => ({ id: 'r/1', name: 'Review', editRevision: 'v1', likedByMe: false, likeCount: 2, readByMe: false, viewCount: 0, ...over });
@@ -129,5 +129,31 @@ describe('many entries at once', () => {
         state.fetch.mockReset().mockResolvedValueOnce(json({ restoredIds: ['r/1'], conflicts: [] })).mockResolvedValue(json(library()));
         await expect(undoHubGroupAccess('b2')).resolves.toMatchObject({ restoredIds: ['r/1'] });
         expect([sent().slice(0, 3), useNativeHubStore.getState().accessUndo]).toEqual([['POST', '/batch-group-access/undo', { batchId: 'b2' }], null]);
+    });
+
+    it('refreshes watched executive deck on realtime resource-hub change events and stays silent once unwatched', async () => {
+        seedExecutiveDeck(deck());
+        state.fetch.mockReset();
+        // Unwatched deck must not keep refetching after the user leaves the Reading Room.
+        handleRealtimeResourceHubChanged();
+        await Promise.resolve();
+        expect(state.fetch).toHaveBeenCalledTimes(0);
+
+        const unwatch = watchExecutiveDeck();
+        try {
+            state.fetch.mockResolvedValueOnce(json({ ...deck(), totalVisibleCount: 7 }));
+            handleRealtimeResourceHubChanged();
+            await Promise.resolve();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            expect(state.fetch).toHaveBeenCalledTimes(1);
+            expect(state.fetch.mock.calls[0]?.[0]).toBe('https://yulor.test/v1/lmc/resource-hub/executive-overview');
+            expect(useNativeHubStore.getState().deck?.totalVisibleCount).toBe(7);
+        } finally {
+            unwatch();
+        }
+        state.fetch.mockReset();
+        handleRealtimeResourceHubChanged();
+        await Promise.resolve();
+        expect(state.fetch).toHaveBeenCalledTimes(0);
     });
 });

@@ -133,10 +133,22 @@ export function resolveOrchestrationToolCall(name: string, input: unknown): {
 export function isStandaloneOrchestrationToolCall(msg: Message): boolean {
     if (msg.kind !== 'tool-call' || !msg.tool) return false;
     const resolved = resolveOrchestrationToolCall(msg.tool.name, msg.tool.input);
-    if (!resolved) return false;
-    return (
-        resolved.kind === 'assign_task'
-        || resolved.kind === 'report_task'
-        || resolved.kind === 'send_to_session'
-    );
+    if (resolved) {
+        return (
+            resolved.kind === 'assign_task'
+            || resolved.kind === 'report_task'
+            || resolved.kind === 'send_to_session'
+        );
+    }
+    const unwrapped = unwrapMcpToolCall(msg.tool.name, msg.tool.input);
+    if (
+        shortToolBaseName(unwrapped.name) === 'team_liaison'
+        && (!unwrapped.serverName || ORCHESTRATION_MCP_SERVERS.has(unwrapped.serverName.toLowerCase()))
+    ) {
+        const action = typeof unwrapped.input?.action === 'string'
+            ? unwrapped.input.action.trim().replace(/^"|"$/g, '').toLowerCase()
+            : '';
+        return action === 'ask' || action === 'coordinate';
+    }
+    return false;
 }

@@ -2,6 +2,7 @@ import type { Session } from '@/sync/storageTypes';
 import { compareSessionCreation, compareStableIds } from '@/sync/sessionOrder';
 import { collectArchivedSessions, isArchivedForList, sessionNeedsReply } from './deviceEngineGroups';
 import { splitHubGroups, type LmcHubGroup } from './hubGroups';
+import { isHiddenPrewarmedQuickAskSession } from './quickAskVisibility';
 
 export interface SessionShareGrant {
     accountId: string;
@@ -166,12 +167,13 @@ function countGroupSessions(hubs: LmcHubGroup[], sessions: Session[]): { totalCo
 export function partitionSessionsByAccount(
     input: PartitionSessionsByAccountInput,
 ): PartitionSessionsByAccountResult {
+    const visibleSessions = input.sessions.filter((session) => !isHiddenPrewarmedQuickAskSession(session));
     const isArchived = input.isArchived ?? isArchivedForList;
     const compareSessions = input.compareSessions ?? compareSessionCreation;
     const shareLabelBySessionId: Record<string, SessionShareLabel> = {};
     const targetBySessionId = new Map<string, BucketTarget>();
 
-    for (const session of input.sessions) {
+    for (const session of visibleSessions) {
         const classified = classifySession(session, input);
         targetBySessionId.set(session.id, classified.target);
         if (classified.label) {
@@ -180,14 +182,14 @@ export function partitionSessionsByAccount(
     }
 
     const { hubs, rest } = input.splitHubs === false
-        ? { hubs: [] as LmcHubGroup[], rest: input.sessions.filter((s) => s.metadata?.orchestration?.role !== 'worker') }
-        : splitHubGroups(input.sessions, input.hubOrder, isArchived);
+        ? { hubs: [] as LmcHubGroup[], rest: visibleSessions.filter((s) => s.metadata?.orchestration?.role !== 'worker') }
+        : splitHubGroups(visibleSessions, input.hubOrder, isArchived);
 
     if (!input.groupByAccount) {
         return {
             ownHubs: hubs,
             ownRest: input.compareSessions ? [...rest].sort(input.compareSessions) : rest,
-            ownArchived: collectArchivedSessions(input.sessions, isArchived),
+            ownArchived: collectArchivedSessions(visibleSessions, isArchived),
             multiShared: null,
             accountGroups: [],
             shareLabelBySessionId,

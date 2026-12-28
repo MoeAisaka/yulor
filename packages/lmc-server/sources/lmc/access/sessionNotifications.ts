@@ -65,3 +65,32 @@ export function notifySpecialistsChanged(accountIds: string[]) {
         if (accountId) io.to(`user:${accountId}:web-ui`).emit('lmc-specialists-changed', { ts: Date.now() });
     }
 }
+
+/**
+ * Coalesced content-free invalidation hint for native Resource Hub & Reading Room decks.
+ * Every viewer re-fetches through authenticated, ACL-filtered HTTP endpoints.
+ */
+let resourceHubBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
+const resourceHubAccountTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function notifyResourceHubChanged(accountIds?: string[]): void {
+    if (!io) return;
+    if (!accountIds) {
+        if (resourceHubBroadcastTimer) return;
+        resourceHubBroadcastTimer = setTimeout(() => {
+            resourceHubBroadcastTimer = null;
+            io?.to('lmc:web-ui').emit('lmc-resource-hub-changed', { ts: Date.now() });
+        }, 150);
+        resourceHubBroadcastTimer.unref?.();
+        return;
+    }
+    for (const accountId of new Set(accountIds)) {
+        if (!accountId || resourceHubAccountTimers.has(accountId)) continue;
+        const timer = setTimeout(() => {
+            resourceHubAccountTimers.delete(accountId);
+            io?.to(`user:${accountId}:web-ui`).emit('lmc-resource-hub-changed', { ts: Date.now() });
+        }, 150);
+        timer.unref?.();
+        resourceHubAccountTimers.set(accountId, timer);
+    }
+}

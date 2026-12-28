@@ -292,7 +292,10 @@ export function startSocket(app: Fastify) {
             sessionDisconnectGrace.cancel(connection.sessionId);
             activityCache.resumeSessionUpdates(connection.sessionId);
         }
-        if (connection.connectionType === 'user-scoped' && socket.data.authKind === 'web') socket.join(`user:${userId}:web-ui`);
+        if (connection.connectionType === 'user-scoped' && socket.data.authKind === 'web') {
+            socket.join(`user:${userId}:web-ui`);
+            socket.join('lmc:web-ui');
+        }
         websocketConnectionsGauge.inc({ type: connection.connectionType, ...labels });
 
         // Broadcast daemon online status

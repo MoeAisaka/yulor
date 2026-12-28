@@ -575,7 +575,12 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
         expect(sentDms[0].text).toContain('![全员周报测试](@lALP_BRF_COVER)');
         expect(sentDms[0].text).toContain('本周周报请查收');
         expect(sentDms[0].text).toContain('[进入专属阅览室](');
-        expect(sentDms[0].text).toContain(toDingtalkExternalLinkUrl('https://yulor.example.test/briefings/issue-all-1'));
+        // Executive recipient lands on Reading Room home (/briefings); non-executive member keeps direct issue link.
+        const execDm = sentDms.find((d) => d.userId === 'staff-exec1');
+        const memberDm = sentDms.find((d) => d.userId === 'staff-member1');
+        expect(execDm?.text).toContain(toDingtalkExternalLinkUrl('https://yulor.example.test/briefings'));
+        expect(execDm?.text).not.toContain('issue-all-1');
+        expect(memberDm?.text).toContain(toDingtalkExternalLinkUrl('https://yulor.example.test/briefings/issue-all-1'));
         expect(audits.at(-1)).toMatchObject({ action: 'briefing.send_dm', targetId: 'issue-all-1' });
 
         // 6b. Optional dmLinkHint appends pure-MIT network note to DingTalk DM link and preserves backdrop

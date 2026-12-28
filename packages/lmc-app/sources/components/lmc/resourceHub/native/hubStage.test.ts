@@ -362,6 +362,19 @@ describe('changing text where it stands', () => {
         state.update.mockRejectedValueOnce(new Error('offline'));
         await expect(saveInline(entry('a'), { description: 'Third' })).resolves.toBe(false);
         expect([shown(), state.toast.mock.calls]).toEqual(['Old', [['failed', 'error']]]);
+
+        // Live refresh advancing editRevision while a field is open still triggers conflict confirmation when that field changed.
+        state.store.library.resources[0] = entry('a', { description: 'Colleague edit', editRevision: 'v2' });
+        state.update.mockReset().mockResolvedValue({});
+        state.confirm.mockReset().mockResolvedValueOnce(false);
+        await expect(saveInline(entry('a'), { description: 'My draft' }, { baseline: { description: 'Old' } })).resolves.toBe(false);
+        expect(state.confirm).toHaveBeenCalledTimes(1);
+        expect(state.update).not.toHaveBeenCalled();
+        expect(shown()).toBe('Colleague edit');
+
+        state.confirm.mockResolvedValueOnce(true);
+        await expect(saveInline(entry('a'), { description: 'My draft' }, { baseline: { description: 'Old' } })).resolves.toBe(true);
+        expect(state.update).toHaveBeenCalledWith('a', { description: 'My draft', expectedRevision: 'v2', forceOverwrite: true });
     });
 });
 

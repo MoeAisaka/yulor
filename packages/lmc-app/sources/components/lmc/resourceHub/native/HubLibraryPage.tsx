@@ -7,7 +7,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { usePaneMotion } from '@/hooks/usePaneMotion';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
-import { loadHubLibrary, useNativeHubStore, type HubResource, type HubTopic } from '@/sync/apiNativeHub';
+import { loadHubLibrary, useNativeHubStore, useWatchHubLibrary, type HubResource, type HubTopic } from '@/sync/apiNativeHub';
 import { t } from '@/text';
 import { LoungeQuickAskOverlay } from '../../briefings/LoungeQuickAskOverlay';
 import { quickAskExpanded } from '../../briefings/loungeQuickAskStore';
@@ -65,7 +65,19 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const { ask } = useExecutiveAsk({ mode: 'floating' });
     const { busy: asking, askAbout } = useHubAsk(ask);
     React.useLayoutEffect(() => { installLoungeStyle(); installHubStyle(); }, []);
-    React.useEffect(() => { void loadHubLibrary(); }, []);
+    useWatchHubLibrary(focused);
+    React.useEffect(() => {
+        if (!focused) return;
+        void loadHubLibrary(true);
+    }, [focused]);
+    React.useEffect(() => {
+        if (!focused || !isWeb || typeof document === 'undefined') return;
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'visible') void loadHubLibrary(true);
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    }, [focused]);
     React.useEffect(() => {
         if (error !== 'network') return;
         const timer = setInterval(() => void loadHubLibrary(true), 10_000);

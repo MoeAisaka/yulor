@@ -5,6 +5,7 @@ import { isRigMetadata } from '@/sync/rig';
 import { getRepoPath, isWorktreePath } from '@/utils/worktreePaths';
 import { t } from '@/text';
 import { compareSessionCreation, compareStableIds } from '@/sync/sessionOrder';
+import { isHiddenPrewarmedQuickAskSession } from './quickAskVisibility';
 
 /**
  * The approved list structure: device → engine → session. Status never forms
@@ -67,7 +68,7 @@ export function collectArchivedSessions(sessions: Session[], isArchived: (sessio
     // can determine the archive order consistently on phone and desktop.
     const activityAt = (session: Session) => session.metadata?.lastMeaningfulMessageAt ?? session.createdAt;
     return sessions
-        .filter((s) => !s.metadata?.isSideChat && !isHiddenWorkerSession(s) && isArchived(s))
+        .filter((s) => !s.metadata?.isSideChat && !isHiddenWorkerSession(s) && !isHiddenPrewarmedQuickAskSession(s) && isArchived(s))
         .sort((a, b) => activityAt(b) - activityAt(a) || compareStableIds(a.id, b.id));
 }
 
@@ -101,6 +102,7 @@ export function buildDeviceEngineGroups(
     for (const session of sessions) {
         if (session.metadata?.isSideChat && !session.shared) continue;
         if (isHiddenWorkerSession(session)) continue;
+        if (isHiddenPrewarmedQuickAskSession(session)) continue;
         if (!options.includeArchived && (options.isArchived ?? isArchivedForList)(session)) continue;
         const machineId = session.shared ? SHARED_GROUP : session.metadata?.machineId ?? null;
         const engines = buckets.get(machineId) ?? new Map<LmcEngineKey, Session[]>();

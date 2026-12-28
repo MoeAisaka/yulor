@@ -25,6 +25,7 @@ import { getSessionName } from '@/utils/sessionUtils';
 import { Image } from 'expo-image';
 import { SortableSessionRows } from '@/components/SortableSessionRows';
 import { engineKeyForSession, groupSessionsByEngine, isHiddenWorkerSession, machineDisplayName, sessionNeedsReply, type LmcEngineGroup } from '@/utils/lmc/deviceEngineGroups';
+import { isHiddenPrewarmedQuickAskSession } from '@/utils/lmc/quickAskVisibility';
 import { isSessionArchived, listArchiveRule } from '@/sync/sessionArchive';
 import type { Machine } from '@/sync/storageTypes';
 import { resolveSessionRowTone } from './sessionRowTone';
@@ -1159,7 +1160,7 @@ export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPane
         const compareSessions = (a: Session, b: Session) => compareSessionsBySortMode(a, b, sortMode);
         const lockedSet = new Set(lockedSessionIds);
         const starredSet = new Set(Array.isArray(starredSessionIds) ? starredSessionIds : []);
-        const visibleSessions = sessions.filter((s) => !isHiddenWorkerSession(s) && !(s.metadata?.isSideChat && !s.shared));
+        const visibleSessions = sessions.filter((s) => !isHiddenWorkerSession(s) && !(s.metadata?.isSideChat && !s.shared) && !isHiddenPrewarmedQuickAskSession(s));
         const lockedList = visibleSessions.filter((s) => lockedSet.has(s.id)).sort(compareSessions);
         const unlockedList = visibleSessions.filter((s) => !lockedSet.has(s.id));
         const q = query.trim().toLowerCase();

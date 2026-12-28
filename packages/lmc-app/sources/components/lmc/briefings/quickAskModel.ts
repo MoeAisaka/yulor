@@ -3,7 +3,7 @@ import { getAvailableModels, getEffortLevelsForModel, type ModelMode } from '@/c
 import type { AccountRole, EffectiveMemberPolicy } from '@/sync/apiAccounts';
 import { getAdminSharingOverviewSnapshot } from '@/sync/adminSharingOverview';
 import { machineModelMetadata } from '@/sync/modelCatalogMetadata';
-import { sessionSetAgentModes } from '@/sync/ops';
+import { sessionSetAgentModes, sessionUpdateMetadata } from '@/sync/ops';
 import { storage } from '@/sync/storage';
 import type { Machine, Metadata, Session } from '@/sync/storageTypes';
 import { t } from '@/text';
@@ -220,18 +220,53 @@ export function resolveDeepChatGeminiProfile(input: {
 }
 
 /**
- * When a user promotes a Quick Ask card into full chat ("深度对话"), automatically switch
- * Gemini sessions up to Gemini Neon · High (respecting member policy and live machine catalog).
+ * Returns true when an interactive Gemini session still looks like an unpromoted
+ * fast/low Quick Ask session (either marked in metadata or tracked in the client store).
+ */
+export function isUnpromotedQuickAskGeminiSession(
+    session: Session | null | undefined,
+    trackedQuickAsk: boolean,
+    alreadyPromoted: boolean,
+): boolean {
+    if (!session || alreadyPromoted) return false;
+    const meta = session.metadata;
+    if (!meta) return false;
+    if (Boolean((meta as Record<string, unknown>).quickAskPromotedAt)) return false;
+    if (meta.flavor && meta.flavor !== 'agy') return false;
+    if (session.shared && !session.accessActions?.includes('configure')) return false;
+    const isQuickAsk = trackedQuickAsk
+        || (meta.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask';
+    if (!isQuickAsk) return false;
+    const currentModel = session.modelMode ?? meta.modelMode ?? '';
+    const currentEffort = session.effortLevel ?? meta.effortLevel ?? '';
+    const trimmedModel = typeof currentModel === 'string' ? currentModel.trim() : '';
+    const baseModel = trimmedModel
+        ? trimmedModel.toLowerCase().replace(/-(?:low|medium|high|xhigh|max)$/i, '')
+        : '';
+    // Upgrade when still on a fast latency tier (Hydrogen/Flash-Lite/Helium/Flash) or low effort.
+    if (baseModel && isQuickAskGeminiModelId(baseModel) && rankFastGeminiModel(baseModel) < 2) return true;
+    if (currentEffort === 'low' || /-low$/i.test(trimmedModel)) return true;
+    return false;
+}
+
+/**
+ * When a user promotes a Quick Ask card into full chat ("深度对话") or enters a Quick Ask
+ * session directly from the sidebar, automatically switch Gemini sessions up to
+ * Gemini Neon · High (respecting member policy and live machine catalog).
  */
 export function upgradeQuickAskSessionToDeep(sessionId: string): QuickAskGeminiProfile | null {
     const state = storage.getState();
     const session: Session | undefined = state.sessions?.[sessionId];
+    // Wait until session metadata is hydrated so sessionSetAgentModes never throws & rolls back.
+    if (!session?.metadata) return null;
     const flavor = session?.metadata?.flavor;
     // Never touch non-Gemini sessions (e.g. legacy sessions), and skip read-only shared sessions.
     if (flavor && flavor !== 'agy') return null;
     if (session?.shared && !session.accessActions?.includes('configure')) return null;
 
     const overview = getAdminSharingOverviewSnapshot();
+    // Wait until account role & member policy finish loading so restricted accounts never briefly promote above policy.
+    if (!overview.loaded) return null;
     const accountRole: AccountRole | null = overview.isAdmin ? 'admin' : overview.accountRole;
     const machineId = session?.metadata?.machineId;
     const machine = machineId ? state.machines?.[machineId] ?? null : null;
@@ -249,5 +284,12 @@ export function upgradeQuickAskSessionToDeep(sessionId: string): QuickAskGeminiP
         ...(target.modelMode ? { modelMode: target.modelMode } : {}),
         ...(target.effortLevel ? { effortLevel: target.effortLevel } : {}),
     });
+    // Persist cross-device promotion marker (without touching loungeQuickAsk.mode used by runtimeScope isolation)
+    // so a later manual downgrade on another device/browser/restart is never overwritten.
+    if (!session.shared && typeof sessionUpdateMetadata === 'function' && !(session.metadata as Record<string, unknown>).quickAskPromotedAt) {
+        void Promise.resolve(sessionUpdateMetadata(sessionId, (metadata) => (
+            metadata.quickAskPromotedAt ? metadata : { ...metadata, quickAskPromotedAt: Date.now() }
+        ))).catch(() => {});
+    }
     return target;
 }

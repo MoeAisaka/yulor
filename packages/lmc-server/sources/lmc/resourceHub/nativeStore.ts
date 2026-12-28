@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
+import { notifyResourceHubChanged } from '../access/sessionNotifications';
 import { SAFE_NATIVE_HTML_ASSET_RE, unlinkNativeHtmlAsset } from './nativeHtmlAssets';
 
 const NATIVE_STORE_FILE_NAME = 'lmc-native-resource-hub.json';
@@ -605,7 +606,10 @@ function readState(): PersistedNativeResourceHubState {
  * persists atomically via temp+rename (cleaning up temp file on error), and swaps the
  * in-memory cache ONLY after disk persistence succeeds.
  */
-function commitState<T>(mutate: (draft: PersistedNativeResourceHubState) => T): { result: T; state: PersistedNativeResourceHubState } {
+function commitState<T>(
+    mutate: (draft: PersistedNativeResourceHubState) => T,
+    options?: { broadcast?: boolean },
+): { result: T; state: PersistedNativeResourceHubState } {
     const filePath = storePath();
     const current = readState();
     const draft = structuredClone(current);
@@ -621,6 +625,9 @@ function commitState<T>(mutate: (draft: PersistedNativeResourceHubState) => T): 
     }
     const st = fs.statSync(filePath, { bigint: true });
     cache = { filePath, exists: true, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, state: draft };
+    if (options?.broadcast !== false) {
+        notifyResourceHubChanged();
+    }
     return { result, state: draft };
 }
 
@@ -1819,7 +1826,7 @@ export const nativeResourceHubStore = {
                 const rec = draft.resources.find((r) => r.id === rid);
                 return Boolean(rec && evaluateNativeResourceAccess(draft, rec, viewer, gIds).canRead);
             });
-        });
+        }, { broadcast: false });
         return result;
     },
 
@@ -1889,7 +1896,7 @@ export const nativeResourceHubStore = {
                 likedByMe: Object.prototype.hasOwnProperty.call(map, viewer.accountId),
                 likeCount: Object.keys(map).length,
             };
-        });
+        }, { broadcast: false });
         return result;
     },
 
@@ -1912,7 +1919,7 @@ export const nativeResourceHubStore = {
                 openCount: next.openCount,
                 viewCount: Object.keys(map).length,
             };
-        });
+        }, { broadcast: false });
         return result;
     },
 

@@ -1,4 +1,4 @@
-/** Colleague AI liaison: what waits for this person, what was answered, what they asked, and who is open to questions. */
+/** Colleague AI liaison away from the chats, where it is handled day to day: what waits for this person, what was answered, what they asked, and who is open to questions. */
 import * as React from 'react';
 import { ActivityIndicator, Image, Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -6,7 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Switch } from '@/components/Switch';
-import { lmcColors, uiFont, uiRadius, uiStableGutter, type UiTone } from '@/components/ui/tokens';
+import { lmcColors, uiFont, uiRadius, uiStableGutter } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import {
@@ -24,19 +24,23 @@ import {
     type LiaisonPrefsPatch,
     type LiaisonRequest,
     type LiaisonRequestKind,
-    type LiaisonRequestStatus,
     type LiaisonRouting,
     type OpenWorkItem,
     type OpenWorkStatus,
 } from '@/sync/apiLiaison';
-import { usePaneMotion, useSmoothHeight } from '@/hooks/usePaneMotion';
+import { useNavigateToSession } from '@/hooks/useNavigateToSession';
+import { usePaneMotion } from '@/hooks/usePaneMotion';
+import { Modal } from '@/modal';
 import { useAllSessions, useSetting } from '@/sync/storage';
 import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { getSessionName } from '@/utils/sessionUtils';
+import { FoldedText, isLiaisonOpen, liaisonAnswerLabel, liaisonErrorText, liaisonStatusView } from './liaisonUi';
 import { MissionBadge, MissionButton, MissionField, MissionNotice } from './missionUi';
 import { SettingsSegmentedControl } from './settings/settingsPrimitives';
 import { showToast } from './Toast';
+
+export { FoldedText, liaisonErrorText };
 
 export type LiaisonView = 'pending' | 'received' | 'sent' | 'directory';
 const VIEWS: readonly LiaisonView[] = ['pending', 'received', 'sent', 'directory'];
@@ -83,40 +87,6 @@ export function liaisonSessionChoices<T extends PickableSession>(sessions: reado
         .sort((a, b) => Number(b.id === preferredId) - Number(a.id === preferredId) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
-export function liaisonErrorText(error: unknown): string {
-    switch ((error as { code?: string } | null)?.code) {
-        case 'liaison_disabled_by_admin': return t('lmc.liaison.adminOff');
-        case 'target_liaison_disabled':
-        case 'target_unavailable': return t('lmc.liaison.errOff');
-        case 'target_session_not_open':
-        case 'target_session_unavailable': return t('lmc.liaison.errGone');
-        case 'already_resolved': return t('lmc.liaison.errResolved');
-        case 'rate_limit':
-        case 'liaison_pending_limit': return t('lmc.liaison.errRate');
-        default: return error instanceof Error && error.message ? error.message : t('lmc.sharing.actionFailed');
-    }
-}
-
-function statusView(status: LiaisonRequestStatus): { label: string; tone: UiTone } {
-    switch (status) {
-        case 'pending_auto': return { label: t('lmc.liaison.statusAuto'), tone: 'accent' };
-        case 'awaiting_owner_approval': return { label: t('lmc.liaison.statusWaiting'), tone: 'warning' };
-        case 'approved_for_ai': return { label: t('lmc.liaison.statusApproved'), tone: 'accent' };
-        case 'answered': return { label: t('lmc.liaison.statusAnswered'), tone: 'success' };
-        case 'declined': return { label: t('lmc.liaison.statusDeclined'), tone: 'neutral' };
-        case 'expired': return { label: t('lmc.liaison.statusExpired'), tone: 'neutral' };
-    }
-}
-
-function answerLabel(request: LiaisonRequest): string {
-    switch (request.answerSource) {
-        case 'ai_auto_readonly': return t('lmc.liaison.sourceAuto');
-        case 'ai_owner_approved': return t('lmc.liaison.sourceApproved');
-        case 'owner_declined': return t('lmc.liaison.statusDeclined');
-        default: return t('lmc.liaison.sourceOwner');
-    }
-}
-
 function routingText(routing: LiaisonRouting): string {
     switch (routing) {
         case 'auto_readonly_dispatched': return t('lmc.liaison.sentAuto');
@@ -145,24 +115,6 @@ function PersonMark({ name, avatarUrl, online }: { name: string; avatarUrl?: str
     );
 }
 
-/** Long text stays at a few lines until it is asked for. */
-export function FoldedText({ children, lines, color, testID }: { children: string; lines: number; color: string; testID?: string }) {
-    const colors = lmcColors(useUnistyles().theme);
-    const [open, setOpen] = React.useState(false);
-    const box = useSmoothHeight(open);
-    const long = children.length > lines * 60 || children.split('\n').length > lines;
-    return (
-        <View style={{ gap: 2, alignItems: 'flex-start' }}>
-            <View ref={box.ref} style={{ maxWidth: '100%' }}><Text testID={testID} selectable numberOfLines={open || !long ? undefined : lines} style={{ ...uiFont.bodySm, lineHeight: 21, color, ...Typography.default() }}>{children}</Text></View>
-            {long ? (
-                <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => { box.hold(); setOpen(!open); }} hitSlop={8} style={{ borderRadius: uiRadius.tag }}>
-                    <Text style={{ ...uiFont.caption, color: colors.brandInk, ...Typography.default('semiBold') }}>{open ? t('lmc.liaison.showLess') : t('lmc.liaison.showMore')}</Text>
-                </Pressable>
-            ) : null}
-        </View>
-    );
-}
-
 /** A quiet block for text that came from elsewhere: background, the work summary, or the answer. */
 function Quoted({ label, children, lines = 3, testID }: { label: string; children: string; lines?: number; testID?: string }) {
     const { theme } = useUnistyles();
@@ -173,6 +125,11 @@ function Quoted({ label, children, lines = 3, testID }: { label: string; childre
             <FoldedText lines={lines} color={theme.colors.text}>{children}</FoldedText>
         </View>
     );
+}
+
+/** One's own chat that a request belongs to: the one that asked, or the one that answers. */
+export function liaisonSessionId(request: LiaisonRequest, outgoing: boolean): string | null {
+    return outgoing ? request.fromSessionId ?? null : request.answeredBySessionId ?? request.approvedTargetSessionId ?? request.targetSessionId ?? null;
 }
 
 /** The three answers to a waiting request; each opens its own small form below the buttons. */
@@ -279,15 +236,15 @@ function DecisionBar({ request }: { request: LiaisonRequest }) {
     );
 }
 
-function RequestCard({ request, outgoing, focused }: { request: LiaisonRequest; outgoing: boolean; focused: boolean }) {
+function RequestCard({ request, outgoing, focused, onOpenSession }: { request: LiaisonRequest; outgoing: boolean; focused: boolean; onOpenSession?: () => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const [cancelling, setCancelling] = React.useState(false);
-    const status = statusView(request.status);
+    const status = liaisonStatusView(request.status);
     const name = outgoing ? request.toDisplayName : request.fromDisplayName;
     const department = outgoing ? request.toDepartment : request.fromDepartment;
     const waiting = !outgoing && request.status === 'awaiting_owner_approval';
-    const canCancel = outgoing && (request.status === 'pending_auto' || request.status === 'awaiting_owner_approval' || request.status === 'approved_for_ai');
+    const canCancel = outgoing && isLiaisonOpen(request.status);
     const handleCancel = async () => {
         if (cancelling) return;
         setCancelling(true);
@@ -318,12 +275,25 @@ function RequestCard({ request, outgoing, focused }: { request: LiaisonRequest; 
             {request.contextSnippet ? <Quoted label={t('lmc.liaison.context')}>{request.contextSnippet}</Quoted> : null}
             {waiting && request.escalatedReason ? <MissionNotice>{request.escalatedReason}</MissionNotice> : null}
             {request.answer
-                ? <Quoted testID={`liaison-answer-${request.id}`} label={answerLabel(request)} lines={6}>{request.answer}</Quoted>
+                ? <Quoted testID={`liaison-answer-${request.id}`} label={liaisonAnswerLabel(request.answerSource)} lines={6}>{request.answer}</Quoted>
                 : request.fallbackDigest ? <Quoted label={t('lmc.liaison.digest')}>{request.fallbackDigest}</Quoted> : null}
             {waiting ? <DecisionBar request={request} /> : null}
-            {canCancel ? (
-                <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-                    <MissionButton testID={`liaison-cancel-outgoing-${request.id}`} label={t('common.cancel')} busy={cancelling} onPress={() => void handleCancel()} />
+            {canCancel || onOpenSession ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    {onOpenSession ? (
+                        <Pressable
+                            testID={`liaison-open-session-${request.id}`}
+                            accessibilityRole="link"
+                            onPress={onOpenSession}
+                            hitSlop={{ top: 6, bottom: 6 }}
+                            style={({ pressed }) => ({ marginLeft: -6, paddingHorizontal: 6, minHeight: 32, borderRadius: uiRadius.control, flexDirection: 'row', alignItems: 'center', gap: 4, opacity: pressed ? 0.7 : 1 })}
+                        >
+                            <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{t('lmc.sharing.openSession')}</Text>
+                            <Ionicons name="arrow-forward" size={13} color={theme.colors.textSecondary} />
+                        </Pressable>
+                    ) : null}
+                    <View style={{ flex: 1 }} />
+                    {canCancel ? <MissionButton testID={`liaison-cancel-outgoing-${request.id}`} label={t('common.cancel')} busy={cancelling} onPress={() => void handleCancel()} /> : null}
                 </View>
             ) : null}
         </View>
@@ -503,8 +473,16 @@ export const LiaisonHubPane = React.memo(function LiaisonHubPane({ focusRequestI
     const { accountId, canUseTeamLiaison } = useCurrentLmcAccount();
     const { prefs, incoming, outgoing, pendingApprovalCount, loaded, error, revision } = useLiaisonStore(canUseTeamLiaison);
     // The buttons keep this figure current, so the pane opens on the right list and never jumps to another.
-    const [view, setView] = React.useState<LiaisonView>(() => (focusRequestId || pendingApprovalCount > 0 ? 'pending' : 'directory'));
+    const [view, setView] = React.useState<LiaisonView>(() => (focusRequestId || pendingApprovalCount > 0 ? 'pending' : 'received'));
     const paneMotion = usePaneMotion(view, VIEWS);
+    const sessions = useAllSessions();
+    const navigateToSession = useNavigateToSession();
+    const openSession = (request: LiaisonRequest) => {
+        const id = liaisonSessionId(request, view === 'sent');
+        if (!id || !sessions.some((session) => session.id === id)) return undefined;
+        // The dialog this pane stands in would cover the chat.
+        return () => { Modal.hideAll(); navigateToSession(id); };
+    };
     /** A linked request older than the lists the server sends. */
     const [linked, setLinked] = React.useState<LiaisonRequest | null>(null);
     const lists = React.useMemo(() => {
@@ -548,7 +526,8 @@ export const LiaisonHubPane = React.memo(function LiaisonHubPane({ focusRequestI
                             <PrefSwitch wide={wide} testID="liaison-pref-share" title={t('lmc.liaison.shareWork')} hint={t('lmc.liaison.shareWorkHint')} value={prefs?.prefs.shareWorkDigest === true} disabled={!prefs} onChange={(shareWorkDigest) => change({ shareWorkDigest })} />
                         </View>
                     )}
-                <View style={{ paddingTop: 14, borderTopWidth: 1, borderTopColor: colors.border }}>
+                <View style={{ gap: 10, paddingTop: 14, borderTopWidth: 1, borderTopColor: colors.border }}>
+                    <Text testID="liaison-hub-note" style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.liaison.hubNote')}</Text>
                     <SettingsSegmentedControl
                         testID="liaison-tabs"
                         testIDPrefix="liaison-tab"
@@ -570,7 +549,7 @@ export const LiaisonHubPane = React.memo(function LiaisonHubPane({ focusRequestI
                 {view === 'directory' ? (off ? null : <Directory revision={revision} onSent={() => setView('sent')} />)
                     : !loaded ? (error ? null : <ActivityIndicator style={{ paddingVertical: 32 }} color={theme.colors.textSecondary} />)
                         : cards.length === 0 ? <Empty icon={view === 'pending' ? 'checkmark-done-outline' : 'chatbubbles-outline'} text={view === 'pending' ? t('lmc.liaison.emptyPending') : view === 'received' ? t('lmc.liaison.emptyReceived') : t('lmc.liaison.emptySent')} />
-                            : cards.map((request) => <RequestCard key={request.id} request={request} outgoing={view === 'sent'} focused={request.id === focusRequestId} />)}
+                            : cards.map((request) => <RequestCard key={request.id} request={request} outgoing={view === 'sent'} focused={request.id === focusRequestId} onOpenSession={openSession(request)} />)}
                 </View>
             </ScrollView>
         </View>

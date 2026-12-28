@@ -328,6 +328,23 @@ function getKnownShortToolLabel(toolName: string, input?: unknown): string | nul
     if (base === 'review_report') {
         return isZh ? '验收节点汇报' : 'Review worker report';
     }
+    if (base === 'team_liaison') {
+        const args = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+        const action = shortText(args.action, 32).toLowerCase();
+        const subject = shortText(args.subject, 28);
+        const say = (zh: string, en: string, detail = '') => (detail ? `${isZh ? zh : en} · ${detail}` : isZh ? zh : en);
+        switch (action) {
+            case 'ask': return say('同事互联 · 询问', 'Colleague liaison · Ask', subject);
+            case 'coordinate': return say('同事互联 · 协同', 'Colleague liaison · Coordinate', subject);
+            case 'reply': return say('同事互联 · 回复', 'Colleague liaison · Reply');
+            case 'escalate_to_owner': return say('同事互联 · 转交本人确认', 'Colleague liaison · Ask owner');
+            case 'directory': return say('查看同事开放目录', 'Browse colleague directory');
+            case 'status': return say('查询互联进度', 'Check liaison status');
+            case 'inbox': return say('查看互联记录', 'Check liaison inbox');
+            case 'prefs': return say('查看互联偏好', 'Check liaison preferences');
+            default: return say('同事互联', 'Colleague liaison');
+        }
+    }
     // `schedule` and the like are the engine's own only by their bare name; some other server's tool may be called that too.
     if (SCHEDULE_TOOLS.has(base) && base !== toolName) return null;
     return getScheduleToolLabel(base, input, isZh);

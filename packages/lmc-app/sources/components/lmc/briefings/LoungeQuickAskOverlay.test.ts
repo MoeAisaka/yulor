@@ -46,9 +46,9 @@ vi.mock('@/components/MultiTextInput', async () => {
 vi.mock('@/components/ui/tokens', () => ({ lmcColors: () => ({}) }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
 vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => state.navigate }));
-vi.mock('@/sync/ops', () => ({ sessionAbort: state.abort, sessionSetAgentModes: state.setModes }));
+vi.mock('@/sync/ops', () => ({ sessionAbort: state.abort, sessionSetAgentModes: state.setModes, sessionUpdateMetadata: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('@/sync/adminSharingOverview', () => ({
-    getAdminSharingOverviewSnapshot: () => ({ isAdmin: false, accountRole: 'member', effectivePolicy: null }),
+    getAdminSharingOverviewSnapshot: () => ({ loaded: true, isAdmin: false, accountRole: 'member', effectivePolicy: null }),
 }));
 vi.mock('@/sync/rig', () => ({ rigCanAbort: () => true }));
 vi.mock('@/sync/sync', () => ({ sync: { onSessionVisible: state.visible, sendMessage: state.send, getCredentials: () => null } }));

@@ -709,8 +709,13 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             }
 
             const baseOrigin = deps.origin?.trim().replace(/\/+$/, '') || '';
-            const issueUrl = baseOrigin ? `${baseOrigin}/briefings/${encodeURIComponent(issue.id)}` : null;
-            const message = buildBriefingDmMarkdown({
+            // Executives and admins land on the Reading Room home (/briefings) rather than jumping straight
+            // into the single-issue reader; regular members on an all-member issue cannot open /briefings,
+            // so they keep the direct public issue link.
+            const loungeUrl = baseOrigin ? `${baseOrigin}/briefings` : null;
+            const publicIssueUrl = baseOrigin ? `${baseOrigin}/briefings/${encodeURIComponent(issue.id)}` : null;
+            const dmLinkHint = briefingStore.getDmLinkHint();
+            const buildMessage = (targetUrl: string | null) => buildBriefingDmMarkdown({
                 issueNumber: issue.issueNumber,
                 periodLabel: issue.periodLabel,
                 title: issue.title,
@@ -718,9 +723,11 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 kpis: issue.kpis,
                 note: body.note,
                 coverMediaId,
-                issueUrl,
-                dmLinkHint: briefingStore.getDmLinkHint(),
+                issueUrl: targetUrl,
+                dmLinkHint,
             });
+            const executiveMessage = buildMessage(loungeUrl);
+            const memberMessage = buildMessage(publicIssueUrl);
 
             const results = await runWithConcurrency(uniqueIds, DM_SEND_CONCURRENCY, async (accountId) => {
                 const target = targetById.get(accountId);
@@ -742,6 +749,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                         errorMessage: '该期周报设为仅高管与管理员可见，目标成员暂无阅读权限',
                     };
                 }
+                const message = target.isExecutive ? executiveMessage : memberMessage;
                 let sendRes: DingtalkSendResult;
                 try {
                     sendRes = await deps.dingtalkDm!.sendMarkdown({

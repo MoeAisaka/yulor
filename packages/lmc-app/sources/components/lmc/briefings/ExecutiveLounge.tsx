@@ -22,6 +22,7 @@ import { openSessionDrawer } from '../sessionDrawerStore';
 import { BriefingPublisherDialog } from './BriefingPublisherDialog';
 import { loadBriefings, useBriefings } from './briefingsStore';
 import { ExecutiveDeck, ExecutiveSpotlight, deckHasReports } from '../resourceHub/native/ExecutiveDeck';
+import { useNativeHubStore } from '@/sync/apiNativeHub';
 import { ExecutiveIntelPanel } from './ExecutiveIntelPanel';
 import { LoungeBackdrop } from './LoungeBackdrop';
 import { canDownloadBriefing, downloadBriefing } from './downloadBriefing';
@@ -91,7 +92,8 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const wide = windowWidth >= 1000;
     const width = Math.min(1200, windowWidth - (windowWidth >= 700 ? 96 : 40));
     const gap = windowWidth >= 700 ? 72 : 52;
-    const deck = overview?.resourceDeck?.enabled ? overview.resourceDeck : null;
+    const liveDeck = useNativeHubStore((state) => state.deck);
+    const deck = overview?.resourceDeck?.enabled ? (liveDeck ?? overview.resourceDeck) : null;
 
     const sections = [
         { key: 'focus' as const, label: t('lmc.lounge.focus') },

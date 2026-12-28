@@ -148,14 +148,23 @@ function Specs({ resource, canWrite }: { resource: HubResource; canWrite: boolea
     const library = useNativeHubStore((state) => state.library);
     const [editing, setEditing] = React.useState<Editing | null>(null);
     const [labels, setLabels] = React.useState(resource.audiences);
+    const openedAudiences = React.useRef<string[]>(resource.audiences);
     const panel = React.useRef<View>(null);
     // The choice opens below what is in sight, so it is brought there.
     React.useEffect(() => { if (editing) (panel.current as unknown as Element | null)?.scrollIntoView?.({ block: 'nearest', behavior: smoothScroll() ? 'smooth' : 'auto' }); }, [editing]);
     const topics = library?.topics.filter((topic) => resource.topicIds.includes(topic.id)).map((topic) => topic.name) ?? [];
+    const saveAudiencesIfChanged = () => {
+        if (labels.join('\n') === openedAudiences.current.join('\n')) return;
+        void saveInline(resource, { audiences: labels }, { baseline: { audiences: openedAudiences.current } });
+    };
     const toggle = (field: Editing) => {
-        if (editing === 'audiences' && labels.join('\n') !== resource.audiences.join('\n')) void saveInline(resource, { audiences: labels });
-        setLabels(resource.audiences);
-        setEditing(editing === field ? null : field);
+        if (editing === 'audiences') saveAudiencesIfChanged();
+        const nextEditing = editing === field ? null : field;
+        if (nextEditing === 'audiences') {
+            openedAudiences.current = [...resource.audiences];
+            setLabels(resource.audiences);
+        }
+        setEditing(nextEditing);
     };
     const pick = (patch: { type: string } | { project: string }) => { setEditing(null); void saveInline(resource, patch); };
     const cells: { label: string; value: string | null | undefined; edit?: Editing }[] = [
@@ -195,7 +204,7 @@ function Specs({ resource, canWrite }: { resource: HubResource; canWrite: boolea
                     {editing === 'audiences' ? (
                         <>
                             <HubLabelPicker testID="hub-spec-labels" onStage known={audienceLabels(library.resources)} value={labels} onChange={setLabels} />
-                            <View style={{ alignSelf: 'flex-start' }}><HubChip testID="hub-spec-labels-save" onStage on label={t('common.save')} onPress={() => { setEditing(null); void saveInline(resource, { audiences: labels }); }} /></View>
+                            <View style={{ alignSelf: 'flex-start' }}><HubChip testID="hub-spec-labels-save" onStage on label={t('common.save')} onPress={() => { setEditing(null); saveAudiencesIfChanged(); }} /></View>
                         </>
                     ) : null}
                 </View>

@@ -28,6 +28,7 @@ import { HoverTooltipLayer } from './lmc/HoverTooltip';
 import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
+import { shouldShowDesktopHistoryNav } from '@/utils/lmc/desktopHistoryNav';
 import { isStandaloneFilePreviewParams } from '@/utils/lmc/sessionFileUrl';
 
 const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
@@ -187,8 +188,8 @@ export const SidebarNavigator = React.memo(() => {
                 screenOptions={drawerNavigationOptions}
                 drawerContent={isDesktopLayout ? drawerContent : undefined}
             />
-            {/* Back and Forward, beside the rail. The reading room has its own way out. */}
-            {isDesktopLayout && !showSidebar && !inLounge && <PersistentHeader />}
+            {/* Back and Forward, shown only in Tauri, overlay stacks, or deep detail routes. */}
+            {isDesktopLayout && !showSidebar && !inLounge && <PersistentHeader pathname={pathname} />}
             {/* Phone: the session list is a floating card over whatever screen is open. */}
             {workspaceReady && !isDesktopLayout && !isStandalonePreview && <FloatingSessionDrawer />}
             {workspaceReady && !isStandalonePreview && (isDesktopLayout || Platform.OS === 'web') && <AccountMenuLayer />}
@@ -199,8 +200,9 @@ export const SidebarNavigator = React.memo(() => {
 });
 
 // Back and Forward at the top left of the page while the sidebar is collapsed;
-// the button that opens the sidebar again is the first one on the rail.
-const PersistentHeader = React.memo(() => {
+// hidden on regular Web main workspaces where the permanent left rail and browser
+// chrome already handle navigation cleanly.
+const PersistentHeader = React.memo(({ pathname }: { pathname: string }) => {
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
     const headerHeight = useHeaderHeight();
@@ -235,6 +237,10 @@ const PersistentHeader = React.memo(() => {
             window.history.forward();
         }
     }, []);
+
+    if (!shouldShowDesktopHistoryNav({ inTauri, pathname, overlayCanBack, overlayCanForward })) {
+        return null;
+    }
 
     const canGoBackEffective = canGoBack || overlayCanBack;
     const canGoForwardEffective = canGoForward || overlayCanForward;

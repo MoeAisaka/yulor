@@ -5,6 +5,7 @@ import { isSessionTurnRunning } from '@/sync/sessionState';
 import { useHasWorkingHubWorkers } from '@/hooks/useHubWorkerActivity';
 import { TurnLivenessRow } from './lmc/TurnLivenessRow';
 import { SessionSleepPill } from './lmc/SessionSleepPill';
+import { SessionLiaisonApprovalBar } from './lmc/InChatLiaisonCards';
 import { sync } from '@/sync/sync';
 import { ActivityIndicator, AppState, FlatList, NativeScrollEvent, NativeSyntheticEvent, Platform, View } from 'react-native';
 import Animated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -214,6 +215,7 @@ const ListFooter = React.memo((props: { sessionId: string; stoppedByUser?: boole
         <View>
             <TurnLivenessRow sessionId={props.sessionId} maxWidth={chatWidth} />
             <SessionSleepPill sessionId={props.sessionId} maxWidth={chatWidth} />
+            <SessionLiaisonApprovalBar key={props.sessionId} sessionId={props.sessionId} maxWidth={chatWidth} />
             <ChatFooter
                 controlledByUser={usesControlledSessionUi(session.metadata) && (session.agentState?.controlledByUser || false)}
                 stoppedByUser={props.stoppedByUser}
