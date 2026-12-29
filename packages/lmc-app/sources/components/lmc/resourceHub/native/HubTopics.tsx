@@ -4,25 +4,72 @@ import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Modal } from '@/modal';
-import { deleteHubTopic, removeHubTopicItem, setHubTopicSubscription, updateHubTopic, type HubResource, type HubTopic } from '@/sync/apiNativeHub';
+import { deleteHubTopic, removeHubTopicItem, reorderHubTopics, setHubTopicSubscription, updateHubTopic, type HubResource, type HubTopic } from '@/sync/apiNativeHub';
 import { t } from '@/text';
 import { isWeb } from '../../briefings/loungeTheme';
 import { showToast } from '../../Toast';
 import { hubActionFailure } from './hubActions';
 import { openHubTopicDialog, openHubTopicItemDialog } from './hubDialogs';
 import { HubButton, HubChip, HubOpening } from './HubOpening';
-import { digits, medium, useHubPalette } from './hubTheme';
+import { digits, medium, plain, useHubPalette } from './hubTheme';
 import { modelArt } from './hubWhiteModels';
 import { topicTimeline } from './hubModel';
 
 interface Ways { resources: readonly HubResource[]; roomy: boolean; asking: string | null; onAsk: (resource: HubResource) => void; onOpen: (resource: HubResource, list: readonly HubResource[]) => void; /** On the stage. */ onShow: (resource: HubResource, list: readonly HubResource[]) => void }
 
+/** Moves `fromId` to the position of `toId` inside `allIds`, preserving all other entries. */
+export function reorderTopicIds(allIds: readonly string[], fromId: string, toId: string): string[] {
+    if (fromId === toId) return [...allIds];
+    const fromIdx = allIds.indexOf(fromId);
+    const toIdx = allIds.indexOf(toId);
+    if (fromIdx < 0 || toIdx < 0) return [...allIds];
+    const next = [...allIds];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    return next;
+}
+
 /** A subject and the entries that tell its story, along one line. */
 export function HubTopics({ topics, ...rest }: { topics: readonly HubTopic[] } & Ways) {
     const c = useHubPalette();
     const [onlySubscribed, setOnlySubscribed] = React.useState(false);
+    const [selectedTopicId, setSelectedTopicId] = React.useState<string | null>(null);
+    const [draggingId, setDraggingId] = React.useState<string | null>(null);
+    const [dragOverId, setDragOverId] = React.useState<string | null>(null);
+
     const subscribedCount = topics.filter((topic) => topic.subscribed).length;
-    const shownTopics = onlySubscribed ? topics.filter((topic) => topic.subscribed) : topics;
+    const baseTopics = React.useMemo(
+        () => (onlySubscribed ? topics.filter((topic) => topic.subscribed) : topics),
+        [topics, onlySubscribed],
+    );
+    const effectiveSelectedId = selectedTopicId && baseTopics.some((topic) => topic.id === selectedTopicId)
+        ? selectedTopicId
+        : null;
+    const shownTopics = effectiveSelectedId
+        ? baseTopics.filter((topic) => topic.id === effectiveSelectedId)
+        : baseTopics;
+    const countByTopicId = React.useMemo(() => {
+        const map = new Map<string, number>();
+        for (const topic of topics) {
+            map.set(topic.id, topicTimeline(topic, rest.resources).length);
+        }
+        return map;
+    }, [topics, rest.resources]);
+
+    const commitReorder = React.useCallback((fromId: string, toId: string) => {
+        const allIds = topics.map((topic) => topic.id);
+        const nextIds = reorderTopicIds(allIds, fromId, toId);
+        if (nextIds.every((id, idx) => id === allIds[idx])) return;
+        void reorderHubTopics(nextIds).catch((error) => showToast(hubActionFailure(error), 'error'));
+    }, [topics]);
+
+    const nudgeTopic = React.useCallback((topicId: string, delta: -1 | 1) => {
+        const visibleIds = baseTopics.map((topic) => topic.id);
+        const idx = visibleIds.indexOf(topicId);
+        const target = visibleIds[idx + delta];
+        if (!target) return;
+        commitReorder(topicId, target);
+    }, [baseTopics, commitReorder]);
 
     if (topics.length === 0) return (
         <View testID="hub-topics-empty" style={{ alignItems: 'center', gap: 10, paddingVertical: 72 }}>
@@ -31,22 +78,109 @@ export function HubTopics({ topics, ...rest }: { topics: readonly HubTopic[] } &
             {isWeb ? <HubButton onCanvas testID="hub-topic-new" label={t('lmc.hub.topicNew')} onPress={() => openHubTopicDialog()} /> : null}
         </View>
     );
+    const canDrag = isWeb && baseTopics.length > 1;
     return (
         <View testID="hub-topics" style={{ gap: 16 }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            <View testID="hub-topics-toolbar" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 {isWeb ? <HubButton onCanvas testID="hub-topic-new" size={36} icon="add" label={t('lmc.hub.topicNew')} onPress={() => openHubTopicDialog()} /> : null}
                 <HubChip
                     testID="hub-topics-filter-all"
                     label={`${t('lmc.hub.topicsAll')} (${topics.length})`}
-                    on={!onlySubscribed}
-                    onPress={() => setOnlySubscribed(false)}
+                    on={!onlySubscribed && effectiveSelectedId === null}
+                    onPress={() => { setOnlySubscribed(false); setSelectedTopicId(null); }}
                 />
                 <HubChip
                     testID="hub-topics-filter-subscribed"
                     label={`${t('lmc.hub.topicSubscribedOnly')} (${subscribedCount})`}
-                    on={onlySubscribed}
-                    onPress={() => setOnlySubscribed(true)}
+                    on={onlySubscribed && effectiveSelectedId === null}
+                    onPress={() => { setOnlySubscribed(true); setSelectedTopicId(null); }}
                 />
+                {baseTopics.length > 0 ? <View style={{ width: 1, height: 18, backgroundColor: c.line, marginHorizontal: 2 }} /> : null}
+                {baseTopics.map((topic) => {
+                    const active = effectiveSelectedId === topic.id;
+                    const isOver = dragOverId === topic.id && draggingId !== null && draggingId !== topic.id;
+                    const isDragging = draggingId === topic.id;
+                    const itemCount = countByTopicId.get(topic.id) ?? 0;
+                    const pill = (
+                        <Pressable
+                            testID={`hub-topic-pill-${topic.id}`}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: active }}
+                            accessibilityLabel={`${topic.name} (${itemCount})`}
+                            tooltip={canDrag ? t('lmc.hub.topicDragHint') : topic.name}
+                            onPress={() => setSelectedTopicId((prev) => (prev === topic.id ? null : topic.id))}
+                            style={{
+                                height: 32,
+                                borderRadius: 16,
+                                paddingHorizontal: 11,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                borderWidth: 1,
+                                borderColor: isOver ? c.ink : active ? c.ink : c.line,
+                                backgroundColor: active ? c.ink : c.paper,
+                                opacity: isDragging ? 0.45 : 1,
+                            }}
+                        >
+                            {canDrag ? <Ionicons name="reorder-two-outline" size={13} color={active ? c.onInk : c.mute} /> : null}
+                            <Text numberOfLines={1} style={{ maxWidth: 160, fontSize: 13, lineHeight: 18, color: active ? c.onInk : c.ink, ...(active ? medium : plain) }}>
+                                {topic.name}
+                            </Text>
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: active ? c.onInk : c.mute, ...digits }}>
+                                {itemCount}
+                            </Text>
+                        </Pressable>
+                    );
+                    if (!canDrag) return <React.Fragment key={topic.id}>{pill}</React.Fragment>;
+                    return (
+                        <div
+                            key={topic.id}
+                            data-testid={`hub-topic-drag-${topic.id}`}
+                            draggable
+                            onDragStart={(e) => {
+                                setDraggingId(topic.id);
+                                setDragOverId(null);
+                                try {
+                                    e.dataTransfer.effectAllowed = 'move';
+                                    e.dataTransfer.setData('text/plain', topic.id);
+                                } catch { /* ignore */ }
+                            }}
+                            onDragOver={(e) => {
+                                e.preventDefault();
+                                try { e.dataTransfer.dropEffect = 'move'; } catch { /* ignore */ }
+                                if (dragOverId !== topic.id) setDragOverId(topic.id);
+                            }}
+                            onDragLeave={() => {
+                                if (dragOverId === topic.id) setDragOverId(null);
+                            }}
+                            onDrop={(e) => {
+                                e.preventDefault();
+                                let sourceId = draggingId;
+                                try {
+                                    const dt = e.dataTransfer.getData('text/plain');
+                                    if (dt) sourceId = dt;
+                                } catch { /* ignore */ }
+                                setDraggingId(null);
+                                setDragOverId(null);
+                                if (sourceId && sourceId !== topic.id) {
+                                    commitReorder(sourceId, topic.id);
+                                }
+                            }}
+                            onDragEnd={() => {
+                                setDraggingId(null);
+                                setDragOverId(null);
+                            }}
+                            onKeyDown={(e) => {
+                                if (!e.altKey) return;
+                                if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeTopic(topic.id, -1); }
+                                if (e.key === 'ArrowRight') { e.preventDefault(); nudgeTopic(topic.id, 1); }
+                            }}
+                            style={{ display: 'inline-flex', cursor: isDragging ? 'grabbing' : 'grab' }}
+                        >
+                            {pill}
+                        </div>
+                    );
+                })}
             </View>
             {shownTopics.length === 0 ? (
                 <View testID="hub-topics-subscribed-empty" style={{ alignItems: 'center', gap: 8, paddingVertical: 48 }}>

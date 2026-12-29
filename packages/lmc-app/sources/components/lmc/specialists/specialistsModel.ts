@@ -47,8 +47,8 @@ export const triggerIcon = (kind: SpecialistTriggerKind) => (kind === 'manual' ?
 
 /** The ways in that are switched on. */
 export function activeTriggers(specialist: Pick<DigitalSpecialist, 'triggers'>): SpecialistTriggerKind[] {
-    const { manualEnabled, schedule, webhook } = specialist.triggers;
-    return [manualEnabled ? 'manual' as const : null, schedule?.enabled ? 'schedule' as const : null, webhook?.enabled ? 'webhook' as const : null].filter((kind) => kind !== null);
+    const { manualEnabled, schedule, webhook, externalScheduleLabel } = specialist.triggers;
+    return [manualEnabled ? 'manual' as const : null, (schedule?.enabled || Boolean(externalScheduleLabel)) ? 'schedule' as const : null, webhook?.enabled ? 'webhook' as const : null].filter((kind) => kind !== null);
 }
 
 export function specialistErrorText(error: unknown): string {

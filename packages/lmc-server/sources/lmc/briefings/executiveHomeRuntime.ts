@@ -8,8 +8,11 @@
  * any configured core resource is missing, archived, empty-URL, or unreachable.
  */
 
+import { randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
+import { dirname, join } from 'node:path';
 import {
     executePinnedHttpRequest,
     expandIpv6Words,
@@ -51,12 +54,41 @@ export interface CoreResourceCheckReport {
     skippedReason?: string;
 }
 
+export interface LiveGatewayHealthSample {
+    cpuPercent: number | null;
+    ramPercent: number | null;
+    ok?: boolean;
+    checkedAt?: number;
+}
+
+export interface LiveNodeThroughputSample {
+    activeConcurrency?: number;
+    activeSessions?: number;
+    maxConcurrency?: number | null;
+    traffic1hBytes?: number;
+    traffic24hBytes?: number;
+}
+
+export interface HydrateExecutiveHomeOptions {
+    gatewayHealth?: LiveGatewayHealthSample | null;
+    nodeMetricsByMachineId?: Readonly<Record<string, LiveNodeThroughputSample>>;
+}
+
+export interface ExecutiveStabilitySamplerHandle {
+    tick: () => Promise<void>;
+    stop: () => Promise<void>;
+}
+
 const HTTP_PROBE_TTL_MS = 3 * 60 * 1000;
 const HTTP_PROBE_TIMEOUT_MS = 2_500;
 const CORE_LINK_CHECK_TTL_MS = 15 * 60 * 1000;
 const CORE_LINK_TIMEOUT_MS = 4_000;
 const MAINTAINER_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const STABILITY_SLOTS = 24;
+const STABILITY_MAX_SERVERS = 64;
+const STABILITY_FLUSH_DEBOUNCE_MS = 5_000;
+const DEFAULT_SAMPLER_INTERVAL_MS = 10 * 60 * 1000;
+const INITIAL_SAMPLER_DELAY_MS = 15_000;
 const HOUR_MS = 60 * 60 * 1000;
 const MAX_REDIRECT_HOPS = 3;
 
@@ -71,17 +103,135 @@ interface HourlyStabilityEntry {
     buckets: Map<number, StabilitySlot>;
 }
 
+interface StoredStabilityFile {
+    schemaVersion: 1;
+    updatedAt: number;
+    servers: Record<string, Record<string, StabilitySlot>>;
+}
+
+const VALID_SLOTS = new Set<StabilitySlot>(['ok', 'warn', 'down', 'unknown']);
 const serverProbeCache = new Map<string, ProbeCacheEntry>();
 const serverStabilityByHour = new Map<string, HourlyStabilityEntry>();
 const linkProbeCache = new Map<string, ProbeCacheEntry>();
+let loadedStabilityPath: string | null = null;
+let stabilityDirty = false;
+let stabilityFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let lastAlertFingerprint = '';
 let lastAlertAt = 0;
 let coreCheckInFlight: Promise<CoreResourceCheckReport> | null = null;
 
+function resolveStabilityStorePath(): string | null {
+    const explicitDataDir = process.env.DATA_DIR?.trim() || process.env.LMC_DATA_DIR?.trim();
+    const isTest = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+    if (isTest && !explicitDataDir) return null;
+    return join(explicitDataDir || './data', 'lmc-executive-stability.json');
+}
+
+function ensureStabilityStoreLoaded(): void {
+    const targetPath = resolveStabilityStorePath();
+    if (targetPath === loadedStabilityPath) return;
+    if (stabilityFlushTimer) {
+        clearTimeout(stabilityFlushTimer);
+        stabilityFlushTimer = null;
+    }
+    serverStabilityByHour.clear();
+    stabilityDirty = false;
+    loadedStabilityPath = targetPath;
+    if (!targetPath || !existsSync(targetPath)) return;
+    try {
+        const parsed = JSON.parse(readFileSync(targetPath, 'utf8')) as Partial<StoredStabilityFile>;
+        if (!parsed || typeof parsed !== 'object' || !parsed.servers || typeof parsed.servers !== 'object') return;
+        let count = 0;
+        for (const [serverId, hoursObj] of Object.entries(parsed.servers)) {
+            if (!serverId || !hoursObj || typeof hoursObj !== 'object') continue;
+            const buckets = new Map<number, StabilitySlot>();
+            for (const [hourStr, rawSlot] of Object.entries(hoursObj)) {
+                const hourEpoch = Number(hourStr);
+                if (!Number.isInteger(hourEpoch) || hourEpoch <= 0) continue;
+                if (typeof rawSlot === 'string' && VALID_SLOTS.has(rawSlot as StabilitySlot)) {
+                    buckets.set(hourEpoch, rawSlot as StabilitySlot);
+                }
+            }
+            if (buckets.size > 0) {
+                serverStabilityByHour.set(serverId, { buckets });
+                count += 1;
+                if (count >= STABILITY_MAX_SERVERS) break;
+            }
+        }
+    } catch {
+        // Corrupt or unreadable stability store degrades cleanly to empty in-memory buckets.
+    }
+}
+
+export function flushExecutiveStabilityStore(nowMs = Date.now()): void {
+    ensureStabilityStoreLoaded();
+    if (stabilityFlushTimer) {
+        clearTimeout(stabilityFlushTimer);
+        stabilityFlushTimer = null;
+    }
+    const targetPath = loadedStabilityPath;
+    if (!targetPath || !stabilityDirty) return;
+    const currentHour = Math.floor(nowMs / HOUR_MS);
+    const oldestKeep = currentHour - STABILITY_SLOTS + 1;
+    const servers: Record<string, Record<string, StabilitySlot>> = {};
+    let keptServers = 0;
+    for (const [serverId, entry] of serverStabilityByHour) {
+        const serialized: Record<string, StabilitySlot> = {};
+        for (const [hourEpoch, slot] of entry.buckets) {
+            if (hourEpoch < oldestKeep) {
+                entry.buckets.delete(hourEpoch);
+                continue;
+            }
+            serialized[String(hourEpoch)] = slot;
+        }
+        if (Object.keys(serialized).length === 0) {
+            serverStabilityByHour.delete(serverId);
+            continue;
+        }
+        servers[serverId] = serialized;
+        keptServers += 1;
+        if (keptServers >= STABILITY_MAX_SERVERS) break;
+    }
+    const payload: StoredStabilityFile = {
+        schemaVersion: 1,
+        updatedAt: nowMs,
+        servers,
+    };
+    const tmp = `${targetPath}.${randomUUID()}.tmp`;
+    try {
+        mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
+        writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600, flag: 'wx' });
+        renameSync(tmp, targetPath);
+        stabilityDirty = false;
+    } catch {
+        // Best-effort persistence; retain dirty bit for retry.
+    } finally {
+        if (existsSync(tmp)) {
+            try { unlinkSync(tmp); } catch { /* ignore */ }
+        }
+    }
+}
+
+function scheduleStabilityFlush(): void {
+    stabilityDirty = true;
+    if (!loadedStabilityPath || stabilityFlushTimer) return;
+    stabilityFlushTimer = setTimeout(() => {
+        stabilityFlushTimer = null;
+        flushExecutiveStabilityStore();
+    }, STABILITY_FLUSH_DEBOUNCE_MS);
+    stabilityFlushTimer.unref?.();
+}
+
 export function resetExecutiveHomeRuntimeForTests(): void {
+    if (stabilityFlushTimer) {
+        clearTimeout(stabilityFlushTimer);
+        stabilityFlushTimer = null;
+    }
     serverProbeCache.clear();
     serverStabilityByHour.clear();
     linkProbeCache.clear();
+    loadedStabilityPath = null;
+    stabilityDirty = false;
     lastAlertFingerprint = '';
     lastAlertAt = 0;
     coreCheckInFlight = null;
@@ -105,8 +255,10 @@ function recordHourlyStability(
     nowMs: number,
     seed?: readonly StabilitySlot[],
 ): StabilitySlot[] {
+    ensureStabilityStoreLoaded();
     const currentHour = Math.floor(nowMs / HOUR_MS);
     let entry = serverStabilityByHour.get(serverId);
+    let changed = false;
     if (!entry) {
         entry = { buckets: new Map() };
         if (seed && seed.length > 0) {
@@ -115,18 +267,28 @@ function recordHourlyStability(
             for (let i = 0; i < slice.length; i += 1) {
                 entry.buckets.set(startHour + i, slice[i]);
             }
+            changed = true;
         }
         serverStabilityByHour.set(serverId, entry);
     }
     const prev = entry.buckets.get(currentHour);
     // Within the same hour, retain the most severe status so an outage is never washed out by subsequent page loads.
     if (!prev || SLOT_SEVERITY[slot] >= SLOT_SEVERITY[prev]) {
-        entry.buckets.set(currentHour, slot);
+        if (prev !== slot) {
+            entry.buckets.set(currentHour, slot);
+            changed = true;
+        }
     }
     // Prune buckets older than 24h window.
     const oldestKeep = currentHour - STABILITY_SLOTS + 1;
     for (const key of entry.buckets.keys()) {
-        if (key < oldestKeep) entry.buckets.delete(key);
+        if (key < oldestKeep) {
+            entry.buckets.delete(key);
+            changed = true;
+        }
+    }
+    if (changed) {
+        scheduleStabilityFlush();
     }
     const out: StabilitySlot[] = [];
     for (let h = oldestKeep; h <= currentHour; h += 1) {
@@ -468,15 +630,30 @@ export async function hydrateExecutiveHomeConfig(
     liveMachines: readonly LiveMachineTelemetrySample[],
     nowMs = Date.now(),
     liveTopologySummary?: ExecutiveTopologySummary | null,
+    opts?: HydrateExecutiveHomeOptions,
 ): Promise<ClientExecutiveHomeConfig> {
     if (!config.infraLedger) {
         return { ...config, infraLedger: null };
     }
     const machineById = new Map(liveMachines.map((m) => [m.machineId, m]));
+    const unlinkedGateways = config.infraLedger.servers.filter((s) => s.nodeRole === 'gateway' && !s.machineId);
+    const singleUnlinkedGatewayId = unlinkedGateways.length === 1 ? unlinkedGateways[0].id : null;
+    const nodeMetrics = opts?.nodeMetricsByMachineId ?? {};
+
     const servers: ClientExecutiveInfraServer[] = await Promise.all(
         config.infraLedger.servers.map(async (srv) => {
             if (srv.machineId) {
                 const liveMachine = machineById.get(srv.machineId);
+                const extra = nodeMetrics[srv.machineId];
+                const extraFields = extra
+                    ? {
+                        ...(extra.activeConcurrency !== undefined ? { activeConcurrency: extra.activeConcurrency } : {}),
+                        ...(extra.activeSessions !== undefined ? { activeSessions: extra.activeSessions } : {}),
+                        ...(extra.maxConcurrency !== undefined ? { maxConcurrency: extra.maxConcurrency } : {}),
+                        ...(extra.traffic1hBytes !== undefined ? { traffic1hBytes: extra.traffic1hBytes } : {}),
+                        ...(extra.traffic24hBytes !== undefined ? { traffic24hBytes: extra.traffic24hBytes } : {}),
+                    }
+                    : {};
                 if (liveMachine) {
                     const cpu = clampPct(liveMachine.cpuPercent) ?? clampPct(srv.fallbackCpuPercent);
                     const ram = clampPct(liveMachine.ramPercent) ?? clampPct(srv.fallbackRamPercent);
@@ -488,6 +665,7 @@ export async function hydrateExecutiveHomeConfig(
                     const slot: StabilitySlot = liveStatus === 'online' ? 'ok' : liveStatus === 'degraded' ? 'warn' : 'down';
                     return {
                         ...srv,
+                        ...extraFields,
                         liveStatus,
                         cpuPercent: cpu,
                         ramPercent: ram,
@@ -500,6 +678,7 @@ export async function hydrateExecutiveHomeConfig(
                 // Configured machineId is missing from live telemetry: report honestly as unknown, never fake online.
                 return {
                     ...srv,
+                    ...extraFields,
                     liveStatus: 'unknown',
                     cpuPercent: null,
                     ramPercent: null,
@@ -511,17 +690,63 @@ export async function hydrateExecutiveHomeConfig(
             }
             if (srv.statusUrl) {
                 const probe = await probeUrlCached(srv.statusUrl, serverProbeCache, HTTP_PROBE_TTL_MS, HTTP_PROBE_TIMEOUT_MS);
-                const liveStatus: 'online' | 'degraded' | 'offline' = probe.ok ? 'online' : 'offline';
-                const slot: StabilitySlot = probe.ok ? 'ok' : 'down';
+                if (!probe.ok) {
+                    return {
+                        ...srv,
+                        liveStatus: 'offline',
+                        cpuPercent: null,
+                        ramPercent: null,
+                        diskPercent: null,
+                        stability24h: recordHourlyStability(srv.id, 'down', nowMs, srv.stability24h),
+                        telemetrySource: 'http_probe',
+                        checkedAt: probe.checkedAt,
+                    };
+                }
+                if (singleUnlinkedGatewayId && srv.id === singleUnlinkedGatewayId && opts?.gatewayHealth) {
+                    const gh = opts.gatewayHealth;
+                    const cpu = clampPct(gh.cpuPercent) ?? clampPct(srv.fallbackCpuPercent);
+                    const ram = clampPct(gh.ramPercent) ?? clampPct(srv.fallbackRamPercent);
+                    const stressed = gh.ok === false || (cpu !== null && cpu >= 85) || (ram !== null && ram >= 88);
+                    const liveStatus: 'online' | 'degraded' = stressed ? 'degraded' : 'online';
+                    const slot: StabilitySlot = liveStatus === 'online' ? 'ok' : 'warn';
+                    return {
+                        ...srv,
+                        liveStatus,
+                        cpuPercent: cpu,
+                        ramPercent: ram,
+                        diskPercent: null,
+                        stability24h: recordHourlyStability(srv.id, slot, nowMs, srv.stability24h),
+                        telemetrySource: 'live_agent',
+                        checkedAt: gh.checkedAt ?? probe.checkedAt,
+                    };
+                }
                 return {
                     ...srv,
-                    liveStatus,
+                    liveStatus: 'online',
                     cpuPercent: clampPct(srv.fallbackCpuPercent),
                     ramPercent: clampPct(srv.fallbackRamPercent),
                     diskPercent: clampPct(srv.fallbackDiskPercent),
-                    stability24h: recordHourlyStability(srv.id, slot, nowMs, srv.stability24h),
+                    stability24h: recordHourlyStability(srv.id, 'ok', nowMs, srv.stability24h),
                     telemetrySource: 'http_probe',
                     checkedAt: probe.checkedAt,
+                };
+            }
+            if (singleUnlinkedGatewayId && srv.id === singleUnlinkedGatewayId && opts?.gatewayHealth) {
+                const gh = opts.gatewayHealth;
+                const cpu = clampPct(gh.cpuPercent) ?? clampPct(srv.fallbackCpuPercent);
+                const ram = clampPct(gh.ramPercent) ?? clampPct(srv.fallbackRamPercent);
+                const stressed = gh.ok === false || (cpu !== null && cpu >= 85) || (ram !== null && ram >= 88);
+                const liveStatus: 'online' | 'degraded' = stressed ? 'degraded' : 'online';
+                const slot: StabilitySlot = liveStatus === 'online' ? 'ok' : 'warn';
+                return {
+                    ...srv,
+                    liveStatus,
+                    cpuPercent: cpu,
+                    ramPercent: ram,
+                    diskPercent: null,
+                    stability24h: recordHourlyStability(srv.id, slot, nowMs, srv.stability24h),
+                    telemetrySource: 'live_agent',
+                    checkedAt: gh.checkedAt ?? nowMs,
                 };
             }
             const fallbackStatus = srv.fallbackStatus ?? 'unknown';
@@ -551,6 +776,66 @@ export async function hydrateExecutiveHomeConfig(
             ...config.infraLedger,
             ...(liveTopologySummary ? { topologySummary: liveTopologySummary } : {}),
             servers,
+        },
+    };
+}
+
+/**
+ * Periodically samples all configured Executive Home infrastructure nodes so 24h stability bars
+ * stay continuously populated across idle hours and survive container restarts.
+ */
+export function startExecutiveStabilitySampler(deps: {
+    getConfig: () => ExecutiveHomeConfig | null;
+    loadLiveMachines: () => Promise<readonly LiveMachineTelemetrySample[]>;
+    loadGatewayHealth?: () => Promise<LiveGatewayHealthSample | null>;
+    intervalMs?: number;
+    initialDelayMs?: number;
+}): ExecutiveStabilitySamplerHandle {
+    const intervalMs = Math.max(30_000, deps.intervalMs ?? DEFAULT_SAMPLER_INTERVAL_MS);
+    const initialDelayMs = Math.max(0, deps.initialDelayMs ?? INITIAL_SAMPLER_DELAY_MS);
+    let stopped = false;
+    let inFlight: Promise<void> | null = null;
+
+    const tick = async (): Promise<void> => {
+        if (stopped) return;
+        if (inFlight) return inFlight;
+        const job = (async () => {
+            const config = deps.getConfig();
+            if (!config?.infraLedger?.servers?.length) return;
+            const [machines, gatewayHealth] = await Promise.all([
+                deps.loadLiveMachines().catch(() => [] as readonly LiveMachineTelemetrySample[]),
+                deps.loadGatewayHealth ? deps.loadGatewayHealth().catch(() => null) : Promise.resolve(null),
+            ]);
+            const nowMs = Date.now();
+            await hydrateExecutiveHomeConfig(config, machines, nowMs, null, { gatewayHealth });
+            flushExecutiveStabilityStore(nowMs);
+        })().finally(() => {
+            if (inFlight === job) inFlight = null;
+        });
+        inFlight = job;
+        return job;
+    };
+
+    const initialTimer = setTimeout(() => {
+        void tick().catch(() => {});
+    }, initialDelayMs);
+    initialTimer.unref?.();
+
+    const timer = setInterval(() => {
+        void tick().catch(() => {});
+    }, intervalMs);
+    timer.unref?.();
+
+    return {
+        tick,
+        stop: async () => {
+            stopped = true;
+            clearTimeout(initialTimer);
+            clearInterval(timer);
+            if (inFlight) {
+                await inFlight.catch(() => {});
+            }
+            flushExecutiveStabilityStore();
         },
     };
 }

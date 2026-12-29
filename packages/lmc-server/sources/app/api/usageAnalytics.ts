@@ -1299,6 +1299,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             recordAccountAiTraffic({
                 accountId: ownerAccountId,
                 provider: entry.provider,
+                machineId,
                 upBytes: entry.upBytes,
                 downBytes: entry.downBytes,
                 occurredAt,

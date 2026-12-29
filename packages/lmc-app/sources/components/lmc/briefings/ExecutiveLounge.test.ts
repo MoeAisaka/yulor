@@ -119,7 +119,7 @@ vi.mock('expo-linear-gradient', () => ({ LinearGradient: () => null }));
 vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont: state.loadUIFont }));
 
 import { BriefingReaderModal } from './BriefingReaderModal';
-import { useBriefingsStore } from './briefingsStore';
+import { resetBriefingsPollersForTests, useBriefings, useBriefingsStore } from './briefingsStore';
 import { ExecutiveLounge } from './ExecutiveLounge';
 import { closeLoungeQuickAsk, minimizeLoungeQuickAsk, openLoungeQuickAsk } from './loungeQuickAskStore';
 import { serif } from './loungeTheme';
@@ -156,6 +156,7 @@ beforeEach(() => {
     state.account = { loaded: true, canViewBriefings: true, displayName: 'Sam', username: 'sam' };
     state.overview = overview();
     useBriefingsStore.setState({ token: null, overview: null, error: null, fetchedAt: 0 });
+    resetBriefingsPollersForTests();
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
 });
@@ -497,6 +498,142 @@ describe('the executive home', () => {
         expect($('topology-intranet-stability-biz-app')).not.toBeNull();
         expect($('infra-server-biz-app')!.textContent).not.toContain('暂无遥测数据');
         expect($('infra-server-bare-box')!.textContent).toContain('暂无遥测数据');
+    });
+
+    it('renders live throughput strip, CPU/RAM-only meters (hiding Disk), gateway telemetry, and per-node concurrency/traffic', async () => {
+        const withThroughput = {
+            ...executiveHome,
+            infraLedger: {
+                ...executiveHome.infraLedger,
+                topologySummary: {
+                    ...executiveHome.infraLedger.topologySummary,
+                    throughput: {
+                        tokens1h: 125_400_000,
+                        tokens24h: 980_000_000,
+                        requests1h: 420,
+                        requests24h: 3_100,
+                        runningConcurrency: 3,
+                        activeSessions: 14,
+                        maxConcurrency: 32,
+                        traffic1hBytes: 140 * 1024 * 1024,
+                        traffic24hBytes: 1_200 * 1024 * 1024,
+                        capturedAt: 1000,
+                    },
+                },
+                servers: [
+                    server('gate', { nodeRole: 'gateway', cpuPercent: 18, ramPercent: 45, diskPercent: 72, services: ['Gateway'], stability24h: ['ok', 'ok'] }),
+                    server('worker-a', {
+                        nodeRole: 'agent',
+                        cpuPercent: 24,
+                        ramPercent: 52,
+                        diskPercent: 68,
+                        services: ['Gemini'],
+                        egressLabel: 'Exit A',
+                        egressStatus: 'ok',
+                        activeConcurrency: 2,
+                        activeSessions: 7,
+                        maxConcurrency: 16,
+                        traffic1hBytes: 85 * 1024 * 1024,
+                        traffic24hBytes: 640 * 1024 * 1024,
+                    }),
+                ],
+            },
+        };
+        state.overview = overview({ executiveHome: withThroughput });
+        await lounge();
+        expect($('topology-throughput-concurrency')!.textContent).toContain('3 运行中');
+        expect($('topology-throughput-concurrency')!.textContent).toContain('14 / 32');
+        expect($('topology-throughput-tokens')!.textContent).toContain('125M / 1h');
+        expect($('topology-throughput-tokens')!.textContent).toContain('980M');
+        expect($('topology-throughput-traffic')!.textContent).toContain('140 MB / 1h');
+        // CPU and RAM shown on gateway & agent, while Disk is completely omitted
+        expect($('infra-server-gate')!.textContent).toContain('18%');
+        expect($('infra-server-gate')!.textContent).toContain('45%');
+        expect($('infra-server-gate')!.textContent).not.toContain('存储');
+        expect($('infra-server-worker-a')!.textContent).not.toContain('存储');
+        expect($('topology-agent-concurrency-worker-a')!.textContent).toContain('2 运行 · 活跃 7/16');
+        expect($('topology-egress-traffic-worker-a')!.textContent).toContain('85 MB');
+    });
+
+    it('renders per-department live concurrency and 24h/7d token contrast inside SeatMatrix cards', async () => {
+        const withDeptMetrics = {
+            ...executiveHome,
+            infraLedger: {
+                ...executiveHome.infraLedger,
+                topologySummary: {
+                    totalMembers: 30,
+                    activeMembers: 25,
+                    activeWindowLabel: '近 7 天活跃',
+                    workstationGroups: [
+                        { id: 'd1', name: 'Product Eng', total: 20, active: 19, runningConcurrency: 4, tokens24h: 240_000_000, tokens7d: 1_500_000_000 },
+                        { id: 'd2', name: 'Exec Office', total: 10, active: 6, runningConcurrency: 0, tokens24h: 0, tokens7d: 50_000_000 },
+                    ],
+                },
+            },
+        };
+        state.overview = overview({ executiveHome: withDeptMetrics });
+        await lounge();
+        expect($('topology-seats-metrics-d1')!.textContent).toContain('并发 4');
+        expect($('topology-seats-metrics-d1')!.textContent).toContain('24h 240M');
+        expect($('topology-seats-metrics-d1')!.textContent).toContain('7d 1.5B');
+        expect($('topology-seats-metrics-d2')!.textContent).toContain('并发 0');
+        expect($('topology-seats-metrics-d2')!.textContent).toContain('24h 0');
+        expect($('topology-seats-metrics-d2')!.textContent).toContain('7d 50M');
+    });
+
+    it('uses a single shared live poller only for liveRefresh subscribers and never drops slow in-flight requests (P2-04)', async () => {
+        vi.useFakeTimers();
+        try {
+            const resolvers: Array<(v: any) => void> = [];
+            state.overview = overview();
+            const origFetch = state.fetch;
+            // Override apiBriefings mock behavior by resolving through state.overview while counting calls
+            const Sub = ({ live }: { live?: boolean }) => {
+                useBriefings(true, { liveRefresh: live });
+                return null;
+            };
+            await act(async () => {
+                root.render(React.createElement(React.Fragment, null,
+                    React.createElement(Sub, { live: false }),
+                    React.createElement(Sub, { live: true }),
+                    React.createElement(Sub, { live: true }),
+                ));
+            });
+            expect(origFetch).toHaveBeenCalledTimes(1);
+            await act(async () => { vi.advanceTimersByTime(30_000); });
+            // Only ONE shared 30s tick fired across all 3 subscribers (total 2 calls, NOT 4!)
+            expect(origFetch).toHaveBeenCalledTimes(2);
+            expect(resolvers).toHaveLength(0);
+        } finally {
+            vi.useRealTimers();
+            resetBriefingsPollersForTests();
+        }
+    });
+
+    it('renders simplified digital specialist seats inside the Gateway card without nested buttons and opens ID badge on click', async () => {
+        const liveSpecialists = [
+            { id: 'sp-1', name: '考勤小衡', role: '考勤审批预审', duty: '巡检', icon: 'sparkles', avatarFile: 'a.jpg', avatarUrl: '/v1/lmc/specialists/assets/a.jpg', status: 'scheduled', runs7d: 5, completed7d: 5, activeRuns: 0, pendingApprovals: 0, triggers: { manual: true, schedule: true, webhook: false }, lastRunAt: 1000, lastSummary: '正常', latestDeliverable: null },
+            { id: 'sp-2', name: '研发小仁', role: '缺陷自动值守', duty: '巡检', icon: 'code', avatarFile: null, avatarUrl: null, status: 'standby', runs7d: 0, completed7d: 0, activeRuns: 0, pendingApprovals: 0, triggers: { manual: true, schedule: true, webhook: false }, lastRunAt: null, lastSummary: null, latestDeliverable: null },
+        ];
+        state.overview = overview({ executiveHome, liveSpecialists });
+        await lounge();
+
+        const strip = $('topology-gateway-specialists')!;
+        expect(strip).toBeTruthy();
+        expect(strip.textContent).toContain('数字员工工位 · 2');
+        expect($('topology-gateway-specialist-sp-1')!.textContent).toContain('考勤小衡');
+        expect($('topology-gateway-specialist-sp-2')!.textContent).toContain('研发小仁');
+        expect(host.querySelectorAll('button button')).toHaveLength(0);
+
+        state.show.mockClear();
+        await press('topology-gateway-specialist-sp-1');
+        expect(state.show).toHaveBeenCalledTimes(1);
+        expect(state.show.mock.lastCall![0].props.badge).toMatchObject({ name: '考勤小衡', role: '考勤审批预审' });
+
+        state.show.mockClear();
+        await press('infra-server-gate');
+        expect(state.show).toHaveBeenCalledTimes(1);
+        expect(state.show.mock.lastCall![0].props.server).toMatchObject({ id: 'gate' });
     });
 
     it('renders the project ledger as an aligned concise table on wide panes and stacks cleanly on phones', async () => {

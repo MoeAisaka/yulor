@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
     openFeedback: 0,
     feedbackEnabled: [] as boolean[],
     weeklyQuotaTight: false,
+    weeklyQuotaSummary: null as any,
     weeklyQuotaEnabled: [] as boolean[],
     memberWeeklyQuotaFlag: true,
 }));
@@ -151,6 +152,19 @@ vi.mock('@/sync/useMemberHonors', () => ({
     useOwnHonorFrame: () => null,
 }));
 vi.mock('./MemberResourceCard', () => ({
+    useMemberWeeklyQuota: (_accountId: string | null | undefined, enabled: boolean) => {
+        state.weeklyQuotaEnabled.push(enabled);
+        if (!enabled) return null;
+        if (state.weeklyQuotaSummary) return state.weeklyQuotaSummary;
+        if (state.weeklyQuotaTight) {
+            return {
+                overallStatus: 'tight',
+                updatedAt: Date.now(),
+                engines: [],
+            };
+        }
+        return null;
+    },
     useMemberWeeklyQuotaTight: (_accountId: string | null | undefined, enabled: boolean) => {
         state.weeklyQuotaEnabled.push(enabled);
         return enabled && state.weeklyQuotaTight;
@@ -205,6 +219,11 @@ vi.mock('./YulorTierDialog', () => ({
 
 vi.mock('./QuotaRings', () => ({
     QuotaRings: () => React.createElement('div', { 'data-testid': 'quota-rings' }),
+    MemberQuotaRings: ({ summary }: any) => (
+        summary && summary.engines?.length > 0
+            ? React.createElement('div', { 'data-testid': 'member-avatar-quota-rings', 'data-engines': summary.engines.map((e: any) => e.engine).join(',') })
+            : null
+    ),
 }));
 
 vi.mock('./lmcColors', () => ({
@@ -229,6 +248,9 @@ describe('AccountSettingsRow', () => {
         state.openAccountMenu.mockReset();
         state.openFeedback = 0;
         state.feedbackEnabled = [];
+        state.weeklyQuotaSummary = null;
+        state.weeklyQuotaTight = false;
+        state.memberWeeklyQuotaFlag = true;
     });
 
     afterEach(() => {
@@ -434,5 +456,37 @@ describe('AccountSettingsRow', () => {
         expect(state.weeklyQuotaEnabled.at(-1)).toBe(false);
         expect(container.querySelector('[data-testid="account-row-quota-tight-dot"]')).toBeNull();
         state.weeklyQuotaTight = false;
+    });
+
+    it('renders sanitized MemberQuotaRings for members when weekly quota engines are available and hides them when toggle is off', () => {
+        state.account = { loaded: true, accountId: 'u-member', username: 'member-a', role: 'member', isAdmin: false, showQuota: false };
+        state.memberWeeklyQuotaFlag = true;
+        state.weeklyQuotaSummary = {
+            overallStatus: 'healthy',
+            updatedAt: Date.now(),
+            engines: [
+                { engine: 'gemini', remainingPct: 88, status: 'healthy', nextResetAt: null },
+                { engine: 'claude', remainingPct: 62, status: 'healthy', nextResetAt: null },
+                { engine: 'codex', remainingPct: 95, status: 'healthy', nextResetAt: null },
+            ],
+        };
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow, { key: 'member-rings-on' } as any));
+        });
+        const rings = container.querySelector('[data-testid="member-avatar-quota-rings"]');
+        expect(rings).not.toBeNull();
+        expect(container.querySelector('[data-testid="quota-rings"]')).toBeNull();
+        expect(container.querySelector('[data-testid="account-row-quota-tight-dot"]')).toBeNull();
+        const trigger = container.querySelector('[data-testid="account-settings-row-trigger"]');
+        expect(trigger?.getAttribute('aria-label')).toContain('Antigravity 88%');
+        expect(trigger?.getAttribute('aria-label')).toContain('Claude 62%');
+        expect(trigger?.getAttribute('aria-label')).toContain('Codex 95%');
+
+        // Admin toggle off hides member rings cleanly
+        state.memberWeeklyQuotaFlag = false;
+        act(() => {
+            root.render(React.createElement(AccountSettingsRow, { key: 'member-rings-off' } as any));
+        });
+        expect(container.querySelector('[data-testid="member-avatar-quota-rings"]')).toBeNull();
     });
 });

@@ -5,6 +5,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import type { ExecutiveInfraProject, ExecutiveInfraServer } from '@/sync/apiBriefings';
+import { formatTrafficBytes } from './ExecutiveTopologyBoard';
 import { isZh, serif, useLoungePalette } from './loungeTheme';
 
 interface Props {
@@ -82,7 +83,18 @@ export function ExecutiveInfraModal({ server, projects, onClose }: Props) {
                     {[
                         { label: 'CPU', value: server.cpuPercent !== null ? `${server.cpuPercent}%` : '—' },
                         { label: zh ? '内存' : 'RAM', value: server.ramPercent !== null ? `${server.ramPercent}%` : '—' },
-                        { label: zh ? '存储' : 'Disk', value: server.diskPercent !== null ? `${server.diskPercent}%` : '—' },
+                        ...(typeof server.activeConcurrency === 'number' || typeof server.activeSessions === 'number'
+                            ? [{
+                                label: zh ? '实时并发' : 'Concurrency',
+                                value: `${server.activeConcurrency ?? 0} / ${server.activeSessions ?? 0}${typeof server.maxConcurrency === 'number' && server.maxConcurrency > 0 ? ` (${server.maxConcurrency})` : ''}`,
+                            }]
+                            : []),
+                        ...(typeof server.traffic1hBytes === 'number' && server.traffic1hBytes > 0
+                            ? [{
+                                label: zh ? '近 1h 流量' : '1h Traffic',
+                                value: formatTrafficBytes(server.traffic1hBytes),
+                            }]
+                            : []),
                         {
                             label: zh ? '采集方式' : 'Telemetry',
                             value: server.telemetrySource === 'live_agent'

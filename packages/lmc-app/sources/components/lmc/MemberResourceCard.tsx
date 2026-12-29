@@ -12,6 +12,7 @@ import {
     type MemberWeeklyQuotaEngine,
     type MemberWeeklyQuotaEngineId,
     type MemberWeeklyQuotaStatus,
+    type MemberWeeklyQuotaSummary,
 } from '@/sync/apiUsage';
 import { compactTokens } from '@/sync/usageAnalytics';
 import { useCommunityFeatures } from '@/sync/useMemberHonors';
@@ -69,11 +70,13 @@ export function resetMemberResourceCardCacheForTests(): void {
 }
 
 /**
- * Quiet background signal for the bottom-left account trigger row: returns true ONLY when
- * the member's merged weekly quota across authorized engines is tight (< 20%), sharing the
- * exact same deduped cache as `MemberResourceCard` and refreshing periodically while visible.
+ * Live sanitized weekly quota summary for the bottom-left account trigger row:
+ * shares the exact same deduped cache as `MemberResourceCard` and refreshes periodically while visible.
  */
-export function useMemberWeeklyQuotaTight(accountId: string | null | undefined, enabled: boolean): boolean {
+export function useMemberWeeklyQuota(
+    accountId: string | null | undefined,
+    enabled: boolean,
+): MemberWeeklyQuotaSummary | null {
     const cacheKey = accountId || '';
     const snap = React.useSyncExternalStore(
         subscribeCache,
@@ -103,8 +106,17 @@ export function useMemberWeeklyQuotaTight(accountId: string | null | undefined, 
             }
         };
     }, [enabled, cacheKey]);
-    if (!enabled || !snap?.weeklyQuota) return false;
-    return snap.weeklyQuota.overallStatus === 'tight';
+    if (!enabled || !snap?.weeklyQuota) return null;
+    return snap.weeklyQuota;
+}
+
+/**
+ * Quiet background signal for the bottom-left account trigger row: returns true ONLY when
+ * the member's merged weekly quota across authorized engines is tight (< 20%).
+ */
+export function useMemberWeeklyQuotaTight(accountId: string | null | undefined, enabled: boolean): boolean {
+    const weeklyQuota = useMemberWeeklyQuota(accountId, enabled);
+    return weeklyQuota?.overallStatus === 'tight';
 }
 
 export function formatCompactTokens(tokens: number, lang: SupportedLanguage = getCurrentLanguage()): string {

@@ -106,10 +106,14 @@ export async function loadLiveDeviceRunCounts(opts: {
     }
 
     const sessionIds = Array.from(new Set(runs.map((r) => r.sessionId)));
+    let sessionQueryFailed = false;
     const activeSessions = await db.session.findMany({
         where: { id: { in: sessionIds }, active: true },
         select: { id: true },
-    }).catch(() => [] as Array<{ id: string }>);
+    }).catch(() => {
+        sessionQueryFailed = true;
+        return [] as Array<{ id: string }>;
+    });
     const activeSet = new Set(activeSessions.map((s) => s.id));
 
     const staleSessionIds: string[] = [];
@@ -118,7 +122,8 @@ export async function loadLiveDeviceRunCounts(opts: {
         const recentLaunch = (run.state === 'pending' || run.state === 'claimed')
             && updatedMs > 0
             && now - updatedMs < PENDING_RUN_GRACE_MS;
-        const isLive = activeSet.has(run.sessionId) || recentLaunch;
+        // When the session lookup fails, fail safe: treat existing runs as live and never mark them inactive.
+        const isLive = sessionQueryFailed || activeSet.has(run.sessionId) || recentLaunch;
         if (isLive) {
             byMachine.set(run.machineId, (byMachine.get(run.machineId) ?? 0) + 1);
             byMachineEngine.set(`${run.machineId}:${run.engine}`, (byMachineEngine.get(`${run.machineId}:${run.engine}`) ?? 0) + 1);
@@ -128,7 +133,7 @@ export async function loadLiveDeviceRunCounts(opts: {
     }
 
     let reconciledCount = 0;
-    if (opts.reconcileStale !== false && staleSessionIds.length > 0 && typeof db.lmcDeviceRun?.updateMany === 'function') {
+    if (!sessionQueryFailed && opts.reconcileStale !== false && staleSessionIds.length > 0 && typeof db.lmcDeviceRun?.updateMany === 'function') {
         const res = await db.lmcDeviceRun.updateMany({
             where: {
                 sessionId: { in: staleSessionIds },
@@ -683,7 +688,7 @@ export function evaluateClusterSlotBindings(
  * - `poolId` (string) keeps machines in that single compute pool.
  * - `null` / omitted loads every pool (admins and system-wide monitors).
  */
-export async function loadClusterNodes(opts: { poolId?: string | null; poolIds?: readonly string[] | null } = {}): Promise<ClusterNode[]> {
+export async function loadClusterNodes(opts: { poolId?: string | null; poolIds?: readonly string[] | null; reconcileStale?: boolean } = {}): Promise<ClusterNode[]> {
     const poolIdsByMachine = clusterStore.listMachinePoolIds();
     const filterPoolSet = Array.isArray(opts.poolIds)
         ? new Set(opts.poolIds)
@@ -702,6 +707,7 @@ export async function loadClusterNodes(opts: { poolId?: string | null; poolIds?:
     const adminOwners = new Set(owners.map((o) => o.id));
     const { byMachine: runsByMachine, byMachineEngine: runsByMachineEngine } = await loadLiveDeviceRunCounts({
         machineIds: ids,
+        reconcileStale: opts.reconcileStale,
     });
     const cachedQuotaByMachine = getCachedTeamQuotaByMachine();
     const trafficBindings = trafficEgressStore.getAllBindings();

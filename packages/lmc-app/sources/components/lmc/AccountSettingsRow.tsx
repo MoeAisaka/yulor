@@ -22,9 +22,9 @@ import { useCommunityFeatures } from '@/sync/useMemberHonors';
 import { uiTones } from '@/components/ui/tokens';
 import { useYulorTier } from '@/sync/useYulorTier';
 import { getYulorTierCopy } from '@/utils/lmc/yulorTierCopy';
-import { QuotaRings } from './QuotaRings';
+import { MemberQuotaRings, QuotaRings } from './QuotaRings';
 import { TierAvatar } from './YulorTierCard';
-import { useMemberWeeklyQuotaTight } from './MemberResourceCard';
+import { useMemberWeeklyQuota } from './MemberResourceCard';
 import { measureUntransformedElementRect } from './PopoverPresence';
 
 /** What the row spends before the name and the rings: its padding, the ringed avatar, the chevron and three gaps. */
@@ -75,11 +75,14 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     // Admins and co-admins get a quiet dot when product feedback is waiting for triage.
     const community = useCommunityFeatures(currentAccount.accountId !== null);
     const openFeedbackCount = useOpenFeedbackCount(isAdminView && community.feedbackBoardEnabled);
-    // Non-admin members get a quiet amber dot only when merged weekly quota is tight (< 20%).
+    // Non-admin members see sanitized weekly quota rings (and tight-dot fallback when rings aren't loaded)
+    // whenever the team community switch `memberWeeklyQuotaEnabled` is ON.
     const memberWeeklyQuotaEligible = !showQuota
         && (currentAccount.role === 'member' || currentAccount.role === 'executive' || currentAccount.role === 'co_admin')
         && community.memberWeeklyQuotaEnabled === true;
-    const weeklyQuotaTight = useMemberWeeklyQuotaTight(currentAccount.accountId, memberWeeklyQuotaEligible);
+    const memberWeeklyQuota = useMemberWeeklyQuota(currentAccount.accountId, memberWeeklyQuotaEligible);
+    const hasMemberRings = memberWeeklyQuotaEligible && Boolean(memberWeeklyQuota && memberWeeklyQuota.engines.length > 0);
+    const weeklyQuotaTight = memberWeeklyQuotaEligible && !hasMemberRings && memberWeeklyQuota?.overallStatus === 'tight';
     const tones = uiTones(theme);
     const zh = isChineseLanguage();
     const tierState = useYulorTier();
@@ -125,9 +128,16 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
             : (handleLabel || t('lmc.menu.settings')));
     const resolvedTier = tierState.loaded ? tierState.summary.tier : null;
     const hasCompanionUpdate = tierState.loaded && tierState.summary.outdatedCompanionCount > 0;
-    const rowA11yLabel = resolvedTier
-        ? `${t('lmc.list.accountAndSettings')} · ${tierCopy.tiers[resolvedTier].title}`
-        : t('lmc.list.accountAndSettings');
+    const memberQuotaA11y = hasMemberRings && memberWeeklyQuota
+        ? memberWeeklyQuota.engines
+            .map((e) => `${e.engine === 'claude' ? 'Claude' : e.engine === 'gemini' ? 'Antigravity' : 'Codex'} ${Math.round(Math.max(0, Math.min(100, e.remainingPct)))}%`)
+            .join(' · ')
+        : null;
+    const rowA11yLabel = [
+        t('lmc.list.accountAndSettings'),
+        resolvedTier ? tierCopy.tiers[resolvedTier].title : null,
+        memberQuotaA11y,
+    ].filter(Boolean).join(' · ');
 
     return (
         <Pressable
@@ -211,12 +221,14 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
                 <Text numberOfLines={1} style={styles.sub}>{subtitle}</Text>
             </View>
             {/* The name keeps its room first; the rings add their figures only with what is left (D23).
-                Non-admin members never see quota cards/rings. */}
-            {showQuota && (
+                Admins see live per-engine rings; members see sanitized merged weekly rings when enabled. */}
+            {showQuota ? (
                 <QuotaRings snapshot={quota.snapshot} now={quota.now} availableWidth={Math.max(0, rowWidth - ROW_CHROME - NAME_ROOM)} hiddenProviders={hiddenQuotaProviders} />
-            )}
+            ) : hasMemberRings ? (
+                <MemberQuotaRings summary={memberWeeklyQuota} availableWidth={Math.max(0, rowWidth - ROW_CHROME - NAME_ROOM)} />
+            ) : null}
             <View pointerEvents="none" style={{ flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                {weeklyQuotaTight ? (
+                {!hasMemberRings && weeklyQuotaTight ? (
                     <View
                         testID="account-row-quota-tight-dot"
                         accessibilityLabel={zh ? 'Yulor 本周额度偏紧，建议错峰' : 'Yulor weekly quota is tight'}

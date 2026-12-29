@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { memberPolicyStore, resolveEffectiveMemberPolicy } from '../access/memberPolicies';
 import { resolveBriefingAssetPath, resolveBriefingAssetsDir } from './assets';
 import { registerBriefingRoutes, type BriefingDmTarget, type BriefingRouteDeps } from './routes';
@@ -1125,5 +1125,122 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
         expect(body.scope.leaderboardRank).toBe(2);
         expect(body.window.dayCutHour).toBe(6);
         expect(usageQueries).toHaveLength(1);
+    });
+
+    it('persists 24h stability slots across restarts and hydrates gateway CPU/RAM + per-node throughput', async () => {
+        const {
+            flushExecutiveStabilityStore,
+            hydrateExecutiveHomeConfig,
+            resetExecutiveHomeRuntimeForTests,
+            startExecutiveStabilitySampler,
+        } = await import('./executiveHomeRuntime');
+
+        const baseHour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+        const cfg = {
+            defaultPinnedResourceIds: [],
+            infraLedger: {
+                servers: [
+                    { id: 'gw-1', name: 'Gateway', role: 'Control', nodeRole: 'gateway' as const, services: ['API', 'DB'] },
+                    { id: 'node-1', name: 'Compute 1', role: 'Agent', nodeRole: 'agent' as const, machineId: 'm-1', egressLabel: 'Exit #1', egressStatus: 'ok' as const },
+                ],
+                projects: [],
+            },
+        };
+
+        // Hour 0: both healthy
+        resetExecutiveHomeRuntimeForTests();
+        const res1 = await hydrateExecutiveHomeConfig(
+            cfg,
+            [{ machineId: 'm-1', active: true, cpuPercent: 25, ramPercent: 50, diskPercent: 18, checkedAt: baseHour - 3_600_000 }],
+            baseHour - 3_600_000,
+            null,
+            {
+                gatewayHealth: { cpuPercent: 14, ramPercent: 42, ok: true, checkedAt: baseHour - 3_600_000 },
+                nodeMetricsByMachineId: {
+                    'm-1': { activeConcurrency: 2, activeSessions: 5, maxConcurrency: 12, traffic1hBytes: 40_000_000, traffic24hBytes: 500_000_000 },
+                },
+            },
+        );
+        expect(res1.infraLedger?.servers[0]).toMatchObject({ liveStatus: 'online', cpuPercent: 14, ramPercent: 42, diskPercent: null });
+        expect(res1.infraLedger?.servers[1]).toMatchObject({
+            liveStatus: 'online',
+            activeConcurrency: 2,
+            activeSessions: 5,
+            maxConcurrency: 12,
+            traffic1hBytes: 40_000_000,
+            traffic24hBytes: 500_000_000,
+        });
+        flushExecutiveStabilityStore(baseHour - 3_600_000);
+
+        // Simulate restart: stability history from Hour 0 survives on disk and combines with Hour 1
+        resetExecutiveHomeRuntimeForTests();
+        const sampler = startExecutiveStabilitySampler({
+            getConfig: () => cfg,
+            loadLiveMachines: async () => [{ machineId: 'm-1', active: true, cpuPercent: 30, ramPercent: 52, diskPercent: null, checkedAt: baseHour + 1000 }],
+            loadGatewayHealth: async () => ({ cpuPercent: 18, ramPercent: 44, ok: true, checkedAt: baseHour + 1000 }),
+            intervalMs: 600_000,
+            initialDelayMs: 600_000,
+        });
+        await sampler.tick();
+        await sampler.stop();
+
+        const res2 = await hydrateExecutiveHomeConfig(
+            cfg,
+            [{ machineId: 'm-1', active: true, cpuPercent: 30, ramPercent: 52, diskPercent: null, checkedAt: baseHour + 2000 }],
+            baseHour + 2000,
+            null,
+            { gatewayHealth: { cpuPercent: 18, ramPercent: 44, ok: true, checkedAt: baseHour + 2000 } },
+        );
+        const gwSlots = res2.infraLedger!.servers[0].stability24h;
+        expect(gwSlots).toHaveLength(24);
+        expect(gwSlots.slice(-2)).toEqual(['ok', 'ok']);
+        expect(res2.infraLedger!.servers[1].stability24h.slice(-2)).toEqual(['ok', 'ok']);
+
+        // P2-2 regression: gateway with failing statusUrl stays offline (never masked by local gatewayHealth)
+        resetExecutiveHomeRuntimeForTests();
+        const cfgWithStatusUrl = {
+            defaultPinnedResourceIds: [],
+            infraLedger: {
+                servers: [
+                    { id: 'gw-remote', name: 'Remote Gateway', role: 'Control', nodeRole: 'gateway' as const, statusUrl: 'http://127.0.0.1:1/health' },
+                ],
+                projects: [],
+            },
+        };
+        const probedOffline = await hydrateExecutiveHomeConfig(
+            cfgWithStatusUrl,
+            [],
+            baseHour + 3000,
+            null,
+            { gatewayHealth: { cpuPercent: 12, ramPercent: 35, ok: true, checkedAt: baseHour + 3000 } },
+        );
+        expect(probedOffline.infraLedger!.servers[0]).toMatchObject({
+            liveStatus: 'offline',
+            cpuPercent: null,
+            ramPercent: null,
+            telemetrySource: 'http_probe',
+        });
+
+        // P3-1 regression: sampler.stop() awaits in-flight tick before returning
+        let releaseTick!: () => void;
+        let tickSettled = false;
+        const blockedSampler = startExecutiveStabilitySampler({
+            getConfig: () => cfg,
+            loadLiveMachines: () => new Promise((resolve) => {
+                releaseTick = () => {
+                    tickSettled = true;
+                    resolve([]);
+                };
+            }),
+            loadGatewayHealth: async () => ({ cpuPercent: 10, ramPercent: 30, ok: true, checkedAt: baseHour + 4000 }),
+            intervalMs: 600_000,
+            initialDelayMs: 600_000,
+        });
+        const tickPromise = blockedSampler.tick();
+        const stopPromise = blockedSampler.stop();
+        expect(tickSettled).toBe(false);
+        releaseTick();
+        await Promise.all([tickPromise, stopPromise]);
+        expect(tickSettled).toBe(true);
     });
 });

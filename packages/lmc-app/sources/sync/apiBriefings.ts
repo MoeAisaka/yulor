@@ -250,6 +250,11 @@ export interface ExecutiveInfraServer {
     stability24h: Array<'ok' | 'warn' | 'down' | 'unknown'>;
     telemetrySource: 'live_agent' | 'http_probe' | 'configured' | 'unavailable';
     checkedAt: number | null;
+    activeConcurrency?: number | null;
+    activeSessions?: number | null;
+    maxConcurrency?: number | null;
+    traffic1hBytes?: number | null;
+    traffic24hBytes?: number | null;
 }
 
 export interface ExecutiveTopologyWorkstationGroup {
@@ -257,6 +262,22 @@ export interface ExecutiveTopologyWorkstationGroup {
     name: string;
     total: number;
     active: number;
+    runningConcurrency?: number;
+    tokens24h?: number;
+    tokens7d?: number;
+}
+
+export interface ExecutiveTopologyThroughput {
+    tokens1h: number;
+    tokens24h: number;
+    requests1h: number;
+    requests24h: number;
+    runningConcurrency: number;
+    activeSessions: number;
+    maxConcurrency?: number | null;
+    traffic1hBytes: number;
+    traffic24hBytes: number;
+    capturedAt: number;
 }
 
 export interface ExecutiveTopologySummary {
@@ -264,6 +285,7 @@ export interface ExecutiveTopologySummary {
     activeMembers: number;
     activeWindowLabel?: string;
     workstationGroups: ExecutiveTopologyWorkstationGroup[];
+    throughput?: ExecutiveTopologyThroughput | null;
 }
 
 export interface ExecutiveInfraProject {

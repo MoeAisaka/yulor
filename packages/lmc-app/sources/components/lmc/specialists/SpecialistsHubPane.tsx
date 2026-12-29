@@ -53,12 +53,12 @@ function Fact({ icon, children }: { icon: keyof typeof Ionicons.glyphMap; childr
     );
 }
 
-function TriggerChip({ kind }: { kind: SpecialistTriggerKind }) {
+function TriggerChip({ kind, labelOverride }: { kind: SpecialistTriggerKind; labelOverride?: string | null }) {
     const { theme } = useUnistyles();
     return (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0, paddingHorizontal: 8, paddingVertical: 3, borderRadius: uiRadius.pill, backgroundColor: lmcColors(theme).subtle }}>
             <Ionicons name={triggerIcon(kind)} size={12} color={theme.colors.textSecondary} />
-            <Text style={{ ...uiFont.micro, color: theme.colors.text, ...Typography.default() }}>{triggerLabel(kind)}</Text>
+            <Text style={{ ...uiFont.micro, color: theme.colors.text, ...Typography.default() }}>{labelOverride || triggerLabel(kind)}</Text>
         </View>
     );
 }
@@ -147,7 +147,13 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
                 <Fact icon={execution.permissionMode === 'read-only' ? 'eye-outline' : 'create-outline'}>{execution.permissionMode === 'read-only' ? t('lmc.specialists.permissionReadOnly') : `${t('lmc.specialists.permission')} · ${t('lmc.specialists.permissionDefault')}`}</Fact>
             </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {triggers.map((kind) => <TriggerChip key={kind} kind={kind} />)}
+                {triggers.map((kind) => (
+                    <TriggerChip
+                        key={kind}
+                        kind={kind}
+                        labelOverride={kind === 'schedule' && !specialist.triggers.schedule?.enabled ? specialist.triggers.externalScheduleLabel : null}
+                    />
+                ))}
             </View>
             {/* Cards in one row are equally tall; their feet line up. */}
             <View style={{ flexGrow: 1, justifyContent: 'flex-end' }}>
@@ -226,6 +232,7 @@ function RunCard({ run, specialist, focused, onOpenSession, onRun }: { run: Spec
     const ago = (at: number) => formatRelativeShort(at, Date.now());
     const outcome = run.status === 'completed' ? run.summary : isActiveRun(run) ? run.progressNote : null;
     const decided = run.approvalHistory.filter((record) => record.decision !== null);
+    const hasDetails = Boolean(run.inputPrompt || run.contextSummary || decided.length > 0);
     const openRunBadge = specialist
         ? () => {
             const triggers = activeTriggers(specialist);
@@ -279,22 +286,24 @@ function RunCard({ run, specialist, focused, onOpenSession, onRun }: { run: Spec
                 </View>
             ) : null}
             {/* The card's gap moves inside the fold, so closing ends exactly where the closed card is. */}
-            <SmoothCollapsible expanded={details} unmountWhenCollapsed style={{ marginTop: -12 }}>
-                <View style={{ paddingTop: 12 }}>
-                <View testID={`specialist-details-${run.id}`} style={{ gap: 10, padding: 12, borderRadius: uiRadius.control, backgroundColor: colors.subtle }}>
-                    <FoldedText lines={8} color={theme.colors.text}>{run.inputPrompt}</FoldedText>
-                    {run.contextSummary ? <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{run.contextSummary}</Text> : null}
-                    {decided.map((record) => (
-                        <View key={record.id} style={{ gap: 2, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border }}>
-                            <Text style={{ ...uiFont.caption, color: theme.colors.text, ...Typography.default('semiBold') }}>
-                                {[record.decision === 'approved' ? t('lmc.specialists.approvedBy', { name: record.resolvedByName ?? '—' }) : t('lmc.specialists.rejectedBy', { name: record.resolvedByName ?? '—' }), record.resolvedAt ? ago(record.resolvedAt) : null].filter(Boolean).join(' · ')}
-                            </Text>
-                            <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{[record.proposedAction, record.note].filter(Boolean).join(' — ')}</Text>
-                        </View>
-                    ))}
-                </View>
-                </View>
-            </SmoothCollapsible>
+            {hasDetails ? (
+                <SmoothCollapsible expanded={details} unmountWhenCollapsed style={{ marginTop: -12 }}>
+                    <View style={{ paddingTop: 12 }}>
+                    <View testID={`specialist-details-${run.id}`} style={{ gap: 10, padding: 12, borderRadius: uiRadius.control, backgroundColor: colors.subtle }}>
+                        {run.inputPrompt ? <FoldedText lines={8} color={theme.colors.text}>{run.inputPrompt}</FoldedText> : null}
+                        {run.contextSummary ? <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{run.contextSummary}</Text> : null}
+                        {decided.map((record) => (
+                            <View key={record.id} style={{ gap: 2, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border }}>
+                                <Text style={{ ...uiFont.caption, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                    {[record.decision === 'approved' ? t('lmc.specialists.approvedBy', { name: record.resolvedByName ?? '—' }) : t('lmc.specialists.rejectedBy', { name: record.resolvedByName ?? '—' }), record.resolvedAt ? ago(record.resolvedAt) : null].filter(Boolean).join(' · ')}
+                                </Text>
+                                <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{[record.proposedAction, record.note].filter(Boolean).join(' — ')}</Text>
+                            </View>
+                        ))}
+                    </View>
+                    </View>
+                </SmoothCollapsible>
+            ) : null}
             {asking ? (
                 <View style={{ gap: 8 }}>
                     <MissionNotice tone="warning" icon="warning-outline">{t('lmc.specialists.cancelWarning')}</MissionNotice>
@@ -303,13 +312,13 @@ function RunCard({ run, specialist, focused, onOpenSession, onRun }: { run: Spec
                         <MissionButton label={t('lmc.specialists.keepRunning')} disabled={cancelling} onPress={() => setAsking(false)} />
                     </View>
                 </View>
-            ) : (
+            ) : (hasDetails || run.sessionId || run.canCancel) ? (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -8, marginVertical: -4 }}>
-                    <TextAction testID={`specialist-details-toggle-${run.id}`} expanded={details} label={details ? t('lmc.liaison.showLess') : t('lmc.specialists.details')} onPress={() => setDetails(!details)} />
+                    {hasDetails ? <TextAction testID={`specialist-details-toggle-${run.id}`} expanded={details} label={details ? t('lmc.liaison.showLess') : t('lmc.specialists.details')} onPress={() => setDetails(!details)} /> : null}
                     {run.sessionId ? <TextAction testID={`specialist-session-${run.id}`} icon="chatbubble-outline" label={t('lmc.specialists.openSession')} onPress={() => openRunSession(run.sessionId!, onOpenSession)} /> : null}
                     {run.canCancel ? <TextAction testID={`specialist-cancel-${run.id}`} icon="stop-circle-outline" label={t('lmc.specialists.cancelRun')} onPress={() => setAsking(true)} /> : null}
                 </View>
-            )}
+            ) : null}
         </View>
     );
 }

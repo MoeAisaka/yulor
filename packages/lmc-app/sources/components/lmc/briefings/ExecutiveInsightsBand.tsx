@@ -6,9 +6,14 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import type { ExecutiveHomeConfig, ExecutiveInfraLedger, ExecutiveInfraProject, ExecutiveInfraServer } from '@/sync/apiBriefings';
+import type { LiveReadingRoomSpecialist } from '@/sync/apiSpecialists';
+import { t } from '@/text';
+import { openCyberEmployeeBadge } from '../specialists/CyberEmployeeBadgeCard';
+import { badgeOfLive } from '../specialists/cyberBadgeModel';
 import { shortRepoName, summarizeProjectRepoCoverage } from './executiveHomePrompts';
 import { ExecutiveInfraModal } from './ExecutiveInfraModal';
 import { ExecutiveTopologyBoard } from './ExecutiveTopologyBoard';
+import { liveStatusLabel } from './liveSpecialists';
 import { SectionHeading } from './loungeControls';
 import { isZh, serif, useLoungePalette } from './loungeTheme';
 import { hasTopology } from './topologyModel';
@@ -19,16 +24,18 @@ export const hasInfra = (config: ExecutiveHomeConfig | null | undefined): boolea
 };
 
 /** The architecture board and the project ledger. The figures stand at the top of the page, their working in a dialog. */
-export function ExecutiveInsightsBand({ config, width, onAsk, onSelectDepartment }: {
+export function ExecutiveInsightsBand({ config, specialists, width, onAsk, onSelectDepartment, onOpenSpecialists }: {
     config: ExecutiveHomeConfig;
+    specialists?: readonly LiveReadingRoomSpecialist[];
     width: number;
     onAsk?: (question: string, key: string) => void;
     onSelectDepartment?: (departmentId: string) => void;
+    onOpenSpecialists?: () => void;
 }) {
     if (!hasInfra(config) || !config.infraLedger) return null;
     return (
         <View testID="executive-insights-band">
-            <InfraMonitorSection ledger={config.infraLedger} width={width} onAsk={onAsk} onSelectDepartment={onSelectDepartment} />
+            <InfraMonitorSection ledger={config.infraLedger} specialists={specialists} width={width} onAsk={onAsk} onSelectDepartment={onSelectDepartment} onOpenSpecialists={onOpenSpecialists} />
         </View>
     );
 }
@@ -38,7 +45,14 @@ const PROJECT_COL_OWNER = 132;
 const PROJECT_COL_REPO = 236;
 const PROJECT_COL_GAP = 16;
 
-function InfraMonitorSection({ ledger, width, onAsk, onSelectDepartment }: { ledger: ExecutiveInfraLedger; width: number; onAsk?: (q: string, k: string) => void; onSelectDepartment?: (departmentId: string) => void }) {
+function InfraMonitorSection({ ledger, specialists, width, onAsk, onSelectDepartment, onOpenSpecialists }: {
+    ledger: ExecutiveInfraLedger;
+    specialists?: readonly LiveReadingRoomSpecialist[];
+    width: number;
+    onAsk?: (q: string, k: string) => void;
+    onSelectDepartment?: (departmentId: string) => void;
+    onOpenSpecialists?: () => void;
+}) {
     const c = useLoungePalette();
     const zh = isZh();
     const wideLedger = width >= 820;
@@ -52,6 +66,13 @@ function InfraMonitorSection({ ledger, width, onAsk, onSelectDepartment }: { led
             blurBackdrop: true,
         });
     };
+
+    const openSpecialist = React.useCallback((sp: LiveReadingRoomSpecialist) => {
+        openCyberEmployeeBadge(
+            badgeOfLive(sp, liveStatusLabel(sp.status)),
+            onOpenSpecialists ? { label: t('lmc.specialists.liveOpen'), icon: 'arrow-forward', onPress: onOpenSpecialists } : null,
+        );
+    }, [onOpenSpecialists]);
 
     const openExternal = (url: string) => {
         if (!/^https?:\/\//i.test(url)) return;
@@ -73,7 +94,15 @@ function InfraMonitorSection({ ledger, width, onAsk, onSelectDepartment }: { led
                 }
             />
 
-            <ExecutiveTopologyBoard summary={ledger.topologySummary} servers={ledger.servers} width={width} onOpenServer={openServer} onSelectDepartment={onSelectDepartment} />
+            <ExecutiveTopologyBoard
+                summary={ledger.topologySummary}
+                servers={ledger.servers}
+                specialists={specialists}
+                width={width}
+                onOpenServer={openServer}
+                onSelectDepartment={onSelectDepartment}
+                onOpenSpecialist={openSpecialist}
+            />
 
             {ledger.projects.length > 0 ? (
                 <View testID="executive-project-ledger" style={{ borderRadius: 16, backgroundColor: c.paper, borderWidth: 1, borderColor: c.line, overflow: 'hidden' }}>

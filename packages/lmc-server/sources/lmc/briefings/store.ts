@@ -246,6 +246,22 @@ export const ExecutiveTopologyWorkstationGroupSchema = z.object({
     name: z.string().trim().min(1).max(48),
     total: z.number().int().min(0).max(10_000),
     active: z.number().int().min(0).max(10_000),
+    runningConcurrency: z.number().int().min(0).max(10_000).optional(),
+    tokens24h: z.number().int().min(0).optional(),
+    tokens7d: z.number().int().min(0).optional(),
+}).strict();
+
+export const ExecutiveTopologyThroughputSchema = z.object({
+    tokens1h: z.number().int().nonnegative(),
+    tokens24h: z.number().int().nonnegative(),
+    requests1h: z.number().int().nonnegative(),
+    requests24h: z.number().int().nonnegative(),
+    runningConcurrency: z.number().int().nonnegative(),
+    activeSessions: z.number().int().nonnegative(),
+    maxConcurrency: z.number().int().nonnegative().nullable().optional(),
+    traffic1hBytes: z.number().int().nonnegative(),
+    traffic24hBytes: z.number().int().nonnegative(),
+    capturedAt: z.number().int().nonnegative(),
 }).strict();
 
 export const ExecutiveTopologySummarySchema = z.object({
@@ -253,6 +269,7 @@ export const ExecutiveTopologySummarySchema = z.object({
     activeMembers: z.number().int().min(0).max(10_000),
     activeWindowLabel: z.string().trim().max(32).optional(),
     workstationGroups: z.array(ExecutiveTopologyWorkstationGroupSchema).max(16).default([]),
+    throughput: ExecutiveTopologyThroughputSchema.nullable().optional(),
 }).strict();
 
 export const ExecutiveMemberUsageHighlightSchema = z.object({
@@ -302,6 +319,7 @@ export type ExecutiveEfficiencySummary = z.infer<typeof ExecutiveEfficiencySumma
 export type ExecutiveLeverageSummary = z.infer<typeof ExecutiveLeverageSummarySchema>;
 export type ExecutiveInfraServer = z.infer<typeof ExecutiveInfraServerSchema>;
 export type ExecutiveTopologyWorkstationGroup = z.infer<typeof ExecutiveTopologyWorkstationGroupSchema>;
+export type ExecutiveTopologyThroughput = z.infer<typeof ExecutiveTopologyThroughputSchema>;
 export type ExecutiveTopologySummary = z.infer<typeof ExecutiveTopologySummarySchema>;
 export type ExecutiveMemberUsageHighlight = z.infer<typeof ExecutiveMemberUsageHighlightSchema>;
 export type ExecutiveInfraProject = z.infer<typeof ExecutiveInfraProjectSchema>;
@@ -316,6 +334,11 @@ export interface ClientExecutiveInfraServer extends ExecutiveInfraServer {
     stability24h: Array<'ok' | 'warn' | 'down' | 'unknown'>;
     telemetrySource: 'live_agent' | 'http_probe' | 'configured' | 'unavailable';
     checkedAt: number | null;
+    activeConcurrency?: number | null;
+    activeSessions?: number | null;
+    maxConcurrency?: number | null;
+    traffic1hBytes?: number | null;
+    traffic24hBytes?: number | null;
 }
 
 export interface ClientExecutiveHomeConfig extends Omit<ExecutiveHomeConfig, 'infraLedger'> {

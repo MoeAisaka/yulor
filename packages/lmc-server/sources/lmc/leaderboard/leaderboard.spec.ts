@@ -732,6 +732,20 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         expect(delRes.json()).toMatchObject({ success: true, sourceKey: 'ext-node-a', removed: true });
         const weekAfterDelete = (await get(app, '/v1/lmc/leaderboard?period=week', 'admin-web')).json();
         expect(weekAfterDelete.me.inputs.usage).toMatchObject({ activeDays: 1, requests: 1, totalTokens: 200_000, activeChannels: 1 });
+
+        // P2-04 regression: 24h external bucket straddling window start scales tokens proportionally (12h/24h -> 1200 of 2400)
+        const sevenDaysAgo = nowMs - 7 * DAY;
+        await putExt('admin-device', {
+            sourceKey: 'ext-straddle',
+            buckets: [
+                { accountId: 'acct_bob', startMs: sevenDaysAgo - 12 * HOUR, endMs: sevenDaysAgo + 12 * HOUR, requests: 10, tokens: 2400, channel: 'yulor_web' },
+            ],
+        });
+        const straddleEvents = externalUsageStore.listEvents({ sinceMs: sevenDaysAgo, untilMs: nowMs });
+        expect(straddleEvents).toHaveLength(1);
+        expect(straddleEvents[0].tokens).toBe(1200);
+        expect(straddleEvents[0].requests).toBe(5);
+        await delExt('admin-device', 'ext-straddle');
     });
 
     it('computes v3 settlement timestamps, avatarUrl, >14d streaks, 14-day dailyHeat, and previous-window rankDelta', () => {

@@ -24,9 +24,29 @@ export interface LiveSessionMemorySample {
 export interface LiveSessionActivitySample {
     sessionId: string;
     accountId: string;
+    machineId?: string | null;
     thinking: boolean;
     thinkingSince: number | null;
     updatedAt: number;
+}
+
+export interface FleetLiveConcurrencySnapshot {
+    runningConcurrency: number;
+    activeSessions: number;
+    thinkingSessionIds: string[];
+    byMachine: Record<string, { running: number; active: number }>;
+    byAccount: Record<string, { running: number; active: number }>;
+}
+
+export interface FleetTrafficRangeSummary {
+    aiUpBytes: number;
+    aiDownBytes: number;
+    aiTotalBytes: number;
+    syncRxBytes: number;
+    syncTxBytes: number;
+    totalBytes: number;
+    requests: number;
+    byMachine: Record<string, { aiUpBytes: number; aiDownBytes: number; aiTotalBytes: number }>;
 }
 
 export interface UserTelemetrySnapshot {
@@ -64,15 +84,33 @@ export interface AccountTrafficRangeSummary {
     peakRequestsPerHour: number;
 }
 
+interface HourlyMachineTrafficBucket {
+    aiUpBytes: number;
+    aiDownBytes: number;
+}
+
+interface MinuteFleetTrafficBucket {
+    aiUpBytes: number;
+    aiDownBytes: number;
+    syncRxBytes: number;
+    syncTxBytes: number;
+    requests: number;
+}
+
 interface StoredTrafficLedgerFile {
     schemaVersion: 1;
     accounts: Record<string, Record<string, HourlyAccountTrafficBucket>>;
+    machines?: Record<string, Record<string, HourlyMachineTrafficBucket>>;
+    fineRingStartedAtMs?: number | null;
+    fleetSeconds?: Record<string, MinuteFleetTrafficBucket>;
+    machineSeconds?: Record<string, Record<string, HourlyMachineTrafficBucket>>;
 }
 
 const SESSION_MEMORY_TTL_MS = 120_000;
 const REQUEST_WINDOW_MS = 24 * 3600_000;
 const MAX_TIMESTAMPS_PER_USER = 5000;
 const TRAFFIC_RETENTION_HOURS = 45 * 24;
+const SECOND_RING_RETENTION_SECONDS = 25 * 3600 + 60;
 const FLUSH_DEBOUNCE_MS = 10_000;
 const MAX_SINGLE_TRAFFIC_DELTA = 100 * 1024 * 1024 * 1024; // 100 GB sanity bound
 
@@ -88,6 +126,11 @@ const sessionMemory = new Map<string, LiveSessionMemorySample>();
 const sessionActivity = new Map<string, LiveSessionActivitySample>();
 const accountBuckets = new Map<string, AccountTelemetryBucket>();
 const hourlyLedger = new Map<string, Map<number, HourlyAccountTrafficBucket>>();
+const machineHourlyLedger = new Map<string, Map<number, HourlyMachineTrafficBucket>>();
+const fleetSecondTraffic = new Map<number, MinuteFleetTrafficBucket>();
+const machineSecondTraffic = new Map<string, Map<number, HourlyMachineTrafficBucket>>();
+let fineRingStartedAtMs: number | null = null;
+let loadedLegacyHourlyWithoutFineRing = false;
 
 let loadedLedgerPath: string | null = null;
 let ledgerDirty = false;
@@ -157,6 +200,11 @@ function ensureLedgerLoaded(): void {
         flushTimer = null;
     }
     hourlyLedger.clear();
+    machineHourlyLedger.clear();
+    fleetSecondTraffic.clear();
+    machineSecondTraffic.clear();
+    fineRingStartedAtMs = null;
+    loadedLegacyHourlyWithoutFineRing = false;
     ledgerDirty = false;
     loadedLedgerPath = targetPath;
     if (!targetPath || !existsSync(targetPath)) return;
@@ -176,6 +224,75 @@ function ensureLedgerLoaded(): void {
                 hourlyLedger.set(accountId, accountMap);
             }
         }
+        if (raw.machines && typeof raw.machines === 'object') {
+            for (const [machineId, hoursObj] of Object.entries(raw.machines)) {
+                if (!machineId || !hoursObj || typeof hoursObj !== 'object') continue;
+                const machineMap = new Map<number, HourlyMachineTrafficBucket>();
+                for (const [hourStr, rawBucket] of Object.entries(hoursObj)) {
+                    const hourEpoch = Number(hourStr);
+                    if (!Number.isInteger(hourEpoch) || hourEpoch <= 0 || !rawBucket || typeof rawBucket !== 'object') continue;
+                    const rec = rawBucket as unknown as Record<string, unknown>;
+                    const up = safeNonNegInt(rec.aiUpBytes);
+                    const down = safeNonNegInt(rec.aiDownBytes);
+                    if (up > 0 || down > 0) {
+                        machineMap.set(hourEpoch, { aiUpBytes: up, aiDownBytes: down });
+                    }
+                }
+                if (machineMap.size > 0) {
+                    machineHourlyLedger.set(machineId, machineMap);
+                }
+            }
+        }
+        if (raw.fleetSeconds && typeof raw.fleetSeconds === 'object') {
+            for (const [secStr, rawBucket] of Object.entries(raw.fleetSeconds)) {
+                const secEpoch = Number(secStr);
+                if (!Number.isInteger(secEpoch) || secEpoch <= 0 || !rawBucket || typeof rawBucket !== 'object') continue;
+                const rec = rawBucket as unknown as Record<string, unknown>;
+                const b: MinuteFleetTrafficBucket = {
+                    aiUpBytes: safeNonNegInt(rec.aiUpBytes),
+                    aiDownBytes: safeNonNegInt(rec.aiDownBytes),
+                    syncRxBytes: safeNonNegInt(rec.syncRxBytes),
+                    syncTxBytes: safeNonNegInt(rec.syncTxBytes),
+                    requests: safeNonNegInt(rec.requests),
+                };
+                if (b.aiUpBytes || b.aiDownBytes || b.syncRxBytes || b.syncTxBytes || b.requests) {
+                    fleetSecondTraffic.set(secEpoch, b);
+                }
+            }
+        }
+        if (raw.machineSeconds && typeof raw.machineSeconds === 'object') {
+            for (const [machineId, secsObj] of Object.entries(raw.machineSeconds)) {
+                if (!machineId || !secsObj || typeof secsObj !== 'object') continue;
+                const mMap = new Map<number, HourlyMachineTrafficBucket>();
+                for (const [secStr, rawBucket] of Object.entries(secsObj)) {
+                    const secEpoch = Number(secStr);
+                    if (!Number.isInteger(secEpoch) || secEpoch <= 0 || !rawBucket || typeof rawBucket !== 'object') continue;
+                    const rec = rawBucket as unknown as Record<string, unknown>;
+                    const up = safeNonNegInt(rec.aiUpBytes);
+                    const down = safeNonNegInt(rec.aiDownBytes);
+                    if (up > 0 || down > 0) {
+                        mMap.set(secEpoch, { aiUpBytes: up, aiDownBytes: down });
+                    }
+                }
+                if (mMap.size > 0) {
+                    machineSecondTraffic.set(machineId, mMap);
+                }
+            }
+        }
+        if (typeof raw.fineRingStartedAtMs === 'number' && Number.isFinite(raw.fineRingStartedAtMs) && raw.fineRingStartedAtMs >= 0) {
+            fineRingStartedAtMs = Math.floor(raw.fineRingStartedAtMs);
+            loadedLegacyHourlyWithoutFineRing = false;
+        } else if (fleetSecondTraffic.size > 0) {
+            let earliestSec = Infinity;
+            for (const sec of fleetSecondTraffic.keys()) {
+                if (sec < earliestSec) earliestSec = sec;
+            }
+            fineRingStartedAtMs = Number.isFinite(earliestSec) ? earliestSec * 1000 : null;
+            loadedLegacyHourlyWithoutFineRing = false;
+        } else {
+            fineRingStartedAtMs = null;
+            loadedLegacyHourlyWithoutFineRing = hourlyLedger.size > 0 || machineHourlyLedger.size > 0;
+        }
     } catch {
         // Corrupt or unreadable ledger degrades gracefully to empty in-memory buckets.
     }
@@ -193,6 +310,85 @@ function pruneOldHourlyBuckets(now: number): void {
             hourlyLedger.delete(accountId);
         }
     }
+    for (const [machineId, hours] of machineHourlyLedger) {
+        for (const hourEpoch of hours.keys()) {
+            if (hourEpoch < minHour) {
+                hours.delete(hourEpoch);
+            }
+        }
+        if (hours.size === 0) {
+            machineHourlyLedger.delete(machineId);
+        }
+    }
+}
+
+function pruneMinuteRings(now: number): void {
+    const minSecond = Math.floor(now / 1000) - SECOND_RING_RETENTION_SECONDS;
+    for (const secEpoch of fleetSecondTraffic.keys()) {
+        if (secEpoch < minSecond) fleetSecondTraffic.delete(secEpoch);
+    }
+    for (const [machineId, secs] of machineSecondTraffic) {
+        for (const secEpoch of secs.keys()) {
+            if (secEpoch < minSecond) secs.delete(secEpoch);
+        }
+        if (secs.size === 0) machineSecondTraffic.delete(machineId);
+    }
+}
+
+function recordFleetMinuteDelta(now: number, delta: Partial<MinuteFleetTrafficBucket>, machineId?: string | null): void {
+    const secEpoch = Math.floor(now / 1000);
+    if (fineRingStartedAtMs === null) {
+        fineRingStartedAtMs = loadedLegacyHourlyWithoutFineRing ? secEpoch * 1000 : 0;
+        loadedLegacyHourlyWithoutFineRing = false;
+    } else if (fineRingStartedAtMs > 0 && secEpoch * 1000 < fineRingStartedAtMs) {
+        fineRingStartedAtMs = secEpoch * 1000;
+    }
+
+    let secBucket = fleetSecondTraffic.get(secEpoch);
+    if (!secBucket) {
+        secBucket = { aiUpBytes: 0, aiDownBytes: 0, syncRxBytes: 0, syncTxBytes: 0, requests: 0 };
+        fleetSecondTraffic.set(secEpoch, secBucket);
+    }
+    if (delta.aiUpBytes) secBucket.aiUpBytes += delta.aiUpBytes;
+    if (delta.aiDownBytes) secBucket.aiDownBytes += delta.aiDownBytes;
+    if (delta.syncRxBytes) secBucket.syncRxBytes += delta.syncRxBytes;
+    if (delta.syncTxBytes) secBucket.syncTxBytes += delta.syncTxBytes;
+    if (delta.requests) secBucket.requests += delta.requests;
+
+    const cleanMachine = typeof machineId === 'string' ? machineId.trim().slice(0, 191) : '';
+    if (cleanMachine && ((delta.aiUpBytes ?? 0) > 0 || (delta.aiDownBytes ?? 0) > 0)) {
+        let msMap = machineSecondTraffic.get(cleanMachine);
+        if (!msMap) {
+            msMap = new Map();
+            machineSecondTraffic.set(cleanMachine, msMap);
+        }
+        let msBucket = msMap.get(secEpoch);
+        if (!msBucket) {
+            msBucket = { aiUpBytes: 0, aiDownBytes: 0 };
+            msMap.set(secEpoch, msBucket);
+        }
+        if (delta.aiUpBytes) msBucket.aiUpBytes += delta.aiUpBytes;
+        if (delta.aiDownBytes) msBucket.aiDownBytes += delta.aiDownBytes;
+    }
+    if (fleetSecondTraffic.size > SECOND_RING_RETENTION_SECONDS + 300) {
+        pruneMinuteRings(Math.max(now, Date.now()));
+    }
+}
+
+function getMachineHourlyBucket(machineId: string, now: number): HourlyMachineTrafficBucket {
+    ensureLedgerLoaded();
+    const hourEpoch = Math.floor(now / 3600_000);
+    let mMap = machineHourlyLedger.get(machineId);
+    if (!mMap) {
+        mMap = new Map();
+        machineHourlyLedger.set(machineId, mMap);
+    }
+    let bucket = mMap.get(hourEpoch);
+    if (!bucket) {
+        bucket = { aiUpBytes: 0, aiDownBytes: 0 };
+        mMap.set(hourEpoch, bucket);
+    }
+    return bucket;
 }
 
 export function flushUserTrafficLedger(now = Date.now()): void {
@@ -204,6 +400,7 @@ export function flushUserTrafficLedger(now = Date.now()): void {
     const targetPath = loadedLedgerPath;
     if (!targetPath || !ledgerDirty) return;
     pruneOldHourlyBuckets(now);
+    pruneMinuteRings(now);
 
     const accounts: StoredTrafficLedgerFile['accounts'] = {};
     for (const [accountId, hours] of hourlyLedger) {
@@ -215,7 +412,38 @@ export function flushUserTrafficLedger(now = Date.now()): void {
             accounts[accountId] = serializedHours;
         }
     }
-    const payload: StoredTrafficLedgerFile = { schemaVersion: 1, accounts };
+    const machines: NonNullable<StoredTrafficLedgerFile['machines']> = {};
+    for (const [machineId, hours] of machineHourlyLedger) {
+        const serializedHours: Record<string, HourlyMachineTrafficBucket> = {};
+        for (const [hourEpoch, bucket] of hours) {
+            serializedHours[String(hourEpoch)] = bucket;
+        }
+        if (Object.keys(serializedHours).length > 0) {
+            machines[machineId] = serializedHours;
+        }
+    }
+    const fleetSeconds: NonNullable<StoredTrafficLedgerFile['fleetSeconds']> = {};
+    for (const [secEpoch, bucket] of fleetSecondTraffic) {
+        fleetSeconds[String(secEpoch)] = bucket;
+    }
+    const machineSeconds: NonNullable<StoredTrafficLedgerFile['machineSeconds']> = {};
+    for (const [machineId, secs] of machineSecondTraffic) {
+        const serializedSecs: Record<string, HourlyMachineTrafficBucket> = {};
+        for (const [secEpoch, bucket] of secs) {
+            serializedSecs[String(secEpoch)] = bucket;
+        }
+        if (Object.keys(serializedSecs).length > 0) {
+            machineSeconds[machineId] = serializedSecs;
+        }
+    }
+    const payload: StoredTrafficLedgerFile = {
+        schemaVersion: 1,
+        accounts,
+        ...(Object.keys(machines).length > 0 ? { machines } : {}),
+        ...(fineRingStartedAtMs !== null ? { fineRingStartedAtMs } : {}),
+        ...(Object.keys(fleetSeconds).length > 0 ? { fleetSeconds } : {}),
+        ...(Object.keys(machineSeconds).length > 0 ? { machineSeconds } : {}),
+    };
     const tmp = `${targetPath}.${randomUUID()}.tmp`;
     try {
         mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
@@ -339,6 +567,7 @@ export function getSessionThinkingDurationMs(sessionId: string, now = Date.now()
 export function recordSessionActivitySample(input: {
     sessionId: string;
     accountId: string;
+    machineId?: string | null;
     thinking: boolean;
     now?: number;
 }): void {
@@ -354,9 +583,13 @@ export function recordSessionActivitySample(input: {
     const thinkingSince = thinking
         ? (priorFreshThinking ? (prior!.thinkingSince ?? prior!.updatedAt) : now)
         : null;
+    const machineId = typeof input.machineId === 'string' && input.machineId.trim()
+        ? input.machineId.trim().slice(0, 191)
+        : (prior?.machineId ?? sessionMemory.get(input.sessionId)?.machineId ?? null);
     sessionActivity.set(input.sessionId, {
         sessionId: input.sessionId,
         accountId: input.accountId,
+        machineId,
         thinking,
         thinkingSince,
         updatedAt: now,
@@ -456,6 +689,7 @@ export function recordAccountTraffic(input: {
         hourly.syncRxBytes += rx;
         hourly.syncTxBytes += tx;
         if (input.countRequest) hourly.requests += 1;
+        recordFleetMinuteDelta(now, { syncRxBytes: rx, syncTxBytes: tx, requests: input.countRequest ? 1 : 0 });
         scheduleLedgerFlush();
     }
 }
@@ -467,6 +701,7 @@ export function recordAccountTraffic(input: {
 export function recordAccountAiTraffic(input: {
     accountId: string;
     provider: AiTrafficProvider;
+    machineId?: string | null;
     upBytes?: number;
     downBytes?: number;
     occurredAt?: number;
@@ -490,7 +725,332 @@ export function recordAccountAiTraffic(input: {
     prov.up += up;
     prov.down += down;
     hourly.aiByProvider[input.provider] = prov;
+    const cleanMachine = typeof input.machineId === 'string' ? input.machineId.trim().slice(0, 191) : '';
+    if (cleanMachine) {
+        const mh = getMachineHourlyBucket(cleanMachine, occurredAt);
+        mh.aiUpBytes += up;
+        mh.aiDownBytes += down;
+    }
+    recordFleetMinuteDelta(occurredAt, { aiUpBytes: up, aiDownBytes: down }, cleanMachine || null);
     scheduleLedgerFlush();
+}
+
+export function getFleetLiveConcurrencySnapshot(now = Date.now()): FleetLiveConcurrencySnapshot {
+    pruneStaleMemory(now);
+    const activeSessionIds = new Set<string>();
+    const thinkingSessionIds: string[] = [];
+    const byMachineSessions = new Map<string, Set<string>>();
+    const byMachineRunning = new Map<string, number>();
+    const byAccountSessions = new Map<string, Set<string>>();
+    const byAccountRunning = new Map<string, number>();
+    let runningConcurrency = 0;
+
+    const attachMachineSession = (machineId: string | null | undefined, sessionId: string) => {
+        if (!machineId) return;
+        let set = byMachineSessions.get(machineId);
+        if (!set) {
+            set = new Set();
+            byMachineSessions.set(machineId, set);
+        }
+        set.add(sessionId);
+    };
+    const attachAccountSession = (accountId: string | null | undefined, sessionId: string) => {
+        if (!accountId) return;
+        let set = byAccountSessions.get(accountId);
+        if (!set) {
+            set = new Set();
+            byAccountSessions.set(accountId, set);
+        }
+        set.add(sessionId);
+    };
+
+    for (const sample of sessionMemory.values()) {
+        activeSessionIds.add(sample.sessionId);
+        attachMachineSession(sample.machineId, sample.sessionId);
+        attachAccountSession(sample.accountId, sample.sessionId);
+    }
+    for (const sample of sessionActivity.values()) {
+        activeSessionIds.add(sample.sessionId);
+        const mid = sample.machineId ?? sessionMemory.get(sample.sessionId)?.machineId ?? null;
+        attachMachineSession(mid, sample.sessionId);
+        attachAccountSession(sample.accountId, sample.sessionId);
+        if (sample.thinking) {
+            runningConcurrency += 1;
+            thinkingSessionIds.push(sample.sessionId);
+            if (mid) {
+                byMachineRunning.set(mid, (byMachineRunning.get(mid) ?? 0) + 1);
+            }
+            if (sample.accountId) {
+                byAccountRunning.set(sample.accountId, (byAccountRunning.get(sample.accountId) ?? 0) + 1);
+            }
+        }
+    }
+
+    const byMachine: Record<string, { running: number; active: number }> = {};
+    const machineIds = new Set([...byMachineSessions.keys(), ...byMachineRunning.keys()]);
+    for (const mid of machineIds) {
+        byMachine[mid] = {
+            running: byMachineRunning.get(mid) ?? 0,
+            active: byMachineSessions.get(mid)?.size ?? 0,
+        };
+    }
+
+    const byAccount: Record<string, { running: number; active: number }> = {};
+    const accountIds = new Set([...byAccountSessions.keys(), ...byAccountRunning.keys()]);
+    for (const aid of accountIds) {
+        byAccount[aid] = {
+            running: byAccountRunning.get(aid) ?? 0,
+            active: byAccountSessions.get(aid)?.size ?? 0,
+        };
+    }
+
+    return {
+        runningConcurrency,
+        activeSessions: activeSessionIds.size,
+        thinkingSessionIds,
+        byMachine,
+        byAccount,
+    };
+}
+
+/**
+ * Query aggregate fleet AI outbound + Yulor sync traffic across all accounts and per machine
+ * within [startMs, endMs]. Uses persisted 25h 1-second buckets for exact rolling <= 24h windows
+ * (seamlessly bridged with any pre-upgrade legacy hourly buckets before `fineRingStartedAtMs`),
+ * and proportionally weighted hourly buckets for multi-day or pre-upgrade legacy ledgers.
+ */
+export function queryFleetTrafficRange(
+    startMs: number,
+    endMs: number,
+    now = Date.now(),
+): FleetTrafficRangeSummary {
+    ensureLedgerLoaded();
+    pruneMinuteRings(now);
+    const spanMs = Math.max(0, endMs - startMs);
+    const byMachine: Record<string, { aiUpBytes: number; aiDownBytes: number; aiTotalBytes: number }> = {};
+
+    const sumSecondsInRange = (rangeStartMs: number, rangeEndMs: number) => {
+        const startSec = Math.ceil(rangeStartMs / 1000);
+        const endSec = Math.floor(rangeEndMs / 1000);
+        let aiUp = 0;
+        let aiDown = 0;
+        let syncRx = 0;
+        let syncTx = 0;
+        let reqs = 0;
+        for (const [secEpoch, bucket] of fleetSecondTraffic) {
+            if (secEpoch < startSec || secEpoch > endSec) continue;
+            aiUp += bucket.aiUpBytes;
+            aiDown += bucket.aiDownBytes;
+            syncRx += bucket.syncRxBytes;
+            syncTx += bucket.syncTxBytes;
+            reqs += bucket.requests;
+        }
+        const mTotals = new Map<string, { up: number; down: number }>();
+        for (const [machineId, secs] of machineSecondTraffic) {
+            let mUp = 0;
+            let mDown = 0;
+            for (const [secEpoch, bucket] of secs) {
+                if (secEpoch < startSec || secEpoch > endSec) continue;
+                mUp += bucket.aiUpBytes;
+                mDown += bucket.aiDownBytes;
+            }
+            if (mUp > 0 || mDown > 0) mTotals.set(machineId, { up: mUp, down: mDown });
+        }
+        return { aiUp, aiDown, syncRx, syncTx, reqs, mTotals };
+    };
+
+    const sumLegacyHourlyPortion = (
+        rangeStartMs: number,
+        rangeEndMs: number,
+        subtractFineSecondsInHour: boolean,
+    ) => {
+        const startHour = Math.floor(rangeStartMs / 3600_000);
+        const endHour = Math.floor(Math.max(rangeStartMs, rangeEndMs - 1) / 3600_000);
+        const fineByHour = new Map<number, MinuteFleetTrafficBucket>();
+        const fineMachineByHour = new Map<string, Map<number, HourlyMachineTrafficBucket>>();
+        if (subtractFineSecondsInHour) {
+            for (const [secEpoch, bucket] of fleetSecondTraffic) {
+                const h = Math.floor(secEpoch / 3600);
+                if (h < startHour || h > endHour) continue;
+                let acc = fineByHour.get(h);
+                if (!acc) {
+                    acc = { aiUpBytes: 0, aiDownBytes: 0, syncRxBytes: 0, syncTxBytes: 0, requests: 0 };
+                    fineByHour.set(h, acc);
+                }
+                acc.aiUpBytes += bucket.aiUpBytes;
+                acc.aiDownBytes += bucket.aiDownBytes;
+                acc.syncRxBytes += bucket.syncRxBytes;
+                acc.syncTxBytes += bucket.syncTxBytes;
+                acc.requests += bucket.requests;
+            }
+            for (const [machineId, secs] of machineSecondTraffic) {
+                for (const [secEpoch, bucket] of secs) {
+                    const h = Math.floor(secEpoch / 3600);
+                    if (h < startHour || h > endHour) continue;
+                    let hm = fineMachineByHour.get(machineId);
+                    if (!hm) {
+                        hm = new Map();
+                        fineMachineByHour.set(machineId, hm);
+                    }
+                    let acc = hm.get(h);
+                    if (!acc) {
+                        acc = { aiUpBytes: 0, aiDownBytes: 0 };
+                        hm.set(h, acc);
+                    }
+                    acc.aiUpBytes += bucket.aiUpBytes;
+                    acc.aiDownBytes += bucket.aiDownBytes;
+                }
+            }
+        }
+
+        const hourTotals = new Map<number, MinuteFleetTrafficBucket>();
+        for (const hours of hourlyLedger.values()) {
+            for (const [hourEpoch, bucket] of hours) {
+                if (hourEpoch < startHour || hourEpoch > endHour) continue;
+                let acc = hourTotals.get(hourEpoch);
+                if (!acc) {
+                    acc = { aiUpBytes: 0, aiDownBytes: 0, syncRxBytes: 0, syncTxBytes: 0, requests: 0 };
+                    hourTotals.set(hourEpoch, acc);
+                }
+                acc.aiUpBytes += bucket.aiUpBytes;
+                acc.aiDownBytes += bucket.aiDownBytes;
+                acc.syncRxBytes += bucket.syncRxBytes;
+                acc.syncTxBytes += bucket.syncTxBytes;
+                acc.requests += bucket.requests;
+            }
+        }
+
+        const hourWeight = (hourEpoch: number): number => {
+            const hStart = hourEpoch * 3600_000;
+            const hEnd = hStart + 3600_000;
+            const legacyCutoff = subtractFineSecondsInHour && fineRingStartedAtMs !== null && fineRingStartedAtMs > hStart && fineRingStartedAtMs < hEnd
+                ? fineRingStartedAtMs
+                : (hStart < now && now < hEnd ? Math.max(hStart + 1, now) : hEnd);
+            if (hStart >= rangeStartMs && legacyCutoff <= rangeEndMs) return 1;
+            const overlap = Math.max(0, Math.min(legacyCutoff, rangeEndMs) - Math.max(hStart, rangeStartMs));
+            return overlap / Math.max(1, legacyCutoff - hStart);
+        };
+
+        let aiUp = 0;
+        let aiDown = 0;
+        let syncRx = 0;
+        let syncTx = 0;
+        let reqs = 0;
+        for (const [hourEpoch, bucket] of hourTotals) {
+            const sub = fineByHour.get(hourEpoch);
+            const remUp = Math.max(0, bucket.aiUpBytes - (sub?.aiUpBytes ?? 0));
+            const remDown = Math.max(0, bucket.aiDownBytes - (sub?.aiDownBytes ?? 0));
+            const remRx = Math.max(0, bucket.syncRxBytes - (sub?.syncRxBytes ?? 0));
+            const remTx = Math.max(0, bucket.syncTxBytes - (sub?.syncTxBytes ?? 0));
+            const remReq = Math.max(0, bucket.requests - (sub?.requests ?? 0));
+            const w = hourWeight(hourEpoch);
+            if (w <= 0) continue;
+            aiUp += w === 1 ? remUp : Math.round(remUp * w);
+            aiDown += w === 1 ? remDown : Math.round(remDown * w);
+            syncRx += w === 1 ? remRx : Math.round(remRx * w);
+            syncTx += w === 1 ? remTx : Math.round(remTx * w);
+            reqs += w === 1 ? remReq : Math.round(remReq * w);
+        }
+
+        const mTotals = new Map<string, { up: number; down: number }>();
+        for (const [machineId, hours] of machineHourlyLedger) {
+            let mUp = 0;
+            let mDown = 0;
+            const fineHm = fineMachineByHour.get(machineId);
+            for (const [hourEpoch, bucket] of hours) {
+                if (hourEpoch < startHour || hourEpoch > endHour) continue;
+                const sub = fineHm?.get(hourEpoch);
+                const remUp = Math.max(0, bucket.aiUpBytes - (sub?.aiUpBytes ?? 0));
+                const remDown = Math.max(0, bucket.aiDownBytes - (sub?.aiDownBytes ?? 0));
+                const w = hourWeight(hourEpoch);
+                if (w <= 0) continue;
+                mUp += w === 1 ? remUp : Math.round(remUp * w);
+                mDown += w === 1 ? remDown : Math.round(remDown * w);
+            }
+            if (mUp > 0 || mDown > 0) mTotals.set(machineId, { up: mUp, down: mDown });
+        }
+        return { aiUp, aiDown, syncRx, syncTx, reqs, mTotals };
+    };
+
+    const fineRetentionFloorMs = (Math.floor(now / 1000) - SECOND_RING_RETENTION_SECONDS) * 1000;
+    const fineCoverageStartMs = fineRingStartedAtMs !== null ? Math.max(fineRingStartedAtMs, fineRetentionFloorMs) : null;
+
+    // Rolling <= 25h window with active fine-grained 1-second ring (seamlessly bridged to any pre-upgrade legacy hourly history)
+    if (spanMs > 0 && spanMs <= 25 * 3600_000 && endMs >= now - 60_000 && fineCoverageStartMs !== null) {
+        let aiUpBytes = 0;
+        let aiDownBytes = 0;
+        let syncRxBytes = 0;
+        let syncTxBytes = 0;
+        let requests = 0;
+        const machineAcc = new Map<string, { up: number; down: number }>();
+        const addMachine = (machineId: string, up: number, down: number) => {
+            if (up <= 0 && down <= 0) return;
+            const prev = machineAcc.get(machineId);
+            if (prev) {
+                prev.up += up;
+                prev.down += down;
+            } else {
+                machineAcc.set(machineId, { up, down });
+            }
+        };
+
+        const fineStart = Math.max(startMs, fineCoverageStartMs);
+        if (fineStart <= endMs) {
+            const sec = sumSecondsInRange(fineStart, endMs);
+            aiUpBytes += sec.aiUp;
+            aiDownBytes += sec.aiDown;
+            syncRxBytes += sec.syncRx;
+            syncTxBytes += sec.syncTx;
+            requests += sec.reqs;
+            for (const [mid, vals] of sec.mTotals) addMachine(mid, vals.up, vals.down);
+        }
+
+        // Only bridge pre-upgrade legacy hourly history that predates fineRingStartedAtMs
+        if (fineRingStartedAtMs !== null && fineRingStartedAtMs > 0 && startMs < fineRingStartedAtMs) {
+            const legacyEnd = Math.min(endMs, fineRingStartedAtMs);
+            if (legacyEnd > startMs) {
+                const legacy = sumLegacyHourlyPortion(startMs, legacyEnd, true);
+                aiUpBytes += legacy.aiUp;
+                aiDownBytes += legacy.aiDown;
+                syncRxBytes += legacy.syncRx;
+                syncTxBytes += legacy.syncTx;
+                requests += legacy.reqs;
+                for (const [mid, vals] of legacy.mTotals) addMachine(mid, vals.up, vals.down);
+            }
+        }
+
+        for (const [machineId, vals] of machineAcc) {
+            byMachine[machineId] = { aiUpBytes: vals.up, aiDownBytes: vals.down, aiTotalBytes: vals.up + vals.down };
+        }
+        const aiTotalBytes = aiUpBytes + aiDownBytes;
+        return {
+            aiUpBytes,
+            aiDownBytes,
+            aiTotalBytes,
+            syncRxBytes,
+            syncTxBytes,
+            totalBytes: aiTotalBytes + syncRxBytes + syncTxBytes,
+            requests,
+            byMachine,
+        };
+    }
+
+    // Multi-day window or legacy pre-fine-ring ledger fallback
+    const legacy = sumLegacyHourlyPortion(startMs, endMs, false);
+    for (const [machineId, vals] of legacy.mTotals) {
+        byMachine[machineId] = { aiUpBytes: vals.up, aiDownBytes: vals.down, aiTotalBytes: vals.up + vals.down };
+    }
+    const aiTotalBytes = legacy.aiUp + legacy.aiDown;
+    return {
+        aiUpBytes: legacy.aiUp,
+        aiDownBytes: legacy.aiDown,
+        aiTotalBytes,
+        syncRxBytes: legacy.syncRx,
+        syncTxBytes: legacy.syncTx,
+        totalBytes: aiTotalBytes + legacy.syncRx + legacy.syncTx,
+        requests: legacy.reqs,
+        byMachine,
+    };
 }
 
 /**
@@ -645,6 +1205,11 @@ export function resetUserTelemetryForTests(): void {
     sessionActivity.clear();
     accountBuckets.clear();
     hourlyLedger.clear();
+    machineHourlyLedger.clear();
+    fleetSecondTraffic.clear();
+    machineSecondTraffic.clear();
+    fineRingStartedAtMs = null;
+    loadedLegacyHourlyWithoutFineRing = false;
     loadedLedgerPath = null;
     ledgerDirty = false;
 }

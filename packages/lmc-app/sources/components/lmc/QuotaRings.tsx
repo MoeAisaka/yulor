@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 import type { AccountQuotaSnapshot } from 'lmc-wire';
+import type { MemberWeeklyQuotaEngineId, MemberWeeklyQuotaSummary } from '@/sync/apiUsage';
 import { Text } from '@/components/StyledText';
 import { ProviderIcon } from '@/components/ProviderIcon';
 import { Typography } from '@/constants/Typography';
@@ -10,7 +11,8 @@ import {
     QUOTA_RING_SIZE, filterVisibleQuotaProviders, primaryWeeklyRemaining, antigravityPoolRemaining, quotaProviderLowestRemaining,
     formatQuotaPercent, quotaConcurrencyOverLimit, quotaRingsDensity, quotaTone, quotaToneColor,
 } from '@/sync/quotaDisplay';
-import { t } from '@/text';
+import { isChineseLanguage, t } from '@/text';
+import { formatWeeklyQuotaReset } from './MemberResourceCard';
 
 const SIZE = QUOTA_RING_SIZE;
 const STROKE = 2.5;
@@ -111,6 +113,62 @@ export const QuotaRings = React.memo(function QuotaRings({ snapshot, now, availa
                         {full && <Text numberOfLines={1} style={{
                             fontSize: 12, ...Typography.default('semiBold'),
                             color: tone === 'low' ? color : tone === 'unknown' ? theme.colors.textSecondary : theme.colors.text,
+                        }}>{value}</Text>}
+                    </View>
+                );
+            })}
+        </View>
+    );
+});
+
+const MEMBER_RING_ORDER: readonly MemberWeeklyQuotaEngineId[] = ['codex', 'claude', 'gemini'];
+
+/**
+ * Strictly sanitized mini quota rings for non-admin members in the bottom-left account row:
+ * renders the same circular progress gauges as `QuotaRings` using only the member's merged
+ * weekly remaining percentage per authorized engine (zero hostnames, emails, or pool counts).
+ */
+export const MemberQuotaRings = React.memo(function MemberQuotaRings({ summary, availableWidth }: {
+    summary: MemberWeeklyQuotaSummary | null;
+    availableWidth: number;
+}) {
+    const { theme } = useUnistyles();
+    const zh = isChineseLanguage();
+    if (!summary || summary.engines.length === 0) return null;
+
+    const byEngine = new Map(summary.engines.map((item) => [item.engine, item]));
+    const ordered = MEMBER_RING_ORDER
+        .map((eng) => byEngine.get(eng))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    if (ordered.length === 0) return null;
+
+    const providerKinds = ordered.map((item) => (item.engine === 'gemini' ? 'agy' as const : item.engine));
+    const full = quotaRingsDensity(providerKinds, availableWidth) === 'full';
+    const track = theme.dark ? '#3A3A3F' : '#E8E8E8';
+    const now = Date.now();
+
+    return (
+        <View testID="member-avatar-quota-rings" style={{ flexDirection: 'row', alignItems: 'center', gap: full ? 10 : 6, flexShrink: 0 }}>
+            {ordered.map((item) => {
+                const iconKind = item.engine === 'gemini' ? 'agy' : item.engine;
+                const remaining = Math.max(0, Math.min(100, item.remainingPct));
+                const tone = quotaTone(remaining);
+                const color = quotaToneColor(tone, theme.dark);
+                const value = formatQuotaPercent(remaining);
+                const engineLabel = item.engine === 'claude' ? 'Claude' : item.engine === 'gemini' ? 'Antigravity' : 'Codex';
+                const resetNote = formatWeeklyQuotaReset(item.nextResetAt, now, zh);
+                const baseLabel = t('localFeatures.quotaRing', { engine: engineLabel, value });
+                const ringA11y = resetNote ? `${baseLabel} · ${resetNote}` : baseLabel;
+                return (
+                    <View key={item.engine} testID={`member-quota-ring-${item.engine}`} {...({ title: ringA11y } as any)} accessibilityLabel={ringA11y}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <View style={{ width: SIZE, height: SIZE, alignItems: 'center', justifyContent: 'center' }}>
+                            <Ring remaining={remaining} color={color} track={track} />
+                            <ProviderIcon kind={iconKind} size={11} />
+                        </View>
+                        {full && <Text numberOfLines={1} style={{
+                            fontSize: 12, ...Typography.default('semiBold'),
+                            color: tone === 'low' ? color : theme.colors.text,
                         }}>{value}</Text>}
                     </View>
                 );

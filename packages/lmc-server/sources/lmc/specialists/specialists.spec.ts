@@ -24,6 +24,7 @@ describe('Digital Specialists (v2.10.160)', () => {
 
     const TOKENS: Record<string, { userId: string; kind: 'web' | 'device' | 'session'; extras?: unknown }> = {
         'admin-web': { userId: 'acct_admin', kind: 'web' },
+        'admin-device': { userId: 'acct_admin', kind: 'device' },
         'coadmin-web': { userId: 'acct_coadmin', kind: 'web' },
         'owner-web': { userId: 'acct_owner', kind: 'web' },
         'approver-web': { userId: 'acct_approver', kind: 'web' },
@@ -704,5 +705,237 @@ describe('Digital Specialists (v2.10.160)', () => {
         });
         expect(opsImg.statusCode).toBe(404);
         delete process.env.LMC_BRIEFINGS_ASSETS_DIR;
+    });
+
+    it('records external script runs with idempotency, enforces admin non-session auth, and exposes externalScheduleLabel', async () => {
+        const created = await createSampleSpecialist({
+            name: '巡检专员',
+            triggers: {
+                manualEnabled: true,
+                schedule: null,
+                webhook: null,
+                externalScheduleLabel: '每5分钟自动巡检',
+            },
+        });
+        expect(created.statusCode).toBe(201);
+        const specId = created.json().specialist.id;
+        expect(created.json().specialist.triggers.externalScheduleLabel).toBe('每5分钟自动巡检');
+
+        // Non-admin and session tokens are rejected
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer eng-web' },
+            payload: { title: 'Test', summary: 'Should fail' },
+        })).statusCode).toBe(403);
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer spec-session-1' },
+            payload: { title: 'Test', summary: 'Session forbidden' },
+        })).statusCode).toBe(403);
+
+        // Admin device/web token succeeds and deduplicates by idempotencyKey
+        const first = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-device' },
+            payload: {
+                status: 'completed',
+                triggerKind: 'schedule',
+                triggeredByName: '定时巡检脚本',
+                title: '考勤审批预审 · 11:00 巡检',
+                summary: '本次巡检 4 条待审单，1 条发现异常已私聊提醒',
+                idempotencyKey: 'oa-20261229-11',
+            },
+        });
+        expect(first.statusCode).toBe(201);
+        expect(first.json().deduplicated).toBe(false);
+        expect(first.json().run.externalKey).toBeUndefined();
+
+        const dup = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-web' },
+            payload: {
+                title: '考勤审批预审 · 11:00 巡检',
+                summary: '重复上报',
+                idempotencyKey: 'oa-20261229-11',
+            },
+        });
+        expect(dup.statusCode).toBe(200);
+        expect(dup.json().deduplicated).toBe(true);
+        expect(dup.json().run.id).toBe(first.json().run.id);
+
+        // Ledger & Reading Room reflect the recorded run and scheduled badge
+        const runsRes = await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/specialists/runs?specialistId=${specId}`,
+            headers: { authorization: 'Bearer eng-web' },
+        });
+        expect(runsRes.statusCode).toBe(200);
+        expect(runsRes.json().runs).toHaveLength(1);
+        const rr = specialistStore.listLiveReadingRoomSpecialists(nowMs);
+        expect(rr.find((s) => s.id === specId)).toMatchObject({
+            status: 'scheduled',
+            runs7d: 1,
+            completed7d: 1,
+            triggers: { manual: true, schedule: true, webhook: false },
+        });
+    });
+
+    it('preserves internal cron cursor, rejects out-of-retention backfills, and keeps idempotency keys across 300-run rotation', async () => {
+        const created = await createSampleSpecialist({
+            name: '定时混合专员',
+            triggers: {
+                manualEnabled: true,
+                schedule: {
+                    enabled: true,
+                    cronExpression: '0 9 * * *',
+                    timezone: 'Asia/Shanghai',
+                    prompt: '每日固定巡检',
+                },
+                webhook: null,
+                externalScheduleLabel: '每小时外部上报',
+            },
+        });
+        expect(created.statusCode).toBe(201);
+        const specId = created.json().specialist.id as string;
+
+        // P2-4 regression: recordExternalRun MUST NOT mutate internal cron schedule.lastRunAt
+        const ext = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-device' },
+            payload: {
+                triggerKind: 'schedule',
+                title: '外部定时脚本 #0',
+                summary: 'ok',
+                idempotencyKey: 'rot-key-0',
+                startedAt: nowMs - 2_000_000,
+                completedAt: nowMs - 1_999_000,
+            },
+        });
+        expect(ext.statusCode).toBe(201);
+        expect(specialistStore.getSpecialist(specId)?.triggers.schedule?.lastRunAt).toBeNull();
+
+        // Fill 300 newer runs so 'rot-key-0' rotates out of the 300-run ledger window
+        for (let i = 1; i <= 300; i++) {
+            specialistStore.recordExternalRun(
+                specId,
+                {
+                    status: 'completed',
+                    triggerKind: 'schedule',
+                    triggeredByName: '脚本',
+                    title: `运行 #${i}`,
+                    summary: 'ok',
+                    deliverables: [],
+                    idempotencyKey: `rot-key-${i}`,
+                    startedAt: nowMs - 1_000_000 + i * 1_000,
+                    completedAt: nowMs - 1_000_000 + i * 1_000 + 500,
+                },
+                nowMs,
+            );
+        }
+
+        // P2-5 regression #1: re-submitting rotated key 'rot-key-0' returns 409 instead of creating a duplicate
+        const rotatedReplay = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-device' },
+            payload: {
+                title: '重放旧键',
+                summary: 'dup',
+                idempotencyKey: 'rot-key-0',
+            },
+        });
+        expect(rotatedReplay.statusCode).toBe(409);
+        expect(rotatedReplay.json().code).toBe('external_run_already_recorded');
+
+        // P2-5 regression #2: brand-new historical backfill older than the 300-run retention window returns 409
+        const ancientBackfill = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-device' },
+            payload: {
+                title: '过老补录',
+                summary: 'too old',
+                idempotencyKey: 'brand-new-ancient-key',
+                startedAt: nowMs - 5_000_000,
+                completedAt: nowMs - 4_999_000,
+            },
+        });
+        expect(ancientBackfill.statusCode).toBe(409);
+        expect(ancientBackfill.json().code).toBe('external_run_outside_retention');
+
+        // P2-02 regression: >30-day backfill is explicitly rejected with 409 (never rewritten to nowMs),
+        // future timestamps or inverted startedAt > completedAt return 400, and unknown fields return 400 (.strict)
+        const over30d = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-device' },
+            payload: {
+                title: '31天前补录',
+                summary: 'expired',
+                startedAt: nowMs - 31 * 86_400_000,
+                completedAt: nowMs - 31 * 86_400_000 + 1_000,
+            },
+        });
+        expect(over30d.statusCode).toBe(409);
+        expect(over30d.json().code).toBe('external_run_outside_retention');
+
+        const futureTime = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-device' },
+            payload: {
+                title: '未来时间',
+                summary: 'future',
+                completedAt: nowMs + 60_000,
+            },
+        });
+        expect(futureTime.statusCode).toBe(400);
+
+        const invertedTime = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-device' },
+            payload: {
+                title: '倒置时间',
+                summary: 'inverted',
+                startedAt: nowMs - 1_000,
+                completedAt: nowMs - 5_000,
+            },
+        });
+        expect(invertedTime.statusCode).toBe(400);
+
+        const unknownField = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-device' },
+            payload: {
+                title: '带未知字段',
+                summary: 'strict check',
+                unexpectedField: true,
+            },
+        });
+        expect(unknownField.statusCode).toBe(400);
+
+        const unknownDeliverableField = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/admin/${specId}/record-run`,
+            headers: { authorization: 'Bearer admin-device' },
+            payload: {
+                title: '成果未知字段',
+                summary: 'strict deliverable check',
+                deliverables: [{ label: '报告', url: 'https://example.com/r1', kind: 'link', extraJunk: 1 }],
+            },
+        });
+        expect(unknownDeliverableField.statusCode).toBe(400);
+
+        // Deleting specialist prunes its externalRunKeys entries on disk
+        expect(specialistStore.deleteSpecialist(specId, nowMs).deleted).toBe(true);
+        const onDisk = JSON.parse(readFileSync(join(tempDir, 'lmc-specialists.json'), 'utf8'));
+        expect(Object.keys(onDisk.externalRunKeys ?? {}).some((k) => k.startsWith(`${specId}:`))).toBe(false);
     });
 });

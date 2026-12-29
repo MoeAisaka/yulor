@@ -104,7 +104,7 @@ export const SpecialistDeliverableSchema = z.object({
     }),
     kind: z.enum(SPECIALIST_DELIVERABLE_KINDS).default('link'),
     resourceId: z.string().trim().max(80).optional(),
-});
+}).strict();
 
 export type SpecialistDeliverable = z.infer<typeof SpecialistDeliverableSchema>;
 
@@ -163,6 +163,8 @@ export interface DigitalSpecialist {
         manualEnabled: boolean;
         schedule: SpecialistScheduleConfig | null;
         webhook: SpecialistWebhookConfig | null;
+        /** Optional display label when an external host cron/script executes this specialist's routine and reports runs into the ledger. */
+        externalScheduleLabel?: string | null;
     };
     delivery: SpecialistDeliveryConfig;
     createdAt: number;
@@ -211,6 +213,8 @@ export interface SpecialistRun {
     deliverables: SpecialistDeliverable[];
     pendingApproval: SpecialistApprovalRecord | null;
     approvalHistory: SpecialistApprovalRecord[];
+    /** Internal idempotency key for external script run ingestion (stripped from client views). */
+    externalKey?: string | null;
     createdAt: number;
     updatedAt: number;
     completedAt: number | null;
@@ -277,6 +281,7 @@ export interface ClientDigitalSpecialist {
         manualEnabled: boolean;
         schedule: ClientSpecialistSchedule | null;
         webhook: ClientSpecialistWebhook | null;
+        externalScheduleLabel?: string | null;
     };
     delivery: SpecialistDeliveryConfig;
     stats: SpecialistStats;
@@ -383,6 +388,7 @@ export const SpecialistCreateInputSchema = z.object({
         manualEnabled: z.boolean().default(true),
         schedule: SpecialistScheduleInputSchema.nullable().optional(),
         webhook: SpecialistWebhookInputSchema.nullable().optional(),
+        externalScheduleLabel: z.string().trim().max(48).nullable().optional(),
     }).default({ manualEnabled: true }),
     delivery: z.object({
         showInReadingRoom: z.boolean().default(true),
@@ -406,6 +412,7 @@ export const SpecialistUpdateInputSchema = z.object({
         manualEnabled: z.boolean().optional(),
         schedule: SpecialistScheduleInputSchema.nullable().optional(),
         webhook: SpecialistWebhookInputSchema.nullable().optional(),
+        externalScheduleLabel: z.string().trim().max(48).nullable().optional(),
     }).optional(),
     delivery: z.object({
         showInReadingRoom: z.boolean().optional(),
@@ -436,3 +443,17 @@ export const SpecialistDecisionInputSchema = z.object({
     decision: z.enum(['approve', 'reject']),
     note: z.string().trim().max(600).optional(),
 });
+
+export const SpecialistExternalRunInputSchema = z.object({
+    status: z.enum(['completed', 'failed']).default('completed'),
+    triggerKind: z.enum(SPECIALIST_TRIGGER_KINDS).default('schedule'),
+    triggeredByName: z.string().trim().min(1).max(60).default('定时巡检脚本'),
+    title: z.string().trim().min(2).max(120),
+    summary: z.string().trim().min(1).max(1600),
+    error: z.string().trim().max(500).optional(),
+    contextSummary: z.string().trim().max(600).optional(),
+    deliverables: z.array(SpecialistDeliverableSchema).max(MAX_DELIVERABLES_PER_RUN).optional(),
+    startedAt: z.number().int().positive().optional(),
+    completedAt: z.number().int().positive().optional(),
+    idempotencyKey: z.string().trim().min(4).max(120).optional(),
+}).strict();

@@ -52,8 +52,13 @@ import { briefingStore, type ExecutiveTopologySummary } from './briefings/store'
 import {
     checkExecutiveCoreResourcesAndAlert,
     hydrateExecutiveHomeConfig,
+    startExecutiveStabilitySampler,
+    type LiveGatewayHealthSample,
     type LiveMachineTelemetrySample,
+    type LiveNodeThroughputSample,
 } from './briefings/executiveHomeRuntime';
+import { collectControlPlaneServerHealth } from './access/serverHealth';
+import { getFleetLiveConcurrencySnapshot, queryFleetTrafficRange } from './access/userTelemetry';
 import {
     buildMemberUsageSummary,
     type UsageHighlightCandidate,
@@ -1907,10 +1912,15 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         hydrateExecutiveHome: async (config) => {
             const now = Date.now();
             const sevenDaysMs = 7 * 86_400_000;
-            const [nodes, teamMembers, recentLocalEvents] = await Promise.all([
-                loadClusterNodes().catch(() => []),
+            const oneHourAgo = now - 3600_000;
+            const oneDayAgo = now - 86_400_000;
+            const [nodes, teamMembers, recentLocalEvents, gatewayHealthRaw] = await Promise.all([
+                loadClusterNodes({ reconcileStale: false }).catch(() => []),
                 listTeamBoardMembers().catch(() => []),
                 leaderboardUsageLoader.loadWindow({ sinceMs: now - sevenDaysMs, untilMs: now }).catch(() => []),
+                collectControlPlaneServerHealth({
+                    pingDatabase: async () => { await db.$queryRaw`SELECT 1`; },
+                }).catch(() => null),
             ]);
             const samples: LiveMachineTelemetrySample[] = nodes.map((node) => {
                 const ramPct = node.memory && node.memory.totalBytes > 0
@@ -1925,23 +1935,172 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     checkedAt: now,
                 };
             });
+            const gatewayHealth: LiveGatewayHealthSample | null = gatewayHealthRaw
+                ? {
+                    cpuPercent: Math.min(100, gatewayHealthRaw.cpu.loadPct),
+                    ramPercent: Math.max(0, Math.min(100, Math.round(100 - gatewayHealthRaw.memory.availablePct))),
+                    ok: gatewayHealthRaw.database.ok && gatewayHealthRaw.status !== 'tight',
+                    checkedAt: gatewayHealthRaw.capturedAt,
+                }
+                : null;
+
+            const extEvents = externalUsageStore.listEvents({ sinceMs: now - sevenDaysMs, untilMs: now });
+            const allEvents = extEvents.length > 0 ? [...recentLocalEvents, ...extEvents] : recentLocalEvents;
+            let tokens1h = 0;
+            let tokens24h = 0;
+            let requests1h = 0;
+            let requests24h = 0;
+            const sevenDaysAgo = now - sevenDaysMs;
+            const tokens24hByAccount = new Map<string, number>();
+            const tokens7dByAccount = new Map<string, number>();
+            for (const ev of allEvents) {
+                const evTok = typeof ev.tokens === 'number' && Number.isFinite(ev.tokens) && ev.tokens > 0 ? ev.tokens : 0;
+                const evReq = typeof ev.requests === 'number' && Number.isFinite(ev.requests) && ev.requests > 0 ? ev.requests : 1;
+                const endMs = ev.endTimestampMs && ev.endTimestampMs > ev.timestampMs ? ev.endTimestampMs : ev.timestampMs;
+                if (endMs <= ev.timestampMs) {
+                    if (evTok > 0 && ev.timestampMs >= sevenDaysAgo && ev.timestampMs <= now) {
+                        tokens7dByAccount.set(ev.accountId, (tokens7dByAccount.get(ev.accountId) ?? 0) + evTok);
+                    }
+                    if (ev.timestampMs >= oneDayAgo && ev.timestampMs <= now) {
+                        tokens24h += evTok;
+                        requests24h += evReq;
+                        if (evTok > 0) {
+                            tokens24hByAccount.set(ev.accountId, (tokens24hByAccount.get(ev.accountId) ?? 0) + evTok);
+                        }
+                    }
+                    if (ev.timestampMs >= oneHourAgo && ev.timestampMs <= now) {
+                        tokens1h += evTok;
+                        requests1h += evReq;
+                    }
+                } else {
+                    const span = endMs - ev.timestampMs;
+                    const ov7d = Math.max(0, Math.min(endMs, now) - Math.max(ev.timestampMs, sevenDaysAgo));
+                    if (ov7d > 0 && evTok > 0) {
+                        const part7d = Math.round(evTok * (ov7d / span));
+                        if (part7d > 0) {
+                            tokens7dByAccount.set(ev.accountId, (tokens7dByAccount.get(ev.accountId) ?? 0) + part7d);
+                        }
+                    }
+                    const ov24 = Math.max(0, Math.min(endMs, now) - Math.max(ev.timestampMs, oneDayAgo));
+                    if (ov24 > 0) {
+                        const ratio = ov24 / span;
+                        const part24 = Math.round(evTok * ratio);
+                        tokens24h += part24;
+                        requests24h += Math.max(1, Math.round(evReq * ratio));
+                        if (part24 > 0) {
+                            tokens24hByAccount.set(ev.accountId, (tokens24hByAccount.get(ev.accountId) ?? 0) + part24);
+                        }
+                    }
+                    const ov1 = Math.max(0, Math.min(endMs, now) - Math.max(ev.timestampMs, oneHourAgo));
+                    if (ov1 > 0) {
+                        const ratio = ov1 / span;
+                        tokens1h += Math.round(evTok * ratio);
+                        requests1h += Math.max(1, Math.round(evReq * ratio));
+                    }
+                }
+            }
+
+            const fleetConcurrency = getFleetLiveConcurrencySnapshot(now);
+            const thinkingByMachine = new Map<string, number>();
+            if (fleetConcurrency.thinkingSessionIds.length > 0) {
+                const boundRuns = await db.lmcDeviceRun.findMany({
+                    where: {
+                        sessionId: { in: fleetConcurrency.thinkingSessionIds },
+                        state: { in: ['pending', 'claimed', 'active'] },
+                    },
+                    select: { sessionId: true, machineId: true },
+                }).catch(() => [] as Array<{ sessionId: string | null; machineId: string }>);
+                const seenThinking = new Set<string>();
+                for (const run of boundRuns) {
+                    if (!run.sessionId || !run.machineId) continue;
+                    const key = `${run.machineId}:${run.sessionId}`;
+                    if (seenThinking.has(key)) continue;
+                    seenThinking.add(key);
+                    thinkingByMachine.set(run.machineId, (thinkingByMachine.get(run.machineId) ?? 0) + 1);
+                }
+            }
+
+            const traffic1h = queryFleetTrafficRange(oneHourAgo, now, now);
+            const traffic24h = queryFleetTrafficRange(oneDayAgo, now, now);
+
+            let maxConcurrencySum = 0;
+            let clusterActiveSessionsSum = 0;
+            const nodeMetricsByMachineId: Record<string, LiveNodeThroughputSample> = {};
+            for (const node of nodes) {
+                const cap = typeof node.concurrencyLimits?.machineTotalLimit === 'number' && node.concurrencyLimits.machineTotalLimit > 0
+                    ? node.concurrencyLimits.machineTotalLimit
+                    : null;
+                if (node.active && cap !== null) {
+                    maxConcurrencySum += cap;
+                }
+                const liveMachineRun = Math.max(
+                    thinkingByMachine.get(node.machineId) ?? 0,
+                    fleetConcurrency.byMachine[node.machineId]?.running ?? 0,
+                );
+                const liveMachineActive = Math.max(
+                    node.activeRuns ?? 0,
+                    fleetConcurrency.byMachine[node.machineId]?.active ?? 0,
+                );
+                clusterActiveSessionsSum += liveMachineActive;
+                nodeMetricsByMachineId[node.machineId] = {
+                    activeConcurrency: liveMachineRun,
+                    activeSessions: liveMachineActive,
+                    maxConcurrency: cap,
+                    traffic1hBytes: traffic1h.byMachine[node.machineId]?.aiTotalBytes ?? 0,
+                    traffic24hBytes: traffic24h.byMachine[node.machineId]?.aiTotalBytes ?? 0,
+                };
+            }
+
+            const throughput = {
+                tokens1h: Math.round(tokens1h),
+                tokens24h: Math.round(tokens24h),
+                requests1h: Math.round(requests1h),
+                requests24h: Math.round(requests24h),
+                runningConcurrency: fleetConcurrency.runningConcurrency,
+                activeSessions: Math.max(fleetConcurrency.activeSessions, clusterActiveSessionsSum),
+                maxConcurrency: maxConcurrencySum > 0 ? maxConcurrencySum : null,
+                traffic1hBytes: traffic1h.totalBytes,
+                traffic24hBytes: traffic24h.totalBytes,
+                capturedAt: now,
+            };
+
             let liveTopologySummary: ExecutiveTopologySummary | null = null;
             if (teamMembers.length > 0) {
-                const extEvents = externalUsageStore.listEvents({ sinceMs: now - sevenDaysMs, untilMs: now });
                 const activeIds = new Set<string>();
-                for (const ev of recentLocalEvents) activeIds.add(ev.accountId);
-                for (const ev of extEvents) activeIds.add(ev.accountId);
-                const groupMap = new Map<string, { id: string; name: string; total: number; active: number }>();
+                for (const ev of allEvents) activeIds.add(ev.accountId);
+                const groupMap = new Map<string, {
+                    id: string;
+                    name: string;
+                    total: number;
+                    active: number;
+                    runningConcurrency: number;
+                    tokens24h: number;
+                    tokens7d: number;
+                }>();
                 for (const m of teamMembers) {
                     const gid = m.department?.topDeptId || 'other';
                     const gname = m.department?.topDeptName || '其他成员';
                     const prev = groupMap.get(gid);
                     const isAct = activeIds.has(m.id) ? 1 : 0;
+                    const acctRun = fleetConcurrency.byAccount[m.id]?.running ?? 0;
+                    const acctTok24 = Math.round(tokens24hByAccount.get(m.id) ?? 0);
+                    const acctTok7d = Math.round(tokens7dByAccount.get(m.id) ?? 0);
                     if (prev) {
                         prev.total += 1;
                         prev.active += isAct;
+                        prev.runningConcurrency += acctRun;
+                        prev.tokens24h += acctTok24;
+                        prev.tokens7d += acctTok7d;
                     } else {
-                        groupMap.set(gid, { id: gid, name: gname, total: 1, active: isAct });
+                        groupMap.set(gid, {
+                            id: gid,
+                            name: gname,
+                            total: 1,
+                            active: isAct,
+                            runningConcurrency: acctRun,
+                            tokens24h: acctTok24,
+                            tokens7d: acctTok7d,
+                        });
                     }
                 }
                 const workstationGroups = [...groupMap.values()]
@@ -1952,9 +2111,20 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     activeMembers: teamMembers.filter((m) => activeIds.has(m.id)).length,
                     activeWindowLabel: '近 7 天活跃',
                     workstationGroups,
+                    throughput,
+                };
+            } else if (config.infraLedger?.servers?.length) {
+                liveTopologySummary = {
+                    totalMembers: 0,
+                    activeMembers: 0,
+                    workstationGroups: [],
+                    throughput,
                 };
             }
-            return hydrateExecutiveHomeConfig(config, samples, now, liveTopologySummary);
+            return hydrateExecutiveHomeConfig(config, samples, now, liveTopologySummary, {
+                gatewayHealth,
+                nodeMetricsByMachineId,
+            });
         },
         getMemberUsageSummary: async (opts) => {
             const nowMs = Date.now();
@@ -2225,6 +2395,40 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             });
         },
     });
+    if (process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test') {
+        const executiveStabilitySampler = startExecutiveStabilitySampler({
+            getConfig: () => briefingStore.getExecutiveHome(),
+            loadLiveMachines: async () => {
+                const now = Date.now();
+                const nodes = await loadClusterNodes({ reconcileStale: false }).catch(() => []);
+                return nodes.map((node) => ({
+                    machineId: node.machineId,
+                    active: node.active === true,
+                    cpuPercent: typeof node.cpu?.usagePct === 'number' ? node.cpu.usagePct : null,
+                    ramPercent: node.memory && node.memory.totalBytes > 0
+                        ? ((node.memory.totalBytes - node.memory.availableBytes) / node.memory.totalBytes) * 100
+                        : null,
+                    diskPercent: null,
+                    checkedAt: now,
+                }));
+            },
+            loadGatewayHealth: async () => {
+                const health = await collectControlPlaneServerHealth({
+                    pingDatabase: async () => { await db.$queryRaw`SELECT 1`; },
+                }).catch(() => null);
+                if (!health) return null;
+                return {
+                    cpuPercent: Math.min(100, health.cpu.loadPct),
+                    ramPercent: Math.max(0, Math.min(100, Math.round(100 - health.memory.availablePct))),
+                    ok: health.database.ok && health.status !== 'tight',
+                    checkedAt: health.capturedAt,
+                };
+            },
+        });
+        app.addHook('onClose', async () => {
+            await executiveStabilitySampler.stop();
+        });
+    }
     const callMachineHostNetworkRpc = async (
         actorUserId: string,
         machineId: string,

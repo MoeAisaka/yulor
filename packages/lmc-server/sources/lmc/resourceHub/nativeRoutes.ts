@@ -96,6 +96,10 @@ const ReorderPinsBodySchema = z.object({
     resourceIds: z.array(z.string().regex(NATIVE_ID_RE)).max(24),
 }).strict();
 
+const ReorderTopicsBodySchema = z.object({
+    topicIds: z.array(z.string().regex(NATIVE_ID_RE)).max(200),
+}).strict();
+
 const CreateTopicBodySchema = z.object({
     name: z.string().trim().min(1).max(80),
     note: z.string().trim().max(400).optional(),
@@ -1491,6 +1495,21 @@ export function registerNativeResourceHubRoutes(
     });
 
     // 14. Topics (lightweight timelines)
+    app.put('/v1/lmc/resource-hub/topics/order', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const parsed = ReorderTopicsBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_topic_order', message: '专题排序参数无效' });
+        }
+        try {
+            const topicIds = store.setTopicOrder(parsed.data.topicIds, toViewerContext(actor));
+            return reply.send({ ok: true, topicIds });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
     app.post('/v1/lmc/resource-hub/topics', async (req, reply) => {
         const actor = await deps.authenticateNative(req, reply);
         if (!actor) return;

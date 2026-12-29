@@ -29,6 +29,7 @@ import {
     SpecialistCreateInputSchema,
     SpecialistDecisionInputSchema,
     SpecialistDispatchInputSchema,
+    SpecialistExternalRunInputSchema,
     SpecialistRunReportInputSchema,
     SpecialistUpdateInputSchema,
     type ClientDigitalSpecialist,
@@ -271,8 +272,9 @@ function toClientRun(
         || canApprove
         || run.triggeredByAccountId === actor.id
         || (actor.scopedSessionId !== null && run.sessionId === actor.scopedSessionId);
+    const { externalKey: _externalKey, ...publicRun } = run;
     return {
-        ...run,
+        ...publicRun,
         specialistAvatarUrl: specialist?.avatarFile
             ? `/v1/lmc/specialists/assets/${encodeURIComponent(specialist.avatarFile)}`
             : null,
@@ -665,6 +667,7 @@ export function registerSpecialistRoutes(
                             }
                             : null,
                         webhook: sanitizeWebhookView(spec, deps.origin, includePrivateConfig),
+                        ...(spec.triggers.externalScheduleLabel ? { externalScheduleLabel: spec.triggers.externalScheduleLabel } : {}),
                     },
                     delivery: { ...spec.delivery },
                     stats,
@@ -1008,6 +1011,7 @@ export function registerSpecialistRoutes(
                     manualEnabled: specialist.triggers.manualEnabled,
                     schedule: specialist.triggers.schedule ? { ...specialist.triggers.schedule } : null,
                     webhook: sanitizeWebhookView(specialist, deps.origin, true),
+                    ...(specialist.triggers.externalScheduleLabel ? { externalScheduleLabel: specialist.triggers.externalScheduleLabel } : {}),
                 },
                 stats: computeSpecialistStats([], specialist.id, now()),
                 canDispatch: specialist.enabled && specialist.triggers.manualEnabled,
@@ -1057,6 +1061,7 @@ export function registerSpecialistRoutes(
                     manualEnabled: specialist.triggers.manualEnabled,
                     schedule: specialist.triggers.schedule ? { ...specialist.triggers.schedule } : null,
                     webhook: sanitizeWebhookView(specialist, deps.origin, true),
+                    ...(specialist.triggers.externalScheduleLabel ? { externalScheduleLabel: specialist.triggers.externalScheduleLabel } : {}),
                 },
                 stats: computeSpecialistStats(snap.runs, specialist.id, now()),
                 canDispatch: specialist.enabled && specialist.triggers.manualEnabled,
@@ -1130,6 +1135,40 @@ export function registerSpecialistRoutes(
             return reply.code(dispatchedRun.status === 'failed' ? 502 : 201).send({
                 ok: dispatchedRun.status !== 'failed',
                 run: toClientRun(dispatchedRun, specialist, actor),
+            });
+        });
+
+        // 13. Admin / host-script external execution ledger ingestion (accepts admin web or device token; rejects AI session tokens)
+        scope.post<{ Params: { id: string } }>('/v1/lmc/specialists/admin/:id/record-run', { bodyLimit: 64 * 1024 }, async (req, reply) => {
+            const actor = await requireActor(req, { adminOnly: true });
+            if (actor.tokenKind === 'session') {
+                throw new AccessError(403, 'session_token_forbidden', '会话凭证不可直接写入外部运行台账');
+            }
+            if (!checkRate(`external-run:${actor.id}`, 120)) {
+                throw new AccessError(429, 'rate_limited', '外部巡检记录写入过于频繁，请稍后再试');
+            }
+            const id = String(req.params.id ?? '');
+            if (!SPECIALIST_ID_RE.test(id)) {
+                throw new AccessError(400, 'invalid_specialist_id', '专员 ID 格式无效');
+            }
+            const body = SpecialistExternalRunInputSchema.parse(req.body ?? {});
+            specialistStore.assertReadable();
+            const { specialist, run, deduplicated } = await withSpecialistLock(id, async () =>
+                specialistStore.recordExternalRun(id, body, now()),
+            );
+            if (!deduplicated) {
+                deps.notifyRealtime?.(collectNotifyAccounts(specialist, run));
+                await deps.onAudit?.(actor.id, 'specialist.external_run.record', {
+                    specialistId: specialist.id,
+                    runId: run.id,
+                    status: run.status,
+                    triggerKind: run.triggerKind,
+                });
+            }
+            return reply.code(deduplicated ? 200 : 201).send({
+                ok: true,
+                deduplicated,
+                run: toClientRun(run, specialist, actor),
             });
         });
     });

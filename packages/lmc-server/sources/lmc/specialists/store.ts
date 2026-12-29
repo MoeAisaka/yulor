@@ -37,6 +37,7 @@ import {
     type SpecialistCreateInputSchema,
     type SpecialistDeliverable,
     type SpecialistEffort,
+    type SpecialistExternalRunInputSchema,
     type SpecialistIcon,
     type SpecialistPermissionMode,
     type SpecialistRun,
@@ -63,7 +64,11 @@ interface StoredSpecialistsFile {
     updatedAt: number;
     specialists: DigitalSpecialist[];
     runs: SpecialistRun[];
+    /** Dedicated idempotency registry for external runs (`${specialistId}:${externalKey}` -> runId) surviving run list rotation. */
+    externalRunKeys?: Record<string, string>;
 }
+
+const MAX_EXTERNAL_RUN_KEYS = 2000;
 
 function storeFilePath(): string {
     if (process.env.LMC_SPECIALISTS_PATH) return process.env.LMC_SPECIALISTS_PATH;
@@ -77,6 +82,7 @@ function emptyFile(): StoredSpecialistsFile {
         updatedAt: 0,
         specialists: [],
         runs: [],
+        externalRunKeys: {},
     };
 }
 
@@ -160,6 +166,7 @@ function cloneSpecialist(s: DigitalSpecialist): DigitalSpecialist {
             manualEnabled: s.triggers.manualEnabled,
             schedule: s.triggers.schedule ? { ...s.triggers.schedule } : null,
             webhook: s.triggers.webhook ? { ...s.triggers.webhook } : null,
+            ...(s.triggers.externalScheduleLabel ? { externalScheduleLabel: s.triggers.externalScheduleLabel } : {}),
         },
         delivery: { ...s.delivery },
     };
@@ -305,6 +312,9 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
             manualEnabled: trigObj.manualEnabled !== false,
             schedule,
             webhook,
+            ...(typeof trigObj.externalScheduleLabel === 'string' && scrubSpecialistText(trigObj.externalScheduleLabel, 48, false)
+                ? { externalScheduleLabel: scrubSpecialistText(trigObj.externalScheduleLabel, 48, false) }
+                : {}),
         },
         delivery: {
             showInReadingRoom: deliveryObj.showInReadingRoom !== false,
@@ -373,6 +383,9 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
         deliverables: sanitizeDeliverables(obj.deliverables),
         pendingApproval: sanitizeApproval(obj.pendingApproval),
         approvalHistory,
+        ...(typeof obj.externalKey === 'string' && obj.externalKey.trim()
+            ? { externalKey: obj.externalKey.trim().slice(0, 120) }
+            : {}),
         createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? Math.floor(obj.createdAt) : Date.now(),
         updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? Math.floor(obj.updatedAt) : Date.now(),
         completedAt: typeof obj.completedAt === 'number' && Number.isFinite(obj.completedAt) ? Math.floor(obj.completedAt) : null,
@@ -434,11 +447,23 @@ function readFileState(strict: boolean): StoredSpecialistsFile {
             runs.push(clean);
         }
         runs.sort((a, b) => b.createdAt - a.createdAt);
+        const externalRunKeys: Record<string, string> = {};
+        if (parsed.externalRunKeys && typeof parsed.externalRunKeys === 'object' && !Array.isArray(parsed.externalRunKeys)) {
+            let kCount = 0;
+            for (const [k, v] of Object.entries(parsed.externalRunKeys as Record<string, unknown>)) {
+                if (typeof k === 'string' && k.length > 0 && k.length <= 200 && typeof v === 'string' && SPECIALIST_RUN_ID_RE.test(v)) {
+                    externalRunKeys[k] = v;
+                    kCount += 1;
+                    if (kCount >= MAX_EXTERNAL_RUN_KEYS) break;
+                }
+            }
+        }
         const data: StoredSpecialistsFile = {
             version: 1,
             updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
             specialists,
             runs,
+            ...(Object.keys(externalRunKeys).length > 0 ? { externalRunKeys } : {}),
         };
         cached = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, data, hadMalformed };
         return data;
@@ -474,6 +499,9 @@ function cloneFileState(src: StoredSpecialistsFile): StoredSpecialistsFile {
         updatedAt: src.updatedAt,
         specialists: src.specialists.map(cloneSpecialist),
         runs: src.runs.map(cloneRun),
+        ...(src.externalRunKeys && Object.keys(src.externalRunKeys).length > 0
+            ? { externalRunKeys: { ...src.externalRunKeys } }
+            : {}),
     };
 }
 
@@ -722,6 +750,9 @@ export const specialistStore = {
                 manualEnabled: input.triggers.manualEnabled,
                 schedule,
                 webhook,
+                ...(input.triggers.externalScheduleLabel && scrubSpecialistText(input.triggers.externalScheduleLabel, 48, false)
+                    ? { externalScheduleLabel: scrubSpecialistText(input.triggers.externalScheduleLabel, 48, false) }
+                    : {}),
             },
             delivery: {
                 showInReadingRoom: input.delivery.showInReadingRoom,
@@ -848,6 +879,13 @@ export const specialistStore = {
                 manualEnabled: patch.triggers?.manualEnabled ?? cur.triggers.manualEnabled,
                 schedule: nextSchedule,
                 webhook: nextWebhook,
+                ...(() => {
+                    const rawExt = patch.triggers?.externalScheduleLabel !== undefined
+                        ? patch.triggers.externalScheduleLabel
+                        : cur.triggers.externalScheduleLabel;
+                    const cleanExt = rawExt ? scrubSpecialistText(rawExt, 48, false) : '';
+                    return cleanExt ? { externalScheduleLabel: cleanExt } : {};
+                })(),
             },
             delivery: {
                 showInReadingRoom: patch.delivery?.showInReadingRoom ?? cur.delivery.showInReadingRoom,
@@ -876,6 +914,12 @@ export const specialistStore = {
                 r.updatedAt = nowMs;
                 r.completedAt = nowMs;
                 cancelledRuns.push(cloneRun(r));
+            }
+        }
+        if (state.externalRunKeys) {
+            const prefix = `${id}:`;
+            for (const key of Object.keys(state.externalRunKeys)) {
+                if (key.startsWith(prefix)) delete state.externalRunKeys[key];
             }
         }
         state.updatedAt = nowMs;
@@ -1060,6 +1104,106 @@ export const specialistStore = {
         state.updatedAt = nowMs;
         writeFileState(state);
         return { specialist: cloneSpecialist(spec), run: cloneRun(run) };
+    },
+
+    recordExternalRun(
+        specialistId: string,
+        input: z.infer<typeof SpecialistExternalRunInputSchema>,
+        nowMs = Date.now(),
+    ): { specialist: DigitalSpecialist; run: SpecialistRun; deduplicated: boolean } {
+        const state = cloneFileState(readFileState(true));
+        const spec = state.specialists.find((s) => s.id === specialistId);
+        if (!spec) {
+            throw new AccessError(404, 'specialist_not_found', '找不到该数字专员');
+        }
+        const idempotencyKey = input.idempotencyKey?.trim().slice(0, 120) || null;
+        const compositeKey = idempotencyKey ? `${spec.id}:${idempotencyKey}` : null;
+        if (idempotencyKey) {
+            const existing = state.runs.find((r) => r.specialistId === spec.id && r.externalKey === idempotencyKey);
+            if (existing) {
+                return { specialist: cloneSpecialist(spec), run: cloneRun(existing), deduplicated: true };
+            }
+            const recordedRunId = compositeKey ? state.externalRunKeys?.[compositeKey] : undefined;
+            if (recordedRunId) {
+                const byRecordedId = state.runs.find((r) => r.id === recordedRunId);
+                if (byRecordedId) {
+                    return { specialist: cloneSpecialist(spec), run: cloneRun(byRecordedId), deduplicated: true };
+                }
+                throw new AccessError(409, 'external_run_already_recorded', '该外部运行幂等键已登记并已自然轮转出近 300 条台账窗口');
+            }
+        }
+        const minTs = nowMs - 30 * 86_400_000;
+        const maxTs = nowMs;
+        if (input.completedAt !== undefined) {
+            if (input.completedAt < minTs) {
+                throw new AccessError(409, 'external_run_outside_retention', '该外部运行完成时间早于 30 天保留窗口，无法写入');
+            }
+            if (input.completedAt > maxTs) {
+                throw new AccessError(400, 'invalid_external_run_time', '外部运行完成时间不可超过当前时间');
+            }
+        }
+        const completedAt = input.completedAt !== undefined ? Math.floor(input.completedAt) : nowMs;
+        if (input.startedAt !== undefined) {
+            if (input.startedAt < minTs) {
+                throw new AccessError(409, 'external_run_outside_retention', '该外部运行开始时间早于 30 天保留窗口，无法写入');
+            }
+            if (input.startedAt > maxTs || input.startedAt > completedAt) {
+                throw new AccessError(400, 'invalid_external_run_time', '外部运行开始时间无效或晚于完成时间');
+            }
+        }
+        const rawStart = input.startedAt !== undefined ? Math.floor(input.startedAt) : completedAt;
+        const status = input.status === 'failed' ? 'failed' : 'completed';
+        const summary = scrubSpecialistText(input.summary, 1600, true);
+        const errorText = status === 'failed'
+            ? (scrubSpecialistText(input.error || input.summary, 500, true) || '外部巡检脚本执行失败')
+            : null;
+        const run: SpecialistRun = {
+            id: `sr_${randomBytes(8).toString('hex')}`,
+            specialistId: spec.id,
+            specialistName: spec.name,
+            specialistRole: spec.role,
+            specialistIcon: spec.icon,
+            triggerKind: input.triggerKind,
+            triggeredByAccountId: null,
+            triggeredByName: scrubSpecialistText(input.triggeredByName, 60, false) || '定时巡检脚本',
+            inputTitle: scrubSpecialistText(input.title, 120, false) || `${spec.name} · 自动巡检`,
+            inputPrompt: '',
+            contextSummary: input.contextSummary ? scrubSpecialistText(input.contextSummary, 600, true) : null,
+            status,
+            machineId: spec.execution.machineId,
+            sessionId: null,
+            progressNote: null,
+            summary: summary || null,
+            error: errorText,
+            deliverables: sanitizeDeliverables(input.deliverables),
+            pendingApproval: null,
+            approvalHistory: [],
+            ...(idempotencyKey ? { externalKey: idempotencyKey } : {}),
+            createdAt: rawStart,
+            updatedAt: completedAt,
+            completedAt,
+        };
+        // Note: intentionally do NOT advance `spec.triggers.schedule.lastRunAt`, which is strictly
+        // the internal cron scheduler's dedup cursor (`cron.ts`); stats compute `lastRunAt` from `runs`.
+        const nextRuns = [...state.runs, run].sort((a, b) => b.createdAt - a.createdAt);
+        const trimmed = trimRunsTerminalFirst(nextRuns);
+        if (!trimmed.some((r) => r.id === run.id)) {
+            throw new AccessError(409, 'external_run_outside_retention', '该历史补录时间早于当前台账保留窗口，无法写入');
+        }
+        state.runs = trimmed;
+        if (compositeKey) {
+            const keysMap = { ...(state.externalRunKeys ?? {}), [compositeKey]: run.id };
+            const allKeys = Object.keys(keysMap);
+            if (allKeys.length > MAX_EXTERNAL_RUN_KEYS) {
+                for (const oldKey of allKeys.slice(0, allKeys.length - MAX_EXTERNAL_RUN_KEYS)) {
+                    delete keysMap[oldKey];
+                }
+            }
+            state.externalRunKeys = keysMap;
+        }
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return { specialist: cloneSpecialist(spec), run: cloneRun(run), deduplicated: false };
     },
 
     markRunDispatched(runId: string, sessionId: string, nowMs = Date.now()): SpecialistRun | null {
@@ -1278,11 +1422,12 @@ export const specialistStore = {
             const specRuns = data.runs.filter((r) => r.specialistId === spec.id);
             const latestCompleted = specRuns.find((r) => r.status === 'completed' && r.summary);
             const latestDeliverable = specRuns.find((r) => r.deliverables.length > 0)?.deliverables[0] ?? null;
+            const hasAutoSchedule = spec.triggers.schedule?.enabled === true || Boolean(spec.triggers.externalScheduleLabel);
             const status: LiveReadingRoomSpecialist['status'] = stats.pendingApprovals > 0
                 ? 'needs_approval'
                 : stats.activeRuns > 0
                     ? 'active'
-                    : spec.triggers.schedule?.enabled || spec.triggers.webhook?.enabled
+                    : hasAutoSchedule || spec.triggers.webhook?.enabled
                         ? 'scheduled'
                         : 'standby';
             return {
@@ -1300,7 +1445,7 @@ export const specialistStore = {
                 pendingApprovals: stats.pendingApprovals,
                 triggers: {
                     manual: spec.triggers.manualEnabled,
-                    schedule: spec.triggers.schedule?.enabled === true,
+                    schedule: hasAutoSchedule,
                     webhook: spec.triggers.webhook?.enabled === true,
                 },
                 lastRunAt: stats.lastRunAt,

@@ -38,15 +38,24 @@ import { HubWeeklyDigestModal } from './HubWeeklyDigestModal';
 import { HubWhen } from './HubWhen';
 import { HUB_PLINTH, modelArt } from './hubWhiteModels';
 
-type HubView = 'overview' | 'list' | 'wall' | 'topics';
-const VIEWS: readonly HubView[] = ['overview', 'list', 'wall', 'topics'];
-/** Kept while the app is open, so coming back finds the page as it was left. */
-let lastView: HubView = 'list';
+type HubView = 'favorites' | 'overview' | 'list' | 'wall' | 'topics';
+const VIEWS: readonly HubView[] = ['favorites', 'overview', 'list', 'wall', 'topics'];
+/** Kept per account while the app is open, so coming back finds the page as it was left without bleeding across sign-ins. */
+let lastViewState: { accountId: string | null; view: HubView } | null = null;
 let lastStage = true;
 const PAGE_WIDTH = 1440;
 const STAGE_WIDTH = 416;
 /** Entries drawn at first; the rest come with a press or with the arrows. */
 const FIRST = 120;
+
+function readSavedView(accountId: string | null): HubView | null {
+    return lastViewState && lastViewState.accountId === accountId ? lastViewState.view : null;
+}
+
+export function resetHubLibraryViewMemoryForTests(): void {
+    lastViewState = null;
+    lastStage = true;
+}
 
 export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const c = useHubPalette();
@@ -55,7 +64,8 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const focused = useIsFocused();
     const { width, desktop } = useDesktopPane();
     const { library, error } = useNativeHubStore();
-    const [view, setViewNow] = React.useState<HubView>(lastView);
+    const initialHasFavorites = Boolean(library?.resources.some((item) => !item.archived && item.favorite));
+    const [view, setViewNow] = React.useState<HubView>(() => readSavedView(account.accountId) ?? (initialHasFavorites ? 'favorites' : 'list'));
     const viewMotion = usePaneMotion(view, VIEWS);
     const [stageOpen, setStageNow] = React.useState(lastStage);
     const [wanted, setFilter] = React.useState<HubFilter>(EVERYTHING);
@@ -91,12 +101,12 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
         if (wantId && !found) return;
         handledDeepLinkRef.current = key;
         if (wantPending && pendingHubCount(library, account.accountId) > 0) {
-            lastView = 'list';
+            lastViewState = { accountId: account.accountId, view: 'list' };
             setViewNow('list');
             setFilter({ ...EVERYTHING, pending: true });
         }
         if (found) {
-            lastView = 'list';
+            lastViewState = { accountId: account.accountId, view: 'list' };
             setViewNow('list');
             setChosen(found.id);
             if (isWeb && desktop && width >= 1000) {
@@ -120,13 +130,47 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
         const timer = setInterval(() => void loadHubLibrary(true), 10_000);
         return () => clearInterval(timer);
     }, [error]);
-    const setView = (next: HubView) => { lastView = next; setViewNow(next); };
+    const setView = (next: HubView) => { lastViewState = { accountId: account.accountId, view: next }; setViewNow(next); };
     const setStage = (open: boolean) => { lastStage = open; setStageNow(open); };
 
     const resources = library?.resources ?? [];
+    const favoriteCount = React.useMemo(
+        () => resources.filter((item) => !item.archived && item.favorite).length,
+        [resources],
+    );
+    const hasFavorites = favoriteCount > 0;
+    const defaultAppliedAccountRef = React.useRef<string | null | undefined>(
+        readSavedView(account.accountId) !== null ? account.accountId : undefined,
+    );
+    React.useEffect(() => {
+        if (!library) return;
+        const saved = readSavedView(account.accountId);
+        if (saved !== null) {
+            defaultAppliedAccountRef.current = account.accountId;
+            return;
+        }
+        if (defaultAppliedAccountRef.current !== account.accountId && handledDeepLinkRef.current === null) {
+            defaultAppliedAccountRef.current = account.accountId;
+            setViewNow(hasFavorites ? 'favorites' : 'list');
+        }
+    }, [library, hasFavorites, account.accountId]);
+    React.useEffect(() => {
+        if (!library || view !== 'favorites' || hasFavorites) return;
+        if (lastViewState && lastViewState.accountId === account.accountId && lastViewState.view === 'favorites') {
+            lastViewState = { accountId: account.accountId, view: 'overview' };
+        }
+        setViewNow('overview');
+    }, [library, view, hasFavorites, account.accountId]);
+
     const waiting = library ? pendingHubCount(library, account.accountId) : 0;
     // Once the last one is decided there is nothing left to narrow to, so the whole list is back.
-    const filter = React.useMemo<HubFilter>(() => (wanted.pending && waiting === 0 ? { ...wanted, pending: false } : wanted), [wanted, waiting]);
+    const filter = React.useMemo<HubFilter>(() => {
+        const base = wanted.pending && waiting === 0 ? { ...wanted, pending: false } : wanted;
+        if (view === 'favorites') {
+            return { ...base, scope: 'favorites', pending: false, only: null };
+        }
+        return base;
+    }, [wanted, waiting, view]);
     const query = React.useDeferredValue(filter.query);
     const words = React.useMemo(() => searchWords(query), [query]);
     // The shelf counts what the other filters leave, so choosing a type never empties the rest of it.
@@ -141,7 +185,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const byId = (id: string | null | undefined) => (id ? resources.find((item) => item.id === id) ?? null : null);
     const all = (ids: readonly string[]) => ids.map(byId).filter((item): item is HubResource => item !== null);
 
-    const browsing = view === 'list' || view === 'wall';
+    const browsing = view === 'favorites' || view === 'list' || view === 'wall';
     // The stage needs room beside a list that still reads well.
     const roomForStage = isWeb && desktop && width >= 1000;
     const stage = roomForStage && stageOpen && browsing ? ordered.find((item) => item.id === chosen) ?? ordered[0] ?? null : null;
@@ -165,8 +209,8 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const askFrom = (item: HubResource, revision?: string | null) => { void askAbout(item, revision).then((started) => { if (started) setSheet(null); }); };
     const edit = (item: HubResource) => (isWeb && item.canEdit ? () => openHubEditor(item) : null);
     const set = (patch: Partial<HubFilter>) => { setMore(FIRST); setFilter((known) => ({ ...known, ...patch })); };
-    const narrowed = filter.query !== '' || filter.project !== '' || filter.type !== '' || filter.scope !== 'all' || Boolean(filter.only) || Boolean(filter.pending);
-    const togglePending = () => { const pending = !filter.pending; setMore(FIRST); setFilter(pending ? { ...EVERYTHING, pending } : { ...filter, pending }); if (!browsing) setView('list'); };
+    const narrowed = filter.query !== '' || filter.project !== '' || filter.type !== '' || (view !== 'favorites' && filter.scope !== 'all') || Boolean(filter.only) || Boolean(filter.pending);
+    const togglePending = () => { const pending = !filter.pending; setMore(FIRST); setFilter(pending ? { ...EVERYTHING, pending } : { ...filter, pending }); if (view !== 'list' && view !== 'wall') setView('list'); };
     const clearTicks = React.useCallback(() => { setTicked(new Set()); lastTick.current = null; }, []);
     const toggle = (id: string, range: boolean) => { const from = lastTick.current; lastTick.current = id; setTicked((known) => tick(known, ordered.map((item) => item.id), id, from, range)); };
     const everyTicked = ordered.length > 0 && ordered.every((item) => ticked.has(item.id));
@@ -232,14 +276,26 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
             <ScrollView testID="hub-scroll" keyboardShouldPersistTaps="handled" style={{ flex: 1 }} contentContainerStyle={{ width: page, alignSelf: 'center', paddingTop: roomy ? 26 : 12, paddingBottom: insets.bottom + 110 }}>
                 {title}
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginTop: roomy ? 16 : 12 }}>
-                    <Segments onCanvas name="view" value={view} onChange={setView} options={[['overview', t('lmc.hub.viewOverview')], ['list', t('lmc.hub.viewList')], ['wall', t('lmc.hub.viewWall')], ['topics', t('lmc.hub.topics')]]} />
+                    <Segments
+                        onCanvas
+                        name="view"
+                        value={view}
+                        onChange={setView}
+                        options={[
+                            ...(hasFavorites ? [['favorites', t('lmc.hub.viewFavorites')] as [HubView, string]] : []),
+                            ['overview', t('lmc.hub.viewOverview')],
+                            ['list', t('lmc.hub.viewList')],
+                            ['wall', t('lmc.hub.viewWall')],
+                            ['topics', t('lmc.hub.topics')],
+                        ]}
+                    />
                     {browsing ? (
                         <>
                             <SearchLine value={filter.query} onChange={(value) => set({ query: value })} grow={!roomy} />
                             {roomy ? <View style={{ flex: 1 }} /> : null}
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 2, marginHorizontal: roomy ? 0 : -8 }}>
-                                {waiting > 0 ? <HubChip testID="hub-pending-filter" label={reviewCopy.filter(waiting)} on={Boolean(filter.pending)} onPress={togglePending} /> : null}
-                                <HubMenu testID="hub-scope" label={t(`lmc.hub.scope_${filter.scope}`)} active={filter.scope !== 'all'} value={filter.scope} options={(['all', 'favorites', 'mine', 'archived'] as HubScope[]).map((value) => ({ value, label: t(`lmc.hub.scope_${value}`) }))} onChange={(scope) => set({ scope: scope as HubScope })} />
+                                {waiting > 0 && view !== 'favorites' ? <HubChip testID="hub-pending-filter" label={reviewCopy.filter(waiting)} on={Boolean(filter.pending)} onPress={togglePending} /> : null}
+                                {view !== 'favorites' ? <HubMenu testID="hub-scope" label={t(`lmc.hub.scope_${filter.scope}`)} active={filter.scope !== 'all'} value={filter.scope} options={(['all', 'favorites', 'mine', 'archived'] as HubScope[]).map((value) => ({ value, label: t(`lmc.hub.scope_${value}`) }))} onChange={(scope) => set({ scope: scope as HubScope })} /> : null}
                                 <HubMenu testID="hub-project" label={filter.project || t('lmc.hub.project')} active={filter.project !== ''} value={filter.project} options={[{ value: '', label: t('lmc.hub.anyProject') }, ...library.projects.map((value) => ({ value, label: value }))]} onChange={(project) => set({ project })} align="right" />
                             </View>
                         </>
@@ -247,7 +303,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
                 </View>
                 {waiting > 0 ? <HubPendingStrip count={waiting} only={Boolean(filter.pending)} onToggle={togglePending} /> : null}
                 {/* A search or a filter is about the entries below, so the shelf steps aside. */}
-                {view === 'overview' || browsing && !narrowed ? <HubBriefings width={page} active={focused} /> : null}
+                {view === 'overview' || ((view === 'list' || view === 'wall') && !narrowed) ? <HubBriefings width={page} active={focused} /> : null}
                 {browsing ? <View style={{ marginTop: 14 }}><HubTypeShelf types={shelf} value={filter.type} onChange={(type) => set({ type })} /></View> : null}
                 {browsing && filter.only ? (
                     <Pressable testID="hub-only-clear" accessibilityRole="button" accessibilityLabel={`${filter.only.title} · ${t('lmc.hub.showAll')}`} onPress={() => set({ only: null })} style={{ alignSelf: 'flex-start', marginTop: 12, height: 32, borderRadius: 16, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: c.ink }}>
@@ -266,7 +322,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
                                         <Text style={{ maxWidth: 420, textAlign: 'center', fontSize: 14, lineHeight: 23, color: c.sub, ...plain }}>{narrowed ? t('lmc.hub.noMatchBody') : t('lmc.hub.emptyBody')}</Text>
                                         {narrowed ? <HubButton onCanvas testID="hub-clear" label={t('lmc.hub.showAll')} onPress={() => setFilter(EVERYTHING)} /> : null}
                                     </View>
-                                ) : view === 'list' ? <List items={visible} topics={library.topics} width={column} words={words} current={stage?.id ?? null} ticked={ticked} everyTicked={everyTicked} onTickAll={tickAll} total={ordered.length} {...actions} />
+                                ) : view === 'list' || view === 'favorites' ? <List items={visible} topics={library.topics} width={column} words={words} current={stage?.id ?? null} ticked={ticked} everyTicked={everyTicked} onTickAll={tickAll} total={ordered.length} {...actions} />
                                     : <Wall items={visible} width={column} words={words} current={stage?.id ?? null} ticked={ticked} {...actions} />}
                         {browsing && ordered.length > visible.length ? <View style={{ alignItems: 'center', paddingTop: 16 }}><HubButton onCanvas testID="hub-more" label={t('lmc.hub.showRest', { count: ordered.length - visible.length })} onPress={() => setMore(Infinity)} /></View> : null}
                     </View>

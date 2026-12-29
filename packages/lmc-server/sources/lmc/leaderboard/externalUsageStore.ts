@@ -175,17 +175,32 @@ export const externalUsageStore = {
             for (const b of source.buckets) {
                 if (b.startMs >= until) continue;
                 if (since !== null && b.endMs < since) continue;
-                const clampedStart = since !== null ? Math.max(b.startMs, since) : b.startMs;
-                const clampedEnd = Math.min(b.endMs, until - 1);
-                if (clampedEnd < clampedStart) continue;
-                events.push({
-                    accountId: b.accountId,
-                    timestampMs: clampedStart,
-                    ...(clampedEnd > clampedStart ? { endTimestampMs: clampedEnd } : {}),
-                    requests: b.requests,
-                    tokens: b.tokens,
-                    channel: b.channel,
-                });
+                const fullSpan = b.endMs - b.startMs;
+                if (fullSpan > 0) {
+                    const overlapStart = since !== null ? Math.max(b.startMs, since) : b.startMs;
+                    const overlapEnd = Math.min(b.endMs, until);
+                    if (overlapEnd <= overlapStart) continue;
+                    const ratio = (overlapEnd - overlapStart) / fullSpan;
+                    const tokens = ratio >= 1 ? b.tokens : Math.round(b.tokens * ratio);
+                    const requests = ratio >= 1 ? b.requests : (b.requests > 0 ? Math.max(1, Math.round(b.requests * ratio)) : 0);
+                    events.push({
+                        accountId: b.accountId,
+                        timestampMs: overlapStart,
+                        ...(overlapEnd > overlapStart ? { endTimestampMs: overlapEnd } : {}),
+                        requests,
+                        tokens,
+                        channel: b.channel,
+                    });
+                } else {
+                    if (since !== null && b.startMs < since) continue;
+                    events.push({
+                        accountId: b.accountId,
+                        timestampMs: b.startMs,
+                        requests: b.requests,
+                        tokens: b.tokens,
+                        channel: b.channel,
+                    });
+                }
             }
         }
         return events;

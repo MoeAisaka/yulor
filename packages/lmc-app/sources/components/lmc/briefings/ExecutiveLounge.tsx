@@ -79,7 +79,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     // The page beside the rail or the open sidebar, which on a phone is the whole window.
     const { width: windowWidth, desktop } = useDesktopPane();
     const account = useCurrentLmcAccount();
-    const { overview, error } = useBriefings(account.canViewBriefings);
+    const { overview, error } = useBriefings(account.canViewBriefings, { liveRefresh: true });
     const { ask, pending } = useExecutiveAsk();
     useBriefingQuickAskWarm(overview !== null);
     const exit = useLoungeExit();
@@ -437,9 +437,11 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                 {home && hasInfra(home) ? (
                     <ExecutiveInsightsBand
                         config={home}
+                        specialists={live}
                         width={width}
                         onAsk={(question, key) => void ask(asked(question), key, { displayQuestion: question, focusKind: 'general' })}
                         onSelectDepartment={openDepartmentUsage}
+                        onOpenSpecialists={openSpecialists}
                     />
                 ) : null}
 

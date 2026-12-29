@@ -252,6 +252,8 @@ function claim(): string | null {
     const token = tokenNow();
     if (useNativeHubStore.getState().token !== token) {
         useNativeHubStore.setState({ ...EMPTY, token });
+        confirmedTopicOrder = null;
+        inFlightTopicReorders = 0;
         previews.clear();
         revisionPreviews.clear();
     }
@@ -542,6 +544,78 @@ export const restoreHubRevision = async (id: string, revision: string, expectedR
     }
     syncExecutiveDeckIfLoaded();
     return saved;
+};
+
+let topicOrderSeq = 0;
+let confirmedTopicOrder: { token: string; order: string[] } | null = null;
+let inFlightTopicReorders = 0;
+let topicOrderChain: Promise<unknown> = Promise.resolve();
+
+export const reorderHubTopics = async (topicIds: string[]): Promise<string[]> => {
+    const token = claim();
+    if (!token) throw new ResourceHubError(401, 'unauthorized', 'Not signed in');
+    const mine = ++topicOrderSeq;
+    const applyOrder = (topics: HubTopic[], order: readonly string[]): HubTopic[] => {
+        const byId = new Map(topics.map((topic) => [topic.id, topic]));
+        const seen = new Set<string>();
+        const next: HubTopic[] = [];
+        for (const id of order) {
+            const found = byId.get(id);
+            if (!found || seen.has(id)) continue;
+            seen.add(id);
+            next.push(found);
+        }
+        for (const topic of topics) {
+            if (!seen.has(topic.id)) next.push(topic);
+        }
+        return next;
+    };
+    const currentOrder = useNativeHubStore.getState().library?.topics.map((topic) => topic.id) ?? null;
+    if (inFlightTopicReorders === 0 || confirmedTopicOrder?.token !== token) {
+        confirmedTopicOrder = currentOrder ? { token, order: currentOrder } : null;
+    }
+    if (currentOrder) {
+        patchingLibrary((library) => ({ topics: applyOrder(library.topics, topicIds) }));
+    }
+    inFlightTopicReorders += 1;
+
+    const runSerialized = async (): Promise<string[]> => {
+        if (tokenNow() !== token || useNativeHubStore.getState().token !== token) {
+            throw new ResourceHubError(401, 'unauthorized', 'Account changed');
+        }
+        const { topicIds: saved } = await hubRequest<{ topicIds: string[] }>('/topics/order', {
+            method: 'PUT',
+            body: { topicIds },
+        });
+        if (tokenNow() === token && useNativeHubStore.getState().token === token) {
+            confirmedTopicOrder = { token, order: saved };
+            if (mine === topicOrderSeq) {
+                patchingLibrary((library) => ({ topics: applyOrder(library.topics, saved) }));
+            }
+        }
+        return saved;
+    };
+
+    const resultPromise = topicOrderChain.catch(() => undefined).then(runSerialized);
+    topicOrderChain = resultPromise.catch(() => undefined);
+
+    try {
+        return await resultPromise;
+    } catch (error) {
+        if (
+            confirmedTopicOrder
+            && confirmedTopicOrder.token === token
+            && tokenNow() === token
+            && useNativeHubStore.getState().token === token
+            && mine === topicOrderSeq
+        ) {
+            const rollbackOrder = confirmedTopicOrder.order;
+            patchingLibrary((library) => ({ topics: applyOrder(library.topics, rollbackOrder) }));
+        }
+        throw error;
+    } finally {
+        inFlightTopicReorders = Math.max(0, inFlightTopicReorders - 1);
+    }
 };
 
 export const setHubTopicSubscription = async (topicId: string, subscribed: boolean): Promise<string[]> => {

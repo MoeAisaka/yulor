@@ -202,6 +202,7 @@ interface PersistedNativeResourceHubState {
     favoritesByAccount: Record<string, string[]>;
     followedAudiencesByAccount: Record<string, string[]>;
     subscribedTopicsByAccount: Record<string, string[]>;
+    topicOrderByAccount: Record<string, string[]>;
     executivePinsByAccount: Record<string, string[]>;
     likesByResource: Record<string, Record<string, number>>;
     viewsByResource: Record<string, Record<string, NativeViewReceipt>>;
@@ -465,6 +466,7 @@ function createEmptyState(): PersistedNativeResourceHubState {
         favoritesByAccount: {},
         followedAudiencesByAccount: {},
         subscribedTopicsByAccount: {},
+        topicOrderByAccount: {},
         executivePinsByAccount: {},
         likesByResource: {},
         viewsByResource: {},
@@ -671,6 +673,7 @@ function readState(): PersistedNativeResourceHubState {
         favoritesByAccount: normalizeIdMap(parsed.favoritesByAccount, NATIVE_MAX_FAVORITES_PER_ACCOUNT),
         followedAudiencesByAccount: normalizeStringListMap(parsed.followedAudiencesByAccount, NATIVE_MAX_FOLLOWED_AUDIENCES, 40),
         subscribedTopicsByAccount: normalizeIdMap(parsed.subscribedTopicsByAccount, NATIVE_MAX_SUBSCRIBED_TOPICS),
+        topicOrderByAccount: normalizeIdMap(parsed.topicOrderByAccount, NATIVE_MAX_TOPICS),
         executivePinsByAccount: normalizeIdMap(parsed.executivePinsByAccount, NATIVE_MAX_EXECUTIVE_PINS),
         likesByResource,
         viewsByResource,
@@ -1069,6 +1072,18 @@ function presentTopicsForViewer(
             updatedAt: topic.updatedAt,
             canManage,
             subscribed: subscribedSet.has(topic.id),
+        });
+    }
+    const savedOrder = state.topicOrderByAccount[viewer.accountId];
+    if (savedOrder && savedOrder.length > 0) {
+        const orderRank = new Map(savedOrder.map((id, idx) => [id, idx]));
+        return out.sort((a, b) => {
+            const ra = orderRank.get(a.id);
+            const rb = orderRank.get(b.id);
+            if (ra !== undefined && rb !== undefined) return ra - rb;
+            if (ra !== undefined) return -1;
+            if (rb !== undefined) return 1;
+            return b.updatedAt - a.updatedAt;
         });
     }
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -2775,8 +2790,46 @@ export const nativeResourceHubStore = {
                     delete draft.subscribedTopicsByAccount[uid];
                 }
             }
+            for (const uid of Object.keys(draft.topicOrderByAccount)) {
+                draft.topicOrderByAccount[uid] = draft.topicOrderByAccount[uid].filter((tid) => tid !== topicId);
+                if (draft.topicOrderByAccount[uid].length === 0) {
+                    delete draft.topicOrderByAccount[uid];
+                }
+            }
             return true;
         });
+        return result;
+    },
+
+    setTopicOrder(topicIds: readonly string[], viewer: NativeViewerContext): string[] {
+        const { result } = commitState((draft) => {
+            const gIds = viewerGroupIds(draft, viewer.accountId);
+            const visibleIds = new Set(
+                draft.resources.filter((r) => evaluateNativeResourceAccess(draft, r, viewer, gIds).canRead).map((r) => r.id),
+            );
+            const visibleTopics = presentTopicsForViewer(draft, viewer, visibleIds);
+            const visibleTopicSet = new Set(visibleTopics.map((t) => t.id));
+            const seen = new Set<string>();
+            const ordered: string[] = [];
+            for (const id of topicIds) {
+                if (!visibleTopicSet.has(id) || seen.has(id)) continue;
+                seen.add(id);
+                ordered.push(id);
+                if (ordered.length >= NATIVE_MAX_TOPICS) break;
+            }
+            for (const topic of visibleTopics) {
+                if (seen.has(topic.id)) continue;
+                seen.add(topic.id);
+                ordered.push(topic.id);
+                if (ordered.length >= NATIVE_MAX_TOPICS) break;
+            }
+            if (ordered.length > 0) {
+                draft.topicOrderByAccount[viewer.accountId] = ordered;
+            } else {
+                delete draft.topicOrderByAccount[viewer.accountId];
+            }
+            return ordered;
+        }, { broadcast: false });
         return result;
     },
 

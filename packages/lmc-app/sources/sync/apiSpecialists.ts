@@ -126,7 +126,7 @@ export interface DigitalSpecialist {
     approverAccountIds: string[];
     audience: MarketplaceAudience;
     execution: SpecialistExecution;
-    triggers: { manualEnabled: boolean; schedule: SpecialistSchedule | null; webhook: SpecialistWebhook | null };
+    triggers: { manualEnabled: boolean; schedule: SpecialistSchedule | null; webhook: SpecialistWebhook | null; externalScheduleLabel?: string | null };
     delivery: { showInReadingRoom: boolean; notifyOwnerOnComplete: boolean };
     stats: SpecialistStats;
     canDispatch: boolean;

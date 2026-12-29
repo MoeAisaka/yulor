@@ -2559,4 +2559,106 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
 
         await app.close();
     });
+
+    it('persists per-account topic drag order via PUT /topics/order without leaking hidden topics', async () => {
+        const app = buildApp();
+        const r1 = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { kind: 'link', name: 'Public Item', project: 'General', type: 'Report', url: 'https://example.com/1' },
+        })).json().resource;
+
+        const t1 = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/topics',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { name: 'Topic One', note: '', items: [{ resourceId: r1.id, day: '2026-12-28' }] },
+        })).json().topic;
+        nowMs += 1_000;
+        const t2 = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/topics',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { name: 'Topic Two', note: '', items: [{ resourceId: r1.id, day: '2026-12-28' }] },
+        })).json().topic;
+        nowMs += 1_000;
+        const t3 = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/topics',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { name: 'Topic Three', note: '', items: [{ resourceId: r1.id, day: '2026-12-28' }] },
+        })).json().topic;
+
+        // Private resource + topic visible ONLY to Alice (must never leak to Bob via /topics/order)
+        const rPriv = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'link',
+                name: 'Alice Secret Item',
+                project: 'General',
+                type: 'Report',
+                url: 'https://example.com/secret',
+                inheritPermissions: false,
+                permissions: { read: 'private', download: 'private', readers: [], downloaders: [], readGroups: [], downloadGroups: [] },
+            },
+        })).json().resource;
+        nowMs += 1_000;
+        const tPrivate = (await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/topics',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { name: 'Alice Private Topic', note: '', items: [{ resourceId: rPriv.id, day: '2026-12-28' }] },
+        })).json().topic;
+
+        // Default order is updatedAt desc: t3, t2, t1 (Bob never sees tPrivate)
+        const beforeLib = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:bob' },
+        })).json();
+        expect(beforeLib.topics.map((t: any) => t.id)).toEqual([t3.id, t2.id, t1.id]);
+
+        // Bob reorders with duplicate IDs, nonexistent ID, and Alice's private topic ID -> all filtered cleanly
+        const orderRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/topics/order',
+            headers: { authorization: 'Bearer web:bob' },
+            payload: { topicIds: [t1.id, tPrivate.id, t1.id, 'top_missing_id', t3.id] },
+        });
+        expect(orderRes.statusCode).toBe(200);
+        expect(orderRes.json().topicIds).toEqual([t1.id, t3.id, t2.id]);
+        expect(orderRes.json().topicIds).not.toContain(tPrivate.id);
+
+        // Bob sees his custom order; Alice keeps default order including her private topic (per-account isolation)
+        const bobLib = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:bob' },
+        })).json();
+        expect(bobLib.topics.map((t: any) => t.id)).toEqual([t1.id, t3.id, t2.id]);
+        const aliceLib = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:alice' },
+        })).json();
+        expect(aliceLib.topics.map((t: any) => t.id)).toEqual([tPrivate.id, t3.id, t2.id, t1.id]);
+
+        // Deleting t3 cleanly prunes Bob's stored order
+        expect((await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/resource-hub/topics/${t3.id}`,
+            headers: { authorization: 'Bearer web:alice' },
+        })).statusCode).toBe(200);
+        const bobAfterDelete = (await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/resource-hub/library',
+            headers: { authorization: 'Bearer web:bob' },
+        })).json();
+        expect(bobAfterDelete.topics.map((t: any) => t.id)).toEqual([t1.id, t2.id]);
+
+        await app.close();
+    });
 });

@@ -1,12 +1,14 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     clearSessionTelemetrySample,
     flushUserTrafficLedger,
+    getFleetLiveConcurrencySnapshot,
     getUserTelemetrySnapshot,
     queryAccountTrafficRange,
+    queryFleetTrafficRange,
     recordAccountAiTraffic,
     recordAccountTraffic,
     recordSessionActivitySample,
@@ -105,6 +107,151 @@ describe('userTelemetry', () => {
                 claude: { up: 5_000_000, down: 200_000 },
             });
             expect(last7d.measuredAiHours.size).toBe(2);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('tracks per-machine AI traffic across restarts and computes rolling 1h/24h fleet throughput & concurrency', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-fleet-traffic-'));
+        try {
+            process.env.DATA_DIR = dir;
+            resetUserTelemetryForTests();
+            const now = Date.now();
+            recordSessionMemorySample({ accountId: 'u1', sessionId: 's1', machineId: 'm-1', rssBytes: 100 * 1024 * 1024, now });
+            recordSessionActivitySample({ accountId: 'u1', sessionId: 's1', machineId: 'm-1', thinking: true, now });
+            recordSessionActivitySample({ accountId: 'u2', sessionId: 's2', machineId: 'm-2', thinking: false, now });
+
+            const conc = getFleetLiveConcurrencySnapshot(now + 1000);
+            expect(conc.runningConcurrency).toBe(1);
+            expect(conc.activeSessions).toBe(2);
+            expect(conc.thinkingSessionIds).toEqual(['s1']);
+            expect(conc.byMachine['m-1']).toEqual({ running: 1, active: 1 });
+            expect(conc.byMachine['m-2']).toEqual({ running: 0, active: 1 });
+
+            recordAccountAiTraffic({ accountId: 'u1', provider: 'antigravity', machineId: 'm-1', upBytes: 5_000_000, downBytes: 1_000_000, occurredAt: now });
+            recordAccountAiTraffic({ accountId: 'u2', provider: 'openai', machineId: 'm-2', upBytes: 2_000_000, downBytes: 500_000, occurredAt: now });
+            recordAccountTraffic({ accountId: 'u1', rxBytes: 100_000, txBytes: 50_000, countRequest: true, now });
+            flushUserTrafficLedger(now);
+
+            const beforeRestart1h = queryFleetTrafficRange(now - 3600_000, now + 1000, now + 1000);
+            expect(beforeRestart1h.aiTotalBytes).toBe(8_500_000);
+            expect(beforeRestart1h.totalBytes).toBe(8_650_000);
+            expect(beforeRestart1h.byMachine['m-1'].aiTotalBytes).toBe(6_000_000);
+            expect(beforeRestart1h.byMachine['m-2'].aiTotalBytes).toBe(2_500_000);
+
+            // Simulate container restart: persisted minute buckets seamlessly keep 1h & 24h traffic accurate
+            resetUserTelemetryForTests();
+            const afterRestart1h = queryFleetTrafficRange(now - 3600_000, now + 1000, now + 1000);
+            expect(afterRestart1h.aiTotalBytes).toBe(8_500_000);
+            expect(afterRestart1h.byMachine['m-1'].aiTotalBytes).toBe(6_000_000);
+            const afterRestart24h = queryFleetTrafficRange(now - 24 * 3600_000, now + 1000, now + 1000);
+            expect(afterRestart24h.totalBytes).toBe(8_650_000);
+            expect(afterRestart24h.byMachine['m-2'].aiTotalBytes).toBe(2_500_000);
+
+            // Cross-hour rolling 1h precision & 24h boundary exclusion after restart (P2-1 regression)
+            const hourMs = 3_600_000;
+            const boundaryNow = Math.floor(now / hourMs) * hourMs + 10 * 60_000; // HH:10
+            const oldPrevHourTs = boundaryNow - 65 * 60_000; // HH-1:05 (outside last 60m)
+            const recentPrevHourTs = boundaryNow - 20 * 60_000; // HH-1:50 (inside last 60m)
+            const dayAgoOutsideTs = boundaryNow - 24 * hourMs - 15 * 60_000; // 24h15m ago (25th hour)
+            resetUserTelemetryForTests();
+            rmSync(dir, { recursive: true, force: true });
+            const dir2 = mkdtempSync(join(tmpdir(), 'lmc-fleet-boundary-'));
+            try {
+                process.env.DATA_DIR = dir2;
+                resetUserTelemetryForTests();
+                recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', machineId: 'm-1', upBytes: 1_000, downBytes: 0, occurredAt: dayAgoOutsideTs });
+                recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', machineId: 'm-1', upBytes: 2_000, downBytes: 0, occurredAt: oldPrevHourTs });
+                recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', machineId: 'm-1', upBytes: 4_000, downBytes: 0, occurredAt: recentPrevHourTs });
+                recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', machineId: 'm-1', upBytes: 8_000, downBytes: 0, occurredAt: boundaryNow - 60_000 });
+                flushUserTrafficLedger(boundaryNow);
+                resetUserTelemetryForTests();
+
+                const rolling1h = queryFleetTrafficRange(boundaryNow - hourMs, boundaryNow, boundaryNow);
+                expect(rolling1h.aiTotalBytes).toBe(12_000); // 4_000 + 8_000 only; excludes oldPrevHourTs!
+                expect(rolling1h.byMachine['m-1'].aiTotalBytes).toBe(12_000);
+
+                const rolling24h = queryFleetTrafficRange(boundaryNow - 24 * hourMs, boundaryNow, boundaryNow);
+                // Strictly at most 24 hourly buckets (excludes the 25th hour bucket dayAgoOutsideTs)
+                expect(rolling24h.aiTotalBytes).toBe(14_000); // 2_000 + 4_000 + 8_000, NOT +1_000
+
+                // P2-01 regression: non-integer minute & non-integer hour rolling 1h/24h precision before & after restart
+                const dir3 = mkdtempSync(join(tmpdir(), 'lmc-fleet-submin-'));
+                try {
+                    process.env.DATA_DIR = dir3;
+                    resetUserTelemetryForTests();
+                    const probeNow = Math.floor(now / hourMs) * hourMs + 10 * 60_000 + 30_000; // HH:10:30
+                    recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', machineId: 'm-1', upBytes: 4_000, downBytes: 0, occurredAt: probeNow - (23 * 60 + 40) * 60_000 }); // -23h40m
+                    recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', machineId: 'm-1', upBytes: 2_000, downBytes: 0, occurredAt: probeNow - (3600_000 + 10_000) }); // -1h10s
+                    recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', machineId: 'm-1', upBytes: 1_000, downBytes: 0, occurredAt: probeNow - 30_000 }); // -30s
+
+                    const live1h = queryFleetTrafficRange(probeNow - hourMs, probeNow, probeNow);
+                    const live24h = queryFleetTrafficRange(probeNow - 24 * hourMs, probeNow, probeNow);
+                    expect(live1h.aiTotalBytes).toBe(1_000);
+                    expect(live1h.byMachine['m-1'].aiTotalBytes).toBe(1_000);
+                    expect(live24h.aiTotalBytes).toBe(7_000);
+                    expect(live24h.byMachine['m-1'].aiTotalBytes).toBe(7_000);
+
+                    flushUserTrafficLedger(probeNow);
+                    resetUserTelemetryForTests();
+                    const restart1h = queryFleetTrafficRange(probeNow - hourMs, probeNow, probeNow);
+                    const restart24h = queryFleetTrafficRange(probeNow - 24 * hourMs, probeNow, probeNow);
+                    expect(restart1h.aiTotalBytes).toBe(1_000);
+                    expect(restart1h.byMachine['m-1'].aiTotalBytes).toBe(1_000);
+                    expect(restart24h.aiTotalBytes).toBe(7_000);
+                    expect(restart24h.byMachine['m-1'].aiTotalBytes).toBe(7_000);
+
+                    // P2-01b: exact 24h+1s exclusion at HH:10:30 before & after restart
+                    const dir4 = mkdtempSync(join(tmpdir(), 'lmc-fleet-24h1s-'));
+                    try {
+                        process.env.DATA_DIR = dir4;
+                        resetUserTelemetryForTests();
+                        recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', machineId: 'm-1', upBytes: 6_000, downBytes: 0, occurredAt: probeNow - (24 * hourMs + 1_000) });
+                        expect(queryFleetTrafficRange(probeNow - 24 * hourMs, probeNow, probeNow).aiTotalBytes).toBe(0);
+                        flushUserTrafficLedger(probeNow);
+                        resetUserTelemetryForTests();
+                        expect(queryFleetTrafficRange(probeNow - 24 * hourMs, probeNow, probeNow).aiTotalBytes).toBe(0);
+                    } finally {
+                        rmSync(dir4, { recursive: true, force: true });
+                    }
+
+                    // P2-02b: legacy hourly-only ledger seamless bridge (8000B -> +100B = 8100B, zero cliff)
+                    const dir5 = mkdtempSync(join(tmpdir(), 'lmc-fleet-legacy-bridge-'));
+                    try {
+                        process.env.DATA_DIR = dir5;
+                        resetUserTelemetryForTests();
+                        const legacyHour = Math.floor((probeNow - 2 * hourMs) / hourMs);
+                        writeFileSync(join(dir5, 'lmc-account-traffic.json'), JSON.stringify({
+                            schemaVersion: 1,
+                            accounts: {
+                                u1: {
+                                    [String(legacyHour)]: { aiUpBytes: 8_000, aiDownBytes: 0, aiByProvider: { openai: { up: 8_000, down: 0 } }, syncRxBytes: 0, syncTxBytes: 0, requests: 1 },
+                                },
+                            },
+                            machines: {
+                                'm-1': { [String(legacyHour)]: { aiUpBytes: 8_000, aiDownBytes: 0 } },
+                            },
+                        }), 'utf8');
+                        expect(queryFleetTrafficRange(probeNow - 24 * hourMs, probeNow, probeNow).aiTotalBytes).toBe(8_000);
+                        recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', machineId: 'm-1', upBytes: 100, downBytes: 0, occurredAt: probeNow });
+                        const bridged = queryFleetTrafficRange(probeNow - 24 * hourMs, probeNow, probeNow);
+                        expect(bridged.aiTotalBytes).toBe(8_100);
+                        expect(bridged.byMachine['m-1'].aiTotalBytes).toBe(8_100);
+                        flushUserTrafficLedger(probeNow);
+                        resetUserTelemetryForTests();
+                        const bridgedAfterRestart = queryFleetTrafficRange(probeNow - 24 * hourMs, probeNow, probeNow);
+                        expect(bridgedAfterRestart.aiTotalBytes).toBe(8_100);
+                        expect(bridgedAfterRestart.byMachine['m-1'].aiTotalBytes).toBe(8_100);
+                    } finally {
+                        rmSync(dir5, { recursive: true, force: true });
+                    }
+                } finally {
+                    rmSync(dir3, { recursive: true, force: true });
+                }
+            } finally {
+                rmSync(dir2, { recursive: true, force: true });
+            }
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
