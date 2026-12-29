@@ -23,6 +23,7 @@ import { WeeklyTopicsStrip } from './WeeklyTopicsStrip';
 import { topicAsk, weeklyTopicsOf } from './weeklyTopics';
 import { quickAskExpanded } from './loungeQuickAskStore';
 import { useExecutiveAsk } from './useExecutiveAsk';
+import { hubEntryUrl, openHubPathInNewTab } from '../resourceHub/native/hubNewTab';
 
 const BAR = LOUNGE_MASTHEAD_HEIGHT;
 const ZOOM_GAP = 2;
@@ -147,7 +148,10 @@ export const BriefingReaderModal = React.memo(function BriefingReaderModal({ iss
                     const { question, about } = topicAsk(topic, zh);
                     void ask(composeBriefingAsk(question, issue, zh, about, sharedKnowledge), `topic-${topic.id}`, { displayQuestion: question, issueId: issue.id, focusKind: 'issue' });
                 }}
-                onOpenResource={(id) => { if (evidence.some((item) => item.id === id)) setDocumentId(id); else router.push({ pathname: '/resources/[id]', params: { id } }); }} />
+                onOpenResource={(id) => {
+                    if (evidence.some((item) => item.id === id)) setDocumentId(id);
+                    else if (!openHubPathInNewTab(hubEntryUrl(id))) router.push({ pathname: '/resources/[id]', params: { id } });
+                }} />
         </View>
     ) : null;
     const zoomControl = image.state === 'ready' ? (

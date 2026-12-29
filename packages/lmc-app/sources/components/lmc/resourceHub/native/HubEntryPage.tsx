@@ -2,7 +2,7 @@ import * as React from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useNavigation, useRouter } from 'expo-router';
-import { fetchHubResource, findHubResource, loadHubLibrary, useNativeHubStore, type HubResourceRevision } from '@/sync/apiNativeHub';
+import { fetchHubResource, fetchHubResourceRevisions, findHubResource, loadHubLibrary, useNativeHubStore, type HubResourceRevision } from '@/sync/apiNativeHub';
 import type { ResourceHubError } from '@/sync/apiResourceHub';
 import { t } from '@/text';
 import { Notice } from '../../briefings/ExecutiveLounge';
@@ -15,6 +15,12 @@ import { EVERYTHING, filterHubResources, hubDays } from './hubModel';
 import { openHubEditor } from './hubDialogs';
 import { HubDetailsSheet } from './HubInspector';
 import { HubReader } from './HubReader';
+
+function readInitialRevisionParam(): string | null {
+    if (!isWeb || typeof window === 'undefined' || !window.location?.search) return null;
+    const rev = new URLSearchParams(window.location.search).get('rev')?.trim();
+    return rev || null;
+}
 
 export const HubEntryPage = React.memo(function HubEntryPage({ id }: { id: string }) {
     const c = useLoungePalette();
@@ -33,9 +39,20 @@ export const HubEntryPage = React.memo(function HubEntryPage({ id }: { id: strin
     React.useEffect(() => {
         let live = true;
         setFetched(null);
+        setInitialRevision(null);
+        const requestedRev = readInitialRevisionParam();
         // The list first: an entry is put into it, and the arrows walk through it.
         void loadHubLibrary().then(() => fetchHubResource(id)).then(
-            () => { if (live) setFetched({ id, failed: null }); },
+            async () => {
+                if (requestedRev && typeof fetchHubResourceRevisions === 'function') {
+                    try {
+                        const res = await fetchHubResourceRevisions(id);
+                        const matched = res.revisions.find((r) => r.revision === requestedRev) ?? null;
+                        if (live) setInitialRevision(matched);
+                    } catch { /* fallback to latest revision */ }
+                }
+                if (live) setFetched({ id, failed: null });
+            },
             (error: ResourceHubError) => { if (live) setFetched({ id, failed: error?.status === 0 || error?.status >= 500 ? 'network' : 'gone' }); },
         );
         return () => { live = false; };

@@ -136,8 +136,10 @@ describe('ExecutiveIntelPanel', () => {
         await press('intel-row-f1');
         await vi.waitFor(() => expect(state.feedback).toHaveBeenCalledWith({ initialSegment: 'plaza', initialItemId: 'f1' }));
         expect($('intel-row-r1')!.textContent).toContain('Three steps are enough');
+        const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
         await press('intel-row-r1');
-        expect(state.push).toHaveBeenLastCalledWith({ pathname: '/resources/[id]', params: { id: 'r1' } });
+        expect(openSpy).toHaveBeenLastCalledWith(expect.stringMatching(/\/resources\/r1$/), '_blank', 'noopener,noreferrer');
+        openSpy.mockRestore();
         expect($('intel-row-k1')!.tagName).toBe('DIV');
         expect($('intel-row-s1')!.textContent).toContain('Shared plan');
         expect(host.textContent).not.toContain('Private title');

@@ -672,8 +672,8 @@ export const fr: TranslationStructure = {
         enterToSendEnabled: "Appuyer sur Entrée pour envoyer (Maj+Entrée pour une nouvelle ligne)",
         enterToSendDisabled: "Entrée insère une nouvelle ligne",
         inputPrediction: "Suggestions de saisie",
-        inputPredictionEnabled: "Après une réponse, propose votre prochain message. Tab pour accepter, Échap pour masquer",
-        inputPredictionEnabledLlm: "Propose votre prochain message après une réponse (Tab accepter, Échap masquer). Sans règle locale, les derniers messages sont envoyés au modèle rapide du serveur",
+        inputPredictionEnabled: "Après une réponse, propose votre prochain message. Entrée sur champ vide l'envoie, Échap le masque",
+        inputPredictionEnabledLlm: "Propose votre prochain message après une réponse (Entrée sur champ vide envoie, Échap masque). Sans règle locale, les derniers messages sont envoyés au modèle rapide du serveur",
         inputPredictionDisabled: "Le champ reste vide tant que vous ne tapez pas",
         commandPalette: "Palette de commandes",
         commandPaletteEnabled: "Appuyez sur ⌘K pour ouvrir",
@@ -929,6 +929,7 @@ export const fr: TranslationStructure = {
     agentInput: {
         usePrediction: "Utiliser la suggestion",
         usePredictionSpace: "Espace pour accepter",
+        predictionKeyEnter: "↵ Enter",
         permissionMode: {
             title: "MODE D’AUTORISATION",
             auto: "demande en cas de doute",

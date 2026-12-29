@@ -8,9 +8,12 @@ import {
     PROTECTED_MANAGED_ENV_KEYS,
     type MarketplaceRuntimeBundle,
 } from '@/modules/marketplace/marketplaceRuntime';
+import { isSpecialistAuthorizedPermissionRequest } from '@/agy/AgyAcpSession';
 import {
     buildSpecialistEnvVars,
     clampSpecialistRuntimePermissionMode,
+    createSpecialistUnreportedTurnGuard,
+    isSpecialistSafeMcpToolName,
     readSpecialistBirthFromEnv,
     SPECIALIST_EXCLUDED_TOOL_NAMES,
 } from './specialistRuntime';
@@ -290,5 +293,134 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         } finally {
             delete process.env.LMC_SPECIALIST_ID;
         }
+    });
+
+    it('auto-authorizes team_specialist and read-only allowlisted MCP tools while rejecting shell/mutating calls, and auto-settles unreported turns', async () => {
+        // Read-only specialist MCP name classifier (strict word boundary; browser/exec tools ALWAYS rejected)
+        expect(isSpecialistSafeMcpToolName('search_workitems', 'read-only')).toBe(true);
+        expect(isSpecialistSafeMcpToolName('list_change_requests', 'read-only')).toBe(true);
+        expect(isSpecialistSafeMcpToolName('run_sql', 'read-only')).toBe(true);
+        expect(isSpecialistSafeMcpToolName('browser_click', 'read-only')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('browser_type', 'read-only')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('browser_evaluate', 'read-only')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('browser_run_code', 'read-only')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('browser_click', 'default')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('browserClick', 'default')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('runCode', 'default')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('getAndDelete', 'read-only')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('getWorkItem', 'read-only')).toBe(true);
+        expect(isSpecialistSafeMcpToolName('create_work_item', 'read-only')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('update_work_item', 'read-only')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('delete_branch', 'read-only')).toBe(false);
+        expect(isSpecialistSafeMcpToolName('create_work_item', 'default')).toBe(true);
+        expect(isSpecialistSafeMcpToolName('delete_branch', 'default')).toBe(false);
+
+        const allowedServers = new Set(['yunxiao']);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: 'team_specialist', Arguments: { action: 'report_complete', summary: 'done' } } },
+        }, { mode: 'read-only', allowedServers })).toBe(true);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'yunxiao', ToolName: 'search_workitems', Arguments: { q: 'bug' } } },
+        }, { mode: 'read-only', allowedServers })).toBe(true);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'yunxiao', ToolName: 'create_work_item', Arguments: {} } },
+        }, { mode: 'read-only', allowedServers })).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'run_command', rawInput: { CommandLine: 'ls' } },
+        }, { mode: 'read-only', allowedServers })).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'unlisted-server', ToolName: 'get_data', Arguments: {} } },
+        }, { mode: 'read-only', allowedServers })).toBe(false);
+
+        // Auto-settle guard closes unreported running turns cleanly and skips already-reported turns
+        const posts: Array<{ url: string; body: any }> = [];
+        const guard = createSpecialistUnreportedTurnGuard({
+            runId: 'sr_1234567890abcdef',
+            sessionId: 'sess_spec_auto',
+            serverUrl: 'https://yulor.example.test',
+            getAuthToken: () => 'tok_spec',
+            httpClient: {
+                get: async () => ({ data: { run: { status: 'running' } } }),
+                post: async (url, body) => { posts.push({ url, body }); },
+            },
+        });
+        expect(await guard.onTurnCompleted('巡检完成：今日无新增 P0 故障')).toBe(true);
+        expect(posts).toHaveLength(1);
+        expect(posts[0].url).toBe('https://yulor.example.test/v1/lmc/specialists/runs/sr_1234567890abcdef/report');
+        expect(posts[0].body).toEqual({
+            sessionId: 'sess_spec_auto',
+            action: 'complete',
+            summary: '巡检完成：今日无新增 P0 故障',
+        });
+        // Second call is idempotent no-op
+        expect(await guard.onTurnFailed('ignored')).toBe(false);
+        expect(posts).toHaveLength(1);
+
+        // Empty output settles as failed instead of hanging 2h
+        const emptyPosts: any[] = [];
+        const emptyGuard = createSpecialistUnreportedTurnGuard({
+            runId: 'sr_1234567890abcdef',
+            sessionId: 'sess_spec_empty',
+            serverUrl: 'https://yulor.example.test',
+            getAuthToken: () => 'tok_spec',
+            httpClient: {
+                get: async () => ({ data: { run: { status: 'running' } } }),
+                post: async (_url, body) => { emptyPosts.push(body); },
+            },
+        });
+        expect(await emptyGuard.onTurnCompleted('   ')).toBe(true);
+        expect(emptyPosts[0].action).toBe('fail');
+
+        // Explicit report suppresses auto-settle
+        const explicitPosts: any[] = [];
+        const explicitGuard = createSpecialistUnreportedTurnGuard({
+            runId: 'sr_1234567890abcdef',
+            sessionId: 'sess_spec_explicit',
+            serverUrl: 'https://yulor.example.test',
+            getAuthToken: () => 'tok_spec',
+            httpClient: {
+                get: async () => ({ data: { run: { status: 'running' } } }),
+                post: async (_url, body) => { explicitPosts.push(body); },
+            },
+        });
+        explicitGuard.markExplicitReport();
+        expect(await explicitGuard.onTurnCompleted('ok')).toBe(false);
+        expect(explicitPosts).toHaveLength(0);
+
+        // Summary (>1600) and error (>500) clamp to exact server schema caps, and request_approval resets on continuation turn
+        const capPosts: any[] = [];
+        const contGuard = createSpecialistUnreportedTurnGuard({
+            runId: 'sr_1234567890abcdef',
+            sessionId: 'sess_spec_cont',
+            serverUrl: 'https://yulor.example.test',
+            getAuthToken: () => 'tok_spec',
+            httpClient: {
+                get: async () => ({ data: { run: { status: 'running' } } }),
+                post: async (_url, body) => { capPosts.push(body); },
+            },
+        });
+        contGuard.onTurnStarted();
+        contGuard.markAwaitingApproval();
+        expect(await contGuard.onTurnCompleted('等待审批中')).toBe(false);
+        expect(capPosts).toHaveLength(0);
+        // Continuation turn after human approval re-arms the guard and enforces <=1600 summary cap
+        contGuard.onTurnStarted();
+        expect(await contGuard.onTurnCompleted('A'.repeat(2000))).toBe(true);
+        expect(capPosts).toHaveLength(1);
+        expect(capPosts[0].summary.length).toBe(1600);
+
+        const errPosts: any[] = [];
+        const errGuard = createSpecialistUnreportedTurnGuard({
+            runId: 'sr_1234567890abcdef',
+            sessionId: 'sess_spec_err',
+            serverUrl: 'https://yulor.example.test',
+            getAuthToken: () => 'tok_spec',
+            httpClient: {
+                get: async () => ({ data: { run: { status: 'running' } } }),
+                post: async (_url, body) => { errPosts.push(body); },
+            },
+        });
+        expect(await errGuard.onTurnFailed('E'.repeat(700))).toBe(true);
+        expect(errPosts[0].error.length).toBe(500);
     });
 });

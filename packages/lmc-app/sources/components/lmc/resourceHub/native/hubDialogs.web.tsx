@@ -10,8 +10,8 @@ import { Typography } from '@/constants/Typography';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal } from '@/modal';
 import {
-    HUB_BATCH_LIMIT, OPEN_PERMISSIONS, applyHubGroupAccess, createHubResource, createHubTopic, deleteHubGroup, deleteHubPolicy, previewHubGroupAccess, putHubTopicItem, saveHubGroup, saveHubPolicy, saveHubTaxonomy, updateHubResource, updateHubTopic, useNativeHubStore,
-    type HubDownloadScope, type HubGroupAccessAnswer, type HubGroupMode, type HubGroupSkip, type HubLibrary, type HubMember, type HubPermissions, type HubReadScope, type HubResource, type HubResourceInput, type HubTopic,
+    HUB_BATCH_LIMIT, OPEN_PERMISSIONS, applyHubGroupAccess, createHubResource, createHubTopic, deleteHubGroup, deleteHubPolicy, previewHubGroupAccess, putHubTopicItem, saveHubGroup, saveHubPolicy, saveHubTaxonomy, updateHubResource, updateHubTopic, uploadHubBundleZip, useNativeHubStore,
+    type HubDownloadScope, type HubGroupAccessAnswer, type HubGroupMode, type HubGroupSkip, type HubLibrary, type HubMember, type HubPermissions, type HubReadScope, type HubResource, type HubResourceInput, type HubTopic, type HubUploadedBundle,
 } from '@/sync/apiNativeHub';
 import { isRevisionConflict, loadResourceHubConfig, type ResourceHubError } from '@/sync/apiResourceHub';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
@@ -23,7 +23,7 @@ import { UtilityDialog } from '../../UtilityDialog';
 import { safeHtmlFilename } from '../resourceHubModel';
 import { hubActionFailure } from './hubActions';
 import { HubLabelPicker } from './HubLabels';
-import { audienceLabels, linesOf } from './hubModel';
+import { audienceLabels, isHubApp, linesOf } from './hubModel';
 
 const show = (component: React.ComponentType<any>, props: object) => { Modal.show({ component, props, blurBackdrop: true, animateExit: true }); };
 export function openHubEditor(resource?: HubResource): void { show(HubEditorDialog, { resource }); }
@@ -169,6 +169,8 @@ function Permissions({ value, onChange, library }: { value: HubPermissions; onCh
 // ---------------------------------------------------------------------------
 
 type Page = { filename: string; htmlBase64: string; size: number };
+/** The file stays at hand: what was uploaded lasts a quarter of an hour and is used up by the first save. */
+type Bundle = { file: File; uploaded: HubUploadedBundle };
 
 async function readPage(file: File, limit: number): Promise<Page> {
     if (!/\.html?$/i.test(file.name)) throw new Error(t('lmc.hub.onlyHtml'));
@@ -185,7 +187,12 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
     const library = useNativeHubStore((state) => state.library);
     const [kind, setKind] = React.useState<HubResource['kind']>(resource?.kind ?? 'hosted_html');
     const [page, setPage] = React.useState<Page | null>(null);
-    const [url, setUrl] = React.useState(resource && !resource.hosted ? resource.url : '');
+    const [url, setUrl] = React.useState(resource?.kind === 'internal_app' ? resource.upstreamUrl ?? '' : resource?.kind === 'link' ? resource.url : '');
+    const [repoUrl, setRepoUrl] = React.useState(resource?.repoUrl ?? '');
+    const [bundle, setBundle] = React.useState<Bundle | null>(null);
+    const [uploading, setUploading] = React.useState(false);
+    const upload = React.useRef(0);
+    const spent = React.useRef(false);
     const nextVersionSuggestion = resource ? `V${(resource.versionNumber ?? (resource.revisionCount ?? 0) + 1) + 1}` : 'V1';
     const [form, setForm] = React.useState({
         name: resource?.name ?? '', project: resource?.project ?? library?.projects[0] ?? '', type: resource?.type ?? library?.types[0] ?? '', conclusion: resource?.conclusion ?? '', background: resource?.background ?? '',
@@ -209,8 +216,31 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
     // Leaving a topic happens on the topic's own page.
     const topics = library.topics.filter((topic) => !resource?.topicIds.includes(topic.id));
     const set = (patch: Partial<typeof form>) => { setForm((known) => ({ ...known, ...patch })); setProblem(null); };
+    const takeBundle = async (file: File, zip: boolean) => {
+        const most = library.maxBundleZipBytes ?? 0;
+        const wrong = !zip ? (zh ? '请选择 .zip 项目包' : 'Choose a .zip bundle') : file.size === 0 ? t('lmc.resourceHub.errEmpty') : most > 0 && file.size > most ? (zh ? `项目包不能超过 ${fileSize(most)}` : `A bundle can be up to ${fileSize(most)}`) : null;
+        if (wrong) { setProblem(wrong); return; }
+        const mine = ++upload.current;
+        setKind('hosted_bundle');
+        setBundle(null);
+        setProblem(null);
+        setUploading(true);
+        try {
+            const uploaded = await uploadHubBundleZip(file);
+            if (mine !== upload.current) return;
+            spent.current = false;
+            setBundle({ file, uploaded });
+            setForm((known) => (known.name.trim() ? known : { ...known, name: file.name.replace(/\.zip$/i, '').slice(0, 120) }));
+        } catch (error) {
+            if (mine === upload.current) setProblem(hubActionFailure(error));
+        } finally {
+            if (mine === upload.current) setUploading(false);
+        }
+    };
     const take = async (file: File | undefined) => {
         if (!file) return;
+        const zip = /\.zip$/i.test(file.name);
+        if (kind === 'hosted_bundle' ? zip || resource : zip && !resource) { await takeBundle(file, zip); return; }
         try {
             const next = await readPage(file, limit);
             setPage(next);
@@ -222,10 +252,13 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
         }
     };
     const link = /^https?:\/\/\S+$/i.test(url.trim());
+    const repo = repoUrl.trim();
+    const repoFine = repo === '' || /^https?:\/\/\S+$/i.test(repo);
+    const filled = kind === 'link' || kind === 'internal_app' ? link : kind === 'hosted_bundle' ? (bundle !== null || resource?.kind === 'hosted_bundle') && !uploading : page !== null || resource?.hosted === true;
     // “Selected people” with nobody selected would quietly hide the entry from everyone or fail server ACL checks.
     const normalizedPerms = normalizePermissions(permissions);
     const readable = inherit || isPermissionsComplete(normalizedPerms);
-    const ready = readable && form.name.trim() !== '' && form.project !== '' && form.type !== '' && (kind === 'link' ? link : page !== null || resource?.hosted === true) && !busy;
+    const ready = readable && form.name.trim() !== '' && form.project !== '' && form.type !== '' && filled && repoFine && !busy;
     const save = async (overwrite?: { liveRevision?: string }) => {
         if (!ready) return;
         setBusy(true);
@@ -236,11 +269,20 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
             ...(text(form.ownerName) ? { ownerName: text(form.ownerName) } : {}),
             ...(text(form.versionLabel) ? { versionLabel: text(form.versionLabel) } : {}),
             ...(text(form.changeNote) ? { changeNote: text(form.changeNote) } : {}),
-            ...(kind === 'link' ? { url: text(url) } : page ? { filename: page.filename, htmlBase64: page.htmlBase64 } : {}),
+            ...(kind === 'link' || kind === 'internal_app' ? { url: text(url) } : kind === 'hosted_html' && page ? { filename: page.filename, htmlBase64: page.htmlBase64 } : {}),
             inheritPermissions: inherit, ...(inherit ? {} : { permissions: normalizedPerms }), submittedToExecutive: submitted,
         };
-        const optional = { background: text(form.background), conclusion: text(form.conclusion), provenance: text(form.provenance) };
+        const optional = { repoUrl: repo, background: text(form.background), conclusion: text(form.conclusion), provenance: text(form.provenance) };
         try {
+            if (kind === 'hosted_bundle' && bundle) {
+                let { uploaded } = bundle;
+                if (spent.current || uploaded.expiresAt < Date.now() + 15_000) {
+                    uploaded = await uploadHubBundleZip(bundle.file);
+                    setBundle({ file: bundle.file, uploaded });
+                }
+                spent.current = true;
+                body.bundleToken = uploaded.bundleToken;
+            }
             if (resource) {
                 const saved = await updateHubResource(resource.id, {
                     ...body, ...Object.fromEntries(Object.entries(optional).map(([key, value]) => [key, value || null])),
@@ -260,6 +302,15 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
             setBusy(false);
         }
     };
+
+    const zipped = kind === 'hosted_bundle';
+    const chosen = zipped ? bundle?.uploaded.filename : page?.filename;
+    const pickLabel = zipped
+        ? uploading ? (zh ? '正在上传并检查…' : 'Uploading and checking…') : resource ? (zh ? '替换项目包' : 'Replace the bundle') : (zh ? '拖入或选择 .zip 项目包' : 'Drop or choose a .zip bundle')
+        : resource?.hosted ? t('lmc.hub.replacePage') : t('lmc.hub.dropPage');
+    const pickDetail = !zipped ? (page ? fileSize(page.size) : t('lmc.hub.dropHint', { name: fileSize(limit) }))
+        : bundle ? `${fileSize(bundle.uploaded.size)} · ${zh ? `${bundle.uploaded.fileCount} 个文件` : `${bundle.uploaded.fileCount} files`} · ${bundle.uploaded.entryFile}`
+            : `${zh ? '打包后的静态网站，需含 index.html' : 'A built static site with an index.html'}${library.maxBundleZipBytes ? ` · ≤ ${fileSize(library.maxBundleZipBytes)}` : ''}`;
 
     if (conflict) return (
         <Shell testID="hub-editor-conflict" title={t('lmc.hub.conflictTitle')} onClose={onClose} footer={(
@@ -286,23 +337,25 @@ export function HubEditorDialog({ resource, onClose }: { resource?: HubResource;
                 <MissionButton testID="hub-editor-save" kind="primary" busy={busy} disabled={!ready} label={resource ? t('common.save') : t('lmc.hub.publish')} onPress={() => void save()} />
             </>
         )}>
-            {resource ? null : <MissionSegmented<HubResource['kind']> testID="hub-kind" value={kind} onChange={setKind} options={[{ value: 'hosted_html', label: t('lmc.hub.kindPage') }, { value: 'link', label: t('lmc.hub.kindLink') }]} />}
-            {kind === 'hosted_html' ? (
+            {resource ? null : <MissionSegmented<HubResource['kind']> fit testID="hub-kind" value={kind} onChange={(next) => { setKind(next); setProblem(null); }} options={[{ value: 'hosted_html', label: t('lmc.hub.kindPage') }, { value: 'hosted_bundle', label: zh ? '项目包' : 'Bundle' }, { value: 'internal_app', label: zh ? '内网应用' : 'Internal app' }, { value: 'link', label: t('lmc.hub.kindLink') }]} />}
+            {isHubApp({ kind }) && library.appsOriginConfigured === false ? <MissionNotice testID="hub-apps-origin-missing" tone="warning" icon="alert-circle-outline">{zh ? '站点尚未配置独立应用域名（LMC_RESOURCE_APPS_ORIGIN）。现在可以发布，管理员配置后才能打开。' : 'This server has no separate address for apps yet (LMC_RESOURCE_APPS_ORIGIN). You can publish now; it opens once an administrator sets one.'}</MissionNotice> : null}
+            {kind === 'hosted_html' || kind === 'hosted_bundle' ? (
                 <div
                     data-testid="hub-drop"
                     onDragOver={(event) => { event.preventDefault(); setOver(true); }}
                     onDragLeave={() => setOver(false)}
                     onDrop={(event) => { event.preventDefault(); setOver(false); void take(event.dataTransfer.files[0]); }}
                 >
-                    <Pressable testID="hub-pick" accessibilityRole="button" accessibilityLabel={t('lmc.hub.dropPage')} onPress={() => input.current?.click()}
-                        style={{ width: '100%', minHeight: 92, borderRadius: 14, borderWidth: 1, borderStyle: page ? 'solid' : 'dashed', borderColor: over ? theme.colors.text : colors.border, backgroundColor: over ? theme.colors.surfaceHigh : 'transparent', alignItems: 'center', justifyContent: 'center', gap: 5, padding: 14 }}>
-                        <Ionicons name={page ? 'document-text-outline' : 'arrow-up-outline'} size={20} color={theme.colors.textSecondary} />
-                        <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: theme.colors.text }}>{page ? page.filename : resource?.hosted ? t('lmc.hub.replacePage') : t('lmc.hub.dropPage')}</Text>
-                        <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary }}>{page ? fileSize(page.size) : t('lmc.hub.dropHint', { name: fileSize(limit) })}</Text>
+                    <Pressable testID="hub-pick" accessibilityRole="button" accessibilityLabel={pickLabel} accessibilityState={{ busy: uploading }} onPress={() => input.current?.click()}
+                        style={{ width: '100%', minHeight: 92, borderRadius: 14, borderWidth: 1, borderStyle: chosen ? 'solid' : 'dashed', borderColor: over ? theme.colors.text : colors.border, backgroundColor: over ? theme.colors.surfaceHigh : 'transparent', alignItems: 'center', justifyContent: 'center', gap: 5, padding: 14 }}>
+                        <Ionicons name={!chosen ? 'arrow-up-outline' : zipped ? 'archive-outline' : 'document-text-outline'} size={20} color={theme.colors.textSecondary} />
+                        <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: theme.colors.text }}>{chosen ?? pickLabel}</Text>
+                        <Text testID="hub-pick-detail" style={{ ...uiFont.caption, color: theme.colors.textSecondary, textAlign: 'center' }}>{pickDetail}</Text>
                     </Pressable>
-                    <input ref={input} data-testid="hub-file" type="file" accept=".html,.htm,text/html" aria-label={t('lmc.hub.dropPage')} style={{ display: 'none' }} onChange={(event) => { void take(event.target.files?.[0]); event.target.value = ''; }} />
+                    <input ref={input} data-testid="hub-file" type="file" accept={zipped ? '.zip,application/zip' : '.html,.htm,text/html'} aria-label={pickLabel} style={{ display: 'none' }} onChange={(event) => { void take(event.target.files?.[0]); event.target.value = ''; }} />
                 </div>
-            ) : <MissionField testID="hub-url" label={t('lmc.hub.address')} placeholder="https://" value={url} onChangeText={setUrl} maxLength={2048} autoCapitalize="none" />}
+            ) : <MissionField testID="hub-url" label={kind === 'internal_app' ? (zh ? '内网服务地址' : 'Internal service address') : t('lmc.hub.address')} hint={kind === 'internal_app' ? (zh ? '由服务器转发访问，仅发布者和管理员能看到此地址' : 'Reached through the server. Only those who can edit this entry see the address.') : undefined} placeholder={kind === 'internal_app' ? 'http://' : 'https://'} value={url} onChangeText={setUrl} maxLength={2048} autoCapitalize="none" />}
+            <MissionField testID="hub-repo-url" label={zh ? '代码仓库（选填）' : 'Repository (optional)'} placeholder="https://" hint={repoFine ? undefined : (zh ? '请填写 http(s) 开头的网页地址' : 'Use an address that starts with http(s)')} value={repoUrl} onChangeText={(value) => { setRepoUrl(value); setProblem(null); }} maxLength={2048} autoCapitalize="none" />
             <MissionField testID="hub-name" label={t('lmc.hub.name')} value={form.name} maxLength={120} onChangeText={(name) => set({ name })} />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
                 <View style={{ flexGrow: 1, flexBasis: 140 }}>

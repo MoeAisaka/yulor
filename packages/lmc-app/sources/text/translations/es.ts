@@ -672,8 +672,8 @@ export const es: TranslationStructure = {
         enterToSendEnabled: "Presiona Enter para enviar (Shift+Enter para una nueva línea)",
         enterToSendDisabled: "Enter inserta una nueva línea",
         inputPrediction: "Sugerencias de entrada",
-        inputPredictionEnabled: "Tras una respuesta sugiere tu próximo mensaje. Tab lo usa, Esc lo oculta",
-        inputPredictionEnabledLlm: "Sugiere tu próximo mensaje tras una respuesta (Tab acepta, Esc oculta). Si no aplica una regla local, envía los mensajes recientes al modelo rápido del servidor",
+        inputPredictionEnabled: "Tras una respuesta sugiere tu próximo mensaje. Enter con el campo vacío lo envía, Esc lo oculta",
+        inputPredictionEnabledLlm: "Sugiere tu próximo mensaje tras una respuesta (Enter con campo vacío envía, Esc oculta). Si no aplica una regla local, envía los mensajes recientes al modelo rápido del servidor",
         inputPredictionDisabled: "El campo queda vacío hasta que escribas",
         commandPalette: "Paleta de comandos",
         commandPaletteEnabled: "Presione ⌘K para abrir",
@@ -929,6 +929,7 @@ export const es: TranslationStructure = {
     agentInput: {
         usePrediction: "Usar sugerencia",
         usePredictionSpace: "Espacio para aceptar",
+        predictionKeyEnter: "↵ Enter",
         permissionMode: {
             title: "MODO DE PERMISOS",
             auto: "decide por sí mismo, pregunta si duda",

@@ -734,7 +734,7 @@ describe('UserMessageBubbleShell', () => {
         'bubble:shop_stretch_grey_tabby_cat',
         'bubble:shop_stretch_cream_orange_cat',
         'bubble:shop_stretch_tuxedo_cat',
-    ] as const)('stretches %s as a true nine-slice border image around the text', (bubbleId) => {
+    ] as const)('stretches %s as a seam-free nine-slice canvas around the text', (bubbleId) => {
         const spec = ILLUSTRATED_BUBBLE_SPECS[bubbleId];
         if (spec.kind !== 'nine-slice') throw new Error('expected a nine-slice bubble');
         for (const compact of [false, true]) {
@@ -743,21 +743,23 @@ describe('UserMessageBubbleShell', () => {
             const style = flat(tree);
             const w = nineSliceWidths(spec, compact);
             expect(style).toMatchObject({
-                borderStyle: 'solid', borderTopWidth: w.top, borderRightWidth: w.right, borderBottomWidth: w.bottom, borderLeftWidth: w.left,
-                borderImageSlice: `${spec.slices.top} ${spec.slices.right} ${spec.slices.bottom} ${spec.slices.left} fill`,
-                borderImageWidth: `${w.top}px ${w.right}px ${w.bottom}px ${w.left}px`,
-                borderImageRepeat: 'stretch', backgroundColor: 'transparent', borderRadius: 0, overflow: 'visible', paddingHorizontal: 0, paddingVertical: 0,
+                position: 'relative',
+                paddingTop: w.top, paddingRight: w.right, paddingBottom: w.bottom, paddingLeft: w.left,
+                backgroundColor: 'transparent', borderRadius: 0, overflow: 'visible',
                 minWidth: compact ? spec.compactMinWidth : spec.minWidth,
             });
-            expect(style.borderImageSource).toMatch(/^url\(".+"\)$/);
+            expect(style.borderImageSource).toBeUndefined();
+            const canvas = tree.root.findByType('canvas');
+            expect(canvas.props['data-yulor-nine-slice']).toBe('true');
+            expect(canvas.props['data-yulor-nine-slice-uri']).toBeTruthy();
             const margin = compact ? spec.compactTextMargin : spec.textMargin;
-            const inner = byId(tree, 'b')[0].children[0];
-            expect(inner.props.style).toEqual({ marginTop: margin.top, marginRight: margin.right, marginBottom: margin.bottom, marginLeft: margin.left });
+            const inner = byId(tree, 'b')[0].children[1];
+            expect(inner.props.style).toMatchObject({ position: 'relative', zIndex: 1, marginTop: margin.top, marginRight: margin.right, marginBottom: margin.bottom, marginLeft: margin.left });
             expect(byId(tree, 'b')[0].props.dataSet.yulorBubble).toBe(bubbleId);
         }
         // The dark theme has its own artwork.
-        const dark = flat(shell({ bubble: { bubbleId }, forceScheme: 'dark' })).borderImageSource;
-        expect(dark).not.toBe(flat(shell({ bubble: { bubbleId }, forceScheme: 'light' })).borderImageSource);
+        const dark = shell({ bubble: { bubbleId }, forceScheme: 'dark' }).root.findByType('canvas').props['data-yulor-nine-slice-uri'];
+        expect(dark).not.toBe(shell({ bubble: { bubbleId }, forceScheme: 'light' }).root.findByType('canvas').props['data-yulor-nine-slice-uri']);
     });
 
     it('frames the rival cats bubble with four corner stickers that sit outside the card and take no touches', () => {

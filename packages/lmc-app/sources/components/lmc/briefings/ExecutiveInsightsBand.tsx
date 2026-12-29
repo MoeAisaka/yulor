@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Linking, View } from 'react-native';
+import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
@@ -8,6 +8,7 @@ import { Modal } from '@/modal';
 import type { ExecutiveHomeConfig, ExecutiveInfraLedger, ExecutiveInfraProject, ExecutiveInfraServer } from '@/sync/apiBriefings';
 import type { LiveReadingRoomSpecialist } from '@/sync/apiSpecialists';
 import { t } from '@/text';
+import { openExternalUrl } from '@/utils/openExternalUrl';
 import { openCyberEmployeeBadge } from '../specialists/CyberEmployeeBadgeCard';
 import { badgeOfLive } from '../specialists/cyberBadgeModel';
 import { shortRepoName, summarizeProjectRepoCoverage } from './executiveHomePrompts';
@@ -15,7 +16,7 @@ import { ExecutiveInfraModal } from './ExecutiveInfraModal';
 import { ExecutiveTopologyBoard } from './ExecutiveTopologyBoard';
 import { liveStatusLabel } from './liveSpecialists';
 import { SectionHeading } from './loungeControls';
-import { isZh, serif, useLoungePalette } from './loungeTheme';
+import { isZh, serif, useLoungePalette, webStyle } from './loungeTheme';
 import { hasTopology } from './topologyModel';
 
 export const hasInfra = (config: ExecutiveHomeConfig | null | undefined): boolean => {
@@ -75,8 +76,8 @@ function InfraMonitorSection({ ledger, specialists, width, onAsk, onSelectDepart
     }, [onOpenSpecialists]);
 
     const openExternal = (url: string) => {
-        if (!/^https?:\/\//i.test(url)) return;
-        void Linking.openURL(url).catch(() => {});
+        if (!/^https?:\/\//i.test(url.trim())) return;
+        void openExternalUrl(url.trim()).catch(() => {});
     };
 
     return (
@@ -125,7 +126,7 @@ function InfraMonitorSection({ ledger, specialists, width, onAsk, onSelectDepart
                         </View>
                     ) : null}
                     {ledger.projects.map((proj, index) => (
-                        <ProjectRow key={proj.id} project={proj} first={index === 0} wide={wideLedger} onOpenRepo={openExternal} onRemind={onAsk} />
+                        <ProjectRow key={proj.id} project={proj} first={index === 0} wide={wideLedger} onOpenService={openExternal} onOpenRepo={openExternal} onRemind={onAsk} />
                     ))}
                 </View>
             ) : null}
@@ -133,15 +134,19 @@ function InfraMonitorSection({ ledger, specialists, width, onAsk, onSelectDepart
     );
 }
 
-function ProjectRow({ project, first, wide, onOpenRepo, onRemind }: {
+function ProjectRow({ project, first, wide, onOpenService, onOpenRepo, onRemind }: {
     project: ExecutiveInfraProject;
     first: boolean;
     wide: boolean;
+    onOpenService: (url: string) => void;
     onOpenRepo: (url: string) => void;
     onRemind?: (q: string, k: string) => void;
 }) {
     const c = useLoungePalette();
     const zh = isZh();
+    const [titleHovered, setTitleHovered] = React.useState(false);
+    const serviceUrl = project.url?.trim() || '';
+    const hasServiceUrl = /^https?:\/\//i.test(serviceUrl);
     const hasRepo = Boolean(project.repoUrl && /^https?:\/\//i.test(project.repoUrl.trim()));
     const statusColor = project.status === 'online' ? c.live : project.status === 'degraded' ? c.caution : c.mute;
     const statusLabel = project.status === 'online'
@@ -152,6 +157,58 @@ function ProjectRow({ project, first, wide, onOpenRepo, onRemind }: {
     const nodeLabel = project.serverName || project.serverId || '—';
     const ownerLabel = project.maintainer?.trim() || project.creator?.trim() || '—';
     const repoLabel = shortRepoName(project.repoName, project.repoUrl) || (zh ? '代码仓库' : 'Repo');
+
+    const projectTitle = hasServiceUrl ? (
+        <Pressable
+            testID={`infra-project-open-${project.id}`}
+            accessibilityRole="link"
+            accessibilityLabel={zh ? `打开服务：${project.name}` : `Open service: ${project.name}`}
+            onPress={() => onOpenService(serviceUrl)}
+            onHoverIn={() => setTitleHovered(true)}
+            onHoverOut={() => setTitleHovered(false)}
+            style={[
+                {
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                    flexShrink: 1,
+                    minWidth: 0,
+                    alignSelf: 'flex-start',
+                    borderRadius: 6,
+                    paddingHorizontal: 4,
+                    paddingVertical: 1,
+                    marginHorizontal: -4,
+                    backgroundColor: titleHovered ? c.soft : 'transparent',
+                },
+                webStyle({ cursor: 'pointer' }),
+            ]}
+        >
+            <Text
+                numberOfLines={1}
+                style={{
+                    flexShrink: 1,
+                    fontSize: 14,
+                    lineHeight: 20,
+                    color: titleHovered ? c.accent : c.ink,
+                    textDecorationLine: titleHovered ? 'underline' : 'none',
+                    ...Typography.default('semiBold'),
+                }}
+            >
+                {project.name}
+            </Text>
+            <Ionicons
+                testID={`infra-project-open-icon-${project.id}`}
+                name="open-outline"
+                size={13}
+                color={titleHovered ? c.accent : c.mute}
+                style={{ flexShrink: 0, opacity: titleHovered ? 1 : 0.72 }}
+            />
+        </Pressable>
+    ) : (
+        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>
+            {project.name}
+        </Text>
+    );
 
     const repoAction = hasRepo ? (
         <Pressable testID={`infra-project-repo-${project.id}`} accessibilityRole="link" accessibilityLabel={project.repoName || repoLabel} onPress={() => onOpenRepo(project.repoUrl!)}
@@ -188,7 +245,7 @@ function ProjectRow({ project, first, wide, onOpenRepo, onRemind }: {
                 <View style={{ gap: 3 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                         <View accessibilityLabel={statusLabel} style={{ width: 7, height: 7, borderRadius: 4, flexShrink: 0, backgroundColor: statusColor }} />
-                        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{project.name}</Text>
+                        <View style={{ flex: 1, minWidth: 0 }}>{projectTitle}</View>
                         {statusTag}
                     </View>
                     {project.summary ? <Text numberOfLines={2} style={{ paddingLeft: 15, fontSize: 12, lineHeight: 18, color: c.sub }}>{project.summary}</Text> : null}
@@ -208,7 +265,7 @@ function ProjectRow({ project, first, wide, onOpenRepo, onRemind }: {
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                     <View accessibilityLabel={statusLabel} style={{ width: 7, height: 7, borderRadius: 4, flexShrink: 0, backgroundColor: statusColor }} />
-                    <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: c.ink, ...Typography.default('semiBold') }}>{project.name}</Text>
+                    {projectTitle}
                     {statusTag}
                 </View>
                 {project.summary ? <Text numberOfLines={1} style={{ paddingLeft: 15, fontSize: 12, lineHeight: 18, color: c.sub }}>{project.summary}</Text> : null}

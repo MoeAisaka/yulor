@@ -43,6 +43,10 @@ import {
 } from './contextUsage';
 import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
 import { SQL_READONLY_TOOL_NAMES } from '@/modules/sqlReadonly/sqlToolSchemas';
+import {
+  isSpecialistSafeMcpToolName,
+  type SpecialistPermissionMode,
+} from '@/modules/yulor/specialistRuntime';
 import packageJson from '../../package.json';
 import {
   buildAgyInlineMediaBlocks,
@@ -489,6 +493,14 @@ export interface AgyAcpSessionOptions {
   isMissionGated?: () => boolean;
   /** Unified mission gate evaluator invoked on ACP `request_permission` when `missionGated` is true (fail-closed if omitted). */
   onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
+  /** Digital Specialist permission mode (`read-only` or `default`) when running a bound specialist session. */
+  specialistPermissionMode?: SpecialistPermissionMode | null;
+  /** Allowlisted team MCP server names mounted for a Digital Specialist session. */
+  specialistAllowedMcpServers?: Iterable<string>;
+  /** Direct SQL databases available to a Digital Specialist session via `lmc` read-only SQL tools. */
+  specialistDirectSqlServers?: Iterable<string>;
+  /** Whether a Digital Specialist session may use read-only `nowledge-mem` tools. */
+  specialistReadOnlyNmem?: boolean;
 }
 
 export interface CloseProcessOptions {
@@ -858,6 +870,56 @@ export function isGroupSafeMcpPermissionRequest(
   return allowedServers.has(call.server);
 }
 
+const SPECIALIST_READONLY_HUB_ACTIONS = new Set(['search', 'read', 'list_categories', 'list_bindings']);
+
+/**
+ * Authorizes safe MCP tool calls for headless Digital Specialist sessions (`read-only` or `default`)
+ * without exposing shell, file edits, admin governance, or unapproved MCP servers.
+ */
+export function isSpecialistAuthorizedPermissionRequest(
+  params: Record<string, any>,
+  opts: {
+    mode: SpecialistPermissionMode | null;
+    allowedServers: ReadonlySet<string>;
+    directSqlServers?: ReadonlySet<string>;
+    readOnlyNmem?: boolean;
+  },
+): boolean {
+  if (!opts.mode) return false;
+  const call = parseMcpToolCall(asPlainObject(params.toolCall));
+  if (!call || !MCP_TOOL_NAME_RE.test(call.tool)) return false;
+
+  if (call.server === 'lmc' || call.server === 'happy') {
+    if (call.tool === 'team_specialist') return true;
+    if (call.tool === 'change_title') {
+      const keys = Object.keys(call.args);
+      return keys.length > 0 && keys.every((k) => k === 'title');
+    }
+    if (SQL_READONLY_TOOLS.has(call.tool)) {
+      const sqlServers = opts.directSqlServers ?? new Set<string>();
+      const database = call.args.database;
+      return sqlServers.size > 0
+        && (database === undefined || (typeof database === 'string' && sqlServers.has(database.trim())));
+    }
+    if (call.tool === 'resource_hub_sync') {
+      if (opts.mode === 'default') return true;
+      return typeof call.args.action === 'string' && SPECIALIST_READONLY_HUB_ACTIONS.has(call.args.action);
+    }
+    if (call.tool === 'publish_file' && opts.mode === 'default') return true;
+    return false;
+  }
+
+  if (call.server === 'nowledge-mem') {
+    return opts.readOnlyNmem === true && GROUP_SAFE_NMEM_READONLY_TOOLS.has(call.tool);
+  }
+
+  if (opts.allowedServers.has(call.server)) {
+    return isSpecialistSafeMcpToolName(call.tool, opts.mode);
+  }
+
+  return false;
+}
+
 function selectAuthorizedPermissionOption(
   rawOptions: unknown,
   allow: boolean,
@@ -956,6 +1018,10 @@ export class AgyAcpSession {
   private groupSafeDirectSqlServers: ReadonlySet<string> = new Set();
   private groupSafeReadOnlyNmem = false;
   private readonly confirmReadOnlyNmemRoute?: () => boolean;
+  private specialistPermissionMode: SpecialistPermissionMode | null = null;
+  private specialistAllowedMcpServers: ReadonlySet<string> = new Set();
+  private specialistDirectSqlServers: ReadonlySet<string> = new Set();
+  private specialistReadOnlyNmem = false;
   private readonly missionGated: boolean;
   private readonly isMissionGatedFn?: () => boolean;
   private readonly onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
@@ -1028,6 +1094,12 @@ export class AgyAcpSession {
       opts.groupSafeReadOnlyNmem,
       opts.groupSafeOnly,
     );
+    this.setSpecialistAccess(
+      opts.specialistPermissionMode ?? null,
+      opts.specialistAllowedMcpServers ?? [],
+      opts.specialistDirectSqlServers ?? [],
+      opts.specialistReadOnlyNmem === true,
+    );
     const initialConvId = this.getConversationId();
     if (initialConvId) {
       this.getOrCreateLedger(initialConvId);
@@ -1047,6 +1119,18 @@ export class AgyAcpSession {
     if (groupSafeOnly !== undefined) {
       this.groupSafeOnly = groupSafeOnly === true;
     }
+  }
+
+  setSpecialistAccess(
+    mode: SpecialistPermissionMode | null,
+    servers: Iterable<string> = [],
+    directSqlServers: Iterable<string> = [],
+    readOnlyNmem = false,
+  ): void {
+    this.specialistPermissionMode = mode;
+    this.specialistAllowedMcpServers = new Set(servers);
+    this.specialistDirectSqlServers = new Set(directSqlServers);
+    this.specialistReadOnlyNmem = readOnlyNmem === true;
   }
 
   get isAlive(): boolean {
@@ -2895,18 +2979,35 @@ export class AgyAcpSession {
         this.groupSafeMcpServers.size > 0 ||
         this.groupSafeDirectSqlServers.size > 0 ||
         this.groupSafeReadOnlyNmem;
-      const allow =
-        isSkipPermissionsMode(this.currentPermissionMode) ||
-        this.currentPermissionMode === 'safe-yolo' ||
-        (isGroupBotMode
-          ? isSafeChangeTitlePermissionRequest(params)
-          : isSafeReadonlyLmcPermissionRequest(params)) ||
-        isGroupSafeMcpPermissionRequest(
-          params,
-          this.groupSafeMcpServers,
-          this.groupSafeDirectSqlServers,
-          this.groupSafeReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
-        );
+      const effectiveSpecialistMode: SpecialistPermissionMode | null = this.specialistPermissionMode
+        ? (
+            this.specialistPermissionMode === 'read-only'
+            || this.currentPermissionMode === 'read-only'
+            || this.currentPermissionMode === 'plan'
+              ? 'read-only'
+              : 'default'
+          )
+        : null;
+      const allow = effectiveSpecialistMode
+        ? isSpecialistAuthorizedPermissionRequest(params, {
+            mode: effectiveSpecialistMode,
+            allowedServers: this.specialistAllowedMcpServers,
+            directSqlServers: this.specialistDirectSqlServers,
+            readOnlyNmem: this.specialistReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
+          })
+        : (
+            isSkipPermissionsMode(this.currentPermissionMode) ||
+            this.currentPermissionMode === 'safe-yolo' ||
+            (isGroupBotMode
+              ? isSafeChangeTitlePermissionRequest(params)
+              : isSafeReadonlyLmcPermissionRequest(params)) ||
+            isGroupSafeMcpPermissionRequest(
+              params,
+              this.groupSafeMcpServers,
+              this.groupSafeDirectSqlServers,
+              this.groupSafeReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
+            )
+          );
       const outcome = selectAuthorizedPermissionOption(params.options, allow);
       const permToolCall = asPlainObject(params.toolCall);
       this.noteAutoReviewReason(

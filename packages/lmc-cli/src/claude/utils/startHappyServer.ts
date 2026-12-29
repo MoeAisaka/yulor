@@ -241,6 +241,7 @@ export function createMcpServer(
         isQuickAsk?: boolean;
         isConfidential?: boolean;
         isSpecialistSession?: boolean;
+        onSpecialistReported?: (action: string, runId?: string) => void;
         missionPort?: MissionToolPort | null;
         inspectTargetIsolation?: (targetSessionId: string) => Promise<'isolated' | 'allowed' | 'error'>;
     },
@@ -608,7 +609,13 @@ export function createMcpServer(
                 if (isCallerIsolated()) {
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot dispatch or report Digital Specialist tasks.' }], isError: true };
                 }
-                return wrapYulor(() => runTeamSpecialist(yulor, args as any))();
+                const res = await wrapYulor(() => runTeamSpecialist(yulor, args as any))();
+                const action = typeof (args as { action?: unknown })?.action === 'string' ? (args as { action: string }).action : '';
+                const runId = typeof (args as { run_id?: unknown })?.run_id === 'string' ? (args as { run_id: string }).run_id : undefined;
+                if (!res.isError && (action === 'report_complete' || action === 'report_fail' || action === 'request_approval')) {
+                    actorOptions?.onSpecialistReported?.(action, runId);
+                }
+                return res;
             });
             if (offered('executive_intel_search')) mcp.registerTool('executive_intel_search', YULOR_PLATFORM_TOOL_DEFS.executive_intel_search, async (args) => {
                 if (isCallerPeerFlagIsolated()) {
@@ -714,6 +721,7 @@ export interface OrchestrationHost {
     takeQueuedReportBody?: (id: string, attempt: number, dispatchId?: string) => string | null;
     consumeQueuedReport?: (id: string, attempt: number, dispatchId?: string) => string | number | void | null;
     onReportDone?: (taskId?: string) => void;
+    onSpecialistReported?: (action: string, runId?: string) => void;
     sharedTerminalEnv?: Record<string, string>;
     actorRole?: YulorActorRole;
     sharedProject?: string;
@@ -1107,6 +1115,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 isQuickAsk,
                 isConfidential,
                 isSpecialistSession,
+                onSpecialistReported: host?.onSpecialistReported,
                 inspectTargetIsolation: (other) => typeof (client as Partial<ApiSessionClient>).inspectPeerIsolation === 'function'
                     ? client.inspectPeerIsolation(other)
                     : Promise.resolve('allowed' as const),

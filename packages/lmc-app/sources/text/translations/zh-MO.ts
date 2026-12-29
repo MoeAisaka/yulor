@@ -672,8 +672,8 @@ export const zhMO: TranslationStructure = {
         enterToSendEnabled: "按 Enter 傳送（Shift+Enter 換行）",
         enterToSendDisabled: "Enter 鍵換行",
         inputPrediction: "輸入框內容預測",
-        inputPredictionEnabled: "回覆結束後在輸入框提示下一句，按 Tab 填入，按 Esc 略過",
-        inputPredictionEnabledLlm: "回覆結束後提示下一句（Tab 填入、Esc 略過）；本機規則未命中時會將最近幾輪訊息傳送至伺服器設定的快速模型產生建議",
+        inputPredictionEnabled: "回覆結束後在輸入框提示下一句，輸入框為空時按 Enter 直接傳送，按 Esc 略過",
+        inputPredictionEnabledLlm: "回覆結束後提示下一句（空框按 Enter 傳送、Esc 略過）；本機規則未命中時會將最近幾輪訊息傳送至伺服器設定的快速模型產生建議",
         inputPredictionDisabled: "輸入框保持空白，不做提示",
         commandPalette: "命令面板",
         commandPaletteEnabled: "按 ⌘K 開啟",
@@ -929,6 +929,7 @@ export const zhMO: TranslationStructure = {
     agentInput: {
         usePrediction: "填入建議",
         usePredictionSpace: "按空白鍵接受",
+        predictionKeyEnter: "↵ 回車",
         permissionMode: {
             title: "權限模式",
             auto: "自行判斷，不確定時詢問",

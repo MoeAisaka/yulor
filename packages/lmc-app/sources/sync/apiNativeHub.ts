@@ -18,9 +18,37 @@ export interface HubPermissions {
 }
 export const OPEN_PERMISSIONS: HubPermissions = { read: 'all', download: 'readers', readers: [], downloaders: [], readGroups: [], downloadGroups: [] };
 
+export type HubResourceKind = 'hosted_html' | 'link' | 'hosted_bundle' | 'internal_app';
+
+export interface HubResourceComment {
+    id: string;
+    authorAccountId: string;
+    authorName: string;
+    body: string;
+    mentions: Array<{ id: string; displayName: string }>;
+    createdAt: number;
+    canDelete: boolean;
+}
+
+export interface HubUploadedBundle {
+    bundleToken: string;
+    sha256: string;
+    size: number;
+    entryFile: string;
+    fileCount: number;
+    filename: string;
+    expiresAt: number;
+}
+
+export interface HubAppTicket {
+    launchUrl: string;
+    directUrl: string;
+    expiresAt: number;
+}
+
 export interface HubResource {
     id: string;
-    kind: 'hosted_html' | 'link';
+    kind: HubResourceKind;
     name: string;
     project: string;
     type: string;
@@ -32,9 +60,16 @@ export interface HubResource {
     ownerName: string;
     audiences: string[];
     url: string;
+    repoUrl?: string;
+    upstreamUrl?: string;
+    appLaunchPath?: string;
+    appDirectUrl?: string;
     hosted: boolean;
+    bundleEntry?: string;
+    bundleFileCount?: number;
     filename?: string;
     size?: number;
+    commentCount?: number;
     entryAnchor?: string;
     accountRequired?: '' | '是' | '否';
     lanOnly?: '' | '是' | '否';
@@ -118,6 +153,10 @@ export interface HubResourceRevision {
     url: string;
     hosted?: boolean;
     hasAsset?: boolean;
+    hasBundle?: boolean;
+    bundleEntry?: string;
+    bundleFileCount?: number;
+    repoUrl?: string;
     previewPath?: string;
     downloadPath?: string;
     filename?: string;
@@ -137,6 +176,9 @@ export interface HubDefaultPolicy { id: string; project?: string; type?: string;
 export interface HubLibrary {
     canManage: boolean;
     isExecutive: boolean;
+    appsOriginConfigured?: boolean;
+    appsOrigin?: string | null;
+    maxBundleZipBytes?: number;
     pendingApprovalCount?: number;
     projects: string[];
     types: string[];
@@ -177,8 +219,10 @@ export interface HubResourceInput {
     ownerName?: string;
     audiences?: string[];
     url?: string;
+    repoUrl?: string | null;
     filename?: string;
     htmlBase64?: string;
+    bundleToken?: string;
     inheritPermissions?: boolean;
     permissions?: HubPermissions;
     submittedToExecutive?: boolean;
@@ -527,6 +571,55 @@ export const submitHubResourceForReview = async (id: string, expectedEditRevisio
 };
 export const sendHubFollowUp = (id: string, input: { recipientAccountId: string; note: string }) =>
     hubRequest<{ recipientName: string; inboxDelivered: boolean; dingtalkDelivered: boolean }>(`/resources/${at(id)}/follow-up`, { method: 'POST', body: input });
+
+export const createHubAppTicket = (id: string) =>
+    hubRequest<HubAppTicket>(`/resources/${at(id)}/app-ticket`, { method: 'POST', body: {} });
+
+export const fetchHubComments = async (id: string): Promise<HubResourceComment[]> =>
+    (await hubRequest<{ comments: HubResourceComment[] }>(`/resources/${at(id)}/comments`)).comments;
+
+export const createHubComment = async (
+    id: string,
+    input: { body: string; mentionAccountIds?: string[]; notifyDingtalk?: boolean },
+): Promise<HubResourceComment> => {
+    const { comment } = await hubRequest<{ comment: HubResourceComment }>(`/resources/${at(id)}/comments`, {
+        method: 'POST',
+        body: input,
+    });
+    patchHubResource(id, (item) => ({ ...item, commentCount: (item.commentCount ?? 0) + 1 }));
+    return comment;
+};
+
+export const deleteHubComment = async (id: string, commentId: string): Promise<void> => {
+    await hubRequest(`/resources/${at(id)}/comments/${at(commentId)}`, { method: 'DELETE' });
+    patchHubResource(id, (item) => ({ ...item, commentCount: Math.max(0, (item.commentCount ?? 1) - 1) }));
+};
+
+export async function uploadHubBundleZip(file: File): Promise<HubUploadedBundle> {
+    const token = tokenNow();
+    if (!token) throw new ResourceHubError(401, 'unauthorized', 'Not signed in');
+    let response: Response;
+    try {
+        const buffer = await file.arrayBuffer();
+        response = await fetch(`${getServerUrl()}${BASE}/bundles/upload`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/octet-stream',
+                'X-Filename': encodeURIComponent(file.name || 'project-bundle.zip'),
+            },
+            body: buffer,
+            signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+        });
+    } catch (error) {
+        throw new ResourceHubError(0, 'network', error instanceof Error ? error.message : 'Network error');
+    }
+    const body = await response.json().catch(() => null) as (HubUploadedBundle & { error?: string; message?: string }) | null;
+    if (!response.ok || !body?.bundleToken) {
+        throw new ResourceHubError(response.status, body?.error ?? 'upload_failed', body?.message ?? '');
+    }
+    return body;
+}
 export const getHubAiContext = (id: string, revision?: string) => {
     const query = revision?.trim() ? `?revision=${at(revision.trim())}` : '';
     return hubRequest<HubAiContext>(`/resources/${at(id)}/ai-context${query}`);
@@ -712,12 +805,13 @@ export function loadHubPreview(resource: Pick<HubResource, 'id' | 'editRevision'
     return entry.html;
 }
 
-export async function downloadHubOriginal(resource: Pick<HubResource, 'id' | 'name' | 'filename'>): Promise<void> {
+export async function downloadHubOriginal(resource: Pick<HubResource, 'id' | 'name' | 'filename' | 'kind'>): Promise<void> {
     const blob = await (await hubBytes(`/resources/${at(resource.id)}/download`)).blob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = resource.filename || `${resource.name}.html`;
+    const ext = resource.kind === 'hosted_bundle' ? '.zip' : '.html';
+    link.download = resource.filename || `${resource.name}${ext}`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
@@ -735,15 +829,18 @@ export function loadHubRevisionPreview(resourceId: string, revision: string): Pr
     return req;
 }
 
-/** Downloads a specific historical revision's byte-identical HTML original. */
+/** Downloads a specific historical revision's byte-identical HTML or static bundle ZIP original. */
 export async function downloadHubRevision(
-    resource: Pick<HubResource, 'id' | 'name' | 'filename'>,
-    rev: Pick<HubResourceRevision, 'revision' | 'versionLabel' | 'versionNumber' | 'filename'>,
+    resource: Pick<HubResource, 'id' | 'name' | 'filename' | 'kind'>,
+    rev: Pick<HubResourceRevision, 'revision' | 'versionLabel' | 'versionNumber' | 'filename' | 'hasBundle'>,
 ): Promise<void> {
     const blob = await (await hubBytes(`/resources/${at(resource.id)}/revisions/${at(rev.revision)}/download`)).blob();
     const verTag = (rev.versionLabel || (rev.versionNumber ? `V${rev.versionNumber}` : rev.revision.slice(0, 8))).replace(/[^A-Za-z0-9._-]/g, '_');
-    const baseName = rev.filename || resource.filename || `${resource.name}.html`;
-    const downloadName = /\.html?$/i.test(baseName) ? baseName.replace(/(\.html?)$/i, `-${verTag}$1`) : `${baseName}-${verTag}.html`;
+    const isZip = resource.kind === 'hosted_bundle' || rev.hasBundle === true;
+    const baseName = rev.filename || resource.filename || `${resource.name}${isZip ? '.zip' : '.html'}`;
+    const downloadName = isZip
+        ? (/\.zip$/i.test(baseName) ? baseName.replace(/(\.zip)$/i, `-${verTag}$1`) : `${baseName}-${verTag}.zip`)
+        : (/\.html?$/i.test(baseName) ? baseName.replace(/(\.html?)$/i, `-${verTag}$1`) : `${baseName}-${verTag}.html`);
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

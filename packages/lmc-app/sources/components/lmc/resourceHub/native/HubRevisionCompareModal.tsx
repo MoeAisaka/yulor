@@ -213,9 +213,11 @@ export const HubRevisionCompareModal = React.memo(function HubRevisionCompareMod
                     ) : tab === 'history' ? (
                         <ScrollView contentContainerStyle={{ padding: 20, gap: 10 }}>
                             {versions.map((entry, idx) => {
+                                const isBundle = resource.kind === 'hosted_bundle';
+                                const hasRevFile = isBundle ? Boolean(entry.rev.hasBundle) : Boolean(entry.rev.hasAsset);
                                 const canPreview = Boolean(resource.hosted && onPreviewRevision && (entry.isCurrent || entry.rev.hasAsset));
-                                const canDownload = Boolean(isWeb && resource.hosted && resource.canDownload && (entry.isCurrent || entry.rev.hasAsset));
-                                const canRestore = Boolean(!entry.isCurrent && resource.canEdit && (!resource.hosted || entry.rev.hasAsset));
+                                const canDownload = Boolean(isWeb && (resource.hosted || isBundle) && resource.canDownload && (entry.isCurrent || hasRevFile));
+                                const canRestore = Boolean(!entry.isCurrent && resource.canEdit && ((!resource.hosted && !isBundle) || hasRevFile));
                                 const restoring = busyRev === entry.rev.revision;
                                 return (
                                     <View

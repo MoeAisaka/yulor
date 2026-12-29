@@ -103,7 +103,7 @@ vi.mock('@/sync/turnQueue', () => ({
     orphanWithdrawableAt: () => null,
 }));
 
-import { QueueStrip, type QueueStripProps } from './QueueStrip';
+import { QueueStrip, shouldPromoteQueueOnEnter, type QueueStripProps } from './QueueStrip';
 
 function makeProps(overrides: Partial<QueueStripProps> = {}): QueueStripProps {
     return {
@@ -669,5 +669,45 @@ describe('QueueStrip attachments', () => {
             else expect(onSaveEdit).not.toHaveBeenCalled();
             renderer.unmount();
         }
+    });
+
+    it('promotes the first ready queued item on unmodified Enter when composer is empty and shows Enter hint badge', async () => {
+        const items = [
+            { key: 'k0', preview: 'busy', copyText: 'busy', createdAt: 1, awaitingAgent: true },
+            { key: 'k1', preview: 'first ready', copyText: 'first ready', createdAt: 2 },
+            { key: 'k2', preview: 'second ready', copyText: 'second ready', createdAt: 3 },
+        ];
+        const baseCtx = { isWeb: true, menuOpen: false, hasPrediction: false, text: '', hasStructuredExtras: false, items };
+        expect(shouldPromoteQueueOnEnter({ key: 'Enter' }, baseCtx)?.key).toBe('k1');
+        expect(shouldPromoteQueueOnEnter({ key: 'Enter', shiftKey: true }, baseCtx)).toBeNull();
+        expect(shouldPromoteQueueOnEnter({ key: 'Enter', altKey: true }, baseCtx)).toBeNull();
+        expect(shouldPromoteQueueOnEnter({ key: 'Enter', ctrlKey: true }, baseCtx)).toBeNull();
+        expect(shouldPromoteQueueOnEnter({ key: 'Enter' }, { ...baseCtx, text: 'hello' })).toBeNull();
+        expect(shouldPromoteQueueOnEnter({ key: 'Enter' }, { ...baseCtx, hasStructuredExtras: true })).toBeNull();
+        expect(shouldPromoteQueueOnEnter({ key: 'Enter' }, { ...baseCtx, hasPrediction: true })).toBeNull();
+        expect(shouldPromoteQueueOnEnter({ key: 'Enter' }, { ...baseCtx, menuOpen: true })).toBeNull();
+
+        let renderer!: ReturnType<typeof create>;
+        let resolvePromote!: (v: boolean) => void;
+        const onPromote = vi.fn(() => new Promise<boolean>((r) => { resolvePromote = r; }));
+        const stripRef = React.createRef<any>();
+        await act(async () => {
+            renderer = create(React.createElement(QueueStrip, { ...makeProps({ items, onPromote, promoteShortcutActive: true }), ref: stripRef } as any));
+        });
+        const btn1 = hostByTestID(renderer, 'queue-promote-button-k1')[0];
+        const btn2 = hostByTestID(renderer, 'queue-promote-button-k2')[0];
+        expect(String(btn1.findByType('Text').props.children)).toContain('↵');
+        expect(String(btn2.findByType('Text').props.children)).not.toContain('↵');
+
+        // Imperative promoteFirstReady shares the exact same row action lock as button clicks
+        // and never skips over a locked first item to accidentally promote the second item.
+        await act(async () => {
+            expect(stripRef.current.promoteFirstReady()).toBe(true);
+            expect(stripRef.current.promoteFirstReady()).toBe(false);
+            expect(onPromote).toHaveBeenCalledTimes(1);
+            expect(onPromote).toHaveBeenCalledWith('k1');
+        });
+        await act(async () => { resolvePromote(true); });
+        renderer.unmount();
     });
 });

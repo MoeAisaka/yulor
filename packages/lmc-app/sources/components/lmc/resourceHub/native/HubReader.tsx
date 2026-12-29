@@ -27,10 +27,10 @@ import { FollowUpPanel, PanelRow, ReceiptsPanel, DockPanel, glass } from './HubD
 import { minimizeLoungeQuickAsk, quickAskExpanded } from '../../briefings/loungeQuickAskStore';
 import { HubLayer } from './HubLayer';
 import { HubPage } from './HubPage';
-import { copyHubAddress, downloadOriginal, hubActionFailure, openHubLink, toggleFavorite, toggleLike } from './hubActions';
+import { copyHubAddress, copyHubDirectLink, downloadOriginal, hubActionFailure, openHubLink, openHubRepo, toggleFavorite, toggleLike } from './hubActions';
 import { HUB_PANEL_EXIT_MS, installHubStyle, morphFrom, useHubExit, type HubRect } from './hubMotion';
 import { useReadingSlot } from './HubMiniature';
-import { neighbours } from './hubModel';
+import { isHubApp, neighbours } from './hubModel';
 
 type Panel = 'follow' | 'receipts' | 'versions' | 'more' | null;
 const IDLE_MS = 4500;
@@ -203,8 +203,10 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
                                 />
                             ) : null}
                             <PanelRow testID="hub-reader-like" icon={resource.likedByMe ? 'heart' : 'heart-outline'} label={resource.likedByMe ? t('lmc.hub.unlike') : t('lmc.hub.like')} onPress={() => void toggleLike(resource)} />
-                            {isWeb && resource.hosted && resource.canDownload ? <PanelRow testID="hub-reader-download" icon="download-outline" label={t('lmc.hub.download')} onPress={() => void (activeRev ? downloadHubRevision(resource, activeRev) : downloadOriginal(resource))} /> : null}
+                            {isWeb && (resource.hosted || resource.kind === 'hosted_bundle') && resource.canDownload ? <PanelRow testID="hub-reader-download" icon="download-outline" label={t('lmc.hub.download')} onPress={() => void (activeRev ? downloadHubRevision(resource, activeRev) : downloadOriginal(resource))} /> : null}
                             <PanelRow testID="hub-reader-copy" icon="copy-outline" label={t('lmc.hub.copyLink')} onPress={() => void copyHubAddress(resource)} />
+                            {resource.appDirectUrl ? <PanelRow testID="hub-reader-copy-direct" icon="link-outline" label={zh ? '复制应用直达链接' : 'Copy direct app link'} onPress={() => void copyHubDirectLink(resource)} /> : null}
+                            {resource.repoUrl ? <PanelRow testID="hub-reader-repo" icon="git-branch-outline" label={zh ? '打开代码仓库' : 'Open repository'} onPress={() => void openHubRepo(resource)} /> : null}
                             {onDetails ? <PanelRow testID="hub-reader-details" icon="information-circle-outline" label={t('lmc.hub.details')} onPress={() => { setPanel(null); onDetails(); }} /> : null}
                         </View>
                     </DockPanel>
@@ -377,17 +379,27 @@ function DockButton({ icon, label, text, textMaxWidth = 148, onPress, disabled =
     );
 }
 
-/** A link leads elsewhere, so there is no page to show: what is known about it, and the way there. */
-function LinkSheet({ resource }: { resource: HubResource }) {
+/** A link or an app leads elsewhere, so there is no page to show: what is known about it, and the way there. */
+export function LinkSheet({ resource }: { resource: HubResource }) {
     const c = useLoungePalette();
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const app = isHubApp(resource);
+    const [opening, setOpening] = React.useState(false);
+    const open = async () => { setOpening(true); try { await openHubLink(resource); } finally { setOpening(false); } };
+    const address = app ? resource.appDirectUrl : resource.url;
     return (
         <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28 }}>
             <View style={{ width: '100%', maxWidth: 620, gap: 18 }}>
                 <Text style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{resource.project} · {resource.type}</Text>
                 <Text accessibilityRole="header" style={{ fontSize: 34, lineHeight: 46, color: c.ink, ...serif }}>{resource.name}</Text>
                 {resource.conclusion || resource.description ? <Text style={{ fontSize: 16, lineHeight: 27, color: c.sub }}>{resource.conclusion || resource.description}</Text> : null}
-                <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{resource.url}</Text>
-                <View style={{ alignSelf: 'flex-start', marginTop: 6 }}><LoungeButton testID="hub-open-link" kind="primary" size={44} icon="open-outline" label={t('lmc.hub.openLink')} onPress={() => void openHubLink(resource)} /></View>
+                {address ? <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{address}</Text> : null}
+                {app && !address ? <Text testID="hub-app-unavailable" style={{ fontSize: 13, lineHeight: 20, color: c.mute }}>{zh ? '站点尚未配置独立应用域名，配置后即可打开。' : 'This server has no separate address for apps yet. It opens once an administrator sets one.'}</Text> : null}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 6 }}>
+                    <LoungeButton testID="hub-open-link" kind="primary" size={44} icon="open-outline" busy={opening} disabled={app && !address} label={app ? (zh ? '打开应用' : 'Open app') : t('lmc.hub.openLink')} onPress={() => void open()} />
+                    {app && address ? <LoungeButton testID="hub-copy-direct" kind="outline" size={44} icon="copy-outline" label={zh ? '复制直达链接' : 'Copy direct link'} onPress={() => void copyHubDirectLink(resource)} /> : null}
+                    {resource.repoUrl ? <LoungeButton testID="hub-open-repo" kind="outline" size={44} icon="git-branch-outline" label={zh ? '代码仓库' : 'Repository'} onPress={() => void openHubRepo(resource)} /> : null}
+                </View>
             </View>
         </View>
     );

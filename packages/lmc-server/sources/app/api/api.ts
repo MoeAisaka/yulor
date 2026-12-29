@@ -46,6 +46,7 @@ import { pushRoutes } from "./routes/pushRoutes";
 import { webPushRoutes } from "./routes/webPushRoutes";
 import { isLocalStorage, getLocalFilesDir, readLocalFile } from "@/storage/files";
 import { buildResponseCsp } from "./csp";
+import { isIsolatedAppsAllowedPath, parseIsolatedAppsHost, resolveIsolatedAppsOrigin } from "@/lmc/resourceHub/isolatedAppsOrigin";
 import * as path from "path";
 import * as fs from "fs";
 
@@ -75,12 +76,28 @@ export async function startApi(opts: StartApiOptions = {}) {
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
     });
 
+    const mainOriginForGuard = process.env.LMC_PUBLIC_ORIGIN || 'http://127.0.0.1:4193';
+    const isolatedAppsOrigin = resolveIsolatedAppsOrigin(mainOriginForGuard);
+
     // Set on the way in, not in onSend. These values never depend on the
     // payload, and an async onSend that touches headers races a streamed reply
     // — @fastify/static had already begun writing by the time the hook's
     // microtask resolved, and fastify then threw ERR_HTTP_HEADERS_SENT out of
     // the request, killing the process.
     app.addHook('onRequest', async (request, reply) => {
+        const parsedAppsHost = parseIsolatedAppsHost(request, isolatedAppsOrigin);
+        if (parsedAppsHost) {
+            if (!isIsolatedAppsAllowedPath(request.raw.url, parsedAppsHost.kind)) {
+                return reply.code(404).send({ error: 'not_found' });
+            }
+            reply.header('X-Content-Type-Options', 'nosniff');
+            reply.header('Referrer-Policy', 'no-referrer');
+            return;
+        }
+        const rawPathOnly = (request.raw.url || '/').split('?', 1)[0];
+        if (rawPathOnly === '/_apps-health' || rawPathOnly === '/apps' || rawPathOnly.startsWith('/apps/')) {
+            return reply.code(404).send({ error: 'not_found' });
+        }
         reply.header('Content-Security-Policy', buildResponseCsp(request.raw.url, process.env.LMC_PUBLIC_ORIGIN));
         reply.header('X-Content-Type-Options', 'nosniff');
         reply.header('X-Frame-Options', 'DENY');
@@ -257,6 +274,7 @@ export async function startApi(opts: StartApiOptions = {}) {
             // Don't fall through for API/socket/files paths
             if (request.method !== 'GET') return reply.code(404).send({ error: 'Not found' });
             if (url.startsWith('/v1') || url.startsWith('/v2') || url.startsWith('/v3') || url.startsWith('/socket') ||
+                url.startsWith('/apps/') || url === '/apps' || url === '/_apps-health' ||
                 url.startsWith('/files/') || url.startsWith('/_expo/') || url.startsWith('/assets/') || url.startsWith('/vendor/') || path.extname(url) !== '' || url.startsWith('/metrics') || url.startsWith('/health')) {
                 return reply.code(404).send({ error: 'Not found' });
             }

@@ -11,14 +11,23 @@ import {
     type ResourceHubRemoteRecord,
 } from './client';
 import { isNativeResourceHubEnabled, readResourceHubConfig, type ResolvedResourceHubConfig } from './config';
+import {
+    checkInternalAppTargetAuthorization,
+    registerIsolatedAppsRoutes,
+    validateInternalAppUpstreamUrl,
+} from './isolatedAppsOrigin';
+import { MAX_NATIVE_BUNDLE_ZIP_BYTES } from './nativeBundleAssets';
 import { isWellFormedUtf16, MAX_NATIVE_HTML_BYTES, saveNativeHtmlAsset } from './nativeHtmlAssets';
 import {
+    createPendingBundleUploadStore,
     mapSimpleScopesToPermissions,
+    normalizeSafeHttpUrl,
     registerNativeResourceHubRoutes,
     toViewerContext,
     type NativeActiveMember,
+    type PendingBundleUpload,
 } from './nativeRoutes';
-import { nativeResourceHubStore } from './nativeStore';
+import { NativeResourceKindSchema, nativeResourceHubStore, setConfiguredAppsOriginForProjection } from './nativeStore';
 import {
     makePublicationId,
     normalizeTargetFilename,
@@ -91,6 +100,20 @@ export interface ResourceHubRouteDeps {
         note?: string;
         via: 'web' | 'dingtalk_card';
     }) => Promise<void> | void;
+    onResourceComment?: (input: {
+        resourceId: string;
+        resourceName: string;
+        commentId: string;
+        authorAccountId: string;
+        authorDisplayName: string;
+        body: string;
+        mentionAccountIds: string[];
+        recipientAccountIds: string[];
+        notifyDingtalk: boolean;
+    }) => Promise<void> | void;
+    appsOrigin?: string;
+    allowLoopbackUpstream?: boolean;
+    internalAppAllowedHosts?: string;
     requestImpl?: PinnedRequestImpl;
     readSecret?: (serverName: string) => string;
     store?: typeof resourceHubStore;
@@ -201,7 +224,7 @@ const SsoLaunchBodySchema = z.object({
 
 const AgentCreateBodySchema = z.object({
     sessionId: z.string().trim().min(1).max(191),
-    kind: z.enum(['hosted_html', 'link']),
+    kind: NativeResourceKindSchema,
     name: z.string().trim().min(1).max(60),
     project: z.string().trim().min(1).max(40),
     type: z.string().trim().min(1).max(40),
@@ -210,8 +233,10 @@ const AgentCreateBodySchema = z.object({
     conclusion: z.string().trim().max(600).optional(),
     submittedToExecutive: z.boolean().optional(),
     url: z.string().trim().max(2048).optional(),
+    repoUrl: z.string().trim().max(2048).optional(),
     filename: z.string().trim().max(155).optional(),
     htmlBase64: z.string().min(4).max(14 * 1024 * 1024).optional(),
+    bundleToken: z.string().trim().min(8).max(120).optional(),
     accountRequired: ACCESS_ENUM.optional(),
     lanOnly: ACCESS_ENUM.optional(),
     topicId: z.string().trim().max(80).optional(),
@@ -233,8 +258,10 @@ const AgentUpdateBodySchema = z.object({
     background: z.string().trim().max(600).nullable().optional(),
     conclusion: z.string().trim().max(600).nullable().optional(),
     url: z.string().trim().max(2048).optional(),
+    repoUrl: z.string().trim().max(2048).nullable().optional(),
     filename: z.string().trim().max(155).optional(),
     htmlBase64: z.string().min(4).max(14 * 1024 * 1024).optional(),
+    bundleToken: z.string().trim().min(8).max(120).optional(),
     accountRequired: ACCESS_ENUM.optional(),
     lanOnly: ACCESS_ENUM.optional(),
     versionLabel: z.string().trim().max(32).optional(),
@@ -559,7 +586,34 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         return reply.code(res.status).send(res.body);
     }
 
-    // Mount built-in pure-MIT native Resource Center endpoints (library, preview, download, topics, executive controls, admin settings)
+    const pendingBundles = createPendingBundleUploadStore((bid) => nativeStore.cleanupBundleIfUnreferenced(bid));
+
+    async function verifyMainSessionCookie(req: FastifyRequest): Promise<ResourceHubActor | null> {
+        const cookies = readSessionCookies(req.headers.cookie);
+        let matched: ResourceHubActor | null = null;
+        for (const token of cookies) {
+            const verified = await deps.verifyToken(token).catch(() => null);
+            if (!verified || verified.kind !== 'web') continue;
+            const actor = await deps.loadActor(verified.userId, verified.kind, verified.extras).catch(() => null);
+            if (!actor || !actor.enabled || actor.approvalPending || actor.isGroupBot) continue;
+            if (matched && matched.id !== actor.id) return null;
+            matched = actor;
+        }
+        return matched;
+    }
+
+    const appsController = registerIsolatedAppsRoutes(app, {
+        mainOrigin: deps.origin,
+        appsOriginRaw: deps.appsOrigin,
+        loadActor: deps.loadActor,
+        verifyMainSessionCookie,
+        nativeStore,
+        allowLoopbackUpstream: deps.allowLoopbackUpstream,
+        now,
+    });
+    setConfiguredAppsOriginForProjection(appsController.appsOrigin?.pattern ?? null);
+
+    // Mount built-in pure-MIT native Resource Center endpoints (library, preview, download, bundles, topics, comments, executive controls, admin settings)
     registerNativeResourceHubRoutes(app, {
         authenticateNative,
         withUploadSlot,
@@ -569,6 +623,11 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         onTopicItemAdded: deps.onTopicItemAdded,
         onResourcePendingReview: deps.onResourcePendingReview,
         onResourceReviewed: deps.onResourceReviewed,
+        onResourceComment: deps.onResourceComment,
+        appsController,
+        pendingBundles,
+        allowLoopbackUpstream: deps.allowLoopbackUpstream,
+        internalAppAllowedHosts: deps.internalAppAllowedHosts,
         nativeStore,
         now,
     });
@@ -590,6 +649,9 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                     projects: lib.projects,
                     types: lib.types,
                     maxHtmlBytes: MAX_NATIVE_HTML_BYTES,
+                    maxBundleZipBytes: MAX_NATIVE_BUNDLE_ZIP_BYTES,
+                    appsOriginConfigured: Boolean(appsController.appsOrigin),
+                    appsOrigin: appsController.appsOrigin?.pattern ?? null,
                     supportsTopics: true,
                     topics: lib.topics.map((t) => ({ id: t.id, name: t.name })),
                     supportsVisibility: true,
@@ -1955,14 +2017,37 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         }
         let htmlPayload: { filename: string; bytes: Buffer; sha256: string } | null = null;
         let normalizedUrl: string | null = null;
+        let cleanRepoUrl: string | undefined;
         try {
             if (input.kind === 'hosted_html') {
                 htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, MAX_NATIVE_HTML_BYTES);
+            } else if (input.kind === 'hosted_bundle') {
+                if (!input.bundleToken) {
+                    throw new ResourceHubClientError(400, 'missing_bundle_token', '请先上传项目包 ZIP 再创建静态项目');
+                }
+            } else if (input.kind === 'internal_app') {
+                const check = validateInternalAppUpstreamUrl(input.url, { allowLoopback: deps.allowLoopbackUpstream });
+                if (!check.ok) {
+                    throw new ResourceHubClientError(400, check.code, check.message);
+                }
+                const authz = checkInternalAppTargetAuthorization(check.url, check.port, {
+                    isAdmin: actor.role === 'admin' || actor.resourceHubAdmin === true,
+                    allowedHostsRaw: deps.internalAppAllowedHosts,
+                });
+                if (!authz.ok) {
+                    throw new ResourceHubClientError(authz.status, authz.code, authz.message);
+                }
+                normalizedUrl = check.url.href;
             } else {
                 normalizedUrl = normalizeHttpUrl(input.url);
                 if (!normalizedUrl) {
                     throw new ResourceHubClientError(400, 'invalid_url', '请提供有效的 HTTP(S) 网页链接');
                 }
+            }
+            if (input.repoUrl?.trim()) {
+                const r = normalizeSafeHttpUrl(input.repoUrl);
+                if (!r) throw new ResourceHubClientError(400, 'invalid_repo_url', '代码仓库地址必须为有效的 HTTP(S) 链接');
+                cleanRepoUrl = r;
             }
         } catch (err) {
             return handleError(reply, err);
@@ -1989,6 +2074,13 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                     ? saveNativeHtmlAsset(htmlPayload.bytes)
                     : undefined;
                 const ts = now();
+                let consumedBundle: PendingBundleUpload | null = null;
+                if (input.kind === 'hosted_bundle' && input.bundleToken) {
+                    consumedBundle = pendingBundles.consume(input.bundleToken, actor.id, ts);
+                    if (!consumedBundle) {
+                        throw new ResourceHubClientError(400, 'invalid_bundle_token', '项目包上传凭证已过期或无效，请重新上传');
+                    }
+                }
                 let createdRec;
                 try {
                     createdRec = nativeStore.createResource(
@@ -2002,10 +2094,14 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                             conclusion: input.conclusion,
                             ownerName: actor.displayName,
                             url: normalizedUrl ?? undefined,
+                            repoUrl: cleanRepoUrl,
                             assetFile: savedAsset?.assetFile,
-                            filename: htmlPayload?.filename,
-                            sha256: savedAsset?.sha256,
-                            size: savedAsset?.size,
+                            bundleId: consumedBundle?.bundleId,
+                            bundleEntry: consumedBundle?.entryFile,
+                            bundleFileCount: consumedBundle?.fileCount,
+                            filename: htmlPayload?.filename ?? consumedBundle?.filename,
+                            sha256: savedAsset?.sha256 ?? consumedBundle?.sha256,
+                            size: savedAsset?.size ?? consumedBundle?.size,
                             accountRequired: input.accountRequired,
                             lanOnly: input.lanOnly,
                             source: 'chat',
@@ -2024,11 +2120,16 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                     if (savedAsset?.assetFile) {
                         nativeStore.cleanupAssetIfUnreferenced(savedAsset.assetFile);
                     }
+                    if (consumedBundle?.bundleId) {
+                        pendingBundles.cleanupIfUnreferenced(consumedBundle.bundleId);
+                    }
                     throw createErr;
                 }
                 const targetKey = input.kind === 'hosted_html'
                     ? `file_name:${normalizeTargetFilename(htmlPayload?.filename)}`
-                    : `url:${normalizeUrlCompareKey(normalizedUrl ?? createdRec.url)}`;
+                    : input.kind === 'hosted_bundle'
+                        ? `bundle:${normalizeTargetFilename(consumedBundle?.filename || createdRec.name)}`
+                        : `url:${normalizeUrlCompareKey(normalizedUrl ?? createdRec.url)}`;
                 const publication = store.upsertPublication({
                     id: makePublicationId(),
                     accountId: actor.id,
@@ -2042,9 +2143,9 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                     project: createdRec.project,
                     type: createdRec.type,
                     description: createdRec.description,
-                    ...(htmlPayload ? { filename: htmlPayload.filename } : {}),
-                    ...(savedAsset?.sha256 ? { sha256: savedAsset.sha256 } : {}),
-                    ...(savedAsset?.size !== undefined ? { size: savedAsset.size } : {}),
+                    ...(htmlPayload ? { filename: htmlPayload.filename } : consumedBundle ? { filename: consumedBundle.filename } : {}),
+                    ...((savedAsset?.sha256 ?? consumedBundle?.sha256) ? { sha256: savedAsset?.sha256 ?? consumedBundle?.sha256 } : {}),
+                    ...((savedAsset?.size ?? consumedBundle?.size) !== undefined ? { size: savedAsset?.size ?? consumedBundle?.size } : {}),
                     lastKnownRevision: createdRec.editRevision,
                     ...(input.accountRequired !== undefined ? { accountRequired: input.accountRequired } : {}),
                     ...(input.lanOnly !== undefined ? { lanOnly: input.lanOnly } : {}),
@@ -2110,6 +2211,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         }
         let htmlPayload: { filename: string; bytes: Buffer; sha256: string } | null = null;
         let normalizedUrl: string | undefined;
+        let cleanRepoUrl: string | null | undefined;
         try {
             if (input.htmlBase64 !== undefined) {
                 htmlPayload = decodeValidatedHtml(input.filename, input.htmlBase64, MAX_NATIVE_HTML_BYTES);
@@ -2118,6 +2220,15 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                 const u = normalizeHttpUrl(input.url);
                 if (!u) throw new ResourceHubClientError(400, 'invalid_url', '请提供有效的 HTTP(S) 网页链接');
                 normalizedUrl = u;
+            }
+            if (input.repoUrl !== undefined) {
+                if (input.repoUrl === null || !input.repoUrl.trim()) {
+                    cleanRepoUrl = null;
+                } else {
+                    const r = normalizeSafeHttpUrl(input.repoUrl);
+                    if (!r) throw new ResourceHubClientError(400, 'invalid_repo_url', '代码仓库地址必须为有效的 HTTP(S) 链接');
+                    cleanRepoUrl = r;
+                }
             }
         } catch (err) {
             return handleError(reply, err);
@@ -2130,13 +2241,15 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
             || input.background !== undefined
             || input.conclusion !== undefined
             || normalizedUrl !== undefined
+            || cleanRepoUrl !== undefined
             || input.accountRequired !== undefined
             || input.lanOnly !== undefined
             || input.versionLabel !== undefined
             || input.changeNote !== undefined
-            || htmlPayload !== null;
+            || htmlPayload !== null
+            || input.bundleToken !== undefined;
         if (!hasMutableField) {
-            return reply.code(400).send({ error: 'empty_update', message: '请至少提供一个需要修改的字段或新的 HTML 文件' });
+            return reply.code(400).send({ error: 'empty_update', message: '请至少提供一个需要修改的字段、HTML 或项目包文件' });
         }
 
         try {
@@ -2165,12 +2278,32 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                         });
                     }
                     if (htmlPayload && !found.record.hosted) {
-                        throw new ResourceHubClientError(400, 'not_hosted_html', '该条目为网址类型，不支持替换 HTML 文件');
+                        throw new ResourceHubClientError(400, 'not_hosted_html', '该条目不是托管 HTML 报告，不支持替换 HTML 文件');
+                    }
+                    if (input.bundleToken && found.record.kind !== 'hosted_bundle') {
+                        throw new ResourceHubClientError(400, 'not_hosted_bundle', '该条目不是静态项目包，不支持替换 ZIP 项目包');
+                    }
+                    if (normalizedUrl !== undefined && found.record.kind === 'internal_app') {
+                        const check = validateInternalAppUpstreamUrl(normalizedUrl, { allowLoopback: deps.allowLoopbackUpstream });
+                        if (!check.ok) throw new ResourceHubClientError(400, check.code, check.message);
+                        const authz = checkInternalAppTargetAuthorization(check.url, check.port, {
+                            isAdmin: actor.role === 'admin' || actor.resourceHubAdmin === true,
+                            allowedHostsRaw: deps.internalAppAllowedHosts,
+                        });
+                        if (!authz.ok) throw new ResourceHubClientError(authz.status, authz.code, authz.message);
+                        normalizedUrl = check.url.href;
                     }
                     const wasPendingBefore = (found.record.reviewStatus ?? 'approved') === 'pending';
                     const prevEditRevisionBefore = found.record.editRevision;
                     const savedAsset = htmlPayload ? saveNativeHtmlAsset(htmlPayload.bytes) : undefined;
                     const ts = now();
+                    let consumedBundle: PendingBundleUpload | null = null;
+                    if (input.bundleToken) {
+                        consumedBundle = pendingBundles.consume(input.bundleToken, actor.id, ts);
+                        if (!consumedBundle) {
+                            throw new ResourceHubClientError(400, 'invalid_bundle_token', '项目包上传凭证已过期或无效，请重新上传');
+                        }
+                    }
                     let updatedRec;
                     try {
                         updatedRec = nativeStore.updateResource(
@@ -2184,6 +2317,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                                 ...(input.background !== undefined ? { background: input.background ?? '' } : {}),
                                 ...(input.conclusion !== undefined ? { conclusion: input.conclusion ?? '' } : {}),
                                 ...(normalizedUrl !== undefined ? { url: normalizedUrl } : {}),
+                                ...(cleanRepoUrl !== undefined ? { repoUrl: cleanRepoUrl } : {}),
                                 ...(input.accountRequired !== undefined ? { accountRequired: input.accountRequired } : {}),
                                 ...(input.lanOnly !== undefined ? { lanOnly: input.lanOnly } : {}),
                                 ...(savedAsset && htmlPayload
@@ -2192,6 +2326,16 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                                         filename: htmlPayload.filename,
                                         sha256: savedAsset.sha256,
                                         size: savedAsset.size,
+                                    }
+                                    : {}),
+                                ...(consumedBundle
+                                    ? {
+                                        bundleId: consumedBundle.bundleId,
+                                        bundleEntry: consumedBundle.entryFile,
+                                        bundleFileCount: consumedBundle.fileCount,
+                                        filename: consumedBundle.filename,
+                                        sha256: consumedBundle.sha256,
+                                        size: consumedBundle.size,
                                     }
                                     : {}),
                                 ...(input.versionLabel !== undefined ? { versionLabel: input.versionLabel } : {}),
@@ -2204,6 +2348,9 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
                     } catch (updateErr) {
                         if (savedAsset?.assetFile) {
                             nativeStore.cleanupAssetIfUnreferenced(savedAsset.assetFile);
+                        }
+                        if (consumedBundle?.bundleId) {
+                            pendingBundles.cleanupIfUnreferenced(consumedBundle.bundleId);
                         }
                         throw updateErr;
                     }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { HubResource, HubTopic } from '@/sync/apiNativeHub';
-import { EVERYTHING, audienceLabels, composeHubAsk, filterHubResources, hubDays, hubOverview, hubResourceIdOf, lineOf, linesOf, markPieces, morphStart, neighbours, pickLiveSlots, searchWords, tick, topicTimeline, typeShelf } from './hubModel';
+import { EVERYTHING, audienceLabels, composeHubAsk, filterHubResources, insertMention, isHubApp, mentionQuery, mentionedIds, hubDays, hubOverview, hubResourceIdOf, lineOf, linesOf, markPieces, morphStart, neighbours, pickLiveSlots, searchWords, tick, topicTimeline, typeShelf } from './hubModel';
 
 const DAY = 86_400_000;
 const NOON = new Date(2026, 0, 20, 12).getTime();
@@ -21,6 +21,30 @@ describe('resource center rules', () => {
         expect(ids({ scope: 'mine' })).toEqual(['a']);
         expect(ids({ scope: 'favorites' })).toEqual(['b']);
         expect(ids({ scope: 'archived' })).toEqual(['c']);
+    });
+
+    it('keeps the shared shelf to entries open to chosen people, whoever published them', () => {
+        const access = (read: 'all' | 'selected' | 'private') => ({ read, download: 'readers' as const, readers: read === 'selected' ? ['you'] : [], downloaders: [], readGroups: [], downloadGroups: [] });
+        const all = [
+            entry('open'), entry('mine-some', { restricted: true, permissions: access('selected') }), entry('mine-private', { restricted: true, permissions: access('private') }),
+            entry('waiting', { restricted: true, reviewStatus: 'pending', permissions: access('all') }), entry('theirs', { createdBy: 'you', restricted: true }), entry('old', { restricted: true, archived: true }),
+        ];
+        expect(filterHubResources(all, { ...EVERYTHING, scope: 'shared' }, 'me').map((item) => item.id)).toEqual(['mine-some', 'theirs']);
+    });
+
+    it('finds an entry by its repository and knows what runs on its own origin', () => {
+        const all = [entry('a', { repoUrl: 'https://git.example/team/board' }), entry('b')];
+        expect(filterHubResources(all, { ...EVERYTHING, query: 'team/board' }, 'me').map((item) => item.id)).toEqual(['a']);
+        expect((['hosted_html', 'link', 'hosted_bundle', 'internal_app'] as const).map((kind) => isHubApp({ kind }))).toEqual([false, false, true, true]);
+    });
+
+    it('offers names after an @, and mentions only those still named', () => {
+        expect(['@', 'see @An', '请@张', 'mail a@b', '@Ann done', 'plain'].map(mentionQuery)).toEqual(['', 'An', '张', null, null, null]);
+        expect(insertMention('see @An', 'Anna Lee')).toBe('see @Anna Lee ');
+        const picked = [{ id: '1', displayName: 'Ann' }, { id: '2', displayName: 'Anna' }];
+        expect(mentionedIds('@Anna look', picked)).toEqual(['2']);
+        expect(mentionedIds('@Anna and @Ann', picked)).toEqual(['1', '2']);
+        expect(mentionedIds('nobody', picked)).toEqual([]);
     });
 
     it('groups by calendar day, newest first, with what is pinned for everyone on top', () => {

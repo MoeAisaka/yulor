@@ -15,7 +15,7 @@ import { useCustomShopCosmetic, useHonorAssetUrl } from '@/sync/useMemberHonors'
 import { resolveUserMessageBubbleBaseTheme, type PersonalizationAccentKey } from '@/utils/userMessageBubbleColor';
 import { resolveSvgFactory, type SvgFactory } from '../christmasSkinArt';
 import { BUBBLE_THEME_PALETTES, BUBBLE_TINT_PALETTES, ILLUSTRATED_BUBBLE_PALETTES, type BubbleThemeInk } from './honorFramePalettes';
-import { ILLUSTRATED_BUBBLE_SPECS, nineSliceWidths, resolveBundledAssetUri, type BundledImageAsset, type CornerStickerSlot } from './honorIllustratedAssets';
+import { ILLUSTRATED_BUBBLE_SPECS, nineSliceWidths, resolveBundledAssetUri, type BundledImageAsset, type CornerStickerSlot, type NineSliceInsets } from './honorIllustratedAssets';
 
 /** A community bubble as the honor store resolves it for one sender. */
 export interface BubbleLook {
@@ -152,28 +152,23 @@ export const UserMessageBubbleShell = React.memo(function UserMessageBubbleShell
         frameless = true;
         const uri = spec.kind === 'nine-slice' ? bundledUri(dark ? spec.dark : spec.light) : null;
         if (spec.kind === 'nine-slice' && web && uri) {
-            // The corners keep their drawn size; only the edges and the belly stretch with the text.
+            // Draw the 9-slice cat onto a single integer-device-pixel canvas so Chromium/Skia
+            // never leaves fractional subpixel white seams between stretched border-image quads.
             const w = nineSliceWidths(spec, compact);
             const margin = compact ? spec.compactTextMargin : spec.textMargin;
             surface = {
-                borderStyle: 'solid',
-                borderColor: 'transparent',
-                borderTopWidth: w.top,
-                borderRightWidth: w.right,
-                borderBottomWidth: w.bottom,
-                borderLeftWidth: w.left,
-                borderImageSource: `url("${uri}")`,
-                borderImageSlice: `${spec.slices.top} ${spec.slices.right} ${spec.slices.bottom} ${spec.slices.left} fill`,
-                borderImageWidth: `${w.top}px ${w.right}px ${w.bottom}px ${w.left}px`,
-                borderImageRepeat: 'stretch',
+                position: 'relative',
+                paddingTop: w.top,
+                paddingRight: w.right,
+                paddingBottom: w.bottom,
+                paddingLeft: w.left,
                 backgroundColor: 'transparent',
                 borderRadius: 0,
                 overflow: 'visible',
-                paddingHorizontal: 0,
-                paddingVertical: 0,
                 minWidth: compact ? spec.compactMinWidth : spec.minWidth,
             };
-            inset = { marginTop: margin.top, marginRight: margin.right, marginBottom: margin.bottom, marginLeft: margin.left };
+            layers = <NineSliceBubbleCanvas uri={uri} slices={spec.slices} widths={w} />;
+            inset = { position: 'relative', zIndex: 1, marginTop: margin.top, marginRight: margin.right, marginBottom: margin.bottom, marginLeft: margin.left };
         } else if (spec.kind === 'four-corner') {
             const margin = compact ? spec.compactOuterMargin : spec.outerMargin;
             // The lower stickers stand partly inside the card; the text starts clear of them.
@@ -324,6 +319,198 @@ function ensureBubbleInkStyle(): void {
 
 /** Undoes the caller's own outline for looks that bring theirs. */
 const FRAMELESS: ViewStyle = { borderWidth: 0 };
+
+const nineSliceImageCache = new Map<string, HTMLImageElement>();
+
+function subscribeNineSliceImage(
+    uri: string,
+    onLoad: () => void,
+): { img: HTMLImageElement | null; unsubscribe: () => void } {
+    if (typeof window === 'undefined' || typeof window.Image !== 'function') {
+        return { img: null, unsubscribe: () => {} };
+    }
+    let img = nineSliceImageCache.get(uri);
+    if (img && img.complete && img.naturalWidth === 0) {
+        // Evict previously broken entry so a retry can succeed once network/asset recovers.
+        nineSliceImageCache.delete(uri);
+        img = undefined;
+    }
+    if (!img) {
+        img = new window.Image();
+        img.decoding = 'async';
+        const created = img;
+        created.addEventListener('error', () => {
+            if (nineSliceImageCache.get(uri) === created) {
+                nineSliceImageCache.delete(uri);
+            }
+        }, { once: true });
+        nineSliceImageCache.set(uri, created);
+        created.src = uri;
+    }
+    if (img.complete && img.naturalWidth > 0) {
+        return { img, unsubscribe: () => {} };
+    }
+    const target = img;
+    const handleLoad = () => onLoad();
+    const handleError = () => {
+        if (nineSliceImageCache.get(uri) === target) {
+            nineSliceImageCache.delete(uri);
+        }
+    };
+    target.addEventListener('load', handleLoad, { once: true });
+    target.addEventListener('error', handleError, { once: true });
+    return {
+        img: null,
+        unsubscribe: () => {
+            target.removeEventListener('load', handleLoad);
+            target.removeEventListener('error', handleError);
+        },
+    };
+}
+
+/**
+ * Renders a 9-slice bubble background into one unified `<canvas>` aligned to exact integer
+ * device pixels with 1px interior overlap under corners/edges, preventing Chromium/Skia
+ * subpixel seam lines at any zoom level or DPR.
+ */
+function NineSliceBubbleCanvas({ uri, slices, widths }: {
+    uri: string;
+    slices: NineSliceInsets;
+    widths: NineSliceInsets;
+}) {
+    const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+
+    React.useLayoutEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas || typeof window === 'undefined') return;
+        let disposed = false;
+        let unsubscribeImage = () => {};
+
+        const draw = () => {
+            if (disposed) return;
+            const node = canvasRef.current;
+            if (!node) return;
+            unsubscribeImage();
+            const sub = subscribeNineSliceImage(uri, draw);
+            unsubscribeImage = sub.unsubscribe;
+            const img = sub.img;
+            if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+
+            const host = node.parentElement ?? node;
+            const rect = host.getBoundingClientRect();
+            if (rect.width < 1 || rect.height < 1) return;
+
+            const dpr = Math.min(4, Math.max(1, window.devicePixelRatio || 1));
+            const W = Math.max(1, Math.round(rect.width * dpr));
+            const H = Math.max(1, Math.round(rect.height * dpr));
+            if (node.width !== W || node.height !== H) {
+                node.width = W;
+                node.height = H;
+            }
+            const ctx = node.getContext('2d');
+            if (!ctx) return;
+
+            const sw = img.naturalWidth;
+            const sh = img.naturalHeight;
+            const sl = Math.min(slices.left, sw - 1);
+            const sr = Math.min(slices.right, sw - sl - 1);
+            const st = Math.min(slices.top, sh - 1);
+            const sb = Math.min(slices.bottom, sh - st - 1);
+            const smw = Math.max(1, sw - sl - sr);
+            const smh = Math.max(1, sh - st - sb);
+
+            let rawL = widths.left * dpr;
+            let rawR = widths.right * dpr;
+            let rawT = widths.top * dpr;
+            let rawB = widths.bottom * dpr;
+            if (rawL + rawR > W && rawL + rawR > 0) {
+                const k = W / (rawL + rawR);
+                rawL *= k;
+                rawR *= k;
+            }
+            if (rawT + rawB > H && rawT + rawB > 0) {
+                const k = H / (rawT + rawB);
+                rawT *= k;
+                rawB *= k;
+            }
+            const dl = Math.min(W, Math.max(0, Math.round(rawL)));
+            const dr = Math.min(W - dl, Math.max(0, Math.round(rawR)));
+            const dt = Math.min(H, Math.max(0, Math.round(rawT)));
+            const db = Math.min(H - dt, Math.max(0, Math.round(rawB)));
+            const mw = Math.max(0, W - dl - dr);
+            const mh = Math.max(0, H - dt - db);
+
+            ctx.clearRect(0, 0, W, H);
+            ctx.imageSmoothingEnabled = true;
+
+            // Interior overlap (1-2 device pixels tucked under adjacent edges/corners) removes any AA seam.
+            const ovX = mw > 0 ? Math.min(Math.max(1, Math.ceil(dpr)), dl, dr) : 0;
+            const ovY = mh > 0 ? Math.min(Math.max(1, Math.ceil(dpr)), dt, db) : 0;
+
+            // 1. Center belly fill (painted first, tucked slightly beneath all four edges)
+            if (mw > 0 && mh > 0) {
+                ctx.drawImage(
+                    img,
+                    sl, st, smw, smh,
+                    dl - ovX, dt - ovY, mw + ovX * 2, mh + ovY * 2,
+                );
+            }
+            // 2. Top & bottom stretched edges (tucked slightly beneath left/right corners)
+            if (mw > 0 && dt > 0) {
+                ctx.drawImage(img, sl, 0, smw, st, dl - ovX, 0, mw + ovX * 2, dt);
+            }
+            if (mw > 0 && db > 0) {
+                ctx.drawImage(img, sl, sh - sb, smw, sb, dl - ovX, H - db, mw + ovX * 2, db);
+            }
+            // 3. Left & right stretched edges (tucked slightly beneath top/bottom corners)
+            if (mh > 0 && dl > 0) {
+                ctx.drawImage(img, 0, st, sl, smh, 0, dt - ovY, dl, mh + ovY * 2);
+            }
+            if (mh > 0 && dr > 0) {
+                ctx.drawImage(img, sw - sr, st, sr, smh, W - dr, dt - ovY, dr, mh + ovY * 2);
+            }
+            // 4. Four unstretched corners painted last on exact integer device pixels
+            if (dl > 0 && dt > 0) ctx.drawImage(img, 0, 0, sl, st, 0, 0, dl, dt);
+            if (dr > 0 && dt > 0) ctx.drawImage(img, sw - sr, 0, sr, st, W - dr, 0, dr, dt);
+            if (dl > 0 && db > 0) ctx.drawImage(img, 0, sh - sb, sl, sb, 0, H - db, dl, db);
+            if (dr > 0 && db > 0) ctx.drawImage(img, sw - sr, sh - sb, sr, sb, W - dr, H - db, dr, db);
+        };
+
+        draw();
+        const host = canvas.parentElement ?? canvas;
+        let ro: ResizeObserver | null = null;
+        if (typeof ResizeObserver === 'function') {
+            ro = new ResizeObserver(draw);
+            ro.observe(host);
+        }
+        window.addEventListener('resize', draw);
+        return () => {
+            disposed = true;
+            unsubscribeImage();
+            ro?.disconnect();
+            window.removeEventListener('resize', draw);
+        };
+    }, [uri, slices.top, slices.right, slices.bottom, slices.left, widths.top, widths.right, widths.bottom, widths.left]);
+
+    return React.createElement('canvas', {
+        ref: canvasRef,
+        'aria-hidden': true,
+        'data-yulor-nine-slice': 'true',
+        'data-yulor-nine-slice-uri': uri,
+        style: {
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            width: '100%',
+            height: '100%',
+            display: 'block',
+            pointerEvents: 'none',
+            zIndex: 0,
+        },
+    });
+}
 
 /** A bundled picture's address for CSS. A bundler may hand over an asset number, which the image registry resolves. */
 function bundledUri(asset: BundledImageAsset): string | null {

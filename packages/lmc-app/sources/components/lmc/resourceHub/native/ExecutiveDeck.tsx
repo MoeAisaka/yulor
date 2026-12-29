@@ -14,7 +14,7 @@ import { isZh, serif, useLoungePalette, webData } from '../../briefings/loungeTh
 import { selectExecutiveSpotlightResources } from '../../briefings/executiveHomePrompts';
 import type { ExecutiveAsk } from '../../briefings/useExecutiveAsk';
 import { showToast } from '../../Toast';
-import { hubActionFailure, toggleDeskPin, useHubAsk } from './hubActions';
+import { hubActionFailure, openHubEntryInNewTab, openHubPathInNewTab, toggleDeskPin, useHubAsk } from './hubActions';
 import { HubMiniature } from './HubMiniature';
 import { rectOf, type HubRect } from './hubMotion';
 import { HubReader } from './HubReader';
@@ -34,7 +34,10 @@ function useDeck(given: ExecutiveResourceDeck, ask: ExecutiveAsk['ask']) {
     const find = (id: string) => known.find((item) => item.id === id) ?? null;
     // Archived from the reader, it leaves the lists at once; the reader closes with it.
     const open = reading ? find(reading.id) : null;
-    const read = (item: HubResource, list: readonly HubResource[], from: HubRect | null = null) => setReading({ id: item.id, from, list: list.map((entry) => entry.id) });
+    const read = (item: HubResource, list: readonly HubResource[], from: HubRect | null = null) => {
+        if (openHubEntryInNewTab(item)) return;
+        setReading({ id: item.id, from, list: list.map((entry) => entry.id) });
+    };
     const follow = (item: HubResource, list: readonly HubResource[]) => setReading({ id: item.id, from: null, list: list.map((entry) => entry.id), follow: true });
     const askFrom = (item: HubResource, revision?: string | null) => { void askAbout(item, revision).then((started) => { if (started) setReading(null); }); };
     const reader = open && reading && focused ? (
@@ -58,7 +61,7 @@ function UnreadAndLibrary({ unread, testID }: { unread: number; testID: string }
     return (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             {unread > 0 ? <Text testID={`${testID}-unread`} style={{ fontSize: 13, lineHeight: 20, color: c.mute, fontVariant: ['tabular-nums'] }}>{t('lmc.hub.unreadCount', { count: unread })}</Text> : null}
-            <LoungeButton testID={`${testID}-library`} size={34} trail label={t('lmc.hub.allResources')} onPress={() => router.navigate('/resources')} style={{ marginRight: -12 }} />
+            <LoungeButton testID={`${testID}-library`} size={34} trail label={t('lmc.hub.allResources')} onPress={() => { if (!openHubPathInNewTab('/resources')) router.navigate('/resources'); }} style={{ marginRight: -12 }} />
         </View>
     );
 }

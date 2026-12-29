@@ -6,7 +6,7 @@ import { join, relative } from 'node:path';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ theme: { dark: false } as any, update: vi.fn(), confirm: vi.fn(), toast: vi.fn(), batch: vi.fn(), undo: vi.fn(), group: vi.fn(), store: {} as any, listeners: new Set<() => void>() }));
+const state = vi.hoisted(() => ({ theme: { dark: false } as any, update: vi.fn(), confirm: vi.fn(), toast: vi.fn(), batch: vi.fn(), undo: vi.fn(), group: vi.fn(), create: vi.fn(), zip: vi.fn(), ticket: vi.fn(), view: vi.fn(async () => {}), comments: vi.fn(), comment: vi.fn(), uncomment: vi.fn(), copy: vi.fn(async () => {}), open: vi.fn(async () => {}), store: {} as any, listeners: new Set<() => void>() }));
 vi.mock('react-native', async () => {
     const R = await import('react');
     const box = ({ children, testID, accessibilityRole, role, accessibilityLabel, style, dataSet, disabled, onPress, pointerEvents, ...rest }: any, ref: any) => R.createElement(onPress ? 'button' : 'div', {
@@ -35,25 +35,60 @@ vi.mock('@/components/InteractionPressable', async () => ({ InteractionPressable
 vi.mock('@/components/StyledText', async () => ({ Text: (await import('react-native')).Text }));
 vi.mock('@/components/ui/BusySlot', () => ({ BusySlot: ({ children }: any) => children }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
-vi.mock('@/text', () => ({ t: (key: string, values?: object) => (values ? `${key}(${Object.values(values).join()})` : key), getDateLocale: () => 'en' }));
+vi.mock('@/text', () => ({ t: (key: string, values?: object) => (values ? `${key}(${Object.values(values).join()})` : key), getDateLocale: () => 'en', getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
 vi.mock('@/modal', () => ({ Modal: { confirm: state.confirm } }));
 vi.mock('../../Toast', () => ({ showToast: state.toast }));
-vi.mock('./hubActions', () => ({ hubActionFailure: () => 'failed' }));
+vi.mock('./hubActions', async (original) => ({ ...await original<object>(), hubActionFailure: () => 'failed' }));
+vi.mock('@/sync/apiFileAssets', () => ({ fileAssetBlob: vi.fn(), getFileAsset: vi.fn() }));
+vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => 'now' }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: state.copy }));
+vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => 'https://yulor.example' }));
+vi.mock('@/utils/isTauri', () => ({ isTauri: () => false }));
+vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: state.open, isSafeExternalUrl: (url: string) => /^(https?|mailto):/.test(url) }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ accountId: 'me' }) }));
+vi.mock('@/hooks/usePaneMotion', () => ({ smoothScroll: () => false }));
+vi.mock('@/encryption/base64', () => ({ encodeBase64: () => 'PGh0bWw+' }));
+vi.mock('@/components/Switch', () => ({ Switch: () => null }));
+vi.mock('../../SmoothCollapsible', () => ({ SmoothChevron: () => null, SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null) }));
+vi.mock('../../UtilityDialog', () => ({ UtilityDialog: ({ children }: any) => children }));
+vi.mock('../../missionUi', async () => {
+    const R = await import('react');
+    const { TextInput } = await import('react-native') as any;
+    return {
+        MissionButton: ({ testID, disabled, onPress, label }: any) => R.createElement('button', { 'data-testid': testID, disabled, onClick: onPress }, label),
+        MissionField: (props: any) => R.createElement(TextInput, props),
+        MissionNotice: ({ testID, children }: any) => R.createElement('div', { 'data-testid': testID }, children),
+        MissionSegmented: ({ testID, options, onChange }: any) => options.map((option: any) => R.createElement('button', { key: option.value, 'data-testid': `${testID}-${option.value}`, onClick: () => onChange(option.value) }, option.label)),
+    };
+});
+vi.mock('../../briefings/loungeControls', () => ({ LoungeButton: ({ testID, label, onPress, disabled }: any) => React.createElement('button', { 'data-testid': testID, onClick: onPress, disabled }, label) }));
+vi.mock('./HubReview', () => ({ HubReviewBar: () => null }));
+vi.mock('./HubRevisionCompareModal', () => ({ HubRevisionCompareModal: () => null }));
+vi.mock('./HubLayer', () => ({ HubLayer: ({ children }: any) => children }));
+vi.mock('./HubPage', () => ({ HubPage: () => null }));
+vi.mock('./HubMiniature', () => ({ HubMiniature: () => null, useReadingSlot: () => {} }));
+vi.mock('./HubDockPanels', () => ({ FollowUpPanel: () => null, PanelRow: () => null, ReceiptsPanel: () => null, DockPanel: () => null, glass: {} }));
+vi.mock('./hubMotion', () => ({ installHubStyle: () => {}, rectOf: () => null, useHubExit: (leave: () => void) => ({ leaving: false, leave }), HUB_PANEL_EXIT_MS: 0, morphFrom: () => {} }));
 vi.mock('./hubDialogs', () => ({ openHubGroupAccess: state.group }));
 vi.mock('./hubModelArt', () => ({ HUB_MODEL_ART: Object.fromEntries(['report', 'board', 'admin', 'content', 'link', 'kit', 'agent', 'skill', 'algo'].map((model) => [model, { dark: `${model}-dark`, thumb: model, turn: `turn/${model}` }])), HUB_PLINTH: {}, HUB_STUDIO: '' }));
-vi.mock('../../briefings/loungeTheme', () => ({ isWeb: true, webData: (dataSet: object) => ({ dataSet }), webStyle: (style: object) => style }));
+vi.mock('../../briefings/loungeTheme', () => ({ isWeb: true, webData: (dataSet: object) => ({ dataSet }), webStyle: (style: object) => style, serif: {}, useLoungePalette: () => ({}) }));
 vi.mock('../../briefings/loungeMotion', () => ({ motionAllowed: () => document.documentElement.dataset.lmcMotion !== 'off' }));
-vi.mock('@/sync/apiResourceHub', () => ({ isRevisionConflict: (error: any) => error?.code === 'revision_conflict' }));
+vi.mock('@/sync/apiResourceHub', () => ({ isRevisionConflict: (error: any) => error?.code === 'revision_conflict', loadResourceHubConfig: async () => ({ maxHtmlBytes: 0 }), ResourceHubError: class extends Error { constructor(public status: number, public code: string, message: string) { super(message); } } }));
 vi.mock('@/sync/apiNativeHub', async () => {
     const R = await import('react');
     const use: any = (pick: any = (all: any) => all) => R.useSyncExternalStore((listen) => { state.listeners.add(listen); return () => state.listeners.delete(listen); }, () => pick(state.store));
     use.getState = () => state.store;
     use.setState = (patch: any) => { state.store = { ...state.store, ...(typeof patch === 'function' ? patch(state.store) : patch) }; state.listeners.forEach((listen) => listen()); };
-    return { useNativeHubStore: use, updateHubResource: state.update, batchUpdateHub: state.batch, undoHubGroupAccess: state.undo };
+    return { useNativeHubStore: use, updateHubResource: state.update, batchUpdateHub: state.batch, undoHubGroupAccess: state.undo, OPEN_PERMISSIONS: { read: 'all', download: 'readers', readers: [], downloaders: [], readGroups: [], downloadGroups: [] }, createHubResource: state.create, uploadHubBundleZip: state.zip, createHubAppTicket: state.ticket, recordHubView: state.view, fetchHubResource: async () => {}, fetchHubComments: state.comments, createHubComment: state.comment, deleteHubComment: state.uncomment };
 });
 
 import { accentColors } from '@/sync/personalization';
 import { HubBatchBar, HubUndoBanner } from './HubBatchBar';
+import { copyHubDirectLink, hubAddress, hubEntryUrl, launchHubApp, openHubEntryInNewTab, openHubLink, openHubPathInNewTab, openHubRepo } from './hubActions';
+import { HubEditorDialog } from './hubDialogs.web';
+import { HubComments, HubInspector } from './HubInspector';
+import { LinkSheet } from './HubReader';
 import { HubInlineText, saveInline } from './HubInlineText';
 import { HubOpening, Marked, Tick } from './HubOpening';
 import { HubWhen } from './HubWhen';
@@ -74,7 +109,9 @@ const write = (id: string, text: string) => act(() => { const field = get(id) as
 beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     state.theme = { dark: false };
-    for (const mock of [state.update, state.confirm, state.toast, state.batch, state.undo, state.group]) mock.mockReset();
+    for (const mock of [state.update, state.confirm, state.toast, state.batch, state.undo, state.group, state.create, state.zip, state.ticket, state.comments, state.comment, state.uncomment, state.view, state.copy, state.open]) mock.mockReset();
+    state.view.mockResolvedValue(undefined);
+    state.comments.mockResolvedValue([]);
     state.store = { library: { resources: [entry('a'), entry('b', { canEdit: false })], types: ['Report', 'Tool'], projects: ['Shop', 'App'], canManage: true }, accessUndo: null };
     document.documentElement.dataset.lmcMotion = 'full';
     HTMLCanvasElement.prototype.getContext = (() => null) as never;
@@ -411,5 +448,165 @@ describe('the bar for what is ticked', () => {
         act(() => { vi.advanceTimersByTime(601_000); });
         expect(get('hub-undo')).toBeNull();
         vi.useRealTimers();
+    });
+});
+
+describe('bundles and intranet apps', () => {
+    const app = (patch: object = {}) => entry('app', { kind: 'internal_app', hosted: false, url: 'https://apps.example/a/app/', appDirectUrl: 'https://apps.example/a/app/', repoUrl: 'https://git.example/team/app', readByMe: false, topicIds: [], canEdit: false, updatedAt: 1, commentCount: 0, ...patch });
+    const tab = () => ({ opener: window as unknown, location: { replace: vi.fn() }, close: vi.fn() });
+    let popup: ReturnType<typeof tab>;
+    let opened: { mock: { calls: unknown[][] }; mockRestore: () => void };
+    beforeEach(() => { state.theme = { dark: false, colors: { textLink: accentColors.blue.light } }; Object.assign(state.store.library, { members: [], accessGroups: [], topics: [] }); popup = tab(); opened = vi.spyOn(window, 'open').mockReturnValue(popup as never); });
+    afterEach(() => { opened.mockRestore(); });
+
+    it('opens the tab inside the press, cuts it off from this page and sends it to a fresh ticket', async () => {
+        let give!: (ticket: object) => void;
+        state.ticket.mockReturnValueOnce(new Promise((resolve) => { give = resolve; }));
+        const going = launchHubApp(app());
+        expect([opened.mock.calls, popup.opener]).toEqual([[['about:blank', '_blank']], null]);
+        // A second press while the first waits asks for nothing.
+        await expect(launchHubApp(app())).resolves.toBe(false);
+        give({ launchUrl: 'https://apps.example/a/app/?ticket=t1', directUrl: 'https://apps.example/a/app/', expiresAt: 1 });
+        await expect(going).resolves.toBe(true);
+        expect(popup.location.replace.mock.calls).toEqual([['https://apps.example/a/app/?ticket=t1']]);
+        expect([state.ticket.mock.calls, state.view.mock.calls]).toEqual([[['app']], [['app']]]);
+    });
+
+    it('closes the waiting tab when there is no ticket or it leads somewhere unsafe', async () => {
+        state.ticket.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ launchUrl: 'javascript:alert(1)' });
+        await expect(launchHubApp(app())).resolves.toBe(false);
+        await expect(launchHubApp(app())).resolves.toBe(false);
+        expect([popup.close.mock.calls.length, popup.location.replace.mock.calls.length, state.toast.mock.calls.length, state.view.mock.calls.length]).toEqual([2, 0, 2, 0]);
+    });
+
+    it('sends a link straight there, a bundle through its ticket, and never opens a repository that is not a web page', async () => {
+        await openHubLink(entry('l', { kind: 'link', url: 'https://docs.example' }));
+        expect([state.open.mock.calls, state.ticket.mock.calls.length, state.view.mock.calls]).toEqual([[['https://docs.example']], 0, [['l']]]);
+        state.ticket.mockResolvedValueOnce({ launchUrl: 'https://apps.example/b?ticket=t2' });
+        await openHubLink(app({ kind: 'hosted_bundle' }));
+        expect(popup.location.replace).toHaveBeenCalledWith('https://apps.example/b?ticket=t2');
+        await openHubRepo(app());
+        await openHubRepo(app({ repoUrl: 'javascript:alert(1)' }));
+        expect(state.open.mock.calls.slice(1)).toEqual([['https://git.example/team/app']]);
+    });
+
+    it('opens hosted HTML entries and /resources paths in a new browser tab with noopener,noreferrer', () => {
+        expect(hubEntryUrl('r/1', { revision: 'rev-2' })).toMatch(/\/resources\/r%2F1\?rev=rev-2$/);
+        expect(openHubPathInNewTab('/resources')).toBe(true);
+        expect(opened.mock.calls.at(-1)).toEqual([expect.stringMatching(/\/resources$/), '_blank', 'noopener,noreferrer']);
+        expect(openHubEntryInNewTab(entry('doc-1', { kind: 'hosted_html', hosted: true }), { revision: 'rev-9' })).toBe(true);
+        expect(opened.mock.calls.at(-1)).toEqual([expect.stringMatching(/\/resources\/doc-1\?rev=rev-9$/), '_blank', 'noopener,noreferrer']);
+        expect(openHubPathInNewTab('javascript:alert(1)')).toBe(false);
+        expect(openHubPathInNewTab('//evil.example/phish')).toBe(false);
+    });
+
+    it('copies the address without a ticket, and keeps the page here as its shared link', async () => {
+        await copyHubDirectLink(app());
+        expect(state.copy.mock.calls).toEqual([['https://apps.example/a/app/']]);
+        expect(hubAddress(app())).toMatch(/\/resources\/app$/);
+        expect(state.ticket).not.toHaveBeenCalled();
+    });
+
+    const stageOf = (resource: any) => show(React.createElement(HubInspector, { resource, list: [resource], asking: false, onAsk: () => {}, onRead: () => {}, onTurn: () => {}, onEdit: null, onClose: () => {} }));
+    it('offers launch, direct link and repository on the stage, and the internal address only when it was sent', async () => {
+        stageOf(app({ upstreamUrl: 'http://10.0.0.8:3000/' }));
+        expect(get('hub-stage-specs')!.textContent).toContain('http://10.0.0.8:3000/');
+        state.ticket.mockResolvedValueOnce({ launchUrl: 'https://apps.example/a/app/?ticket=t3' });
+        await press('hub-inspector-launch');
+        await press('hub-inspector-copy-direct');
+        await press('hub-inspector-repo');
+        expect([popup.location.replace.mock.calls.length, state.copy.mock.calls.length, state.open.mock.calls.length]).toEqual([1, 1, 1]);
+        stageOf(entry('plain', { kind: 'link', hosted: false, topicIds: [], updatedAt: 1 }));
+        expect(['hub-inspector-launch', 'hub-inspector-copy-direct', 'hub-inspector-repo'].map(get)).toEqual([null, null, null]);
+    });
+
+    it('says why an app cannot open while the server has no origin for it', () => {
+        show(React.createElement(LinkSheet, { resource: app({ appDirectUrl: undefined }) }));
+        expect([(get('hub-open-link') as HTMLButtonElement).disabled, Boolean(get('hub-app-unavailable')), get('hub-copy-direct')]).toEqual([true, true, null]);
+        show(React.createElement(LinkSheet, { resource: app() }));
+        expect([(get('hub-open-link') as HTMLButtonElement).disabled, get('hub-app-unavailable')]).toEqual([false, null]);
+    });
+
+    describe('publishing', () => {
+        const uploaded = (token: string, patch: object = {}) => ({ bundleToken: token, filename: 'site.zip', size: 2048, fileCount: 7, entryFile: 'index.html', sha256: '', expiresAt: Date.now() + 900_000, ...patch });
+        const choose = (name: string, size = 4) => act(async () => { const field = get('hub-file') as HTMLInputElement; Object.defineProperty(field, 'files', { configurable: true, value: [new File(['x'.repeat(size)], name)] }); field.dispatchEvent(new Event('change', { bubbles: true })); });
+        const edit = (resource?: any) => { const close = vi.fn(); show(React.createElement(HubEditorDialog, { resource, onClose: close })); return close; };
+        const canSave = () => !(get('hub-editor-save') as HTMLButtonElement).disabled;
+        beforeEach(() => { Object.assign(state.store.library, { appsOriginConfigured: false, maxBundleZipBytes: 100 }); });
+
+        it('uploads a bundle once it is chosen and publishes its token with the repository', async () => {
+            const close = edit();
+            await press('hub-kind-hosted_bundle');
+            expect(get('hub-apps-origin-missing')).not.toBeNull();
+            await choose('page.html');
+            await choose('big.zip', 101);
+            expect([state.zip.mock.calls.length, get('hub-editor-problem')!.textContent, canSave()]).toEqual([0, expect.stringContaining('up to'), false]);
+            state.zip.mockResolvedValueOnce(uploaded('t1'));
+            await choose('site.zip');
+            expect(get('hub-pick-detail')!.textContent).toContain('7 files · index.html');
+            write('hub-repo-url', 'git@host:team/app');
+            expect(canSave()).toBe(false);
+            write('hub-repo-url', 'https://git.example/team/app');
+            await press('hub-editor-save');
+            expect(state.create.mock.calls[0][0]).toMatchObject({ kind: 'hosted_bundle', name: 'site', bundleToken: 't1', repoUrl: 'https://git.example/team/app' });
+            expect(state.create.mock.calls[0][0]).not.toHaveProperty('url');
+            expect(close).toHaveBeenCalledTimes(1);
+        });
+
+        it('uploads again when the first save used the token up', async () => {
+            edit();
+            state.zip.mockResolvedValueOnce(uploaded('t1')).mockResolvedValueOnce(uploaded('t2'));
+            await choose('site.zip');
+            state.create.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({});
+            await press('hub-editor-save');
+            await press('hub-editor-save');
+            expect(state.create.mock.calls.map(([body]) => body.bundleToken)).toEqual(['t1', 't2']);
+        });
+
+        it('edits an intranet app by its real address, and clears a repository', async () => {
+            state.store.library.appsOriginConfigured = true;
+            edit(app({ canEdit: true, upstreamUrl: 'http://10.0.0.8:3000/' }));
+            expect([get('hub-apps-origin-missing'), (get('hub-url') as HTMLTextAreaElement).value]).toEqual([null, 'http://10.0.0.8:3000/']);
+            write('hub-url', 'http://10.0.0.9:3000/');
+            write('hub-repo-url', '');
+            await press('hub-editor-save');
+            expect(state.update.mock.calls[0]).toEqual(['app', expect.objectContaining({ url: 'http://10.0.0.9:3000/', repoUrl: null, expectedRevision: 'v1' })]);
+        });
+    });
+
+    describe('comments', () => {
+        const said = (id: string, patch: object = {}) => ({ id, authorAccountId: 'you', authorName: 'Ben', body: 'Hello', mentions: [], createdAt: Date.now(), canDelete: false, ...patch });
+        const draw = async (resource: any) => { show(React.createElement(HubComments, { resource })); await act(async () => { await new Promise((done) => setTimeout(done, 280)); }); };
+        beforeEach(() => { state.store.library.members = [{ id: 'me', displayName: 'Ada', department: null }, { id: 'u1', displayName: 'Ann', department: 'Ops' }, { id: 'u2', displayName: 'Anna', department: null }]; });
+
+        it('mentions whoever is picked, and says who could not be told', async () => {
+            state.comments.mockResolvedValueOnce([said('c1')]);
+            await draw(app({ commentCount: 1 }));
+            expect(get('hub-comment-c1')!.textContent).toContain('Ben');
+            write('hub-comment-field', 'Look @');
+            expect([get('hub-mention-me'), Boolean(get('hub-mention-u1'))]).toEqual([null, true]);
+            await press('hub-mention-u1');
+            expect((get('hub-comment-field') as HTMLTextAreaElement).value).toBe('Look @Ann ');
+            state.comment.mockResolvedValueOnce(said('c2', { body: 'Look @Ann' }));
+            await press('hub-comment-send');
+            expect(state.comment.mock.calls).toEqual([['app', { body: 'Look @Ann', mentionAccountIds: ['u1'] }]]);
+            expect(state.toast.mock.calls[0][0]).toContain('Ann');
+            expect([Boolean(get('hub-comment-c2')), (get('hub-comment-field') as HTMLTextAreaElement).value]).toEqual([true, '']);
+        });
+
+        it('keeps the draft when sending fails, and deletes only after asking', async () => {
+            state.comments.mockResolvedValueOnce([said('c1', { canDelete: true }), said('c3')]);
+            await draw(app({ commentCount: 2 }));
+            expect(get('hub-comment-delete-c3')).toBeNull();
+            write('hub-comment-field', 'Mine');
+            state.comment.mockRejectedValueOnce(new Error('offline'));
+            await press('hub-comment-send');
+            expect([(get('hub-comment-field') as HTMLTextAreaElement).value, get('hub-comment-problem')!.textContent]).toEqual(['Mine', 'failed']);
+            state.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+            await press('hub-comment-delete-c1');
+            expect(state.uncomment).not.toHaveBeenCalled();
+            await press('hub-comment-delete-c1');
+            expect([state.uncomment.mock.calls, get('hub-comment-c1')]).toEqual([[['app', 'c1']], null]);
+        });
     });
 });

@@ -587,4 +587,89 @@ describe('CLI blindMcpProxy serverRelay & tlsPinSha256 + resource_hub_sync tool'
         expect(okRead.isError).toBe(false);
         expect(okRead.text).toContain('Revenue +14%');
     });
+
+    it('packages a local static bundle_dir, enforces stage=final and shared workspace confinement, and supports create_internal_app', async () => {
+        const prevWsRoot = process.env.LMC_SHARED_WORKSPACE_ROOT;
+        process.env.LMC_SHARED_WORKSPACE_ROOT = tmpDir;
+        try {
+            const bundleDir = path.join(tmpDir, 'dist-demo');
+            fs.mkdirSync(path.join(bundleDir, 'assets'), { recursive: true });
+            fs.writeFileSync(path.join(bundleDir, 'index.html'), '<!doctype html><h1>Demo</h1>', 'utf8');
+            fs.writeFileSync(path.join(bundleDir, 'assets', 'app.js'), 'console.log(1);', 'utf8');
+            fs.writeFileSync(path.join(bundleDir, '.env'), 'SECRET=skip', 'utf8');
+
+            const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+            const port = {
+                sessionId: 'sess-bundle-1',
+                isSharedRuntime: true,
+                marketplaceRequest: vi.fn(async (method: string, reqPath: string, body?: unknown) => {
+                    calls.push({ method, path: reqPath, body });
+                    if (reqPath === '/v1/lmc/resource-hub/bundles/upload?sessionId=sess-bundle-1') {
+                        return { bundleToken: 'bnd_test1234567890' };
+                    }
+                    return { ok: true, created: true, resource: { id: 'res_bnd_1' } };
+                }),
+            } as unknown as YulorToolPort;
+
+            const draftBlocked = await runResourceHubSync(port, {
+                action: 'create_hosted_bundle',
+                name: 'Demo',
+                project: 'General',
+                type: 'Tool',
+                bundle_dir: bundleDir,
+                stage: 'draft',
+            });
+            expect(draftBlocked.isError).toBe(true);
+            expect(calls).toHaveLength(0);
+
+            const outsideBlocked = await runResourceHubSync(port, {
+                action: 'create_hosted_bundle',
+                name: 'Demo',
+                project: 'General',
+                type: 'Tool',
+                bundle_dir: '/etc',
+                stage: 'final',
+            });
+            expect(outsideBlocked.isError).toBe(true);
+            expect(calls).toHaveLength(0);
+
+            const createdBundle = await runResourceHubSync(port, {
+                action: 'create_hosted_bundle',
+                name: 'Demo App',
+                project: 'General',
+                type: 'Tool',
+                bundle_dir: bundleDir,
+                repo_url: 'https://git.example.com/team/demo',
+                stage: 'final',
+            });
+            expect(createdBundle.isError).toBe(false);
+            expect(calls[0].path).toBe('/v1/lmc/resource-hub/bundles/upload?sessionId=sess-bundle-1');
+            expect(Buffer.isBuffer(calls[0].body)).toBe(true);
+            expect((calls[0].body as Buffer).subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+            expect(calls[1].path).toBe('/v1/lmc/resource-hub/agent/create');
+            expect(calls[1].body).toMatchObject({
+                kind: 'hosted_bundle',
+                bundleToken: 'bnd_test1234567890',
+                repoUrl: 'https://git.example.com/team/demo',
+            });
+
+            const createdApp = await runResourceHubSync(port, {
+                action: 'create_internal_app',
+                name: 'Metrics Service',
+                project: 'General',
+                type: 'Tool',
+                url: 'http://192.168.1.137:18482/',
+                repo_url: 'https://git.example.com/team/metrics',
+            });
+            expect(createdApp.isError).toBe(false);
+            expect(calls[2].body).toMatchObject({
+                kind: 'internal_app',
+                url: 'http://192.168.1.137:18482/',
+                repoUrl: 'https://git.example.com/team/metrics',
+            });
+        } finally {
+            if (prevWsRoot === undefined) delete process.env.LMC_SHARED_WORKSPACE_ROOT;
+            else process.env.LMC_SHARED_WORKSPACE_ROOT = prevWsRoot;
+        }
+    });
 });

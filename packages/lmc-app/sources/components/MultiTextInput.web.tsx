@@ -12,6 +12,7 @@ export interface KeyPressEvent {
     shiftKey: boolean;
     ctrlKey?: boolean;
     metaKey?: boolean;
+    altKey?: boolean;
     repeat?: boolean;
 }
 
@@ -60,6 +61,10 @@ interface MultiTextInputProps {
     /** Takes the prediction; the chip after the ghost text calls it. */
     onAcceptPrediction?: () => void;
     predictionLabel?: string;
+    /** Desktop key badge shown when the composer is empty (e.g. `↵ 回车` / `↵ Enter`). */
+    predictionKeyLabel?: string;
+    /** Desktop key badge shown when continuing a partial typed prefix (e.g. `→`). */
+    predictionContinueKeyLabel?: string;
     /** On touch/mobile layouts, pressing Space on an empty field accepts the prediction. */
     acceptOnEmptySpace?: boolean;
 }
@@ -83,6 +88,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
     const textareaRef = React.useRef<HTMLTextAreaElement>(null);
     const mirrorRef = React.useRef<HTMLDivElement>(null);
     const ghostRef = React.useRef<HTMLDivElement>(null);
+    const ghostKeyRef = React.useRef<HTMLSpanElement>(null);
     const composingRef = React.useRef(false);
     const lastCompositionEndAtRef = React.useRef(0);
     const prevValueRef = React.useRef<string>(value ?? defaultValue ?? '');
@@ -100,7 +106,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
     }, [placeholder]);
     React.useLayoutEffect(() => { updateMirror(textareaRef.current?.value ?? ''); }, [value, defaultValue, updateMirror]);
     // The ghost follows each key straight in the DOM, like the mirror, so typing never waits for a render.
-    const { prediction } = props;
+    const { prediction, predictionKeyLabel = '↵ Enter', predictionContinueKeyLabel = '→' } = props;
     const updateGhost = React.useCallback(() => {
         const ghost = ghostRef.current;
         const node = textareaRef.current;
@@ -109,8 +115,13 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
         ghost.hidden = rest === null;
         ghost.children[0].textContent = rest === null ? '' : node.value;
         ghost.children[1].textContent = rest ?? '';
+        if (ghostKeyRef.current) {
+            ghostKeyRef.current.textContent = node.value.length === 0
+                ? predictionKeyLabel
+                : predictionContinueKeyLabel;
+        }
         ghost.scrollTop = node.scrollTop;
-    }, [prediction]);
+    }, [prediction, predictionKeyLabel, predictionContinueKeyLabel]);
     React.useLayoutEffect(() => {
         prevValueRef.current = textareaRef.current?.value ?? '';
         updateGhost();
@@ -180,6 +191,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
                 shiftKey: e.shiftKey,
                 ctrlKey: e.ctrlKey,
                 metaKey: e.metaKey,
+                altKey: e.altKey,
                 repeat: e.repeat,
             };
             
@@ -377,7 +389,7 @@ export const MultiTextInput = React.memo(React.forwardRef<MultiTextInputHandle, 
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={props.onAcceptPrediction}
                     >
-                        <span className="lmc-composer-ghost-key">Tab</span>
+                        <span ref={ghostKeyRef} className="lmc-composer-ghost-key">{predictionKeyLabel}</span>
                         <span className="lmc-composer-ghost-tap">{props.predictionLabel}</span>
                     </button>
                 </div>

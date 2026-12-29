@@ -7,7 +7,7 @@ const STORE_FILE_NAME = 'lmc-resource-hub.json';
 const MAX_PUBLICATIONS_PER_ACCOUNT = 500;
 const MAX_HISTORY_PER_PUBLICATION = 24;
 
-export type ResourceHubPublicationKind = 'hosted_html' | 'link';
+export type ResourceHubPublicationKind = 'hosted_html' | 'link' | 'hosted_bundle' | 'internal_app';
 export type ResourceHubSyncStatus = 'ok' | 'conflict' | 'error';
 
 const PublicationHistoryEntrySchema = z.object({
@@ -25,7 +25,7 @@ const PublicationSchema = z.object({
     sessionId: z.string().min(1).max(191),
     messageId: z.string().min(1).max(191),
     targetKey: z.string().min(1).max(256),
-    kind: z.enum(['hosted_html', 'link']),
+    kind: z.enum(['hosted_html', 'link', 'hosted_bundle', 'internal_app']),
     resourceId: z.string().min(1).max(180),
     resourceUrl: z.string().min(1).max(2048),
     name: z.string().min(1).max(120),

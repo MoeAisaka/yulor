@@ -672,8 +672,8 @@ export const ru: TranslationStructure = {
         enterToSendEnabled: "Нажмите Enter для отправки (Shift+Enter для новой строки)",
         enterToSendDisabled: "Enter вставляет новую строку",
         inputPrediction: "Подсказки ввода",
-        inputPredictionEnabled: "После ответа предлагает следующее сообщение. Tab принимает, Esc скрывает",
-        inputPredictionEnabledLlm: "Предлагает следующее сообщение после ответа (Tab принимает, Esc скрывает). При отсутствии локального правила последние сообщения отправляются быстрой модели сервера",
+        inputPredictionEnabled: "После ответа предлагает следующее сообщение. Enter в пустом поле отправляет, Esc скрывает",
+        inputPredictionEnabledLlm: "Предлагает следующее сообщение после ответа (Enter в пустом поле отправляет, Esc скрывает). При отсутствии локального правила последние сообщения отправляются быстрой модели сервера",
         inputPredictionDisabled: "Поле остаётся пустым, пока вы не начнёте печатать",
         commandPalette: "Палитра команд",
         commandPaletteEnabled: "Нажмите ⌘K для открытия",
@@ -929,6 +929,7 @@ export const ru: TranslationStructure = {
     agentInput: {
         usePrediction: "Принять подсказку",
         usePredictionSpace: "Пробел — принять",
+        predictionKeyEnter: "↵ Enter",
         permissionMode: {
             title: "РЕЖИМ РАЗРЕШЕНИЙ",
             auto: "решает сам, спрашивает при сомнении",

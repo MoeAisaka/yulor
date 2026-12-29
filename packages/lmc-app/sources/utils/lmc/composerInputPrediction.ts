@@ -805,14 +805,27 @@ export function continuePrediction(prediction: string | null | undefined, typed:
 
 /** What a key does to the prediction on screen. An open menu, a modifier or other words leave the key alone. */
 export function resolvePredictionKey(
-    event: { key: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean },
-    input: { prediction: string; text: string; selection: { start: number; end: number }; menuOpen: boolean; acceptOnEmptySpace?: boolean },
-): 'accept' | 'dismiss' | null {
-    if (input.menuOpen || event.shiftKey || event.ctrlKey || event.metaKey) return null;
+    event: { key: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean },
+    input: {
+        prediction: string;
+        text: string;
+        selection: { start: number; end: number };
+        menuOpen: boolean;
+        acceptOnEmptySpace?: boolean;
+        /** When true (default), Enter on an empty composer accepts and sends immediately; when false, Enter fills the composer for review. */
+        enterSends?: boolean;
+        /** When images/files/quotes are attached, Enter must send the attachment rather than hijacking into ghost text. */
+        hasStructuredExtras?: boolean;
+    },
+): 'accept' | 'accept-and-send' | 'dismiss' | null {
+    if (input.menuOpen || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return null;
     if (continuePrediction(input.prediction, input.text) === null) return null;
     if (event.key === 'Escape') return 'dismiss';
+    if (event.key === 'Enter' && input.text.length === 0 && !input.hasStructuredExtras) {
+        return input.enterSends === false ? 'accept' : 'accept-and-send';
+    }
     if (event.key === 'Tab') return 'accept';
-    if (input.acceptOnEmptySpace && input.text.length === 0 && (event.key === ' ' || event.key === 'Spacebar')) return 'accept';
+    if (input.acceptOnEmptySpace && input.text.length === 0 && !input.hasStructuredExtras && (event.key === ' ' || event.key === 'Spacebar')) return 'accept';
     const atEnd = input.selection.start === input.selection.end && input.selection.end === input.text.length;
     return event.key === 'ArrowRight' && atEnd ? 'accept' : null;
 }

@@ -60,6 +60,40 @@ export interface QueueStripProps {
     /** Why the last action did not happen. Said in place; never a blocking dialog. */
     notice?: string | null;
     onDismissNotice?: () => void;
+    /** When true on Web (composer empty, no menu/prediction), pressing Enter promotes the first ready queued item. */
+    promoteShortcutActive?: boolean;
+}
+
+export interface QueueStripHandle {
+    /** Promotes the first unlocked ready item via the same guarded action pipeline as the button. */
+    promoteFirstReady: () => boolean;
+}
+
+/** First queued item ready to be promoted immediately via Enter or click. */
+export function findPromotableQueueItem(items: readonly QueuedPrompt[] | undefined | null): QueuedPrompt | null {
+    if (!items || items.length === 0) return null;
+    return items.find((item) => !item.awaitingAgent && !item.editing) ?? null;
+}
+
+/**
+ * Resolves whether an unmodified Enter on an empty composer should promote the first ready queued prompt
+ * (cutting in ahead of the currently running turn).
+ */
+export function shouldPromoteQueueOnEnter(
+    event: { key: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean },
+    ctx: {
+        isWeb: boolean;
+        menuOpen: boolean;
+        hasPrediction: boolean;
+        text: string;
+        hasStructuredExtras: boolean;
+        items: readonly QueuedPrompt[] | undefined | null;
+    },
+): QueuedPrompt | null {
+    if (!ctx.isWeb || ctx.menuOpen || ctx.hasPrediction) return null;
+    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return null;
+    if (ctx.text.length > 0 || ctx.hasStructuredExtras) return null;
+    return findPromotableQueueItem(ctx.items);
 }
 
 const QUEUE_KIND_LABEL = {
@@ -132,7 +166,7 @@ function keptAttachmentsCaption(attachments: QueuedPromptAttachment[]): string {
 /** Below this strip width copy/edit fold behind a ··· button so a 390px phone never clips. */
 const QUEUE_NARROW_WIDTH = 520;
 
-export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps) {
+export const QueueStrip = React.memo(React.forwardRef<QueueStripHandle, QueueStripProps>(function QueueStrip(props, ref) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const feedbackCopy = getQueueFeedbackCopy(getCurrentLanguage());
@@ -323,6 +357,16 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
         void runRowAction(key, 'promote', () => props.onPromote(key));
     }, [runRowAction, props.onPromote]);
 
+    React.useImperativeHandle(ref, () => ({
+        promoteFirstReady() {
+            if (editingKeyRef.current !== null) return false;
+            const target = findPromotableQueueItem(props.items);
+            if (!target || isQueueItemLocked(actionByKeyRef.current[target.key])) return false;
+            handlePromote(target.key);
+            return true;
+        },
+    }), [props.items, handlePromote]);
+
     const handleWithdraw = React.useCallback((key: string, orphan?: boolean) => {
         if (editingKeyRef.current === key) {
             setEditingKey(null);
@@ -378,6 +422,8 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
     if (props.items.length === 0 && visibleOptimistic.length === 0 && !props.notice) return null;
     const canEdit = Boolean(props.onHoldEdit && props.onSaveEdit && props.onCancelEdit);
     const totalVisibleRows = props.items.length + visibleOptimistic.length;
+    const firstReady = props.promoteShortcutActive && !editingKey ? findPromotableQueueItem(props.items) : null;
+    const firstPromotableKey = firstReady && !isQueueItemLocked(actionByKey[firstReady.key]) ? firstReady.key : null;
 
     // Quiet luxury: one hairline accent per state instead of colored fills.
     const settledFg = theme.dark ? 'rgba(74,222,128,0.78)' : 'rgba(21,128,61,0.72)';
@@ -764,7 +810,9 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
                                     },
                                 ]}
                             >
-                                <Text style={[styles.actionText, isPromoting && styles.faceHidden]}>{t('lmc.queue.promote')}</Text>
+                                <Text style={[styles.actionText, isPromoting && styles.faceHidden]}>
+                                    {firstPromotableKey === item.key ? `${t('lmc.queue.promote')} ↵` : t('lmc.queue.promote')}
+                                </Text>
                                 {isPromoting ? (
                                     <View style={styles.faceOverlay} pointerEvents="none" testID={`queue-promote-overlay-${item.key}`}>
                                         {isSettling
@@ -843,7 +891,7 @@ export const QueueStrip = React.memo(function QueueStrip(props: QueueStripProps)
             ) : null}
         </View>
     );
-});
+}));
 
 const styles = StyleSheet.create((theme) => ({
     strip: {

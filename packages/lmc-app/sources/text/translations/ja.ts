@@ -672,8 +672,8 @@ export const ja: TranslationStructure = {
         enterToSendEnabled: "Enterで送信（Shift+Enterで改行）",
         enterToSendDisabled: "Enterで改行",
         inputPrediction: "入力内容の予測",
-        inputPredictionEnabled: "返信のあと、次のメッセージを入力欄に提案します。Tab で採用、Esc で非表示",
-        inputPredictionEnabledLlm: "返信後に次のメッセージを提案します（Tab で採用、Esc で非表示）。ローカル一致がない場合、直近の会話をサーバー設定の高速モデルへ送信します",
+        inputPredictionEnabled: "返信のあと、次のメッセージを入力欄に提案します。空欄で Enter で送信、Esc で非表示",
+        inputPredictionEnabledLlm: "返信後に次のメッセージを提案します（空欄で Enter で送信、Esc で非表示）。ローカル一致がない場合、直近の会話をサーバー設定の高速モデルへ送信します",
         inputPredictionDisabled: "入力するまで入力欄は空のままです",
         commandPalette: "コマンドパレット",
         commandPaletteEnabled: "⌘Kで開く",
@@ -929,6 +929,7 @@ export const ja: TranslationStructure = {
     agentInput: {
         usePrediction: "この提案を使う",
         usePredictionSpace: "スペースで採用",
+        predictionKeyEnter: "↵ Enter",
         permissionMode: {
             title: "権限モード",
             auto: "自分で判断し、迷ったら確認します",

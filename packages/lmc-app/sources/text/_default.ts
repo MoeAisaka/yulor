@@ -355,8 +355,8 @@ export const en = {
         enterToSendEnabled: 'Press Enter to send (Shift+Enter for a new line)',
         enterToSendDisabled: 'Enter inserts a new line',
         inputPrediction: "Input suggestions",
-        inputPredictionEnabled: "Suggests your next message in the box after a reply. Press Tab to use it, Esc to hide it",
-        inputPredictionEnabledLlm: "Suggests your next message after a reply (Tab to use, Esc to hide). Unmatched turns send recent messages to this server's configured fast model",
+        inputPredictionEnabled: "Suggests your next message in the box after a reply. Press Enter when empty to send it, Esc to hide it",
+        inputPredictionEnabledLlm: "Suggests your next message after a reply (Enter when empty to send, Esc to hide). Unmatched turns send recent messages to this server's configured fast model",
         inputPredictionDisabled: "The input box stays empty until you type",
         commandPalette: 'Command Palette',
         commandPaletteEnabled: 'Press ⌘K to open',
@@ -642,6 +642,7 @@ export const en = {
     agentInput: {
         usePrediction: "Use this suggestion",
         usePredictionSpace: "Space to accept",
+        predictionKeyEnter: "↵ Enter",
         permissionMode: {
             // Modes are named with one untranslated word so they fit the
             // composer chip; these strings describe them under that name.

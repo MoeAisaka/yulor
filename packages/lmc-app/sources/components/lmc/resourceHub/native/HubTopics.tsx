@@ -5,7 +5,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Modal } from '@/modal';
 import { deleteHubTopic, removeHubTopicItem, reorderHubTopics, setHubTopicSubscription, updateHubTopic, type HubResource, type HubTopic } from '@/sync/apiNativeHub';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { isWeb } from '../../briefings/loungeTheme';
 import { showToast } from '../../Toast';
 import { hubActionFailure } from './hubActions';
@@ -13,7 +13,7 @@ import { openHubTopicDialog, openHubTopicItemDialog } from './hubDialogs';
 import { HubButton, HubChip, HubOpening } from './HubOpening';
 import { digits, medium, plain, useHubPalette } from './hubTheme';
 import { modelArt } from './hubWhiteModels';
-import { topicTimeline } from './hubModel';
+import { isHubApp, topicTimeline } from './hubModel';
 
 interface Ways { resources: readonly HubResource[]; roomy: boolean; asking: string | null; onAsk: (resource: HubResource) => void; onOpen: (resource: HubResource, list: readonly HubResource[]) => void; /** On the stage. */ onShow: (resource: HubResource, list: readonly HubResource[]) => void }
 
@@ -250,7 +250,7 @@ function Topic({ topic, resources, roomy, asking, onAsk, onOpen, onShow }: { top
                             {resource.conclusion || resource.description ? <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 21, color: c.sub }}>{resource.conclusion || resource.description}</Text> : null}
                             </View>
                         </Pressable>
-                        <View style={{ paddingVertical: 4 }}><HubOpening id={`topic-${resource.id}`} name={resource.name} asking={asking === resource.id} onAsk={() => onAsk(resource)} onOpen={() => onOpen(resource, list)} /></View>
+                        <View style={{ paddingVertical: 4 }}><HubOpening id={`topic-${resource.id}`} name={resource.name} openLabel={isHubApp(resource) ? (isChineseLanguage(getCurrentLanguage()) ? '打开应用' : 'Open app') : undefined} asking={asking === resource.id} onAsk={() => onAsk(resource)} onOpen={() => onOpen(resource, list)} /></View>
                         {isWeb && topic.canManage ? <Tool testID={`hub-topic-lead-${resource.id}`} icon={lead ? 'ribbon' : 'ribbon-outline'} label={lead ? t('lmc.hub.leadClear') : t('lmc.hub.leadSet')} onPress={() => run(() => updateHubTopic(topic.id, { leadResourceId: lead ? null : resource.id }))} /> : null}
                         {isWeb && canRemove ? <Tool testID={`hub-topic-remove-${resource.id}`} icon="close" label={t('lmc.hub.topicRemove')} onPress={() => run(() => removeHubTopicItem(topic.id, resource.id))} /> : null}
                     </View>

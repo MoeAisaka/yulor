@@ -1,21 +1,25 @@
 import * as React from 'react';
-import { Image, ScrollView, useWindowDimensions, View } from 'react-native';
+import { Image, ScrollView, TextInput, useWindowDimensions, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
+import { BusySlot } from '@/components/ui/BusySlot';
 import { SmoothChevron, SmoothCollapsible } from '../../SmoothCollapsible';
 import { smoothScroll } from '@/hooks/usePaneMotion';
-import { fetchHubResource, useNativeHubStore, type HubAccessGroup, type HubResource, type HubResourceRevision } from '@/sync/apiNativeHub';
+import { Modal } from '@/modal';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { createHubComment, deleteHubComment, fetchHubComments, fetchHubResource, useNativeHubStore, type HubAccessGroup, type HubMember, type HubResource, type HubResourceComment, type HubResourceRevision } from '@/sync/apiNativeHub';
 import { getCurrentLanguage, getDateLocale, isChineseLanguage, t } from '@/text';
 import { fileSize } from '@/utils/fileSize';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { isWeb, webData, webStyle } from '../../briefings/loungeTheme';
-import { copyHubAddress, downloadOriginal, executiveAction, openHubLink, removeHubResource, toggleFavorite, toggleLike } from './hubActions';
+import { showToast } from '../../Toast';
+import { copyHubAddress, copyHubDirectLink, downloadOriginal, executiveAction, hubActionFailure, openHubLink, openHubRepo, removeHubResource, toggleFavorite, toggleLike } from './hubActions';
 import { HubInlineText, saveInline } from './HubInlineText';
 import { HubLabelPicker, HubTypePicker } from './HubLabels';
 import { HubLayer } from './HubLayer';
 import { HubMiniature } from './HubMiniature';
-import { audienceLabels } from './hubModel';
+import { MAX_COMMENT, audienceLabels, insertMention, isHubApp, markPieces, mentionQuery, mentionedIds, type HubMention } from './hubModel';
 import { HubOpening, HubTool, HubChip } from './HubOpening';
 import { HubReviewBar } from './HubReview';
 import { HubRevisionCompareModal } from './HubRevisionCompareModal';
@@ -114,13 +118,17 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
                     {resource.conclusion || canWrite ? <HubInlineText key={`${resource.id} conclusion`} testID="hub-stage-conclusion" label={t('lmc.hub.conclusion')} value={resource.conclusion ?? ''} max={600} editable={canWrite} style={{ fontSize: 14, lineHeight: 23, color: BOARD_INK, ...plain }} onSave={(conclusion) => saveInline(resource, { conclusion: conclusion || null })} /> : null}
                     {resource.description || canWrite ? <HubInlineText key={`${resource.id} description`} testID="hub-stage-description" label={t('lmc.hub.description')} value={resource.description} max={400} editable={canWrite} style={{ fontSize: 13, lineHeight: 21, color: BOARD_SUB, ...plain }} onSave={(description) => saveInline(resource, { description })} /> : null}
                 </View>
-                <HubOpening id="stage" onStage fill name={resource.name} asking={asking} onAsk={onAsk} onOpen={read} />
+                <HubOpening id="stage" onStage fill name={resource.name} openLabel={isHubApp(resource) ? (zh ? '打开应用' : 'Open app') : undefined} asking={asking} onAsk={onAsk} onOpen={read} />
                 <Specs key={resource.id} resource={resource} canWrite={canWrite} />
                 {resource.changeNote ? <Fact label={zh ? '本版更新说明' : 'Version note'} text={resource.changeNote} /> : null}
                 {resource.background && resource.background !== resource.conclusion ? <Fact label={t('lmc.hub.background')} text={resource.background} /> : null}
                 {resource.provenance ? <Fact label={t('lmc.hub.provenance')} text={resource.provenance} /> : null}
                 <People resource={resource} onLike={() => void toggleLike(resource)} />
+                <HubComments key={`${resource.id} comments`} resource={resource} />
                 <View style={{ marginHorizontal: -8 }}>
+                    {isHubApp(resource) ? <CaseRow testID="hub-inspector-launch" icon="rocket-outline" label={zh ? '打开应用' : 'Open app'} onPress={read} /> : null}
+                    {resource.appDirectUrl ? <CaseRow testID="hub-inspector-copy-direct" icon="link-outline" label={zh ? '复制应用直达链接' : 'Copy direct app link'} onPress={() => void copyHubDirectLink(resource)} /> : null}
+                    {resource.repoUrl ? <CaseRow testID="hub-inspector-repo" icon="git-branch-outline" label={zh ? '打开代码仓库' : 'Open repository'} onPress={() => void openHubRepo(resource)} /> : null}
                     {totalVersions > 1 || canWrite ? (
                         <CaseRow
                             testID="hub-inspector-revisions"
@@ -137,7 +145,7 @@ export const HubInspector = React.memo(function HubInspector({ resource, list, a
                             onPress={onEdit}
                         />
                     ) : null}
-                    {isWeb && resource.hosted && resource.canDownload ? <CaseRow testID="hub-inspector-download" icon="download-outline" label={t('lmc.hub.download')} onPress={() => void downloadOriginal(resource)} /> : null}
+                    {isWeb && (resource.hosted || resource.kind === 'hosted_bundle') && resource.canDownload ? <CaseRow testID="hub-inspector-download" icon="download-outline" label={t('lmc.hub.download')} onPress={() => void downloadOriginal(resource)} /> : null}
                     <CaseRow testID="hub-inspector-copy" icon="copy-outline" label={t('lmc.hub.copyLink')} onPress={() => void copyHubAddress(resource)} />
                     {canManage ? <CaseRow testID="hub-inspector-manage" icon="options-outline" label={t('lmc.hub.manage')} expanded={managing} onPress={() => { followUntil.current = managing ? 0 : Date.now() + 400; setManaging(!managing); }} /> : null}
                     <SmoothCollapsible expanded={managing} unmountWhenCollapsed>
@@ -208,7 +216,9 @@ function Specs({ resource, canWrite }: { resource: HubResource; canWrite: boolea
         { label: t('lmc.hub.owner'), value: resource.ownerName }, { label: t('lmc.hub.publisher'), value: resource.createdByName === resource.ownerName ? null : resource.createdByName },
         { label: t('lmc.hub.updated'), value: new Date(resource.updatedAt).toLocaleString(getDateLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) },
         { label: t('lmc.hub.topics'), value: topics.join(', ') }, { label: t('lmc.hub.access'), value: audienceLabel(resource, library?.accessGroups ?? []) },
-        { label: t('lmc.hub.file'), value: resource.hosted && resource.size ? fileSize(resource.size) : null },
+        { label: t('lmc.hub.file'), value: (resource.hosted || resource.kind === 'hosted_bundle') && resource.size ? [fileSize(resource.size), resource.bundleFileCount ? (zh ? `${resource.bundleFileCount} 个文件` : `${resource.bundleFileCount} files`) : null].filter(Boolean).join(' · ') : null },
+        { label: zh ? '入口文件' : 'Entry file', value: resource.kind === 'hosted_bundle' ? resource.bundleEntry : null },
+        { label: zh ? '内网地址' : 'Internal address', value: resource.kind === 'internal_app' ? resource.upstreamUrl : null },
     ];
     return (
         <View style={{ gap: 12 }}>
@@ -274,6 +284,118 @@ function People({ resource, onLike }: { resource: HubResource; onLike: () => voi
                     {readers.length > 6 ? <Text style={{ fontSize: 12, lineHeight: 18, color: BOARD_SUB }}>{t('lmc.hub.others', { count: readers.length - 6 })}</Text> : null}
                 </View>
             ) : null}
+        </View>
+    );
+}
+
+const NO_MEMBERS: readonly HubMember[] = [];
+
+/** What colleagues say about the entry. An @ offers names; the server tells only those who may read it. */
+export function HubComments({ resource }: { resource: HubResource }) {
+    const zh = isChineseLanguage(getCurrentLanguage());
+    const { accountId } = useCurrentLmcAccount();
+    const members = useNativeHubStore((state) => state.library?.members) ?? NO_MEMBERS;
+    const [comments, setComments] = React.useState<HubResourceComment[] | null>(null);
+    const [failed, setFailed] = React.useState(false);
+    const [round, setRound] = React.useState(0);
+    const [draft, setDraft] = React.useState('');
+    const [picked, setPicked] = React.useState<HubMention[]>([]);
+    const [busy, setBusy] = React.useState(false);
+    const [problem, setProblem] = React.useState<string | null>(null);
+    const field = React.useRef<TextInput>(null);
+    const known = React.useRef(-1);
+    // Again when someone else has written, but not for one's own, which is already here.
+    React.useEffect(() => {
+        if (known.current === (resource.commentCount ?? 0)) return;
+        let live = true;
+        const timer = setTimeout(() => {
+            fetchHubComments(resource.id).then(
+                (list) => { if (live) { known.current = resource.commentCount ?? 0; setComments(list); setFailed(false); } },
+                () => { if (live) setFailed(true); },
+            );
+        }, 260);
+        return () => { live = false; clearTimeout(timer); };
+    }, [resource.id, resource.commentCount, round]);
+    const asked = mentionQuery(draft);
+    const offered = asked === null ? [] : members.filter((member) => member.id !== accountId && `${member.displayName} ${member.department ?? ''}`.toLocaleLowerCase().includes(asked.toLocaleLowerCase())).slice(0, 8);
+    const body = draft.trim();
+    const pick = (member: HubMember) => {
+        setDraft((text) => insertMention(text, member.displayName).slice(0, MAX_COMMENT));
+        setPicked((list) => [...list.filter((person) => person.id !== member.id), { id: member.id, displayName: member.displayName }]);
+        field.current?.focus?.();
+    };
+    const send = async () => {
+        if (!body || busy) return;
+        setBusy(true);
+        setProblem(null);
+        const before = known.current;
+        try {
+            const ids = mentionedIds(body, picked);
+            // Until the earlier ones are here, the new count brings them.
+            if (comments) known.current = (resource.commentCount ?? 0) + 1;
+            const comment = await createHubComment(resource.id, { body, ...(ids.length ? { mentionAccountIds: ids } : {}) });
+            setComments((list) => [...(list ?? []).filter((item) => item.id !== comment.id), comment]);
+            setDraft('');
+            setPicked([]);
+            const missed = picked.filter((person) => ids.includes(person.id) && !comment.mentions.some((told) => told.id === person.id)).map((person) => person.displayName).join(', ');
+            if (missed) showToast(zh ? `${missed} 无权查看此资源，未收到提醒` : `${missed} cannot open this entry and was not notified`, 'info');
+        } catch (error) {
+            known.current = before;
+            setProblem(hubActionFailure(error));
+        } finally {
+            setBusy(false);
+        }
+    };
+    const remove = async (comment: HubResourceComment) => {
+        if (!await Modal.confirm(zh ? '删除这条评论？' : 'Delete this comment?', undefined, { confirmText: t('common.delete'), destructive: true })) return;
+        try {
+            known.current = Math.max(0, (resource.commentCount ?? 1) - 1);
+            await deleteHubComment(resource.id, comment.id);
+            setComments((list) => list && list.filter((item) => item.id !== comment.id));
+        } catch (error) {
+            known.current = resource.commentCount ?? 0;
+            showToast(hubActionFailure(error), 'error');
+        }
+    };
+    const now = Date.now();
+    const count = comments?.length ?? resource.commentCount ?? 0;
+    return (
+        <View testID="hub-comments" style={{ borderTopWidth: 1, borderTopColor: stage.line, paddingTop: 12, gap: 12 }}>
+            <Text style={{ fontSize: 12, lineHeight: 18, color: BOARD_SUB, ...plain }}>{zh ? '评论' : 'Comments'}{count ? ` · ${count}` : ''}</Text>
+            {failed ? (
+                <Pressable testID="hub-comments-retry" accessibilityRole="button" onPress={() => { known.current = -1; setRound((value) => value + 1); }} style={{ minHeight: 32, borderRadius: 10, justifyContent: 'center' }}>
+                    <Text style={{ fontSize: 13, lineHeight: 20, color: BOARD_INK, ...plain }}>{zh ? '评论没有加载出来，点此重试' : 'Comments did not load. Try again'}</Text>
+                </Pressable>
+            ) : null}
+            {comments?.map((comment) => (
+                <View key={comment.id} testID={`hub-comment-${comment.id}`} style={{ gap: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 13, lineHeight: 20, color: BOARD_INK, ...medium }}>{comment.authorName}</Text>
+                        <Text style={{ flex: 1, fontSize: 12, lineHeight: 20, color: BOARD_SUB, fontVariant: ['tabular-nums'], ...plain }}>{formatRelativeShort(comment.createdAt, now)}</Text>
+                        {comment.canDelete ? <HubTool testID={`hub-comment-delete-${comment.id}`} size={28} onStage icon="trash-outline" label={t('common.delete')} onPress={() => void remove(comment)} /> : null}
+                    </View>
+                    <Text selectable style={{ fontSize: 13, lineHeight: 21, color: BOARD_SUB, ...plain }}>
+                        {markPieces(comment.body, comment.mentions.map((person) => `@${person.displayName}`.toLocaleLowerCase())).map((piece, index) => (piece.found ? <Text key={index} style={{ color: BOARD_INK, ...medium }}>{piece.text}</Text> : piece.text))}
+                    </Text>
+                </View>
+            ))}
+            <View style={{ gap: 8 }}>
+                <TextInput ref={field} testID="hub-comment-field" multiline accessibilityLabel={zh ? '写评论' : 'Write a comment'} placeholder={zh ? '写评论，输入 @ 提醒同事' : 'Write a comment, @ to notify someone'} placeholderTextColor={BOARD_SUB} value={draft} maxLength={MAX_COMMENT} editable={!busy} onChangeText={(text) => { setDraft(text); setProblem(null); }}
+                    style={[{ minHeight: 64, maxHeight: 160, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, borderWidth: 1, borderColor: stage.line, backgroundColor: stage.fill, fontSize: 13, lineHeight: 20, color: BOARD_INK, textAlignVertical: 'top', ...plain }, webStyle({ outlineStyle: 'none' })]} />
+                {offered.length ? (
+                    <View testID="hub-comment-people" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {offered.map((member) => <HubChip key={member.id} testID={`hub-mention-${member.id}`} onStage on={false} label={member.displayName} onPress={() => pick(member)} />)}
+                    </View>
+                ) : null}
+                {problem ? <Text testID="hub-comment-problem" accessibilityRole="alert" style={{ fontSize: 12, lineHeight: 18, color: BOARD_INK, ...plain }}>{problem}</Text> : null}
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+                    <HubTool testID="hub-comment-at" size={32} onStage icon="at-outline" label={zh ? '提醒同事' : 'Notify someone'} disabled={busy} onPress={() => { setDraft((text) => (mentionQuery(text) !== null || text.length >= MAX_COMMENT ? text : `${text}${/[A-Za-z0-9._-]$/.test(text) ? ' ' : ''}@`)); field.current?.focus?.(); }} />
+                    <Pressable testID="hub-comment-send" accessibilityRole="button" accessibilityLabel={zh ? '发送评论' : 'Send comment'} accessibilityState={{ disabled: !body || busy, busy }} disabled={!body || busy} onPress={() => void send()}
+                        style={{ height: 32, borderRadius: 16, paddingHorizontal: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: stage.ink, opacity: body ? 1 : 0.4 }}>
+                        <BusySlot busy={busy} color={stage.onInk}><Text style={{ fontSize: 13, lineHeight: 18, color: stage.onInk, ...medium }}>{zh ? '发送' : 'Send'}</Text></BusySlot>
+                    </Pressable>
+                </View>
+            </View>
         </View>
     );
 }

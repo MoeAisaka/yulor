@@ -445,13 +445,23 @@ describe('typing towards it', () => {
         expect(continuePrediction(null, '')).toBeNull();
     });
 
-    it('gives Tab, Right at the end, and Escape their meaning, and no other key', () => {
+    it('gives empty-box Enter, Tab, Right at the end, and Escape their meaning, and guards non-empty or modified Enter', () => {
         const input = { prediction: 'Run the tests', text: 'Run', selection: { start: 3, end: 3 }, menuOpen: false };
         const press = (key: string, change = {}, modifiers = {}) => resolvePredictionKey({ key, ...modifiers }, { ...input, ...change });
         expect([press('Tab'), press('ArrowRight'), press('Escape')]).toEqual(['accept', 'accept', 'dismiss']);
         expect(press('ArrowRight', { selection: { start: 1, end: 1 } })).toBeNull();
         expect(press('ArrowRight', { selection: { start: 0, end: 3 } })).toBeNull();
+        // When the user has already typed text, Enter sends their text rather than hijacking into ghost text.
         expect([press('Enter'), press('ArrowLeft')]).toEqual([null, null]);
+        // When the composer is completely empty, plain Enter accepts and sends immediately (or fills when enterSends=false).
+        expect(press('Enter', { text: '', selection: { start: 0, end: 0 } })).toBe('accept-and-send');
+        expect(press('Enter', { text: '', selection: { start: 0, end: 0 }, enterSends: false })).toBe('accept');
+        // Modifiers, open autocomplete menu, or attached images/quotes must NEVER hijack Enter.
+        expect(press('Enter', { text: '', selection: { start: 0, end: 0 } }, { shiftKey: true })).toBeNull();
+        expect(press('Enter', { text: '', selection: { start: 0, end: 0 } }, { ctrlKey: true })).toBeNull();
+        expect(press('Enter', { text: '', selection: { start: 0, end: 0 } }, { metaKey: true })).toBeNull();
+        expect(press('Enter', { text: '', selection: { start: 0, end: 0 }, menuOpen: true })).toBeNull();
+        expect(press('Enter', { text: '', selection: { start: 0, end: 0 }, hasStructuredExtras: true })).toBeNull();
         for (const key of ['Tab', 'Escape', 'ArrowRight']) {
             expect(press(key, { menuOpen: true })).toBeNull();
             expect(press(key, { text: 'Stop', selection: { start: 4, end: 4 } })).toBeNull();
@@ -852,5 +862,14 @@ describe('scheduled routine non-overwrite and reminder placeholder guard', () =>
                 rule: 'inline',
             });
         }
+    });
+
+    it('ignores Alt+Enter and other modifier keys when resolving empty-composer prediction shortcuts', () => {
+        const base = { prediction: '好，继续', text: '', selection: { start: 0, end: 0 }, menuOpen: false };
+        expect(resolvePredictionKey({ key: 'Enter' }, base)).toBe('accept-and-send');
+        expect(resolvePredictionKey({ key: 'Enter', altKey: true }, base)).toBeNull();
+        expect(resolvePredictionKey({ key: 'Enter', shiftKey: true }, base)).toBeNull();
+        expect(resolvePredictionKey({ key: 'Enter', ctrlKey: true }, base)).toBeNull();
+        expect(resolvePredictionKey({ key: 'Enter', metaKey: true }, base)).toBeNull();
     });
 });

@@ -672,8 +672,8 @@ export const de: TranslationStructure = {
         enterToSendEnabled: "Eingabetaste sendet (Umschalt+Eingabe für neue Zeile)",
         enterToSendDisabled: "Eingabetaste fügt neue Zeile ein",
         inputPrediction: "Eingabevorschläge",
-        inputPredictionEnabled: "Schlägt nach einer Antwort die nächste Nachricht vor. Tab übernimmt, Esc blendet aus",
-        inputPredictionEnabledLlm: "Schlägt nach einer Antwort die nächste Nachricht vor (Tab übernimmt, Esc blendet aus). Ohne lokale Regel werden letzte Nachrichten an das konfigurierte Server-Modell gesendet",
+        inputPredictionEnabled: "Schlägt nach einer Antwort die nächste Nachricht vor. Enter im leeren Feld sendet, Esc blendet aus",
+        inputPredictionEnabledLlm: "Schlägt nach einer Antwort die nächste Nachricht vor (Enter im leeren Feld sendet, Esc blendet aus). Ohne lokale Regel werden letzte Nachrichten an das konfigurierte Server-Modell gesendet",
         inputPredictionDisabled: "Das Eingabefeld bleibt leer, bis Sie tippen",
         commandPalette: "Befehlspalette",
         commandPaletteEnabled: "Mit ⌘K öffnen",
@@ -929,6 +929,7 @@ export const de: TranslationStructure = {
     agentInput: {
         usePrediction: "Vorschlag übernehmen",
         usePredictionSpace: "Leertaste zum Übernehmen",
+        predictionKeyEnter: "↵ Enter",
         permissionMode: {
             title: "BERECHTIGUNGSMODUS",
             auto: "fragt bei Unsicherheit",

@@ -1,7 +1,8 @@
 import axios from 'axios';
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
-import { dirname, isAbsolute, relative, resolve as resolvePath } from 'node:path';
+import { basename, dirname, extname, isAbsolute, relative, resolve as resolvePath } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import { invokeLanCompanionAction, YULOR_COMPANION_VERSION, type LanCompanionAction } from '@/daemon/lanCompanion';
 import {
     mergeMachineQuotaSnapshots,
@@ -261,7 +262,12 @@ export interface YulorToolPort {
     sendPushEvent(sessionId: string, payload: { kind: 'done' | 'permission' | 'question'; title: string; body: string; data?: Record<string, unknown> }): Promise<unknown>;
     listFiles(limit: number): Promise<unknown>;
     dispatchRoutinePrompt(routine: ScheduledRoutine): Promise<{ delivered: boolean; channel?: string; error?: string }>;
-    marketplaceRequest(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<unknown>;
+    marketplaceRequest(
+        method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+        path: string,
+        body?: unknown,
+        opts?: { contentType?: string; headers?: Record<string, string>; timeoutMs?: number },
+    ): Promise<unknown>;
     lanSshRequest?(method: 'GET' | 'POST' | 'DELETE', machineId: string, suffix?: string, body?: unknown): Promise<unknown>;
     createSshSetupTicket?(targetOs: 'windows' | 'macos' | 'linux'): Promise<Record<string, any>>;
 }
@@ -496,17 +502,20 @@ export function createHttpYulorPort(opts: {
             }
             return { delivered: false, error: 'Target session is unavailable for immediate routine dispatch' };
         },
-        async marketplaceRequest(method, routePath, body) {
+        async marketplaceRequest(method, routePath, body, reqOpts) {
+            const isBuf = Buffer.isBuffer(body);
+            const contentType = reqOpts?.contentType ?? (body !== undefined ? (isBuf ? 'application/octet-stream' : 'application/json') : undefined);
             const res = await axios.request({
                 method,
                 url: `${base}${routePath}`,
                 headers: {
                     Authorization: `Bearer ${opts.token}`,
-                    ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+                    ...(contentType ? { 'Content-Type': contentType } : {}),
+                    ...(reqOpts?.headers ?? {}),
                 },
                 data: body,
-                timeout: body !== undefined ? 30_000 : 15_000,
-                maxBodyLength: 16 * 1024 * 1024,
+                timeout: reqOpts?.timeoutMs ?? (isBuf ? 60_000 : body !== undefined ? 30_000 : 15_000),
+                maxBodyLength: isBuf ? 56 * 1024 * 1024 : 16 * 1024 * 1024,
                 maxContentLength: 16 * 1024 * 1024,
             });
             return res.data;
@@ -3430,10 +3439,246 @@ function readValidatedLocalHtmlFile(
     return { ok: true, filename, bytes };
 }
 
+const MAX_RESOURCE_HUB_BUNDLE_ZIP_BYTES = 50 * 1024 * 1024;
+const MAX_RESOURCE_HUB_BUNDLE_UNZIPPED_BYTES = 100 * 1024 * 1024;
+const MAX_RESOURCE_HUB_BUNDLE_FILES = 2_000;
+
+const CLI_CRC32_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i += 1) {
+        let c = i;
+        for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        table[i] = c >>> 0;
+    }
+    return table;
+})();
+
+function computeCliCrc32(buf: Uint8Array): number {
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) crc = CLI_CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+}
+
+function packCliStandardZip(files: ReadonlyArray<{ name: string; data: Buffer }>): Buffer {
+    const localParts: Buffer[] = [];
+    const centralParts: Buffer[] = [];
+    let offset = 0;
+    for (const file of files) {
+        const nameBuf = Buffer.from(file.name, 'utf8');
+        const raw = file.data;
+        const crc = computeCliCrc32(raw);
+        const deflated = deflateRawSync(raw);
+        const useDeflate = deflated.length < raw.length;
+        const payload = useDeflate ? deflated : raw;
+        const method = useDeflate ? 8 : 0;
+
+        const lfh = Buffer.alloc(30);
+        lfh.writeUInt32LE(0x04034b50, 0);
+        lfh.writeUInt16LE(20, 4);
+        lfh.writeUInt16LE(0x0800, 6);
+        lfh.writeUInt16LE(method, 8);
+        lfh.writeUInt32LE(crc, 14);
+        lfh.writeUInt32LE(payload.length, 18);
+        lfh.writeUInt32LE(raw.length, 22);
+        lfh.writeUInt16LE(nameBuf.length, 26);
+        localParts.push(lfh, nameBuf, payload);
+
+        const cdh = Buffer.alloc(46);
+        cdh.writeUInt32LE(0x02014b50, 0);
+        cdh.writeUInt16LE((3 << 8) | 20, 4);
+        cdh.writeUInt16LE(20, 6);
+        cdh.writeUInt16LE(0x0800, 8);
+        cdh.writeUInt16LE(method, 10);
+        cdh.writeUInt32LE(crc, 16);
+        cdh.writeUInt32LE(payload.length, 20);
+        cdh.writeUInt32LE(raw.length, 24);
+        cdh.writeUInt16LE(nameBuf.length, 28);
+        cdh.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+        cdh.writeUInt32LE(offset, 42);
+        centralParts.push(cdh, nameBuf);
+
+        offset += lfh.length + nameBuf.length + payload.length;
+    }
+    const centralBuf = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(files.length, 8);
+    eocd.writeUInt16LE(files.length, 10);
+    eocd.writeUInt32LE(centralBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+function readOrPackLocalBundleZip(
+    args: { bundle_dir?: string; zip_path?: string },
+    port: YulorToolPort,
+): { ok: true; filename: string; bytes: Buffer } | { ok: false; error: string } {
+    let sharedAllowedRoots: string[] | null = null;
+    if (port.isSharedRuntime) {
+        sharedAllowedRoots = resolveSharedWorkshopAllowedRoots();
+        if (sharedAllowedRoots.length === 0) {
+            return {
+                ok: false,
+                error: 'Shared-runtime sessions require an isolated member workspace root to upload project bundles.',
+            };
+        }
+    }
+    const assertConfined = (realTarget: string): boolean => (
+        !sharedAllowedRoots || sharedAllowedRoots.some((root) => isPathInsideRoot(realTarget, root))
+    );
+
+    if (args.zip_path?.trim()) {
+        const rawZip = args.zip_path.trim();
+        if (!isAbsolute(rawZip)) {
+            return { ok: false, error: 'zip_path must be an absolute path to a .zip file.' };
+        }
+        const resolved = resolvePath(rawZip);
+        if (!/\.zip$/i.test(resolved)) {
+            return { ok: false, error: 'zip_path must point to a .zip archive.' };
+        }
+        let realZip: string;
+        try {
+            const ls = lstatSync(resolved);
+            if (!ls.isFile() || ls.isSymbolicLink()) {
+                return { ok: false, error: 'zip_path must point to a regular non-symlink .zip file.' };
+            }
+            realZip = realpathSync(resolved);
+            if (!assertConfined(realZip)) {
+                return { ok: false, error: 'Shared-runtime sessions may only upload .zip files inside their isolated member workspace.' };
+            }
+            const fdFlags = fsConstants.O_RDONLY
+                | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+                | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
+            const fd = openSync(realZip, fdFlags);
+            try {
+                const st = fstatSync(fd);
+                if (!st.isFile() || st.dev !== ls.dev || st.ino !== ls.ino) {
+                    return { ok: false, error: 'zip_path changed during read or is not a regular file.' };
+                }
+                if (st.size <= 0) return { ok: false, error: 'ZIP file is empty or invalid.' };
+                if (st.size > MAX_RESOURCE_HUB_BUNDLE_ZIP_BYTES) {
+                    return { ok: false, error: `ZIP bundle exceeds ${MAX_RESOURCE_HUB_BUNDLE_ZIP_BYTES / (1024 * 1024)} MiB limit.` };
+                }
+                const bytes = readFileSync(fd);
+                if (bytes.length > MAX_RESOURCE_HUB_BUNDLE_ZIP_BYTES) {
+                    return { ok: false, error: `ZIP bundle exceeds ${MAX_RESOURCE_HUB_BUNDLE_ZIP_BYTES / (1024 * 1024)} MiB limit.` };
+                }
+                return { ok: true, filename: basename(realZip), bytes };
+            } finally {
+                try { closeSync(fd); } catch { /* ignore */ }
+            }
+        } catch (err) {
+            return { ok: false, error: `Failed to read ZIP file: ${err instanceof Error ? err.message : String(err)}` };
+        }
+    }
+
+    const rawDir = args.bundle_dir?.trim() ?? '';
+    if (!rawDir || !isAbsolute(rawDir)) {
+        return { ok: false, error: 'Provide either an absolute bundle_dir (built static folder) or zip_path (.zip).' };
+    }
+    let realRoot: string;
+    try {
+        const ls = lstatSync(resolvePath(rawDir));
+        if (!ls.isDirectory() || ls.isSymbolicLink()) {
+            return { ok: false, error: 'bundle_dir must be an existing directory.' };
+        }
+        realRoot = realpathSync(resolvePath(rawDir));
+        if (!assertConfined(realRoot)) {
+            return { ok: false, error: 'Shared-runtime sessions may only package directories inside their isolated member workspace.' };
+        }
+    } catch (err) {
+        return { ok: false, error: `Failed to inspect bundle_dir: ${err instanceof Error ? err.message : String(err)}` };
+    }
+
+    const fdFlags = fsConstants.O_RDONLY
+        | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+        | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
+
+    const collected: Array<{ name: string; data: Buffer }> = [];
+    let totalBytes = 0;
+    const walk = (absDir: string, relPrefix: string, depth: number): string | null => {
+        if (depth > 14) return 'bundle_dir nesting depth exceeds 14 levels.';
+        let realAbsDir: string;
+        try {
+            realAbsDir = realpathSync(absDir);
+        } catch (err) {
+            return `Failed to resolve bundle_dir subdirectory: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        if (!isPathInsideRoot(realAbsDir, realRoot) || !assertConfined(realAbsDir)) {
+            return 'bundle_dir contains a path escaping its confined root.';
+        }
+        const entries = readdirSync(realAbsDir, { withFileTypes: true });
+        for (const ent of entries) {
+            if (ent.name.startsWith('.') || ent.name === 'node_modules' || ent.name === '__MACOSX' || ent.name === 'Thumbs.db') {
+                continue;
+            }
+            const childAbs = resolvePath(realAbsDir, ent.name);
+            let ls;
+            try {
+                ls = lstatSync(childAbs);
+            } catch {
+                continue;
+            }
+            if (ls.isSymbolicLink()) continue;
+            const childRel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+            if (ls.isDirectory()) {
+                const subErr = walk(childAbs, childRel, depth + 1);
+                if (subErr) return subErr;
+            } else if (ls.isFile()) {
+                if (collected.length >= MAX_RESOURCE_HUB_BUNDLE_FILES) {
+                    return `bundle_dir contains more than ${MAX_RESOURCE_HUB_BUNDLE_FILES} files.`;
+                }
+                let fd: number | null = null;
+                try {
+                    // Open with O_NOFOLLOW and verify descriptor identity + parent confinement to prevent TOCTOU symlink/parent-swap escapes.
+                    fd = openSync(childAbs, fdFlags);
+                    const st = fstatSync(fd);
+                    if (!st.isFile() || st.dev !== ls.dev || st.ino !== ls.ino) {
+                        return `Refused unsafe or concurrently swapped file inside bundle_dir: ${childRel}`;
+                    }
+                    const realParentAfterOpen = realpathSync(dirname(childAbs));
+                    if (!isPathInsideRoot(realParentAfterOpen, realRoot) || !assertConfined(realParentAfterOpen)) {
+                        return `bundle_dir parent path escaped confined root while reading: ${childRel}`;
+                    }
+                    if (totalBytes + st.size > MAX_RESOURCE_HUB_BUNDLE_UNZIPPED_BYTES) {
+                        return `bundle_dir exceeds ${MAX_RESOURCE_HUB_BUNDLE_UNZIPPED_BYTES / (1024 * 1024)} MiB total size limit.`;
+                    }
+                    const data = readFileSync(fd);
+                    if (totalBytes + data.length > MAX_RESOURCE_HUB_BUNDLE_UNZIPPED_BYTES) {
+                        return `bundle_dir exceeds ${MAX_RESOURCE_HUB_BUNDLE_UNZIPPED_BYTES / (1024 * 1024)} MiB total size limit.`;
+                    }
+                    totalBytes += data.length;
+                    collected.push({ name: childRel, data });
+                } catch (err) {
+                    const code = (err as NodeJS.ErrnoException)?.code;
+                    if (code === 'ELOOP') continue;
+                    return `Failed to read bundle file ${childRel}: ${err instanceof Error ? err.message : String(err)}`;
+                } finally {
+                    if (fd !== null) {
+                        try { closeSync(fd); } catch { /* ignore */ }
+                    }
+                }
+            }
+        }
+        return null;
+    };
+    const walkErr = walk(realRoot, '', 0);
+    if (walkErr) return { ok: false, error: walkErr };
+    if (collected.length === 0) return { ok: false, error: 'bundle_dir contains no eligible static files.' };
+    const hasRootHtml = collected.some((f) => !f.name.includes('/') && /\.html?$/i.test(extname(f.name)));
+    if (!hasRootHtml) return { ok: false, error: 'bundle_dir root must contain index.html (or an HTML entry file).' };
+    const zipBytes = packCliStandardZip(collected);
+    if (zipBytes.length > MAX_RESOURCE_HUB_BUNDLE_ZIP_BYTES) {
+        return { ok: false, error: `Packaged ZIP exceeds ${MAX_RESOURCE_HUB_BUNDLE_ZIP_BYTES / (1024 * 1024)} MiB limit.` };
+    }
+    const dirLabel = basename(realRoot).replace(/[^A-Za-z0-9._-]/g, '_') || 'project';
+    return { ok: true, filename: `${dirLabel}.zip`, bytes: zipBytes };
+}
+
 export async function runResourceHubSync(
     port: YulorToolPort,
     args: {
-        action: 'search' | 'read' | 'list_categories' | 'create_link' | 'create_hosted_html' | 'update_resource' | 'list_bindings' | 'auto_sync_html';
+        action: 'search' | 'read' | 'list_categories' | 'create_link' | 'create_hosted_html' | 'create_hosted_bundle' | 'create_internal_app' | 'update_resource' | 'list_bindings' | 'auto_sync_html';
         query?: string;
         project?: string;
         type?: string;
@@ -3442,7 +3687,10 @@ export async function runResourceHubSync(
         expected_revision?: string;
         publication_id?: string;
         url?: string;
+        repo_url?: string;
         file_path?: string;
+        bundle_dir?: string;
+        zip_path?: string;
         stage?: 'final' | 'draft' | 'preview';
         name?: string;
         description?: string;
@@ -3561,6 +3809,83 @@ export async function runResourceHubSync(
             });
             return { isError: false, text: compactJson(res) };
         }
+        if (args.action === 'create_hosted_bundle') {
+            if (args.stage !== 'final') {
+                return { isError: true, text: 'create_hosted_bundle only publishes finalized builds (`stage="final"`).' };
+            }
+            const name = args.name?.trim() ?? '';
+            const project = args.project?.trim() ?? '';
+            const type = args.type?.trim() ?? '';
+            if (!name || !project || !type || (!args.bundle_dir?.trim() && !args.zip_path?.trim())) {
+                return { isError: true, text: 'create_hosted_bundle requires name, project, type, stage="final", and either bundle_dir or zip_path.' };
+            }
+            const packed = readOrPackLocalBundleZip({ bundle_dir: args.bundle_dir, zip_path: args.zip_path }, port);
+            if (!packed.ok) return { isError: true, text: packed.error };
+            const uploaded = await port.marketplaceRequest(
+                'POST',
+                `/v1/lmc/resource-hub/bundles/upload?sessionId=${encodeURIComponent(port.sessionId)}`,
+                packed.bytes,
+                {
+                    contentType: 'application/octet-stream',
+                    headers: { 'X-Filename': encodeURIComponent(packed.filename) },
+                    timeoutMs: 60_000,
+                },
+            ) as { bundleToken?: string };
+            if (!uploaded?.bundleToken) {
+                return { isError: true, text: 'Bundle upload did not return a bundleToken.' };
+            }
+            const res = await port.marketplaceRequest('POST', '/v1/lmc/resource-hub/agent/create', {
+                sessionId: port.sessionId,
+                kind: 'hosted_bundle',
+                name: name.slice(0, 60),
+                project: project.slice(0, 40),
+                type: type.slice(0, 40),
+                bundleToken: uploaded.bundleToken,
+                description: (args.description ?? '').trim().slice(0, 250),
+                ...(args.repo_url?.trim() ? { repoUrl: args.repo_url.trim().slice(0, 2048) } : {}),
+                ...(args.background?.trim() ? { background: args.background.trim().slice(0, 600) } : {}),
+                ...(args.conclusion?.trim() ? { conclusion: args.conclusion.trim().slice(0, 600) } : {}),
+                ...(args.read_scope?.trim() ? { readScope: args.read_scope.trim().slice(0, 60) } : {}),
+                ...(args.download_scope?.trim() ? { downloadScope: args.download_scope.trim().slice(0, 60) } : {}),
+                ...(args.lan_only !== undefined ? { lanOnly: mapAccessFlag(args.lan_only) } : {}),
+                ...(args.account_required !== undefined ? { accountRequired: mapAccessFlag(args.account_required) } : {}),
+                ...(args.topic_id?.trim() ? { topicId: args.topic_id.trim().slice(0, 80) } : {}),
+                ...(args.submitted_to_executive !== undefined ? { submittedToExecutive: args.submitted_to_executive } : {}),
+                ...(args.version_label?.trim() ? { versionLabel: args.version_label.trim().slice(0, 32) } : {}),
+                ...(args.change_note?.trim() ? { changeNote: args.change_note.trim().slice(0, 240) } : {}),
+            });
+            return { isError: false, text: compactJson(res) };
+        }
+        if (args.action === 'create_internal_app') {
+            const name = args.name?.trim() ?? '';
+            const project = args.project?.trim() ?? '';
+            const type = args.type?.trim() ?? '';
+            const url = args.url?.trim() ?? '';
+            if (!name || !project || !type || !url) {
+                return { isError: true, text: 'create_internal_app requires name, project, type, and intranet service url.' };
+            }
+            const res = await port.marketplaceRequest('POST', '/v1/lmc/resource-hub/agent/create', {
+                sessionId: port.sessionId,
+                kind: 'internal_app',
+                name: name.slice(0, 60),
+                project: project.slice(0, 40),
+                type: type.slice(0, 40),
+                url: url.slice(0, 2048),
+                description: (args.description ?? '').trim().slice(0, 250),
+                ...(args.repo_url?.trim() ? { repoUrl: args.repo_url.trim().slice(0, 2048) } : {}),
+                ...(args.background?.trim() ? { background: args.background.trim().slice(0, 600) } : {}),
+                ...(args.conclusion?.trim() ? { conclusion: args.conclusion.trim().slice(0, 600) } : {}),
+                ...(args.read_scope?.trim() ? { readScope: args.read_scope.trim().slice(0, 60) } : {}),
+                ...(args.download_scope?.trim() ? { downloadScope: args.download_scope.trim().slice(0, 60) } : {}),
+                ...(args.lan_only !== undefined ? { lanOnly: mapAccessFlag(args.lan_only) } : {}),
+                ...(args.account_required !== undefined ? { accountRequired: mapAccessFlag(args.account_required) } : {}),
+                ...(args.topic_id?.trim() ? { topicId: args.topic_id.trim().slice(0, 80) } : {}),
+                ...(args.submitted_to_executive !== undefined ? { submittedToExecutive: args.submitted_to_executive } : {}),
+                ...(args.version_label?.trim() ? { versionLabel: args.version_label.trim().slice(0, 32) } : {}),
+                ...(args.change_note?.trim() ? { changeNote: args.change_note.trim().slice(0, 240) } : {}),
+            });
+            return { isError: false, text: compactJson(res) };
+        }
         if (args.action === 'update_resource') {
             const rid = args.resource_id?.trim() ?? '';
             const expectedRevision = args.expected_revision?.trim() ?? '';
@@ -3589,6 +3914,28 @@ export async function runResourceHubSync(
                 if (!file.ok) return { isError: true, text: file.error };
                 htmlFields = { filename: file.filename, htmlBase64: file.bytes.toString('base64') };
             }
+            let bundleFields: { bundleToken: string } | undefined;
+            if (args.bundle_dir?.trim() || args.zip_path?.trim()) {
+                if (args.stage !== 'final') {
+                    return { isError: true, text: 'Replacing a hosted bundle via update_resource requires stage="final".' };
+                }
+                const packed = readOrPackLocalBundleZip({ bundle_dir: args.bundle_dir, zip_path: args.zip_path }, port);
+                if (!packed.ok) return { isError: true, text: packed.error };
+                const uploaded = await port.marketplaceRequest(
+                    'POST',
+                    `/v1/lmc/resource-hub/bundles/upload?sessionId=${encodeURIComponent(port.sessionId)}`,
+                    packed.bytes,
+                    {
+                        contentType: 'application/octet-stream',
+                        headers: { 'X-Filename': encodeURIComponent(packed.filename) },
+                        timeoutMs: 60_000,
+                    },
+                ) as { bundleToken?: string };
+                if (!uploaded?.bundleToken) {
+                    return { isError: true, text: 'Bundle upload did not return a bundleToken.' };
+                }
+                bundleFields = { bundleToken: uploaded.bundleToken };
+            }
             const patchPayload = {
                 ...(args.name?.trim() ? { name: args.name.trim().slice(0, 60) } : {}),
                 ...(args.project?.trim() ? { project: args.project.trim().slice(0, 40) } : {}),
@@ -3597,14 +3944,16 @@ export async function runResourceHubSync(
                 ...(args.background !== undefined ? { background: args.background.trim().slice(0, 600) } : {}),
                 ...(args.conclusion !== undefined ? { conclusion: args.conclusion.trim().slice(0, 600) } : {}),
                 ...(args.url?.trim() ? { url: args.url.trim().slice(0, 2048) } : {}),
+                ...(args.repo_url !== undefined ? { repoUrl: args.repo_url.trim() ? args.repo_url.trim().slice(0, 2048) : null } : {}),
                 ...(args.lan_only !== undefined ? { lanOnly: mapAccessFlag(args.lan_only) } : {}),
                 ...(args.account_required !== undefined ? { accountRequired: mapAccessFlag(args.account_required) } : {}),
                 ...(args.version_label?.trim() ? { versionLabel: args.version_label.trim().slice(0, 32) } : {}),
                 ...(args.change_note !== undefined ? { changeNote: args.change_note.trim().slice(0, 240) } : {}),
                 ...(htmlFields ?? {}),
+                ...(bundleFields ?? {}),
             };
             if (Object.keys(patchPayload).length === 0) {
-                return { isError: true, text: 'update_resource requires at least one mutable field (name, project, type, description, background, conclusion, url, lan_only, account_required, or file_path).' };
+                return { isError: true, text: 'update_resource requires at least one mutable field (name, project, type, description, background, conclusion, url, repo_url, lan_only, account_required, file_path, bundle_dir, or zip_path).' };
             }
             const res = await port.marketplaceRequest('POST', '/v1/lmc/resource-hub/agent/update', {
                 sessionId: port.sessionId,

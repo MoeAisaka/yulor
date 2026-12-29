@@ -8,7 +8,7 @@ import { Text } from '@/components/StyledText';
 import { usePaneMotion } from '@/hooks/usePaneMotion';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { loadHubLibrary, useNativeHubStore, useWatchHubLibrary, type HubResource, type HubTopic } from '@/sync/apiNativeHub';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { LoungeQuickAskOverlay } from '../../briefings/LoungeQuickAskOverlay';
 import { quickAskExpanded } from '../../briefings/loungeQuickAskStore';
 import { installLoungeStyle } from '../../briefings/loungeMotion';
@@ -16,13 +16,13 @@ import { isWeb, webData, webStyle } from '../../briefings/loungeTheme';
 import { useExecutiveAsk } from '../../briefings/useExecutiveAsk';
 import { useDesktopPane } from '../../desktopShell';
 import { openSessionDrawer } from '../../sessionDrawerStore';
-import { openHubLink, toggleFavorite, useHubAsk } from './hubActions';
+import { openHubEntryInNewTab, toggleFavorite, useHubAsk } from './hubActions';
 import { HubBatchBar, HubUndoBanner } from './HubBatchBar';
 import { openHubEditor, openHubSettings } from './hubDialogs';
 import { HubDetailsSheet, HubInspector } from './HubInspector';
 import { HubMenu } from './HubMenu';
 import { HubMiniature } from './HubMiniature';
-import { EVERYTHING, filterHubResources, hubDays, lineOf, searchWords, tick, typeShelf, type HubFilter, type HubScope } from './hubModel';
+import { EVERYTHING, filterHubResources, hubDays, isHubApp, lineOf, searchWords, tick, typeShelf, type HubFilter, type HubScope } from './hubModel';
 import { installHubStyle, rectOf, type HubRect } from './hubMotion';
 import { HubButton, HubChip, HubOpening, HubTool, Marked, Tick } from './HubOpening';
 import { HubOverviewView } from './HubOverviewView';
@@ -46,6 +46,8 @@ const PAGE_WIDTH = 1440;
 const STAGE_WIDTH = 416;
 /** Entries drawn at first; the rest come with a press or with the arrows. */
 const FIRST = 120;
+
+const scopeLabel = (scope: HubScope): string => (scope === 'shared' ? (isChineseLanguage(getCurrentLanguage()) ? '协作共享' : 'Shared with some') : t(`lmc.hub.scope_${scope}`));
 
 function readSavedView(accountId: string | null): HubView | null {
     return lastViewState && lastViewState.accountId === accountId ? lastViewState.view : null;
@@ -199,11 +201,18 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
     const visible = ordered.slice(0, limit);
 
     const read = (item: HubResource, from: HubRect | null = null, list: readonly HubResource[] = ordered, revision: import('@/sync/apiNativeHub').HubResourceRevision | null = null) => {
+        if (openHubEntryInNewTab(item, { revision: revision?.revision })) return;
         if (item.hosted) setReading({ id: item.id, from, list: list.map((entry) => entry.id), revision });
-        else void openHubLink(item);
     };
     const show = (item: HubResource, list: readonly HubResource[] = ordered) => {
-        if (roomForStage && browsing) { setChosen(item.id); setStage(true); } else setSheet({ id: item.id, list: list.map((entry) => entry.id) });
+        if (roomForStage && browsing && stageOpen) {
+            setChosen(item.id);
+            return;
+        }
+        // On Web when no side Inspector stage is open (Overview, Topics, or stage hidden),
+        // clicking a card opens the entry directly in a new browser tab instead of a narrow modal.
+        if (openHubEntryInNewTab(item)) return;
+        setSheet({ id: item.id, list: list.map((entry) => entry.id) });
     };
     const askFrom = (item: HubResource, revision?: string | null) => { void askAbout(item, revision).then((started) => { if (started) setSheet(null); }); };
     const edit = (item: HubResource) => (isWeb && item.canEdit ? () => openHubEditor(item) : null);
@@ -294,7 +303,7 @@ export const HubLibraryPage = React.memo(function HubLibraryPage() {
                             {roomy ? <View style={{ flex: 1 }} /> : null}
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 2, marginHorizontal: roomy ? 0 : -8 }}>
                                 {waiting > 0 && view !== 'favorites' ? <HubChip testID="hub-pending-filter" label={reviewCopy.filter(waiting)} on={Boolean(filter.pending)} onPress={togglePending} /> : null}
-                                {view !== 'favorites' ? <HubMenu testID="hub-scope" label={t(`lmc.hub.scope_${filter.scope}`)} active={filter.scope !== 'all'} value={filter.scope} options={(['all', 'favorites', 'mine', 'archived'] as HubScope[]).map((value) => ({ value, label: t(`lmc.hub.scope_${value}`) }))} onChange={(scope) => set({ scope: scope as HubScope })} /> : null}
+                                {view !== 'favorites' ? <HubMenu testID="hub-scope" label={scopeLabel(filter.scope)} active={filter.scope !== 'all'} value={filter.scope} options={(['all', 'favorites', 'mine', 'shared', 'archived'] as HubScope[]).map((value) => ({ value, label: scopeLabel(value) }))} onChange={(scope) => set({ scope: scope as HubScope })} /> : null}
                                 <HubMenu testID="hub-project" label={filter.project || t('lmc.hub.project')} active={filter.project !== ''} value={filter.project} options={[{ value: '', label: t('lmc.hub.anyProject') }, ...library.projects.map((value) => ({ value, label: value }))]} onChange={(project) => set({ project })} align="right" />
                             </View>
                         </>
@@ -405,7 +414,8 @@ const Row = React.memo(function Row({ item, shape, first, topic, words, current,
     const cell = (value: string, width: number, ink = c.sub) => <Text numberOfLines={2} style={{ width, fontSize: 13, lineHeight: 20, color: ink, ...plain }}><Marked text={value} words={words} /></Text>;
     const quiet = [table ? null : item.project, card ? item.type : null, topic || null, table ? null : item.ownerName].filter(Boolean).join(' · ');
     const star = <HubTool testID={`hub-row-favorite-${item.id}`} icon={item.favorite ? 'star' : 'star-outline'} label={item.favorite ? t('lmc.hub.unfavorite') : t('lmc.hub.favorite')} pressed={item.favorite} onPress={() => void toggleFavorite(item)} />;
-    const opening = <HubOpening id={item.id} name={item.name} short={shape === 'short'} fill={card} asking={asking} onAsk={() => onAsk(item)} onOpen={() => onOpen(item)} />;
+    const openLabel = isHubApp(item) ? (isChineseLanguage(getCurrentLanguage()) ? '打开应用' : 'Open app') : undefined;
+    const opening = <HubOpening id={item.id} name={item.name} openLabel={openLabel} short={shape === 'short'} fill={card} asking={asking} onAsk={() => onAsk(item)} onOpen={() => onOpen(item)} />;
     const review = item.reviewStatus === 'pending' || item.reviewStatus === 'rejected' ? <HubReviewBar resource={item} where="list" /> : null;
     const row = (
         <View {...webData({ yulorActionHost: 'true' })} style={[card ? { borderRadius: 18, padding: 12, gap: 10, backgroundColor: current || ticked ? c.fill : c.paper } : { paddingLeft: 10, paddingRight: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: first ? 0 : 1, borderTopColor: c.line, backgroundColor: current || ticked ? c.fill : 'transparent' }, webStyle({ contentVisibility: 'auto', containIntrinsicSize: `auto ${card ? 130 : 76}px` })]}>
@@ -476,7 +486,7 @@ const Cover = React.memo(function Cover({ item, width, words, current, asking, t
                     <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: c.mute, ...plain }}><Marked text={`${item.project} · ${item.type} · ${item.ownerName}`} words={words} /></Text>
                 </View>
             </Pressable>
-            <HubOpening id={item.id} name={item.name} fill asking={asking} onAsk={() => onAsk(item)} onOpen={() => onOpen(item, rectOf(frame.current))} />
+            <HubOpening id={item.id} name={item.name} openLabel={isHubApp(item) ? (isChineseLanguage(getCurrentLanguage()) ? '打开应用' : 'Open app') : undefined} fill asking={asking} onAsk={() => onAsk(item)} onOpen={() => onOpen(item, rectOf(frame.current))} />
             <HubReviewBar resource={item} where="wall" />
             <View {...webData(ticked ? {} : { yulorActionReveal: 'true' })} style={{ position: 'absolute', top: 14, left: 14 }}><Tick testID={`hub-tick-${item.id}`} size={20} resting={c.paper} checked={ticked} label={t('lmc.hub.selectItem', { name: item.name })} onToggle={(range) => onTick(item.id, range)} /></View>
             <View {...webData(item.favorite ? {} : { yulorActionReveal: 'true' })} style={{ position: 'absolute', top: 16, right: 16, borderRadius: 17, backgroundColor: c.paper }}><HubTool testID={`hub-cover-favorite-${item.id}`} size={32} icon={item.favorite ? 'star' : 'star-outline'} label={item.favorite ? t('lmc.hub.unfavorite') : t('lmc.hub.favorite')} pressed={item.favorite} onPress={() => void toggleFavorite(item)} /></View>

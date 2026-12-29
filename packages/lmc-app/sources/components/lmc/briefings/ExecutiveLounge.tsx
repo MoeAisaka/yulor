@@ -22,6 +22,7 @@ import { openSessionDrawer } from '../sessionDrawerStore';
 import { BriefingPublisherDialog } from './BriefingPublisherDialog';
 import { loadBriefings, useBriefings } from './briefingsStore';
 import { ExecutiveDeck, ExecutiveSpotlight, deckHasReports } from '../resourceHub/native/ExecutiveDeck';
+import { hubEntryUrl, openHubPathInNewTab } from '../resourceHub/native/hubNewTab';
 import { useNativeHubStore } from '@/sync/apiNativeHub';
 import { useSharedCluster } from '@/sync/storage';
 import { ExecutiveIntelPanel } from './ExecutiveIntelPanel';
@@ -200,7 +201,11 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     };
 
     const read = React.useCallback((issue: BriefingIssue) => router.push({ pathname: '/briefings/[id]', params: { id: issue.id } }), [router]);
-    const openResource = React.useCallback((id: string) => router.push({ pathname: '/resources/[id]', params: { id } }), [router]);
+    const openResource = React.useCallback((id: string) => {
+        if (!openHubPathInNewTab(hubEntryUrl(id))) {
+            router.push({ pathname: '/resources/[id]', params: { id } });
+        }
+    }, [router]);
     const openLeaderboardPage = React.useCallback(() => router.push('/leaderboard'), [router]);
     const openDepartmentUsage = (groupId: string) => {
         const deptId = usageDepartmentOf(groupId);
@@ -340,8 +345,30 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                             {zh ? '想了解团队和业务，直接问就行' : 'Ask directly about team & business'}
                         </Text>
                         <Text style={{ fontSize: 14, lineHeight: 22, color: c.sub }}>
-                            {zh ? '已连通全员 AI 会话上下文、已产出报告、业务数据与公司内网节点，高管专属机密隔离保护。' : 'Connected to team member AI contexts, published reports, business metrics, and intranet nodes under executive confidentiality.'}
+                            {zh ? '已连通全员 AI 会话上下文、已产出报告、业务数据与公司内网节点。' : 'Connected to team member AI contexts, published reports, business metrics, and intranet nodes.'}
                         </Text>
+                        <View
+                            testID="lounge-hero-confidential-pill"
+                            style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 7,
+                                alignSelf: 'flex-start',
+                                maxWidth: '100%',
+                                paddingHorizontal: 11,
+                                paddingVertical: 6,
+                                borderRadius: 999,
+                                backgroundColor: c.soft,
+                                borderWidth: 1,
+                                borderColor: c.line,
+                                marginTop: 2,
+                            }}
+                        >
+                            <Ionicons name="shield-checkmark" size={14} color={c.live} />
+                            <Text style={{ flexShrink: 1, fontSize: 12, lineHeight: 18, fontWeight: '600', color: c.ink }}>
+                                {zh ? '高管专属机密隔离保护 · 任何员工都无权限获取' : 'Executive confidential isolation · No employee can access'}
+                            </Text>
+                        </View>
                     </View>
                     <View style={{ flex: wide ? 1 : undefined, minWidth: 0, gap: 12 }}>
                         <View {...webData({ lmcLoungeEnter: '1' })}><AskCapsule ref={askRef} testID="lounge-ask" busy={pending === 'hero'} scope={aboutIssue && number ? number : null} onClearScope={() => setAboutIssue(false)}

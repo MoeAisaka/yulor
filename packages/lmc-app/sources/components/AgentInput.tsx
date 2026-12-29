@@ -43,7 +43,7 @@ import { formatBytes, formatMemoryUsage, sessionMemoryFigure, sharedMachineMemor
 import { hackMode, hackModes } from '@/sync/modeHacks';
 import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils/permissionModeLabels';
 import { lmcElevation } from '@/components/lmc/elevation';
-import { QueueStrip, type QueueStripProps } from '@/components/lmc/QueueStrip';
+import { QueueStrip, shouldPromoteQueueOnEnter, type QueueStripHandle, type QueueStripProps } from '@/components/lmc/QueueStrip';
 import type { ComposerSendFeedback } from '@/components/lmc/queueActionState';
 import { AgentInputQuoteStrip } from '@/components/lmc/AgentInputQuoteStrip';
 import type { ComposerQuoteAnnotation } from '@/utils/lmc/quoteReply';
@@ -1269,6 +1269,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const shakerRef = React.useRef<ShakeInstance>(null);
     const sendBlockShakerRef = React.useRef<ShakeInstance>(null);
     const inputRef = React.useRef<MultiTextInputHandle>(null);
+    const queueStripRef = React.useRef<QueueStripHandle>(null);
     const lastEnterSendAtRef = React.useRef(0);
     // The textarea owns caret placement. Bare card padding/action-row gaps
     // should focus the same field without taking clicks from real controls.
@@ -1400,7 +1401,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // previous ghost text, hold the in-progress text steady so the suffix never vanishes mid-keystroke.
     const [dismissedTurn, setDismissedTurn] = React.useState<string | null>(null);
     const activePredictionRef = React.useRef<ComposerPrediction | null>(null);
-    const rawPrediction = props.prediction && props.prediction.turnId !== dismissedTurn && !props.isSendDisabled ? props.prediction : null;
+    const rawPrediction = props.prediction && props.prediction.turnId !== dismissedTurn && !props.isSendDisabled && !hasStructuredExtras ? props.prediction : null;
     const prevPrediction = activePredictionRef.current;
     const liveTypedForPrediction = inputState.current.text;
     const prediction = (
@@ -1819,17 +1820,62 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             }
         }
 
-        // The prediction comes after the menu: Tab, Right at the end, or Space on an empty mobile field takes it; Escape puts it away.
+        // The prediction comes after the menu: Enter on an empty field accepts and sends (or fills when Enter-to-send is off),
+        // Right at the end / Tab / mobile empty Space fills it for editing, and Escape puts it away.
         const predictionKey = prediction ? resolvePredictionKey(event, {
             prediction: prediction.text,
             text: getLiveComposerText(),
             selection: inputState.current.selection,
             menuOpen: suggestions.length > 0,
             acceptOnEmptySpace: acceptPredictionOnEmptySpace,
+            enterSends: agentInputEnterToSend,
+            hasStructuredExtras,
         }) : null;
         if (prediction && predictionKey) {
-            if (predictionKey === 'accept') acceptPrediction();
-            else setDismissedTurn(prediction.turnId);
+            if (predictionKey === 'accept-and-send') {
+                if (event.repeat) return true;
+                const now = Date.now();
+                if (now - lastEnterSendAtRef.current < 450) return true;
+                if (isSendBlocked) {
+                    handleBlockedSendAttempt();
+                } else if (!props.isSendDisabled && !props.isSending) {
+                    setDismissedTurn(prediction.turnId);
+                    acceptPrediction();
+                    lastEnterSendAtRef.current = now;
+                    props.onSend();
+                }
+                return true;
+            }
+            if (predictionKey === 'accept') {
+                if (event.repeat) return true;
+                acceptPrediction();
+            } else {
+                setDismissedTurn(prediction.turnId);
+            }
+            return true;
+        }
+
+        // When AI is running with queued messages and the composer is empty, unmodified Enter triggers 「插入」 (promote)
+        // through QueueStrip's shared guarded action pipeline so row locks and settling states are never bypassed.
+        const queuePromoteTarget = shouldPromoteQueueOnEnter(event, {
+            isWeb: Platform.OS === 'web',
+            menuOpen: suggestions.length > 0,
+            hasPrediction: Boolean(prediction),
+            text: getLiveComposerText(),
+            hasStructuredExtras,
+            items: props.queue?.items,
+        });
+        if (queuePromoteTarget && props.queue) {
+            if (event.repeat) return true;
+            const now = Date.now();
+            if (now - lastEnterSendAtRef.current < 450) return true;
+            lastEnterSendAtRef.current = now;
+            if (queueStripRef.current) {
+                queueStripRef.current.promoteFirstReady();
+            } else {
+                hapticsLight();
+                void props.queue.onPromote(queuePromoteTarget.key);
+            }
             return true;
         }
 
@@ -1883,7 +1929,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
         }
         return false; // Key was not handled
-    }, [prediction, acceptPrediction, acceptPredictionOnEmptySpace, getLiveComposerText, inputState, suggestions, activeWord, moveUp, moveDown, selected, handleSuggestionSelect, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasStructuredExtras]);
+    }, [prediction, acceptPrediction, acceptPredictionOnEmptySpace, getLiveComposerText, inputState, suggestions, activeWord, moveUp, moveDown, selected, handleSuggestionSelect, props.queue, props.showAbortButton, props.onAbort, isAborting, handleAbortPress, agentInputEnterToSend, props.onSend, props.onPermissionModeChange, availableModes, permissionModeKey, isSendBlocked, handleBlockedSendAttempt, props.isSendDisabled, props.isSending, hasStructuredExtras]);
 
     const desktopActionControls = (
         <View style={styles.actionButtonsContainer}>
@@ -2264,7 +2310,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     {/* Waiting prompts, above the card and outside the working glow. */}
                     {props.queue && (
                         <View style={styles.composerGutter}>
-                            <QueueStrip {...props.queue} />
+                            <QueueStrip
+                                ref={queueStripRef}
+                                {...props.queue}
+                                promoteShortcutActive={Platform.OS === 'web' && !hasText && !hasStructuredExtras && !prediction && suggestions.length === 0}
+                            />
                         </View>
                     )}
                     {/* Box 2: Action Area (Input + Send) */}
@@ -2337,6 +2387,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             placeholder={props.placeholder}
                             prediction={prediction?.text}
                             predictionLabel={acceptPredictionOnEmptySpace ? t('agentInput.usePredictionSpace') : t('agentInput.usePrediction')}
+                            predictionKeyLabel={t('agentInput.predictionKeyEnter')}
                             acceptOnEmptySpace={acceptPredictionOnEmptySpace}
                             onAcceptPrediction={acceptPrediction}
                             onKeyPress={handleKeyPress}

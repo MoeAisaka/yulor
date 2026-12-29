@@ -26,7 +26,7 @@ describe('web composer Enter and IME', () => {
     afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
     it('forwards plain Enter and the Shift modifier without losing focus', () => {
         expect(key().defaultPrevented).toBe(true); key({ shiftKey: true });
-        const enter = { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, repeat: false };
+        const enter = { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, repeat: false };
         expect(onKeyPress.mock.calls).toEqual([[enter], [{ ...enter, shiftKey: true }]]);
         expect(document.activeElement).toBe(input);
     });
@@ -44,9 +44,9 @@ describe('web composer Enter and IME', () => {
         } finally { now.mockRestore(); }
     });
     it('forwards the modifiers and auto-repeat that shortcuts depend on', () => {
-        key({ ctrlKey: true }); key({ metaKey: true }); key({ repeat: true });
-        expect(onKeyPress.mock.calls.map(([event]: any) => [event.ctrlKey, event.metaKey, event.repeat]))
-            .toEqual([[true, false, false], [false, true, false], [false, false, true]]);
+        key({ ctrlKey: true }); key({ metaKey: true }); key({ altKey: true }); key({ repeat: true });
+        expect(onKeyPress.mock.calls.map(([event]: any) => [event.ctrlKey, event.metaKey, event.altKey, event.repeat]))
+            .toEqual([[true, false, false, false], [false, true, false, false], [false, false, true, false], [false, false, false, true]]);
     });
     it('does not send native composing Enter or WebKit legacy keyCode 229', () => {
         key({ isComposing: true }); key({ keyCode: 229 }); expect(onKeyPress).not.toHaveBeenCalled();
@@ -165,6 +165,25 @@ describe('the predicted next message', () => {
         type('继续');
         act(() => { input().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '继续' })); });
         expect(ghost()).toEqual(['继续', '补测试']);
+    });
+
+    it('shows the Enter key badge while empty and switches to the continue badge once a prefix is typed', () => {
+        act(() => root.render(createElement(MultiTextInput, {
+            defaultValue: '',
+            placeholder: 'Message',
+            prediction: 'Run the tests',
+            predictionLabel: '填入建议',
+            predictionKeyLabel: '↵ 回车',
+            onAcceptPrediction: accept,
+        })));
+        const keyBadge = $('.lmc-composer-ghost-key');
+        expect(keyBadge.textContent).toBe('↵ 回车');
+        type('Run');
+        expect(ghost()).toEqual(['Run', ' the tests']);
+        expect(keyBadge.textContent).toBe('→');
+        type('');
+        expect(ghost()).toEqual(['', 'Run the tests']);
+        expect(keyBadge.textContent).toBe('↵ 回车');
     });
 
     it('is taken by a press on its chip, which keeps the caret in the field and is not a Tab stop', () => {

@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
 
 export type SpecialistPermissionMode = 'default' | 'read-only';
@@ -142,5 +143,189 @@ export function buildSpecialistEnvVars(ctx: SpecialistBirthContext): Record<stri
         LMC_SPECIALIST_RUN_ID: ctx.runId,
         LMC_SPECIALIST_PERMISSION_MODE: normalizeSpecialistPermissionMode(ctx.permissionMode),
         ...(allowed.length > 0 ? { LMC_SPECIALIST_ALLOWED_ITEMS: allowed.join(',') } : {}),
+    };
+}
+
+const EXACT_READONLY_MCP_TOOLS = new Set([
+    'run_sql',
+    'otable_ask',
+    'otable_pg_list_tables',
+    'otable_pg_describe_table',
+    'table_get',
+    'compare',
+    'read_schema',
+    'search_schema',
+    'read_knowledge_base',
+    'recall_memory',
+    'get_range',
+    'get_range_as_csv',
+    'find_cells',
+]);
+const READONLY_PREFIX_TOKENS = new Set([
+    'get', 'list', 'search', 'read', 'query', 'find', 'describe',
+    'inspect', 'view', 'count', 'stats', 'status', 'check', 'verify', 'lookup',
+]);
+const READONLY_FORBIDDEN_TOKENS = new Set([
+    'browser', 'playwright', 'desktop', 'terminal', 'shell', 'command', 'script', 'code',
+    'exec', 'execute', 'eval', 'evaluate', 'click', 'type', 'fill', 'press', 'drag', 'hover', 'navigate',
+    'create', 'update', 'delete', 'remove', 'drop', 'insert', 'write', 'edit', 'patch', 'put', 'post',
+    'merge', 'push', 'commit', 'revert', 'revoke', 'submit', 'send', 'notify', 'reply', 'transfer',
+    'approve', 'reject', 'cancel', 'kill', 'stop', 'start', 'restart', 'deploy', 'publish', 'upload',
+    'import', 'set', 'add', 'copy', 'move', 'rename', 'clear', 'reset', 'apply', 'run', 'call',
+    'upsert', 'append', 'sort', 'unmerge', 'purge',
+]);
+const DEFAULT_FORBIDDEN_TOKENS = new Set([
+    'browser', 'playwright', 'desktop', 'terminal', 'shell', 'exec', 'execute', 'eval', 'evaluate',
+    'delete', 'remove', 'drop', 'purge', 'kill', 'revoke', 'transfer', 'reset', 'clear', 'revert',
+]);
+
+function splitMcpToolTokens(toolName: string): string[] {
+    return toolName
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+        .toLowerCase()
+        .split(/[_\-.]+/)
+        .filter(Boolean);
+}
+
+/**
+ * Determines whether an MCP tool name on an allowlisted team server is safe to auto-approve
+ * in a headless Digital Specialist session without interactive human approval.
+ * Splits both separator-delimited (`_`, `-`, `.`) and camelCase tokens so compound names
+ * like `getAndDelete` or `browserClick` are reliably classified.
+ */
+export function isSpecialistSafeMcpToolName(
+    toolName: string,
+    mode: SpecialistPermissionMode,
+): boolean {
+    const clean = toolName.trim();
+    if (!clean || clean.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(clean)) return false;
+    if (mode === 'read-only') {
+        if (EXACT_READONLY_MCP_TOOLS.has(clean)) return true;
+        const tokens = splitMcpToolTokens(clean);
+        if (tokens.length < 2) return false;
+        if (!READONLY_PREFIX_TOKENS.has(tokens[0])) return false;
+        return !tokens.some((tok) => READONLY_FORBIDDEN_TOKENS.has(tok));
+    }
+    const tokens = splitMcpToolTokens(clean);
+    if (tokens.length === 0) return false;
+    if (tokens.some((tok) => DEFAULT_FORBIDDEN_TOKENS.has(tok))) return false;
+    if (tokens.includes('run') && tokens.includes('code')) return false;
+    return true;
+}
+
+const SPECIALIST_REPORT_MAX_SUMMARY_CHARS = 1600;
+const SPECIALIST_REPORT_MAX_ERROR_CHARS = 500;
+
+export interface SpecialistUnreportedTurnGuard {
+    onTurnStarted: () => void;
+    markExplicitReport: () => void;
+    markAwaitingApproval: () => void;
+    onTurnCompleted: (assistantText: string) => Promise<boolean>;
+    onTurnFailed: (errorReason: string) => Promise<boolean>;
+}
+
+/**
+ * Safety net for headless Digital Specialist sessions: if a turn finishes (completed, cancelled,
+ * or failed) without the model explicitly calling `team_specialist(report_complete | report_fail | request_approval)`,
+ * verifies whether the run is still `running` on the server and automatically settles it so runs
+ * never hang as 2-hour zombies. Distinguishes temporary `request_approval` pauses from terminal reports
+ * so post-approval continuation turns remain protected.
+ */
+export function createSpecialistUnreportedTurnGuard(opts: {
+    runId: string;
+    sessionId: string;
+    serverUrl: string;
+    getAuthToken: () => string | null | undefined;
+    hasPendingMessages?: () => boolean;
+    httpClient?: {
+        get: (url: string, config: { headers: Record<string, string>; timeout: number }) => Promise<{ data?: any }>;
+        post: (url: string, body: unknown, config: { headers: Record<string, string>; timeout: number }) => Promise<unknown>;
+    };
+    log?: (msg: string) => void;
+}): SpecialistUnreportedTurnGuard {
+    let terminalSettled = false;
+    let pausedForApprovalThisTurn = false;
+    const base = opts.serverUrl.replace(/\/+$/, '');
+    const http = opts.httpClient ?? axios;
+    const log = opts.log ?? (() => {});
+
+    const autoSettle = async (payload: { action: 'complete'; summary: string } | { action: 'fail'; error: string }): Promise<boolean> => {
+        if (terminalSettled || pausedForApprovalThisTurn) return false;
+        if (opts.hasPendingMessages?.()) return false;
+        const token = opts.getAuthToken()?.trim();
+        if (!token) return false;
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        try {
+            const liveRes = await http.get(`${base}/v1/lmc/specialists/runs/${encodeURIComponent(opts.runId)}`, {
+                headers,
+                timeout: 10_000,
+            });
+            const status = liveRes?.data?.run?.status ?? liveRes?.data?.status;
+            if (status && status !== 'running' && status !== 'queued') {
+                if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+                    terminalSettled = true;
+                }
+                return false;
+            }
+        } catch {
+            // Proceed to best-effort report; server enforces idempotency on terminal runs.
+        }
+        try {
+            await http.post(
+                `${base}/v1/lmc/specialists/runs/${encodeURIComponent(opts.runId)}/report`,
+                {
+                    sessionId: opts.sessionId,
+                    ...payload,
+                },
+                { headers, timeout: 15_000 },
+            );
+            terminalSettled = true;
+            log(`[specialist] Auto-settled run ${opts.runId} as ${payload.action} at turn end`);
+            return true;
+        } catch (err) {
+            log(`[specialist] Auto-settle failed for ${opts.runId}: ${err instanceof Error ? err.message : String(err)}`);
+            return false;
+        }
+    };
+
+    return {
+        onTurnStarted() {
+            pausedForApprovalThisTurn = false;
+        },
+        markExplicitReport() {
+            terminalSettled = true;
+        },
+        markAwaitingApproval() {
+            pausedForApprovalThisTurn = true;
+        },
+        async onTurnCompleted(assistantText: string): Promise<boolean> {
+            const trimmed = assistantText.trim();
+            if (trimmed) {
+                const summary = trimmed.length > SPECIALIST_REPORT_MAX_SUMMARY_CHARS
+                    ? `${trimmed.slice(0, SPECIALIST_REPORT_MAX_SUMMARY_CHARS - 1)}…`
+                    : trimmed;
+                return autoSettle({
+                    action: 'complete',
+                    summary,
+                });
+            }
+            return autoSettle({
+                action: 'fail',
+                error: '专员本轮执行结束但未产出有效回复或结单摘要（可能因工具受限或空响应），已自动关闭避免挂起。',
+            });
+        },
+        async onTurnFailed(errorReason: string): Promise<boolean> {
+            const trimmed = errorReason.trim();
+            const clean = trimmed
+                ? (trimmed.length > SPECIALIST_REPORT_MAX_ERROR_CHARS
+                    ? `${trimmed.slice(0, SPECIALIST_REPORT_MAX_ERROR_CHARS - 1)}…`
+                    : trimmed)
+                : '专员执行异常中止';
+            return autoSettle({
+                action: 'fail',
+                error: clean,
+            });
+        },
     };
 }

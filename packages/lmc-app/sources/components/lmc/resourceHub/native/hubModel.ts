@@ -1,7 +1,7 @@
 /** Pure rules behind the resource center: days, filters, the live-cover budget and the words sent to a chat. */
 import type { HubAiContext, HubResource, HubTopic } from '@/sync/apiNativeHub';
 
-export type HubScope = 'all' | 'favorites' | 'mine' | 'archived';
+export type HubScope = 'all' | 'favorites' | 'mine' | 'shared' | 'archived';
 export interface HubFilter {
     query: string;
     project: string;
@@ -13,6 +13,36 @@ export interface HubFilter {
     only?: { title: string; ids: readonly string[] } | null;
 }
 export const EVERYTHING: HubFilter = { query: '', project: '', type: '', scope: 'all' };
+
+/** A project bundle or an intranet service: it runs on its own origin and is entered with a one-time ticket. */
+export const isHubApp = (item: Pick<HubResource, 'kind'>): boolean => item.kind === 'hosted_bundle' || item.kind === 'internal_app';
+
+/** Open to chosen people or groups, by whoever published it. Only those who may edit an entry are sent its permissions. */
+export const isSharedWithSome = (item: Pick<HubResource, 'permissions' | 'restricted'>): boolean => (item.permissions ? item.permissions.read === 'selected' : item.restricted);
+
+/** The server keeps this much of one comment. */
+export const MAX_COMMENT = 1000;
+export const MAX_MENTIONS = 20;
+export interface HubMention { id: string; displayName: string }
+
+/** The name being typed after an @ at the end of the text, or null. An address such as a@b is not one. */
+export function mentionQuery(text: string): string | null {
+    const found = /(?:^|[^A-Za-z0-9._-])@([^\s@]*)$/.exec(text);
+    return found ? found[1] : null;
+}
+export const insertMention = (text: string, name: string): string => `${text.replace(/@[^\s@]*$/, '')}@${name} `;
+
+/** Who of those picked is still named in the text. Longer names go first, so @Anna does not also mean @Ann. */
+export function mentionedIds(text: string, picked: readonly HubMention[]): string[] {
+    let rest = text;
+    const names = [...new Set(picked.map((person) => person.displayName))].sort((a, b) => b.length - a.length);
+    const named = new Set(names.filter((name) => {
+        const parts = rest.split(`@${name}`);
+        rest = parts.join('\n');
+        return parts.length > 1;
+    }));
+    return [...new Set(picked.filter((person) => named.has(person.displayName)).map((person) => person.id))].slice(0, MAX_MENTIONS);
+}
 
 export const searchWords = (query: string): string[] => [...new Set(query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean))];
 
@@ -53,10 +83,11 @@ export function filterHubResources(resources: readonly HubResource[], filter: Hu
         if (filter.pending && (item.reviewStatus !== 'pending' || (accountId !== null && item.createdBy !== accountId))) return false;
         if (filter.scope === 'favorites' && !item.favorite) return false;
         if (filter.scope === 'mine' && item.createdBy !== accountId) return false;
+        if (filter.scope === 'shared' && !isSharedWithSome(item)) return false;
         if (filter.project && item.project !== filter.project) return false;
         if (filter.type && item.type !== filter.type) return false;
         if (words.length === 0) return true;
-        const text = [item.name, item.description, item.conclusion, item.background, item.provenance, item.project, item.type, item.ownerName, item.createdByName, ...item.audiences].filter(Boolean).join('\n').toLocaleLowerCase();
+        const text = [item.name, item.description, item.conclusion, item.background, item.provenance, item.project, item.type, item.ownerName, item.createdByName, item.repoUrl, ...item.audiences].filter(Boolean).join('\n').toLocaleLowerCase();
         return words.every((word) => text.includes(word));
     }).sort((a, b) => Number(b.pinnedGlobally) - Number(a.pinnedGlobally) || b.updatedAt - a.updatedAt);
 }

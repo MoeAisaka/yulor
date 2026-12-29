@@ -44,7 +44,7 @@ vi.mock('@/components/StyledText', () => ({ Text: dom('span') }));
 vi.mock('@/hooks/usePaneMotion', () => ({ usePaneMotion: () => ({}) }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ accountId: mocks.accountId, role: 'member' }) }));
 vi.mock('@/modal', () => ({ Modal: { confirm: vi.fn(async () => false) } }));
-vi.mock('@/text', () => ({ t: (k: string) => k }));
+vi.mock('@/text', () => ({ t: (k: string) => k, getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
 vi.mock('../../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('../../briefings/loungeTheme', () => ({ isWeb: true, webData: () => ({}), webStyle: () => ({}) }));
 vi.mock('../../briefings/loungeMotion', () => ({ installLoungeStyle: vi.fn() }));
@@ -73,7 +73,7 @@ vi.mock('./hubTheme', () => ({
 }));
 vi.mock('./hubWhiteModels', () => ({ HUB_PLINTH: { shelf: 1 }, modelArt: () => ({ thumb: 1, tile: 1 }) }));
 vi.mock('./hubDialogs', () => ({ openHubEditor: vi.fn(), openHubSettings: vi.fn(), openHubTopicDialog: vi.fn(), openHubTopicItemDialog: vi.fn() }));
-vi.mock('./hubActions', () => ({ hubActionFailure: (e: any) => String(e), openHubLink: vi.fn(), toggleFavorite: vi.fn(), useHubAsk: () => ({ busy: null, askAbout: vi.fn(async () => false) }) }));
+vi.mock('./hubActions', () => ({ hubActionFailure: (e: any) => String(e), openHubLink: vi.fn(), openHubEntryInNewTab: vi.fn(() => true), openHubPathInNewTab: vi.fn(() => true), hubEntryUrl: (id: string) => `/resources/${id}`, toggleFavorite: vi.fn(), useHubAsk: () => ({ busy: null, askAbout: vi.fn(async () => false) }) }));
 vi.mock('./HubBriefings', () => ({ HubBriefings: () => null }));
 vi.mock('./HubBatchBar', () => ({ HubBatchBar: () => null, HubUndoBanner: () => null }));
 vi.mock('./HubInspector', () => ({ HubDetailsSheet: () => null, HubInspector: () => null }));

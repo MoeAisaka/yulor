@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
     knowledge: vi.fn(),
     crystal: vi.fn(),
     deliverable: vi.fn(),
+    openExternal: vi.fn(async (_url: string) => {}),
     loadUIFont: vi.fn(async (_font: string) => 'ready'),
     read: vi.fn(async (_id: string) => ({ ok: true, readAt: 5, openCount: 1, unreadCount: 0 })),
 }));
@@ -38,7 +39,7 @@ function flat(style: any): any {
     return Array.isArray(value) ? Object.assign({}, ...value.map(flat)) : value ?? {};
 }
 function dom(tag: string) {
-    return ({ children, testID, onPress, accessibilityLabel, disabled, style, dataSet }: any) => {
+    return ({ children, testID, onPress, onHoverIn, onHoverOut, accessibilityLabel, accessibilityRole, disabled, style, dataSet }: any) => {
         const s = flat(style);
         const dataAttrs: Record<string, string> = {};
         if (dataSet && typeof dataSet === 'object') {
@@ -50,7 +51,9 @@ function dom(tag: string) {
         }
         return React.createElement(tag, {
             ...dataAttrs,
-            'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, disabled,
+            'data-testid': testID, onClick: onPress, onMouseEnter: onHoverIn, onMouseLeave: onHoverOut,
+            'aria-label': accessibilityLabel, role: accessibilityRole, disabled,
+            'data-cursor': s.cursor !== undefined ? String(s.cursor) : undefined,
             'data-radius': tag === 'button' ? String(s.borderRadius) : (s.borderRadius !== undefined ? String(s.borderRadius) : undefined),
             'data-top-left-radius': s.borderTopLeftRadius !== undefined ? String(s.borderTopLeftRadius) : undefined,
             'data-top-right-radius': s.borderTopRightRadius !== undefined ? String(s.borderTopRightRadius) : undefined,
@@ -87,6 +90,7 @@ vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m
 vi.mock('../ScheduledRoutinesDialog', () => ({ openSpecialistsHub: state.hub }));
 vi.mock('../useVoiceDictation', () => ({ useVoiceDictation: () => ({ available: false, engine: null, phase: 'idle', startedAt: null, errorKey: null, toggle: vi.fn(), cancel: vi.fn(), clearError: vi.fn() }) }));
 vi.mock('../specialists/openDeliverable', () => ({ openDeliverable: state.deliverable }));
+vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: state.openExternal }));
 vi.mock('@/text', () => ({ t: (key: string, args?: Record<string, unknown>) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : ''), getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true }));
 vi.mock('@/modal', () => ({ Modal: { show: state.show } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => state.account }));
@@ -180,7 +184,8 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 describe('ExecutiveLounge', () => {
     it('shows the latest issue first, then the shelf, and the staff, highlights and adoption under their own tab', async () => {
         await lounge();
-        for (const id of ['lounge-showcase', 'executive-intel', 'shelf-issue-one']) expect($(id), id).toBeTruthy();
+        for (const id of ['lounge-showcase', 'executive-intel', 'shelf-issue-one', 'lounge-hero-confidential-pill']) expect($(id), id).toBeTruthy();
+        expect($('lounge-hero-confidential-pill')!.textContent).toContain('任何员工都无权限获取');
         const team = ['lounge-production', 'lounge-staff-ada', 'lounge-highlights', 'lounge-adoption'];
         for (const id of team) expect($(id), id).toBeNull();
         expect(host.querySelectorAll('button button')).toHaveLength(0);
@@ -451,6 +456,7 @@ describe('the executive home', () => {
     });
 
     it('opens a topic of the week, its source and a question about it', async () => {
+        const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
         const current = issue('three', '3', 300, { weeklyTopics: [topic] });
         state.overview = overview({ issues: [current], latestIssue: current });
         await lounge();
@@ -458,7 +464,8 @@ describe('the executive home', () => {
         await press('weekly-topic-t1');
         expect($('weekly-topic-detail-t1')!.textContent).toMatch(/Ada.*One.*Two/);
         await press('weekly-topic-resource-t1');
-        expect(state.push).toHaveBeenLastCalledWith({ pathname: '/resources/[id]', params: { id: 'r1' } });
+        expect(openSpy).toHaveBeenLastCalledWith(expect.stringMatching(/\/resources\/r1$/), '_blank', 'noopener,noreferrer');
+        openSpy.mockRestore();
         await press('weekly-topic-ask-t1');
         expect(state.ask.mock.lastCall).toEqual([expect.stringContaining('-4%'), 'topic-t1', { displayQuestion: expect.stringContaining('Checkout'), issueId: 'three', focusKind: 'issue' }]);
         await press('weekly-topic-close');
@@ -699,13 +706,15 @@ describe('the executive home', () => {
     });
 
     it('renders the project ledger as an aligned concise table on wide panes and stacks cleanly on phones', async () => {
+        state.openExternal.mockClear();
         const withProjects = {
             ...executiveHome,
             infraLedger: {
                 ...executiveHome.infraLedger,
                 projects: [
-                    { id: 'p-live', name: 'Core API', serverId: 'gate', serverName: 'Prod (.85)', creator: 'Platform', maintainer: 'Alice', status: 'online', repoUrl: 'https://git.example.com/org/team/core-api.git', repoName: 'org/team/core-api', summary: 'Primary service' },
+                    { id: 'p-live', name: 'Core API', serverId: 'gate', serverName: 'Prod (.85)', creator: 'Platform', maintainer: 'Alice', status: 'online', url: 'https://service.example.com/dashboard', repoUrl: 'https://git.example.com/org/team/core-api.git', repoName: 'org/team/core-api', summary: 'Primary service' },
                     { id: 'p-warn', name: 'Batch Worker', serverId: 'node', serverName: 'GPU (.205)', creator: 'Infra', maintainer: 'Bob', status: 'degraded', repoUrl: null, summary: 'Offline batch jobs' },
+                    { id: 'p-unsafe', name: 'Bad Link', serverId: 'node', serverName: 'GPU (.205)', creator: 'Infra', maintainer: 'Bob', status: 'online', url: 'javascript:alert(1)', repoUrl: null, summary: 'Non-http scheme ignored' },
                 ],
             },
         };
@@ -718,12 +727,25 @@ describe('the executive home', () => {
         expect($('infra-project-p-live')!.textContent).not.toContain('运行中');
         expect($('infra-project-p-warn')!.textContent).toContain('异常关注');
         expect($('infra-project-unlinked-p-warn')!.textContent).toContain('待关联仓库');
+        // Left project column opens live service URL with pointer cursor; non-web or unsafe-scheme rows remain plain text.
+        expect($('infra-project-open-p-live')!.getAttribute('role')).toBe('link');
+        expect($('infra-project-open-p-live')!.getAttribute('data-cursor')).toBe('pointer');
+        expect($('infra-project-open-icon-p-live')).not.toBeNull();
+        expect($('infra-project-open-p-warn')).toBeNull();
+        expect($('infra-project-open-icon-p-warn')).toBeNull();
+        expect($('infra-project-open-p-unsafe')).toBeNull();
+        await press('infra-project-open-p-live');
+        expect(state.openExternal).toHaveBeenLastCalledWith('https://service.example.com/dashboard');
+        await press('infra-project-repo-p-live');
+        expect(state.openExternal).toHaveBeenLastCalledWith('https://git.example.com/org/team/core-api.git');
 
         act(() => root.render(null));
         state.width = 390;
         await lounge();
         expect($('executive-project-ledger-head')).toBeNull();
         expect($('infra-project-p-live')!.textContent).toContain('Prod (.85) · Alice');
+        expect($('infra-project-open-p-live')).not.toBeNull();
+        expect($('infra-project-open-p-warn')).toBeNull();
     });
 
     it('opens on the usage of one member by address, on a phone too', async () => {

@@ -50,6 +50,7 @@ import {
   type AgyConversationMediaRepairResult,
 } from './conversationRepair';
 import { readAgyConversationStateSnapshot } from './contextUsage';
+import type { SpecialistPermissionMode } from '@/modules/yulor/specialistRuntime';
 import {
   AgyAcpSession,
   combineRetrySafety,
@@ -174,6 +175,14 @@ export interface AgyBackendOptions {
   groupSafeReadOnlyNmem?: boolean;
   /** Checked on every such approval: does `nowledge-mem` still lead to this session's read-only route? */
   confirmReadOnlyNmemRoute?: () => boolean;
+  /** Digital Specialist permission mode (`read-only` or `default`) when running a bound specialist session. */
+  specialistPermissionMode?: SpecialistPermissionMode | null;
+  /** Allowlisted team MCP server names mounted for a Digital Specialist session. */
+  specialistAllowedMcpServers?: Iterable<string>;
+  /** Direct SQL databases available to a Digital Specialist session via `lmc` read-only SQL tools. */
+  specialistDirectSqlServers?: Iterable<string>;
+  /** Whether a Digital Specialist session may use read-only `nowledge-mem` tools. */
+  specialistReadOnlyNmem?: boolean;
 }
 
 /**
@@ -382,6 +391,10 @@ export class AgyBackend implements AgentBackend {
             missionGated: opts.missionGated,
             isMissionGated: opts.isMissionGated,
             onMissionPermissionRequest: opts.onMissionPermissionRequest,
+            specialistPermissionMode: opts.specialistPermissionMode,
+            specialistAllowedMcpServers: opts.specialistAllowedMcpServers,
+            specialistDirectSqlServers: opts.specialistDirectSqlServers,
+            specialistReadOnlyNmem: opts.specialistReadOnlyNmem,
           })
         : null;
   }
@@ -399,6 +412,15 @@ export class AgyBackend implements AgentBackend {
     groupSafeOnly?: boolean,
   ): void {
     this.acpSession?.setGroupSafeMcpServers(servers, directSqlServers, readOnlyNmem, groupSafeOnly);
+  }
+
+  setSpecialistAccess(
+    mode: SpecialistPermissionMode | null,
+    servers: Iterable<string> = [],
+    directSqlServers: Iterable<string> = [],
+    readOnlyNmem = false,
+  ): void {
+    this.acpSession?.setSpecialistAccess(mode, servers, directSqlServers, readOnlyNmem);
   }
 
   /** Update the model applied to subsequent turns. */

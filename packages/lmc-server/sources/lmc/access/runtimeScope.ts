@@ -362,6 +362,9 @@ export async function allowsRuntimeHttp(
     if (method === 'POST' && pathname === '/v1/lmc/resource-hub/auto-sync-report') {
         return body?.sessionId === scope.sessionId;
     }
+    if (method === 'POST' && pathname === '/v1/lmc/resource-hub/bundles/upload') {
+        return searchParams?.get('sessionId') === scope.sessionId;
+    }
     if (method === 'POST' && (pathname === '/v1/lmc/resource-hub/agent/create' || pathname === '/v1/lmc/resource-hub/agent/update')) {
         return body?.sessionId === scope.sessionId;
     }

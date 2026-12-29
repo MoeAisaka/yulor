@@ -48,7 +48,12 @@ import { agySessionRefresh } from './sessionRefresh';
 import { clearStaleRefreshMetadata, shouldClearPendingRefreshOnExit } from '@/utils/refreshState';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
-import { clampSpecialistRuntimePermissionMode, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
+import {
+  clampSpecialistRuntimePermissionMode,
+  createSpecialistUnreportedTurnGuard,
+  readSpecialistBirthFromEnv,
+  type SpecialistUnreportedTurnGuard,
+} from '@/modules/yulor/specialistRuntime';
 import { connectionState } from '@/utils/serverConnectionErrors';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { AgyDisplay } from '@/ui/ink/AgyDisplay';
@@ -668,6 +673,35 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     directSqlServerNames: ownerDirectSqlServers.map((server) => server.serverName),
     groupSafeReadOnlyNmemMounted: sharedPolicyRuntime?.groupSafeReadOnlyNmemMounted === true,
   });
+  const specialistAccess = (bundle: typeof marketplaceBundle) => {
+    if (!specialistBirth || !bundle) {
+      return { mode: specialistBirth?.permissionMode ?? null, mcpServers: [] as string[], directSqlServers: [] as string[], readOnlyNmem: false };
+    }
+    // Fail-closed intersection: only auto-authorize MCP servers that are BOTH currently present in the
+    // live allowlisted Marketplace bundle AND verified as Yulor-managed mounted servers (so revoked servers
+    // and manually-configured shadowed servers can never be auto-approved).
+    const mountedManagedSet = new Set<string>(
+      (sharedPolicyRuntime ? Object.keys(sharedPolicyRuntime.mcpServers) : ownerMountedMcpServers)
+        .filter((name) => Boolean(name) && name !== 'lmc' && name !== 'nowledge-mem'),
+    );
+    const verifiedMcpServers = bundle.mcpServers
+      .map((s) => s.serverName)
+      .filter((name) => Boolean(name) && mountedManagedSet.has(name));
+    const directSqls = !policyAccountId
+      ? extractDirectSqlMcpServers(bundle.mcpServers).map((s) => s.serverName)
+      : [];
+    const hasVerifiedNmem = bundle.mcpServers.some((s) => s.serverName === 'nowledge-mem')
+      && (sharedPolicyRuntime?.groupSafeReadOnlyNmemMounted === true || ownerMountedMcpServers.includes('nowledge-mem'));
+    const effectiveMode = specialistBirth.permissionMode === 'read-only' || permissionMode === 'read-only' || permissionMode === 'plan'
+      ? 'read-only' as const
+      : 'default' as const;
+    return {
+      mode: effectiveMode,
+      mcpServers: [...new Set(verifiedMcpServers)],
+      directSqlServers: directSqls,
+      readOnlyNmem: hasVerifiedNmem,
+    };
+  };
   const refreshGroupSafeAccess = (bundle: typeof marketplaceBundle) => {
     const access = groupSafeAccess(bundle);
     backend.setGroupSafeMcpServers(
@@ -676,6 +710,15 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       access.groupSafeReadOnlyNmem,
       bundle?.groupSafeOnly === true,
     );
+    if (specialistBirth) {
+      const specAccess = specialistAccess(bundle);
+      backend.setSpecialistAccess(
+        specAccess.mode,
+        specAccess.mcpServers,
+        specAccess.directSqlServers,
+        specAccess.readOnlyNmem,
+      );
+    }
   };
   void publishMarketplaceSummaryToSession(session, marketplaceBundle);
   let ownerMarketplaceCatalogPrompt = !policyAccountId && marketplaceBundle
@@ -841,6 +884,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     );
   };
   const initialGroupSafeAccess = groupSafeAccess(marketplaceBundle);
+  const initialSpecialistAccess = specialistAccess(marketplaceBundle);
   const liveMissionRuntime: LiveMissionRuntime | null = missionBirth
     ? await attachLiveMissionRuntime({
       missionId: missionBirth.missionId,
@@ -902,6 +946,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     groupSafeReadOnlyNmem: initialGroupSafeAccess.groupSafeReadOnlyNmem,
     // A private chat of the same account shares this profile; its memory route must never be approved here.
     confirmReadOnlyNmemRoute: () => agyIsolation?.isManagedMcpServerCurrent('nowledge-mem') === true,
+    specialistPermissionMode: initialSpecialistAccess.mode,
+    specialistAllowedMcpServers: initialSpecialistAccess.mcpServers,
+    specialistDirectSqlServers: initialSpecialistAccess.directSqlServers,
+    specialistReadOnlyNmem: initialSpecialistAccess.readOnlyNmem,
     missionGated: session.getMetadata()?.missionGated === true && Boolean(session.getMetadata()?.missionId),
     isMissionGated: () => Boolean(liveMissionRuntime) || dynamicMission?.isMissionGateActiveForCurrentTurn() === true,
     onMissionPermissionRequest: async (params) => {
@@ -1313,6 +1361,16 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
     notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
   });
+  const specialistUnreportedGuard: SpecialistUnreportedTurnGuard | null = specialistBirth
+    ? createSpecialistUnreportedTurnGuard({
+      runId: specialistBirth.runId,
+      sessionId: session.sessionId,
+      serverUrl: configuration.serverUrl,
+      getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : opts.credentials.token),
+      hasPendingMessages: () => messageQueue.size() > 0,
+      log,
+    })
+    : null;
   const happyServer = await startHappyServer(session, agentMail.mail, handoff, {
     cwd: process.cwd(),
     machineId: settings.machineId,
@@ -1323,6 +1381,13 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     onReportDone: (taskId) => {
       unreportedTurnGuard?.markExplicitReport();
       agentMail.autoArchive.scheduleAfterReportDone(taskId);
+    },
+    onSpecialistReported: (action) => {
+      if (action === 'request_approval') {
+        specialistUnreportedGuard?.markAwaitingApproval();
+      } else {
+        specialistUnreportedGuard?.markExplicitReport();
+      }
     },
     sharedTerminalEnv: sharedPolicyRuntime?.env,
     actorRole: policyAccountId ? 'member' : 'admin',
@@ -1346,6 +1411,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   nativeEnvironment.LMC_MCP_INCLUDE_ADMIN = happyServer.includeAdminTools ? '1' : '0';
   if (specialistBirth) {
     nativeEnvironment.LMC_SPECIALIST_ID = specialistBirth.specialistId;
+    nativeEnvironment.LMC_SPECIALIST_RUN_ID = specialistBirth.runId;
   }
   if (ownerDirectSqlServers.length > 0) {
     nativeEnvironment.LMC_SQL_READONLY_ENABLED = '1';
@@ -1642,6 +1708,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       log(`Incoming prompt: ${batch.message.slice(0, 200)}`);
       workerFailures?.observeTurnPrompt(batch.message);
       unreportedTurnGuard?.observeTurnPrompt(batch.message);
+      specialistUnreportedGuard?.onTurnStarted();
       sendEnvelopes(sessionManager.startTurn());
       try {
         if (!backend.isAcpRunning) {
@@ -1783,6 +1850,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));
         await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
+        await specialistUnreportedGuard?.onTurnCompleted(lastTurnAssistantText);
         if (liveMissionRuntime) {
           await liveMissionRuntime.onTurnCompleted({
             lastAssistantText: lastTurnAssistantText,
@@ -1799,6 +1867,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       } catch (error) {
         if (isAgyTurnCancelledError(error)) {
           log('Turn cancelled');
+          await specialistUnreportedGuard?.onTurnFailed('专员执行被中止或工具权限被拦截，已自动结单。');
           sendEnvelopes(sessionManager.endTurn('cancelled'));
           turnNotifications.onTurnSettled('cancelled');
         } else {
@@ -1808,6 +1877,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           }
           log(`Turn ended: ${msg}`);
           await workerFailures?.onFailure(msg);
+          await specialistUnreportedGuard?.onTurnFailed(msg);
           await liveMissionRuntime?.onTurnError(msg);
           await dynamicMission?.onTurnError(msg);
           sendEnvelopes(sessionManager.endTurn('failed'));

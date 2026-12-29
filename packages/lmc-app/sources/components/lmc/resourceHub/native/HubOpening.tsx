@@ -10,12 +10,14 @@ import { isWeb, webData } from '../../briefings/loungeTheme';
 import { medium, plain, stage, useHubPalette } from './hubTheme';
 import { markPieces } from './hubModel';
 
-export function HubOpening({ name, id, asking, onAsk, onOpen, onStage = false, fill = false, short = false }: {
+export function HubOpening({ name, id, asking, onAsk, onOpen, openLabel, onStage = false, fill = false, short = false }: {
     name: string;
     id: string;
     asking: boolean;
     onAsk: () => void;
     onOpen: () => void;
+    /** Overrides the primary open button label (e.g. "Open app" for bundles/internal apps). */
+    openLabel?: string;
     /** On obsidian. */
     onStage?: boolean;
     /** Takes the whole width, on a phone or on the stage. */
@@ -28,6 +30,7 @@ export function HubOpening({ name, id, asking, onAsk, onOpen, onStage = false, f
     const ink = onStage ? stage.ink : c.ink;
     const goBg = onStage ? c.stageAccent : c.accent;
     const goInk = onStage ? c.onStageAccent : c.onAccent;
+    const openText = openLabel ?? t('lmc.hub.openOriginal');
     return (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, ...(fill ? { width: '100%' as const } : {}) }}>
             <Pressable testID={`hub-ask-${id}`} accessibilityRole="button" accessibilityLabel={`${t('lmc.hub.yulorRead')} · ${name}`} tooltip={t('lmc.hub.yulorReadHint')} accessibilityState={{ busy: asking, disabled: asking }} disabled={asking} onPress={onAsk}
@@ -37,9 +40,9 @@ export function HubOpening({ name, id, asking, onAsk, onOpen, onStage = false, f
                     <Text numberOfLines={1} style={{ fontSize: onStage ? 13 : 12, lineHeight: 18, color: ink, ...medium }}>{t('lmc.hub.yulorRead')}</Text>
                 </BusySlot>
             </Pressable>
-            <Pressable testID={`hub-open-${id}`} accessibilityRole="button" accessibilityLabel={`${t('lmc.hub.openOriginal')} · ${name}`} tooltip={short ? t('lmc.hub.openOriginal') : undefined} onPress={onOpen} {...webData({ lmcHubGo: 'true' })}
+            <Pressable testID={`hub-open-${id}`} accessibilityRole="button" accessibilityLabel={`${openText} · ${name}`} tooltip={short ? openText : undefined} onPress={onOpen} {...webData({ lmcHubGo: 'true' })}
                 style={{ height, minWidth: height, flexGrow: fill ? 1 : 0, flexShrink: 0, borderRadius: height / 2, paddingLeft: short ? 0 : onStage ? 16 : 12, paddingRight: short ? 0 : 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, backgroundColor: goBg }}>
-                {short ? null : <Text numberOfLines={1} style={{ fontSize: onStage ? 13 : 12, lineHeight: 18, color: goInk, ...medium }}>{t('lmc.hub.openOriginal')}</Text>}
+                {short ? null : <Text numberOfLines={1} style={{ fontSize: onStage ? 13 : 12, lineHeight: 18, color: goInk, ...medium }}>{openText}</Text>}
                 <View {...webData({ lmcHubArrow: 'true' })} style={{ width: height - 10, height: height - 10, borderRadius: height / 2, alignItems: 'center', justifyContent: 'center', backgroundColor: short ? 'transparent' : goInk }}>
                     <Ionicons name="arrow-up" size={onStage ? 16 : 13} color={short ? goInk : goBg} style={{ transform: [{ rotate: '45deg' }] }} />
                 </View>

@@ -5,12 +5,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { setHubFollowing, type HubLibrary, type HubResource } from '@/sync/apiNativeHub';
-import { t } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { webData } from '../../briefings/loungeTheme';
 import { showToast } from '../../Toast';
 import { hubActionFailure } from './hubActions';
 import { HubLabelPicker } from './HubLabels';
-import { audienceLabels, hubOverview, type HubPeriod } from './hubModel';
+import { audienceLabels, hubOverview, isHubApp, type HubPeriod } from './hubModel';
 import { HubButton, HubOpening } from './HubOpening';
 import { HubWhen } from './HubWhen';
 import { digits, medium, plain, useHubPalette } from './hubTheme';
@@ -52,7 +52,7 @@ export const HubOverviewView = React.memo(function HubOverviewView({ library, wi
                 </View>
                 {rank ? <Text style={{ fontSize: 13, lineHeight: 20, color: c.sub, ...plain, ...digits }}>{metric === 'read' ? item.viewCount : item.likeCount}</Text> : half >= 460 ? <HubWhen at={item.updatedAt} /> : null}
             </Pressable>
-            <HubOpening id={`${place}-${item.id}`} name={item.name} short asking={asking === item.id} onAsk={() => onAsk(item)} onOpen={() => onOpen(item, list)} />
+            <HubOpening id={`${place}-${item.id}`} name={item.name} openLabel={isHubApp(item) ? (isChineseLanguage(getCurrentLanguage()) ? '打开应用' : 'Open app') : undefined} short asking={asking === item.id} onAsk={() => onAsk(item)} onOpen={() => onOpen(item, list)} />
         </View>
     );
     const more = (key: string, title: string, list: readonly HubResource[], shown: number) => (list.length > shown ? <HubButton testID={`hub-all-${key}`} size={30} label={t('lmc.hub.allOf', { count: list.length })} onPress={() => onList(title, list)} /> : null);
@@ -93,7 +93,7 @@ export const HubOverviewView = React.memo(function HubOverviewView({ library, wi
                                 </Pressable>
                                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                                     <HubWhen at={item.updatedAt} />
-                                    <HubOpening id={`highlight-${item.id}`} name={item.name} asking={asking === item.id} onAsk={() => onAsk(item)} onOpen={() => onOpen(item, view.highlights)} />
+                                    <HubOpening id={`highlight-${item.id}`} name={item.name} openLabel={isHubApp(item) ? (isChineseLanguage(getCurrentLanguage()) ? '打开应用' : 'Open app') : undefined} asking={asking === item.id} onAsk={() => onAsk(item)} onOpen={() => onOpen(item, view.highlights)} />
                                 </View>
                             </View>
                         ))}

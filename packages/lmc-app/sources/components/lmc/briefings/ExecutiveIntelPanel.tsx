@@ -17,6 +17,7 @@ import { liveStatusLabel } from './liveSpecialists';
 import { LoungeButton, SectionHeading } from './loungeControls';
 import { isWeb, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
 import type { ExecutiveAsk } from './useExecutiveAsk';
+import { hubEntryUrl, openHubPathInNewTab } from '../resourceHub/native/hubNewTab';
 
 export type IntelFilter = 'all' | IntelSource;
 export type IntelRow = { key: string; /** What sort of thing it is, where one source mixes several. */ tag?: string; title: string; detail: string | null; meta: string; open: { kind: 'briefing' | 'session' | 'plaza' | 'feedback' | 'specialist' | 'crystal' | 'resource'; id: string } | null };
@@ -174,7 +175,11 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
         if (target.kind === 'crystal') void import('./KnowledgeCrystalModal').then((m) => m.openKnowledgeCrystalHit({ id: target.id, title }, ask)).catch(() => {});
         else if (target.kind === 'briefing') router.push({ pathname: '/briefings/[id]', params: { id: target.id } });
         else if (target.kind === 'specialist') void import('../ScheduledRoutinesDialog').then((m) => m.openSpecialistsHub()).catch(() => {});
-        else if (target.kind === 'resource') router.push({ pathname: '/resources/[id]', params: { id: target.id } });
+        else if (target.kind === 'resource') {
+            if (!openHubPathInNewTab(hubEntryUrl(target.id))) {
+                router.push({ pathname: '/resources/[id]', params: { id: target.id } });
+            }
+        }
         else if (target.kind === 'session') router.push({ pathname: '/session/[id]', params: { id: target.id } });
         else void import('../FeedbackDialog').then((m) => m.openFeedback({ initialSegment: target.kind === 'plaza' ? 'plaza' : 'feedback', initialItemId: target.id })).catch(() => {});
     };

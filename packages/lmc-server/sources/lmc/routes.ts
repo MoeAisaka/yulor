@@ -106,6 +106,7 @@ import { extractReadableTextFromHtml, readNativeHtmlAsset } from './resourceHub/
 import { isComposerPredictLlmConfigured } from './marketplace/composerPredict';
 import { nativeResourceHubStore } from './resourceHub/nativeStore';
 import { registerResourceHubRoutes } from './resourceHub/routes';
+import { isIsolatedAppsHostRequest, resolveIsolatedAppsOrigin } from './resourceHub/isolatedAppsOrigin';
 import { registerLiaisonAndExecutiveRoutes } from './liaison/routes';
 import { scrubLiaisonText, teamLiaisonStore } from './liaison/store';
 import { parseStoredRoutinesBuffer } from '@/app/api/routes/kvRoutes';
@@ -3311,6 +3312,74 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             );
             notifyInboxChanged(input.subscriberAccountIds);
         },
+        onResourceComment: async (input) => {
+            if (input.recipientAccountIds.length === 0) return;
+            // Defense-in-depth: re-verify every recipient is currently enabled, approved, and still passes live resource read ACL.
+            const liveRows = await db.account.findMany({
+                where: { id: { in: input.recipientAccountIds }, enabled: true },
+                select: { id: true, role: true },
+            }).catch(() => null);
+            if (!liveRows || liveRows.length === 0) return;
+            const verifiedRecipients = liveRows
+                .filter((row) => {
+                    const role = (multiAccountEnabled() ? row.role : 'admin') as AccountRole;
+                    if (role !== 'admin' && memberPolicyStore.isApprovalPending(row.id)) return false;
+                    const viewer = {
+                        accountId: row.id,
+                        role,
+                        isExecutive: role === 'admin' || role === 'executive' || memberPolicyStore.getExecutiveBriefing(row.id),
+                        isResourceHubAdmin: role === 'admin' || memberPolicyStore.getResourceHubAdmin(row.id),
+                    };
+                    return nativeResourceHubStore.getResourceForViewer(input.resourceId, viewer) !== null;
+                })
+                .map((row) => row.id);
+            if (verifiedRecipients.length === 0) return;
+            const excerpt = input.body.length > 120 ? `${input.body.slice(0, 119)}…` : input.body;
+            notificationInboxStore.appendMany(
+                verifiedRecipients.map((accountId) => {
+                    const mentioned = input.mentionAccountIds.includes(accountId);
+                    return {
+                        accountId,
+                        kind: 'resource_hub_followup' as const,
+                        title: mentioned
+                            ? `${input.authorDisplayName} 在《${input.resourceName}》提到了你`
+                            : `${input.authorDisplayName} 评论了《${input.resourceName}》`,
+                        body: excerpt,
+                        statusBadge: mentioned ? '提及' : '讨论',
+                        target: { type: 'resource_hub' as const, id: input.resourceId },
+                    };
+                }),
+            );
+            notifyInboxChanged(verifiedRecipients);
+            if (!input.notifyDingtalk) return;
+            const dtRuntime = resolveDingtalkRuntime();
+            const dtCreds = dtRuntime.botActive ? dtRuntime.credentials : null;
+            if (!dtCreds) return;
+            const bindings = await db.lmcDingtalkBinding.findMany({
+                where: { accountId: { in: verifiedRecipients }, corpId: dtCreds.corpId, offboardedAt: null },
+                select: { accountId: true, userId: true },
+            }).catch(() => []);
+            if (bindings.length === 0) return;
+            const webUrl = `${origin.replace(/\/+$/, '')}/resources?id=${encodeURIComponent(input.resourceId)}`;
+            const externalUrl = `dingtalk://dingtalkclient/page/link?url=${encodeURIComponent(webUrl)}&pc_slide=false`;
+            for (const b of bindings) {
+                if (!b.userId) continue;
+                const mentioned = input.mentionAccountIds.includes(b.accountId);
+                await sendProactiveDmMarkdown(
+                    {
+                        fetch: fetch as unknown as FetchLike,
+                        getAppToken: () => dingtalkClientFor(dtCreds).getAppToken(),
+                        onFailure: (detail) => logDingtalkDmFailure('resource-hub-comment', detail),
+                    },
+                    {
+                        robotCode: dtCreds.appKey,
+                        userId: b.userId,
+                        title: mentioned ? `${input.authorDisplayName} 提到了你` : `资源中心新讨论`,
+                        text: `**${input.authorDisplayName}** 在资源中心 **${input.resourceName}** ${mentioned ? '提到了你' : '发表了评论'}：\n\n> ${excerpt.replace(/\n+/g, '\n> ')}\n\n[在浏览器中查看（公司局域网内打开） →](${externalUrl})`,
+                    },
+                ).catch(() => false);
+            }
+        },
         onResourcePendingReview: async (input) => {
             if (input.reviewerAccountIds.length === 0) return;
             const prevChain = pendingResourceReviewNotifChains.get(input.resourceId) ?? Promise.resolve();
@@ -4644,7 +4713,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     // its proof gets a separate, roomier bucket because the CLI polls about once per second.
     const pairingCreateAttempts=new Map<string,{count:number,until:number}>();
     const pairingPollAttempts=new Map<string,{count:number,until:number}>();
+    const isolatedAppsOrigin = resolveIsolatedAppsOrigin(origin);
     app.addHook('onRequest',async(req,reply)=>{
+        if(isIsolatedAppsHostRequest(req, isolatedAppsOrigin))return;
         if(req.headers.origin&&req.headers.origin!==origin)return reply.code(403).send({error:'请求来源无效'});
     });
     app.addHook('onRequest',async(req,reply)=>{if(req.url.startsWith('/v1/lmc')||req.url.startsWith('/v1/auth'))reply.header('Cache-Control','no-store');});

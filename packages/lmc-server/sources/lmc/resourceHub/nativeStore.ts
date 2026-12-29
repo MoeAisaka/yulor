@@ -1,10 +1,11 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
 import { notifyResourceHubChanged } from '../access/sessionNotifications';
 import { existsNativeHtmlAsset, SAFE_NATIVE_HTML_ASSET_RE, unlinkNativeHtmlAsset } from './nativeHtmlAssets';
+import { existsNativeBundle, SAFE_NATIVE_BUNDLE_ID_RE, unlinkNativeBundle } from './nativeBundleAssets';
 
 const NATIVE_STORE_FILE_NAME = 'lmc-native-resource-hub.json';
 export const NATIVE_MAX_RESOURCES = 2000;
@@ -16,11 +17,15 @@ export const NATIVE_MAX_FAVORITES_PER_ACCOUNT = 500;
 export const NATIVE_MAX_FOLLOWED_AUDIENCES = 32;
 export const NATIVE_MAX_SUBSCRIBED_TOPICS = 64;
 export const NATIVE_MAX_REVISIONS_PER_RESOURCE = 20;
+export const NATIVE_MAX_COMMENTS_PER_RESOURCE = 200;
 export const NATIVE_MAX_BATCH_IDS = 200;
 export const NATIVE_BATCH_UNDO_TTL_MS = 10 * 60 * 1000;
 export const NATIVE_BATCH_UNDO_MAX_PER_ADMIN = 16;
 export const NATIVE_BATCH_UNDO_MAX_ENTRIES = 64;
 export const NATIVE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,79}$/;
+
+export const NativeResourceKindSchema = z.enum(['hosted_html', 'link', 'hosted_bundle', 'internal_app']);
+export type NativeResourceKind = z.infer<typeof NativeResourceKindSchema>;
 
 export const DEFAULT_NATIVE_PROJECTS = ['General'] as const;
 export const DEFAULT_NATIVE_TYPES = ['Report', 'Dashboard', 'Tool', 'Link'] as const;
@@ -87,8 +92,12 @@ const NativeResourceRevisionSchema = z.object({
     ownerName: z.string().max(80).default(''),
     audiences: z.array(z.string().max(40)).max(12).default([]),
     url: z.string().max(2048).default(''),
+    repoUrl: z.string().max(2048).optional(),
     hosted: z.boolean().optional(),
     assetFile: z.string().regex(SAFE_NATIVE_HTML_ASSET_RE).optional(),
+    bundleId: z.string().regex(SAFE_NATIVE_BUNDLE_ID_RE).optional(),
+    bundleEntry: z.string().max(180).optional(),
+    bundleFileCount: z.number().int().nonnegative().optional(),
     filename: z.string().max(180).optional(),
     sha256: z.string().max(64).optional(),
     size: z.number().int().nonnegative().optional(),
@@ -97,17 +106,18 @@ const NativeResourceRevisionSchema = z.object({
 }).strict();
 export type NativeResourceRevision = z.infer<typeof NativeResourceRevisionSchema>;
 
-export interface ClientNativeResourceRevision extends Omit<NativeResourceRevision, 'assetFile'> {
+export interface ClientNativeResourceRevision extends Omit<NativeResourceRevision, 'assetFile' | 'bundleId'> {
     versionNumber: number;
     versionLabel: string;
     hasAsset: boolean;
+    hasBundle?: boolean;
     previewPath?: string;
     downloadPath?: string;
 }
 
 const NativeResourceRecordSchema = z.object({
     id: z.string().regex(NATIVE_ID_RE),
-    kind: z.enum(['hosted_html', 'link']),
+    kind: NativeResourceKindSchema,
     name: z.string().trim().min(1).max(120),
     project: z.string().trim().min(1).max(60),
     type: z.string().trim().min(1).max(60),
@@ -119,8 +129,12 @@ const NativeResourceRecordSchema = z.object({
     ownerName: z.string().max(80).default(''),
     audiences: z.array(z.string().trim().min(1).max(40)).max(12).default([]),
     url: z.string().max(2048).default(''),
+    repoUrl: z.string().max(2048).optional(),
     hosted: z.boolean(),
     assetFile: z.string().regex(SAFE_NATIVE_HTML_ASSET_RE).optional(),
+    bundleId: z.string().regex(SAFE_NATIVE_BUNDLE_ID_RE).optional(),
+    bundleEntry: z.string().max(180).optional(),
+    bundleFileCount: z.number().int().nonnegative().optional(),
     filename: z.string().max(180).optional(),
     sha256: z.string().max(64).optional(),
     size: z.number().int().nonnegative().optional(),
@@ -189,6 +203,26 @@ const ViewReceiptSchema = z.object({
 }).strict();
 export type NativeViewReceipt = z.infer<typeof ViewReceiptSchema>;
 
+const NativeResourceCommentSchema = z.object({
+    id: z.string().regex(NATIVE_ID_RE),
+    authorAccountId: z.string().trim().min(1).max(191),
+    authorName: z.string().max(80).default(''),
+    body: z.string().trim().min(1).max(1000),
+    mentionAccountIds: z.array(z.string().trim().min(1).max(191)).max(20).default([]),
+    createdAt: z.number().int().nonnegative(),
+}).strict();
+export type NativeResourceComment = z.infer<typeof NativeResourceCommentSchema>;
+
+export interface ClientNativeResourceComment {
+    id: string;
+    authorAccountId: string;
+    authorName: string;
+    body: string;
+    mentions: Array<{ id: string; displayName: string }>;
+    createdAt: number;
+    canDelete: boolean;
+}
+
 interface PersistedNativeResourceHubState {
     schemaVersion: 1;
     settings: {
@@ -206,6 +240,7 @@ interface PersistedNativeResourceHubState {
     executivePinsByAccount: Record<string, string[]>;
     likesByResource: Record<string, Record<string, number>>;
     viewsByResource: Record<string, Record<string, NativeViewReceipt>>;
+    commentsByResource?: Record<string, NativeResourceComment[]>;
 }
 
 export interface NativeViewerContext {
@@ -222,7 +257,7 @@ function isHubAdmin(viewer: Pick<NativeViewerContext, 'role' | 'isResourceHubAdm
 
 export interface ClientNativeResource {
     id: string;
-    kind: 'hosted_html' | 'link';
+    kind: NativeResourceKind;
     name: string;
     project: string;
     type: string;
@@ -234,12 +269,19 @@ export interface ClientNativeResource {
     ownerName: string;
     audiences: string[];
     url: string;
+    repoUrl?: string;
+    upstreamUrl?: string;
+    appLaunchPath?: string;
+    appDirectUrl?: string;
     previewPath?: string;
     downloadPath?: string;
     hosted: boolean;
+    bundleEntry?: string;
+    bundleFileCount?: number;
     filename?: string;
     sha256?: string;
     size?: number;
+    commentCount?: number;
     entryAnchor?: string;
     accountRequired?: '' | '是' | '否';
     lanOnly?: '' | '是' | '否';
@@ -326,7 +368,7 @@ export interface CoreResourceHealthEntry {
     id: string;
     status: 'ok' | 'missing' | 'archived' | 'empty_url';
     name?: string;
-    kind?: 'hosted_html' | 'link';
+    kind?: NativeResourceKind;
     url?: string;
     pendingReview?: boolean;
 }
@@ -445,6 +487,41 @@ export function makeNativePolicyId(): string {
     return `pol_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
 }
 
+export function makeNativeCommentId(): string {
+    return `cmt_${randomUUID().replace(/-/g, '').slice(0, 14)}`;
+}
+
+let configuredAppsOriginForProjection: string | null = null;
+
+export function setConfiguredAppsOriginForProjection(origin: string | null): void {
+    configuredAppsOriginForProjection = origin ? origin.replace(/\/+$/, '') : null;
+}
+
+function appSubdomainLabelForProjection(resourceId: string): string {
+    const prefix = resourceId
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 28) || 'app';
+    const hash = createHash('sha256').update(`yulor-app-origin-v1:${resourceId}`).digest('hex').slice(0, 12);
+    return `${prefix}-${hash}`;
+}
+
+function resolveAppsDirectUrl(resourceId: string): string | undefined {
+    const raw = (configuredAppsOriginForProjection ?? process.env.LMC_RESOURCE_APPS_ORIGIN ?? '').trim().replace(/\/+$/, '');
+    if (!raw) return undefined;
+    const match = /^(https?):\/\/\*\.([^/\s?#]+)$/i.exec(raw);
+    if (!match) return undefined;
+    try {
+        const apex = new URL(`${match[1].toLowerCase()}://${match[2].toLowerCase()}`);
+        if (apex.protocol !== 'http:' && apex.protocol !== 'https:') return undefined;
+        if (apex.username || apex.password || apex.pathname !== '/' || apex.search || apex.hash) return undefined;
+        return `${apex.protocol}//${appSubdomainLabelForProjection(resourceId)}.${apex.host.toLowerCase()}/`;
+    } catch {
+        return undefined;
+    }
+}
+
 function storePath(): string {
     const custom = process.env.LMC_NATIVE_RESOURCE_HUB_PATH?.trim();
     if (custom) return path.resolve(custom);
@@ -470,6 +547,7 @@ function createEmptyState(): PersistedNativeResourceHubState {
         executivePinsByAccount: {},
         likesByResource: {},
         viewsByResource: {},
+        commentsByResource: {},
     };
 }
 
@@ -659,6 +737,21 @@ function readState(): PersistedNativeResourceHubState {
             if (Object.keys(cleanInner).length > 0) viewsByResource[resId] = cleanInner;
         }
     }
+    const commentsByResource: Record<string, NativeResourceComment[]> = {};
+    if (parsed.commentsByResource && typeof parsed.commentsByResource === 'object' && !Array.isArray(parsed.commentsByResource)) {
+        for (const [resId, list] of Object.entries(parsed.commentsByResource)) {
+            if (!NATIVE_ID_RE.test(resId) || !Array.isArray(list)) continue;
+            const cleanList: NativeResourceComment[] = [];
+            for (const item of list) {
+                const parsedComment = NativeResourceCommentSchema.safeParse(item);
+                if (parsedComment.success) {
+                    cleanList.push(parsedComment.data);
+                    if (cleanList.length >= NATIVE_MAX_COMMENTS_PER_RESOURCE) break;
+                }
+            }
+            if (cleanList.length > 0) commentsByResource[resId] = cleanList;
+        }
+    }
 
     const state: PersistedNativeResourceHubState = {
         schemaVersion: 1,
@@ -677,6 +770,7 @@ function readState(): PersistedNativeResourceHubState {
         executivePinsByAccount: normalizeIdMap(parsed.executivePinsByAccount, NATIVE_MAX_EXECUTIVE_PINS),
         likesByResource,
         viewsByResource,
+        commentsByResource,
     };
     cache = { filePath, exists: true, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, state };
     return state;
@@ -939,6 +1033,16 @@ function presentResource(
     const viewEntries = Object.entries(viewsMap);
     const myView = viewsMap[viewer.accountId];
     const resolveName = (uid: string) => opts.memberNames?.[uid] || uid.slice(0, 8);
+    const isIsolatedApp = record.kind === 'hosted_bundle' || record.kind === 'internal_app';
+    const appDirectUrl = isIsolatedApp ? resolveAppsDirectUrl(record.id) : undefined;
+    const isDownloadableAsset = (record.kind === 'hosted_html' && Boolean(record.assetFile))
+        || (record.kind === 'hosted_bundle' && Boolean(record.bundleId));
+    const displayUrl = record.kind === 'hosted_html'
+        ? `/resources/${encodeURIComponent(record.id)}`
+        : isIsolatedApp
+            ? (appDirectUrl ?? `/resources/${encodeURIComponent(record.id)}`)
+            : record.url;
+    const commentCount = (state.commentsByResource?.[record.id] ?? []).length;
 
     const out: ClientNativeResource = {
         id: record.id,
@@ -953,15 +1057,22 @@ function presentResource(
         ...(record.sentAt ? { sentAt: record.sentAt } : {}),
         ownerName: record.ownerName || record.createdByName,
         audiences: [...record.audiences],
-        url: record.hosted ? `/resources/${encodeURIComponent(record.id)}` : record.url,
+        url: displayUrl,
+        ...(record.repoUrl ? { repoUrl: record.repoUrl } : {}),
+        ...(record.kind === 'internal_app' && canEdit ? { upstreamUrl: record.url } : {}),
+        ...(isIsolatedApp ? { appLaunchPath: `/v1/lmc/resource-hub/resources/${encodeURIComponent(record.id)}/app-ticket` } : {}),
+        ...(appDirectUrl ? { appDirectUrl } : {}),
         ...(record.hosted ? { previewPath: `/v1/lmc/resource-hub/resources/${encodeURIComponent(record.id)}/preview` } : {}),
-        ...(record.hosted && access.canDownload
+        ...(isDownloadableAsset && access.canDownload
             ? { downloadPath: `/v1/lmc/resource-hub/resources/${encodeURIComponent(record.id)}/download` }
             : {}),
         hosted: record.hosted,
+        ...(record.bundleEntry ? { bundleEntry: record.bundleEntry } : {}),
+        ...(record.bundleFileCount !== undefined ? { bundleFileCount: record.bundleFileCount } : {}),
         ...(record.filename ? { filename: record.filename } : {}),
         ...(record.sha256 ? { sha256: record.sha256 } : {}),
         ...(record.size !== undefined ? { size: record.size } : {}),
+        commentCount,
         ...(record.entryAnchor ? { entryAnchor: record.entryAnchor } : {}),
         ...(record.accountRequired !== undefined ? { accountRequired: record.accountRequired } : {}),
         ...(record.lanOnly !== undefined ? { lanOnly: record.lanOnly } : {}),
@@ -1117,19 +1228,25 @@ function presentRevisionForClient(
     rev: NativeResourceRevision,
     fallbackVersionNumber: number,
     canDownload: boolean,
+    opts?: { redactUrl?: boolean },
 ): ClientNativeResourceRevision {
     const versionNumber = rev.versionNumber ?? Math.max(1, fallbackVersionNumber);
     const versionLabel = rev.versionLabel?.trim() || `V${versionNumber}`;
     const hasAsset = Boolean(rev.hosted && rev.assetFile && existsNativeHtmlAsset(rev.assetFile));
-    const { assetFile: _omitAssetFile, ...safeRev } = rev;
+    const hasBundle = Boolean(rev.bundleId && existsNativeBundle(rev.bundleId));
+    const { assetFile: _omitAssetFile, bundleId: _omitBundleId, ...safeRev } = rev;
     return {
         ...safeRev,
+        ...(opts?.redactUrl ? { url: '' } : {}),
         audiences: [...rev.audiences],
         versionNumber,
         versionLabel,
         hasAsset,
+        ...(hasBundle ? { hasBundle: true } : {}),
         ...(hasAsset ? { previewPath: `/v1/lmc/resource-hub/resources/${encodeURIComponent(resourceId)}/revisions/${encodeURIComponent(rev.revision)}/preview` } : {}),
-        ...(hasAsset && canDownload ? { downloadPath: `/v1/lmc/resource-hub/resources/${encodeURIComponent(resourceId)}/revisions/${encodeURIComponent(rev.revision)}/download` } : {}),
+        ...((hasAsset || hasBundle) && canDownload
+            ? { downloadPath: `/v1/lmc/resource-hub/resources/${encodeURIComponent(resourceId)}/revisions/${encodeURIComponent(rev.revision)}/download` }
+            : {}),
     };
 }
 
@@ -1162,9 +1279,13 @@ function snapshotResourceRevision(
         ...(record.provenance ? { provenance: record.provenance } : {}),
         ownerName: record.ownerName || record.createdByName,
         audiences: [...record.audiences],
-        url: record.hosted ? '' : record.url,
+        url: record.kind === 'hosted_html' || record.kind === 'hosted_bundle' ? '' : record.url,
+        ...(record.repoUrl ? { repoUrl: record.repoUrl } : {}),
         ...(record.hosted ? { hosted: true } : {}),
         ...(record.hosted && record.assetFile ? { assetFile: record.assetFile } : {}),
+        ...(record.kind === 'hosted_bundle' && record.bundleId ? { bundleId: record.bundleId } : {}),
+        ...(record.bundleEntry ? { bundleEntry: record.bundleEntry } : {}),
+        ...(record.bundleFileCount !== undefined ? { bundleFileCount: record.bundleFileCount } : {}),
         ...(record.filename ? { filename: record.filename } : {}),
         ...(record.sha256 ? { sha256: record.sha256 } : {}),
         ...(record.size !== undefined ? { size: record.size } : {}),
@@ -1183,7 +1304,11 @@ function hasSubstantiveContentDiff(a: NativeResourceRecord, b: NativeResourceRec
         || (a.provenance ?? '') !== (b.provenance ?? '')
         || a.ownerName !== b.ownerName
         || a.url !== b.url
+        || (a.repoUrl ?? '') !== (b.repoUrl ?? '')
         || (a.assetFile ?? '') !== (b.assetFile ?? '')
+        || (a.bundleId ?? '') !== (b.bundleId ?? '')
+        || (a.bundleEntry ?? '') !== (b.bundleEntry ?? '')
+        || (a.bundleFileCount ?? 0) !== (b.bundleFileCount ?? 0)
         || (a.filename ?? '') !== (b.filename ?? '')
         || (a.sha256 ?? '') !== (b.sha256 ?? '')
         || (a.size ?? 0) !== (b.size ?? 0)
@@ -1212,6 +1337,16 @@ function cleanupUnreferencedAsset(state: PersistedNativeResourceHubState, assetF
     }
 }
 
+function cleanupUnreferencedBundle(state: PersistedNativeResourceHubState, bundleId: string | undefined): void {
+    if (!bundleId) return;
+    const stillUsed = state.resources.some(
+        (r) => r.bundleId === bundleId || (r.revisions ?? []).some((rev) => rev.bundleId === bundleId),
+    );
+    if (!stillUsed) {
+        unlinkNativeBundle(bundleId);
+    }
+}
+
 function assertValidResourceRecord(record: NativeResourceRecord): NativeResourceRecord {
     const parsed = NativeResourceRecordSchema.safeParse(record);
     if (!parsed.success) {
@@ -1230,10 +1365,32 @@ export const nativeResourceHubStore = {
         readState();
     },
 
+    findResourceIdByAppSubdomain(subdomain: string, computeSubdomain: (resourceId: string) => string): string | null {
+        const clean = subdomain.trim().toLowerCase();
+        if (!clean) return null;
+        const state = readState();
+        for (const rec of state.resources) {
+            if (rec.kind !== 'hosted_bundle' && rec.kind !== 'internal_app') continue;
+            if (computeSubdomain(rec.id) === clean) {
+                return rec.id;
+            }
+        }
+        return null;
+    },
+
     cleanupAssetIfUnreferenced(assetFile: string): void {
         try {
             const state = readState();
             cleanupUnreferencedAsset(state, assetFile);
+        } catch {
+            // Do not delete on unreadable store
+        }
+    },
+
+    cleanupBundleIfUnreferenced(bundleId: string): void {
+        try {
+            const state = readState();
+            cleanupUnreferencedBundle(state, bundleId);
         } catch {
             // Do not delete on unreadable store
         }
@@ -1526,12 +1683,14 @@ export const nativeResourceHubStore = {
         }
         const curNum = effectiveVersionNumber(record);
         const visibleRevs = visibleRevisionsForViewer(record, viewer);
+        const canEdit = isHubAdmin(viewer) || record.createdBy === viewer.accountId;
+        const redactUrl = record.kind === 'internal_app' && !canEdit;
         return {
             resourceId: record.id,
             name: record.name,
-            current: presentRevisionForClient(record.id, snapshotResourceRevision(state, record, opts?.memberNames), curNum, access.canDownload),
+            current: presentRevisionForClient(record.id, snapshotResourceRevision(state, record, opts?.memberNames), curNum, access.canDownload, { redactUrl }),
             revisions: visibleRevs.map((rev, idx) =>
-                presentRevisionForClient(record.id, rev, Math.max(1, curNum - idx - 1), access.canDownload),
+                presentRevisionForClient(record.id, rev, Math.max(1, curNum - idx - 1), access.canDownload, { redactUrl }),
             ),
         };
     },
@@ -1543,7 +1702,8 @@ export const nativeResourceHubStore = {
     ): {
         record: NativeResourceRecord;
         revision: NativeResourceRevision;
-        assetFile: string;
+        assetFile?: string;
+        bundleId?: string;
         filename?: string;
         canDownload: boolean;
     } | null {
@@ -1556,24 +1716,47 @@ export const nativeResourceHubStore = {
         const access = evaluateNativeResourceAccess(state, record, viewer, groupIds);
         if (!access.canRead) return null;
         if (record.editRevision === cleanRev) {
-            if (!record.hosted || !record.assetFile) return null;
+            if (record.hosted && record.assetFile) {
+                return {
+                    record,
+                    revision: snapshotResourceRevision(state, record),
+                    assetFile: record.assetFile,
+                    filename: record.filename,
+                    canDownload: access.canDownload,
+                };
+            }
+            if (record.kind === 'hosted_bundle' && record.bundleId) {
+                return {
+                    record,
+                    revision: snapshotResourceRevision(state, record),
+                    bundleId: record.bundleId,
+                    filename: record.filename,
+                    canDownload: access.canDownload,
+                };
+            }
+            return null;
+        }
+        const matched = visibleRevisionsForViewer(record, viewer).find((rev) => rev.revision === cleanRev);
+        if (!matched) return null;
+        if (matched.hosted && matched.assetFile) {
             return {
                 record,
-                revision: snapshotResourceRevision(state, record),
-                assetFile: record.assetFile,
-                filename: record.filename,
+                revision: matched,
+                assetFile: matched.assetFile,
+                filename: matched.filename ?? record.filename,
                 canDownload: access.canDownload,
             };
         }
-        const matched = visibleRevisionsForViewer(record, viewer).find((rev) => rev.revision === cleanRev);
-        if (!matched || !matched.hosted || !matched.assetFile) return null;
-        return {
-            record,
-            revision: matched,
-            assetFile: matched.assetFile,
-            filename: matched.filename ?? record.filename,
-            canDownload: access.canDownload,
-        };
+        if (matched.bundleId) {
+            return {
+                record,
+                revision: matched,
+                bundleId: matched.bundleId,
+                filename: matched.filename ?? record.filename,
+                canDownload: access.canDownload,
+            };
+        }
+        return null;
     },
 
     restoreResourceRevision(
@@ -1587,7 +1770,7 @@ export const nativeResourceHubStore = {
         if (!cleanRev) {
             throw new AccessError(400, 'invalid_revision', '请指定要恢复的历史版本');
         }
-        const { result: assetsToClean, state: committed } = commitState((draft) => {
+        const { result: cleanup, state: committed } = commitState((draft) => {
             const idx = draft.resources.findIndex((r) => r.id === id);
             if (idx < 0) {
                 throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
@@ -1612,6 +1795,11 @@ export const nativeResourceHubStore = {
                     throw new AccessError(409, 'revision_asset_missing', '该历史版本的 HTML 正文文件未归档，仅支持查看元信息对比');
                 }
             }
+            if (current.kind === 'hosted_bundle') {
+                if (!target.bundleId || !existsNativeBundle(target.bundleId)) {
+                    throw new AccessError(409, 'revision_asset_missing', '该历史版本的静态项目包文件未归档，仅支持查看元信息对比');
+                }
+            }
             const prevSnapshot = snapshotResourceRevision(draft, current, opts?.memberNames);
             const nextVersionNum = effectiveVersionNumber(current) + 1;
             const targetLabel = target.versionLabel?.trim() || (target.versionNumber ? `V${target.versionNumber}` : cleanRev.slice(0, 8));
@@ -1621,6 +1809,10 @@ export const nativeResourceHubStore = {
                 .slice(NATIVE_MAX_REVISIONS_PER_RESOURCE)
                 .map((rev) => rev.assetFile)
                 .filter((f): f is string => Boolean(f));
+            const evictedBundles = allRevs
+                .slice(NATIVE_MAX_REVISIONS_PER_RESOURCE)
+                .map((rev) => rev.bundleId)
+                .filter((b): b is string => Boolean(b));
 
             const restoredCandidate: NativeResourceRecord = {
                 ...current,
@@ -1630,9 +1822,17 @@ export const nativeResourceHubStore = {
                 description: target.description,
                 ownerName: target.ownerName || current.ownerName,
                 audiences: [...target.audiences],
-                url: current.hosted ? current.url : (target.url || current.url),
+                url: (current.hosted || current.kind === 'hosted_bundle') ? current.url : (target.url || current.url),
                 ...(current.hosted && target.assetFile ? {
                     assetFile: target.assetFile,
+                    filename: target.filename ?? current.filename,
+                    sha256: target.sha256 ?? current.sha256,
+                    size: target.size ?? current.size,
+                } : {}),
+                ...(current.kind === 'hosted_bundle' && target.bundleId ? {
+                    bundleId: target.bundleId,
+                    bundleEntry: target.bundleEntry ?? current.bundleEntry,
+                    bundleFileCount: target.bundleFileCount ?? current.bundleFileCount,
                     filename: target.filename ?? current.filename,
                     sha256: target.sha256 ?? current.sha256,
                     size: target.size ?? current.size,
@@ -1645,6 +1845,8 @@ export const nativeResourceHubStore = {
                 changeNote: `恢复自 ${targetLabel}`.slice(0, 240),
                 revisions: keptRevs,
             };
+            if (target.repoUrl) restoredCandidate.repoUrl = target.repoUrl;
+            else delete restoredCandidate.repoUrl;
             // Fail-closed: evaluate effective visibility AFTER restoring target project/type/metadata,
             // because inherited default policies can change visibility when restoring across projects/types.
             const restoredEffective = resolveEffectivePermissions(draft, restoredCandidate);
@@ -1665,10 +1867,13 @@ export const nativeResourceHubStore = {
             else delete restoredCandidate.provenance;
 
             draft.resources[idx] = assertValidResourceRecord(restoredCandidate);
-            return evictedAssets;
+            return { evictedAssets, evictedBundles };
         });
-        for (const asset of assetsToClean) {
+        for (const asset of cleanup.evictedAssets) {
             cleanupUnreferencedAsset(committed, asset);
+        }
+        for (const b of cleanup.evictedBundles) {
+            cleanupUnreferencedBundle(committed, b);
         }
         return this.getResourceForViewer(id, actor, { memberNames: opts?.memberNames, includeDetailLists: true })!.client;
     },
@@ -1748,7 +1953,7 @@ export const nativeResourceHubStore = {
                 out.push({ id, status: 'archived', name: rec.name, kind: rec.kind, url: rec.url });
                 continue;
             }
-            if (rec.kind === 'link' && !/^https?:\/\/\S+/i.test((rec.url ?? '').trim())) {
+            if ((rec.kind === 'link' || rec.kind === 'internal_app') && !/^https?:\/\/\S+/i.test((rec.url ?? '').trim())) {
                 out.push({ id, status: 'empty_url', name: rec.name, kind: rec.kind, url: rec.url });
                 continue;
             }
@@ -1757,7 +1962,9 @@ export const nativeResourceHubStore = {
                 status: 'ok',
                 name: rec.name,
                 kind: rec.kind,
-                url: rec.hosted ? `/resources/${encodeURIComponent(rec.id)}` : rec.url,
+                url: (rec.hosted || rec.kind === 'hosted_bundle')
+                    ? `/resources/${encodeURIComponent(rec.id)}`
+                    : (rec.kind === 'internal_app' ? (resolveAppsDirectUrl(rec.id) ?? `/resources/${encodeURIComponent(rec.id)}`) : rec.url),
                 ...(rec.reviewStatus === 'pending' ? { pendingReview: true } : {}),
             });
         }
@@ -1853,7 +2060,7 @@ export const nativeResourceHubStore = {
     createResource(
         input: {
             id?: string;
-            kind: 'hosted_html' | 'link';
+            kind: NativeResourceKind;
             name: string;
             project: string;
             type: string;
@@ -1865,7 +2072,11 @@ export const nativeResourceHubStore = {
             ownerName?: string;
             audiences?: string[];
             url?: string;
+            repoUrl?: string;
             assetFile?: string;
+            bundleId?: string;
+            bundleEntry?: string;
+            bundleFileCount?: number;
             filename?: string;
             sha256?: string;
             size?: number;
@@ -1915,13 +2126,18 @@ export const nativeResourceHubStore = {
                 throw new AccessError(409, 'duplicate_resource_id', '资源编号已存在');
             }
             const hosted = input.kind === 'hosted_html';
+            const isBundle = input.kind === 'hosted_bundle';
             if (hosted && !input.assetFile) {
                 throw new AccessError(400, 'missing_html_asset', '托管 HTML 报告缺少文件资产');
             }
-            const normalizedUrl = hosted ? `/resources/${encodeURIComponent(id)}` : (input.url ?? '').trim();
+            if (isBundle && !input.bundleId) {
+                throw new AccessError(400, 'missing_bundle_asset', '静态项目包缺少 ZIP 资产');
+            }
+            const normalizedUrl = (hosted || isBundle) ? `/resources/${encodeURIComponent(id)}` : (input.url ?? '').trim();
             if (normalizedUrl.length > 2048) {
                 throw new AccessError(400, 'invalid_url', '链接编码后长度超过 2048 字符上限');
             }
+            const cleanRepoUrl = input.repoUrl?.trim() ? input.repoUrl.trim().slice(0, 2048) : undefined;
             const canPinGlobal = isHubAdmin(actor) || actor.isExecutive;
             const submitted = Boolean(input.submittedToExecutive);
             const pinned = canPinGlobal && Boolean(input.pinnedGlobally);
@@ -1958,11 +2174,15 @@ export const nativeResourceHubStore = {
                 ownerName: (input.ownerName?.trim() || actor.displayName).slice(0, 80),
                 audiences: normalizeStringList(input.audiences, 12, 40, []),
                 url: normalizedUrl,
+                ...(cleanRepoUrl ? { repoUrl: cleanRepoUrl } : {}),
                 hosted,
                 ...(hosted && input.assetFile ? { assetFile: input.assetFile } : {}),
-                ...(hosted && input.filename ? { filename: input.filename.trim().slice(0, 180) } : {}),
-                ...(hosted && input.sha256 ? { sha256: input.sha256 } : {}),
-                ...(hosted && input.size !== undefined ? { size: input.size } : {}),
+                ...(isBundle && input.bundleId ? { bundleId: input.bundleId } : {}),
+                ...(isBundle && input.bundleEntry ? { bundleEntry: input.bundleEntry.trim().slice(0, 180) } : {}),
+                ...(isBundle && input.bundleFileCount !== undefined ? { bundleFileCount: input.bundleFileCount } : {}),
+                ...((hosted || isBundle) && input.filename ? { filename: input.filename.trim().slice(0, 180) } : {}),
+                ...((hosted || isBundle) && input.sha256 ? { sha256: input.sha256 } : {}),
+                ...((hosted || isBundle) && input.size !== undefined ? { size: input.size } : {}),
                 ...(input.entryAnchor?.trim() ? { entryAnchor: input.entryAnchor.trim().slice(0, 120) } : {}),
                 ...(input.accountRequired !== undefined ? { accountRequired: input.accountRequired } : {}),
                 ...(input.lanOnly !== undefined ? { lanOnly: input.lanOnly } : {}),
@@ -2045,7 +2265,11 @@ export const nativeResourceHubStore = {
             ownerName?: string;
             audiences?: string[];
             url?: string;
+            repoUrl?: string | null;
             assetFile?: string;
+            bundleId?: string;
+            bundleEntry?: string;
+            bundleFileCount?: number;
             filename?: string;
             sha256?: string;
             size?: number;
@@ -2066,7 +2290,7 @@ export const nativeResourceHubStore = {
         nowMs: number,
         opts?: { activeMemberIds?: ReadonlySet<string>; memberNames?: Readonly<Record<string, string>>; allowCustomTaxonomy?: boolean },
     ): ClientNativeResource {
-        const { result: assetsToClean, state: committed } = commitState((draft) => {
+        const { result: cleanup, state: committed } = commitState((draft) => {
             const idx = draft.resources.findIndex((r) => r.id === id);
             if (idx < 0) {
                 throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
@@ -2092,7 +2316,9 @@ export const nativeResourceHubStore = {
                 || patch.ownerName !== undefined
                 || patch.audiences !== undefined
                 || patch.url !== undefined
+                || patch.repoUrl !== undefined
                 || patch.assetFile !== undefined
+                || patch.bundleId !== undefined
                 || patch.filename !== undefined
                 || patch.entryAnchor !== undefined
                 || patch.accountRequired !== undefined
@@ -2112,10 +2338,13 @@ export const nativeResourceHubStore = {
                 throw new AccessError(403, 'resource_edit_forbidden', '无权执行此操作');
             }
             if (!current.hosted && patch.assetFile !== undefined) {
-                throw new AccessError(400, 'kind_mismatch', '外部链接资源不支持上传 HTML 正文');
+                throw new AccessError(400, 'kind_mismatch', '非托管 HTML 资源不支持上传 HTML 正文');
             }
-            if (current.hosted && patch.url !== undefined) {
-                throw new AccessError(400, 'kind_mismatch', '托管 HTML 资源不可修改为外部链接');
+            if (current.kind !== 'hosted_bundle' && patch.bundleId !== undefined) {
+                throw new AccessError(400, 'kind_mismatch', '仅静态项目包支持替换 ZIP 项目包');
+            }
+            if ((current.hosted || current.kind === 'hosted_bundle') && patch.url !== undefined) {
+                throw new AccessError(400, 'kind_mismatch', '托管资源不可修改为外部链接');
             }
 
             if (touchesContentOrAcl) {
@@ -2173,12 +2402,13 @@ export const nativeResourceHubStore = {
                 throw new AccessError(400, 'invalid_permissions', '关闭继承默认权限时必须明确指定阅读与下载权限');
             }
 
-            const nextUrl = !current.hosted && patch.url !== undefined ? patch.url.trim() : current.url;
+            const nextUrl = (!current.hosted && current.kind !== 'hosted_bundle') && patch.url !== undefined ? patch.url.trim() : current.url;
             if (nextUrl.length > 2048) {
                 throw new AccessError(400, 'invalid_url', '链接编码后长度超过 2048 字符上限');
             }
 
             const prevAsset = current.assetFile;
+            const prevBundle = current.bundleId;
             const updatedCandidate: NativeResourceRecord = {
                 ...current,
                 ...(patch.name !== undefined ? { name: patch.name.trim().slice(0, 120) } : {}),
@@ -2194,6 +2424,14 @@ export const nativeResourceHubStore = {
                     sha256: patch.sha256 ?? current.sha256,
                     size: patch.size ?? current.size,
                 } : {}),
+                ...(current.kind === 'hosted_bundle' && patch.bundleId ? {
+                    bundleId: patch.bundleId,
+                    bundleEntry: patch.bundleEntry?.trim().slice(0, 180) ?? current.bundleEntry,
+                    bundleFileCount: patch.bundleFileCount ?? current.bundleFileCount,
+                    filename: patch.filename?.trim().slice(0, 180) ?? current.filename,
+                    sha256: patch.sha256 ?? current.sha256,
+                    size: patch.size ?? current.size,
+                } : {}),
                 ...(patch.accountRequired !== undefined ? { accountRequired: patch.accountRequired } : {}),
                 ...(patch.lanOnly !== undefined ? { lanOnly: patch.lanOnly } : {}),
                 inheritPermissions: nextInherit,
@@ -2202,6 +2440,11 @@ export const nativeResourceHubStore = {
                 // Keep editRevision unchanged when only executive control flags (pin/submit/archive) toggle so owner auto-sync never breaks spuriously.
                 editRevision: touchesContentOrAcl ? makeNativeRevision(nowMs) : current.editRevision,
             };
+
+            if (patch.repoUrl !== undefined) {
+                if (patch.repoUrl && patch.repoUrl.trim()) updatedCandidate.repoUrl = patch.repoUrl.trim().slice(0, 2048);
+                else delete updatedCandidate.repoUrl;
+            }
 
             if (patch.background !== undefined) {
                 if (patch.background && patch.background.trim()) updatedCandidate.background = patch.background.trim().slice(0, 600);
@@ -2286,6 +2529,7 @@ export const nativeResourceHubStore = {
             }
 
             const evictedAssets: string[] = [];
+            const evictedBundles: string[] = [];
             const substantiveDiff = touchesContentOrAcl && hasSubstantiveContentDiff(current, updatedCandidate);
             if (substantiveDiff) {
                 const prevSnapshot = snapshotResourceRevision(draft, current, opts?.memberNames);
@@ -2303,6 +2547,7 @@ export const nativeResourceHubStore = {
                 updatedCandidate.revisions = allRevs.slice(0, NATIVE_MAX_REVISIONS_PER_RESOURCE);
                 for (const evicted of allRevs.slice(NATIVE_MAX_REVISIONS_PER_RESOURCE)) {
                     if (evicted.assetFile) evictedAssets.push(evicted.assetFile);
+                    if (evicted.bundleId) evictedBundles.push(evicted.bundleId);
                 }
             } else {
                 if (patch.versionLabel !== undefined && patch.versionLabel.trim()) {
@@ -2320,11 +2565,17 @@ export const nativeResourceHubStore = {
             if (prevAsset && prevAsset !== validated.assetFile) {
                 evictedAssets.push(prevAsset);
             }
-            return evictedAssets;
+            if (prevBundle && prevBundle !== validated.bundleId) {
+                evictedBundles.push(prevBundle);
+            }
+            return { evictedAssets, evictedBundles };
         });
 
-        for (const asset of assetsToClean) {
+        for (const asset of cleanup.evictedAssets) {
             cleanupUnreferencedAsset(committed, asset);
+        }
+        for (const b of cleanup.evictedBundles) {
+            cleanupUnreferencedBundle(committed, b);
         }
         return this.getResourceForViewer(id, actor, { memberNames: opts?.memberNames, includeDetailLists: true })!.client;
     },
@@ -2544,6 +2795,10 @@ export const nativeResourceHubStore = {
                 ...(target.assetFile ? [target.assetFile] : []),
                 ...(target.revisions ?? []).map((rev) => rev.assetFile).filter((f): f is string => Boolean(f)),
             ];
+            const candidateBundles = [
+                ...(target.bundleId ? [target.bundleId] : []),
+                ...(target.revisions ?? []).map((rev) => rev.bundleId).filter((b): b is string => Boolean(b)),
+            ];
             draft.resources.splice(idx, 1);
             for (const topic of draft.topics) {
                 topic.items = topic.items.filter((it) => it.resourceId !== id);
@@ -2559,14 +2814,164 @@ export const nativeResourceHubStore = {
             }
             delete draft.likesByResource[id];
             delete draft.viewsByResource[id];
-            return { deleted: true as const, name: target.name, candidateAssets, wasPending, createdBy: target.createdBy };
+            if (draft.commentsByResource) delete draft.commentsByResource[id];
+            return { deleted: true as const, name: target.name, candidateAssets, candidateBundles, wasPending, createdBy: target.createdBy };
         });
         if (result.deleted) {
             for (const asset of result.candidateAssets) {
                 cleanupUnreferencedAsset(committed, asset);
             }
+            for (const b of result.candidateBundles) {
+                cleanupUnreferencedBundle(committed, b);
+            }
         }
         return result.deleted ? { deleted: true, name: result.name, wasPending: result.wasPending, createdBy: result.createdBy } : { deleted: false };
+    },
+
+    listCommentsForViewer(
+        resourceId: string,
+        viewer: NativeViewerContext,
+        opts?: { memberNames?: Readonly<Record<string, string>> },
+    ): ClientNativeResourceComment[] {
+        const state = readState();
+        const record = state.resources.find((r) => r.id === resourceId);
+        if (!record || !evaluateNativeResourceAccess(state, record, viewer).canRead) {
+            throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
+        }
+        const isAdmin = isHubAdmin(viewer);
+        const resolveName = (uid: string, fallback?: string) => opts?.memberNames?.[uid] || fallback || uid.slice(0, 8);
+        return (state.commentsByResource?.[resourceId] ?? []).map((c) => ({
+            id: c.id,
+            authorAccountId: c.authorAccountId,
+            authorName: resolveName(c.authorAccountId, c.authorName),
+            body: c.body,
+            mentions: c.mentionAccountIds.map((uid) => ({ id: uid, displayName: resolveName(uid) })),
+            createdAt: c.createdAt,
+            canDelete: isAdmin || c.authorAccountId === viewer.accountId || record.createdBy === viewer.accountId,
+        }));
+    },
+
+    addComment(
+        resourceId: string,
+        input: { body: string; mentionAccountIds?: readonly string[] },
+        actor: NativeViewerContext & { displayName: string },
+        nowMs: number,
+        opts?: {
+            memberNames?: Readonly<Record<string, string>>;
+            candidates?: ReadonlyArray<{ id: string; role: AccountRole; isExecutive: boolean; isResourceHubAdmin?: boolean }>;
+            /** Must be true when `candidates` comes from a verified live active-member lookup. Defaults to false (fail-closed) when `candidates` is absent. */
+            candidatesVerified?: boolean;
+        },
+    ): {
+        comment: ClientNativeResourceComment;
+        resourceName: string;
+        resourceOwnerAccountId: string;
+        notifiableAccountIds: string[];
+    } {
+        const cleanBody = input.body.trim().slice(0, 1000);
+        if (!cleanBody) {
+            throw new AccessError(400, 'empty_comment', '评论内容不能为空');
+        }
+        const { result } = commitState((draft) => {
+            const record = draft.resources.find((r) => r.id === resourceId);
+            if (!record || !evaluateNativeResourceAccess(draft, record, actor).canRead) {
+                throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
+            }
+            const list = [...(draft.commentsByResource?.[resourceId] ?? [])];
+            if (list.length >= NATIVE_MAX_COMMENTS_PER_RESOURCE) {
+                throw new AccessError(400, 'comments_limit_reached', `单个资源最多保留 ${NATIVE_MAX_COMMENTS_PER_RESOURCE} 条讨论`);
+            }
+            // Fail closed: unless active member directory was affirmatively verified, do not accept
+            // @mentions or emit any notifications (prevents leaking comments to revoked/unauthorized users).
+            const verified = opts?.candidatesVerified === true && Array.isArray(opts.candidates);
+            const candidateById = new Map(verified ? opts.candidates!.map((m) => [m.id, m]) : []);
+            const allowedMentions: string[] = [];
+            const seen = new Set<string>();
+            if (verified) {
+                for (const rawUid of input.mentionAccountIds ?? []) {
+                    const uid = rawUid.trim();
+                    if (!uid || seen.has(uid)) continue;
+                    seen.add(uid);
+                    const member = candidateById.get(uid);
+                    if (!member) continue;
+                    const memberAccess = evaluateNativeResourceAccess(draft, record, {
+                        accountId: member.id,
+                        role: member.role,
+                        isExecutive: member.isExecutive,
+                        isResourceHubAdmin: member.isResourceHubAdmin,
+                    });
+                    if (!memberAccess.canRead) continue;
+                    allowedMentions.push(uid);
+                    if (allowedMentions.length >= 20) break;
+                }
+            }
+            const entry: NativeResourceComment = {
+                id: makeNativeCommentId(),
+                authorAccountId: actor.accountId,
+                authorName: actor.displayName.slice(0, 80),
+                body: cleanBody,
+                mentionAccountIds: allowedMentions,
+                createdAt: nowMs,
+            };
+            if (!draft.commentsByResource) draft.commentsByResource = {};
+            draft.commentsByResource[resourceId] = [...list, entry];
+
+            const notifySet = new Set<string>(allowedMentions.filter((uid) => uid !== actor.accountId));
+            if (verified && record.createdBy !== actor.accountId) {
+                const ownerCand = candidateById.get(record.createdBy);
+                if (ownerCand && evaluateNativeResourceAccess(draft, record, {
+                    accountId: ownerCand.id,
+                    role: ownerCand.role,
+                    isExecutive: ownerCand.isExecutive,
+                    isResourceHubAdmin: ownerCand.isResourceHubAdmin,
+                }).canRead) {
+                    notifySet.add(record.createdBy);
+                }
+            }
+            const resolveName = (uid: string, fallback?: string) => opts?.memberNames?.[uid] || fallback || uid.slice(0, 8);
+            const clientComment: ClientNativeResourceComment = {
+                id: entry.id,
+                authorAccountId: entry.authorAccountId,
+                authorName: resolveName(entry.authorAccountId, entry.authorName),
+                body: entry.body,
+                mentions: entry.mentionAccountIds.map((uid) => ({ id: uid, displayName: resolveName(uid) })),
+                createdAt: entry.createdAt,
+                canDelete: true,
+            };
+            return {
+                comment: clientComment,
+                resourceName: record.name,
+                resourceOwnerAccountId: record.createdBy,
+                notifiableAccountIds: [...notifySet],
+            };
+        });
+        return result;
+    },
+
+    deleteComment(resourceId: string, commentId: string, viewer: NativeViewerContext): boolean {
+        const { result } = commitState((draft) => {
+            const record = draft.resources.find((r) => r.id === resourceId);
+            if (!record || !evaluateNativeResourceAccess(draft, record, viewer).canRead) {
+                throw new AccessError(404, 'resource_not_found', '找不到该资源或暂无权限');
+            }
+            const list = draft.commentsByResource?.[resourceId];
+            if (!list) return false;
+            const idx = list.findIndex((c) => c.id === commentId);
+            if (idx < 0) return false;
+            const target = list[idx];
+            const canDelete = isHubAdmin(viewer)
+                || target.authorAccountId === viewer.accountId
+                || record.createdBy === viewer.accountId;
+            if (!canDelete) {
+                throw new AccessError(403, 'comment_delete_forbidden', '仅评论作者、资源发布者或管理员可删除评论');
+            }
+            list.splice(idx, 1);
+            if (list.length === 0 && draft.commentsByResource) {
+                delete draft.commentsByResource[resourceId];
+            }
+            return true;
+        });
+        return result;
     },
 
     setFavorite(resourceId: string, viewer: NativeViewerContext, enabled: boolean): string[] {
@@ -3033,6 +3438,7 @@ export const nativeResourceHubStore = {
             const updatedIds: string[] = [];
             const pendingSupersededIds: string[] = [];
             const evictedAssets: string[] = [];
+            const evictedBundles: string[] = [];
             const skipped: BatchUpdateSkip[] = [];
 
             for (const id of uniqueIds) {
@@ -3091,6 +3497,7 @@ export const nativeResourceHubStore = {
                     candidate.revisions = allRevs.slice(0, NATIVE_MAX_REVISIONS_PER_RESOURCE);
                     for (const evicted of allRevs.slice(NATIVE_MAX_REVISIONS_PER_RESOURCE)) {
                         if (evicted.assetFile) evictedAssets.push(evicted.assetFile);
+                        if (evicted.bundleId) evictedBundles.push(evicted.bundleId);
                     }
                     if ((current.reviewStatus ?? 'approved') === 'pending') {
                         pendingSupersededIds.push(id);
@@ -3124,11 +3531,14 @@ export const nativeResourceHubStore = {
                 draft.resources[idx] = assertValidResourceRecord(candidate);
                 updatedIds.push(id);
             }
-            return { updatedIds, pendingSupersededIds, evictedAssets, skipped };
+            return { updatedIds, pendingSupersededIds, evictedAssets, evictedBundles, skipped };
         });
 
         for (const asset of result.evictedAssets) {
             cleanupUnreferencedAsset(committed, asset);
+        }
+        for (const b of result.evictedBundles) {
+            cleanupUnreferencedBundle(committed, b);
         }
 
         const resources: ClientNativeResource[] = [];
@@ -3205,7 +3615,7 @@ export const nativeResourceHubStore = {
                     skipped.push({ id, name: rec.name, reason: 'archived' });
                     continue;
                 }
-                if (input.mode === 'read_download' && !rec.hosted) {
+                if (input.mode === 'read_download' && !rec.hosted && rec.kind !== 'hosted_bundle') {
                     skipped.push({ id, name: rec.name, reason: 'not_hosted' });
                     continue;
                 }

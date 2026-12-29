@@ -1,7 +1,19 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AccessError } from '../access/policy';
+import {
+    buildZipDownloadDisposition,
+    MAX_NATIVE_BUNDLE_ZIP_BYTES,
+    NativeBundleError,
+    readNativeBundleZip,
+    saveNativeBundleZip,
+} from './nativeBundleAssets';
+import {
+    checkInternalAppTargetAuthorization,
+    validateInternalAppUpstreamUrl,
+    type IsolatedAppsController,
+} from './isolatedAppsOrigin';
 import {
     buildHtmlDownloadDisposition,
     extractReadableTextFromHtml,
@@ -14,6 +26,7 @@ import {
 } from './nativeHtmlAssets';
 import {
     NATIVE_ID_RE,
+    NativeResourceKindSchema,
     nativeResourceHubStore,
     ResourcePermissionsSchema,
     type ClientNativeResource,
@@ -24,11 +37,115 @@ import type { ResourceHubActor } from './routes';
 import { briefingStore } from '../briefings/store';
 
 const MAX_UPLOAD_BODY_LIMIT = 15 * 1024 * 1024;
+const MAX_BUNDLE_UPLOAD_BODY_LIMIT = MAX_NATIVE_BUNDLE_ZIP_BYTES + 2 * 1024 * 1024;
+const PENDING_BUNDLE_TTL_MS = 15 * 60_000;
+const PENDING_BUNDLE_MAX_ENTRIES = 128;
+const PENDING_BUNDLE_MAX_PER_ACCOUNT = 8;
 const ACCESS_ENUM = z.enum(['', '是', '否']);
 const SAFE_HTML_FILENAME_RE = /^[^\\/\x00-\x1f]{1,150}\.html?$/i;
 
+export interface PendingBundleUpload {
+    token: string;
+    accountId: string;
+    bundleId: string;
+    sha256: string;
+    size: number;
+    entryFile: string;
+    fileCount: number;
+    filename: string;
+    expiresAt: number;
+}
+
+export interface PendingBundleUploadStore {
+    register: (
+        accountId: string,
+        saved: { bundleId: string; sha256: string; size: number; entryFile: string; fileCount: number; filename: string },
+        nowMs: number,
+    ) => PendingBundleUpload;
+    consume: (token: string, accountId: string, nowMs: number) => PendingBundleUpload | null;
+    cleanupIfUnreferenced: (bundleId: string) => void;
+}
+
+export function createPendingBundleUploadStore(
+    cleanupBundle: (bundleId: string) => void,
+): PendingBundleUploadStore {
+    const entries = new Map<string, PendingBundleUpload>();
+    const hasPendingRef = (bundleId: string): boolean => {
+        for (const item of entries.values()) {
+            if (item.bundleId === bundleId) return true;
+        }
+        return false;
+    };
+    const cleanupIfUnreferenced = (bundleId: string): void => {
+        if (!hasPendingRef(bundleId)) {
+            cleanupBundle(bundleId);
+        }
+    };
+    const evictExpired = (nowMs: number, protectedBundleId?: string) => {
+        const evictedBundleIds = new Set<string>();
+        for (const [k, item] of entries) {
+            if (item.expiresAt <= nowMs) {
+                entries.delete(k);
+                evictedBundleIds.add(item.bundleId);
+            }
+        }
+        for (const bid of evictedBundleIds) {
+            if (bid !== protectedBundleId) {
+                cleanupIfUnreferenced(bid);
+            }
+        }
+    };
+    return {
+        register(accountId, saved, nowMs) {
+            evictExpired(nowMs, saved.bundleId);
+            const mine = [...entries.values()].filter((e) => e.accountId === accountId);
+            while (mine.length >= PENDING_BUNDLE_MAX_PER_ACCOUNT) {
+                const oldest = mine.shift();
+                if (!oldest) break;
+                entries.delete(oldest.token);
+                if (oldest.bundleId !== saved.bundleId) {
+                    cleanupIfUnreferenced(oldest.bundleId);
+                }
+            }
+            while (entries.size >= PENDING_BUNDLE_MAX_ENTRIES) {
+                const oldestKey = entries.keys().next().value;
+                if (oldestKey === undefined) break;
+                const old = entries.get(oldestKey);
+                entries.delete(oldestKey);
+                if (old && old.bundleId !== saved.bundleId) {
+                    cleanupIfUnreferenced(old.bundleId);
+                }
+            }
+            const token = `bnd_${randomBytes(20).toString('hex')}`;
+            const record: PendingBundleUpload = {
+                token,
+                accountId,
+                bundleId: saved.bundleId,
+                sha256: saved.sha256,
+                size: saved.size,
+                entryFile: saved.entryFile,
+                fileCount: saved.fileCount,
+                filename: saved.filename,
+                expiresAt: nowMs + PENDING_BUNDLE_TTL_MS,
+            };
+            entries.set(token, record);
+            return record;
+        },
+        consume(token, accountId, nowMs) {
+            evictExpired(nowMs);
+            const found = entries.get(token);
+            if (!found || found.accountId !== accountId || found.expiresAt <= nowMs) {
+                return null;
+            }
+            entries.delete(token);
+            return found;
+        },
+        cleanupIfUnreferenced,
+    };
+}
+
 const CreateNativeResourceBodySchema = z.object({
-    kind: z.enum(['hosted_html', 'link']),
+    kind: NativeResourceKindSchema,
     name: z.string().trim().min(1).max(120),
     project: z.string().trim().min(1).max(60),
     type: z.string().trim().min(1).max(60),
@@ -40,8 +157,10 @@ const CreateNativeResourceBodySchema = z.object({
     ownerName: z.string().trim().max(80).optional(),
     audiences: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
     url: z.string().trim().max(2048).optional(),
+    repoUrl: z.string().trim().max(2048).optional(),
     filename: z.string().trim().max(155).optional(),
     htmlBase64: z.string().min(4).max(14 * 1024 * 1024).optional(),
+    bundleToken: z.string().trim().min(8).max(120).optional(),
     entryAnchor: z.string().trim().max(120).optional(),
     accountRequired: ACCESS_ENUM.optional(),
     lanOnly: ACCESS_ENUM.optional(),
@@ -68,8 +187,10 @@ const PatchNativeResourceBodySchema = z.object({
     ownerName: z.string().trim().max(80).optional(),
     audiences: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
     url: z.string().trim().max(2048).optional(),
+    repoUrl: z.string().trim().max(2048).nullable().optional(),
     filename: z.string().trim().max(155).optional(),
     htmlBase64: z.string().min(4).max(14 * 1024 * 1024).optional(),
+    bundleToken: z.string().trim().min(8).max(120).optional(),
     entryAnchor: z.string().trim().max(120).nullable().optional(),
     accountRequired: ACCESS_ENUM.optional(),
     lanOnly: ACCESS_ENUM.optional(),
@@ -80,6 +201,12 @@ const PatchNativeResourceBodySchema = z.object({
     pinnedGlobally: z.boolean().optional(),
     versionLabel: z.string().trim().max(32).optional(),
     changeNote: z.string().trim().max(240).nullable().optional(),
+}).strict();
+
+const CreateCommentBodySchema = z.object({
+    body: z.string().trim().min(1).max(1000),
+    mentionAccountIds: z.array(z.string().trim().min(1).max(191)).max(20).optional(),
+    notifyDingtalk: z.boolean().optional().default(true),
 }).strict();
 
 const ExecutiveActionBodySchema = z.object({
@@ -238,6 +365,21 @@ export interface NativeResourceHubSubDeps {
         note?: string;
         via: 'web' | 'dingtalk_card';
     }) => Promise<void> | void;
+    onResourceComment?: (input: {
+        resourceId: string;
+        resourceName: string;
+        commentId: string;
+        authorAccountId: string;
+        authorDisplayName: string;
+        body: string;
+        mentionAccountIds: string[];
+        recipientAccountIds: string[];
+        notifyDingtalk: boolean;
+    }) => Promise<void> | void;
+    appsController?: IsolatedAppsController;
+    pendingBundles?: PendingBundleUploadStore;
+    allowLoopbackUpstream?: boolean;
+    internalAppAllowedHosts?: string;
     nativeStore?: typeof nativeResourceHubStore;
     now: () => number;
 }
@@ -337,6 +479,12 @@ export function toViewerContext(actor: ResourceHubActor): NativeViewerContext {
 }
 
 function sendNativeError(reply: FastifyReply, err: unknown) {
+    if (err instanceof NativeBundleError) {
+        return reply.code(err.status).send({
+            error: err.code,
+            message: err.message,
+        });
+    }
     if (err instanceof AccessError) {
         return reply.code(err.status).send({
             error: err.code,
@@ -361,20 +509,39 @@ export function registerNativeResourceHubRoutes(
 ): void {
     const store = deps.nativeStore ?? nativeResourceHubStore;
     const now = deps.now;
+    const pendingBundles = deps.pendingBundles ?? createPendingBundleUploadStore((bid) => store.cleanupBundleIfUnreferenced(bid));
+
+    if (!app.hasContentTypeParser('application/octet-stream')) {
+        app.addContentTypeParser(
+            'application/octet-stream',
+            { parseAs: 'buffer' },
+            (_req, body, done) => done(null, body),
+        );
+    }
 
     async function loadMembersSnapshot(): Promise<{
         members: NativeActiveMember[];
         memberNames: Record<string, string>;
         activeMemberIds: Set<string>;
+        verified: boolean;
     }> {
-        const members = deps.listActiveMembers ? await deps.listActiveMembers().catch(() => []) : [];
+        if (!deps.listActiveMembers) {
+            return { members: [], memberNames: {}, activeMemberIds: new Set<string>(), verified: false };
+        }
+        let members: NativeActiveMember[];
+        try {
+            members = await deps.listActiveMembers();
+        } catch (err) {
+            console.error('[nativeResourceHub] listActiveMembers failed:', err);
+            return { members: [], memberNames: {}, activeMemberIds: new Set<string>(), verified: false };
+        }
         const memberNames: Record<string, string> = {};
         const activeMemberIds = new Set<string>();
         for (const m of members) {
             memberNames[m.id] = m.displayName;
             activeMemberIds.add(m.id);
         }
-        return { members, memberNames, activeMemberIds };
+        return { members, memberNames, activeMemberIds, verified: true };
     }
 
     function requireResourceId(req: FastifyRequest, reply: FastifyReply): string | null {
@@ -416,6 +583,9 @@ export function registerNativeResourceHubRoutes(
             return reply.send({
                 canManage: isResourceHubManager(actor),
                 isExecutive: viewer.isExecutive,
+                appsOriginConfigured: Boolean(deps.appsController?.appsOrigin),
+                appsOrigin: deps.appsController?.appsOrigin?.pattern ?? null,
+                maxBundleZipBytes: MAX_NATIVE_BUNDLE_ZIP_BYTES,
                 ...lib,
                 members: members.map((m) => ({
                     id: m.id,
@@ -523,7 +693,7 @@ export function registerNativeResourceHubRoutes(
         }
     });
 
-    // 6. Byte-identical hosted HTML download (Web/Device; enforces canDownload ACL)
+    // 6. Byte-identical hosted HTML or static bundle ZIP download (Web/Device; enforces canDownload ACL)
     app.get('/v1/lmc/resource-hub/resources/:id/download', async (req, reply) => {
         const actor = await deps.authenticateNative(req, reply);
         if (!actor) return;
@@ -531,13 +701,31 @@ export function registerNativeResourceHubRoutes(
         if (!id) return;
         try {
             const found = store.getResourceForViewer(id, toViewerContext(actor));
-            if (!found || !found.record.hosted || !found.record.assetFile) {
-                return reply.code(404).send({ error: 'resource_not_found', message: '报告不存在或暂无阅读权限' });
+            if (!found) {
+                return reply.code(404).send({ error: 'resource_not_found', message: '资源不存在或暂无阅读权限' });
+            }
+            const isHtml = found.record.hosted && Boolean(found.record.assetFile);
+            const isBundle = found.record.kind === 'hosted_bundle' && Boolean(found.record.bundleId);
+            if (!isHtml && !isBundle) {
+                return reply.code(404).send({ error: 'resource_not_found', message: '该资源不支持原文下载' });
             }
             if (!found.client.canDownload) {
-                return reply.code(403).send({ error: 'download_forbidden', message: '该报告当前仅开放阅读，如需下载请联系发布者授权' });
+                return reply.code(403).send({ error: 'download_forbidden', message: '该资源当前仅开放查看，如需下载请联系发布者授权' });
             }
-            const bytes = readNativeHtmlAsset(found.record.assetFile);
+            if (isBundle && found.record.bundleId) {
+                const zipBytes = readNativeBundleZip(found.record.bundleId);
+                if (!zipBytes) {
+                    return reply.code(404).send({ error: 'download_asset_missing', message: '静态项目包文件已丢失，请联系管理员核对' });
+                }
+                reply.header('Content-Type', 'application/zip');
+                reply.header('Content-Disposition', buildZipDownloadDisposition(found.record.filename, found.record.id));
+                reply.header('Content-Security-Policy', 'sandbox');
+                reply.header('X-Content-Type-Options', 'nosniff');
+                reply.header('Referrer-Policy', 'no-referrer');
+                reply.header('Cache-Control', 'private, no-store');
+                return reply.send(zipBytes);
+            }
+            const bytes = readNativeHtmlAsset(found.record.assetFile!);
             if (!bytes) {
                 return reply.code(404).send({ error: 'download_asset_missing', message: '托管报告文件已丢失，请联系管理员核对' });
             }
@@ -548,6 +736,95 @@ export function registerNativeResourceHubRoutes(
             reply.header('Referrer-Policy', 'no-referrer');
             reply.header('Cache-Control', 'private, no-store');
             return reply.send(bytes);
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    // 6b. Binary ZIP upload for static project bundles (returns single-use, account-bound bundleToken)
+    app.post('/v1/lmc/resource-hub/bundles/upload', { bodyLimit: MAX_BUNDLE_UPLOAD_BODY_LIMIT }, async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply, { allowSessionToken: true });
+        if (!actor) return;
+        if (actor.isQuickAsk) {
+            return reply.code(403).send({ error: 'quick_ask_readonly', message: '决策台快问会话为只读模式，不可上传项目包' });
+        }
+        if (actor.tokenKind === 'session') {
+            const q = (req.query ?? {}) as { sessionId?: string };
+            const reqSessionId = typeof q.sessionId === 'string' ? q.sessionId.trim() : '';
+            if (!actor.sessionId || !reqSessionId || reqSessionId !== actor.sessionId) {
+                return reply.code(403).send({ error: 'session_mismatch', message: '会话令牌只能代表当前绑定会话上传项目包' });
+            }
+        }
+        const zipBytes = Buffer.isBuffer(req.body) ? req.body : null;
+        if (!zipBytes || zipBytes.length === 0) {
+            return reply.code(400).send({ error: 'missing_bundle_zip', message: '请以二进制流上传 .zip 静态项目包' });
+        }
+        const rawFilenameHeader = typeof req.headers['x-filename'] === 'string' ? req.headers['x-filename'].trim() : '';
+        const decodedHeader = (() => {
+            if (!rawFilenameHeader) return 'project-bundle.zip';
+            try { return decodeURIComponent(rawFilenameHeader); } catch { return rawFilenameHeader; }
+        })();
+        const cleanFilename = decodedHeader
+            .replace(/[\r\n\x00-\x1f\x7f\\/]+/g, '_')
+            .trim()
+            .slice(0, 150) || 'project-bundle.zip';
+        const finalFilename = /\.zip$/i.test(cleanFilename) ? cleanFilename : `${cleanFilename}.zip`;
+        try {
+            const uploaded = await deps.withUploadSlot(actor.id, async () => {
+                const saved = saveNativeBundleZip(zipBytes);
+                return pendingBundles.register(
+                    actor.id,
+                    {
+                        bundleId: saved.bundleId,
+                        sha256: saved.sha256,
+                        size: saved.size,
+                        entryFile: saved.entryFile,
+                        fileCount: saved.fileCount,
+                        filename: finalFilename,
+                    },
+                    now(),
+                );
+            });
+            return reply.code(201).send({
+                bundleToken: uploaded.token,
+                sha256: uploaded.sha256,
+                size: uploaded.size,
+                entryFile: uploaded.entryFile,
+                fileCount: uploaded.fileCount,
+                filename: uploaded.filename,
+                expiresAt: uploaded.expiresAt,
+            });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    // 6c. Issue single-use isolated-origin launch ticket for `hosted_bundle` or `internal_app`
+    app.post('/v1/lmc/resource-hub/resources/:id/app-ticket', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const id = requireResourceId(req, reply);
+        if (!id) return;
+        if (!deps.appsController?.appsOrigin) {
+            return reply.code(503).send({ error: 'apps_origin_not_configured', message: '当前站点尚未配置独立应用托管域名（LMC_RESOURCE_APPS_ORIGIN）' });
+        }
+        try {
+            const found = store.getResourceForViewer(id, toViewerContext(actor));
+            if (!found) {
+                return reply.code(404).send({ error: 'resource_not_found', message: '找不到该应用或暂无访问权限' });
+            }
+            if (found.record.archived && !found.client.canEdit) {
+                return reply.code(404).send({ error: 'resource_archived', message: '该应用已归档' });
+            }
+            if (found.record.kind !== 'hosted_bundle' && found.record.kind !== 'internal_app') {
+                return reply.code(400).send({ error: 'not_an_app', message: '该资源不是独立托管项目或内网应用' });
+            }
+            const issued = deps.appsController.issueLaunchTicket(actor.id, id);
+            if (!issued) {
+                return reply.code(503).send({ error: 'apps_origin_not_configured', message: '独立应用域名不可用' });
+            }
+            reply.header('Cache-Control', 'no-store');
+            return reply.send(issued);
         } catch (err) {
             return sendNativeError(reply, err);
         }
@@ -579,7 +856,7 @@ export function registerNativeResourceHubRoutes(
                 let truncated = false;
                 if (found.record.hosted) {
                     const revAsset = store.getResourceRevisionAssetForViewer(id, requestedRev, viewer);
-                    if (!revAsset) {
+                    if (!revAsset || !revAsset.assetFile) {
                         return reply.code(404).send({ error: 'revision_asset_missing', message: '该历史版本的 HTML 正文未归档，无法解读正文' });
                     }
                     const bytes = readNativeHtmlAsset(revAsset.assetFile);
@@ -680,7 +957,7 @@ export function registerNativeResourceHubRoutes(
         }
         try {
             const found = store.getResourceRevisionAssetForViewer(id, rev, toViewerContext(actor));
-            if (!found) {
+            if (!found || !found.assetFile) {
                 return reply.code(404).send({ error: 'revision_preview_not_found', message: '找不到该历史版本正文或暂无查看权限' });
             }
             const bytes = readNativeHtmlAsset(found.assetFile);
@@ -715,13 +992,28 @@ export function registerNativeResourceHubRoutes(
                 return reply.code(404).send({ error: 'revision_not_found', message: '找不到该历史版本或暂无阅读权限' });
             }
             if (!found.canDownload) {
-                return reply.code(403).send({ error: 'download_forbidden', message: '该报告当前仅开放阅读，如需下载请联系发布者授权' });
+                return reply.code(403).send({ error: 'download_forbidden', message: '该资源当前仅开放查看，如需下载请联系发布者授权' });
             }
-            const bytes = readNativeHtmlAsset(found.assetFile);
+            const verTag = (found.revision.versionLabel || (found.revision.versionNumber ? `V${found.revision.versionNumber}` : rev.slice(0, 8))).replace(/[^A-Za-z0-9._-]/g, '_');
+            if (found.bundleId) {
+                const zipBytes = readNativeBundleZip(found.bundleId);
+                if (!zipBytes) {
+                    return reply.code(404).send({ error: 'download_asset_missing', message: '该历史版本的项目包文件已丢失' });
+                }
+                const rawName = found.filename || `${found.record.id}.zip`;
+                const taggedName = /\.zip$/i.test(rawName) ? rawName.replace(/(\.zip)$/i, `-${verTag}$1`) : `${rawName}-${verTag}.zip`;
+                reply.header('Content-Type', 'application/zip');
+                reply.header('Content-Disposition', buildZipDownloadDisposition(taggedName, `${found.record.id}-${verTag}`));
+                reply.header('Content-Security-Policy', 'sandbox');
+                reply.header('X-Content-Type-Options', 'nosniff');
+                reply.header('Referrer-Policy', 'no-referrer');
+                reply.header('Cache-Control', 'private, no-store');
+                return reply.send(zipBytes);
+            }
+            const bytes = found.assetFile ? readNativeHtmlAsset(found.assetFile) : null;
             if (!bytes) {
                 return reply.code(404).send({ error: 'download_asset_missing', message: '该历史版本的 HTML 正文文件已丢失' });
             }
-            const verTag = (found.revision.versionLabel || (found.revision.versionNumber ? `V${found.revision.versionNumber}` : rev.slice(0, 8))).replace(/[^A-Za-z0-9._-]/g, '_');
             const rawName = found.filename || `${found.record.id}.html`;
             const taggedName = rawName.replace(/(\.html?)$/i, `-${verTag}$1`);
             reply.header('Content-Type', 'application/octet-stream');
@@ -758,6 +1050,22 @@ export function registerNativeResourceHubRoutes(
                 const existing = store.findRawResourceById(id);
                 wasPendingBefore = (existing?.reviewStatus ?? 'approved') === 'pending';
                 prevEditRevisionBefore = existing?.editRevision ?? null;
+                if (existing?.kind === 'internal_app') {
+                    const targetRev = (existing.revisions ?? []).find((r) => r.revision === rev);
+                    if (targetRev?.url) {
+                        const check = validateInternalAppUpstreamUrl(targetRev.url, { allowLoopback: deps.allowLoopbackUpstream });
+                        if (!check.ok) {
+                            throw new AccessError(400, check.code, check.message);
+                        }
+                        const authz = checkInternalAppTargetAuthorization(check.url, check.port, {
+                            isAdmin: isResourceHubManager(actor),
+                            allowedHostsRaw: deps.internalAppAllowedHosts,
+                        });
+                        if (!authz.ok) {
+                            throw new AccessError(authz.status, authz.code, authz.message);
+                        }
+                    }
+                }
                 return store.restoreResourceRevision(
                     id,
                     rev,
@@ -808,15 +1116,46 @@ export function registerNativeResourceHubRoutes(
                     return reply.code(400).send({ error: 'invalid_url', message: '请填写有效的 HTTP(S) 链接（编码后不超过 2048 字符）' });
                 }
                 cleanUrl = normalized;
+            } else if (input.kind === 'internal_app') {
+                const check = validateInternalAppUpstreamUrl(input.url, { allowLoopback: deps.allowLoopbackUpstream });
+                if (!check.ok) {
+                    return reply.code(400).send({ error: check.code, message: check.message });
+                }
+                const authz = checkInternalAppTargetAuthorization(check.url, check.port, {
+                    isAdmin: isResourceHubManager(actor),
+                    allowedHostsRaw: deps.internalAppAllowedHosts,
+                });
+                if (!authz.ok) {
+                    return reply.code(authz.status).send({ error: authz.code, message: authz.message });
+                }
+                cleanUrl = check.url.href;
             }
-            // Load active members BEFORE saving the HTML file so there is zero await between
-            // saveNativeHtmlAsset and store.createResource (preventing concurrent DELETE races).
+            let cleanRepoUrl: string | undefined;
+            if (input.repoUrl?.trim()) {
+                const normalizedRepo = normalizeSafeHttpUrl(input.repoUrl);
+                if (!normalizedRepo) {
+                    return reply.code(400).send({ error: 'invalid_repo_url', message: '代码仓库地址必须为有效的 HTTP(S) 链接' });
+                }
+                cleanRepoUrl = normalizedRepo;
+            }
+            if (input.kind === 'hosted_bundle' && !input.bundleToken) {
+                return reply.code(400).send({ error: 'missing_bundle_token', message: '请先上传静态项目包（.zip）再发布' });
+            }
+            // Load active members BEFORE saving/consuming assets so there is zero await between
+            // asset storage and store.createResource (preventing concurrent DELETE races).
             const { members, memberNames, activeMemberIds } = await loadMembersSnapshot();
             const created: ClientNativeResource = await deps.withUploadSlot(actor.id, async () => {
                 let savedAsset: { assetFile: string; sha256: string; size: number; filename: string } | undefined;
                 if (decodedHtml) {
                     const saved = saveNativeHtmlAsset(decodedHtml.bytes);
                     savedAsset = { ...saved, filename: decodedHtml.filename };
+                }
+                let consumedBundle: PendingBundleUpload | null = null;
+                if (input.kind === 'hosted_bundle' && input.bundleToken) {
+                    consumedBundle = pendingBundles.consume(input.bundleToken, actor.id, now());
+                    if (!consumedBundle) {
+                        throw new AccessError(400, 'invalid_bundle_token', '项目包上传凭证已过期或无效，请重新上传 ZIP 包');
+                    }
                 }
                 try {
                     return store.createResource(
@@ -833,10 +1172,14 @@ export function registerNativeResourceHubRoutes(
                             ownerName: input.ownerName,
                             audiences: input.audiences,
                             url: cleanUrl,
+                            repoUrl: cleanRepoUrl,
                             assetFile: savedAsset?.assetFile,
-                            filename: savedAsset?.filename,
-                            sha256: savedAsset?.sha256,
-                            size: savedAsset?.size,
+                            bundleId: consumedBundle?.bundleId,
+                            bundleEntry: consumedBundle?.entryFile,
+                            bundleFileCount: consumedBundle?.fileCount,
+                            filename: savedAsset?.filename ?? consumedBundle?.filename,
+                            sha256: savedAsset?.sha256 ?? consumedBundle?.sha256,
+                            size: savedAsset?.size ?? consumedBundle?.size,
                             entryAnchor: input.entryAnchor,
                             accountRequired: input.accountRequired,
                             lanOnly: input.lanOnly,
@@ -859,6 +1202,9 @@ export function registerNativeResourceHubRoutes(
                 } catch (createErr) {
                     if (savedAsset?.assetFile) {
                         store.cleanupAssetIfUnreferenced(savedAsset.assetFile);
+                    }
+                    if (consumedBundle?.bundleId) {
+                        pendingBundles.cleanupIfUnreferenced(consumedBundle.bundleId);
                     }
                     throw createErr;
                 }
@@ -925,13 +1271,25 @@ export function registerNativeResourceHubRoutes(
                 }
                 cleanUrl = normalized;
             }
+            let cleanRepoUrl: string | null | undefined;
+            if (input.repoUrl !== undefined) {
+                if (input.repoUrl === null || !input.repoUrl.trim()) {
+                    cleanRepoUrl = null;
+                } else {
+                    const normalizedRepo = normalizeSafeHttpUrl(input.repoUrl);
+                    if (!normalizedRepo) {
+                        return reply.code(400).send({ error: 'invalid_repo_url', message: '代码仓库地址必须为有效的 HTTP(S) 链接' });
+                    }
+                    cleanRepoUrl = normalizedRepo;
+                }
+            }
             const decodedHtml = input.htmlBase64 !== undefined
                 ? decodeAndValidateNativeHtml(input.filename, input.htmlBase64)
                 : null;
             let wasPendingBefore = false;
             let prevEditRevisionBefore: string | null = null;
             const res = await deps.withResourceLock(`native:${id}`, async () => {
-                // Load active members BEFORE saving the HTML file so save + store.updateResource run
+                // Load active members BEFORE saving/consuming assets so storage + store.updateResource run
                 // synchronously with zero await in between (preventing concurrent DELETE races).
                 const { memberNames, activeMemberIds } = await loadMembersSnapshot();
                 return deps.withUploadSlot(actor.id, async () => {
@@ -940,16 +1298,40 @@ export function registerNativeResourceHubRoutes(
                     prevEditRevisionBefore = existing?.editRevision ?? null;
                     if (existing) {
                         if (decodedHtml && !existing.hosted) {
-                            throw new AccessError(400, 'kind_mismatch', '外部链接资源不支持上传 HTML 正文');
+                            throw new AccessError(400, 'kind_mismatch', '非托管 HTML 资源不支持上传 HTML 正文');
                         }
-                        if (cleanUrl !== undefined && existing.hosted) {
-                            throw new AccessError(400, 'kind_mismatch', '托管 HTML 资源不可修改为外部链接');
+                        if (input.bundleToken && existing.kind !== 'hosted_bundle') {
+                            throw new AccessError(400, 'kind_mismatch', '仅静态项目包支持替换 ZIP 项目包');
+                        }
+                        if (cleanUrl !== undefined && (existing.hosted || existing.kind === 'hosted_bundle')) {
+                            throw new AccessError(400, 'kind_mismatch', '托管资源不可修改为外部链接');
+                        }
+                        if (cleanUrl !== undefined && existing.kind === 'internal_app') {
+                            const check = validateInternalAppUpstreamUrl(cleanUrl, { allowLoopback: deps.allowLoopbackUpstream });
+                            if (!check.ok) {
+                                throw new AccessError(400, check.code, check.message);
+                            }
+                            const authz = checkInternalAppTargetAuthorization(check.url, check.port, {
+                                isAdmin: isResourceHubManager(actor),
+                                allowedHostsRaw: deps.internalAppAllowedHosts,
+                            });
+                            if (!authz.ok) {
+                                throw new AccessError(authz.status, authz.code, authz.message);
+                            }
+                            cleanUrl = check.url.href;
                         }
                     }
                     let savedAsset: { assetFile: string; sha256: string; size: number; filename: string } | undefined;
                     if (decodedHtml) {
                         const saved = saveNativeHtmlAsset(decodedHtml.bytes);
                         savedAsset = { ...saved, filename: decodedHtml.filename };
+                    }
+                    let consumedBundle: PendingBundleUpload | null = null;
+                    if (input.bundleToken) {
+                        consumedBundle = pendingBundles.consume(input.bundleToken, actor.id, now());
+                        if (!consumedBundle) {
+                            throw new AccessError(400, 'invalid_bundle_token', '项目包上传凭证已过期或无效，请重新上传 ZIP 包');
+                        }
                     }
                     try {
                         return store.updateResource(
@@ -968,10 +1350,14 @@ export function registerNativeResourceHubRoutes(
                                 ownerName: input.ownerName,
                                 audiences: input.audiences,
                                 url: cleanUrl,
+                                repoUrl: cleanRepoUrl,
                                 assetFile: savedAsset?.assetFile,
-                                filename: savedAsset?.filename,
-                                sha256: savedAsset?.sha256,
-                                size: savedAsset?.size,
+                                bundleId: consumedBundle?.bundleId,
+                                bundleEntry: consumedBundle?.entryFile,
+                                bundleFileCount: consumedBundle?.fileCount,
+                                filename: savedAsset?.filename ?? consumedBundle?.filename,
+                                sha256: savedAsset?.sha256 ?? consumedBundle?.sha256,
+                                size: savedAsset?.size ?? consumedBundle?.size,
                                 entryAnchor: input.entryAnchor,
                                 accountRequired: input.accountRequired,
                                 lanOnly: input.lanOnly,
@@ -993,6 +1379,9 @@ export function registerNativeResourceHubRoutes(
                     } catch (updateErr) {
                         if (savedAsset?.assetFile) {
                             store.cleanupAssetIfUnreferenced(savedAsset.assetFile);
+                        }
+                        if (consumedBundle?.bundleId) {
+                            pendingBundles.cleanupIfUnreferenced(consumedBundle.bundleId);
                         }
                         throw updateErr;
                     }
@@ -1720,6 +2109,88 @@ export function registerNativeResourceHubRoutes(
             const deleted = store.deleteDefaultPolicy(id);
             if (!deleted) return reply.code(404).send({ error: 'policy_not_found', message: '找不到该默认权限规则' });
             return reply.send({ ok: true, defaultPolicies: store.listDefaultPolicies() });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    // 16. Resource Comments with ACL-filtered @mentions (Yulor Inbox + DingTalk DM)
+    app.get('/v1/lmc/resource-hub/resources/:id/comments', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const id = requireResourceId(req, reply);
+        if (!id) return;
+        reply.header('Cache-Control', 'no-store');
+        try {
+            const { memberNames } = await loadMembersSnapshot();
+            const comments = store.listCommentsForViewer(id, toViewerContext(actor), { memberNames });
+            return reply.send({ comments });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    app.post('/v1/lmc/resource-hub/resources/:id/comments', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const id = requireResourceId(req, reply);
+        if (!id) return;
+        const parsed = CreateCommentBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+            return reply.code(400).send({ error: 'invalid_comment', message: '评论内容不能为空且不超过 1000 字' });
+        }
+        try {
+            const { members, memberNames, verified } = await loadMembersSnapshot();
+            const candidates = members.map((m) => ({
+                id: m.id,
+                role: (m.role === 'admin' ? 'admin' : m.role === 'executive' ? 'executive' : m.role === 'co_admin' ? 'co_admin' : 'member') as 'admin' | 'executive' | 'co_admin' | 'member',
+                isExecutive: m.role === 'admin' || m.role === 'executive' || m.executiveBriefing === true,
+                isResourceHubAdmin: m.role === 'admin' || m.resourceHubAdmin === true,
+            }));
+            const outcome = store.addComment(
+                id,
+                {
+                    body: parsed.data.body,
+                    mentionAccountIds: parsed.data.mentionAccountIds,
+                },
+                { ...toViewerContext(actor), displayName: actor.displayName },
+                now(),
+                { memberNames, candidates, candidatesVerified: verified },
+            );
+            if (deps.onResourceComment && outcome.notifiableAccountIds.length > 0) {
+                void Promise.resolve(deps.onResourceComment({
+                    resourceId: id,
+                    resourceName: outcome.resourceName,
+                    commentId: outcome.comment.id,
+                    authorAccountId: actor.id,
+                    authorDisplayName: actor.displayName,
+                    body: outcome.comment.body,
+                    mentionAccountIds: outcome.comment.mentions.map((m) => m.id),
+                    recipientAccountIds: outcome.notifiableAccountIds,
+                    notifyDingtalk: parsed.data.notifyDingtalk,
+                })).catch(() => {});
+            }
+            return reply.code(201).send({ comment: outcome.comment });
+        } catch (err) {
+            return sendNativeError(reply, err);
+        }
+    });
+
+    app.delete('/v1/lmc/resource-hub/resources/:id/comments/:commentId', async (req, reply) => {
+        const actor = await deps.authenticateNative(req, reply);
+        if (!actor) return;
+        const id = requireResourceId(req, reply);
+        if (!id) return;
+        const commentId = String((req.params as { commentId?: string })?.commentId ?? '').trim();
+        if (!NATIVE_ID_RE.test(commentId)) {
+            return reply.code(400).send({ error: 'invalid_comment_id', message: '评论编号格式无效' });
+        }
+        try {
+            const deleted = store.deleteComment(id, commentId, toViewerContext(actor));
+            if (!deleted) {
+                return reply.code(404).send({ error: 'comment_not_found', message: '找不到该评论' });
+            }
+            return reply.send({ ok: true, id: commentId });
         } catch (err) {
             return sendNativeError(reply, err);
         }

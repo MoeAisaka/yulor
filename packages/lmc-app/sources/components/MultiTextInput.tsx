@@ -11,6 +11,7 @@ export interface KeyPressEvent {
     shiftKey: boolean;
     ctrlKey?: boolean;
     metaKey?: boolean;
+    altKey?: boolean;
     repeat?: boolean;
 }
 
@@ -65,6 +66,10 @@ interface MultiTextInputProps {
     /** Takes the prediction; the chip after the ghost text calls it. */
     onAcceptPrediction?: () => void;
     predictionLabel?: string;
+    /** Desktop key badge shown when the composer is empty (e.g. `↵ 回车` / `↵ Enter`). */
+    predictionKeyLabel?: string;
+    /** Desktop key badge shown when continuing a partial typed prefix (e.g. `→`). */
+    predictionContinueKeyLabel?: string;
     /** On touch/mobile layouts, pressing Space on an empty field accepts the prediction. */
     acceptOnEmptySpace?: boolean;
 }

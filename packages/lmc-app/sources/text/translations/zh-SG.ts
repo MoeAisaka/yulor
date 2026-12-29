@@ -672,8 +672,8 @@ export const zhSG: TranslationStructure = {
         enterToSendEnabled: "按 Enter 发送（Shift+Enter 换行）",
         enterToSendDisabled: "Enter 键换行",
         inputPrediction: "输入框内容预测",
-        inputPredictionEnabled: "回复结束后在输入框里提示下一句，按 Tab 填入，按 Esc 忽略",
-        inputPredictionEnabledLlm: "回复结束后提示下一句（Tab 填入、Esc 忽略）；本地规则未命中时会把最近几轮消息发送给服务端配置的快速模型生成建议",
+        inputPredictionEnabled: "回复结束后在输入框里提示下一句，输入框为空时按回车直接发送，按 Esc 忽略",
+        inputPredictionEnabledLlm: "回复结束后提示下一句（空框按回车发送、Esc 忽略）；本地规则未命中时会把最近几轮消息发送给服务端配置的快速模型生成建议",
         inputPredictionDisabled: "输入框保持空白，不做提示",
         commandPalette: "命令面板",
         commandPaletteEnabled: "按 ⌘K 打开",
@@ -929,6 +929,7 @@ export const zhSG: TranslationStructure = {
     agentInput: {
         usePrediction: "填入建议",
         usePredictionSpace: "按空格键接受",
+        predictionKeyEnter: "↵ 回车",
         permissionMode: {
             title: "权限模式",
             auto: "自行判断，不确定时询问",

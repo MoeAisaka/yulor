@@ -371,8 +371,8 @@ export const en: TranslationStructure = {
         enterToSendEnabled: 'Press Enter to send messages',
         enterToSendDisabled: 'Press ⌘+Enter to send messages',
         inputPrediction: "Input suggestions",
-        inputPredictionEnabled: "Suggests your next message in the box after a reply. Press Tab to use it, Esc to hide it",
-        inputPredictionEnabledLlm: "Suggests your next message after a reply (Tab to use, Esc to hide). Unmatched turns send recent messages to this server's configured fast model",
+        inputPredictionEnabled: "Suggests your next message in the box after a reply. Press Enter when empty to send it, Esc to hide it",
+        inputPredictionEnabledLlm: "Suggests your next message after a reply (Enter when empty to send, Esc to hide). Unmatched turns send recent messages to this server's configured fast model",
         inputPredictionDisabled: "The input box stays empty until you type",
         commandPalette: 'Command Palette',
         commandPaletteEnabled: 'Press ⌘K to open',
@@ -622,6 +622,7 @@ export const en: TranslationStructure = {
     agentInput: {
         usePrediction: "Use this suggestion",
         usePredictionSpace: "Space to accept",
+        predictionKeyEnter: "↵ Enter",
         permissionMode: {
             title: 'PERMISSION MODE',
             auto: 'asks when unsure',
