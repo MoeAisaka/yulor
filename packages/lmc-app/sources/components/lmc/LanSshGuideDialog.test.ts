@@ -853,6 +853,27 @@ describe('LanSshGuideDialog bound PC card', () => {
             await act(async () => tree.unmount());
         });
 
+        it('shows specific SSH failure diagnosis directly without stacking contradictory offline boilerplate', async () => {
+            const device = companionDevice({ version: '1.10.0', lastHealthStatus: 'offline' });
+            mocks.checkMachineLanCompanionStatus.mockResolvedValue({ ok: true, online: false });
+            mocks.testAndSaveMachineLanSsh.mockResolvedValue({
+                ok: false,
+                error: '目标电脑主动关闭了 SSH 连接（Connection closed）：22 端口可达，但握手或认证被中断。',
+                detail: 'Connection closed by 192.168.0.12 port 22',
+            });
+            const tree = await mountWith(device);
+
+            await press(tree, 'lan-ssh-check-companion-my-pc');
+            const banner = one(tree, 'lan-ssh-device-feedback-my-pc');
+            const text = collectText(banner);
+            expect(banner.props.tone).toBe('danger');
+            expect(text).toContain('目标电脑主动关闭了 SSH 连接（Connection closed）');
+            expect(text).toContain('Connection closed by 192.168.0.12 port 22');
+            expect(text).not.toContain('请确认电脑已开机并与宿主机处于同一网络');
+
+            await act(async () => tree.unmount());
+        });
+
         it('keeps every check outcome free of CJK text in English', async () => {
             mocks.zh = false;
             const device = companionDevice({ version: '1.6.0', lastHealthStatus: 'offline' });
@@ -862,6 +883,8 @@ describe('LanSshGuideDialog bound PC card', () => {
                 [{ ok: false, online: false, paused: true }, null],
                 [{ ok: false, online: false }, { ok: true, latencyMs: 9 }],
                 [{ ok: false, online: false }, { ok: false, error: 'No route to host' }],
+                [{ ok: false, online: false }, { ok: false, errorCode: 'connection_closed', error: '目标电脑主动关闭了 SSH 连接（Connection closed）', detail: 'Connection closed by 192.168.0.12 port 22' }],
+                [{ ok: false, online: false }, { ok: false, error: '目标电脑主动关闭了 SSH 连接（Connection closed）', detail: 'Connection closed by 192.168.0.12 port 22' }],
             ];
             for (const [companion, ssh] of outcomes) {
                 mocks.checkMachineLanCompanionStatus.mockResolvedValue(companion);
@@ -876,6 +899,73 @@ describe('LanSshGuideDialog bound PC card', () => {
             expect(collectText(tree.toJSON())).not.toContain('Re-test');
 
             await act(async () => tree.unmount());
+
+            // Also verify SSH-only PC check translates Chinese CLI error cleanly into English with zero CJK
+            const sshOnly = {
+                alias: 'my-pc',
+                host: '192.168.0.12',
+                port: 22,
+                username: 'Administrator',
+                os: 'windows' as const,
+            };
+            mocks.testAndSaveMachineLanSsh.mockResolvedValue({
+                ok: false,
+                errorCode: 'connection_closed',
+                error: '目标电脑主动关闭了 SSH 连接（Connection closed）',
+                detail: 'Connection closed by 192.168.0.12 port 22',
+            });
+            const sshOnlyTree = await mountWith(sshOnly);
+            await press(sshOnlyTree, 'lan-ssh-check-companion-my-pc');
+            const sshOnlyText = collectText(one(sshOnlyTree, 'lan-ssh-device-feedback-my-pc'));
+            expect(sshOnlyText).toContain('closed by the target PC');
+            expect(sshOnlyText).toContain('Connection closed by 192.168.0.12 port 22');
+            expect(sshOnlyText).not.toMatch(/[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/);
+            await act(async () => sshOnlyTree.unmount());
+
+            // Also verify batch save catch branch translates rejected Chinese RPC timeout cleanly into English with zero CJK
+            mocks.createLanSshSetupTicket.mockResolvedValue({
+                token: 'test-token-123456789012345678901234',
+                expiresAt: Date.now() + 15 * 60_000,
+                scriptUrl: 'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1',
+                oneLiner: "irm 'https://yulor.example.com/v1/lmc/ssh/setup/test-token-123456789012345678901234.ps1' | iex",
+                cmdOneLiner: 'cmd',
+                localMsiAvailable: false,
+                localMsiSha256: null,
+                localMsiUrl: null,
+            });
+            mocks.fetchLanSshSetupTicketStatus.mockResolvedValue({
+                status: 'reported',
+                report: { username: 'bob', hostname: 'BOB-WIN', ips: ['192.168.0.66'], os: 'windows', reportedAt: Date.now() },
+            });
+            mocks.testAndSaveMachineLanSsh.mockRejectedValue(new Error('宿主机 SSH 测试响应超时，请稍后重试'));
+            vi.useFakeTimers();
+            try {
+                mocks.fetchPortableSshProfile.mockResolvedValue({
+                    profile: { ...sampleProfile, devices: [] },
+                    hosts: samplePortableHosts,
+                });
+                mocks.fetchMachineLanSshStatus.mockResolvedValue({
+                    publicKey: sampleProfile.publicKey,
+                    fingerprint: sampleProfile.fingerprint,
+                    devices: [],
+                });
+                let saveTree: any;
+                await act(async () => {
+                    saveTree = create(React.createElement(LanSshGuideDialog, { onClose: vi.fn(), initialFocus: 'ssh' }));
+                    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+                });
+                await act(async () => {
+                    vi.advanceTimersByTime(2_600);
+                    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+                });
+                await press(saveTree, 'lan-ssh-test-save-button');
+                const saveText = collectText(saveTree.toJSON());
+                expect(saveText).toContain('timed out');
+                expect(saveText).not.toMatch(/[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/);
+                await act(async () => saveTree.unmount());
+            } finally {
+                vi.useRealTimers();
+            }
         });
     });
 

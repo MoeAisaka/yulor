@@ -132,6 +132,70 @@ function downloadFrom(url: string, filename: string) {
 }
 
 let draftSeq = 1;
+function formatSshFailureFeedback(
+    ssh: { error?: string; errorCode?: string; detail?: string },
+    zh: boolean,
+    opts: { fallbackMessage: string; prefixShortError?: boolean },
+): { message: string; detail?: string } {
+    const errorLine = ssh.error?.trim() || undefined;
+    const detailLine = ssh.detail?.trim() || undefined;
+    const cjkRe = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
+    const enByCode: Record<string, string> = {
+        permission_denied: 'SSH authentication failed (Permission denied). Make sure this account public key is in authorized_keys (or C:\\ProgramData\\ssh\\administrators_authorized_keys for Windows admins).',
+        host_key_mismatch: 'SSH host key verification failed. Check the LAN IP or clear the stale known_hosts entry.',
+        dns_failed: 'Could not resolve hostname. Use a LAN IP address (e.g. 192.168.x.x) instead.',
+        connection_refused: 'SSH connection refused. Make sure OpenSSH Server is running and the firewall allows the SSH port.',
+        connection_closed: 'SSH connection was closed by the target PC during handshake or auth. Port 22 is reachable; retry shortly or check the OpenSSH Server service.',
+        timeout_or_unreachable: 'SSH connection timed out or host is unreachable. Make sure both devices share a network and port 22 is open.',
+        ssh_rpc_timeout: 'Host SSH test timed out. Please retry shortly.',
+        unknown: 'SSH connectivity test failed. Check target IP, port, username, and OpenSSH Server status.',
+    };
+    const inferEnFromText = (raw?: string): string | undefined => {
+        if (!raw) return undefined;
+        const low = raw.toLowerCase();
+        if (low.includes('permission denied')) return enByCode.permission_denied;
+        if (low.includes('host key verification failed')) return enByCode.host_key_mismatch;
+        if (low.includes('could not resolve hostname') || low.includes('nodename nor servname')) return enByCode.dns_failed;
+        if (low.includes('connection refused')) return enByCode.connection_refused;
+        if (low.includes('connection closed') || low.includes('connection reset') || low.includes('kex_exchange_identification')) return enByCode.connection_closed;
+        if (raw.includes('响应超时') || low.includes('ssh_rpc_timeout')) return enByCode.ssh_rpc_timeout;
+        if (low.includes('timed out') || low.includes('no route to host') || low.includes('network is unreachable') || raw.includes('超时')) return enByCode.timeout_or_unreachable;
+        return undefined;
+    };
+
+    let message: string;
+    if (zh) {
+        if (!errorLine) {
+            message = opts.fallbackMessage;
+        } else if (opts.prefixShortError) {
+            const hasSpecificZhLead = /^(?:SSH|免密认证|目标电脑|目标主机|无法解析|连接超时)/.test(errorLine);
+            message = hasSpecificZhLead ? errorLine : `SSH 无法连通：${errorLine}`;
+        } else {
+            message = errorLine;
+        }
+    } else {
+        const mappedEn = ssh.errorCode ? enByCode[ssh.errorCode] : undefined;
+        if (mappedEn) {
+            message = mappedEn;
+        } else if (errorLine && !cjkRe.test(errorLine)) {
+            if (opts.prefixShortError) {
+                const hasSpecificEnLead = /^(?:SSH\b|Permission denied|Connection closed|Host key|Could not resolve)/i.test(errorLine);
+                message = hasSpecificEnLead ? errorLine : `SSH unreachable: ${errorLine}`;
+            } else {
+                message = errorLine;
+            }
+        } else {
+            message = inferEnFromText(detailLine)
+                || inferEnFromText(errorLine)
+                || opts.fallbackMessage;
+        }
+    }
+    const safeDetail = detailLine && detailLine !== errorLine && (zh || !cjkRe.test(detailLine))
+        ? detailLine
+        : undefined;
+    return { message, detail: safeDetail };
+}
+
 function makeDraftRow(alias: string, os: LanSshDeviceOs): LanSshDraftRow {
     draftSeq += 1;
     return {
@@ -760,21 +824,39 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                         savedAliases.push(row.alias);
                         lastSuccessLatency = res.latencyMs ?? 0;
                     } else {
+                        const formatted = formatSshFailureFeedback(
+                            {
+                                error: res.error,
+                                errorCode: (res as { errorCode?: string }).errorCode,
+                                detail: res.detail,
+                            },
+                            zh,
+                            { fallbackMessage: t('lmc.lanSsh.testFailed') },
+                        );
                         remainingRows.push({
                             ...row,
                             status: 'error',
-                            feedback: res.error || t('lmc.lanSsh.testFailed'),
-                            detail: res.detail,
+                            feedback: formatted.message,
+                            detail: formatted.detail,
                         });
                     }
                 } catch (err) {
                     if (isUnifiedMemberView) {
                         void refreshPortableProfile();
                     }
+                    const formatted = formatSshFailureFeedback(
+                        {
+                            error: err instanceof Error ? err.message : undefined,
+                            errorCode: typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : undefined,
+                        },
+                        zh,
+                        { fallbackMessage: t('lmc.lanSsh.testFailed') },
+                    );
                     remainingRows.push({
                         ...row,
                         status: 'error',
-                        feedback: err instanceof Error ? err.message : t('lmc.lanSsh.testFailed'),
+                        feedback: formatted.message,
+                        detail: formatted.detail,
                     });
                 }
             }
@@ -845,7 +927,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                     message: savedAliases.length > 0
                         ? (zh
                             ? `已保存 ${savedAliases.length} 台，另有 ${remainingRows.length} 台连通失败${remainingRows.length === 1 && firstErr.feedback ? `：${firstErr.feedback}` : ''}`
-                            : `Saved ${savedAliases.length}; ${remainingRows.length} failed.`)
+                            : `Saved ${savedAliases.length}; ${remainingRows.length} failed${remainingRows.length === 1 && firstErr.feedback ? `: ${firstErr.feedback}` : '.'}`)
                         : (firstErr.feedback || t('lmc.lanSsh.testFailed')),
                     detail: remainingRows.length === 1 ? firstErr.detail : undefined,
                 });
@@ -922,6 +1004,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                 ok: Boolean(res.ok),
                 latencyMs: res.latencyMs ?? 0,
                 error: res.error as string | undefined,
+                errorCode: (res as { errorCode?: string }).errorCode,
                 detail: res.detail as string | undefined,
                 syncedCount: res.syncedHostIds?.length ?? 0,
             };
@@ -933,6 +1016,7 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                 ok: false,
                 latencyMs: 0,
                 error: err instanceof Error ? err.message : undefined,
+                errorCode: undefined,
                 detail: undefined,
                 syncedCount: 0,
             };
@@ -1009,11 +1093,14 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                         message: `${t('lmc.lanSsh.testSuccess', { alias: alias.trim(), latency: String(ssh.latencyMs) })}${syncNote}`,
                     });
                 } else {
+                    const formatted = formatSshFailureFeedback(ssh, zh, {
+                        fallbackMessage: t('lmc.lanSsh.testFailed'),
+                    });
                     setCompanionFeedback({
                         alias,
                         ok: false,
-                        message: ssh.error || t('lmc.lanSsh.testFailed'),
-                        detail: ssh.detail,
+                        message: formatted.message,
+                        detail: formatted.detail,
                     });
                 }
                 return;
@@ -1033,13 +1120,17 @@ export function LanSshGuideDialog({ onClose, initialFocus }: { onClose?: () => v
                     detail: companionError,
                 });
             } else {
+                const formatted = formatSshFailureFeedback(ssh, zh, {
+                    fallbackMessage: zh
+                        ? 'SSH 无法连通，请确认电脑已开机并与宿主机处于同一网络。'
+                        : 'SSH is unreachable. Make sure the PC is on and shares a network with the host.',
+                    prefixShortError: true,
+                });
                 setCompanionFeedback({
                     alias,
                     ok: false,
-                    message: zh
-                        ? 'SSH 无法连通，请确认电脑已开机并与宿主机处于同一网络。'
-                        : 'SSH is unreachable. Make sure the PC is on and shares a network with the host.',
-                    detail: [ssh.error, ssh.detail].filter(Boolean).join('\n') || undefined,
+                    message: formatted.message,
+                    detail: formatted.detail,
                 });
             }
         } finally {

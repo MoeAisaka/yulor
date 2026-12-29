@@ -12,6 +12,7 @@ import {
     sanitizeInteractiveSessionPolicyFields,
     sanitizeSharedMachineForMember,
     sanitizeSharedMachineListForMember,
+    resolveVerifiedHostFromCompanionStatus,
     type SharedMachineListEntry,
 } from './deviceRuns';
 import { memberPolicyStore } from './memberPolicies';
@@ -420,5 +421,126 @@ describe('shared-machine member sanitization (v2.10.56)', () => {
         expect(Object.fromEntries(labelMap.entries())).toEqual(Object.fromEntries(listLabels.entries()));
         expect(labelMap.get('m-d-valid-grant')).toBe('云端节点 1');
         expect(labelMap.get('m-e-cluster-override')).toBe('云端节点 2');
+    });
+
+    it('re-attests serverVerifiedHosts strictly when companion status binds exact alias, host, port, keypair fingerprint, version, and ssh_tunnel', () => {
+        const preProfile = {
+            version: 7,
+            fingerprint: 'SHA256:fp-yang',
+            devices: [{ alias: 'my-pc', host: '192.168.0.12', port: 22, companion: { transport: 'ssh_tunnel' } }],
+        };
+        const postProfile = {
+            version: 8,
+            fingerprint: 'SHA256:fp-yang',
+            devices: [{ alias: 'my-pc', host: '192.168.0.12', port: 22, companion: { transport: 'ssh_tunnel' } }],
+        };
+        const okResult = {
+            ok: true,
+            online: true,
+            portableVersion: 8,
+            device: { alias: 'my-pc', host: '192.168.0.12', port: 22, companion: { transport: 'ssh_tunnel' } },
+        };
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: okResult,
+            probedFingerprint: 'SHA256:fp-yang',
+            snapshotFingerprint: 'SHA256:fp-yang',
+            preProfile,
+            postProfile,
+        })).toEqual({ host: '192.168.0.12', port: 22 });
+
+        // Reject missing portableVersion, version rollback (9 -> 8), or snapshot fingerprint mismatch
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: { ok: true, online: true, device: okResult.device },
+            probedFingerprint: 'SHA256:fp-yang',
+            snapshotFingerprint: 'SHA256:fp-yang',
+            preProfile,
+            postProfile,
+        })).toBeNull();
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: okResult,
+            probedFingerprint: 'SHA256:fp-yang',
+            snapshotFingerprint: 'SHA256:fp-yang',
+            preProfile: { ...preProfile, version: 9 },
+            postProfile,
+        })).toBeNull();
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: okResult,
+            probedFingerprint: 'SHA256:fp-yang',
+            snapshotFingerprint: 'SHA256:fp-rotated',
+            preProfile,
+            postProfile,
+        })).toBeNull();
+
+        // Reject host/port mismatch (e.g. concurrent target edit during RPC)
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: okResult,
+            probedFingerprint: 'SHA256:fp-yang',
+            preProfile,
+            postProfile: {
+                ...postProfile,
+                devices: [{ alias: 'my-pc', host: '192.168.0.99', port: 22, companion: { transport: 'ssh_tunnel' } }],
+            },
+        })).toBeNull();
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: okResult,
+            probedFingerprint: 'SHA256:fp-yang',
+            preProfile: {
+                ...preProfile,
+                devices: [{ alias: 'my-pc', host: '192.168.0.55', port: 22, companion: { transport: 'ssh_tunnel' } }],
+            },
+            postProfile,
+        })).toBeNull();
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: { ...okResult, device: { alias: 'my-pc', host: '192.168.0.12', port: 2222, companion: { transport: 'ssh_tunnel' } } },
+            probedFingerprint: 'SHA256:fp-yang',
+            preProfile,
+            postProfile,
+        })).toBeNull();
+
+        // Reject keypair fingerprint mismatch or concurrent version jump
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: okResult,
+            probedFingerprint: 'SHA256:fp-other',
+            preProfile,
+            postProfile,
+        })).toBeNull();
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: okResult,
+            probedFingerprint: 'SHA256:fp-yang',
+            preProfile,
+            postProfile: { ...postProfile, version: 10 },
+        })).toBeNull();
+
+        // Reject direct transport, offline/paused states, or missing profile
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: { ...okResult, device: { alias: 'my-pc', host: '192.168.0.12', port: 22, companion: { transport: 'direct' } } },
+            probedFingerprint: 'SHA256:fp-yang',
+            preProfile,
+            postProfile,
+        })).toBeNull();
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: { ...okResult, online: false, paused: true },
+            probedFingerprint: 'SHA256:fp-yang',
+            preProfile,
+            postProfile,
+        })).toBeNull();
+        expect(resolveVerifiedHostFromCompanionStatus({
+            alias: 'my-pc',
+            result: okResult,
+            probedFingerprint: 'SHA256:fp-yang',
+            preProfile,
+            postProfile: null,
+        })).toBeNull();
     });
 });

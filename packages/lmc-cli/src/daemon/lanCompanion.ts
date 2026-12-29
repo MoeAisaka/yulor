@@ -6,12 +6,14 @@ import os from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { inflateRawSync } from 'node:zlib';
-import { killProcessTreeSync } from '@/utils/killProcessTree';
+import { killProcessTreeAsync, killProcessTreeSync } from '@/utils/killProcessTree';
 import { configuration } from '@/configuration';
 import {
     DEFAULT_LAN_COMPANION_SECURITY_POLICY,
     LATEST_YULOR_COMPANION_VERSION,
+    computeSshPublicKeyFingerprint,
     ensureSharedAccountSsh,
+    isTransientSshHandshakeDrop,
     normalizeLanCompanionSecurityPolicy,
     readSharedLanDevices,
     resolveSystemOpenSshBinary,
@@ -58,6 +60,7 @@ export interface LanCompanionStatusResult {
     device?: SharedLanDeviceEntry;
     devices: SharedLanDeviceEntry[];
     health?: Record<string, unknown>;
+    verifiedFingerprint?: string;
     error?: string;
     latencyMs: number;
 }
@@ -9601,6 +9604,7 @@ function cleanSshExecEnv(): NodeJS.ProcessEnv {
 
 interface ActiveCompanionTunnel {
     key: string;
+    keyFingerprint: string;
     localPort: number;
     child: ChildProcess;
     idleTimer: NodeJS.Timeout | null;
@@ -9871,8 +9875,28 @@ function probeLocalTcpPort(port: number, timeoutMs = 400): Promise<boolean> {
     });
 }
 
-function companionTunnelKey(userSshDir: string, alias: string, host: string, sshPort: number, remoteCompanionPort: number): string {
-    return `${resolve(userSshDir)}::${alias.trim().toLowerCase()}::${host}:${sshPort}->${remoteCompanionPort}`;
+function resolveUserSshKeyFingerprint(userSshDir: string, explicitFingerprint?: string): string {
+    const trimmed = explicitFingerprint?.trim();
+    if (trimmed) return trimmed;
+    try {
+        const pubPath = join(userSshDir, 'id_ed25519.pub');
+        if (existsSync(pubPath)) {
+            const fp = computeSshPublicKeyFingerprint(readFileSync(pubPath, 'utf8'));
+            if (fp) return fp;
+        }
+    } catch {}
+    return 'unknown';
+}
+
+function companionTunnelKey(
+    userSshDir: string,
+    alias: string,
+    host: string,
+    sshPort: number,
+    remoteCompanionPort: number,
+    keyFingerprint: string,
+): string {
+    return `${resolve(userSshDir)}::${alias.trim().toLowerCase()}::${host}:${sshPort}->${remoteCompanionPort}::${keyFingerprint}`;
 }
 
 function teardownCompanionTunnel(tunnel: ActiveCompanionTunnel): void {
@@ -9881,7 +9905,7 @@ function teardownCompanionTunnel(tunnel: ActiveCompanionTunnel): void {
     if (activeCompanionTunnels.get(tunnel.key) === tunnel) {
         activeCompanionTunnels.delete(tunnel.key);
     }
-    killProcessTreeSync(tunnel.child.pid);
+    void killProcessTreeAsync(tunnel.child.pid).catch(() => {});
 }
 
 export function closeCompanionSshTunnel(userSshDir: string, alias: string): void {
@@ -9939,32 +9963,58 @@ async function ensureCompanionSshTunnel(opts: {
     device: SharedLanDeviceEntry;
     remoteCompanionPort: number;
     resolvedHostIp?: string;
+    keyFingerprint?: string;
+    deadlineMs?: number;
     platform?: NodeJS.Platform;
-}): Promise<{ ok: true; localPort: number; tunnel: ActiveCompanionTunnel } | { ok: false; error: string }> {
+}): Promise<{ ok: true; localPort: number; tunnel: ActiveCompanionTunnel; reused: boolean; keyFingerprint: string } | { ok: false; error: string }> {
     registerTunnelExitHook();
-    const key = companionTunnelKey(opts.userSshDir, opts.device.alias, opts.device.host, opts.device.port, opts.remoteCompanionPort);
+    const keyFingerprint = resolveUserSshKeyFingerprint(opts.userSshDir, opts.keyFingerprint);
+    const key = companionTunnelKey(opts.userSshDir, opts.device.alias, opts.device.host, opts.device.port, opts.remoteCompanionPort, keyFingerprint);
     const existing = activeCompanionTunnels.get(key);
     if (existing && !existing.closed && !existing.pendingClose && existing.child.exitCode === null && !existing.child.killed) {
-        if (Date.now() - existing.lastOkAt < WARM_TUNNEL_SKIP_PROBE_MS || await probeLocalTcpPort(existing.localPort, 250)) {
+        const probeBudget = opts.deadlineMs ? Math.max(50, Math.min(250, opts.deadlineMs - Date.now())) : 250;
+        if (Date.now() - existing.lastOkAt < WARM_TUNNEL_SKIP_PROBE_MS || await probeLocalTcpPort(existing.localPort, probeBudget)) {
             touchCompanionTunnel(existing);
-            return { ok: true, localPort: existing.localPort, tunnel: existing };
+            return { ok: true, localPort: existing.localPort, tunnel: existing, reused: true, keyFingerprint: existing.keyFingerprint };
         }
         // Stale tunnel whose local forward port died silently — retire cleanly before opening fresh.
         retireCompanionTunnelGracefully(existing);
     }
+    const overallDeadline = opts.deadlineMs
+        ? Math.min(Date.now() + 9_500, opts.deadlineMs)
+        : Date.now() + 9_500;
     const inFlight = inFlightCompanionTunnels.get(key);
     if (inFlight) {
+        const remainingWait = overallDeadline - Date.now();
+        if (remainingWait < 200) {
+            return { ok: false, error: `Timed out waiting for encrypted SSH tunnel to ${opts.device.alias}` };
+        }
+        let waitTimer: NodeJS.Timeout | null = null;
         try {
-            const tunnel = await inFlight;
+            const tunnel = await Promise.race([
+                inFlight,
+                new Promise<never>((_resolve, reject) => {
+                    waitTimer = setTimeout(
+                        () => reject(new Error(`Timed out waiting for encrypted SSH tunnel to ${opts.device.alias}`)),
+                        remainingWait,
+                    );
+                    waitTimer.unref?.();
+                }),
+            ]);
             touchCompanionTunnel(tunnel);
-            return { ok: true, localPort: tunnel.localPort, tunnel };
+            return { ok: true, localPort: tunnel.localPort, tunnel, reused: false, keyFingerprint: tunnel.keyFingerprint };
         } catch (err) {
             return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        } finally {
+            if (waitTimer) clearTimeout(waitTimer);
         }
     }
 
+    if (overallDeadline - Date.now() < 800) {
+        return { ok: false, error: `Timed out before opening encrypted SSH tunnel to ${opts.device.alias}` };
+    }
+
     const startPromise = (async (): Promise<ActiveCompanionTunnel> => {
-        const localPort = await getLocalFreePort();
         const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
         const privateKeyPath = join(opts.userSshDir, 'id_ed25519');
         const knownHostsPath = join(opts.userSshDir, 'known_hosts');
@@ -9977,80 +10027,117 @@ async function ensureCompanionSshTunnel(opts: {
         const hostKeyAliasArgs = opts.resolvedHostIp && opts.resolvedHostIp.trim() && opts.resolvedHostIp.trim() !== opts.device.host
             ? ['-o', `HostKeyAlias=${hostKeyAlias}`]
             : [];
-        const args = [
-            ...baseArgs,
-            ...hostKeyAliasArgs,
-            '-N',
-            '-T',
-            '-o', 'ExitOnForwardFailure=yes',
-            '-o', 'GatewayPorts=no',
-            '-L', `127.0.0.1:${localPort}:127.0.0.1:${opts.remoteCompanionPort}`,
-            '-p', String(opts.device.port),
-            remoteTarget,
-        ];
-        let stderrBuf = '';
-        const child = spawn(sshBin, args, {
-            stdio: ['ignore', 'ignore', 'pipe'],
-            env: cleanSshExecEnv(),
-            windowsHide: true,
-        });
-        child.unref?.();
-        child.stderr?.on('data', (chunk) => {
-            if (stderrBuf.length < 1024) stderrBuf += String(chunk);
-        });
-        let exited = false;
-        let exitCode: number | null = null;
-        let spawnErr: Error | null = null;
-        child.once('error', (err) => {
-            spawnErr = err;
-            exited = true;
-        });
-        child.once('exit', (code) => {
-            exited = true;
-            exitCode = code;
-            const current = activeCompanionTunnels.get(key);
-            if (current && current.child === child) {
-                current.closed = true;
-                if (current.idleTimer) clearTimeout(current.idleTimer);
-                activeCompanionTunnels.delete(key);
-            }
-        });
 
-        const deadline = Date.now() + 9000;
-        while (Date.now() < deadline) {
-            if (exited) {
-                const errObj = spawnErr as Error | null;
-                throw new Error(
-                    errObj?.message
-                    || stderrBuf.trim()
-                    || `SSH local forward exited (${exitCode ?? 'unknown'})`,
-                );
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            const remainingForAttempt = overallDeadline - Date.now();
+            if (remainingForAttempt < 500) {
+                throw new Error(`Timed out opening encrypted SSH tunnel to ${opts.device.alias}`);
             }
-            if (await probeLocalTcpPort(localPort, 300)) {
-                const tunnel: ActiveCompanionTunnel = {
-                    key,
-                    localPort,
-                    child,
-                    idleTimer: null,
-                    closed: false,
-                    inFlight: 0,
-                    pendingClose: false,
-                    lastOkAt: Date.now(),
-                };
-                activeCompanionTunnels.set(key, tunnel);
-                touchCompanionTunnel(tunnel);
-                return tunnel;
+            const connectTimeoutSecs = Math.max(1, Math.min(10, Math.floor(remainingForAttempt / 1000)));
+            const boundedBaseArgs = baseArgs.map((arg) =>
+                arg === 'ConnectTimeout=10' ? `ConnectTimeout=${connectTimeoutSecs}` : arg,
+            );
+            const localPort = await getLocalFreePort();
+            const args = [
+                ...boundedBaseArgs,
+                ...hostKeyAliasArgs,
+                '-N',
+                '-T',
+                '-o', 'ExitOnForwardFailure=yes',
+                '-o', 'GatewayPorts=no',
+                '-L', `127.0.0.1:${localPort}:127.0.0.1:${opts.remoteCompanionPort}`,
+                '-p', String(opts.device.port),
+                remoteTarget,
+            ];
+            let stderrBuf = '';
+            const child = spawn(sshBin, args, {
+                stdio: ['ignore', 'ignore', 'pipe'],
+                env: cleanSshExecEnv(),
+                windowsHide: true,
+            });
+            child.unref?.();
+            child.stderr?.on('data', (chunk) => {
+                if (stderrBuf.length < 1024) stderrBuf += String(chunk);
+            });
+            let exited = false;
+            let closed = false;
+            let exitCode: number | null = null;
+            let spawnErr: Error | null = null;
+            child.once('error', (err) => {
+                spawnErr = err;
+                exited = true;
+                closed = true;
+            });
+            child.once('exit', (code) => {
+                exited = true;
+                exitCode = code;
+                const current = activeCompanionTunnels.get(key);
+                if (current && current.child === child) {
+                    current.closed = true;
+                    if (current.idleTimer) clearTimeout(current.idleTimer);
+                    activeCompanionTunnels.delete(key);
+                }
+            });
+            child.once('close', (code) => {
+                exited = true;
+                closed = true;
+                if (exitCode === null) exitCode = code;
+            });
+
+            let retryTransient = false;
+            while (Date.now() < overallDeadline) {
+                if (closed) {
+                    const errObj = spawnErr as Error | null;
+                    if (
+                        attempt === 0
+                        && !errObj
+                        && isTransientSshHandshakeDrop(stderrBuf)
+                        && (overallDeadline - Date.now()) >= 3_500
+                    ) {
+                        retryTransient = true;
+                        break;
+                    }
+                    throw new Error(
+                        errObj?.message
+                        || stderrBuf.trim()
+                        || `SSH local forward exited (${exitCode ?? 'unknown'})`,
+                    );
+                }
+                const probeMs = Math.max(50, Math.min(300, overallDeadline - Date.now()));
+                if (!exited && await probeLocalTcpPort(localPort, probeMs)) {
+                    const tunnel: ActiveCompanionTunnel = {
+                        key,
+                        keyFingerprint,
+                        localPort,
+                        child,
+                        idleTimer: null,
+                        closed: false,
+                        inFlight: 0,
+                        pendingClose: false,
+                        lastOkAt: Date.now(),
+                    };
+                    activeCompanionTunnels.set(key, tunnel);
+                    touchCompanionTunnel(tunnel);
+                    return tunnel;
+                }
+                const sleepMs = Math.min(150, Math.max(0, overallDeadline - Date.now()));
+                if (sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
             }
-            await new Promise((r) => setTimeout(r, 150));
+            if (retryTransient) {
+                const backoffMs = Math.min(400, Math.max(0, overallDeadline - Date.now() - 2_000));
+                if (backoffMs > 0) await new Promise((r) => setTimeout(r, backoffMs));
+                continue;
+            }
+            void killProcessTreeAsync(child.pid).catch(() => {});
+            throw new Error(stderrBuf.trim() || `Timed out opening encrypted SSH tunnel to ${opts.device.alias}`);
         }
-        killProcessTreeSync(child.pid);
-        throw new Error(stderrBuf.trim() || `Timed out opening encrypted SSH tunnel to ${opts.device.alias}`);
+        throw new Error(`Failed opening encrypted SSH tunnel to ${opts.device.alias}`);
     })();
 
     inFlightCompanionTunnels.set(key, startPromise);
     try {
         const tunnel = await startPromise;
-        return { ok: true, localPort: tunnel.localPort, tunnel };
+        return { ok: true, localPort: tunnel.localPort, tunnel, reused: false, keyFingerprint: tunnel.keyFingerprint };
     } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
     } finally {
@@ -10064,22 +10151,26 @@ async function resolveCompanionBaseUrl(opts: {
     companionPort: number;
     transport?: 'ssh_tunnel' | 'direct';
     resolvedHostIp?: string;
+    keyFingerprint?: string;
+    deadlineMs?: number;
     platform?: NodeJS.Platform;
-}): Promise<{ ok: true; baseUrl: string; viaTunnel: boolean; tunnel?: ActiveCompanionTunnel } | { ok: false; error: string }> {
+}): Promise<{ ok: true; baseUrl: string; viaTunnel: boolean; tunnel?: ActiveCompanionTunnel; reused?: boolean; keyFingerprint?: string } | { ok: false; error: string }> {
     if (opts.transport === 'ssh_tunnel') {
         const tunnel = await ensureCompanionSshTunnel({
             userSshDir: opts.userSshDir,
             device: opts.device,
             remoteCompanionPort: opts.companionPort,
             resolvedHostIp: opts.resolvedHostIp,
+            keyFingerprint: opts.keyFingerprint,
+            deadlineMs: opts.deadlineMs,
             platform: opts.platform,
         });
         if (!tunnel.ok) return tunnel;
-        return { ok: true, baseUrl: `http://127.0.0.1:${tunnel.localPort}`, viaTunnel: true, tunnel: tunnel.tunnel };
+        return { ok: true, baseUrl: `http://127.0.0.1:${tunnel.localPort}`, viaTunnel: true, tunnel: tunnel.tunnel, reused: tunnel.reused, keyFingerprint: tunnel.keyFingerprint };
     }
     const targetHost = opts.resolvedHostIp?.trim() || opts.device.host;
     const hostLiteral = targetHost.includes(':') ? `[${targetHost}]` : targetHost;
-    return { ok: true, baseUrl: `http://${hostLiteral}:${opts.companionPort}`, viaTunnel: false };
+    return { ok: true, baseUrl: `http://${hostLiteral}:${opts.companionPort}`, viaTunnel: false, reused: false };
 }
 
 async function pollCompanionHealth(
@@ -10088,15 +10179,17 @@ async function pollCompanionHealth(
     timeoutMs = 12_000,
 ): Promise<{ ok: true; health: Record<string, unknown> } | { ok: false; error: string }> {
     const url = `${baseUrl}/health`;
-    const deadline = Date.now() + timeoutMs;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
     let lastError = 'Connection refused';
     while (Date.now() < deadline) {
+        const remaining = deadline - Date.now();
+        if (remaining < 150) break;
         try {
             const res = await fetch(url, {
                 method: 'GET',
                 headers: { Authorization: `Bearer ${authToken}` },
                 redirect: 'error',
-                signal: AbortSignal.timeout(2500),
+                signal: AbortSignal.timeout(Math.max(150, Math.min(2500, remaining))),
             });
             const data = await res.json().catch(() => null) as Record<string, unknown> | null;
             if (res.ok && data && data.ok === true) {
@@ -10106,7 +10199,9 @@ async function pollCompanionHealth(
         } catch (err) {
             lastError = err instanceof Error ? err.message : String(err);
         }
-        await new Promise((r) => setTimeout(r, 500));
+        const sleepMs = Math.min(500, Math.max(0, deadline - Date.now()));
+        if (sleepMs <= 0) break;
+        await new Promise((r) => setTimeout(r, sleepMs));
     }
     return { ok: false, error: lastError };
 }
@@ -10577,21 +10672,70 @@ export async function checkLanCompanionStatus(opts: {
         };
     }
 
+    // Keep total companion-status latency strictly bounded inside the 15s server RPC timeout.
+    const statusDeadline = startedAt + 12_500;
+    const probeViaEndpoint = async (
+        ep: { baseUrl: string; tunnel?: ActiveCompanionTunnel },
+        maxTimeoutMs: number,
+    ): Promise<{ ok: true; health: Record<string, unknown> } | { ok: false; error: string }> => {
+        const budgetMs = Math.min(maxTimeoutMs, Math.max(0, statusDeadline - Date.now()));
+        if (budgetMs < 250) {
+            return { ok: false, error: 'Timed out checking Companion health' };
+        }
+        if (ep.tunnel) ep.tunnel.inFlight += 1;
+        try {
+            const res = await pollCompanionHealth(ep.baseUrl, device.companion!.authToken!, budgetMs);
+            if (res.ok && ep.tunnel) ep.tunnel.lastOkAt = Date.now();
+            return res;
+        } finally {
+            releaseCompanionTunnelLease(ep.tunnel);
+        }
+    };
+
     const endpoint = await resolveCompanionBaseUrl({
         userSshDir: sshInfo.sshDir,
         device,
         companionPort: device.companion.port,
         transport: device.companion.transport,
+        keyFingerprint: sshInfo.fingerprint,
+        deadlineMs: statusDeadline,
         platform: opts.platform,
     });
-    const probe = endpoint.ok
-        ? await pollCompanionHealth(endpoint.baseUrl, device.companion.authToken, 3500)
+    let verifiedTunnelFingerprint: string | undefined = endpoint.ok && endpoint.viaTunnel ? endpoint.keyFingerprint : undefined;
+    let probe: { ok: true; health: Record<string, unknown> } | { ok: false; error: string } = endpoint.ok
+        ? await probeViaEndpoint(endpoint, endpoint.viaTunnel && endpoint.reused ? 2_200 : 3_200)
         : { ok: false as const, error: endpoint.error };
+
+    // A cached SSH tunnel can stay locally bound while the remote leg is dead (PC sleep/wake or NIC flap).
+    // Retire the stale tunnel and retry once with a fresh tunnel within the shared status deadline.
+    if (!probe.ok && endpoint.ok && endpoint.viaTunnel) {
+        retireCompanionTunnelGracefully(endpoint.tunnel);
+        verifiedTunnelFingerprint = undefined;
+        if (endpoint.reused && (statusDeadline - Date.now()) >= 2_500) {
+            const freshEndpoint = await resolveCompanionBaseUrl({
+                userSshDir: sshInfo.sshDir,
+                device,
+                companionPort: device.companion.port,
+                transport: device.companion.transport,
+                keyFingerprint: sshInfo.fingerprint,
+                deadlineMs: statusDeadline,
+                platform: opts.platform,
+            });
+            if (freshEndpoint.ok) {
+                probe = await probeViaEndpoint(freshEndpoint, 2_800);
+                if (probe.ok && freshEndpoint.viaTunnel) {
+                    verifiedTunnelFingerprint = freshEndpoint.keyFingerprint;
+                } else if (!probe.ok && freshEndpoint.viaTunnel) {
+                    retireCompanionTunnelGracefully(freshEndpoint.tunnel);
+                }
+            } else {
+                probe = { ok: false, error: freshEndpoint.error };
+            }
+        }
+    }
+
     const nowIso = new Date().toISOString();
     if (!probe.ok) {
-        if (device.companion.transport === 'ssh_tunnel') {
-            closeCompanionSshTunnel(sshInfo.sshDir, device.alias);
-        }
         const updated = updateSharedLanDeviceCompanionMeta({
             accountId: opts.accountId,
             accountUsername: opts.accountUsername,
@@ -10663,6 +10807,7 @@ export async function checkLanCompanionStatus(opts: {
         device: updated.device ? sanitizeLanDeviceForClient(updated.device) : sanitizeLanDeviceForClient(device),
         devices: sanitizeLanDevicesForClient(updated.devices),
         health: probe.health,
+        ...(verifiedTunnelFingerprint ? { verifiedFingerprint: verifiedTunnelFingerprint } : {}),
         latencyMs: Date.now() - startedAt,
     };
 }

@@ -659,11 +659,21 @@ export interface SharedAccountSshInfo {
     devices: SharedLanDeviceEntry[];
 }
 
+export type SshFailureCode =
+    | 'permission_denied'
+    | 'host_key_mismatch'
+    | 'dns_failed'
+    | 'connection_refused'
+    | 'connection_closed'
+    | 'timeout_or_unreachable'
+    | 'unknown';
+
 export interface SharedLanSshTestResult {
     ok: boolean;
     device?: SharedLanDeviceEntry;
     devices: SharedLanDeviceEntry[];
     error?: string;
+    errorCode?: SshFailureCode;
     detail?: string;
     latencyMs: number;
 }
@@ -2168,6 +2178,7 @@ export async function validateLanSshTarget(input: {
     accountId?: string;
     hostName?: string;
     skipDnsCheck?: boolean;
+    dnsTimeoutMs?: number;
 }): Promise<
     | { ok: true; alias: string; host: string; resolvedIp?: string; port: number; username: string; os: SharedLanDeviceOs }
     | { ok: false; error: string }
@@ -2282,10 +2293,23 @@ export async function validateLanSshTarget(input: {
         resolvedIp = normalizedIp;
     } else if (!input.skipDnsCheck) {
         let resolved: Array<{ address: string }>;
+        const dnsBudgetMs = Math.max(250, Math.min(10_000, input.dnsTimeoutMs ?? 4_000));
+        let dnsTimer: NodeJS.Timeout | null = null;
         try {
-            resolved = await dns.lookup(host, { all: true });
+            resolved = await Promise.race([
+                dns.lookup(host, { all: true }),
+                new Promise<never>((_resolve, reject) => {
+                    dnsTimer = setTimeout(
+                        () => reject(Object.assign(new Error('DNS lookup timed out'), { code: 'ETIMEDOUT' })),
+                        dnsBudgetMs,
+                    );
+                    dnsTimer.unref?.();
+                }),
+            ]);
         } catch {
             return { ok: false, error: '无法解析主机名：请优先填写局域网 IP（如 192.168.x.x）。' };
+        } finally {
+            if (dnsTimer) clearTimeout(dnsTimer);
         }
         if (!resolved || resolved.length === 0) {
             return { ok: false, error: '无法解析主机名：请优先填写局域网 IP（如 192.168.x.x）。' };
@@ -2317,24 +2341,117 @@ export async function validateLanSshTarget(input: {
     return okResult;
 }
 
-function classifySshFailure(stderr: string, message: string): string {
-    const combined = `${stderr}\n${message}`.toLowerCase();
+function sanitizeSshCommandMessage(message: string): string {
+    if (!message) return '';
+    return message
+        .replace(/^command failed:[^\r\n]*(?:\r?\n|$)/i, '')
+        .replace(/(?:-o\s+)?connecttimeout=\d+/gi, '')
+        .trim();
+}
+
+export function isTransientSshHandshakeDrop(stderr: string, message = ''): boolean {
+    const clean = `${stderr}\n${sanitizeSshCommandMessage(message)}`.toLowerCase();
+    if (
+        clean.includes('permission denied')
+        || clean.includes('host key verification failed')
+        || clean.includes('remote host identification has changed')
+        || clean.includes('could not resolve hostname')
+        || clean.includes('nodename nor servname')
+        || clean.includes('name or service not known')
+        || clean.includes('no such host is known')
+        || clean.includes('connection refused')
+        || clean.includes('timed out')
+        || clean.includes('etimedout')
+        || clean.includes('no route to host')
+        || clean.includes('network is unreachable')
+        || clean.includes('host is unreachable')
+        || clean.includes('ehostunreach')
+        || clean.includes('enetunreach')
+    ) {
+        return false;
+    }
+    return (
+        clean.includes('connection closed by')
+        || clean.includes('connection closed')
+        || clean.includes('connection reset by peer')
+        || clean.includes('connection reset')
+        || clean.includes('kex_exchange_identification')
+        || clean.includes('broken pipe')
+    );
+}
+
+export function classifySshFailureDetailed(
+    stderr: string,
+    message: string,
+    opts?: { timedOut?: boolean },
+): { code: SshFailureCode; message: string } {
+    const sanitizedMessage = sanitizeSshCommandMessage(message);
+    const combined = `${stderr}\n${sanitizedMessage}`.toLowerCase();
     if (combined.includes('permission denied')) {
-        return '免密认证未通过（Permission denied）：请确认已将本账号公钥写入目标电脑的 authorized_keys（Windows 管理员账号需写入 C:\\ProgramData\\ssh\\administrators_authorized_keys）并检查文件权限。';
+        return {
+            code: 'permission_denied',
+            message: '免密认证未通过（Permission denied）：请确认已将本账号公钥写入目标电脑的 authorized_keys（Windows 管理员账号需写入 C:\\ProgramData\\ssh\\administrators_authorized_keys）并检查文件权限。',
+        };
+    }
+    if (
+        combined.includes('host key verification failed')
+        || combined.includes('remote host identification has changed')
+    ) {
+        return {
+            code: 'host_key_mismatch',
+            message: '目标主机指纹发生变化，请核对局域网 IP 是否正确或清理旧主机记录。',
+        };
+    }
+    if (
+        combined.includes('could not resolve hostname')
+        || combined.includes('nodename nor servname')
+        || combined.includes('name or service not known')
+        || combined.includes('no such host is known')
+    ) {
+        return {
+            code: 'dns_failed',
+            message: '无法解析主机名：请优先填写局域网 IP（如 192.168.x.x）。',
+        };
     }
     if (combined.includes('connection refused')) {
-        return '目标电脑拒绝连接（Connection refused）：请确认目标电脑已启动 OpenSSH Server 并放行防火墙端口。';
+        return {
+            code: 'connection_refused',
+            message: '目标电脑拒绝连接（Connection refused）：请确认目标电脑已启动 OpenSSH Server 并放行防火墙端口。',
+        };
     }
-    if (combined.includes('timed out') || combined.includes('timeout') || combined.includes('no route to host') || combined.includes('network is unreachable')) {
-        return '连接超时或网络不可达：请确认两台设备在同一局域网、IP 填写正确且防火墙已放行 22 端口。';
+    if (isTransientSshHandshakeDrop(stderr, message)) {
+        return {
+            code: 'connection_closed',
+            message: '目标电脑主动关闭了 SSH 连接（Connection closed）：22 端口可达，但握手或认证被中断；常见于目标电脑休眠唤醒、网络切换、OpenSSH 服务短暂异常或并发连接受限，请稍后重试或检查目标电脑 OpenSSH Server 服务状态。',
+        };
     }
-    if (combined.includes('could not resolve hostname') || combined.includes('nodename nor servname')) {
-        return '无法解析主机名：请优先填写局域网 IP（如 192.168.x.x）。';
+    if (
+        opts?.timedOut === true
+        || combined.includes('timed out')
+        || combined.includes('etimedout')
+        || combined.includes('no route to host')
+        || combined.includes('network is unreachable')
+        || combined.includes('host is unreachable')
+        || combined.includes('ehostunreach')
+        || combined.includes('enetunreach')
+    ) {
+        return {
+            code: 'timeout_or_unreachable',
+            message: '连接超时或网络不可达：请确认两台设备在同一局域网、IP 填写正确且防火墙已放行 22 端口。',
+        };
     }
-    if (combined.includes('host key verification failed')) {
-        return '目标主机指纹发生变化，请核对局域网 IP 是否正确或清理旧主机记录。';
-    }
-    return 'SSH 连通性测试失败，请检查目标 IP、端口、用户名以及 OpenSSH 服务状态。';
+    return {
+        code: 'unknown',
+        message: 'SSH 连通性测试失败，请检查目标 IP、端口、用户名以及 OpenSSH 服务状态。',
+    };
+}
+
+export function classifySshFailure(
+    stderr: string,
+    message: string,
+    opts?: { timedOut?: boolean },
+): string {
+    return classifySshFailureDetailed(stderr, message, opts).message;
 }
 
 function readKnownSharedSpaceId(lmcHomeDir: string, accountId: string): string | undefined {
@@ -2416,6 +2533,7 @@ export async function testAndSaveSharedLanDevice(opts: {
         platform: opts.platform,
     });
 
+    const overallDeadline = startedAt + 18_500;
     const validation = await validateLanSshTarget({
         alias: opts.alias,
         host: opts.host,
@@ -2423,6 +2541,7 @@ export async function testAndSaveSharedLanDevice(opts: {
         username: opts.username,
         os: opts.os,
         extraBlockedHosts: opts.extraBlockedHosts,
+        dnsTimeoutMs: 4_000,
         lmcHomeDir: opts.lmcHomeDir,
         accountId: opts.accountId,
     });
@@ -2446,7 +2565,7 @@ export async function testAndSaveSharedLanDevice(opts: {
 
     const connectHost = validation.resolvedIp ?? validation.host;
     const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
-    const sshArgs = [
+    const buildProbeArgs = (connectTimeoutSecs: number): string[] => [
         '-F', os.devNull,
         '-i', sshInfo.privateKeyPath,
         '-o', 'IdentitiesOnly=yes',
@@ -2458,44 +2577,83 @@ export async function testAndSaveSharedLanDevice(opts: {
         ...(connectHost !== validation.host
             ? ['-o', `HostKeyAlias=${validation.port !== 22 ? `[${validation.host}]:${validation.port}` : validation.host}`]
             : []),
-        '-o', 'ConnectTimeout=8',
+        '-o', `ConnectTimeout=${connectTimeoutSecs}`,
         '-p', String(validation.port),
         `${validation.username}@${connectHost}`,
         'echo YULOR_SSH_OK',
     ];
 
-    try {
-        const cleanEnv: NodeJS.ProcessEnv = {
-            ...process.env,
-            SSH_AUTH_SOCK: '',
-            SSH_AGENT_PID: '',
-        };
-        const { stdout, stderr } = await execFileAsync(sshBin, sshArgs, {
-            timeout: 15_000,
-            maxBuffer: 256 * 1024,
-            env: cleanEnv,
-            windowsHide: true,
-        });
-        if (!String(stdout).includes('YULOR_SSH_OK')) {
+    const cleanEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        SSH_AUTH_SOCK: '',
+        SSH_AGENT_PID: '',
+    };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        const remainingBudgetMs = overallDeadline - Date.now();
+        if (remainingBudgetMs < 1_500) {
+            const classified = classifySshFailureDetailed('', '', { timedOut: true });
             return {
                 ok: false,
                 devices: sshInfo.devices,
-                error: '已建立 SSH 连接，但未收到预期回显（YULOR_SSH_OK），请检查目标账号默认 Shell 是否正常输出。',
-                detail: String(stderr || stdout).trim().slice(0, 400),
+                error: classified.message,
+                errorCode: classified.code,
+                detail: 'SSH connection timed out',
                 latencyMs: Date.now() - startedAt,
             };
         }
-    } catch (error) {
-        const execErr = error as Error & { stderr?: string; stdout?: string };
-        const stderr = String(execErr.stderr ?? '').trim();
-        const message = execErr.message || '';
-        return {
-            ok: false,
-            devices: sshInfo.devices,
-            error: classifySshFailure(stderr, message),
-            detail: (stderr || message).slice(0, 400),
-            latencyMs: Date.now() - startedAt,
-        };
+        const attemptTimeoutMs = attempt === 0
+            ? Math.min(11_000, remainingBudgetMs)
+            : Math.min(9_000, remainingBudgetMs);
+        const connectTimeoutSecs = Math.max(2, Math.min(8, Math.floor((attemptTimeoutMs - 500) / 1000)));
+        try {
+            const { stdout, stderr } = await execFileAsync(sshBin, buildProbeArgs(connectTimeoutSecs), {
+                timeout: attemptTimeoutMs,
+                maxBuffer: 256 * 1024,
+                env: cleanEnv,
+                windowsHide: true,
+            });
+            if (!String(stdout).includes('YULOR_SSH_OK')) {
+                return {
+                    ok: false,
+                    devices: sshInfo.devices,
+                    error: '已建立 SSH 连接，但未收到预期回显（YULOR_SSH_OK），请检查目标账号默认 Shell 是否正常输出。',
+                    errorCode: 'unknown',
+                    detail: String(stderr || stdout).trim().slice(0, 400) || undefined,
+                    latencyMs: Date.now() - startedAt,
+                };
+            }
+            break;
+        } catch (error) {
+            const execErr = error as Error & { stderr?: string; stdout?: string; killed?: boolean; signal?: string; code?: string | number };
+            const stderr = String(execErr.stderr ?? '').trim();
+            const message = execErr.message || '';
+            const timedOut = Boolean(
+                execErr.code === 'ETIMEDOUT'
+                || (execErr.killed === true && (execErr.signal === 'SIGTERM' || execErr.signal === 'SIGKILL')),
+            );
+            const retryWaitMs = 400;
+            const remainingAfterFail = overallDeadline - Date.now();
+            const canRetry = attempt === 0
+                && !timedOut
+                && isTransientSshHandshakeDrop(stderr, message)
+                && remainingAfterFail >= 4_500;
+            if (canRetry) {
+                await new Promise((r) => setTimeout(r, retryWaitMs));
+                continue;
+            }
+            const classified = classifySshFailureDetailed(stderr, message, { timedOut });
+            const cleanDetail = stderr || sanitizeSshCommandMessage(message);
+            return {
+                ok: false,
+                devices: sshInfo.devices,
+                error: classified.message,
+                errorCode: classified.code,
+                detail: cleanDetail
+                    ? cleanDetail.slice(0, 400)
+                    : (timedOut ? 'SSH connection timed out' : undefined),
+                latencyMs: Date.now() - startedAt,
+            };
+        }
     }
 
     const existingDevice = sshInfo.devices.find((d) => d.alias.toLowerCase() === validation.alias.toLowerCase());

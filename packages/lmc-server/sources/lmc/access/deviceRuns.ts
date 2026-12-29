@@ -1618,6 +1618,88 @@ export async function resumeSessionForActor(input: { actorId: string; sessionId:
     return { type: 'success', sessionId };
 }
 
+export interface CompanionStatusAttestationProfile {
+    version: number;
+    fingerprint: string;
+    devices: Array<{
+        alias: string;
+        host: string;
+        port: number;
+        companion?: { transport?: string };
+    }>;
+}
+
+export function resolveVerifiedHostFromCompanionStatus(params: {
+    alias: string;
+    result: Record<string, unknown>;
+    probedFingerprint?: string | null;
+    snapshotFingerprint?: string | null;
+    preProfile?: CompanionStatusAttestationProfile | null;
+    postProfile?: CompanionStatusAttestationProfile | null;
+}): { host: string; port: number } | null {
+    const { alias, result, probedFingerprint, snapshotFingerprint, preProfile, postProfile } = params;
+    if (result.ok !== true || result.online !== true || !postProfile) return null;
+
+    const liveDevice = (result.device && typeof result.device === 'object')
+        ? (result.device as { alias?: unknown; host?: unknown; port?: unknown; companion?: { transport?: unknown } })
+        : null;
+    const targetAliasLower = alias.trim().toLowerCase();
+    const liveAlias = typeof liveDevice?.alias === 'string' ? liveDevice.alias.trim().toLowerCase() : '';
+    const liveHost = typeof liveDevice?.host === 'string' ? liveDevice.host.trim() : '';
+    const livePort = typeof liveDevice?.port === 'number' && Number.isInteger(liveDevice.port) && liveDevice.port >= 1 && liveDevice.port <= 65535
+        ? liveDevice.port
+        : null;
+    if (
+        !liveAlias
+        || liveAlias !== targetAliasLower
+        || !liveHost
+        || livePort === null
+        || liveDevice?.companion?.transport !== 'ssh_tunnel'
+    ) {
+        return null;
+    }
+
+    // Require the keypair fingerprint bound directly to the probed SSH tunnel (and match snapshot if present).
+    const fp = typeof probedFingerprint === 'string' ? probedFingerprint.trim() : '';
+    const snapFp = typeof snapshotFingerprint === 'string' ? snapshotFingerprint.trim() : '';
+    if (!fp || fp === 'unknown' || fp !== postProfile.fingerprint.trim()) {
+        return null;
+    }
+    if (snapFp && snapFp !== fp) {
+        return null;
+    }
+
+    const matchedPost = postProfile.devices.find((d) => d.alias.trim().toLowerCase() === targetAliasLower);
+    if (!matchedPost || matchedPost.companion?.transport !== 'ssh_tunnel') {
+        return null;
+    }
+    if (matchedPost.host.trim().toLowerCase() !== liveHost.toLowerCase() || matchedPost.port !== livePort) {
+        return null;
+    }
+
+    // Require a saved portableVersion matching postProfile and monotonic non-rolled-back continuity with preProfile.
+    if (typeof result.portableVersion !== 'number' || result.portableVersion !== postProfile.version) {
+        return null;
+    }
+    if (preProfile) {
+        if (preProfile.fingerprint.trim() !== postProfile.fingerprint.trim()) {
+            return null;
+        }
+        const matchedPre = preProfile.devices.find((d) => d.alias.trim().toLowerCase() === targetAliasLower);
+        if (
+            matchedPre
+            && (matchedPre.host.trim().toLowerCase() !== liveHost.toLowerCase() || matchedPre.port !== livePort)
+        ) {
+            return null;
+        }
+        if (postProfile.version < preProfile.version || postProfile.version > preProfile.version + 1) {
+            return null;
+        }
+    }
+
+    return { host: matchedPost.host, port: matchedPost.port };
+}
+
 export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string }) {
     app.register(async scope => {
         scope.addHook('onRequest', async (req, reply) => {
@@ -3039,6 +3121,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 }
             }
             await ensureHostSyncedBeforeSshOp(actor.userId, machineId, actor.kind as 'web' | 'device' | 'session');
+            const preProfile = portableSshStore.getSanitizedProfile(actor.userId);
             const result = await callMachineSharedSshRpc(
                 actor.userId,
                 machineId,
@@ -3046,7 +3129,30 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 15_000,
                 actor.kind as 'web' | 'device' | 'session',
             );
+            const probedFingerprint = typeof result.verifiedFingerprint === 'string' ? result.verifiedFingerprint : '';
+            const probedSnapshot = (result._portableProfile && typeof result._portableProfile === 'object')
+                ? (result._portableProfile as { fingerprint?: unknown })
+                : null;
+            const snapshotFingerprint = typeof probedSnapshot?.fingerprint === 'string' ? probedSnapshot.fingerprint : '';
             await captureAndFanoutPortableProfile(actor.userId, machineId, result, actor.kind as 'web' | 'device' | 'session');
+            if (result.ok === true && result.online === true && (await isTrustedAttestingMachine(machineId, actor.userId))) {
+                const postProfile = portableSshStore.getSanitizedProfile(actor.userId);
+                const verifiedTarget = resolveVerifiedHostFromCompanionStatus({
+                    alias,
+                    result,
+                    probedFingerprint,
+                    snapshotFingerprint,
+                    preProfile,
+                    postProfile,
+                });
+                if (verifiedTarget) {
+                    portableSshStore.recordServerVerifiedHost(actor.userId, {
+                        host: verifiedTarget.host,
+                        port: verifiedTarget.port,
+                        machineId,
+                    });
+                }
+            }
             return result;
         });
 

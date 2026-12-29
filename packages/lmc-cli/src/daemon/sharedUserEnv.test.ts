@@ -20,10 +20,12 @@ import { startSharedAccountPolicyRuntime, type SharedAccountPolicyRuntime } from
 import {
     ALL_MEMBER_GLOBAL_RULES_MD,
     buildIsolatedSshEnv,
+    classifySshFailure,
     computeSshPublicKeyFingerprint,
     ensureMemberSandboxControlSocketDir,
     ensureSharedAccountSsh,
     exportSharedAccountSshProfile,
+    isTransientSshHandshakeDrop,
     normalizeLanCompanionSecurityPolicy,
     refreshExistingSharedUserSshWrappers,
     removeSharedLanDevice,
@@ -889,5 +891,51 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
 
         clearForbiddenAgentHostsCache(lmcHome, 'acct-cache-1');
         clearValidatedLanTargetCacheForTests();
+    });
+
+    it('classifies SSH failures accurately without being fooled by ConnectTimeout=8 in execFile error.message', () => {
+        const argvMsg = (stderr: string) =>
+            `Command failed: C:\\Windows\\System32\\OpenSSH\\ssh.exe -F NUL -o BatchMode=yes -o ConnectTimeout=8 -p 22 Administrator@192.168.0.12 echo YULOR_SSH_OK\n${stderr}`;
+
+        // 1. Connection closed by remote host must NOT be misclassified as timeout/unreachable
+        const closedErr = classifySshFailure(
+            'Connection closed by 192.168.0.12 port 22',
+            argvMsg('Connection closed by 192.168.0.12 port 22'),
+        );
+        expect(closedErr).toContain('Connection closed');
+        expect(closedErr).not.toContain('连接超时或网络不可达');
+        expect(isTransientSshHandshakeDrop('Connection closed by 192.168.0.12 port 22')).toBe(true);
+        expect(isTransientSshHandshakeDrop('kex_exchange_identification: Connection closed by remote host')).toBe(true);
+
+        // 2. Host key mismatch & DNS resolution failures must be reachable (no longer shadowed by ConnectTimeout=8)
+        const hostKeyErr = classifySshFailure(
+            'Host key verification failed.',
+            argvMsg('Host key verification failed.'),
+        );
+        expect(hostKeyErr).toContain('指纹发生变化');
+
+        const dnsErr = classifySshFailure(
+            'ssh: Could not resolve hostname my-pc.lan: nodename nor servname provided',
+            argvMsg('ssh: Could not resolve hostname my-pc.lan: nodename nor servname provided'),
+        );
+        expect(dnsErr).toContain('无法解析主机名');
+
+        // 3. Permission denied and Connection refused keep exact classifications
+        expect(classifySshFailure('Permission denied (publickey).', argvMsg('Permission denied (publickey).')))
+            .toContain('Permission denied');
+        expect(classifySshFailure('ssh: connect to host 192.168.0.12 port 22: Connection refused', argvMsg('Connection refused')))
+            .toContain('Connection refused');
+
+        // 4. Genuine timeouts (stderr or killed timeout flag) classify as timeout/unreachable, NOT transient closed
+        expect(isTransientSshHandshakeDrop('Connection timed out during banner exchange')).toBe(false);
+        expect(isTransientSshHandshakeDrop('kex_exchange_identification: read: Connection timed out')).toBe(false);
+        expect(classifySshFailure('Connection timed out during banner exchange', argvMsg('Connection timed out during banner exchange')))
+            .toContain('连接超时或网络不可达');
+        expect(classifySshFailure('', argvMsg(''), { timedOut: true }))
+            .toContain('连接超时或网络不可达');
+
+        // 5. Unknown empty-stderr failure with ConnectTimeout=8 in argv must fall back to generic SSH error, NOT timeout
+        expect(classifySshFailure('', argvMsg(''), { timedOut: false }))
+            .toContain('SSH 连通性测试失败');
     });
 }, 20_000);
