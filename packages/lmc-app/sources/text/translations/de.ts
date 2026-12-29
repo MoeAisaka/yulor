@@ -4405,7 +4405,7 @@ export const de: TranslationStructure = {
             saveFailed: 'Speichern fehlgeschlagen. Bitte erneut versuchen.',
             invalidUrl: 'Gib eine gültige http- oder https-Adresse ohne Zugangsdaten ein.',
             browserToggle: 'Spracherkennung des Browsers auf diesem Computer nutzen',
-            browserPrivacy: 'Die Spracherkennung des Browsers kann Audio an die Cloud des Herstellers senden. Sie ist aus, bis du sie einschaltest.',
+            browserPrivacy: 'Ohne Server-Transkription standardmäßig aktiviert (Audio kann an die Cloud des Herstellers gesendet werden). Jederzeit abschaltbar.',
             testHint: 'Sprich zum Test einen kurzen Satz. Nichts wird an eine Sitzung gesendet.',
             start: 'Diktat starten',
             stop: 'Beenden',

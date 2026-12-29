@@ -414,11 +414,11 @@ describe('voice capture releases the microphone', () => {
     });
 });
 
-describe('browser speech fallback and opt-in defaults', () => {
-    it('keeps both opt-ins off by default, including for settings saved before they existed', () => {
+describe('browser speech fallback and device preference defaults', () => {
+    it('keeps morning brief opt-in off while enabling browser speech by default', () => {
         expect(localSettingsDefaults.missionMorningBriefEnabled).toBe(false);
-        expect(localSettingsDefaults.voiceBrowserSpeechEnabled).toBe(false);
-        expect(localSettingsParse({ zenMode: true })).toMatchObject({ missionMorningBriefEnabled: false, voiceBrowserSpeechEnabled: false });
+        expect(localSettingsDefaults.voiceBrowserSpeechEnabled).toBe(true);
+        expect(localSettingsParse({ zenMode: true })).toMatchObject({ missionMorningBriefEnabled: false, voiceBrowserSpeechEnabled: true });
     });
 
     it('is offered to desktop browsers only', () => {

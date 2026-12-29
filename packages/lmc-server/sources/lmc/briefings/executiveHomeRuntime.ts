@@ -80,7 +80,8 @@ export interface ExecutiveStabilitySamplerHandle {
 }
 
 const HTTP_PROBE_TTL_MS = 3 * 60 * 1000;
-const HTTP_PROBE_TIMEOUT_MS = 2_500;
+const HTTP_PROBE_FAIL_TTL_MS = 15 * 1000;
+const HTTP_PROBE_TIMEOUT_MS = 4_000;
 const CORE_LINK_CHECK_TTL_MS = 15 * 60 * 1000;
 const CORE_LINK_TIMEOUT_MS = 4_000;
 const MAINTAINER_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
@@ -617,7 +618,8 @@ async function probeUrlCached(
 ): Promise<ProbeCacheEntry> {
     const now = Date.now();
     const cached = cache.get(url);
-    if (!force && cached && now - cached.checkedAt < ttlMs) {
+    const effectiveTtlMs = cached ? (cached.ok ? ttlMs : Math.min(ttlMs, HTTP_PROBE_FAIL_TTL_MS)) : ttlMs;
+    if (!force && cached && now - cached.checkedAt < effectiveTtlMs) {
         return cached;
     }
     const entry = await probeUrlSafe(url, timeoutMs);

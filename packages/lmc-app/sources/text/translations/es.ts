@@ -4405,7 +4405,7 @@ export const es: TranslationStructure = {
             saveFailed: 'No se pudo guardar. Inténtalo de nuevo.',
             invalidUrl: 'Introduce una dirección http o https válida sin credenciales.',
             browserToggle: 'Usar el reconocimiento de voz del navegador en este equipo',
-            browserPrivacy: 'El reconocimiento del navegador puede enviar tu audio a la nube del fabricante. Está desactivado hasta que lo actives.',
+            browserPrivacy: 'Activado por defecto si no hay transcripción del servidor (el audio puede ir a la nube del fabricante). Puedes desactivarlo en cualquier momento.',
             testHint: 'Graba una frase corta para probar. No se envía a ninguna sesión.',
             start: 'Iniciar dictado',
             stop: 'Terminar',

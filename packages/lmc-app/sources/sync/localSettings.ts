@@ -38,7 +38,7 @@ export const LocalSettingsSchema = z.object({
     // First-run coach marks: which step the tour is on, or null once it is done.
     onboardingStep: z.enum(['device', 'session']).nullable().describe('Remaining first-run step, null once the tour is finished'),
 
-    // Opt-ins. Both stay off until the person turns them on for this device.
+    // Device preferences. Browser speech defaults ON so voice input and commander work out of the box when no server Whisper is configured.
     missionMorningBriefEnabled: z.boolean().describe('Show the mission morning brief section'),
     voiceBrowserSpeechEnabled: z.boolean().describe('Use the desktop browser speech service when no server transcription is configured'),
 });
@@ -79,7 +79,7 @@ export const localSettingsDefaults: LocalSettings = {
     browserPrivacyHintSeen: false,
     onboardingStep: null,
     missionMorningBriefEnabled: false,
-    voiceBrowserSpeechEnabled: false,
+    voiceBrowserSpeechEnabled: true,
 };
 Object.freeze(localSettingsDefaults);
 

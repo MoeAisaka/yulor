@@ -4136,7 +4136,7 @@ export const zhHans: TranslationStructure = {
             saveFailed: '保存失败，请重试。',
             invalidUrl: '请填写有效的 http 或 https 地址，且不要在地址里带账号密钥。',
             browserToggle: '在这台电脑上使用浏览器语音识别',
-            browserPrivacy: '浏览器语音识别可能会把你的声音发送到浏览器厂商的云端。默认关闭，需你主动开启。',
+            browserPrivacy: '未配置服务端转写时默认开启，语音可能经浏览器厂商云端处理；可随时在此关闭。',
             testHint: '录一句话测试效果，不会发送到任何会话。',
             start: '开始语音输入',
             stop: '完成录音',

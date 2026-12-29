@@ -4405,7 +4405,7 @@ export const zhMO: TranslationStructure = {
             saveFailed: '儲存失敗，請重試。',
             invalidUrl: '請填寫有效的 http 或 https 位址，且不要在位址中帶帳號金鑰。',
             browserToggle: '在這部電腦上使用瀏覽器語音辨識',
-            browserPrivacy: '瀏覽器語音辨識可能會把你的聲音傳送到瀏覽器廠商的雲端。預設關閉，需你主動開啟。',
+            browserPrivacy: '未設定服務端轉寫時預設開啟，語音可能經瀏覽器廠商雲端處理；可隨時在此關閉。',
             testHint: '錄一句話測試效果，不會傳送到任何對話。',
             start: '開始語音輸入',
             stop: '完成錄音',

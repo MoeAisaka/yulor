@@ -4155,7 +4155,7 @@ export const en: TranslationStructure = {
             saveFailed: 'Could not save. Please try again.',
             invalidUrl: 'Enter a valid http or https endpoint without embedded credentials.',
             browserToggle: 'Use the browser’s speech recognition on this computer',
-            browserPrivacy: 'Browser speech recognition may send your audio to the browser vendor’s cloud. It is off unless you turn it on.',
+            browserPrivacy: 'Browser speech recognition may send your audio to the browser vendor’s cloud. Enabled by default when no server transcription is configured; you can turn it off anytime.',
             testHint: 'Record a short phrase to test. Nothing is sent to a session.',
             start: 'Start dictation',
             stop: 'Finish',

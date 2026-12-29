@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.203 — Promote Browser Speech Recognition Switch to Settings -> General & Chat -> Input",
+  "latestTitle": "Yulor 2.10.204 — Out-of-the-Box Default Voice & 15-Second Reading Room Probe Recovery",
   "entries": [
+    {
+      "title": "Yulor 2.10.204 — Out-of-the-Box Default Voice & 15-Second Reading Room Probe Recovery",
+      "summary": "2026-12-29 · Synchronized server and web polish (zero Agent CLI changes, zero database migrations): (1) Out-of-the-box voice—flips the default of `voiceBrowserSpeechEnabled` to `true` and updates 12-locale copy so desktop members can use voice dictation and Seamless Voice Commander immediately with zero setup (still toggleable anytime under Settings -> General & Chat -> Input; automatically superseded by server Whisper when configured); (2) Faster Reading Room probe recovery—raises HTTP probe timeout from 2.5s to 4s and shortens failed-probe cache TTL from 3 minutes to 15 seconds while keeping 3-minute caching for healthy probes, preventing transient hiccups from sticking cards in offline state.",
+      "markdown": "- **Out-of-the-box voice defaults (`lmc-app/sources/{sync/localSettings.ts,text/**,components/lmc/missionsPhaseB1.test.ts}`)**:\n  - Changes `localSettingsDefaults.voiceBrowserSpeechEnabled` from `false` to `true` and refreshes `lmc.voice.browserPrivacy` across all 12 locales so voice dictation and the floating voice commander work immediately while remaining opt-out.\n- **Faster Reading Room failed-probe recovery (`lmc-server/sources/lmc/briefings/executiveHomeRuntime.ts`)**:\n  - Splits `probeUrlCached` TTL into 3 minutes for healthy probes and 15 seconds for failed probes, and raises `HTTP_PROBE_TIMEOUT_MS` to 4,000 ms.\n- **Verification scope**: Covered by `lmc-server` and `lmc-app` `tsc --noEmit`, Reading Room and Settings unit tests, pure-MIT privacy scan, and dual-center live checks."
+    },
     {
       "title": "Yulor 2.10.203 — Promote Browser Speech Recognition Switch to Settings -> General & Chat -> Input",
       "summary": "2026-12-29 · Focused Settings UX improvement (zero server or Agent CLI changes, zero database migrations): promotes the personal desktop browser speech recognition toggle out of Devices -> Platform Ops directly into Settings -> General & Chat -> Input (right below Enter to Send), indexes voice keywords under General in Settings search, removes the redundant non-admin voice card from Devices, and keeps admin server-side Whisper / Director / TTS configuration cleanly scoped to Devices -> Platform Ops.",

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.203 — 浏览器语音识别个人开关上移至「设置 → 通用与对话 → 输入」",
+  "latestTitle": "Yulor 2.10.204 — 语音默认开箱即用与阅览室失败探活 15 秒快速自愈",
   "entries": [
+    {
+      "title": "Yulor 2.10.204 — 语音默认开箱即用与阅览室失败探活 15 秒快速自愈",
+      "summary": "2026-12-29 · 服务端与前端体验同步优化（零 Agent CLI 改动、零数据库迁移）：（1）语音输入与无缝语音指挥默认开箱即用：将桌面浏览器语音识别开关（`voiceBrowserSpeechEnabled`）默认值改为开启并同步更新 12 语种说明文案，未配置服务端 Whisper 时成员无需手动翻找设置即可直接使用（仍可在「设置 → 通用与对话 → 输入」随时关闭）；配置服务端 Whisper 后自动优先走服务端零代理内网转写并覆盖桌面与移动端；（2）阅览室节点探活自愈加固：将 HTTP 探活超时放宽至 4 秒，并将失败结果缓存时间从 3 分钟缩短至 15 秒（成功结果仍保留 3 分钟缓存），避免内网节点偶发瞬时抖动被长时间锁定为离线。",
+      "markdown": "- **语音默认开箱即用（`lmc-app/sources/{sync/localSettings.ts,text/**,components/lmc/missionsPhaseB1.test.ts}`）**：\n  - 将 `localSettingsDefaults.voiceBrowserSpeechEnabled` 默认值由 `false` 调整为 `true`，并同步更新 12 语种 `lmc.voice.browserPrivacy` 说明文案，确保新老设备开箱即可体验语音输入与无缝语音指挥，且仍支持一键关闭。\n- **阅览室节点探活失败快速自愈（`lmc-server/sources/lmc/briefings/executiveHomeRuntime.ts`）**：\n  - 在 `probeUrlCached` 中拆分成功缓存（3 分钟）与失败缓存（15 秒），并将单次探活超时由 2.5 秒放宽至 4 秒，杜绝瞬时超时导致拓扑卡片连续 3 分钟误报离线。\n- **验证范围**：覆盖 `lmc-server` 与 `lmc-app` `tsc --noEmit`、阅览室与设置回归单测、纯 MIT 隐私扫描与双中心实机核验。"
+    },
     {
       "title": "Yulor 2.10.203 — 浏览器语音识别个人开关上移至「设置 → 通用与对话 → 输入」",
       "summary": "2026-12-29 · 前端设置入口体验优化（零服务端与 Agent CLI 改动、零数据库迁移）：将个人桌面端「在这台电脑上使用浏览器语音识别」开关从深层的「设备 → 平台运维」直接提至「设置 → 通用与对话 → 输入」（位于「回车发送」下方），同步补齐设置搜索框的语音关键词命中，并移除普通成员设备页的重复语音卡片，管理员服务端 Whisper / Director / TTS 配置仍独立保留于「设备 → 平台运维」。",

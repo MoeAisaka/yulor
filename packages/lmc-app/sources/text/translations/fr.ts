@@ -4405,7 +4405,7 @@ export const fr: TranslationStructure = {
             saveFailed: 'Échec de l’enregistrement. Réessayez.',
             invalidUrl: 'Saisissez une adresse http ou https valide, sans identifiants.',
             browserToggle: 'Utiliser la reconnaissance vocale du navigateur sur cet ordinateur',
-            browserPrivacy: 'La reconnaissance du navigateur peut envoyer votre voix au cloud de son éditeur. Désactivée tant que vous ne l’activez pas.',
+            browserPrivacy: 'Activée par défaut sans transcription serveur (votre voix peut passer par le cloud de l’éditeur). Désactivable à tout moment.',
             testHint: 'Enregistrez une courte phrase pour tester. Rien n’est envoyé à une session.',
             start: 'Démarrer la dictée',
             stop: 'Terminer',

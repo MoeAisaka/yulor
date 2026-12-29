@@ -4405,7 +4405,7 @@ export const ja: TranslationStructure = {
             saveFailed: '保存できませんでした。もう一度お試しください。',
             invalidUrl: '認証情報を含まない有効な http または https の URL を入力してください。',
             browserToggle: 'このパソコンでブラウザの音声認識を使う',
-            browserPrivacy: 'ブラウザの音声認識は、音声をブラウザ提供元のクラウドに送る場合があります。有効にしない限りオフです。',
+            browserPrivacy: 'サーバー文字起こし未設定時はデフォルトでオンです（ブラウザ提供元のクラウドを使う場合があります）。いつでもオフにできます。',
             testHint: '短く話して試せます。セッションには送信されません。',
             start: '音声入力を開始',
             stop: '録音を終了',
