@@ -26,8 +26,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({
     Platform: { OS: 'web', select: (o: any) => o.web ?? o.default },
-    View: ({ children, testID }: any) => React.createElement('div', { 'data-testid': testID }, children),
-    ActivityIndicator: () => React.createElement('i', { 'data-testid': 'spinner' }),
+    View: React.forwardRef(({ children, testID, style }: any, ref: any) => {
+        const flat = Array.isArray(style)
+            ? Object.assign({}, ...style.filter(Boolean))
+            : (style ?? undefined);
+        return React.createElement('div', { ref, 'data-testid': testID, style: flat }, children);
+    }),
 }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: { dark: false, colors: { text: '#111', textSecondary: '#666', surface: '#fff', surfaceHigh: '#f8f8f8' } } }),
@@ -44,15 +48,20 @@ vi.mock('@/components/InteractionPressable', () => ({
 vi.mock('@/components/StyledText', () => ({ Text: ({ children, testID }: any) => React.createElement('span', { 'data-testid': testID }, children) }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
 vi.mock('@/components/ui/tokens', () => ({
-    lmcColors: () => ({ border: '#ddd', brand: '#0060f0', brandInk: '#0060f0', onBrand: '#fff' }),
-    uiFont: { caption: {}, micro: {} },
-    uiRadius: { control: 8 },
+    lmcColors: () => ({ border: '#ddd', brand: '#0060f0', brandInk: '#0060f0', onBrand: '#fff', inverse: '#0d0d0d', onInverse: '#fff', subtle: '#f3f3f3' }),
+    withAlpha: (color: string) => color,
+    touchTarget: () => ({}),
+    uiFont: { caption: {}, body: {}, bodySm: {} },
+    uiHeight: { sm: 28, md: 32, touch: 44 },
+    uiRadius: { card: 12, pill: 999 },
+    uiSegmented: { trackHeight: 32, trackPadding: 3, thumbHeight: 26, textSm: {} },
+    uiSegmentedColors: () => ({ track: '#eee', thumb: '#fff', thumbShadow: 'none' }),
     uiTones: () => ({
         danger: { bg: '#fee', border: '#f99', fg: '#c00' },
         warning: { bg: '#ffe', border: '#fc0', fg: '#960' },
     }),
 }));
-vi.mock('@/components/lmc/elevation', () => ({ lmcElevation: () => ({}) }));
+vi.mock('@/components/lmc/elevation', () => ({ lmcPopoverSurface: () => ({ backgroundColor: '#fff' }) }));
 vi.mock('@/text', () => ({ getDateLocale: () => 'zh-CN', isChineseLanguage: () => true }));
 vi.mock('@/sync/storage', () => ({
     useLocalSetting: () => true,
@@ -104,6 +113,7 @@ vi.mock('./voiceVad', async (importOriginal) => {
 
 import { VoiceCommanderDock } from './VoiceCommanderDock';
 import { resetVoiceCommanderCacheForTests } from './useVoiceCommander';
+import { placeAboveComposer, placeFloatingHud } from './voiceHudPlacement';
 import { useVoiceCommanderBridge } from './voiceCommanderBridge';
 
 describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () => {
@@ -446,5 +456,200 @@ describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () =
             await Promise.resolve();
         });
         expect(host.textContent).toContain('解析失败');
+    });
+
+    it('stands clear above the composer, caps maxHeight in tight/keyboard viewports, and never overlaps', () => {
+        const desktop = placeAboveComposer({ left: 400, top: 760, width: 800 }, { width: 1440, height: 900 });
+        expect(desktop).toEqual({ left: 620, width: 360, bottom: 154, maxHeight: 730 });
+        const phone = placeAboveComposer({ left: 8, top: 700, width: 374 }, { width: 390, height: 844 });
+        expect(phone).toEqual({ left: 16, width: 358, bottom: 158, maxHeight: 670 });
+
+        // Tight vertical space above a tall composer: HUD stays strictly above composer and caps maxHeight for scrolling
+        const tight = placeAboveComposer({ left: 8, top: 150, width: 374 }, { width: 390, height: 844 }, 220);
+        expect(tight).toEqual({ left: 16, width: 358, bottom: 708, maxHeight: 120 });
+        expect(844 - (tight.bottom ?? 0)).toBe(136); // 14px gap above composer.top=150
+
+        // Compact measured HUD (66px) still fits above composer.top=100 (70px available) without jumping
+        const compactTight = placeAboveComposer({ left: 8, top: 100, width: 374 }, { width: 390, height: 844 }, 66);
+        expect(compactTight).toEqual({ left: 16, width: 358, bottom: 758, maxHeight: 70 });
+
+        // Tight headroom (top=60 -> 48px available with 6px tight margins): enters compact single-row HUD strictly above composer (ZERO overlap!)
+        const tightHeadroom = placeAboveComposer({ left: 8, top: 60, width: 374 }, { width: 390, height: 844 }, 112);
+        expect(tightHeadroom).toEqual({ left: 16, width: 358, bottom: 790, maxHeight: 48, compact: true });
+        const renderedHeight = Math.min(112, tightHeadroom.maxHeight!);
+        const hudBottomY = 844 - tightHeadroom.bottom!;
+        const hudTopY = hudBottomY - renderedHeight;
+        expect(hudBottomY).toBeLessThanOrEqual(60 - 6);
+        expect(hudTopY).toBeGreaterThanOrEqual(6);
+
+        // Truly zero-space extreme (top=20 -> <36px above composer): falls back to top safe edge in compact mode
+        const zeroHeadroom = placeAboveComposer({ left: 8, top: 20, width: 374 }, { width: 390, height: 844 }, 112);
+        expect(zeroHeadroom).toEqual({ left: 16, width: 358, top: 6, maxHeight: 832, compact: true });
+        expect(zeroHeadroom.bottom).toBeUndefined();
+
+        // Mobile soft keyboard via visualViewport: keeps HUD inside visualViewport and above composer
+        const keyboardSession = placeAboveComposer(
+            { left: 8, top: 380, width: 374 },
+            { width: 390, height: 844, visualWidth: 390, visualHeight: 460, visualOffsetLeft: 0, visualOffsetTop: 0 },
+            140,
+        );
+        expect(keyboardSession).toEqual({ left: 16, width: 358, bottom: 478, maxHeight: 350 });
+
+        // Missing composer falls back safely inside desktop and mobile keyboard viewports
+        expect(placeAboveComposer(null, { width: 1440, height: 900 })).toEqual({ left: 540, width: 360, bottom: 176, maxHeight: 708 });
+        const keyboardFloating = placeFloatingHud(
+            true,
+            { width: 390, height: 844, visualWidth: 390, visualHeight: 420, visualOffsetLeft: 0, visualOffsetTop: 0 },
+        );
+        expect(keyboardFloating).toEqual({ right: 16, bottom: 440, width: 336, maxHeight: 334 });
+    });
+
+    it('re-binds dynamically when composer mounts late, remounts, or focus moves across split views, and responds to visualViewport', async () => {
+        const observed = new Set<Element>();
+        const unobserveSpy = vi.fn((el: Element) => { observed.delete(el); });
+        const observeSpy = vi.fn((el: Element) => { observed.add(el); });
+        const disconnectSpy = vi.fn(() => { observed.clear(); });
+        const origRO = (globalThis as any).ResizeObserver;
+        const origVV = (window as any).visualViewport;
+        const vvListeners: Record<string, Set<EventListener>> = { resize: new Set(), scroll: new Set() };
+        const fakeVV = {
+            width: 1440,
+            height: 900,
+            offsetLeft: 0,
+            offsetTop: 0,
+            addEventListener: vi.fn((type: string, fn: EventListener) => { vvListeners[type]?.add(fn); }),
+            removeEventListener: vi.fn((type: string, fn: EventListener) => { vvListeners[type]?.delete(fn); }),
+        };
+        (globalThis as any).ResizeObserver = class {
+            observe = observeSpy;
+            unobserve = unobserveSpy;
+            disconnect = disconnectSpy;
+        };
+        Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+        Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+        Object.defineProperty(window, 'visualViewport', { value: fakeVV, configurable: true });
+
+        const makeComposer = (rect: { left: number; top: number; width: number; height: number }) => {
+            const el = document.createElement('div');
+            el.setAttribute('data-yulor-focus-within', 'composer');
+            const input = document.createElement('textarea');
+            el.appendChild(input);
+            el.getBoundingClientRect = () => ({ ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height, x: rect.left, y: rect.top, toJSON: () => ({}) } as DOMRect);
+            return { el, input };
+        };
+
+        try {
+            await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
+            await act(async () => { await Promise.resolve(); });
+            // Expand HUD before any composer exists
+            await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
+            const getWrapper = () => host.firstElementChild as HTMLElement;
+            const getPanel = () => host.querySelector('[data-testid="voice-commander-panel"]') as HTMLElement;
+            expect(getWrapper().style.bottom).toBe('176px');
+            expect(getPanel().style.overflowY).toBe('auto');
+
+            // 1) Late-mounted composer triggers MutationObserver and re-binds HUD above composer 1
+            const c1 = makeComposer({ left: 100, top: 720, width: 500, height: 120 });
+            await act(async () => {
+                document.body.appendChild(c1.el);
+                await Promise.resolve();
+            });
+            expect(observed.has(c1.el)).toBe(true);
+            expect(getWrapper().style.bottom).toBe('194px'); // 900 - (720 - 14)
+
+            // 2) Split view adds composer 2 and moves focus there -> unobserves c1, observes c2, shifts horizontally
+            const c2 = makeComposer({ left: 780, top: 680, width: 500, height: 120 });
+            await act(async () => {
+                document.body.appendChild(c2.el);
+                c2.input.focus();
+                c2.input.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+                await Promise.resolve();
+            });
+            expect(unobserveSpy).toHaveBeenCalledWith(c1.el);
+            expect(observed.has(c2.el)).toBe(true);
+            expect(getWrapper().style.bottom).toBe('234px'); // 900 - (680 - 14)
+            expect(getWrapper().style.left).toBe('850px'); // middle 1030 - 180
+
+            // 3) Soft keyboard shrinks visualViewport -> panel maxHeight clamps and stays inside visualViewport
+            await act(async () => {
+                fakeVV.height = 500;
+                vvListeners.resize.forEach((fn) => fn(new Event('resize')));
+                await Promise.resolve();
+            });
+            expect(getWrapper().style.bottom).toBe('416px'); // 900 - (500 - 16)
+            expect(getPanel().style.maxHeight).toBe('468px');
+
+            // 4) Composer 2 unmounts -> unobserves c2 and falls back cleanly to remaining connected composer 1
+            await act(async () => {
+                c2.el.remove();
+                await Promise.resolve();
+            });
+            expect(unobserveSpy).toHaveBeenCalledWith(c2.el);
+            expect(observed.has(c1.el)).toBe(true);
+
+            // 5) Composer grows tall (top=60) -> HUD switches to compact mode, caps maxHeight=48, and stays strictly above composer (zero overlap)
+            const cTall = makeComposer({ left: 100, top: 60, width: 500, height: 780 });
+            await act(async () => {
+                c1.el.remove();
+                fakeVV.height = 900;
+                document.body.appendChild(cTall.el);
+                await Promise.resolve();
+            });
+            expect(getWrapper().style.bottom).toBe('846px'); // 900 - (60 - 6) => hudBottomY = 54 < 60
+            expect(getPanel().style.maxHeight).toBe('48px'); // hudTopY >= 54 - 48 = 6 >= 0
+            expect(getPanel().style.overflowY).toBe('auto');
+            // Compact mode keeps the primary stop/send CTA reachable on row 1 (no duplicate stop button)
+            expect(host.querySelectorAll('[data-testid="voice-commander-stop"]').length).toBe(1);
+
+            // Cleanup on close disconnects observers and removes visualViewport listeners
+            await act(async () => {
+                (host.querySelector('[data-testid="voice-commander-close"]') as HTMLButtonElement).click();
+                await Promise.resolve();
+            });
+            expect(disconnectSpy).toHaveBeenCalled();
+            expect(vvListeners.resize.size).toBe(0);
+            expect(vvListeners.scroll.size).toBe(0);
+            cTall.el.remove();
+        } finally {
+            (globalThis as any).ResizeObserver = origRO;
+            Object.defineProperty(window, 'visualViewport', { value: origVV, configurable: true });
+        }
+    });
+
+    it('says plainly what each mode does, and both Close and Escape dismiss a finished/error HUD', async () => {
+        const $ = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+        await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
+        expect($('voice-commander-panel')!.textContent).toContain('正在聆听说完自动发送');
+        expect($('voice-commander-stop')!.textContent).toBe('发送');
+        await act(async () => { $('voice-commander-mode-toggle')!.click(); });
+        expect($('voice-commander-panel')!.textContent).toContain('正在聆听说完填入输入框');
+        expect($('voice-commander-stop')!.textContent).toBe('填入');
+
+        await act(async () => {
+            mocks.vadResolve?.({ kind: 'error', reason: 'empty' });
+            await Promise.resolve();
+        });
+        expect($('voice-commander-panel')!.textContent).toContain('未检测到说话声');
+        await act(async () => { $('voice-commander-close')!.click(); });
+        expect($('voice-commander-panel')).toBeNull();
+
+        // Trigger another idle error banner and verify Escape dismisses it even though phase === 'idle'
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
+        await act(async () => {
+            mocks.vadResolve?.({ kind: 'error', reason: 'empty' });
+            await Promise.resolve();
+        });
+        expect($('voice-commander-panel')!.textContent).toContain('未检测到说话声');
+        const escOpen = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+        await act(async () => { window.dispatchEvent(escOpen); });
+        expect(escOpen.defaultPrevented).toBe(true);
+        expect($('voice-commander-panel')).toBeNull();
+
+        // Once collapsed, Escape should not be intercepted
+        const escClosed = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+        await act(async () => { window.dispatchEvent(escClosed); });
+        expect(escClosed.defaultPrevented).toBe(false);
     });
 });

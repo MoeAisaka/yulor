@@ -230,6 +230,10 @@ export function useVoiceCommander(enabled = true) {
         netAbortRef.current = null;
         setLevel(0);
         setPendingConfirm(null);
+        // The collapse timer is gone by now, so a leftover line would keep the HUD open for good.
+        setStatusLine('');
+        setTranscript('');
+        setErrorText(null);
         setPhase('idle');
     }, [clearAutoReset, stopSpeech]);
 
@@ -521,6 +525,7 @@ export function useVoiceCommander(enabled = true) {
         setPendingConfirm(null);
         setErrorText(null);
         setStatusLine('');
+        setTranscript('');
 
         const run = ++runRef.current;
         const capturedSessionId = activeSessionIdFromPath(pathnameRef.current);
