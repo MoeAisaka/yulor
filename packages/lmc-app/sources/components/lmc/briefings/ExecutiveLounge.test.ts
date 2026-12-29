@@ -42,7 +42,12 @@ function dom(tag: string) {
         const s = flat(style);
         return React.createElement(tag, {
             'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, disabled,
-            'data-radius': tag === 'button' ? String(s.borderRadius) : undefined,
+            'data-radius': tag === 'button' ? String(s.borderRadius) : (s.borderRadius !== undefined ? String(s.borderRadius) : undefined),
+            'data-top-left-radius': s.borderTopLeftRadius !== undefined ? String(s.borderTopLeftRadius) : undefined,
+            'data-top-right-radius': s.borderTopRightRadius !== undefined ? String(s.borderTopRightRadius) : undefined,
+            'data-overflow': s.overflow !== undefined ? String(s.overflow) : undefined,
+            'data-padding': s.padding !== undefined ? String(s.padding) : undefined,
+            'data-border-top-width': s.borderTopWidth !== undefined ? String(s.borderTopWidth) : undefined,
             'data-height': s.height !== undefined ? String(s.height) : undefined,
         }, children);
     };
@@ -624,6 +629,18 @@ describe('the executive home', () => {
         expect($('topology-gateway-specialist-sp-1')!.textContent).toContain('考勤小衡');
         expect($('topology-gateway-specialist-sp-2')!.textContent).toContain('研发小仁');
         expect(host.querySelectorAll('button button')).toHaveLength(0);
+        // Gateway card separates motion wrapper (unclipped ::before hover cushion) from inner rounded clip shell
+        const gateBtn = $('infra-server-gate')!;
+        const clipShell = $('infra-server-card-gate')!;
+        const footerWrap = $('infra-server-footer-gate')!;
+        expect(gateBtn.dataset.topLeftRadius).toBe('13');
+        expect(gateBtn.dataset.topRightRadius).toBe('13');
+        expect(gateBtn.parentElement).toBe(clipShell);
+        expect(clipShell.dataset.radius).toBe('14');
+        expect(clipShell.dataset.overflow).toBe('hidden');
+        expect(clipShell.dataset.padding).toBeUndefined();
+        expect(clipShell.parentElement!.dataset.overflow).toBeUndefined();
+        expect(footerWrap.dataset.borderTopWidth).toBe('1');
 
         state.show.mockClear();
         await press('topology-gateway-specialist-sp-1');

@@ -335,18 +335,23 @@ function NodeCard({ server, width, onPress, children, footer, fill = false, stro
         );
     }
     return (
-        <View style={{ width, flexGrow: fill ? 1 : 0, borderRadius: 14, padding: pad, gap: 12, backgroundColor: c.paper, borderWidth: 1, borderColor: strong ? c.ink : c.line }}>
-            <Pressable testID={`infra-server-${server.id}`} accessibilityRole="button" onPress={onPress} {...webData({ lmcLoungeCard: 'true' })} style={{ gap: 12 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text numberOfLines={1} style={{ fontSize: strong ? 18 : 15, lineHeight: strong ? 26 : 22, color: c.ink, ...(strong ? serif : Typography.default('semiBold')) }}>{server.name}</Text>
-                        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 17, color: c.mute }}>{[server.role, server.hostHint].filter(Boolean).join(' · ')}</Text>
+        <View {...webData({ lmcLoungeCard: 'true' })} style={{ width, flexGrow: fill ? 1 : 0, borderRadius: 14 }}>
+            <View testID={`infra-server-card-${server.id}`} style={{ borderRadius: 14, overflow: 'hidden', backgroundColor: c.paper, borderWidth: 1, borderColor: strong ? c.ink : c.line }}>
+                <Pressable testID={`infra-server-${server.id}`} accessibilityRole="button" onPress={onPress}
+                    style={{ padding: pad, paddingBottom: 14, gap: 12, borderTopLeftRadius: 13, borderTopRightRadius: 13 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text numberOfLines={1} style={{ fontSize: strong ? 18 : 15, lineHeight: strong ? 26 : 22, color: c.ink, ...(strong ? serif : Typography.default('semiBold')) }}>{server.name}</Text>
+                            <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 17, color: c.mute }}>{[server.role, server.hostHint].filter(Boolean).join(' · ')}</Text>
+                        </View>
+                        <StatusPill status={server.liveStatus} />
                     </View>
-                    <StatusPill status={server.liveStatus} />
+                    {children}
+                </Pressable>
+                <View testID={`infra-server-footer-${server.id}`} style={{ borderTopWidth: 1, borderTopColor: c.line, paddingHorizontal: pad, paddingTop: 12, paddingBottom: pad }}>
+                    {footer}
                 </View>
-                {children}
-            </Pressable>
-            {footer}
+            </View>
         </View>
     );
 }
@@ -486,7 +491,7 @@ function GatewayNode({ server, width, specialists, onOpenSpecialist, onPress }: 
     const hasStability = server.stability24h.length > 0;
     const shownSpecialists = specialists && specialists.length > 0 ? specialists.slice(0, 8) : null;
     const specialistFooter = shownSpecialists ? (
-        <View testID="topology-gateway-specialists" style={{ gap: 7, paddingTop: 10, borderTopWidth: 1, borderTopColor: c.line }}>
+        <View testID="topology-gateway-specialists" style={{ gap: 7 }}>
             <Text style={{ fontSize: 11, lineHeight: 15, color: c.mute, fontVariant: ['tabular-nums'] }}>
                 {zh ? `数字员工工位 · ${specialists!.length}` : `Digital staff desks · ${specialists!.length}`}
             </Text>
