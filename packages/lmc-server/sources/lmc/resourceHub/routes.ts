@@ -1927,7 +1927,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         const actor = await authenticateNative(req, reply, { allowSessionToken: true });
         if (!actor) return;
         if (actor.isQuickAsk) {
-            return reply.code(403).send({ error: 'quick_ask_readonly', message: '阅览室快问会话为只读模式，不可写入资源中心' });
+            return reply.code(403).send({ error: 'quick_ask_readonly', message: '决策台快问会话为只读模式，不可写入资源中心' });
         }
         const parsed = AgentCreateBodySchema.safeParse(req.body ?? {});
         if (!parsed.success) {
@@ -2094,7 +2094,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
         const actor = await authenticateNative(req, reply, { allowSessionToken: true });
         if (!actor) return;
         if (actor.isQuickAsk) {
-            return reply.code(403).send({ error: 'quick_ask_readonly', message: '阅览室快问会话为只读模式，不可修改资源中心' });
+            return reply.code(403).send({ error: 'quick_ask_readonly', message: '决策台快问会话为只读模式，不可修改资源中心' });
         }
         const parsed = AgentUpdateBodySchema.safeParse(req.body ?? {});
         if (!parsed.success) {

@@ -18,6 +18,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import nacl from 'tweetnacl';
+import { VOICE_MAX_AUDIO_BYTES } from 'lmc-wire';
 import { DINGTALK_API_BASE, type FetchLike } from './client';
 
 export const DINGTALK_MESSAGE_FILE_DOWNLOAD_URL = `${DINGTALK_API_BASE}/v1.0/robot/messageFiles/download`;
@@ -259,6 +260,23 @@ export async function downloadBotInboundMedia(deps: { fetch: FetchLike; getAppTo
         files.push({ name: sanitizeBotMediaFileName(item.fileName, mimeType, index), mimeType, bytes: result.bytes, ...(image ? { image } : {}) });
     }
     return { files, failures };
+}
+
+/**
+ * Downloads a single-chat inbound DingTalk voice clip strictly in memory within `VOICE_MAX_AUDIO_BYTES`
+ * for server Whisper fallback when DingTalk's built-in `recognition` field is empty.
+ */
+export async function downloadBotInboundAudio(
+    deps: { fetch: FetchLike; getAppToken: () => Promise<string>; timeoutMs?: number },
+    input: { downloadCode: string; robotCode: string },
+): Promise<{ bytes: Uint8Array } | null> {
+    if (!input.downloadCode || !input.robotCode) return null;
+    const result = await downloadOne(deps, {
+        downloadCode: input.downloadCode,
+        robotCode: input.robotCode,
+        budgetBytes: Math.min(BOT_MEDIA_MAX_FILE_BYTES, VOICE_MAX_AUDIO_BYTES),
+    });
+    return 'bytes' in result ? result : null;
 }
 
 /** What the member is told about files that did not make it; empty when all did. */

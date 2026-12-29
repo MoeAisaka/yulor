@@ -4504,7 +4504,7 @@ export const marketplaceStore = {
             throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员创建');
         }
         if (actorRole !== 'admin' && (input.mcp?.quickAskAllowed !== undefined || input.mcp?.quickAskWaitLabel !== undefined)) {
-            throw new AccessError(403, 'quick_ask_admin_only', '阅览室快问 MCP 放行配置仅限系统管理员设置');
+            throw new AccessError(403, 'quick_ask_admin_only', '决策台快问 MCP 放行配置仅限系统管理员设置');
         }
         const state = readStateForMutation();
         if (Object.keys(state.adminItems).length >= 1000) {
@@ -4623,7 +4623,7 @@ export const marketplaceStore = {
                 || (patch.mcp.quickAskWaitLabel ?? '') !== (existing.mcp?.quickAskWaitLabel ?? '')
             )
         ) {
-            throw new AccessError(403, 'quick_ask_admin_only', '阅览室快问 MCP 放行配置仅限系统管理员修改');
+            throw new AccessError(403, 'quick_ask_admin_only', '决策台快问 MCP 放行配置仅限系统管理员修改');
         }
         const nextMcp = patch.mcp ? { ...patch.mcp } : existing.mcp;
         if (
@@ -4832,7 +4832,7 @@ export const marketplaceStore = {
                 || (restoredMcp?.quickAskWaitLabel ?? '') !== (existing.mcp?.quickAskWaitLabel ?? '')
             )
         ) {
-            throw new AccessError(403, 'quick_ask_admin_only', '阅览室快问 MCP 放行配置仅限系统管理员修改');
+            throw new AccessError(403, 'quick_ask_admin_only', '决策台快问 MCP 放行配置仅限系统管理员修改');
         }
         assertCoAdminCannotRedirectSealedTeamMcp(actorRole, existing, restoredMcp);
         validateItemPayload(

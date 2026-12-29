@@ -1,4 +1,4 @@
-/** How the team's machines fit together: seats, the gateway, the compute nodes, and each node's own way out. */
+/** How the team's machines fit together: people and digital staff on top, then the gateway, the compute nodes, and each node's own way out. */
 import * as React from 'react';
 import { Image, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -8,7 +8,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useBriefingAssetUrl, type ExecutiveInfraServer, type ExecutiveTopologySummary, type ExecutiveTopologyThroughput } from '@/sync/apiBriefings';
 import type { LiveReadingRoomSpecialist } from '@/sync/apiSpecialists';
-import { isZh, serif, useLoungePalette, webData, type LoungePalette } from './loungeTheme';
+import { isWeb, isZh, serif, useLoungePalette, webData, type LoungePalette } from './loungeTheme';
 import { activeWindow, agentColumns, columnCenters, connectorPath, groupServers, hasTopology, workstationTiles } from './topologyModel';
 import { compactCount } from './usageSummaryModel';
 
@@ -55,7 +55,9 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
     const seats = hasTopology(summary) ? summary : null;
     const throughput = summary?.throughput ?? null;
     const flow = width < 640;
-    const hasDiagram = seats !== null || throughput !== null || gateway.length > 0 || agent.length > 0;
+    const staff = specialists?.length ? specialists : null;
+    const hasSurface = seats !== null || throughput !== null || staff !== null;
+    const hasDiagram = hasSurface || gateway.length > 0 || agent.length > 0;
 
     const gatewayColumns = flow ? 1 : Math.min(gateway.length, width >= 1000 ? 3 : 2);
     const gatewayWidth = flow ? width : Math.min(480, Math.floor((width - GAP * Math.max(0, gatewayColumns - 1)) / Math.max(1, gatewayColumns)));
@@ -70,37 +72,44 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
     const intranetColumns = intranet.length === 2 && width >= 600 ? 2 : maxIntranetColumns;
     const intranetWidth = Math.floor((width - GAP * (intranetColumns - 1)) / intranetColumns);
 
+    const gatewayOnline = gateway.some((s) => s.liveStatus === 'online' || s.liveStatus === 'degraded');
+    const anyAgentOnline = agent.some((s) => s.liveStatus === 'online' || s.liveStatus === 'degraded');
+    const liveRunning = (throughput?.runningConcurrency ?? 0) > 0 || (throughput?.activeSessions ?? 0) > 0;
+    const topFlow: ConnectorFlow = !gatewayOnline ? 'off' : liveRunning ? 'live' : 'idle';
+    const midFlow: ConnectorFlow = !anyAgentOnline ? 'off' : liveRunning ? 'live' : 'idle';
+
     return (
         <View testID="executive-topology" style={{ gap: 28 }}>
             {hasDiagram ? (
                 <View style={{ width }}>
-                    {seats ? <SeatMatrix summary={seats} width={width} onSelect={onSelectDepartment} /> : null}
-                    {throughput ? <ThroughputStrip throughput={throughput} width={width} spacedTop={seats !== null} /> : null}
-                    {(seats || throughput) && gateway.length > 0 ? <Connector width={width} from={middle} to={gatewayCenters} /> : null}
+                    {hasSurface ? <CommandSurface seats={seats} throughput={throughput} staff={staff} width={width} onSelectDepartment={onSelectDepartment} onOpenSpecialist={onOpenSpecialist} /> : null}
+                    {hasSurface && gateway.length > 0 ? <Connector width={width} from={middle} to={gatewayCenters} flow={topFlow} tier={0} /> : null}
                     {gateway.length > 0 ? (
                         <View testID="topology-gateway" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: GAP }}>
-                            {gateway.map((server, idx) => (
-                                <GatewayNode
-                                    key={server.id}
-                                    server={server}
-                                    width={gatewayWidth}
-                                    specialists={idx === 0 ? specialists : undefined}
-                                    onOpenSpecialist={onOpenSpecialist}
-                                    onPress={() => onOpenServer(server)}
-                                />
+                            {gateway.map((server) => (
+                                <GatewayNode key={server.id} server={server} width={gatewayWidth} onPress={() => onOpenServer(server)} />
                             ))}
                         </View>
                     ) : null}
-                    {(seats || throughput || gateway.length > 0) && agent.length > 0 ? <Connector width={width} from={gateway.length > 0 ? gatewayCenters : middle} to={agentCenters} /> : null}
+                    {(hasSurface || gateway.length > 0) && agent.length > 0 ? <Connector width={width} from={gateway.length > 0 ? gatewayCenters : middle} to={agentCenters} flow={midFlow} tier={1} /> : null}
                     {agent.length > 0 ? (
                         <View testID="topology-agents" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: GAP, rowGap: 24 }}>
-                            {agent.map((server) => (
-                                <View key={server.id} style={{ width: agentWidth }}>
-                                    <AgentNode server={server} onPress={() => onOpenServer(server)} />
-                                    <Connector width={agentWidth} height={20} from={[Math.round(agentWidth / 2)]} to={[Math.round(agentWidth / 2)]} />
-                                    <EgressCard server={server} />
-                                </View>
-                            ))}
+                            {agent.map((server) => {
+                                const nodeOnline = server.liveStatus === 'online' || server.liveStatus === 'degraded';
+                                const egressDown = server.egressStatus === 'down';
+                                const nodeFlow: ConnectorFlow = !nodeOnline || egressDown
+                                    ? 'off'
+                                    : (server.activeConcurrency ?? 0) > 0 || (server.activeSessions ?? 0) > 0 || (server.traffic1hBytes ?? 0) > 0
+                                        ? 'live'
+                                        : 'idle';
+                                return (
+                                    <View key={server.id} style={{ width: agentWidth }}>
+                                        <AgentNode server={server} onPress={() => onOpenServer(server)} />
+                                        <Connector width={agentWidth} height={20} from={[Math.round(agentWidth / 2)]} to={[Math.round(agentWidth / 2)]} flow={nodeFlow} tier={2} />
+                                        <EgressCard server={server} />
+                                    </View>
+                                );
+                            })}
                         </View>
                     ) : null}
                     {agent.length > 0 ? <Text style={{ marginTop: 12, textAlign: 'center', fontSize: 12, lineHeight: 18, color: c.mute }}>{zh ? '一机一号一出口：每个算力节点使用独立网络出口或纯内网隔离运行' : 'Isolated compute egress: each compute node uses its own egress or runs intranet-only'}</Text> : null}
@@ -120,13 +129,129 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
     );
 });
 
-function Connector({ width, from, to, height = LINK }: { width: number; from: readonly number[]; to: readonly number[]; height?: number }) {
+type ConnectorFlow = 'live' | 'idle' | 'off';
+
+function Connector({ width, from, to, height = LINK, flow = 'off', tier = 0 }: {
+    width: number;
+    from: readonly number[];
+    to: readonly number[];
+    height?: number;
+    flow?: ConnectorFlow;
+    tier?: 0 | 1 | 2;
+}) {
     const c = useLoungePalette();
+    const basePath = connectorPath(from, to, height);
+    const animate = isWeb && flow !== 'off' && from.length > 0 && to.length > 0;
+    const pulseColor = flow === 'live' ? c.live : c.sub;
+    const mid = Math.round(height / 2);
+    const xs = [...from, ...to];
+    const left = xs.length > 0 ? Math.min(...xs) : 0;
+    const right = xs.length > 0 ? Math.max(...xs) : 0;
+    const hasBus = right > left;
+    const flowY = flow === 'live' ? 'live-y' : 'idle-y';
+    const flowBus = flow === 'live' ? 'live-bus' : 'idle-bus';
+    const beadHeight = Math.max(8, Math.round((hasBus ? mid : height) * 0.42));
     return (
-        <View pointerEvents="none" style={{ width, height }}>
+        <View pointerEvents="none" style={{ width, height, position: 'relative', overflow: 'hidden' }}>
             <Svg width={width} height={height}>
-                <Path d={connectorPath(from, to, height)} stroke={c.mute} strokeOpacity={0.55} strokeWidth={1.5} fill="none" />
+                <Path d={basePath} stroke={c.mute} strokeOpacity={0.45} strokeWidth={1.5} fill="none" />
             </Svg>
+            {animate ? (
+                <>
+                    {!hasBus ? from.map((x, idx) => (
+                        <View
+                            key={`full-${idx}`}
+                            {...webData({ lmcLoungeFlow: flowY, lmcLoungeFlowTier: String(tier) })}
+                            style={{
+                                position: 'absolute',
+                                left: x - 1,
+                                top: 0,
+                                width: 2,
+                                height: beadHeight,
+                                borderRadius: 1,
+                                backgroundColor: pulseColor,
+                            }}
+                        />
+                    )) : (
+                        <>
+                            {from.map((x, idx) => (
+                                <View
+                                    key={`top-${idx}`}
+                                    style={{ position: 'absolute', left: x - 1, top: 0, width: 2, height: mid, overflow: 'hidden' }}
+                                >
+                                    <View
+                                        {...webData({ lmcLoungeFlow: flowY, lmcLoungeFlowTier: String(tier) })}
+                                        style={{ width: 2, height: beadHeight, borderRadius: 1, backgroundColor: pulseColor }}
+                                    />
+                                </View>
+                            ))}
+                            <View
+                                {...webData({ lmcLoungeFlow: flowBus, lmcLoungeFlowTier: String(tier) })}
+                                style={{
+                                    position: 'absolute',
+                                    left,
+                                    top: mid - 1,
+                                    width: right - left,
+                                    height: 2,
+                                    borderRadius: 1,
+                                    backgroundColor: pulseColor,
+                                }}
+                            />
+                            {to.map((x, idx) => (
+                                <View
+                                    key={`bot-${idx}`}
+                                    style={{ position: 'absolute', left: x - 1, top: mid, width: 2, height: height - mid, overflow: 'hidden' }}
+                                >
+                                    <View
+                                        {...webData({ lmcLoungeFlow: flowY, lmcLoungeFlowTier: String(tier) })}
+                                        style={{ width: 2, height: beadHeight, borderRadius: 1, backgroundColor: pulseColor }}
+                                    />
+                                </View>
+                            ))}
+                        </>
+                    )}
+                </>
+            ) : null}
+        </View>
+    );
+}
+
+/** People, live figures and digital staff on one sheet. Any part may be missing; a hairline only runs between two that are there. */
+function CommandSurface({ seats, throughput, staff, width, onSelectDepartment, onOpenSpecialist }: {
+    seats: ExecutiveTopologySummary | null;
+    throughput: ExecutiveTopologyThroughput | null;
+    staff: readonly LiveReadingRoomSpecialist[] | null;
+    width: number;
+    onSelectDepartment?: (departmentId: string) => void;
+    onOpenSpecialist?: (specialist: LiveReadingRoomSpecialist) => void;
+}) {
+    const c = useLoungePalette();
+    const wide = width >= 600;
+    return (
+        <View testID="topology-seats" style={{ borderRadius: 16, padding: wide ? 20 : 14, gap: wide ? 16 : 14, backgroundColor: c.paper, borderWidth: 1, borderColor: c.line }}>
+            {seats ? <SeatsHeading summary={seats} /> : null}
+            {throughput ? <SurfaceSection ruled={seats !== null} wide={wide}><LiveFigures throughput={throughput} wide={wide} /></SurfaceSection> : null}
+            {seats ? <SurfaceSection ruled={throughput !== null} wide={wide}><SeatMatrix summary={seats} width={width} onSelect={onSelectDepartment} /></SurfaceSection> : null}
+            {staff ? <SurfaceSection ruled={seats !== null || throughput !== null} wide={wide}><StaffDesks staff={staff} wide={wide} onOpen={onOpenSpecialist} /></SurfaceSection> : null}
+        </View>
+    );
+}
+
+function SurfaceSection({ ruled, wide, children }: { ruled: boolean; wide: boolean; children: React.ReactNode }) {
+    const c = useLoungePalette();
+    return <View style={ruled ? { paddingTop: wide ? 16 : 14, borderTopWidth: 1, borderTopColor: c.line } : undefined}>{children}</View>;
+}
+
+function SeatsHeading({ summary }: { summary: ExecutiveTopologySummary }) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const windowLabel = activeWindow(summary.activeWindowLabel, zh);
+    return (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <Text style={{ fontSize: 16, lineHeight: 22, color: c.ink, ...serif }}>{zh ? '成员工位' : 'Team seats'}</Text>
+            <Text testID="topology-seats-total" style={{ fontSize: 13, lineHeight: 20, color: c.sub, fontVariant: ['tabular-nums'] }}>
+                {zh ? `全员 ${summary.totalMembers} 工位 · ${windowLabel}活跃 ${summary.activeMembers}` : `${summary.totalMembers} seats · ${summary.activeMembers} active, ${windowLabel}`}
+            </Text>
         </View>
     );
 }
@@ -134,95 +259,100 @@ function Connector({ width, from, to, height = LINK }: { width: number; from: re
 function SeatMatrix({ summary, width, onSelect }: { summary: ExecutiveTopologySummary; width: number; onSelect?: (departmentId: string) => void }) {
     const c = useLoungePalette();
     const zh = isZh();
-    const windowLabel = activeWindow(summary.activeWindowLabel, zh);
     const showDeptMetrics = summary.workstationGroups.some(
-        (g) => typeof g.runningConcurrency === 'number' || typeof g.tokens24h === 'number' || typeof g.tokens7d === 'number',
+        (g) => typeof g.runningConcurrency === 'number' || typeof g.activeSessions === 'number' || typeof g.tokens24h === 'number' || typeof g.tokens7d === 'number',
     );
     const maxDeptTokens = Math.max(
         0,
         ...summary.workstationGroups.map((g) => Math.max(g.tokens7d ?? 0, g.tokens24h ?? 0)),
     );
     return (
-        <View testID="topology-seats" style={{ borderRadius: 16, padding: width >= 600 ? 20 : 14, gap: 14, backgroundColor: c.paper, borderWidth: 1, borderColor: c.line }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <Text style={{ fontSize: 16, lineHeight: 22, color: c.ink, ...serif }}>{zh ? '成员工位' : 'Team seats'}</Text>
-                <Text testID="topology-seats-total" style={{ fontSize: 13, lineHeight: 20, color: c.sub, fontVariant: ['tabular-nums'] }}>
-                    {zh ? `全员 ${summary.totalMembers} 工位 · ${windowLabel}活跃 ${summary.activeMembers}` : `${summary.totalMembers} seats · ${summary.activeMembers} active, ${windowLabel}`}
-                </Text>
-            </View>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: 10 }}>
-                {summary.workstationGroups.map((group) => {
-                    const tiles = workstationTiles(group);
-                    const running = group.runningConcurrency ?? 0;
-                    const tok24 = group.tokens24h ?? 0;
-                    const tok7d = group.tokens7d ?? 0;
-                    const barValue = tok7d > 0 ? tok7d : tok24;
-                    const barPct = maxDeptTokens > 0 && barValue > 0 ? Math.max(4, Math.min(100, Math.round((barValue / maxDeptTokens) * 100))) : 0;
-                    const metricsA11y = showDeptMetrics
-                        ? (zh
-                            ? `，实时并发 ${running}，24小时 Token ${compactCount(tok24)}，近7天 Token ${compactCount(tok7d)}`
-                            : `, ${running} live, 24h ${compactCount(tok24)} tokens, 7d ${compactCount(tok7d)} tokens`)
-                        : '';
-                    return (
-                        <Pressable key={group.id} testID={`topology-seats-${group.id}`} accessibilityRole="button" disabled={!onSelect} onPress={() => onSelect?.(group.id)} {...webData({ lmcLoungeCard: 'true' })}
-                            accessibilityLabel={zh ? `${group.name}，${group.total} 人，活跃 ${group.active}${metricsA11y}，查看使用汇总` : `${group.name}, ${group.total} people, ${group.active} active${metricsA11y}, open usage`}
-                            style={{ flexGrow: 1, flexBasis: width >= 600 ? 180 : 148, maxWidth: width >= 600 ? 300 : undefined, minWidth: 0, borderRadius: 12, padding: 12, gap: 9, backgroundColor: c.soft }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
-                                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 19, color: c.ink, ...Typography.default('semiBold') }}>{group.name}</Text>
-                                <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub, fontVariant: ['tabular-nums'] }}>{group.active}/{group.total}</Text>
-                            </View>
-                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
-                                {Array.from({ length: tiles.active + tiles.idle }, (_, index) => (
-                                    <View key={index} style={{ width: 11, height: 11, borderRadius: 3, backgroundColor: index < tiles.active ? c.live : c.line }} />
-                                ))}
-                                {tiles.hidden > 0 ? <Text style={{ fontSize: 11, lineHeight: 12, color: c.mute }}>+{tiles.hidden}</Text> : null}
-                            </View>
-                            {showDeptMetrics ? (
-                                <View testID={`topology-seats-metrics-${group.id}`} style={{ marginTop: 'auto', paddingTop: 8, borderTopWidth: 1, borderTopColor: c.line, gap: 5 }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-                                            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: running > 0 ? c.live : c.line }} />
-                                            <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 15, color: running > 0 ? c.ink : c.mute, fontVariant: ['tabular-nums'], ...(running > 0 ? Typography.default('semiBold') : {}) }}>
-                                                {zh ? `并发 ${running}` : `${running} live`}
-                                            </Text>
-                                        </View>
-                                        <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 15, color: tok24 > 0 ? c.sub : c.mute, fontVariant: ['tabular-nums'] }}>
-                                            {`24h ${tok24 > 0 ? compactCount(tok24) : '0'}`}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: 10 }}>
+            {summary.workstationGroups.map((group) => {
+                const tiles = workstationTiles(group);
+                const running = group.runningConcurrency ?? 0;
+                const activeSess = group.activeSessions ?? 0;
+                const req1h = group.requests1h ?? 0;
+                const tok24 = group.tokens24h ?? 0;
+                const tok7d = group.tokens7d ?? 0;
+                const barValue = tok7d > 0 ? tok7d : tok24;
+                const barPct = maxDeptTokens > 0 && barValue > 0 ? Math.max(4, Math.min(100, Math.round((barValue / maxDeptTokens) * 100))) : 0;
+                const deptAlive = running > 0 || activeSess > 0 || req1h > 0;
+                const liveText = running > 0
+                    ? (activeSess > running
+                        ? (zh ? `运行 ${running} · 在线 ${activeSess}` : `${running} live · ${activeSess} on`)
+                        : (zh ? `并发 ${running}` : `${running} live`))
+                    : activeSess > 0
+                        ? (zh ? `在线 ${activeSess} 会话` : `${activeSess} online`)
+                        : req1h > 0
+                            ? (zh ? `近1h ${compactCount(req1h)} 次` : `${compactCount(req1h)} / 1h`)
+                            : (zh ? '并发 0' : '0 live');
+                const metricsA11y = showDeptMetrics
+                    ? (zh
+                        ? `，${liveText}，24小时 Token ${compactCount(tok24)}，近7天 Token ${compactCount(tok7d)}`
+                        : `, ${liveText}, 24h ${compactCount(tok24)} tokens, 7d ${compactCount(tok7d)} tokens`)
+                    : '';
+                return (
+                    <Pressable key={group.id} testID={`topology-seats-${group.id}`} accessibilityRole="button" disabled={!onSelect} onPress={() => onSelect?.(group.id)} {...webData({ lmcLoungeCard: 'true' })}
+                        accessibilityLabel={zh ? `${group.name}，${group.total} 人，活跃 ${group.active}${metricsA11y}，查看使用汇总` : `${group.name}, ${group.total} people, ${group.active} active${metricsA11y}, open usage`}
+                        style={{ flexGrow: 1, flexBasis: width >= 600 ? 180 : 148, maxWidth: width >= 600 ? 300 : undefined, minWidth: 0, borderRadius: 12, padding: 12, gap: 9, backgroundColor: c.soft }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
+                            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 19, color: c.ink, ...Typography.default('semiBold') }}>{group.name}</Text>
+                            <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub, fontVariant: ['tabular-nums'] }}>{group.active}/{group.total}</Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+                            {Array.from({ length: tiles.active + tiles.idle }, (_, index) => (
+                                <View key={index} style={{ width: 11, height: 11, borderRadius: 3, backgroundColor: index < tiles.active ? c.live : c.line }} />
+                            ))}
+                            {tiles.hidden > 0 ? <Text style={{ fontSize: 11, lineHeight: 12, color: c.mute }}>+{tiles.hidden}</Text> : null}
+                        </View>
+                        {showDeptMetrics ? (
+                            <View testID={`topology-seats-metrics-${group.id}`} style={{ marginTop: 'auto', paddingTop: 8, borderTopWidth: 1, borderTopColor: c.line, gap: 5 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 1, minWidth: 0 }}>
+                                        <View style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: deptAlive ? c.live : c.line }} />
+                                        <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 15, color: deptAlive ? c.ink : c.mute, fontVariant: ['tabular-nums'], ...(deptAlive ? Typography.default('semiBold') : {}) }}>
+                                            {liveText}
                                         </Text>
                                     </View>
-                                    {maxDeptTokens > 0 ? (
-                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                            <View style={{ flex: 1, height: 3, borderRadius: 2, backgroundColor: c.line, overflow: 'hidden' }}>
-                                                {barPct > 0 ? <View style={{ width: `${barPct}%`, height: '100%', borderRadius: 2, backgroundColor: running > 0 ? c.live : c.ink }} /> : null}
-                                            </View>
-                                            <Text numberOfLines={1} style={{ fontSize: 10, lineHeight: 14, color: tok7d > 0 ? c.mute : c.line, fontVariant: ['tabular-nums'] }}>
-                                                {`7d ${tok7d > 0 ? compactCount(tok7d) : '0'}`}
-                                            </Text>
-                                        </View>
-                                    ) : null}
+                                    <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 15, flexShrink: 0, color: tok24 > 0 ? c.sub : c.mute, fontVariant: ['tabular-nums'] }}>
+                                        {`24h ${tok24 > 0 ? compactCount(tok24) : '0'}`}
+                                    </Text>
                                 </View>
-                            ) : null}
-                        </Pressable>
-                    );
-                })}
-            </View>
+                                {maxDeptTokens > 0 ? (
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                        <View style={{ flex: 1, height: 3, borderRadius: 2, backgroundColor: c.line, overflow: 'hidden' }}>
+                                            {barPct > 0 ? <View style={{ width: `${barPct}%`, height: '100%', borderRadius: 2, backgroundColor: deptAlive ? c.live : c.ink }} /> : null}
+                                        </View>
+                                        <Text numberOfLines={1} style={{ fontSize: 10, lineHeight: 14, color: c.mute, fontVariant: ['tabular-nums'] }}>
+                                            {`7d ${tok7d > 0 ? compactCount(tok7d) : '0'}`}
+                                        </Text>
+                                    </View>
+                                ) : null}
+                            </View>
+                        ) : null}
+                    </Pressable>
+                );
+            })}
         </View>
     );
 }
 
-function ThroughputStrip({ throughput, width, spacedTop }: { throughput: ExecutiveTopologyThroughput; width: number; spacedTop: boolean }) {
+function LiveFigures({ throughput, wide }: { throughput: ExecutiveTopologyThroughput; wide: boolean }) {
     const c = useLoungePalette();
     const zh = isZh();
-    const compact = width < 600;
     const capSuffix = typeof throughput.maxConcurrency === 'number' && throughput.maxConcurrency > 0
         ? ` / ${throughput.maxConcurrency}`
         : '';
-    const cards = [
+    const figures = [
         {
             id: 'concurrency',
             icon: 'pulse-outline' as const,
+            liveDot: throughput.runningConcurrency > 0 || throughput.activeSessions > 0,
             label: zh ? '实时并发' : 'Live concurrency',
-            primary: zh ? `${throughput.runningConcurrency} 运行中` : `${throughput.runningConcurrency} running`,
+            primary: throughput.activeSessions > 0
+                ? (zh ? `${throughput.runningConcurrency} 运行中 · ${throughput.activeSessions} 在线` : `${throughput.runningConcurrency} running · ${throughput.activeSessions} online`)
+                : (zh ? `${throughput.runningConcurrency} 运行中` : `${throughput.runningConcurrency} running`),
             secondary: zh
                 ? `活跃会话 ${throughput.activeSessions}${capSuffix}`
                 : `${throughput.activeSessions}${capSuffix} active sessions`,
@@ -230,6 +360,7 @@ function ThroughputStrip({ throughput, width, spacedTop }: { throughput: Executi
         {
             id: 'tokens',
             icon: 'flash-outline' as const,
+            liveDot: false,
             label: zh ? 'Token 吞吐' : 'Token throughput',
             primary: `${compactCount(throughput.tokens1h)} / 1h`,
             secondary: zh
@@ -239,39 +370,119 @@ function ThroughputStrip({ throughput, width, spacedTop }: { throughput: Executi
         {
             id: 'traffic',
             icon: 'swap-vertical-outline' as const,
+            liveDot: false,
             label: zh ? '实时流量' : 'Live traffic',
             primary: `${formatTrafficBytes(throughput.traffic1hBytes)} / 1h`,
             secondary: `24h ${formatTrafficBytes(throughput.traffic24hBytes)}`,
         },
     ];
     return (
-        <View testID="topology-throughput" style={{ marginTop: spacedTop ? 12 : 0, flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-            {cards.map((card) => (
-                <View
-                    key={card.id}
-                    testID={`topology-throughput-${card.id}`}
-                    style={{
-                        flexGrow: 1,
-                        flexBasis: compact ? 150 : 190,
-                        minWidth: 0,
-                        borderRadius: 14,
-                        paddingHorizontal: compact ? 12 : 16,
-                        paddingVertical: compact ? 10 : 12,
-                        gap: 4,
-                        backgroundColor: c.paper,
-                        borderWidth: 1,
-                        borderColor: c.line,
-                    }}
-                >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Ionicons name={card.icon} size={13} color={c.mute} />
-                        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{card.label}</Text>
+        <View testID="topology-throughput" style={wide ? { flexDirection: 'row', alignItems: 'stretch', gap: 20 } : { gap: 12 }}>
+            {figures.map((figure, index) => (
+                <React.Fragment key={figure.id}>
+                    {wide && index > 0 ? <View style={{ width: 1, backgroundColor: c.line }} /> : null}
+                    <View testID={`topology-throughput-${figure.id}`} style={wide ? { flex: 1, minWidth: 0, gap: 4 } : { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+                        <View style={{ flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: wide ? 16 : 22 }}>
+                            {figure.liveDot ? (
+                                <View style={{ width: 8, height: 8, alignItems: 'center', justifyContent: 'center' }}>
+                                    <View {...webData({ lmcLoungeBreathe: 'true' })} style={{ position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: c.live }} />
+                                    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.live }} />
+                                </View>
+                            ) : (
+                                <Ionicons name={figure.icon} size={13} color={c.mute} />
+                            )}
+                            <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{figure.label}</Text>
+                        </View>
+                        <View style={{ flexShrink: 1, minWidth: 0, alignItems: wide ? 'flex-start' : 'flex-end', gap: wide ? 2 : 0 }}>
+                            <Text numberOfLines={1} style={{ maxWidth: '100%', fontSize: wide ? 20 : 16, lineHeight: wide ? 26 : 22, color: c.ink, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>{figure.primary}</Text>
+                            <Text numberOfLines={1} style={{ maxWidth: '100%', fontSize: 12, lineHeight: 17, color: c.sub, fontVariant: ['tabular-nums'] }}>{figure.secondary}</Text>
+                        </View>
                     </View>
-                    <Text numberOfLines={1} style={{ fontSize: compact ? 16 : 18, lineHeight: compact ? 22 : 24, color: c.ink, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>{card.primary}</Text>
-                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 17, color: c.sub, fontVariant: ['tabular-nums'] }}>{card.secondary}</Text>
-                </View>
+                </React.Fragment>
             ))}
         </View>
+    );
+}
+
+function StaffDesks({ staff, wide, onOpen }: { staff: readonly LiveReadingRoomSpecialist[]; wide: boolean; onOpen?: (specialist: LiveReadingRoomSpecialist) => void }) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const shown = staff.slice(0, wide ? 12 : 8);
+    return (
+        <View testID="topology-gateway-specialists" style={{ gap: 10 }}>
+            <Text style={{ fontSize: 13, lineHeight: 19, color: c.ink, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>
+                {zh ? `数字员工工位 · ${staff.length}` : `Digital staff desks · ${staff.length}`}
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {shown.map((specialist) => (
+                    <StaffChip key={specialist.id} specialist={specialist} wide={wide} onPress={onOpen ? () => onOpen(specialist) : undefined} />
+                ))}
+                {staff.length > shown.length ? (
+                    <View style={{ justifyContent: 'center', paddingHorizontal: 10, borderRadius: 999, backgroundColor: c.soft }}>
+                        <Text style={{ fontSize: 12, lineHeight: 16, color: c.mute, fontVariant: ['tabular-nums'] }}>+{staff.length - shown.length}</Text>
+                    </View>
+                ) : null}
+            </View>
+        </View>
+    );
+}
+
+function StaffChip({ specialist, wide, onPress }: { specialist: LiveReadingRoomSpecialist; wide: boolean; onPress?: () => void }) {
+    const c = useLoungePalette();
+    const zh = isZh();
+    const resolvedAvatar = useBriefingAssetUrl(specialist.avatarUrl ?? null);
+    const dotColor = specialist.status === 'needs_approval'
+        ? c.caution
+        : specialist.status === 'active' || specialist.status === 'scheduled'
+            ? c.live
+            : c.mute;
+    const statusLabel = specialist.status === 'needs_approval'
+        ? (zh ? '待审批' : 'Needs approval')
+        : specialist.status === 'active'
+            ? (zh ? '运行中' : 'Running')
+            : specialist.status === 'scheduled'
+                ? (zh ? '自动值守' : 'Scheduled')
+                : (zh ? '待命' : 'Standby');
+    const initial = specialist.name.trim().charAt(0) || 'AI';
+    return (
+        <Pressable
+            testID={`topology-gateway-specialist-${specialist.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={`${specialist.name} · ${specialist.role} · ${statusLabel}`}
+            hitSlop={4}
+            disabled={!onPress}
+            onPress={onPress}
+            style={({ pressed }) => ({
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                minHeight: wide ? 30 : 36,
+                paddingLeft: 4,
+                paddingRight: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                backgroundColor: c.soft,
+                opacity: pressed && onPress ? 0.72 : 1,
+            })}
+        >
+            <View style={{ width: 22, height: 22, borderRadius: 11, position: 'relative' }}>
+                {resolvedAvatar ? (
+                    <Image
+                        source={{ uri: resolvedAvatar }}
+                        resizeMode="cover"
+                        style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: c.line }}
+                    />
+                ) : (
+                    <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: c.line }}>
+                        <Text style={{ fontSize: 10, lineHeight: 12, color: c.ink, ...Typography.default('semiBold') }}>{initial}</Text>
+                    </View>
+                )}
+                <View style={{ position: 'absolute', right: -1, bottom: -1, width: 7, height: 7, borderRadius: 3.5, backgroundColor: dotColor, borderWidth: 1.5, borderColor: c.paper }} />
+            </View>
+            <Text numberOfLines={1} style={{ maxWidth: 96, fontSize: 12, lineHeight: 16, color: c.ink, ...Typography.default('semiBold') }}>
+                {specialist.name}
+            </Text>
+        </Pressable>
     );
 }
 
@@ -308,51 +519,27 @@ function Meters({ server, cpu = true }: { server: ExecutiveInfraServer; cpu?: bo
     );
 }
 
-function NodeCard({ server, width, onPress, children, footer, fill = false, strong = false }: {
+function NodeCard({ server, width, onPress, children, fill = false, strong = false }: {
     server: ExecutiveInfraServer;
     width?: number;
     onPress: () => void;
     children: React.ReactNode;
-    footer?: React.ReactNode;
     fill?: boolean;
     strong?: boolean;
 }) {
     const c = useLoungePalette();
-    const pad = strong ? 18 : 14;
-    if (!footer) {
-        return (
-            <Pressable testID={`infra-server-${server.id}`} accessibilityRole="button" onPress={onPress} {...webData({ lmcLoungeCard: 'true' })}
-                style={{ width, flexGrow: fill ? 1 : 0, borderRadius: 14, padding: pad, gap: 12, backgroundColor: c.paper, borderWidth: 1, borderColor: strong ? c.ink : c.line }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text numberOfLines={1} style={{ fontSize: strong ? 18 : 15, lineHeight: strong ? 26 : 22, color: c.ink, ...(strong ? serif : Typography.default('semiBold')) }}>{server.name}</Text>
-                        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 17, color: c.mute }}>{[server.role, server.hostHint].filter(Boolean).join(' · ')}</Text>
-                    </View>
-                    <StatusPill status={server.liveStatus} />
-                </View>
-                {children}
-            </Pressable>
-        );
-    }
     return (
-        <View {...webData({ lmcLoungeCard: 'true' })} style={{ width, flexGrow: fill ? 1 : 0, borderRadius: 14 }}>
-            <View testID={`infra-server-card-${server.id}`} style={{ borderRadius: 14, overflow: 'hidden', backgroundColor: c.paper, borderWidth: 1, borderColor: strong ? c.ink : c.line }}>
-                <Pressable testID={`infra-server-${server.id}`} accessibilityRole="button" onPress={onPress}
-                    style={{ padding: pad, paddingBottom: 14, gap: 12, borderTopLeftRadius: 13, borderTopRightRadius: 13 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text numberOfLines={1} style={{ fontSize: strong ? 18 : 15, lineHeight: strong ? 26 : 22, color: c.ink, ...(strong ? serif : Typography.default('semiBold')) }}>{server.name}</Text>
-                            <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 17, color: c.mute }}>{[server.role, server.hostHint].filter(Boolean).join(' · ')}</Text>
-                        </View>
-                        <StatusPill status={server.liveStatus} />
-                    </View>
-                    {children}
-                </Pressable>
-                <View testID={`infra-server-footer-${server.id}`} style={{ borderTopWidth: 1, borderTopColor: c.line, paddingHorizontal: pad, paddingTop: 12, paddingBottom: pad }}>
-                    {footer}
+        <Pressable testID={`infra-server-${server.id}`} accessibilityRole="button" onPress={onPress} {...webData({ lmcLoungeCard: 'true' })}
+            style={{ width, flexGrow: fill ? 1 : 0, borderRadius: 14, padding: strong ? 18 : 14, gap: 12, backgroundColor: c.paper, borderWidth: 1, borderColor: strong ? c.ink : c.line }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text numberOfLines={1} style={{ fontSize: strong ? 18 : 15, lineHeight: strong ? 26 : 22, color: c.ink, ...(strong ? serif : Typography.default('semiBold')) }}>{server.name}</Text>
+                    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 17, color: c.mute }}>{[server.role, server.hostHint].filter(Boolean).join(' · ')}</Text>
                 </View>
+                <StatusPill status={server.liveStatus} />
             </View>
-        </View>
+            {children}
+        </Pressable>
     );
 }
 
@@ -418,101 +605,12 @@ function NodeConcurrencyLine({ server }: { server: ExecutiveInfraServer }) {
     );
 }
 
-function GatewaySpecialistChip({ specialist, onPress }: { specialist: LiveReadingRoomSpecialist; onPress?: () => void }) {
-    const c = useLoungePalette();
-    const zh = isZh();
-    const resolvedAvatar = useBriefingAssetUrl(specialist.avatarUrl ?? null);
-    const dotColor = specialist.status === 'needs_approval'
-        ? c.caution
-        : specialist.status === 'active' || specialist.status === 'scheduled'
-            ? c.live
-            : c.mute;
-    const statusLabel = specialist.status === 'needs_approval'
-        ? (zh ? '待审批' : 'Needs approval')
-        : specialist.status === 'active'
-            ? (zh ? '运行中' : 'Running')
-            : specialist.status === 'scheduled'
-                ? (zh ? '自动值守' : 'Scheduled')
-                : (zh ? '待命' : 'Standby');
-    const initial = specialist.name.trim().charAt(0) || 'AI';
-    return (
-        <Pressable
-            testID={`topology-gateway-specialist-${specialist.id}`}
-            accessibilityRole="button"
-            accessibilityLabel={`${specialist.name} · ${specialist.role} · ${statusLabel}`}
-            hitSlop={4}
-            disabled={!onPress}
-            onPress={onPress}
-            style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                minHeight: 30,
-                paddingLeft: 4,
-                paddingRight: 10,
-                paddingVertical: 4,
-                borderRadius: 999,
-                backgroundColor: c.soft,
-                opacity: pressed && onPress ? 0.72 : 1,
-            })}
-        >
-            <View style={{ width: 22, height: 22, borderRadius: 11, position: 'relative' }}>
-                {resolvedAvatar ? (
-                    <Image
-                        source={{ uri: resolvedAvatar }}
-                        resizeMode="cover"
-                        style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: c.line }}
-                    />
-                ) : (
-                    <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: c.line }}>
-                        <Text style={{ fontSize: 10, lineHeight: 12, color: c.ink, ...Typography.default('semiBold') }}>{initial}</Text>
-                    </View>
-                )}
-                <View style={{ position: 'absolute', right: -1, bottom: -1, width: 7, height: 7, borderRadius: 3.5, backgroundColor: dotColor, borderWidth: 1.5, borderColor: c.paper }} />
-            </View>
-            <Text numberOfLines={1} style={{ maxWidth: 96, fontSize: 12, lineHeight: 16, color: c.ink, ...Typography.default('semiBold') }}>
-                {specialist.name}
-            </Text>
-        </Pressable>
-    );
-}
-
-function GatewayNode({ server, width, specialists, onOpenSpecialist, onPress }: {
-    server: ExecutiveInfraServer;
-    width: number;
-    specialists?: readonly LiveReadingRoomSpecialist[];
-    onOpenSpecialist?: (specialist: LiveReadingRoomSpecialist) => void;
-    onPress: () => void;
-}) {
-    const c = useLoungePalette();
-    const zh = isZh();
+function GatewayNode({ server, width, onPress }: { server: ExecutiveInfraServer; width: number; onPress: () => void }) {
     const hasMeters = hasTelemetryMeters(server);
     const hasServices = Boolean(server.services?.length);
     const hasStability = server.stability24h.length > 0;
-    const shownSpecialists = specialists && specialists.length > 0 ? specialists.slice(0, 8) : null;
-    const specialistFooter = shownSpecialists ? (
-        <View testID="topology-gateway-specialists" style={{ gap: 7 }}>
-            <Text style={{ fontSize: 11, lineHeight: 15, color: c.mute, fontVariant: ['tabular-nums'] }}>
-                {zh ? `数字员工工位 · ${specialists!.length}` : `Digital staff desks · ${specialists!.length}`}
-            </Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {shownSpecialists.map((sp) => (
-                    <GatewaySpecialistChip
-                        key={sp.id}
-                        specialist={sp}
-                        onPress={onOpenSpecialist ? () => onOpenSpecialist(sp) : undefined}
-                    />
-                ))}
-                {specialists!.length > shownSpecialists.length ? (
-                    <View style={{ justifyContent: 'center', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: c.soft }}>
-                        <Text style={{ fontSize: 11, lineHeight: 16, color: c.mute, fontVariant: ['tabular-nums'] }}>+{specialists!.length - shownSpecialists.length}</Text>
-                    </View>
-                ) : null}
-            </View>
-        </View>
-    ) : undefined;
     return (
-        <NodeCard strong server={server} width={width} onPress={onPress} footer={specialistFooter}>
+        <NodeCard strong server={server} width={width} onPress={onPress}>
             {hasMeters || (!hasServices && !hasStability) ? <Meters server={server} /> : null}
             <ServicePills services={server.services} testID={`topology-gateway-services-${server.id}`} />
             {hasStability ? <StabilityStrip slots={server.stability24h} testID={`topology-gateway-stability-${server.id}`} /> : null}

@@ -577,7 +577,7 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
         expect(sentDms).toHaveLength(2);
         expect(sentDms[0].text).toContain('![全员周报测试](@lALP_BRF_COVER)');
         expect(sentDms[0].text).toContain('本周周报请查收');
-        expect(sentDms[0].text).toContain('[进入专属阅览室](');
+        expect(sentDms[0].text).toContain('[进入专属决策台](');
         // Executive recipient lands on Reading Room home (/briefings); non-executive member keeps direct issue link.
         const execDm = sentDms.find((d) => d.userId === 'staff-exec1');
         const memberDm = sentDms.find((d) => d.userId === 'staff-member1');
@@ -602,7 +602,7 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
             payload: { recipientAccountIds: ['exec1'], includeCover: false },
         });
         expect(dmHintRes.statusCode).toBe(200);
-        expect(sentDms.at(-1)?.text).toContain('[进入专属阅览室（需处于公司内网）](');
+        expect(sentDms.at(-1)?.text).toContain('[进入专属决策台（需处于公司内网）](');
         const clearHint = await app.inject({
             method: 'PUT',
             url: '/v1/lmc/briefings/admin/settings',
@@ -1242,5 +1242,113 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
         releaseTick();
         await Promise.all([tickPromise, stopPromise]);
         expect(tickSettled).toBe(true);
+    });
+
+    it('merges fresh pushed CPU/RAM telemetry via PUT /v1/lmc/briefings/admin/infra-telemetry and gates non-admins', async () => {
+        const {
+            hydrateExecutiveHomeConfig,
+            recordPushedInfraTelemetry,
+            resetPushedInfraTelemetryForTests,
+        } = await import('./executiveHomeRuntime');
+        resetPushedInfraTelemetryForTests();
+        const app = buildApp();
+        await app.ready();
+
+        const forbiddenRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/briefings/admin/infra-telemetry',
+            headers: { authorization: 'Bearer exec1' },
+            payload: { servers: [{ serverId: 'srv-prod-a', cpuPercent: 28, ramPercent: 55 }] },
+        });
+        expect(forbiddenRes.statusCode).toBe(403);
+
+        const nowMs = Date.now();
+        const okRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/briefings/admin/infra-telemetry',
+            headers: { authorization: 'Bearer admin1' },
+            payload: {
+                servers: [
+                    { serverId: 'srv-prod-a', cpuPercent: 34.4, ramPercent: 61.6, checkedAt: nowMs - 10_000 },
+                    { serverId: 'srv-stage-b', cpuPercent: 91, ramPercent: 48, checkedAt: nowMs - 10_000 },
+                ],
+            },
+        });
+        expect(okRes.statusCode).toBe(200);
+        expect(okRes.json().updated).toBe(2);
+
+        // Stale out-of-order sample with older checkedAt must NOT overwrite newer sample
+        const staleSampleRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/briefings/admin/infra-telemetry',
+            headers: { authorization: 'Bearer admin1' },
+            payload: {
+                servers: [
+                    { serverId: 'srv-prod-a', cpuPercent: 99, ramPercent: 99, checkedAt: nowMs - 60_000 },
+                ],
+            },
+        });
+        expect(staleSampleRes.statusCode).toBe(200);
+        expect(staleSampleRes.json().updated).toBe(0);
+
+        const cfg = {
+            defaultPinnedResourceIds: [],
+            infraLedger: {
+                servers: [
+                    { id: 'srv-prod-a', name: 'Production Node A', role: 'Core worker', nodeRole: 'intranet' as const, services: ['Pipeline'] },
+                    { id: 'srv-stage-b', name: 'Staging Node B', role: 'Staging', nodeRole: 'intranet' as const, services: ['Staging'] },
+                ],
+                projects: [],
+            },
+        };
+        const hydrated = await hydrateExecutiveHomeConfig(cfg, [], nowMs);
+        expect(hydrated.infraLedger!.servers[0]).toMatchObject({
+            id: 'srv-prod-a',
+            liveStatus: 'online',
+            cpuPercent: 34,
+            ramPercent: 62,
+            telemetrySource: 'live_agent',
+        });
+        expect(hydrated.infraLedger!.servers[1]).toMatchObject({
+            id: 'srv-stage-b',
+            liveStatus: 'degraded',
+            cpuPercent: 91,
+            ramPercent: 48,
+            telemetrySource: 'live_agent',
+        });
+
+        // Expired after 15m TTL -> falls back cleanly AND pruning frees capacity for new nodes beyond 64
+        const expired = await hydrateExecutiveHomeConfig(cfg, [], nowMs + 20 * 60_000);
+        expect(expired.infraLedger!.servers[0].cpuPercent).toBeNull();
+        expect(expired.infraLedger!.servers[0].ramPercent).toBeNull();
+
+        // Fill remaining 62 slots to reach the 64-entry cap (alongside srv-prod-a & srv-stage-b), then advance clock past TTL
+        const extraBatch = Array.from({ length: 62 }, (_, i) => ({
+            serverId: `srv-fill-${i}`,
+            cpuPercent: 10,
+            ramPercent: 20,
+            checkedAt: nowMs - 5_000,
+        }));
+        const seedRes = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/briefings/admin/infra-telemetry',
+            headers: { authorization: 'Bearer admin1' },
+            payload: { servers: extraBatch },
+        });
+        expect(seedRes.statusCode).toBe(200);
+        expect(seedRes.json().updated).toBe(62);
+        // At nowMs (cache full at 64 fresh entries), a 65th node is capped at updated: 0
+        expect(recordPushedInfraTelemetry(
+            [{ serverId: 'srv-overflow-65', cpuPercent: 20, ramPercent: 30, checkedAt: nowMs }],
+            nowMs,
+        ).updated).toBe(0);
+        // Advance clock +20m so all 64 seeded nodes are expired and pruned, freeing slots cleanly
+        const afterExpiry = recordPushedInfraTelemetry(
+            [{ serverId: 'srv-fresh-65', cpuPercent: 22, ramPercent: 33, checkedAt: nowMs + 20 * 60_000 }],
+            nowMs + 20 * 60_000,
+        );
+        expect(afterExpiry.updated).toBe(1);
+        resetPushedInfraTelemetryForTests();
+        await app.close();
     });
 });

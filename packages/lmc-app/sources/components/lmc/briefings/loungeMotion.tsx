@@ -34,6 +34,7 @@ const still = (scope: string) => {
         `${all(PLACED)}{animation:none!important;transition:none!important}`,
         `${scope}${at('sheen')}::after{display:none!important}`,
         `${scope}${at('breathe')}{animation:none!important;opacity:0!important}`,
+        `${scope}${at('flow')}{animation:none!important;opacity:0!important}`,
     ].join('\n');
 };
 
@@ -54,7 +55,15 @@ export const LOUNGE_CSS = `
 @keyframes lmc-lounge-sheet-out{to{transform:translate3d(0,100%,0)}}
 @keyframes lmc-lounge-grow{from{transform:scaleX(0)}}
 @keyframes lmc-lounge-breathe{0%,100%{opacity:.5;transform:scale(1)}50%{opacity:0;transform:scale(2.4)}}
+@keyframes lmc-lounge-flow-y{0%{opacity:0;transform:translate3d(0,-100%,0)}18%{opacity:.92}82%{opacity:.92}100%{opacity:0;transform:translate3d(0,320%,0)}}
+@keyframes lmc-lounge-flow-bus{0%{opacity:0;transform:scaleX(.08)}22%{opacity:.78}78%{opacity:.78}100%{opacity:0;transform:scaleX(1)}}
 ${at('breathe')}{animation:lmc-lounge-breathe 2.6s ease-in-out infinite}
+[data-lmc-lounge-flow="live-y"]{animation:lmc-lounge-flow-y 1.9s cubic-bezier(.4,0,.2,1) infinite;will-change:transform,opacity}
+[data-lmc-lounge-flow="idle-y"]{animation:lmc-lounge-flow-y 3.4s cubic-bezier(.4,0,.2,1) infinite;will-change:transform,opacity}
+[data-lmc-lounge-flow="live-bus"]{animation:lmc-lounge-flow-bus 1.9s cubic-bezier(.4,0,.2,1) infinite;transform-origin:50% 50%;will-change:transform,opacity}
+[data-lmc-lounge-flow="idle-bus"]{animation:lmc-lounge-flow-bus 3.4s cubic-bezier(.4,0,.2,1) infinite;transform-origin:50% 50%;will-change:transform,opacity}
+[data-lmc-lounge-flow-tier="1"]{animation-delay:0.55s}
+[data-lmc-lounge-flow-tier="2"]{animation-delay:1.1s}
 [${PLAY}="enter"] ${at('enter')}{animation:lmc-lounge-rise 520ms ${SILK} backwards}
 ${Array.from({ length: ENTER_STEPS }, (_, step) => `[${PLAY}="enter"] [data-lmc-lounge-enter="${step}"]{animation-delay:${step * ENTER_STAGGER}ms}`).join('\n')}
 [${PLAY}="rise"]{animation:lmc-lounge-rise 520ms ${SILK} var(--lounge-delay,0ms) backwards}
@@ -120,6 +129,7 @@ html[data-lmc-motion="gentle"] ${at('quick')}{animation:lmc-lounge-fade 140ms ea
 html[data-lmc-motion="gentle"] [data-lmc-lounge-quick$="-leaving"]{animation:lmc-lounge-fade-out 140ms ease-in forwards}
 html[data-lmc-motion="gentle"] ${at('stand')}:hover ${at('lift')},html[data-lmc-motion="gentle"] ${at('stand')}:hover ${at('tag')}{transform:translate3d(0,-3px,0)}
 html[data-lmc-motion="gentle"] ${at('sheen')}::after{display:none}
+html[data-lmc-motion="gentle"] ${at('flow')}{animation-duration:4.6s;opacity:.35}
 ${still('html[data-lmc-motion="off"] ')}
 @media(prefers-reduced-motion:reduce){
 ${still('')}

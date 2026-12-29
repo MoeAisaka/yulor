@@ -247,6 +247,8 @@ export const ExecutiveTopologyWorkstationGroupSchema = z.object({
     total: z.number().int().min(0).max(10_000),
     active: z.number().int().min(0).max(10_000),
     runningConcurrency: z.number().int().min(0).max(10_000).optional(),
+    activeSessions: z.number().int().min(0).max(100_000).optional(),
+    requests1h: z.number().int().min(0).optional(),
     tokens24h: z.number().int().min(0).optional(),
     tokens7d: z.number().int().min(0).optional(),
 }).strict();

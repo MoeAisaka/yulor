@@ -52,6 +52,7 @@ vi.mock('../sessionDrawerStore', () => ({ openSessionDrawer: vi.fn() }));
 vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: 1440, desktop: true, leftInset: 56 }) }));
 vi.mock('../YulorLogo', () => ({ YulorLogo: host('i') }));
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
+vi.mock('../useVoiceDictation', () => ({ useVoiceDictation: () => ({ available: false, engine: null, phase: 'idle', startedAt: null, errorKey: null, toggle: vi.fn(), cancel: vi.fn(), clearError: vi.fn() }) }));
 vi.mock('./BriefingPublisherDialog', () => ({ BriefingPublisherDialog: host('div') }));
 vi.mock('../resourceHub/native/ExecutiveDeck', () => ({
     deckHasReports: (deck: any) => deck.pendingReview.length > 0,

@@ -3269,7 +3269,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             });
             await sharedMachineTarget(access.machine.accountId, machineId);
             if (input.confidential === true && actorRole !== 'admin' && actorRole !== 'executive' && !memberPolicyStore.getExecutiveBriefing(actor.userId)) {
-                throw new AccessError(403, 'confidential_forbidden', '仅高管阅览室账号或管理员可创建高管机密专属会话');
+                throw new AccessError(403, 'confidential_forbidden', '仅高管决策台账号或管理员可创建高管机密专属会话');
             }
             const confidentialContext: SharedRunConfidentialContext | undefined = input.confidential === true
                 ? { mode: 'executive' }
@@ -4185,7 +4185,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 );
                 const isConfidentialSource = Boolean(confidentialScopeFromSessionMetadata(sourceMeta));
                 if (isGroupBotSource || isQuickAskSource || isConfidentialSource) {
-                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人、阅览室快问或机密专属会话不支持分叉为普通会话');
+                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人、决策台快问或机密专属会话不支持分叉为普通会话');
                 }
                 const directory = typeof sourceMeta?.path === 'string' ? sourceMeta.path.trim() : '';
                 if (!directory) {
@@ -4312,7 +4312,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 );
                 const isConfidentialSource = Boolean(confidentialScopeFromSessionMetadata(sourceMeta));
                 if (isGroupBotSource || isQuickAskSource || isConfidentialSource) {
-                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人、阅览室快问或机密专属会话不支持分叉为普通会话');
+                    throw new AccessError(403, 'isolated_session_fork_forbidden', '群聊机器人、决策台快问或机密专属会话不支持分叉为普通会话');
                 }
                 const directory = typeof sourceMeta?.path === 'string' ? sourceMeta.path.trim() : '';
                 if (!directory) {

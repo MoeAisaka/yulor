@@ -227,11 +227,11 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     };
 
     if (account.loaded && !account.canViewBriefings || error === 'forbidden') {
-        return <Notice title={zh ? '还没有开通 Yulor 阅览室' : 'Yulor Reading Room is not open to you yet'} body={zh ? '需要的话，请联系管理员在成员权限里开启。' : 'An administrator can switch it on in your member permissions.'} action={zh ? '去新建对话' : 'Start a chat'} onPress={() => router.replace('/new')} />;
+        return <Notice title={zh ? '还没有开通 Yulor 决策台' : 'Yulor Executive Desk is not open to you yet'} body={zh ? '需要的话，请联系管理员在成员权限里开启。' : 'An administrator can switch it on in your member permissions.'} action={zh ? '去新建对话' : 'Start a chat'} onPress={() => router.replace('/new')} />;
     }
     if (!overview) {
         return error === 'network'
-            ? <Notice title={zh ? '暂时连不上阅览室' : 'The lounge is unreachable right now'} body={zh ? '正在自动重试。' : 'Trying again automatically.'} action={zh ? '立即重试' : 'Try now'} onPress={() => void loadBriefings(true)} />
+            ? <Notice title={zh ? '暂时连不上决策台' : 'Executive Desk is unreachable right now'} body={zh ? '正在自动重试。' : 'Trying again automatically.'} action={zh ? '立即重试' : 'Try now'} onPress={() => void loadBriefings(true)} />
             : <View testID="lounge-loading" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.canvas }}><ActivityIndicator color={c.sub} /></View>;
     }
 
@@ -288,7 +288,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                             </Pressable>
                         )}
                         <View style={{ flexShrink: 1, minWidth: 0 }}>
-                            <Text accessibilityRole="header" numberOfLines={1} style={{ fontSize: 19, lineHeight: 26, color: c.ink, ...serif }}>{zh ? 'Yulor 阅览室' : 'Yulor Reading Room'}</Text>
+                            <Text accessibilityRole="header" numberOfLines={1} style={{ fontSize: 19, lineHeight: 26, color: c.ink, ...serif }}>{zh ? 'Yulor 决策台' : 'Yulor Executive Desk'}</Text>
                             {latest ? <Text numberOfLines={1} testID="lounge-folio" style={{ fontSize: 12, lineHeight: 16, color: c.mute }}>{number} · {latest.periodLabel}</Text> : null}
                         </View>
                     </View>
@@ -310,7 +310,7 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                     ) : null}
                     <View style={{ flex: wide ? 1 : undefined, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 6 }}>
                         {overview.canManage && wide ? <LoungeButton testID="lounge-manage" size={38} label={zh ? '发布与管理' : 'Publish'} onPress={openPublisher} /> : null}
-                        <LoungeButton testID="lounge-exit" kind="outline" size={38} label={zh ? (windowWidth >= 700 ? '退出阅览' : '退出') : (windowWidth >= 700 ? 'Exit reading' : 'Exit')} onPress={exit} style={{ paddingHorizontal: wide ? 18 : 13 }} />
+                        <LoungeButton testID="lounge-exit" kind="outline" size={38} label={zh ? (windowWidth >= 700 ? '退出决策台' : '退出') : (windowWidth >= 700 ? 'Exit desk' : 'Exit')} onPress={exit} style={{ paddingHorizontal: wide ? 18 : 13 }} />
                     </View>
                 </View>
             </View>

@@ -46,7 +46,7 @@ describe('member governance policy patch: module administrators', () => {
         expect(['briefingsAdmin' in none, 'resourceHubAdmin' in none]).toEqual([false, false]);
         expect(buildMemberGovernancePolicyPatch({ ...base, briefingsAdmin: false })).toMatchObject({ briefingsAdmin: false });
         expect('resourceHubAdmin' in buildMemberGovernancePolicyPatch({ ...base, briefingsAdmin: false })).toBe(false);
-        expect(summarizeOnboardingPolicyBadges({ briefingsAdmin: true, resourceHubAdmin: true }, false)).toEqual(['Reading Room admin', 'Resource Center admin']);
+        expect(summarizeOnboardingPolicyBadges({ briefingsAdmin: true, resourceHubAdmin: true }, false)).toEqual(['Executive Desk admin', 'Resource Center admin']);
         expect(summarizeOnboardingPolicyBadges({ briefingsAdmin: false, resourceHubAdmin: true }, true)).toEqual(['资源中心管理']);
     });
 });

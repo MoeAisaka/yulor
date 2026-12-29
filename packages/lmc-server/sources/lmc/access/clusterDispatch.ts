@@ -219,6 +219,17 @@ export async function createClusterRun(input: {
 
     if (selection.ranked.length === 0) {
         const reasons = Object.values(selection.excluded);
+        const engineForbiddenOnly = reasons.length > 0
+            && reasons.some((r) => r === 'engine_forbidden')
+            && reasons.every((r) => r === 'engine_forbidden' || r === 'offline' || r === 'cli_missing');
+        if (engineForbiddenOnly) {
+            throw new AccessError(
+                403,
+                'engine_forbidden',
+                '当前可用集群节点均未向你开放该 CLI 引擎权限',
+                actor.role === 'admin' || actor.role === 'co_admin' ? { excluded: selection.excluded } : undefined,
+            );
+        }
         const driftBlocked = reasons.length > 0 && reasons.some((r) => r === 'binding_drift_blocked')
             && reasons.every((r) => r === 'binding_drift_blocked' || r === 'offline' || r === 'cli_missing' || r === 'engine_breaker');
         if (driftBlocked) {
@@ -307,6 +318,10 @@ export async function createClusterRun(input: {
             };
         } catch (error) {
             lastError = error;
+            // Per-machine engine grant mismatch may still succeed on another ranked candidate; skip without tripping any global breaker.
+            if (error instanceof AccessError && error.status === 403 && error.code === 'engine_forbidden' && idx + 1 < attempts.length) {
+                continue;
+            }
             // Policy and idempotency refusals are not node faults: stop immediately without tripping any breaker.
             if (error instanceof AccessError && ([400, 403, 404].includes(error.status) || error.code === 'request_conflict')) {
                 throw error;

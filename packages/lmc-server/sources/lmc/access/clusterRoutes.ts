@@ -961,7 +961,7 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 ? 'worker'
                 : 'interactive';
             if (body.confidential === true && actor.role !== 'admin' && actor.role !== 'executive' && !memberPolicyStore.getExecutiveBriefing(actor.userId)) {
-                throw new AccessError(403, 'confidential_forbidden', '仅高管阅览室账号或管理员可创建高管机密专属会话');
+                throw new AccessError(403, 'confidential_forbidden', '仅高管决策台账号或管理员可创建高管机密专属会话');
             }
             return createClusterRun({
                 actor: { userId: actor.userId, role: actor.role as AccountRole },

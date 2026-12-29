@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
 import { parseRuntimeScope } from '../access/runtimeScope';
+import { getFleetLiveConcurrencySnapshot, queryAccountRollingTrafficRange, queryFleetTrafficRange } from '../access/userTelemetry';
 import { feedbackStore } from '../feedback/store';
 import { honorStore, resolveHonorTzOffsetMinutes } from '../honors/store';
 import { invocationStore } from '../marketplace/invocations';
@@ -288,6 +289,40 @@ export function registerLeaderboardRoutes(
             object,
             { actor: Awaited<ReturnType<typeof requireAuth>>; release: () => void }
         >();
+
+        /** Live concurrency & 1h/24h traffic snapshot for multi-instance federation. Full administrators only. */
+        scope.get('/v1/lmc/leaderboard/live-telemetry', async (req, reply) => {
+            const actor = await requireAuth(req, ['web', 'device']);
+            if (actor.role !== 'admin') throw new AccessError(403, 'admin_required', '需要管理员权限');
+            reply.header('Cache-Control', 'no-store');
+            const nowMs = now();
+            const q = (req.query ?? {}) as Record<string, unknown>;
+            const mineOnly = q.scope === 'mine';
+            const conc = getFleetLiveConcurrencySnapshot(nowMs);
+            const traffic1h = queryFleetTrafficRange(nowMs - 3_600_000, nowMs, nowMs);
+            const traffic24h = queryFleetTrafficRange(nowMs - 86_400_000, nowMs, nowMs);
+            if (mineOnly) {
+                const mine = conc.byAccount[actor.id] ?? { running: 0, active: 0 };
+                const my1h = queryAccountRollingTrafficRange(actor.id, nowMs - 3_600_000, nowMs, nowMs);
+                const my24h = queryAccountRollingTrafficRange(actor.id, nowMs - 86_400_000, nowMs, nowMs);
+                return {
+                    capturedAt: nowMs,
+                    runningConcurrency: mine.running,
+                    activeSessions: mine.active,
+                    traffic1hBytes: my1h.totalBytes,
+                    traffic24hBytes: my24h.totalBytes,
+                    byAccount: { [actor.id]: mine },
+                };
+            }
+            return {
+                capturedAt: nowMs,
+                runningConcurrency: conc.runningConcurrency,
+                activeSessions: conc.activeSessions,
+                traffic1hBytes: traffic1h.totalBytes,
+                traffic24hBytes: traffic24h.totalBytes,
+                byAccount: conc.byAccount,
+            };
+        });
 
         /** Replaces (or merges into) pre-bucketed external usage for multi-instance federation. Full administrators only. */
         scope.put('/v1/lmc/leaderboard/external-usage', {

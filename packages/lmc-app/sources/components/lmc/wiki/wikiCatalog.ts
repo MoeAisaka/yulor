@@ -201,8 +201,8 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             en: ['Where the server runs its own resource center, press the bookshelf icon at the top of the sidebar. On a phone it is at the top of the session drawer.', 'List goes by date and Covers shows small pictures of the pages. On a wide screen the case on the right adds the conclusion, source, access and who has read it.', 'An entry opens full screen, and the bar at the bottom steps aside once you scroll. Ask AI starts a private chat about it.', 'Press Publish to drop in an HTML file or enter a link, with a one-line conclusion. Turn on Submit to executives when they should see it.', 'Topics put several reports on one subject along a timeline and mark the one to go by.'],
         },
         tips: {
-            zh: ['报告在隔离的页面里运行，读不到你的登录信息。', '高管在阅览室的「待您过目」里看到呈报内容，可以交代跟进；被交代的人会在消息盒子收到，点开就是那份报告。', '「仅自己」和「指定成员」的内容不会出现在其他人的列表里。下载原文件需要发布者允许。'],
-            en: ['Reports run in an isolated page and cannot read your sign-in.', 'Executives find what was submitted under For your review in the Reading Room and can hand over a follow-up. It arrives in the message box and opens that report.', 'Entries for only you or for selected people never appear in anyone else’s list. Downloading the original needs the publisher’s permission.'],
+            zh: ['报告在隔离的页面里运行，读不到你的登录信息。', '高管在决策台的「待您过目」里看到呈报内容，可以交代跟进；被交代的人会在消息盒子收到，点开就是那份报告。', '「仅自己」和「指定成员」的内容不会出现在其他人的列表里。下载原文件需要发布者允许。'],
+            en: ['Reports run in an isolated page and cannot read your sign-in.', 'Executives find what was submitted under For your review in Executive Desk and can hand over a follow-up. It arrives in the message box and opens that report.', 'Entries for only you or for selected people never appear in anyone else’s list. Downloading the original needs the publisher’s permission.'],
         },
     },
     {
@@ -290,30 +290,30 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
             en: ['Open Automation and switch to Specialists. On duty lists each one with its duty, owner, computer and the last seven days.', 'Press Give work and describe the task. You land in the Run ledger, where progress, conclusions and result links appear.', 'Three things can start a specialist: By hand, when a member gives it work; On a schedule, at set times; and On an event, when another system sends a signed webhook.', 'Before a risky step the specialist stops and asks. The owner or an approver reads the reason and the plan in the ledger or Message Box, then chooses Approve and continue or Reject and stop.', 'Administrators press New specialist to set its identity, owner, audience, computer and triggers, and can pause it at any time.'],
         },
         tips: {
-            zh: ['权限只有「只读」和「默认」两档，不提供免审批模式。为专员选定「允许使用的能力」后，它只能使用这些能力。', 'Webhook 密钥只在创建或更换时显示一次。遗失后请更换，旧密钥会立即失效。', '开启「展示在 Yulor 阅览室」后，读者可以看到专员的状态和最新成果。'],
-            en: ['Permission is either Read-only or Standard. There is no mode that skips approval. Once you choose Allowed capabilities, the specialist can use only those.', 'A webhook secret is shown once, when it is created or replaced. If it is lost, replace it; the old one stops working at once.', 'With Show in the Yulor Reading Room on, readers see its status and latest result.'],
+            zh: ['权限只有「只读」和「默认」两档，不提供免审批模式。为专员选定「允许使用的能力」后，它只能使用这些能力。', 'Webhook 密钥只在创建或更换时显示一次。遗失后请更换，旧密钥会立即失效。', '开启「展示在 Yulor 决策台」后，读者可以看到专员的状态和最新成果。'],
+            en: ['Permission is either Read-only or Standard. There is no mode that skips approval. Once you choose Allowed capabilities, the specialist can use only those.', 'A webhook secret is shown once, when it is created or replaced. If it is lost, replace it; the old one stops working at once.', 'With Show in Yulor Executive Desk on, readers see its status and latest result.'],
         },
     },
     {
         id: 'reading-room', category: 'autonomy', audience: 'all', icon: 'newspaper-outline',
-        title: { zh: 'Yulor 阅览室', en: 'Yulor Reading Room' },
+        title: { zh: 'Yulor 决策台', en: 'Yulor Executive Desk' },
         summary: { zh: '面向管理员与受邀高管的杂志式周报阅览空间，一眼掌握团队进展、数字员工战报并随时发问。', en: 'An editorial briefing lounge for administrators and granted executives to browse visual weekly editions, digital staff showcases, and ask follow-up questions directly.' },
         steps: {
-            zh: ['管理员或已授权高管可在左侧 64px 导航栏点「Yulor 阅览室」进入，高管账号打开首页时也会默认直达。', '顶部问答栏可直接向 AI 发问并顺滑进入会话；下方按刊期浏览封面、按月份或关键词检索过刊，点开进入全屏缩放阅读。', '想回到日常工作台时，点右上角「退出阅览」即可返回上一个工作页面或最近活跃会话。'],
-            en: ['Administrators and granted executives can open Yulor Reading Room from the 64px left rail; executive accounts also land there by default.', 'Ask a question from the top bar to start a chat right away, browse or filter editions by month and keyword below, and open any issue in the fullscreen zoom reader.', 'Press Exit reading in the top right anytime to return to your previous page or latest active chat.'],
+            zh: ['管理员或已授权高管可在左侧 64px 导航栏点「Yulor 决策台」进入，高管账号打开首页时也会默认直达。', '顶部问答栏可直接向 AI 发问并顺滑进入会话；下方按刊期浏览封面、按月份或关键词检索过刊，点开进入全屏缩放阅读。', '想回到日常工作台时，点右上角「退出决策台」即可返回上一个工作页面或最近活跃会话。'],
+            en: ['Administrators and granted executives can open Yulor Executive Desk from the 64px left rail; executive accounts also land there by default.', 'Ask a question from the top bar to start a chat right away, browse or filter editions by month and keyword below, and open any issue in the fullscreen zoom reader.', 'Press Exit Executive Desk in the top right anytime to return to your previous page or latest active chat.'],
         },
         tips: {
-            zh: ['管理员可在阅览室顶部的「发布与管理」上传封面与多页长图、管理草稿与查看已读名单，并在成员治理里为指定高管开启阅览室权限。', '服务端接入团队共享知识空间后，阅览室会多出「知识结晶」栏目：可按类型筛选、搜索、打开全文，并就某一条直接提问。内容只读，未接入时不显示。', '服务端启用内置资源中心后，问答栏下方会出现「核心看板」和「待您过目」：看板点一下就全屏打开，呈报的报告可以沉浸阅读、问 AI 解读、交代跟进或钉到首屏。'],
-            en: ['Admins can upload covers and multi-page spreads, manage drafts, and check reader lists under Publish & manage, and grant Reading Room access to executives in member governance.', 'When the server is connected to a shared team knowledge space, a Knowledge section appears: filter by type, search, open the full text and ask about an entry. It is read-only, and hidden when nothing is connected.', 'Where the server runs its own resource center, Dashboards and For your review appear below the question bar: one press opens a dashboard full screen, and submitted reports can be read, explained by AI, followed up or kept at hand.'],
+            zh: ['管理员可在决策台顶部的「发布与管理」上传封面与多页长图、管理草稿与查看已读名单，并在成员治理里为指定高管开启决策台权限。', '服务端接入团队共享知识空间后，决策台会多出「知识结晶」栏目：可按类型筛选、搜索、打开全文，并就某一条直接提问。内容只读，未接入时不显示。', '服务端启用内置资源中心后，问答栏下方会出现「核心看板」和「待您过目」：看板点一下就全屏打开，呈报的报告可以沉浸阅读、问 AI 解读、交代跟进或钉到首屏。'],
+            en: ['Admins can upload covers and multi-page spreads, manage drafts, and check reader lists under Publish & manage, and grant Executive Desk access to executives in member governance.', 'When the server is connected to a shared team knowledge space, a Knowledge section appears: filter by type, search, open the full text and ask about an entry. It is read-only, and hidden when nothing is connected.', 'Where the server runs its own resource center, Dashboards and For your review appear below the question bar: one press opens a dashboard full screen, and submitted reports can be read, explained by AI, followed up or kept at hand.'],
         },
     },
     {
         id: 'executive-intelligence', category: 'autonomy', audience: 'multi_account', icon: 'search-outline',
         title: { zh: '跨团队检索', en: 'Search across teams' },
-        summary: { zh: '在 Yulor 阅览室里一次搜遍团队知识、期刊与定时报告、社区与反馈、共享会话和同事开放的工作，面向管理员与已授权高管。', en: 'Search team knowledge, issues and scheduled reports, community and feedback, shared chats, and open work in one go inside Yulor Reading Room. For administrators and granted executives.' },
+        summary: { zh: '在 Yulor 决策台里一次搜遍团队知识、期刊与定时报告、社区与反馈、共享会话和同事开放的工作，面向管理员与已授权高管。', en: 'Search team knowledge, issues and scheduled reports, community and feedback, shared chats, and open work in one go inside Yulor Executive Desk. For administrators and granted executives.' },
         steps: {
-            zh: ['打开「Yulor 阅览室」，在问答栏下方找到「跨团队检索」。', '输入项目、同事或主题，停顿片刻结果就会按来源分组列出；也可以只点一个来源，直接看它的最新内容。', '期刊、社区帖子和共享会话可以点开查看原文。', '点「让 AI 解读这些结果」，会带着当前结果开一个新会话，继续追问即可。'],
-            en: ['Open Yulor Reading Room and find Search across teams under the question bar.', 'Type a project, person or topic. After a short pause the results appear, grouped by source. Pick a single source to see its latest entries without typing.', 'Open an issue, a community post or a shared chat to read the original.', 'Press Ask AI about these to start a new chat with the current results, then keep asking there.'],
+            zh: ['打开「Yulor 决策台」，在问答栏下方找到「跨团队检索」。', '输入项目、同事或主题，停顿片刻结果就会按来源分组列出；也可以只点一个来源，直接看它的最新内容。', '期刊、社区帖子和共享会话可以点开查看原文。', '点「让 AI 解读这些结果」，会带着当前结果开一个新会话，继续追问即可。'],
+            en: ['Open Yulor Executive Desk and find Search across teams under the question bar.', 'Type a project, person or topic. After a short pause the results appear, grouped by source. Pick a single source to see its latest entries without typing.', 'Open an issue, a community post or a shared chat to read the original.', 'Press Ask AI about these to start a new chat with the current results, then keep asking there.'],
         },
         tips: {
             zh: ['同事的工作只显示本人愿意公开的摘要，看不到对话内容；关闭「开放工作摘要」的同事不会出现。', '共享会话只列出已经共享给你的那些，检索不会扩大任何人的查看权限。'],

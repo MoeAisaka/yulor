@@ -121,7 +121,7 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
     }, [router]);
 
     const expandLabel = zh ? '展开侧边栏' : 'Expand sidebar';
-    const readingRoom = zh ? 'Yulor 阅览室' : 'Yulor Reading Room';
+    const readingRoom = zh ? 'Yulor 决策台' : 'Yulor Executive Desk';
     const unreadIssue = (overview?.unreadCount ?? 0) > 0;
     const inbox = zh ? '消息盒子' : 'Message Box';
 

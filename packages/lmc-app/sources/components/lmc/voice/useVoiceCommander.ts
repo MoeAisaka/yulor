@@ -33,6 +33,7 @@ import {
 import { startSpeechDictation, type VoiceFailure } from '../voiceRecorder';
 import { startVadVoiceRecording } from './voiceVad';
 import { speakShortConfirmation, type SpeechHandle } from './voiceSpeech';
+import { useVoiceCommanderBridge } from './voiceCommanderBridge';
 
 export type VoiceCommanderPhase =
     | 'idle'
@@ -203,6 +204,9 @@ export function useVoiceCommander(enabled = true) {
         : config?.enabled && recorderEnv() ? 'server'
             : browserOptIn && browserSpeechRecognition() ? 'browser'
                 : null;
+    const onSessionPage = Boolean(activeSessionIdFromPath(pathname));
+    const inputMode = useVoiceCommanderBridge((s) => s.inputMode);
+    const setInputMode = useVoiceCommanderBridge((s) => s.setInputMode);
 
     const clearAutoReset = React.useCallback(() => {
         if (autoClearTimerRef.current !== null) {
@@ -403,6 +407,27 @@ export function useVoiceCommander(enabled = true) {
             return;
         }
         setTranscript(clean);
+        if (capturedSessionId && useVoiceCommanderBridge.getState().inputMode === 'dictate') {
+            const currentSessionId = activeSessionIdFromPath(pathnameRef.current);
+            const registered = useVoiceCommanderBridge.getState().fillComposer;
+            const inserted = Boolean(
+                currentSessionId === capturedSessionId
+                && registered
+                && registered.sessionId === capturedSessionId
+                && registered.fill(clean),
+            );
+            if (inserted) {
+                setStatusLine(zh ? '已填入输入框' : 'Inserted into composer');
+                setPhase('idle');
+                scheduleAutoCollapse(2_400);
+            } else {
+                // Strictly terminate in dictate-only mode; never fall through to voice command execution.
+                setErrorText(zh ? '当前会话输入框未就绪，已保留识别内容，请重试' : 'Composer not ready; transcript preserved—please retry.');
+                setPhase('idle');
+                scheduleAutoCollapse(6_000);
+            }
+            return;
+        }
         setPhase('routing');
         const ctrl = new AbortController();
         netAbortRef.current = ctrl;
@@ -597,6 +622,27 @@ export function useVoiceCommander(enabled = true) {
         });
     }, [stopSpeech]);
 
+    React.useEffect(() => {
+        if (!onSessionPage && useVoiceCommanderBridge.getState().inputMode !== 'command') {
+            useVoiceCommanderBridge.getState().setInputMode('command');
+        }
+    }, [onSessionPage]);
+
+    React.useEffect(() => {
+        const available = engine !== null;
+        useVoiceCommanderBridge.getState().setCommanderState({
+            available,
+            phase,
+            toggle: available ? toggle : null,
+        });
+        return () => {
+            const cur = useVoiceCommanderBridge.getState();
+            if (cur.toggle === toggle) {
+                cur.setCommanderState({ available: false, phase: 'idle', toggle: null });
+            }
+        };
+    }, [engine, phase, toggle]);
+
     return {
         available: engine !== null,
         engine,
@@ -607,6 +653,9 @@ export function useVoiceCommander(enabled = true) {
         errorText,
         muted,
         pendingConfirm,
+        onSessionPage,
+        inputMode,
+        setInputMode,
         toggle,
         start,
         stopListening,

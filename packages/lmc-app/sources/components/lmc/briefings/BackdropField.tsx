@@ -115,7 +115,7 @@ function PagePreview({ scale }: { scale: number }) {
     return (
         <View aria-hidden pointerEvents="none" style={{ flex: 1 }}>
             <View style={{ height: at(68), borderBottomWidth: 1, borderBottomColor: c.line, paddingHorizontal: at(32), flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                <Text style={{ fontSize: size(19), color: c.ink, ...serif }}>{zh ? 'Yulor 阅览室' : 'Yulor Reading Room'}</Text>
+                <Text style={{ fontSize: size(19), color: c.ink, ...serif }}>{zh ? 'Yulor 决策台' : 'Yulor Executive Desk'}</Text>
                 <View style={{ width: at(94), height: at(38), borderRadius: at(19), borderWidth: 1, borderColor: c.line }} />
             </View>
             <View style={{ paddingHorizontal: at(88), paddingTop: at(36), flexDirection: 'row', gap: at(64) }}>

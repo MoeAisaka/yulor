@@ -14,6 +14,7 @@ export interface PinnedVoiceHttpResult {
     status: number;
     contentType: string;
     body: Buffer;
+    headers?: Record<string, string>;
 }
 
 interface StoredVoiceConfig {
@@ -301,7 +302,12 @@ export async function executePinnedVoicePost(
                 });
                 res.on('end', () => {
                     const ct = String(res.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-                    finish({ ok: true, res: { status, contentType: ct, body: Buffer.concat(chunks) } });
+                    const headers: Record<string, string> = {};
+                    for (const [k, v] of Object.entries(res.headers)) {
+                        if (typeof v === 'string') headers[k.toLowerCase()] = v;
+                        else if (Array.isArray(v) && typeof v[0] === 'string') headers[k.toLowerCase()] = v[0];
+                    }
+                    finish({ ok: true, res: { status, contentType: ct, body: Buffer.concat(chunks), headers } });
                 });
                 res.on('error', () => {
                     finish({ ok: false, retryable: false, err: new AccessError(502, unreachableCode, unreachableMsg) });

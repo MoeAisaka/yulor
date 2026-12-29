@@ -1300,7 +1300,7 @@ export function registerLiaisonAndExecutiveRoutes(
                     knowledge: {
                         label: '团队能力与知识沉淀',
                         sharedAllHint: crystalHits.length > 0
-                            ? '已同步接入团队共享知识结晶，支持直接检索与在阅览室展开全文。'
+                            ? '已同步接入团队共享知识结晶，支持直接检索与在决策台展开全文。'
                             : '如当前会话已挂载 Nowledge Mem 团队共享空间，可一并检索 shared-all 团队知识沉淀。',
                         items: knowledgeItems,
                     },

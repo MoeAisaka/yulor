@@ -19,6 +19,7 @@ const MAX_SOURCES = 32;
 const MAX_BUCKETS_PER_SOURCE = 250_000;
 const MAX_BUCKET_SPAN_MS = 24 * 3_600_000;
 const MAX_TIMESTAMP_MS = 9_000_000_000_000;
+const MAX_LIVE_TELEMETRY_ACCOUNTS = 256;
 const CHANNELS = ['yulor_web', 'dingtalk_dm', 'dingtalk_group'] as const;
 
 export const ExternalUsageBucketInputSchema = z.object({
@@ -32,14 +33,43 @@ export const ExternalUsageBucketInputSchema = z.object({
     message: 'endMs must be >= startMs and within 24 hours of startMs',
 });
 
+export const ExternalLiveTelemetryAccountSchema = z.object({
+    running: z.number().int().min(0).max(1_000).default(0),
+    active: z.number().int().min(0).max(10_000).default(0),
+}).strict();
+
+export const ExternalLiveTelemetryInputSchema = z.object({
+    capturedAt: z.number().int().min(0).max(MAX_TIMESTAMP_MS),
+    runningConcurrency: z.number().int().min(0).max(10_000).default(0),
+    activeSessions: z.number().int().min(0).max(100_000).default(0),
+    traffic1hBytes: z.number().int().min(0).max(10_000_000_000_000).default(0),
+    traffic24hBytes: z.number().int().min(0).max(100_000_000_000_000).default(0),
+    byAccount: z.record(z.string().regex(SAFE_ACCOUNT_ID_RE), ExternalLiveTelemetryAccountSchema)
+        .refine((rec) => Object.keys(rec).length <= MAX_LIVE_TELEMETRY_ACCOUNTS, {
+            message: `byAccount must contain at most ${MAX_LIVE_TELEMETRY_ACCOUNTS} entries`,
+        })
+        .optional(),
+}).strict();
+
 export const ExternalUsagePushInputSchema = z.object({
     sourceKey: z.string().regex(SAFE_EXTERNAL_SOURCE_KEY_RE),
     /** true (default): replaces every stored bucket for this sourceKey. false: upserts by (accountId, channel, startMs). */
     replace: z.boolean().optional(),
     buckets: z.array(ExternalUsageBucketInputSchema).max(MAX_BUCKETS_PER_SOURCE),
+    /** Optional near-real-time concurrency & traffic snapshot for this external center (expires automatically via TTL). */
+    liveTelemetry: ExternalLiveTelemetryInputSchema.optional(),
 }).strict();
 
 export type ExternalUsagePushInput = z.infer<typeof ExternalUsagePushInputSchema>;
+
+export interface StoredExternalLiveTelemetry {
+    capturedAt: number;
+    runningConcurrency: number;
+    activeSessions: number;
+    traffic1hBytes: number;
+    traffic24hBytes: number;
+    byAccount: Record<string, { running: number; active: number }>;
+}
 
 export interface StoredExternalUsageBucket {
     accountId: string;
@@ -54,6 +84,7 @@ interface StoredExternalUsageSource {
     updatedAt: number;
     updatedBy: string;
     buckets: StoredExternalUsageBucket[];
+    liveTelemetry?: StoredExternalLiveTelemetry;
 }
 
 interface StoredExternalUsageFile {
@@ -97,6 +128,33 @@ function normalizeBucket(raw: unknown): StoredExternalUsageBucket | null {
     };
 }
 
+function normalizeLiveTelemetry(raw: unknown): StoredExternalLiveTelemetry | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.capturedAt !== 'number' || !Number.isFinite(obj.capturedAt) || obj.capturedAt < 0) return undefined;
+    const byAccount: Record<string, { running: number; active: number }> = {};
+    if (obj.byAccount && typeof obj.byAccount === 'object' && !Array.isArray(obj.byAccount)) {
+        let count = 0;
+        for (const [acctId, val] of Object.entries(obj.byAccount as Record<string, any>)) {
+            if (count >= MAX_LIVE_TELEMETRY_ACCOUNTS) break;
+            if (!SAFE_ACCOUNT_ID_RE.test(acctId) || !val || typeof val !== 'object') continue;
+            byAccount[acctId] = {
+                running: safeInt(val.running, 0, 1_000),
+                active: safeInt(val.active, 0, 10_000),
+            };
+            count += 1;
+        }
+    }
+    return {
+        capturedAt: safeInt(obj.capturedAt, 0, MAX_TIMESTAMP_MS),
+        runningConcurrency: safeInt(obj.runningConcurrency, 0, 10_000),
+        activeSessions: safeInt(obj.activeSessions, 0, 100_000),
+        traffic1hBytes: safeInt(obj.traffic1hBytes, 0, 10_000_000_000_000),
+        traffic24hBytes: safeInt(obj.traffic24hBytes, 0, 100_000_000_000_000),
+        byAccount,
+    };
+}
+
 function readFile(): StoredExternalUsageFile {
     const filePath = storePath();
     if (!existsSync(filePath)) {
@@ -121,10 +179,12 @@ function readFile(): StoredExternalUsageFile {
                     if (norm) buckets.push(norm);
                     if (buckets.length >= MAX_BUCKETS_PER_SOURCE) break;
                 }
+                const liveTelemetry = normalizeLiveTelemetry(src.liveTelemetry);
                 sources[key] = {
                     updatedAt: safeInt(src.updatedAt, 0, MAX_TIMESTAMP_MS),
                     updatedBy: typeof src.updatedBy === 'string' && SAFE_ACCOUNT_ID_RE.test(src.updatedBy) ? src.updatedBy : 'admin',
                     buckets,
+                    ...(liveTelemetry ? { liveTelemetry } : {}),
                 };
             }
         }
@@ -164,6 +224,45 @@ function bucketSlotKey(b: StoredExternalUsageBucket): string {
 export const externalUsageStore = {
     resetCacheForTests(): void {
         cachedFile = null;
+    },
+
+    /** Aggregates fresh live concurrency & traffic snapshots pushed by external centers within `maxAgeMs`. */
+    getFreshLiveTelemetry(
+        nowMs = Date.now(),
+        maxAgeMs = 10 * 60_000,
+    ): {
+        runningConcurrency: number;
+        activeSessions: number;
+        traffic1hBytes: number;
+        traffic24hBytes: number;
+        byAccount: Record<string, { running: number; active: number }>;
+    } {
+        const state = readFile();
+        let runningConcurrency = 0;
+        let activeSessions = 0;
+        let traffic1hBytes = 0;
+        let traffic24hBytes = 0;
+        const byAccount: Record<string, { running: number; active: number }> = {};
+        for (const source of Object.values(state.sources)) {
+            const live = source.liveTelemetry;
+            if (!live) continue;
+            if (live.capturedAt > nowMs + 60_000) continue;
+            if (nowMs - live.capturedAt > maxAgeMs) continue;
+            runningConcurrency += live.runningConcurrency;
+            activeSessions += live.activeSessions;
+            traffic1hBytes += live.traffic1hBytes;
+            traffic24hBytes += live.traffic24hBytes;
+            for (const [acctId, stats] of Object.entries(live.byAccount)) {
+                const prev = byAccount[acctId];
+                if (prev) {
+                    prev.running += stats.running;
+                    prev.active += stats.active;
+                } else {
+                    byAccount[acctId] = { running: stats.running, active: stats.active };
+                }
+            }
+        }
+        return { runningConcurrency, activeSessions, traffic1hBytes, traffic24hBytes, byAccount };
     },
 
     listEvents(window: LeaderboardWindow): LeaderboardUsageEvent[] {
@@ -240,13 +339,34 @@ export const externalUsageStore = {
             ? sorted.slice(sorted.length - MAX_BUCKETS_PER_SOURCE)
             : sorted;
 
-        if (bounded.length === 0) {
+        if (
+            input.liveTelemetry?.byAccount
+            && Object.keys(input.liveTelemetry.byAccount).length > MAX_LIVE_TELEMETRY_ACCOUNTS
+        ) {
+            throw new AccessError(400, 'too_many_telemetry_accounts', `实时遥测账号数超过上限 (${MAX_LIVE_TELEMETRY_ACCOUNTS})`);
+        }
+        const prevLive = sources[input.sourceKey]?.liveTelemetry;
+        const incomingLive = input.liveTelemetry !== undefined
+            ? normalizeLiveTelemetry(input.liveTelemetry)
+            : prevLive;
+        // Enforce monotonic liveTelemetry updates by capturedAt so delayed out-of-order snapshots never overwrite newer state.
+        const liveTelemetry = (
+            incomingLive
+            && prevLive
+            && prevLive.capturedAt <= nowMs + 60_000
+            && incomingLive.capturedAt < prevLive.capturedAt
+        )
+            ? prevLive
+            : incomingLive;
+
+        if (bounded.length === 0 && !liveTelemetry) {
             delete sources[input.sourceKey];
         } else {
             sources[input.sourceKey] = {
                 updatedAt: nowMs,
                 updatedBy: actorAccountId,
                 buckets: bounded,
+                ...(liveTelemetry ? { liveTelemetry } : {}),
             };
         }
 

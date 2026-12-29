@@ -104,6 +104,7 @@ vi.mock('./voiceVad', async (importOriginal) => {
 
 import { VoiceCommanderDock } from './VoiceCommanderDock';
 import { resetVoiceCommanderCacheForTests } from './useVoiceCommander';
+import { useVoiceCommanderBridge } from './voiceCommanderBridge';
 
 describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () => {
     let host: HTMLDivElement;
@@ -115,6 +116,7 @@ describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () =
         document.body.appendChild(host);
         root = createRoot(host);
         resetVoiceCommanderCacheForTests();
+        useVoiceCommanderBridge.getState().resetForTests();
         vi.clearAllMocks();
         mocks.pathname = '/session/sess-1';
         mocks.vadResolve = null;
@@ -212,12 +214,13 @@ describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () =
         }
     });
 
-    it('displays session title & tool name on approval confirmation and re-checks live pending request before sessionAllow', async () => {
+    it('hides floating FAB on session pages (single composer entry) and displays session title & tool name on approval confirmation', async () => {
         await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
         await act(async () => { await Promise.resolve(); });
 
-        const fab = host.querySelector('[data-testid="voice-commander-fab"]') as HTMLButtonElement;
-        await act(async () => { fab.click(); });
+        expect(host.querySelector('[data-testid="voice-commander-fab"]')).toBeNull();
+        expect(useVoiceCommanderBridge.getState().available).toBe(true);
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
         await act(async () => {
             mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
             await Promise.resolve();
@@ -236,12 +239,101 @@ describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () =
         expect(mocks.sessionAllow).toHaveBeenCalledWith('sess-1', 'perm-1');
     });
 
+    it('supports dictate-only mode via session composer bridge without calling routeCommand', async () => {
+        const fillComposer = vi.fn(() => true);
+        useVoiceCommanderBridge.getState().registerComposerFiller('sess-1', fillComposer);
+        mocks.transcribe.mockResolvedValueOnce({ ok: true, text: '帮我检查一下接口性能' });
+
+        await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
+        const modeBtn = host.querySelector('[data-testid="voice-commander-mode-toggle"]') as HTMLButtonElement;
+        expect(modeBtn).toBeTruthy();
+        await act(async () => { modeBtn.click(); });
+        await act(async () => {
+            mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(fillComposer).toHaveBeenCalledWith('帮我检查一下接口性能');
+        expect(mocks.routeCommand).not.toHaveBeenCalled();
+    });
+
+    it('scopes dictate-only mode to matching session composer and resets cleanly on non-session routes', async () => {
+        // Case 1: unregistered composer on session page -> refuses command fallthrough and keeps transcript
+        useVoiceCommanderBridge.getState().setInputMode('dictate');
+        mocks.transcribe.mockResolvedValueOnce({ ok: true, text: '只填输入框不要执行' });
+        await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
+        await act(async () => {
+            mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(mocks.routeCommand).not.toHaveBeenCalled();
+        expect(host.querySelector('[data-testid="voice-commander-transcript"]')?.textContent).toContain('只填输入框不要执行');
+        expect(host.textContent).toContain('未就绪');
+
+        // Case 2: composer ref returns false -> refuses command fallthrough
+        const failedFill = vi.fn(() => false);
+        useVoiceCommanderBridge.getState().registerComposerFiller('sess-1', failedFill);
+        mocks.transcribe.mockResolvedValueOnce({ ok: true, text: '输入框空引用测试' });
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
+        await act(async () => {
+            mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(failedFill).toHaveBeenCalledWith('输入框空引用测试');
+        expect(mocks.routeCommand).not.toHaveBeenCalled();
+        expect(host.textContent).toContain('未就绪');
+
+        // Case 3: mismatched sessionId filler -> does not call wrong session's filler and never routes as command
+        const otherSessionFill = vi.fn(() => true);
+        useVoiceCommanderBridge.getState().registerComposerFiller('sess-other', otherSessionFill);
+        mocks.transcribe.mockResolvedValueOnce({ ok: true, text: '跨会话不能误填' });
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
+        await act(async () => {
+            mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(otherSessionFill).not.toHaveBeenCalled();
+        expect(mocks.routeCommand).not.toHaveBeenCalled();
+        expect(host.querySelector('[data-testid="voice-commander-transcript"]')?.textContent).toContain('跨会话不能误填');
+
+        // Case 4: navigating to a non-session page resets dictate mode so voice commands work normally again
+        mocks.pathname = '/briefings';
+        mocks.transcribe.mockResolvedValueOnce({ ok: true, text: '打开资源中心' });
+        mocks.routeCommand.mockResolvedValueOnce({
+            ok: true,
+            source: 'fast_path',
+            action: { type: 'open_route', route: 'resources' },
+            spokenReply: '已打开资源中心。',
+            requiresConfirm: false,
+            confidence: 0.99,
+        });
+        await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
+        await act(async () => { await Promise.resolve(); });
+        expect(useVoiceCommanderBridge.getState().inputMode).toBe('command');
+        const fab = host.querySelector('[data-testid="voice-commander-fab"]') as HTMLButtonElement;
+        expect(fab).toBeTruthy();
+        await act(async () => { fab.click(); });
+        await act(async () => {
+            mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+        expect(mocks.routeCommand).toHaveBeenCalledTimes(1);
+        expect(mocks.push).toHaveBeenCalledWith('/resources');
+    });
+
     it('refuses stale permission approval if the pending request disappeared before user tapped confirm', async () => {
         await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
         await act(async () => { await Promise.resolve(); });
 
-        const fab = host.querySelector('[data-testid="voice-commander-fab"]') as HTMLButtonElement;
-        await act(async () => { fab.click(); });
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
         await act(async () => {
             mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
             await Promise.resolve();
@@ -271,8 +363,7 @@ describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () =
 
         await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
         await act(async () => { await Promise.resolve(); });
-        const fab = host.querySelector('[data-testid="voice-commander-fab"]') as HTMLButtonElement;
-        await act(async () => { fab.click(); });
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
         await act(async () => {
             mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
             await Promise.resolve();
@@ -295,8 +386,7 @@ describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () =
 
         await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
         await act(async () => { await Promise.resolve(); });
-        const fab = host.querySelector('[data-testid="voice-commander-fab"]') as HTMLButtonElement;
-        await act(async () => { fab.click(); });
+        await act(async () => { useVoiceCommanderBridge.getState().toggle?.(); });
         await act(async () => {
             mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
             await Promise.resolve();
@@ -322,7 +412,8 @@ describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () =
         expect(mocks.sendMessage).not.toHaveBeenCalled();
     });
 
-    it('executes switch_session, dispatch_specialist, and handles routing network errors gracefully', async () => {
+    it('keeps floating FAB on non-session routes, executes dispatch_specialist, and handles routing errors gracefully', async () => {
+        mocks.pathname = '/briefings';
         mocks.transcribe.mockResolvedValueOnce({ ok: true, text: '让分析专员小蓝查数据' });
         mocks.routeCommand.mockResolvedValueOnce({
             ok: true,
@@ -336,6 +427,7 @@ describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () =
         await act(async () => { root.render(React.createElement(VoiceCommanderDock)); });
         await act(async () => { await Promise.resolve(); });
         const fab = host.querySelector('[data-testid="voice-commander-fab"]') as HTMLButtonElement;
+        expect(fab).toBeTruthy();
         await act(async () => { fab.click(); });
         await act(async () => {
             mocks.vadResolve?.({ kind: 'audio', blob: new Blob(['audio'], { type: 'audio/webm' }) });
@@ -345,7 +437,7 @@ describe('Voice Commander Phase 1 (VAD + TTS + Dock safety & race guards)', () =
         expect(mocks.dispatchSpecialist).toHaveBeenCalledWith('sp-blue', { title: '查数据', prompt: '查数据' });
 
         // Routing network error shows graceful error banner without crashing
-        mocks.transcribe.mockResolvedValueOnce({ ok: true, text: '打开阅览室' });
+        mocks.transcribe.mockResolvedValueOnce({ ok: true, text: '打开决策台' });
         mocks.routeCommand.mockRejectedValueOnce(new Error('network_down'));
         await act(async () => { fab.click(); });
         await act(async () => {

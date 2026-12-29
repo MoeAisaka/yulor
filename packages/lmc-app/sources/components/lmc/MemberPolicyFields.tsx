@@ -233,10 +233,10 @@ export function summarizeOnboardingPolicyBadges(
         badges.push(getV290Copy(getCurrentLanguage()).access.badge);
     }
     if (policy.executiveBriefing === true) {
-        badges.push(zh ? 'Yulor 阅览室' : 'Yulor Reading Room');
+        badges.push(zh ? 'Yulor 决策台' : 'Yulor Executive Desk');
     }
     if (policy.briefingsAdmin === true) {
-        badges.push(zh ? '阅览室管理' : 'Reading Room admin');
+        badges.push(zh ? '决策台管理' : 'Executive Desk admin');
     }
     if (policy.resourceHubAdmin === true) {
         badges.push(zh ? '资源中心管理' : 'Resource Center admin');
@@ -709,16 +709,16 @@ export function MemberPolicyFields({
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                             <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
-                                {zh ? 'Yulor 阅览室' : 'Yulor Reading Room'}
+                                {zh ? 'Yulor 决策台' : 'Yulor Executive Desk'}
                             </Text>
                             <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary }}>
-                                {zh ? '打开后，登录默认进入 Yulor 阅览室，可翻阅全部期刊' : 'Opens Yulor Reading Room at sign-in with every published issue'}
+                                {zh ? '打开后，登录默认进入 Yulor 决策台，可翻阅全部期刊' : 'Opens Yulor Executive Desk at sign-in with every published issue'}
                             </Text>
                         </View>
                         <Pressable
                             testID={tid('executive-briefing')}
                             accessibilityRole="switch"
-                            accessibilityLabel={zh ? 'Yulor 阅览室' : 'Yulor Reading Room'}
+                            accessibilityLabel={zh ? 'Yulor 决策台' : 'Yulor Executive Desk'}
                             accessibilityState={{ checked: executiveBriefing === true }}
                             disabled={disabled}
                             onPress={() => onChangeExecutiveBriefing(executiveBriefing !== true)}

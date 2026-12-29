@@ -51,8 +51,8 @@ export default React.memo(function BriefingIssueScreen() {
 
     if (issue) return <BriefingReaderModal issue={issue} issues={issues} active={focused} sharedKnowledge={overview?.sharedKnowledge?.enabled === true} onTurn={turn} onClose={close} />;
     if (failed === 'gone') return lounge
-        ? <Notice title={zh ? '没有找到这一期' : 'This issue is not here'} body={zh ? '它可能已被撤下，可以看看书架上的其他期。' : 'It may have been withdrawn. The others are on the shelf.'} action={zh ? '回到阅览室' : 'Back to the lounge'} onPress={() => router.replace('/briefings')} />
+        ? <Notice title={zh ? '没有找到这一期' : 'This issue is not here'} body={zh ? '它可能已被撤下，可以看看书架上的其他期。' : 'It may have been withdrawn. The others are on the shelf.'} action={zh ? '回到决策台' : 'Back to Executive Desk'} onPress={() => router.replace('/briefings')} />
         : <Notice title={t('lmc.lounge.notOpen')} body={t('lmc.lounge.notOpenBody')} action={t('lmc.lounge.startChat')} onPress={() => router.replace('/new')} />;
-    if (failed === 'network') return <Notice title={zh ? '暂时连不上阅览室' : 'The lounge is unreachable right now'} body={zh ? '正在自动重试。' : 'Trying again automatically.'} action={zh ? '立即重试' : 'Try now'} onPress={retry} />;
+    if (failed === 'network') return <Notice title={zh ? '暂时连不上决策台' : 'Executive Desk is unreachable right now'} body={zh ? '正在自动重试。' : 'Trying again automatically.'} action={zh ? '立即重试' : 'Try now'} onPress={retry} />;
     return <View testID="briefing-loading" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.canvas }}><ActivityIndicator color={c.sub} /></View>;
 });

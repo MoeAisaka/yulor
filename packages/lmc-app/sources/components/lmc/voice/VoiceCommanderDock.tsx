@@ -67,8 +67,15 @@ export function VoiceCommanderDock() {
         || Boolean(commander.statusLine)
         || Boolean(commander.errorText);
 
+    // On `/session/*`, the session composer's built-in voice button is the single entry point;
+    // keep the dock invisible while idle so there are never two duplicate voice buttons side by side.
+    if (commander.onSessionPage && !expanded) return null;
+
+    const dictateMode = commander.onSessionPage && commander.inputMode === 'dictate';
     const statusLabel = commander.phase === 'listening'
-        ? (zh ? '正在聆听，说完自动执行…' : 'Listening (auto-commits on pause)…')
+        ? (dictateMode
+            ? (zh ? '正在聆听，说完填入输入框…' : 'Listening (inserts into composer)…')
+            : (zh ? '正在聆听，说完自动执行…' : 'Listening (auto-commits on pause)…'))
         : commander.phase === 'transcribing'
             ? (zh ? '语音转写中…' : 'Transcribing…')
             : commander.phase === 'routing'
@@ -225,7 +232,33 @@ export function VoiceCommanderDock() {
                             </View>
                         </View>
                     ) : commander.phase === 'listening' ? (
-                        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: commander.onSessionPage ? 'space-between' : 'flex-end', gap: 8 }}>
+                            {commander.onSessionPage ? (
+                                <Pressable
+                                    testID="voice-commander-mode-toggle"
+                                    accessibilityRole="button"
+                                    accessibilityLabel={dictateMode
+                                        ? (zh ? '切换到语音指令自动执行模式' : 'Switch to direct voice command mode')
+                                        : (zh ? '切换到仅填入输入框模式' : 'Switch to dictate-only mode')}
+                                    onPress={() => commander.setInputMode(dictateMode ? 'command' : 'dictate')}
+                                    style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        paddingHorizontal: 8,
+                                        paddingVertical: 4,
+                                        borderRadius: uiRadius.control,
+                                        borderWidth: 1,
+                                        borderColor: colors.border,
+                                        backgroundColor: theme.colors.surface,
+                                    }}
+                                >
+                                    <Ionicons name={dictateMode ? 'create-outline' : 'flash-outline'} size={12} color={theme.colors.textSecondary} />
+                                    <Text style={{ ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
+                                        {dictateMode ? (zh ? '仅填输入框' : 'Dictate only') : (zh ? '直接指令' : 'Command')}
+                                    </Text>
+                                </Pressable>
+                            ) : null}
                             <Pressable
                                 testID="voice-commander-stop"
                                 accessibilityRole="button"
@@ -233,7 +266,7 @@ export function VoiceCommanderDock() {
                                 style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: uiRadius.control, backgroundColor: tones.danger.fg }}
                             >
                                 <Text style={{ ...uiFont.caption, color: '#ffffff', ...Typography.default('semiBold') }}>
-                                    {zh ? '立即执行' : 'Send now'}
+                                    {dictateMode ? (zh ? '完成填入' : 'Insert now') : (zh ? '立即执行' : 'Send now')}
                                 </Text>
                             </Pressable>
                         </View>
@@ -241,34 +274,36 @@ export function VoiceCommanderDock() {
                 </View>
             ) : null}
 
-            <Pressable
-                testID="voice-commander-fab"
-                accessibilityRole="button"
-                accessibilityLabel={commander.phase === 'listening'
-                    ? (zh ? '停止聆听并执行语音指令' : 'Stop listening and execute voice command')
-                    : (zh ? '启动无缝语音指挥 (Alt+Shift+V)' : 'Start Seamless Voice Commander (Alt+Shift+V)')}
-                accessibilityState={{ selected: commander.phase === 'listening' }}
-                onPress={commander.toggle}
-                style={({ pressed }) => ({
-                    marginTop: expanded ? 8 : 0,
-                    width: 42,
-                    height: 42,
-                    borderRadius: 21,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderWidth: 1,
-                    borderColor: commander.phase === 'listening' ? tones.danger.border : colors.border,
-                    backgroundColor: commander.phase === 'listening' ? tones.danger.fg : theme.colors.surfaceHigh,
-                    opacity: pressed ? 0.8 : 1,
-                    ...lmcElevation(theme, 3),
-                })}
-            >
-                <Ionicons
-                    name={commander.phase === 'listening' ? 'stop' : commander.phase === 'speaking' ? 'mic' : 'radio-outline'}
-                    size={19}
-                    color={commander.phase === 'listening' ? '#ffffff' : colors.brandInk}
-                />
-            </Pressable>
+            {!commander.onSessionPage ? (
+                <Pressable
+                    testID="voice-commander-fab"
+                    accessibilityRole="button"
+                    accessibilityLabel={commander.phase === 'listening'
+                        ? (zh ? '停止聆听并执行语音指令' : 'Stop listening and execute voice command')
+                        : (zh ? '启动无缝语音指挥 (Alt+Shift+V)' : 'Start Seamless Voice Commander (Alt+Shift+V)')}
+                    accessibilityState={{ selected: commander.phase === 'listening' }}
+                    onPress={commander.toggle}
+                    style={({ pressed }) => ({
+                        marginTop: expanded ? 8 : 0,
+                        width: 42,
+                        height: 42,
+                        borderRadius: 21,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderWidth: 1,
+                        borderColor: commander.phase === 'listening' ? tones.danger.border : colors.border,
+                        backgroundColor: commander.phase === 'listening' ? tones.danger.fg : theme.colors.surfaceHigh,
+                        opacity: pressed ? 0.8 : 1,
+                        ...lmcElevation(theme, 3),
+                    })}
+                >
+                    <Ionicons
+                        name={commander.phase === 'listening' ? 'stop' : commander.phase === 'speaking' ? 'mic' : 'radio-outline'}
+                        size={19}
+                        color={commander.phase === 'listening' ? '#ffffff' : colors.brandInk}
+                    />
+                </Pressable>
+            ) : null}
         </View>
     );
 }

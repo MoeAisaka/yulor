@@ -7,6 +7,7 @@ import {
     flushUserTrafficLedger,
     getFleetLiveConcurrencySnapshot,
     getUserTelemetrySnapshot,
+    queryAccountRollingTrafficRange,
     queryAccountTrafficRange,
     queryFleetTrafficRange,
     recordAccountAiTraffic,
@@ -252,6 +253,48 @@ describe('userTelemetry', () => {
             } finally {
                 rmSync(dir2, { recursive: true, force: true });
             }
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('preserves pre-upgrade per-account hourly traffic when upgrading from a ledger with fleetSeconds but no accountSeconds', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-acct-rolling-upgrade-'));
+        try {
+            process.env.DATA_DIR = dir;
+            resetUserTelemetryForTests();
+            const hourMs = 3_600_000;
+            const probeNow = Math.floor(Date.now() / hourMs) * hourMs + 10 * 60_000 + 30_000;
+            const legacyHour = Math.floor((probeNow - 2 * hourMs) / hourMs);
+            // Pre-upgrade ledger: global fineRingStartedAtMs & fleetSeconds exist, accountSeconds does not yet exist
+            writeFileSync(join(dir, 'lmc-account-traffic.json'), JSON.stringify({
+                schemaVersion: 1,
+                fineRingStartedAtMs: probeNow - 12 * hourMs,
+                fleetSeconds: {
+                    [String(Math.floor((probeNow - 2 * hourMs) / 1000))]: {
+                        aiUpBytes: 8_000, aiDownBytes: 0, syncRxBytes: 0, syncTxBytes: 0, requests: 1,
+                    },
+                },
+                accounts: {
+                    u1: {
+                        [String(legacyHour)]: { aiUpBytes: 8_000, aiDownBytes: 0, aiByProvider: { openai: { up: 8_000, down: 0 } }, syncRxBytes: 0, syncTxBytes: 0, requests: 1 },
+                    },
+                },
+            }), 'utf8');
+
+            // Must NOT drop pre-upgrade 8000B to 0B
+            expect(queryAccountRollingTrafficRange('u1', probeNow - 24 * hourMs, probeNow, probeNow).totalBytes).toBe(8_000);
+            expect(queryAccountRollingTrafficRange('u1', probeNow - hourMs, probeNow, probeNow).totalBytes).toBe(0);
+
+            // Adding new traffic bridges cleanly to 8100B without losing pre-upgrade history, and persists across restart
+            recordAccountAiTraffic({ accountId: 'u1', provider: 'openai', upBytes: 100, downBytes: 0, occurredAt: probeNow });
+            expect(queryAccountRollingTrafficRange('u1', probeNow - 24 * hourMs, probeNow, probeNow).totalBytes).toBe(8_100);
+            expect(queryAccountRollingTrafficRange('u1', probeNow - hourMs, probeNow, probeNow).totalBytes).toBe(100);
+
+            flushUserTrafficLedger(probeNow);
+            resetUserTelemetryForTests();
+            expect(queryAccountRollingTrafficRange('u1', probeNow - 24 * hourMs, probeNow, probeNow).totalBytes).toBe(8_100);
+            expect(queryAccountRollingTrafficRange('u1', probeNow - hourMs, probeNow, probeNow).totalBytes).toBe(100);
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }

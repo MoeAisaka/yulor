@@ -255,4 +255,36 @@ describe('HoverTooltipLayer & InteractionPressable integration', () => {
         });
         expect(document.body.querySelector('[data-testid="yulor-hover-tooltip"]')).toBeNull();
     });
+
+    it('wraps multi-clause tooltip text cleanly across lines without ellipsis truncation', async () => {
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => {
+            root!.render(
+                React.createElement(
+                    React.Fragment,
+                    null,
+                    React.createElement(InteractionPressable, {
+                        testID: 'btn-long',
+                        tooltip: '综合「使用深度 + 知识沉淀 + 共享贡献」总分，决定段位与团队总排名。保持日常协同即可稳步升段。',
+                    }),
+                    React.createElement(HoverTooltipLayer),
+                ),
+            );
+        });
+        const btn = host!.querySelector('[data-testid="btn-long"]') as HTMLButtonElement;
+        mockRect(btn, { left: 200, top: 60, width: 120, height: 36 });
+        await act(async () => {
+            const enter = new Event('pointerover', { bubbles: true });
+            Object.defineProperty(enter, 'pointerType', { value: 'mouse' });
+            btn.dispatchEvent(enter);
+            vi.advanceTimersByTime(HOVER_TOOLTIP_OPEN_DELAY_MS + 10);
+        });
+        const tip = document.body.querySelector('[data-testid="yulor-hover-tooltip"]') as HTMLElement;
+        expect(tip).toBeTruthy();
+        expect(tip.style.whiteSpace).toBe('normal');
+        expect(tip.style.maxWidth).toBe('320px');
+        expect(tip.style.textOverflow).not.toBe('ellipsis');
+    });
 });

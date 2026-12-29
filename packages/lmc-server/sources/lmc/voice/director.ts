@@ -176,12 +176,12 @@ export function parseVoiceCommandFastPath(req: VoiceCommandRequest): FastPathRes
     }
 
     // 4. Built-in workspace routes
-    if (/^(?:打开|进入|去|看|切到|open|go to)\s*(?:高管)?(?:阅览室|周报|战报|reading room)[！!。.,，\s]*$/i.test(text)) {
+    if (/^(?:打开|进入|去|看|切到|open|go to)\s*(?:高管|yulor\s*)?(?:决策台|阅览室|周报|战报|executive desk|reading room)[！!。.,，\s]*$/i.test(text)) {
         return {
             matched: true,
             highConfidence: true,
             action: { type: 'open_route', route: 'reading_room' },
-            spokenReply: en ? 'Opening Reading Room.' : '正在打开阅览室。',
+            spokenReply: en ? 'Opening Executive Desk.' : '正在打开决策台。',
             requiresConfirm: false,
             confidence: 0.97,
         };
@@ -293,7 +293,7 @@ export function parseVoiceCommandFastPath(req: VoiceCommandRequest): FastPathRes
             matched: false,
             highConfidence: false,
             action: { type: 'reading_room_ask', question: text },
-            spokenReply: en ? 'Asking Reading Room.' : '正在为你查询阅览室。',
+            spokenReply: en ? 'Asking Executive Desk.' : '正在为你查询决策台。',
             requiresConfirm: false,
             confidence: 0.78,
         };

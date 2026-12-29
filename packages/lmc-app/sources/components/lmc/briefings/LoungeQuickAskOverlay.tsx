@@ -4,7 +4,7 @@
  * in the full chat.
  */
 import * as React from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useIsFocused } from '@react-navigation/native';
 import { usePathname } from 'expo-router';
@@ -26,6 +26,7 @@ import { useDesktopPane } from '../desktopShell';
 import { usePopoverPresence, useVisualViewportBounds } from '../PopoverPresence';
 import { showToast } from '../Toast';
 import { TurnErrorCallout } from '../TurnErrorCallout';
+import { useVoiceDictation } from '../useVoiceDictation';
 import { useBriefingsStore } from './briefingsStore';
 import { LoungeButton } from './loungeControls';
 import { installLoungeStyle } from './loungeMotion';
@@ -359,21 +360,74 @@ const Row = React.memo(function Row({ row, sessionId, onOption }: { row: QuickAs
 function Composer({ value, onChange, onSend, onStop, autoFocus }: { value: string; onChange: (text: string) => void; onSend: () => void; onStop: (() => void) | null; autoFocus: boolean }) {
     const c = useLoungePalette();
     const input = React.useRef<MultiTextInputHandle>(null);
+    const valueRef = React.useRef(value);
+    valueRef.current = value;
     React.useEffect(() => { if (autoFocus) input.current?.focus(); }, []);
+    const dictation = useVoiceDictation({
+        scopeKey: 'lounge-quick-ask',
+        enabled: true,
+        onText: (spoken) => {
+            const cur = valueRef.current.trim();
+            onChange(cur ? `${cur} ${spoken}` : spoken);
+        },
+    });
     const ready = value.trim().length > 0;
+    const micRecording = dictation.phase === 'recording';
+    const micTranscribing = dictation.phase === 'transcribing';
+    const micLabel = micRecording
+        ? t('lmc.voice.stop')
+        : micTranscribing
+            ? t('lmc.voice.transcribing')
+            : t('lmc.voice.start');
     const onKeyPress = (event: KeyPressEvent) => {
         if (!isWeb || event.key !== 'Enter' || event.shiftKey) return false;
-        if (ready && !event.repeat) onSend();
+        if (ready && !event.repeat) {
+            if (dictation.phase !== 'idle') dictation.cancel();
+            onSend();
+        }
         return true;
     };
     return (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 6, margin: 12, marginTop: 4, paddingLeft: 16, paddingRight: 5, paddingVertical: 5, borderRadius: 24, borderWidth: 1, borderColor: c.line, backgroundColor: c.soft }}>
-            <View testID="lounge-quick-ask-input" style={{ flex: 1, minWidth: 0 }}>
-                <MultiTextInput ref={input} value={value} onChangeText={onChange} onKeyPress={onKeyPress} placeholder={t('lmc.quickAsk.placeholder')} lineHeight={24} maxHeight={96} paddingTop={6} paddingBottom={6} />
+        <View style={{ gap: 4 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 6, margin: 12, marginTop: 4, marginBottom: dictation.errorKey ? 2 : 12, paddingLeft: 16, paddingRight: 5, paddingVertical: 5, borderRadius: 24, borderWidth: 1, borderColor: c.line, backgroundColor: c.soft }}>
+                <View testID="lounge-quick-ask-input" style={{ flex: 1, minWidth: 0 }}>
+                    <MultiTextInput ref={input} value={value} onChangeText={onChange} onKeyPress={onKeyPress} placeholder={micRecording ? t('lmc.voice.recording') : micTranscribing ? t('lmc.voice.transcribing') : t('lmc.quickAsk.placeholder')} lineHeight={24} maxHeight={96} paddingTop={6} paddingBottom={6} />
+                </View>
+                {dictation.available ? (
+                    <Pressable
+                        testID="lounge-quick-ask-mic"
+                        accessibilityRole="button"
+                        accessibilityLabel={micLabel}
+                        accessibilityState={{ selected: micRecording, busy: micTranscribing }}
+                        tooltip={micLabel}
+                        onPress={dictation.toggle}
+                        {...webData({ lmcLoungePress: 'true' })}
+                        style={({ pressed }) => ({
+                            width: 36,
+                            height: 36,
+                            borderRadius: 18,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            backgroundColor: micRecording ? c.danger : 'transparent',
+                            opacity: pressed ? 0.75 : 1,
+                        })}
+                    >
+                        {micTranscribing ? (
+                            <ActivityIndicator size="small" color={c.ink} />
+                        ) : (
+                            <Ionicons name={micRecording ? 'stop' : 'mic-outline'} size={micRecording ? 14 : 18} color={micRecording ? '#ffffff' : c.sub} />
+                        )}
+                    </Pressable>
+                ) : null}
+                {onStop ? <RoundAction testID="lounge-quick-ask-stop" icon="stop" label={t('lmc.quickAsk.stop')} onPress={onStop} /> : null}
+                {/* While an answer is coming, Stop is enough until something is typed. */}
+                {onStop && !ready ? null : <RoundAction testID="lounge-quick-ask-send" icon="arrow-up" label={t('lmc.quickAsk.send')} filled={ready} disabled={!ready} onPress={() => { if (dictation.phase !== 'idle') dictation.cancel(); onSend(); }} />}
             </View>
-            {onStop ? <RoundAction testID="lounge-quick-ask-stop" icon="stop" label={t('lmc.quickAsk.stop')} onPress={onStop} /> : null}
-            {/* While an answer is coming, Stop is enough until something is typed. */}
-            {onStop && !ready ? null : <RoundAction testID="lounge-quick-ask-send" icon="arrow-up" label={t('lmc.quickAsk.send')} filled={ready} disabled={!ready} onPress={onSend} />}
+            {dictation.errorKey ? (
+                <Text testID="lounge-quick-ask-mic-error" style={{ fontSize: 12, lineHeight: 16, paddingHorizontal: 22, paddingBottom: 8, color: c.danger }}>
+                    {t(dictation.errorKey)}
+                </Text>
+            ) : null}
         </View>
     );
 }

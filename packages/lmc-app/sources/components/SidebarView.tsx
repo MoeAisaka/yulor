@@ -173,7 +173,7 @@ export const SidebarView = React.memo(() => {
     const inLounge = isBriefingsPath(pathname);
     const { overview } = useBriefings(canViewBriefings);
     const unreadIssue = (overview?.unreadCount ?? 0) > 0;
-    const readingRoom = zh ? 'Yulor 阅览室' : 'Yulor Reading Room';
+    const readingRoom = zh ? 'Yulor 决策台' : 'Yulor Executive Desk';
     const automation = useAutomationAttention();
     const unreadMessages = useUnreadInboxCount(true);
     const inboxLabel = zh ? '消息盒子' : 'Message Box';

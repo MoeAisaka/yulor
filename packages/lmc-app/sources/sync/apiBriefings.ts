@@ -263,6 +263,8 @@ export interface ExecutiveTopologyWorkstationGroup {
     total: number;
     active: number;
     runningConcurrency?: number;
+    activeSessions?: number;
+    requests1h?: number;
     tokens24h?: number;
     tokens7d?: number;
 }

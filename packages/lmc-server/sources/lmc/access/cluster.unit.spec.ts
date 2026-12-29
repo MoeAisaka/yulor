@@ -960,4 +960,27 @@ describe('weekly quota reset-horizon scheduling (resetUrgencyScoreOf)', () => {
         expect(second?.trippedAt).toBe(1_150_000);
         expect(second?.until).toBe(1_180_000);
     });
+
+    it('hard-filters engineForbidden nodes before cpu_saturated eviction so auto-balance routes Codex to the authorized node', () => {
+        const authorizedHot = cand('node-alpha', {
+            cliAvailability: { agy: true, claude: true, codex: true },
+            cpu: { cores: 16, usagePct: 98 },
+            memory: { totalBytes: 32e9, availableBytes: 10e9 },
+        });
+        const unauthorizedCool = cand('node-beta', {
+            cliAvailability: { agy: true, claude: true, codex: true },
+            cpu: { cores: 16, usagePct: 2 },
+            memory: { totalBytes: 32e9, availableBytes: 20e9 },
+            engineForbidden: true,
+        });
+        const sel = selectClusterHost({
+            engine: 'codex',
+            candidates: [unauthorizedCool, authorizedHot],
+            activeBreakers: new Set(),
+            settings: DEFAULT_CLUSTER_SETTINGS,
+        });
+        expect(sel.excluded['node-beta']).toBe('engine_forbidden');
+        expect(sel.best?.machineId).toBe('node-alpha');
+        expect(sel.ranked.map((r) => r.machineId)).toEqual(['node-alpha']);
+    });
 });

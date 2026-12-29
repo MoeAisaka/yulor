@@ -42,6 +42,7 @@ import { MissionNotice } from '@/components/lmc/missionUi';
 import { parseAutopilotCommand, pendingRedGate, type InChatLaunch } from '@/components/lmc/missionsViewModel';
 import { useVoiceDictation } from '@/components/lmc/useVoiceDictation';
 import { VoiceDictationStatus } from '@/components/lmc/VoiceInputButton';
+import { useVoiceCommanderBridge } from '@/components/lmc/voice/voiceCommanderBridge';
 import { AgentQuestionBanner } from '@/components/AgentQuestionBanner';
 import { AgentInput } from '@/components/AgentInput';
 import { useSessionDrawer } from '@/components/lmc/sessionDrawerStore';
@@ -2745,6 +2746,30 @@ export function SessionViewLoaded({
         enabled: sharedCanSend,
         onText: (text) => composerHandleRef.current?.insertText(text),
     });
+    const commanderBridgeAvailable = useVoiceCommanderBridge((s) => s.available);
+    const commanderBridgePhase = useVoiceCommanderBridge((s) => s.phase);
+    const commanderBridgeToggle = useVoiceCommanderBridge((s) => s.toggle);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || embedded || !sharedCanSend) return;
+        const filler = (text: string): boolean => {
+            if (!composerHandleRef.current) return false;
+            composerHandleRef.current.insertText(text);
+            return true;
+        };
+        useVoiceCommanderBridge.getState().registerComposerFiller(sessionId, filler);
+        return () => {
+            if (useVoiceCommanderBridge.getState().fillComposer?.fill === filler) {
+                useVoiceCommanderBridge.getState().registerComposerFiller(null, null);
+            }
+        };
+    }, [embedded, sessionId, sharedCanSend]);
+    const useUnifiedCommanderMic = Platform.OS === 'web' && !embedded && sharedCanSend && commanderBridgeAvailable && Boolean(commanderBridgeToggle);
+    const onComposerMicPress = useUnifiedCommanderMic
+        ? commanderBridgeToggle!
+        : (voiceDictation.available ? voiceDictation.toggle : undefined);
+    const isComposerMicActive = useUnifiedCommanderMic
+        ? commanderBridgePhase !== 'idle'
+        : voiceDictation.phase !== 'idle';
 
     // Trigger session visibility and initialize git status sync
     React.useLayoutEffect(() => {
@@ -2863,8 +2888,8 @@ export function SessionViewLoaded({
                 sendFeedback={sendFeedback}
                 blockSend={isRig && session.thinking && session.metadata?.capabilities?.steering !== true}
                 onSend={handleSend}
-                onMicPress={voiceDictation.available ? voiceDictation.toggle : undefined}
-                isMicActive={voiceDictation.phase !== 'idle'}
+                onMicPress={onComposerMicPress}
+                isMicActive={isComposerMicActive}
                 queue={sharedCanSend ? queueProps : undefined}
                 onToggleAutopilot={canUseAutopilot ? toggleAutopilot : undefined}
                 autopilotActive={sessionMission !== null && sessionMission.status !== 'draft'}

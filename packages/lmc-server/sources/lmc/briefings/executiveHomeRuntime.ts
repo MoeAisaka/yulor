@@ -69,6 +69,135 @@ export interface LiveNodeThroughputSample {
     traffic24hBytes?: number;
 }
 
+export interface PushedInfraServerTelemetryInput {
+    serverId: string;
+    cpuPercent?: number | null;
+    ramPercent?: number | null;
+    diskPercent?: number | null;
+    status?: 'online' | 'degraded' | 'offline';
+    checkedAt?: number;
+}
+
+interface StoredPushedInfraTelemetry {
+    cpuPercent: number | null;
+    ramPercent: number | null;
+    diskPercent: number | null;
+    status?: 'online' | 'degraded' | 'offline';
+    checkedAt: number;
+}
+
+const PUSHED_TELEMETRY_MAX_AGE_MS = 15 * 60_000;
+const PUSHED_TELEMETRY_MAX_SERVERS = 64;
+const SAFE_SERVER_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+let pushedTelemetryCache: Map<string, StoredPushedInfraTelemetry> | null = null;
+let pushedTelemetryDataDir: string | null = null;
+
+function pushedTelemetryPath(): string {
+    const dataDir = process.env.DATA_DIR || './data';
+    return join(dataDir, 'lmc-briefings-infra-telemetry.json');
+}
+
+function ensurePushedTelemetryLoaded(): Map<string, StoredPushedInfraTelemetry> {
+    const currentDir = process.env.DATA_DIR || './data';
+    if (pushedTelemetryCache && pushedTelemetryDataDir === currentDir) {
+        return pushedTelemetryCache;
+    }
+    pushedTelemetryDataDir = currentDir;
+    const map = new Map<string, StoredPushedInfraTelemetry>();
+    const filePath = pushedTelemetryPath();
+    try {
+        if (existsSync(filePath)) {
+            const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+            const servers = raw && typeof raw === 'object' && raw.servers && typeof raw.servers === 'object' ? raw.servers : {};
+            for (const [id, entry] of Object.entries(servers as Record<string, any>)) {
+                if (!SAFE_SERVER_ID_RE.test(id) || !entry || typeof entry !== 'object') continue;
+                const checkedAt = typeof entry.checkedAt === 'number' && Number.isFinite(entry.checkedAt) ? Math.floor(entry.checkedAt) : 0;
+                if (checkedAt <= 0) continue;
+                map.set(id, {
+                    cpuPercent: clampPct(entry.cpuPercent),
+                    ramPercent: clampPct(entry.ramPercent),
+                    diskPercent: clampPct(entry.diskPercent),
+                    ...(entry.status === 'online' || entry.status === 'degraded' || entry.status === 'offline' ? { status: entry.status } : {}),
+                    checkedAt,
+                });
+                if (map.size >= PUSHED_TELEMETRY_MAX_SERVERS) break;
+            }
+        }
+    } catch {
+        // Corrupted telemetry cache starts fresh cleanly.
+    }
+    pushedTelemetryCache = map;
+    return map;
+}
+
+function persistPushedTelemetry(map: Map<string, StoredPushedInfraTelemetry>): void {
+    const filePath = pushedTelemetryPath();
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    const servers: Record<string, StoredPushedInfraTelemetry> = {};
+    for (const [id, val] of map.entries()) servers[id] = val;
+    const tmp = `${filePath}.${randomUUID()}.tmp`;
+    try {
+        writeFileSync(tmp, JSON.stringify({ schemaVersion: 1, updatedAt: Date.now(), servers }), { mode: 0o600, flag: 'wx' });
+        renameSync(tmp, filePath);
+    } catch {
+        try { unlinkSync(tmp); } catch {}
+    }
+}
+
+export function recordPushedInfraTelemetry(
+    samples: readonly PushedInfraServerTelemetryInput[],
+    nowMs = Date.now(),
+): { updated: number; updatedAt: number } {
+    const map = ensurePushedTelemetryLoaded();
+    let pruned = false;
+    for (const [existingId, existingEntry] of map.entries()) {
+        if (existingEntry.checkedAt > nowMs + 60_000 || nowMs - existingEntry.checkedAt > PUSHED_TELEMETRY_MAX_AGE_MS) {
+            map.delete(existingId);
+            pruned = true;
+        }
+    }
+    let updated = 0;
+    for (const s of samples.slice(0, PUSHED_TELEMETRY_MAX_SERVERS)) {
+        const id = typeof s?.serverId === 'string' ? s.serverId.trim() : '';
+        if (!SAFE_SERVER_ID_RE.test(id)) continue;
+        const rawTs = typeof s.checkedAt === 'number' && Number.isFinite(s.checkedAt) ? Math.floor(s.checkedAt) : nowMs;
+        const checkedAt = Math.min(nowMs + 60_000, Math.max(0, rawTs));
+        if (nowMs - checkedAt > PUSHED_TELEMETRY_MAX_AGE_MS) continue;
+        const existing = map.get(id);
+        if (existing && checkedAt < existing.checkedAt) continue;
+        if (!existing && map.size >= PUSHED_TELEMETRY_MAX_SERVERS) continue;
+        map.set(id, {
+            cpuPercent: clampPct(s.cpuPercent),
+            ramPercent: clampPct(s.ramPercent),
+            diskPercent: clampPct(s.diskPercent),
+            ...(s.status === 'online' || s.status === 'degraded' || s.status === 'offline' ? { status: s.status } : {}),
+            checkedAt,
+        });
+        updated += 1;
+    }
+    if (updated > 0 || pruned) {
+        persistPushedTelemetry(map);
+    }
+    return { updated, updatedAt: nowMs };
+}
+
+export function getFreshPushedInfraTelemetry(
+    serverId: string,
+    nowMs = Date.now(),
+    maxAgeMs = PUSHED_TELEMETRY_MAX_AGE_MS,
+): StoredPushedInfraTelemetry | null {
+    const map = ensurePushedTelemetryLoaded();
+    const entry = map.get(serverId);
+    if (!entry) return null;
+    if (entry.checkedAt > nowMs + 60_000 || nowMs - entry.checkedAt > maxAgeMs) return null;
+    return entry;
+}
+
+export function resetPushedInfraTelemetryForTests(): void {
+    pushedTelemetryCache = null;
+    pushedTelemetryDataDir = null;
+}
+
 export interface HydrateExecutiveHomeOptions {
     gatewayHealth?: LiveGatewayHealthSample | null;
     nodeMetricsByMachineId?: Readonly<Record<string, LiveNodeThroughputSample>>;
@@ -722,6 +851,25 @@ export async function hydrateExecutiveHomeConfig(
                         checkedAt: gh.checkedAt ?? probe.checkedAt,
                     };
                 }
+                const pushed = getFreshPushedInfraTelemetry(srv.id, nowMs);
+                if (pushed) {
+                    const cpu = pushed.cpuPercent ?? clampPct(srv.fallbackCpuPercent);
+                    const ram = pushed.ramPercent ?? clampPct(srv.fallbackRamPercent);
+                    const disk = pushed.diskPercent ?? clampPct(srv.fallbackDiskPercent);
+                    const stressed = pushed.status === 'degraded' || (cpu !== null && cpu >= 85) || (ram !== null && ram >= 88);
+                    const liveStatus: 'online' | 'degraded' = stressed ? 'degraded' : 'online';
+                    const slot: StabilitySlot = liveStatus === 'online' ? 'ok' : 'warn';
+                    return {
+                        ...srv,
+                        liveStatus,
+                        cpuPercent: cpu,
+                        ramPercent: ram,
+                        diskPercent: disk,
+                        stability24h: recordHourlyStability(srv.id, slot, nowMs, srv.stability24h),
+                        telemetrySource: 'live_agent',
+                        checkedAt: pushed.checkedAt,
+                    };
+                }
                 return {
                     ...srv,
                     liveStatus: 'online',
@@ -749,6 +897,27 @@ export async function hydrateExecutiveHomeConfig(
                     stability24h: recordHourlyStability(srv.id, slot, nowMs, srv.stability24h),
                     telemetrySource: 'live_agent',
                     checkedAt: gh.checkedAt ?? nowMs,
+                };
+            }
+            const pushedUnprobed = getFreshPushedInfraTelemetry(srv.id, nowMs);
+            if (pushedUnprobed) {
+                const cpu = pushedUnprobed.cpuPercent ?? clampPct(srv.fallbackCpuPercent);
+                const ram = pushedUnprobed.ramPercent ?? clampPct(srv.fallbackRamPercent);
+                const disk = pushedUnprobed.diskPercent ?? clampPct(srv.fallbackDiskPercent);
+                const stressed = pushedUnprobed.status === 'degraded' || (cpu !== null && cpu >= 85) || (ram !== null && ram >= 88);
+                const liveStatus: 'online' | 'degraded' | 'offline' = pushedUnprobed.status === 'offline'
+                    ? 'offline'
+                    : (stressed ? 'degraded' : 'online');
+                const slot: StabilitySlot = liveStatus === 'online' ? 'ok' : liveStatus === 'degraded' ? 'warn' : 'down';
+                return {
+                    ...srv,
+                    liveStatus,
+                    cpuPercent: cpu,
+                    ramPercent: ram,
+                    diskPercent: disk,
+                    stability24h: recordHourlyStability(srv.id, slot, nowMs, srv.stability24h),
+                    telemetrySource: 'live_agent',
+                    checkedAt: pushedUnprobed.checkedAt,
                 };
             }
             const fallbackStatus = srv.fallbackStatus ?? 'unknown';

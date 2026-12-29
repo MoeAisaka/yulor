@@ -23,6 +23,9 @@ import {
     type ExecutiveHomeConfig,
 } from './store';
 import {
+    recordPushedInfraTelemetry,
+} from './executiveHomeRuntime';
+import {
     buildQuickAskContextPack,
     type QuickAskFocusKind,
     type QuickAskResourceExcerpt,
@@ -175,6 +178,17 @@ const UpdateBriefingSettingsBodySchema = z.object({
     message: '至少需要提供一个设置项',
 });
 
+const PushInfraTelemetryBodySchema = z.object({
+    servers: z.array(z.object({
+        serverId: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
+        cpuPercent: z.number().min(0).max(100).nullable().optional(),
+        ramPercent: z.number().min(0).max(100).nullable().optional(),
+        diskPercent: z.number().min(0).max(100).nullable().optional(),
+        status: z.enum(['online', 'degraded', 'offline']).optional(),
+        checkedAt: z.number().int().min(0).optional(),
+    }).strict()).min(1).max(64),
+}).strict();
+
 const QuickAskContextBodySchema = z.object({
     question: z.string().trim().min(1).max(2_000),
     issueId: z.string().regex(BRIEFING_ISSUE_ID_RE).optional(),
@@ -242,7 +256,7 @@ function buildBriefingDmMarkdown(input: {
     }
     if (input.issueUrl) {
         const cleanHint = input.dmLinkHint ? cleanBriefingMdInline(input.dmLinkHint, 48) : '';
-        const linkLabel = cleanHint ? `进入专属阅览室（${cleanHint}）` : '进入专属阅览室';
+        const linkLabel = cleanHint ? `进入专属决策台（${cleanHint}）` : '进入专属决策台';
         blocks.push(`[${linkLabel}](${input.issueUrl})`);
     }
     return { title: cardTitle, text: blocks.join('\n\n') };
@@ -339,7 +353,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
         if (!verified) throw new AccessError(401, 'unauthorized', '登录凭证已失效，请重新登录');
         // Strictly Web/Device tokens only; Agent session tokens may never read or publish Yulor Reading Room briefings.
         if (verified.kind === 'session' || parseRuntimeScope(verified.extras)) {
-            throw new AccessError(403, 'session_token_forbidden', 'Yulor 阅览室接口仅限网页与设备端调用');
+            throw new AccessError(403, 'session_token_forbidden', 'Yulor 决策台接口仅限网页与设备端调用');
         }
         const acct = await deps.loadAccountRole(verified.userId);
         if (!acct || !acct.enabled) throw new AccessError(403, 'account_disabled', '当前账号已被禁用或不存在');
@@ -361,7 +375,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
     const requireViewer = async (req: FastifyRequest): Promise<BriefingActor> => {
         const actor = await loadActor(req);
         if (!actor.canView) {
-            throw new AccessError(403, 'briefings_forbidden', '当前账号未开通 Yulor 阅览室访问权限');
+            throw new AccessError(403, 'briefings_forbidden', '当前账号未开通 Yulor 决策台访问权限');
         }
         return actor;
     };
@@ -481,7 +495,7 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             }
             if (!actor.canView) {
                 if (!issue) {
-                    throw new AccessError(403, 'briefings_forbidden', '当前账号未开通 Yulor 阅览室访问权限');
+                    throw new AccessError(403, 'briefings_forbidden', '当前账号未开通 Yulor 决策台访问权限');
                 }
                 const allowedResourceIds = new Set(issue.linkedResourceIds ?? []);
                 const linkedResources = deps.resolveLinkedResources && allowedResourceIds.size > 0
@@ -896,6 +910,18 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 dmLinkHint: saved.dmLinkHint,
                 executiveHome: saved.executiveHome,
             };
+        });
+
+        scope.put('/v1/lmc/briefings/admin/infra-telemetry', { bodyLimit: 64 * 1024 }, async (req, reply) => {
+            const actor = await loadActor(req);
+            if (actor.role !== 'admin') {
+                throw new AccessError(403, 'admin_required', '仅完全管理员可上报内网节点硬件遥测');
+            }
+            checkRateLimit(`infra-telemetry:${actor.id}`, 120);
+            reply.header('Cache-Control', 'no-store');
+            const body = PushInfraTelemetryBodySchema.parse(req.body ?? {});
+            const result = recordPushedInfraTelemetry(body.servers);
+            return { ok: true, ...result };
         });
 
         scope.post('/v1/lmc/briefings/admin/check-core-resources', { bodyLimit: 4 * 1024 }, async (req, reply) => {

@@ -76,6 +76,7 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mo
 vi.mock('@/components/ui/tokens', () => ({ lmcColors: () => ({ brandInk: 'blue', brand: 'blue', onBrand: 'white' }) }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
 vi.mock('../ScheduledRoutinesDialog', () => ({ openSpecialistsHub: state.hub }));
+vi.mock('../useVoiceDictation', () => ({ useVoiceDictation: () => ({ available: false, engine: null, phase: 'idle', startedAt: null, errorKey: null, toggle: vi.fn(), cancel: vi.fn(), clearError: vi.fn() }) }));
 vi.mock('../specialists/openDeliverable', () => ({ openDeliverable: state.deliverable }));
 vi.mock('@/text', () => ({ t: (key: string, args?: Record<string, unknown>) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : ''), getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true }));
 vi.mock('@/modal', () => ({ Modal: { show: state.show } }));
@@ -351,7 +352,7 @@ describe('ExecutiveLounge', () => {
     });
     it('leaves for the page before it, the latest live chat, or a new one', async () => {
         await lounge();
-        expect($('lounge-exit')!.textContent).toBe('退出阅览');
+        expect($('lounge-exit')!.textContent).toBe('退出决策台');
         await press('lounge-exit');
         expect(state.replace).toHaveBeenLastCalledWith('/new');
         state.sessions = { live: { id: 'live', active: true, updatedAt: 5, metadata: {} } };
@@ -505,7 +506,7 @@ describe('the executive home', () => {
         expect($('infra-server-bare-box')!.textContent).toContain('暂无遥测数据');
     });
 
-    it('renders live throughput strip, CPU/RAM-only meters (hiding Disk), gateway telemetry, and per-node concurrency/traffic', async () => {
+    it('renders live throughput inside the seats card, CPU/RAM-only meters (hiding Disk), gateway telemetry, and per-node concurrency/traffic', async () => {
         const withThroughput = {
             ...executiveHome,
             infraLedger: {
@@ -551,6 +552,9 @@ describe('the executive home', () => {
         expect($('topology-throughput-tokens')!.textContent).toContain('125M / 1h');
         expect($('topology-throughput-tokens')!.textContent).toContain('980M');
         expect($('topology-throughput-traffic')!.textContent).toContain('140 MB / 1h');
+        // The figures belong to the seats card, not to a row of cards of their own
+        expect($('topology-seats')!.contains($('topology-throughput'))).toBe(true);
+        expect($('topology-seats')!.contains($('topology-seats-d1'))).toBe(true);
         // CPU and RAM shown on gateway & agent, while Disk is completely omitted
         expect($('infra-server-gate')!.textContent).toContain('18%');
         expect($('infra-server-gate')!.textContent).toContain('45%');
@@ -615,7 +619,7 @@ describe('the executive home', () => {
         }
     });
 
-    it('renders simplified digital specialist seats inside the Gateway card without nested buttons and opens ID badge on click', async () => {
+    it('seats digital staff inside the unified top card, keeps the gateway a plain machine, and opens ID badge on click', async () => {
         const liveSpecialists = [
             { id: 'sp-1', name: '考勤小衡', role: '考勤审批预审', duty: '巡检', icon: 'sparkles', avatarFile: 'a.jpg', avatarUrl: '/v1/lmc/specialists/assets/a.jpg', status: 'scheduled', runs7d: 5, completed7d: 5, activeRuns: 0, pendingApprovals: 0, triggers: { manual: true, schedule: true, webhook: false }, lastRunAt: 1000, lastSummary: '正常', latestDeliverable: null },
             { id: 'sp-2', name: '研发小仁', role: '缺陷自动值守', duty: '巡检', icon: 'code', avatarFile: null, avatarUrl: null, status: 'standby', runs7d: 0, completed7d: 0, activeRuns: 0, pendingApprovals: 0, triggers: { manual: true, schedule: true, webhook: false }, lastRunAt: null, lastSummary: null, latestDeliverable: null },
@@ -629,18 +633,10 @@ describe('the executive home', () => {
         expect($('topology-gateway-specialist-sp-1')!.textContent).toContain('考勤小衡');
         expect($('topology-gateway-specialist-sp-2')!.textContent).toContain('研发小仁');
         expect(host.querySelectorAll('button button')).toHaveLength(0);
-        // Gateway card separates motion wrapper (unclipped ::before hover cushion) from inner rounded clip shell
-        const gateBtn = $('infra-server-gate')!;
-        const clipShell = $('infra-server-card-gate')!;
-        const footerWrap = $('infra-server-footer-gate')!;
-        expect(gateBtn.dataset.topLeftRadius).toBe('13');
-        expect(gateBtn.dataset.topRightRadius).toBe('13');
-        expect(gateBtn.parentElement).toBe(clipShell);
-        expect(clipShell.dataset.radius).toBe('14');
-        expect(clipShell.dataset.overflow).toBe('hidden');
-        expect(clipShell.dataset.padding).toBeUndefined();
-        expect(clipShell.parentElement!.dataset.overflow).toBeUndefined();
-        expect(footerWrap.dataset.borderTopWidth).toBe('1');
+        expect($('topology-seats')!.contains(strip)).toBe(true);
+        expect($('topology-gateway')!.contains(strip)).toBe(false);
+        expect($('topology-gateway')!.textContent).not.toContain('数字员工');
+        expect($('infra-server-footer-gate')).toBeNull();
 
         state.show.mockClear();
         await press('topology-gateway-specialist-sp-1');
@@ -651,6 +647,25 @@ describe('the executive home', () => {
         await press('infra-server-gate');
         expect(state.show).toHaveBeenCalledTimes(1);
         expect(state.show.mock.lastCall![0].props.server).toMatchObject({ id: 'gate' });
+    });
+
+    it('keeps the top card for live figures or digital staff alone when there are no department seats', async () => {
+        const staff = [{ id: 'sp-1', name: 'Desk One', role: 'Checks', duty: '', icon: 'sparkles', avatarUrl: null, status: 'standby', runs7d: 0, completed7d: 0, activeRuns: 0, pendingApprovals: 0, triggers: { manual: true, schedule: false, webhook: false }, lastRunAt: null, lastSummary: null, latestDeliverable: null }];
+        const throughput = { tokens1h: 1_000, tokens24h: 2_000, requests1h: 1, requests24h: 2, runningConcurrency: 1, activeSessions: 2, maxConcurrency: null, traffic1hBytes: 0, traffic24hBytes: 0, capturedAt: 1 };
+        const ledgerWith = (topologySummary: unknown) => ({ ...executiveHome, infraLedger: { ...executiveHome.infraLedger, topologySummary } });
+
+        state.overview = overview({ executiveHome: ledgerWith({ totalMembers: 0, activeMembers: 0, activeWindowLabel: '', workstationGroups: [], throughput }) });
+        await lounge();
+        expect($('topology-seats')!.contains($('topology-throughput-concurrency'))).toBe(true);
+        expect([$('topology-seats-total'), $('topology-gateway-specialists')]).toEqual([null, null]);
+
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ executiveHome: ledgerWith(null), liveSpecialists: staff }) as any }); });
+        expect($('topology-seats')!.contains($('topology-gateway-specialist-sp-1'))).toBe(true);
+        expect([$('topology-seats-total'), $('topology-throughput')]).toEqual([null, null]);
+
+        await act(async () => { useBriefingsStore.setState({ overview: overview({ executiveHome: ledgerWith(null), liveSpecialists: [] }) as any }); });
+        expect($('topology-seats')).toBeNull();
+        expect($('topology-gateway')).not.toBeNull();
     });
 
     it('renders the project ledger as an aligned concise table on wide panes and stacks cleanly on phones', async () => {

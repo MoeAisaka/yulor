@@ -70,6 +70,7 @@ vi.mock('@/sync/apiBriefings', () => ({ useBriefingAssetUrl: () => null, isBrief
 vi.mock('../desktopShell', () => ({ useDesktopPane: () => ({ width: state.width }) }));
 vi.mock('../Toast', () => ({ showToast: state.toast }));
 vi.mock('../TurnErrorCallout', () => ({ TurnErrorCallout: () => React.createElement('div', { 'data-testid': 'failure' }) }));
+vi.mock('../useVoiceDictation', () => ({ useVoiceDictation: () => ({ available: false, engine: null, phase: 'idle', startedAt: null, errorKey: null, toggle: vi.fn(), cancel: vi.fn(), clearError: vi.fn() }) }));
 vi.mock('./LoungeSections', () => ({ Dot: ({ breathing }: any) => React.createElement('i', { 'data-breathing': String(breathing) }) }));
 
 import { useBriefingsStore } from './briefingsStore';

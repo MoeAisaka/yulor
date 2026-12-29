@@ -77,8 +77,8 @@ export interface BoardTabInfo { board: LeaderboardBoardKey; leader: string | nul
 /** The tab's 10px padding plus the underline's own 2px margin. */
 const TAB_UNDERLINE_INSET = 12;
 
-/** Underlined board rail: overall + six axes, icon + label + 2px active underline + a compact leader hint + hover/selected guide bar. */
-export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onChange, showHints, narrow }: {
+/** Underlined board rail: overall + six axes, icon + label + 2px active underline + a compact leader hint; descriptions stay inside hover tooltips and a zero-shift tap popover for touch devices. */
+export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onChange, showHints }: {
     tabs: BoardTabInfo[];
     value: LeaderboardBoardKey;
     onChange: (board: LeaderboardBoardKey) => void;
@@ -88,81 +88,125 @@ export const BoardTabRail = React.memo(function BoardTabRail({ tabs, value, onCh
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const underline = useSlidingThumb(value, tabs.map((tab) => tab.board).join('|'));
-    const [hoveredBoard, setHoveredBoard] = React.useState<LeaderboardBoardKey | null>(null);
-    const [mobileGuideOpen, setMobileGuideOpen] = React.useState(false);
-    const previewBoard = hoveredBoard ?? value;
-    const guide = leaderboardBoardGuide(previewBoard);
-    const guideAccent = leaderboardBoardColor(theme, previewBoard, colors.brandInk);
+    const [guideOpen, setGuideOpen] = React.useState(false);
+    const activeGuide = leaderboardBoardGuide(value);
+    const activeAccent = leaderboardBoardColor(theme, value, colors.brandInk);
+
+    React.useEffect(() => {
+        setGuideOpen(false);
+    }, [value]);
+
+    React.useEffect(() => {
+        if (!guideOpen || Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setGuideOpen(false); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [guideOpen]);
+
     return (
-        <View style={{ width: '100%' }}>
-        <HorizontalScrollRail
-            testID="leaderboard-board"
-            accessibilityRole="tablist"
-            containerStyle={styles.railBox}
-            fadeColor={theme.colors.surface}
-            activeTestID={`leaderboard-board-${value}`}
-            style={[styles.railScroll, { borderBottomColor: theme.colors.divider }]}
-            contentContainerStyle={styles.rail}
-        >
-            <SlidingThumb
-                testID="leaderboard-board-underline"
-                state={underline}
-                inset={TAB_UNDERLINE_INSET}
-                style={[styles.railUnderline, { backgroundColor: leaderboardBoardColor(theme, value, colors.brandInk) }]}
-            />
-            {tabs.map((tab) => {
-                const active = tab.board === value;
-                const accent = leaderboardBoardColor(theme, tab.board, colors.brandInk);
-                const tabGuide = leaderboardBoardGuide(tab.board);
-                return (
-                    <Pressable
-                        key={tab.board}
-                        {...underline.segmentProps(tab.board)}
-                        testID={`leaderboard-board-${tab.board}`}
-                        accessibilityRole="tab"
-                        accessibilityState={{ selected: active }}
-                        accessibilityLabel={`${leaderboardBoardLabel(tab.board)}${tab.leader ? ` · ${tab.leader}` : ''} · ${t('lmc.leaderboard.axisCount', { count: tab.count })} · ${tabGuide.summary}`}
-                        tooltip={tabGuide.tooltip}
-                        onHoverIn={Platform.OS === 'web' ? () => setHoveredBoard(tab.board) : undefined}
-                        onHoverOut={Platform.OS === 'web' ? () => setHoveredBoard((prev) => (prev === tab.board ? null : prev)) : undefined}
-                        onPress={() => onChange(tab.board)}
-                        style={({ pressed }) => [styles.tab, { backgroundColor: 'transparent', opacity: pressed ? 0.7 : 1 }]}
-                    >
-                        <View style={styles.tabHead}>
-                            <Ionicons name={LEADERBOARD_AXIS_ICONS[tab.board]} size={14} color={active ? accent : theme.colors.textSecondary} />
-                            <StableTabLabel label={leaderboardBoardLabel(tab.board)} active={active} color={active ? theme.colors.text : theme.colors.textSecondary} style={styles.tabLabel} />
-                            {showHints && tab.leader ? (
-                                <Text numberOfLines={1} style={[styles.tabHint, { color: theme.colors.textSecondary }]}>{tab.leader}</Text>
-                            ) : null}
-                        </View>
-                        <View style={[styles.tabUnderline, { backgroundColor: active && !underline.box ? accent : 'transparent' }]} />
-                    </Pressable>
-                );
-            })}
-        </HorizontalScrollRail>
-        <View testID="leaderboard-board-guide" style={[styles.guideBar, { borderBottomColor: theme.colors.divider }]}>
-            <View style={[styles.guideDot, { backgroundColor: guideAccent }]} />
-            <Text
-                numberOfLines={narrow && !mobileGuideOpen ? 1 : 2}
-                style={[styles.guideText, { color: theme.colors.textSecondary }]}
-            >
-                <Text style={[styles.guideName, { color: guideAccent }]}>{leaderboardBoardLabel(previewBoard)}</Text>
-                {' · '}
-                {guide.summary}
-                {(!narrow || mobileGuideOpen) ? ` ${guide.tip}` : ''}
-            </Text>
-            {narrow ? (
-                <Pressable
-                    testID="leaderboard-board-guide-toggle"
-                    accessibilityRole="button"
-                    accessibilityLabel={guide.tooltip}
-                    onPress={() => setMobileGuideOpen((open) => !open)}
-                    style={styles.guideToggle}
+        <View style={styles.railWrap}>
+            <View style={[styles.railRow, { borderBottomColor: theme.colors.divider }]}>
+                <HorizontalScrollRail
+                    testID="leaderboard-board"
+                    accessibilityRole="tablist"
+                    containerStyle={styles.railBox}
+                    fadeColor={theme.colors.surface}
+                    activeTestID={`leaderboard-board-${value}`}
+                    style={styles.railScroll}
+                    contentContainerStyle={styles.rail}
                 >
-                    <Ionicons name={mobileGuideOpen ? 'chevron-up' : 'help-circle-outline'} size={15} color={theme.colors.textSecondary} />
+                    <SlidingThumb
+                        testID="leaderboard-board-underline"
+                        state={underline}
+                        inset={TAB_UNDERLINE_INSET}
+                        style={[styles.railUnderline, { backgroundColor: activeAccent }]}
+                    />
+                    {tabs.map((tab) => {
+                        const active = tab.board === value;
+                        const accent = leaderboardBoardColor(theme, tab.board, colors.brandInk);
+                        const tabGuide = leaderboardBoardGuide(tab.board);
+                        return (
+                            <Pressable
+                                key={tab.board}
+                                {...underline.segmentProps(tab.board)}
+                                testID={`leaderboard-board-${tab.board}`}
+                                accessibilityRole="tab"
+                                accessibilityState={{ selected: active }}
+                                accessibilityLabel={`${leaderboardBoardLabel(tab.board)}${tab.leader ? ` · ${tab.leader}` : ''} · ${t('lmc.leaderboard.axisCount', { count: tab.count })} · ${tabGuide.summary}`}
+                                tooltip={tabGuide.tooltip}
+                                onPress={() => onChange(tab.board)}
+                                style={({ pressed }) => [styles.tab, { backgroundColor: 'transparent', opacity: pressed ? 0.7 : 1 }]}
+                            >
+                                <View style={styles.tabHead}>
+                                    <Ionicons name={LEADERBOARD_AXIS_ICONS[tab.board]} size={14} color={active ? accent : theme.colors.textSecondary} />
+                                    <StableTabLabel label={leaderboardBoardLabel(tab.board)} active={active} color={active ? theme.colors.text : theme.colors.textSecondary} style={styles.tabLabel} />
+                                    {showHints && tab.leader ? (
+                                        <Text numberOfLines={1} style={[styles.tabHint, { color: theme.colors.textSecondary }]}>{tab.leader}</Text>
+                                    ) : null}
+                                </View>
+                                <View style={[styles.tabUnderline, { backgroundColor: active && !underline.box ? accent : 'transparent' }]} />
+                            </Pressable>
+                        );
+                    })}
+                </HorizontalScrollRail>
+                <Pressable
+                    testID="leaderboard-board-guide-trigger"
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: guideOpen }}
+                    accessibilityLabel={`${leaderboardBoardLabel(value)} · ${activeGuide.summary}`}
+                    tooltip={activeGuide.tooltip}
+                    onPress={() => setGuideOpen((prev) => !prev)}
+                    hitSlop={6}
+                    style={({ pressed }) => [
+                        styles.guideBtn,
+                        {
+                            backgroundColor: guideOpen ? colors.subtle : 'transparent',
+                            opacity: pressed ? 0.7 : 1,
+                        },
+                    ]}
+                >
+                    <Ionicons
+                        name={guideOpen ? 'information-circle' : 'information-circle-outline'}
+                        size={16}
+                        color={guideOpen ? activeAccent : theme.colors.textSecondary}
+                    />
                 </Pressable>
+            </View>
+            {guideOpen ? (
+                <View
+                    testID="leaderboard-board-guide-popover"
+                    accessibilityRole="summary"
+                    style={[
+                        styles.guidePopover,
+                        {
+                            backgroundColor: theme.colors.surface,
+                            borderColor: theme.colors.divider,
+                        },
+                    ]}
+                >
+                    <View style={styles.guidePopoverHead}>
+                        <Text style={[styles.guidePopoverTitle, { color: activeAccent }]}>
+                            {leaderboardBoardLabel(value)}
+                        </Text>
+                        <Pressable
+                            testID="leaderboard-board-guide-close"
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.dialogs.closeDialog', { title: leaderboardBoardLabel(value) })}
+                            onPress={() => setGuideOpen(false)}
+                            hitSlop={6}
+                            style={styles.guidePopoverClose}
+                        >
+                            <Ionicons name="close" size={14} color={theme.colors.textSecondary} />
+                        </Pressable>
+                    </View>
+                    <Text style={[styles.guidePopoverSummary, { color: theme.colors.text }]}>
+                        {activeGuide.summary}
+                    </Text>
+                    <Text style={[styles.guidePopoverTip, { color: theme.colors.textSecondary }]}>
+                        {activeGuide.tip}
+                    </Text>
+                </View>
             ) : null}
-        </View>
         </View>
     );
 });
@@ -356,20 +400,37 @@ const styles = StyleSheet.create(() => ({
     countdown: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, paddingHorizontal: 10, borderRadius: 14, borderWidth: 1, flexShrink: 1, minWidth: 0 },
     countdownDot: { width: 6, height: 6, borderRadius: 3 },
     countdownText: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') },
-    railBox: { flexGrow: 0, flexShrink: 0, width: '100%' },
-    railScroll: { flexGrow: 0, flexShrink: 0, width: '100%', borderBottomWidth: StyleSheet.hairlineWidth },
+    railWrap: { position: 'relative', width: '100%', zIndex: 20 },
+    railRow: { flexDirection: 'row', alignItems: 'center', width: '100%', borderBottomWidth: StyleSheet.hairlineWidth, gap: 4 },
+    railBox: { flex: 1, minWidth: 0 },
+    railScroll: { flexGrow: 0, flexShrink: 0, width: '100%' },
     rail: { gap: 2 },
+    guideBtn: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+    guidePopover: {
+        position: 'absolute',
+        top: 40,
+        right: 0,
+        maxWidth: 320,
+        minWidth: 220,
+        borderWidth: 1,
+        borderRadius: 12,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        gap: 4,
+        zIndex: 40,
+        elevation: 6,
+    },
+    guidePopoverHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+    guidePopoverTitle: { fontSize: 12, lineHeight: 16, ...Typography.default('semiBold') },
+    guidePopoverClose: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+    guidePopoverSummary: { fontSize: 12, lineHeight: 18, ...Typography.default('semiBold') },
+    guidePopoverTip: { fontSize: 12, lineHeight: 17, ...Typography.default() },
     tab: { height: 36, paddingHorizontal: 7, borderRadius: 6, justifyContent: 'flex-end' },
     tabHead: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
     tabLabel: { fontSize: 13, lineHeight: 18, ...Typography.default() },
     tabHint: { fontSize: 11, lineHeight: 15, maxWidth: 88, ...Typography.default() },
     railUnderline: { bottom: 0, height: 2, borderRadius: 1 },
     tabUnderline: { height: 2, borderRadius: 1, marginHorizontal: 2 },
-    guideBar: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 12, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth },
-    guideDot: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
-    guideText: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 17, ...Typography.default() },
-    guideName: { fontSize: 12, lineHeight: 17, ...Typography.default('semiBold') },
-    guideToggle: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     gallery: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12, marginTop: 4 },
     galleryItem: { flex: 1, minWidth: 0, alignItems: 'center', gap: 4 },
     galleryName: { fontSize: 11, lineHeight: 15, textAlign: 'center', ...Typography.default('semiBold') },

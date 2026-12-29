@@ -142,7 +142,7 @@ export async function replyViaSessionWebhook(deps: { fetch: FetchLike; timeoutMs
     return errcode === undefined || errcode === null || errcode === 0 || errcode === '0';
 }
 
-export type DingtalkSendMsgKey = 'sampleMarkdown' | 'sampleImageMsg' | 'sampleFile';
+export type DingtalkSendMsgKey = 'sampleMarkdown' | 'sampleImageMsg' | 'sampleFile' | 'sampleAudio';
 export type DingtalkSendFailure = {
     stage: 'token' | 'http' | 'network' | 'invalid';
     status?: number;
@@ -205,7 +205,7 @@ export async function uploadDingtalkRobotMedia(
         timeoutMs?: number;
     },
     input: {
-        type: 'image' | 'file';
+        type: 'image' | 'file' | 'voice';
         fileName: string;
         mimeType: string;
         bytes: Uint8Array;
@@ -378,6 +378,37 @@ export async function sendProactiveDmMarkdown(
         msgKey: 'sampleMarkdown',
         msgParam: { title: input.title, text: input.text },
         wrapLinks: input.wrapLinks,
+    });
+    return result.ok;
+}
+
+/** Sends one playable `sampleAudio` voice message to a single-chat user via DingTalk's robot API. */
+export async function sendProactiveDmAudio(
+    deps: {
+        fetch: FetchLike;
+        getAppToken: () => Promise<string>;
+        timeoutMs?: number;
+        onFailure?: (detail: { stage: 'token' | 'http' | 'network'; status?: number; code?: string }) => void;
+    },
+    input: {
+        robotCode: string;
+        userId: string;
+        mediaId: string;
+        durationMs: number;
+    },
+): Promise<boolean> {
+    const cleanMediaId = input.mediaId.trim();
+    if (!cleanMediaId) return false;
+    const boundedDurationMs = Math.max(1_000, Math.min(600_000, Math.round(Number.isFinite(input.durationMs) ? input.durationMs : 1_000)));
+    const result = await sendProactiveDmMessage(deps, {
+        robotCode: input.robotCode,
+        userId: input.userId,
+        msgKey: 'sampleAudio',
+        msgParam: {
+            mediaId: cleanMediaId,
+            duration: String(boundedDurationMs),
+        },
+        wrapLinks: false,
     });
     return result.ok;
 }

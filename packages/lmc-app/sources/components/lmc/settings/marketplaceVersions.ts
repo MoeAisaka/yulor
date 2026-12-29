@@ -256,7 +256,7 @@ export function describeVersionChanges(older: MarketplaceVersionSnapshot, curren
         add(['OAuth', 'OAuth'], a?.oauth ?? null, b?.oauth ?? null);
         add(['服务端转发', 'server relay'], a?.serverRelay === true, b?.serverRelay === true);
         add(['TLS 指纹', 'TLS fingerprint'], a?.tlsPinSha256 ?? '', b?.tlsPinSha256 ?? '');
-        add(['阅览室快问', 'Quick Ask'], quickAskSpec(createQuickAskDraft(a)), quickAskSpec(createQuickAskDraft(b)));
+        add(['决策台快问', 'Quick Ask'], quickAskSpec(createQuickAskDraft(a)), quickAskSpec(createQuickAskDraft(b)));
     }
     // Something this summary has no name for must not read as "no difference".
     if (out.length === 0 && stable(older) !== stable(current)) out.push(zh ? '其他设置' : 'other settings');

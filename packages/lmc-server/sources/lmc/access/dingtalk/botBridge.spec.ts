@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SessionObserverEvent } from '@/app/events/eventRouter';
 import { resolveEffectiveMemberPolicy, type EffectiveMemberPolicy, type MemberGovernancePolicy } from '../memberPolicies';
 import { AccessError } from '../policy';
@@ -2653,5 +2653,233 @@ describe('single-chat AI Cards are bound to their sender (v2.10.55 attempt 2)', 
             defaultEffort: 'high',
         });
         expect(attached).toMatchObject({ engine: 'claude', model: 'claude-sonnet-5-6', effort: 'high' });
+    });
+
+    it('falls back to server Whisper on empty-recognition DM audio and delivers a playable sampleAudio voice reply', async () => {
+        const fakeOgg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x01, 0x02]);
+        const transcribeAudio = vi.fn(async () => '帮我总结一下今天的数据');
+        const synthesizeVoice = vi.fn(async () => ({
+            bytes: fakeOgg,
+            durationMs: 3800,
+            fileName: 'yulor-reply.ogg',
+            mimeType: 'audio/ogg',
+        }));
+        const extraHttp: Array<{ url: string; method: string; body: any }> = [];
+        const baseWorld = world();
+        baseWorld.member('staff001');
+        const customFetch: any = async (url: string, init?: any) => {
+            if (url === 'https://api.dingtalk.com/v1.0/robot/messageFiles/download') {
+                return { status: 200, ok: true, json: async () => ({ downloadUrl: 'https://static-legacy.dingtalk.com/voice/clip.ogg' }) };
+            }
+            if (url === 'https://static-legacy.dingtalk.com/voice/clip.ogg') {
+                return { status: 200, ok: true, headers: { get: () => String(fakeOgg.byteLength) }, arrayBuffer: async () => fakeOgg.buffer };
+            }
+            if (url.startsWith('https://oapi.dingtalk.com/media/upload') && url.includes('type=voice')) {
+                extraHttp.push({ url, method: init?.method ?? 'POST', body: init?.body });
+                return { status: 200, ok: true, json: async () => ({ errcode: 0, media_id: '@voice_media_001' }) };
+            }
+            if (url === 'https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend') {
+                const parsed = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+                extraHttp.push({ url, method: init?.method ?? 'POST', body: parsed });
+                return { status: 200, ok: true, json: async () => ({ processQueryKey: 'ok' }) };
+            }
+            return { status: 200, ok: true, json: async () => ({ errcode: 0 }) };
+        };
+        const bridge = createDingtalkBotBridge({
+            runtime: () => ({
+                botEnabled: true,
+                botActive: true,
+                botAllowGroup: false,
+                botAllowedGroups: [],
+                botDefaultEngine: 'agy',
+                botDefaultModel: null,
+                botDefaultEffort: 'medium',
+                botUserCooldownSec: 0,
+                botGroupRateLimitPerMin: 20,
+                botMaxConcurrent: 4,
+                botCardTemplateId: null,
+                botCardContentKey: 'content',
+                botControlCardTemplateId: null,
+                credentials: { corpId: CORP, appKey: 'app-key', appSecret: 'app-secret' },
+            } as any),
+            backend: baseWorld.backend,
+            fetch: customFetch,
+            origin: 'https://yulor.example.com',
+            transcribeAudio,
+            synthesizeVoice,
+        });
+
+        const running = bridge.handleMessage({
+            msgtype: 'audio',
+            senderStaffId: 'staff001',
+            senderCorpId: CORP,
+            conversationType: '1',
+            conversationId: 'cid-audio-1',
+            robotCode: 'app-key',
+            sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=abc',
+            content: { recognition: '', downloadCode: 'dl-audio-001' },
+        });
+        await settle();
+        expect(transcribeAudio).toHaveBeenCalledTimes(1);
+        expect(baseWorld.posted).toHaveLength(1);
+        const sid = baseWorld.posted[0].sessionId;
+        baseWorld.emit(sid, { role: 'session', content: { id: 'a1', time: 1, role: 'agent', ev: { t: 'text', text: '今天整体吞吐平稳，核心指标全部达标。' } } });
+        baseWorld.emit(sid, { role: 'session', content: { id: 'a2', time: 2, role: 'agent', ev: { t: 'turn-end', status: 'completed' } } });
+        await running;
+
+        expect(synthesizeVoice).toHaveBeenCalledTimes(1);
+        const voiceUpload = extraHttp.find((c) => c.url.includes('type=voice'));
+        expect(voiceUpload).toBeTruthy();
+        const audioSend = extraHttp.find((c) => c.body?.msgKey === 'sampleAudio');
+        expect(audioSend).toBeTruthy();
+        expect(JSON.parse(audioSend!.body.msgParam)).toEqual({ mediaId: '@voice_media_001', duration: '3800' });
+    });
+
+    it('gates concurrent empty-recognition voice messages before downloading or calling Whisper', async () => {
+        const baseWorld = world();
+        baseWorld.member('staff001');
+        let releaseTranscribe!: (text: string) => void;
+        const transcribeAudio = vi.fn(() => new Promise<string>((resolve) => { releaseTranscribe = resolve; }));
+        const downloadCalls: string[] = [];
+        const webhookReplies: string[] = [];
+        const customFetch: any = async (url: string, init?: any) => {
+            if (url.includes('/v1.0/robot/messageFiles/download')) {
+                downloadCalls.push(url);
+                return { status: 200, ok: true, json: async () => ({ downloadUrl: 'https://static-legacy.dingtalk.com/voice/audio-2.ogg' }) };
+            }
+            if (url === 'https://static-legacy.dingtalk.com/voice/audio-2.ogg') {
+                return { status: 200, ok: true, headers: { get: () => '3' }, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+            }
+            if (url.startsWith('https://oapi.dingtalk.com/robot/sendBySession')) {
+                webhookReplies.push(String(init?.body ?? ''));
+                return { status: 200, ok: true, json: async () => ({ errcode: 0 }) };
+            }
+            return { status: 200, ok: true, json: async () => ({ errcode: 0 }) };
+        };
+        const bridge = createDingtalkBotBridge({
+            runtime: () => ({
+                botEnabled: true,
+                botActive: true,
+                botAllowGroup: false,
+                botAllowedGroups: [],
+                botDefaultEngine: 'agy',
+                botDefaultModel: null,
+                botDefaultEffort: 'medium',
+                botUserCooldownSec: 0,
+                botGroupRateLimitPerMin: 20,
+                botMaxConcurrent: 4,
+                botCardTemplateId: null,
+                botCardContentKey: 'content',
+                botControlCardTemplateId: null,
+                credentials: { corpId: CORP, appKey: 'app-key', appSecret: 'app-secret' },
+            } as any),
+            backend: baseWorld.backend,
+            fetch: customFetch,
+            origin: 'https://yulor.example.com',
+            transcribeAudio,
+        });
+
+        const payload = {
+            msgtype: 'audio',
+            senderStaffId: 'staff001',
+            senderCorpId: CORP,
+            conversationType: '1',
+            conversationId: 'cid-audio-race',
+            robotCode: 'app-key',
+            sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=race',
+            content: { recognition: '', downloadCode: 'dl-audio-race' },
+        };
+        const first = bridge.handleMessage(payload);
+        await settle();
+        // Second concurrent audio from the same user must be rejected before download/Whisper
+        await bridge.handleMessage(payload);
+        expect(downloadCalls).toHaveLength(1);
+        expect(transcribeAudio).toHaveBeenCalledTimes(1);
+        expect(webhookReplies.some((r) => r.includes('上一条消息还在处理中'))).toBe(true);
+
+        releaseTranscribe('第一条语音内容');
+        await settle();
+        const sid = baseWorld.posted[0].sessionId;
+        baseWorld.emit(sid, { role: 'session', content: { id: 'r1', time: 1, role: 'agent', ev: { t: 'text', text: '收到。' } } });
+        baseWorld.emit(sid, { role: 'session', content: { id: 'r2', time: 2, role: 'agent', ev: { t: 'turn-end', status: 'completed' } } });
+        await first;
+    });
+
+    it('counts active DM voice transcriptions toward botMaxConcurrent for company group admission', async () => {
+        const baseWorld = world();
+        baseWorld.member('staff001');
+        baseWorld.member('staff002');
+        let releaseTranscribe!: (text: string) => void;
+        const transcribeAudio = vi.fn(() => new Promise<string>((resolve) => { releaseTranscribe = resolve; }));
+        const webhookReplies: string[] = [];
+        const customFetch: any = async (url: string, init?: any) => {
+            if (url.includes('/v1.0/robot/messageFiles/download')) {
+                return { status: 200, ok: true, json: async () => ({ downloadUrl: 'https://static-legacy.dingtalk.com/voice/audio-3.ogg' }) };
+            }
+            if (url === 'https://static-legacy.dingtalk.com/voice/audio-3.ogg') {
+                return { status: 200, ok: true, headers: { get: () => '3' }, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+            }
+            if (url.startsWith('https://oapi.dingtalk.com/robot/sendBySession')) {
+                webhookReplies.push(String(init?.body ?? ''));
+                return { status: 200, ok: true, json: async () => ({ errcode: 0 }) };
+            }
+            return { status: 200, ok: true, json: async () => ({ errcode: 0 }) };
+        };
+        const bridge = createDingtalkBotBridge({
+            runtime: () => ({
+                botEnabled: true,
+                botActive: true,
+                botAllowGroup: true,
+                botAllowedGroups: ['cid-group-cap'],
+                botDefaultEngine: 'agy',
+                botDefaultModel: null,
+                botDefaultEffort: 'medium',
+                botUserCooldownSec: 0,
+                botGroupRateLimitPerMin: 20,
+                botMaxConcurrent: 1,
+                botCardTemplateId: null,
+                botCardContentKey: 'content',
+                botControlCardTemplateId: null,
+                credentials: { corpId: CORP, appKey: 'app-key', appSecret: 'app-secret' },
+            } as any),
+            backend: baseWorld.backend,
+            fetch: customFetch,
+            origin: 'https://yulor.example.com',
+            transcribeAudio,
+        });
+
+        const dmAudio = bridge.handleMessage({
+            msgtype: 'audio',
+            senderStaffId: 'staff001',
+            senderCorpId: CORP,
+            conversationType: '1',
+            conversationId: 'cid-dm-cap',
+            robotCode: 'app-key',
+            sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=dmcap',
+            content: { recognition: '', downloadCode: 'dl-audio-cap' },
+        });
+        await settle();
+
+        // While DM audio is occupying the single botMaxConcurrent slot, a company group message must be rejected cleanly
+        await bridge.handleMessage({
+            msgtype: 'text',
+            senderStaffId: 'staff002',
+            senderCorpId: CORP,
+            conversationType: '2',
+            conversationId: 'cid-group-cap',
+            conversationTitle: '研发群',
+            robotCode: 'app-key',
+            sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=grpcap',
+            text: { content: '请问现在系统状态如何' },
+        });
+        expect(webhookReplies.some((r) => r.includes('当前使用的人较多'))).toBe(true);
+        expect(baseWorld.posted).toHaveLength(0);
+
+        releaseTranscribe('转写完成');
+        await settle();
+        const sid = baseWorld.posted[0].sessionId;
+        baseWorld.emit(sid, { role: 'session', content: { id: 'c1', time: 1, role: 'agent', ev: { t: 'text', text: '好的。' } } });
+        baseWorld.emit(sid, { role: 'session', content: { id: 'c2', time: 2, role: 'agent', ev: { t: 'turn-end', status: 'completed' } } });
+        await dmAudio;
     });
 });

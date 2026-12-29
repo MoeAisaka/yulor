@@ -200,6 +200,19 @@ describe('leaderboard v3 craft components', () => {
         expect(shapes[0]).toEqual(shapes[1]);
     });
 
+    it('opens a floating zero-layout-shift board guide popover on tap for touch devices', async () => {
+        const tabs = (['total', 'focus'] as const).map((board) => ({ board, leader: null, count: 1 })) as any;
+        const tree = await mount(React.createElement(BoardTabRail, { tabs, value: 'focus', onChange: () => {}, showHints: false, narrow: true }));
+        expect(tree.root.findAll((n: any) => n.props.testID === 'leaderboard-board-guide-popover')).toHaveLength(0);
+        const trigger = tree.root.findAll((n: any) => n.props.testID === 'leaderboard-board-guide-trigger')[0];
+        expect(trigger).toBeTruthy();
+        await act(async () => trigger.props.onPress());
+        const popover = tree.root.findAll((n: any) => n.props.testID === 'leaderboard-board-guide-popover')[0];
+        expect(popover).toBeTruthy();
+        const flatStyle = Object.assign({}, ...[popover.props.style].flat(3).filter(Boolean));
+        expect(flatStyle.position).toBe('absolute');
+    });
+
     it('draws the purity arc flat-ended, without a centre dot, and only once there is purity', async () => {
         const gauge = async (purity: number) => {
             const tree = await mount(React.createElement(PurityGauge, { purity, breakdown: null }));

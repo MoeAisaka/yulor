@@ -17,7 +17,7 @@ export const BriefingsNavButton = React.memo(function BriefingsNavButton({ testI
     const { overview } = useBriefings(canViewBriefings);
     if (!canViewBriefings) return null;
     const unread = (overview?.unreadCount ?? 0) > 0;
-    const label = isZh() ? 'Yulor 阅览室' : 'Yulor Reading Room';
+    const label = isZh() ? 'Yulor 决策台' : 'Yulor Executive Desk';
     return (
         <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={unread ? `${label}${isZh() ? '，有未读期刊' : ', unread issue'}` : label} tooltip={label}
             onPress={() => { onOpen?.(); router.navigate('/briefings'); }} {...touchTarget(size, rowGap)}

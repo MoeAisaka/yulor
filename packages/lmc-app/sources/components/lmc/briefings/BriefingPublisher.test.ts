@@ -37,6 +37,7 @@ vi.mock('@/sync/apiNativeHub', () => {
     return { useNativeHubStore: (pick: any) => pick(store), loadHubLibrary: async () => {} };
 });
 vi.mock('../Toast', () => ({ showToast: state.toast }));
+vi.mock('../useVoiceDictation', () => ({ useVoiceDictation: () => ({ available: false, engine: null, phase: 'idle', startedAt: null, errorKey: null, toggle: vi.fn(), cancel: vi.fn(), clearError: vi.fn() }) }));
 vi.mock('../UtilityDialog', () => ({ UtilityDialog: ({ children }: any) => children }));
 
 import { BriefingPublisherDialog } from './BriefingPublisherDialog';

@@ -312,6 +312,8 @@ export interface ClusterCandidate {
     clusterPoolId?: string | null;
     /** True when explicit subscription-slot drift guard blocks scheduling on this host/engine. */
     bindingDriftBlocked?: boolean;
+    /** True when an explicit per-machine policy grant forbids this actor from running `engine` on this host. */
+    engineForbidden?: boolean;
 }
 
 export interface ClusterSelectionInput {
@@ -481,6 +483,7 @@ export function hardFilterReason(c: ClusterCandidate, engine: ClusterEngine, bre
     if (c.mode !== 'cluster') return 'not_cluster';
     if (!c.active) return 'offline';
     if (c.cliAvailability[engine] !== true) return 'cli_missing';
+    if (c.engineForbidden === true) return 'engine_forbidden';
     if (breakers.has(machineBreakerKey(c.machineId))) return 'machine_breaker';
     if (breakers.has(engineBreakerKey(c.machineId, engine))) return 'engine_breaker';
     if (c.poolId && breakers.has(poolBreakerKey(engine, c.poolId))) return 'pool_breaker';

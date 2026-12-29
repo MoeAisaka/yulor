@@ -32,9 +32,10 @@ import { AccessError, type AccountRole } from '../policy';
 import { sanitizeDingtalkDisplayName, type FetchLike, type MemberLookup } from './client';
 import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './config';
 import { missionStore } from '../../missions/store';
-import { createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmMarkdown, updateInteractiveCard, type BotReplyTimers } from './botReply';
+import { createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmAudio, sendProactiveDmMarkdown, updateInteractiveCard, uploadDingtalkRobotMedia, type BotReplyTimers, type DingtalkMediaFetchLike } from './botReply';
 import { sanitizeBotReplyMarkdownForDingtalk } from './forwardFormat';
-import { describeBotMediaFailures, downloadBotInboundMedia, extractBotInboundMedia, type BotInboundMedia, type BotMediaFile } from './botMedia';
+import { describeBotMediaFailures, downloadBotInboundAudio, downloadBotInboundMedia, extractBotInboundMedia, type BotInboundMedia, type BotMediaFile } from './botMedia';
+import { synthesizeOggVoiceWithServerTts, transcribeBufferWithServerWhisper, type SynthesizedVoiceClip } from '../../voice/service';
 import type { DingtalkBlockedGroupEntry, DingtalkBotControl, DingtalkBotStatus } from './routes';
 import { clearActiveBotTurnChannel, markBotTurnAttributionEnded, markBotTurnChannelEnded, setActiveBotTurnAttribution, setActiveBotTurnChannel } from './botTurnAttribution';
 import type { AccountDepartmentInfo } from './departments';
@@ -134,6 +135,12 @@ export type BotInbound = {
     /** Pictures and files of the message. Only ever downloaded for single chat. */
     media: BotInboundMedia[];
     mediaTruncated: boolean;
+    /** True when the inbound DingTalk message had `msgtype === 'audio'`. */
+    isAudioMessage?: boolean;
+    /** Download code of an inbound audio message for server Whisper fallback when `recognition` is empty. */
+    audioDownloadCode?: string | null;
+    /** Single chat: user asked for (or triggered via audio message) an outbound `sampleAudio` voice reply. */
+    wantsVoiceReply?: boolean;
     /** Set while a control panel is being built: what the robot would have said goes here instead. */
     sink?: string[];
 };
@@ -306,6 +313,10 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
     if (!conversationId || !CONVERSATION_ID_RE.test(conversationId)) return null;
     const { text, unsupported } = extractBotInboundText(payload);
     const { media, truncated } = extractBotInboundMedia(payload);
+    const isAudioMessage = payload.msgtype === 'audio';
+    const audioDownloadCode = isAudioMessage
+        ? asString((payload.content as { downloadCode?: unknown } | null | undefined)?.downloadCode, 2_048)
+        : null;
     return {
         senderStaffId,
         senderNick: sanitizeDingtalkDisplayName(payload.senderNick),
@@ -320,6 +331,8 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
         unsupported,
         media,
         mediaTruncated: truncated,
+        ...(isAudioMessage ? { isAudioMessage: true } : {}),
+        ...(audioDownloadCode ? { audioDownloadCode } : {}),
     };
 }
 
@@ -882,7 +895,7 @@ const PASSING_RESUME_CODES = new Set(['session_busy', 'session_starting', 'sessi
 const isPassingResumeError = (error: unknown): error is AccessError => error instanceof AccessError && PASSING_RESUME_CODES.has(error.code);
 
 /** A message waiting for its session. The media is only referenced: it is fetched when the turn runs. */
-type BotStashedMessage = Pick<BotInbound, 'media' | 'mediaTruncated'> & { text: string };
+type BotStashedMessage = Pick<BotInbound, 'media' | 'mediaTruncated' | 'isAudioMessage' | 'wantsVoiceReply'> & { text: string };
 type BotRecentList = { entries: BotRecentSession[]; landing: BotRecentSession | null };
 type BotPicker = { entries: BotRecentSession[]; stash: BotStashedMessage | null; expiresAt: number };
 
@@ -917,6 +930,10 @@ export function createDingtalkBotBridge(deps: {
     onGroupTitleSeen?: (conversationId: string, title: string) => void;
     /** Optional interceptor for proactive interactive approval cards (v2.10.191); returns true if handled. */
     onApprovalCardCallback?: (payload: Record<string, unknown>) => Promise<boolean>;
+    /** Optional Whisper fallback transcriber for empty-recognition inbound DM voice clips (defaults to server Whisper). */
+    transcribeAudio?: (bytes: Uint8Array) => Promise<string | null>;
+    /** Optional TTS synthesizer for outbound DM `sampleAudio` voice replies (defaults to server TTS). */
+    synthesizeVoice?: (text: string) => Promise<SynthesizedVoiceClip | null>;
 }): DingtalkBotControl & {
     handleMessage: (payload: Record<string, unknown>) => Promise<void>;
     /** One click on a card the robot delivered (stream topic `/v1.0/card/instances/callback`). */
@@ -948,8 +965,11 @@ export function createDingtalkBotBridge(deps: {
     let streamKey: string | null = null;
     let streamStatus: DingtalkStreamStatus = { state: 'stopped', connectedAt: null, lastHeartbeatAt: null, lastMessageAt: null, lastError: null };
     const activeUsers = new Set<string>();
+    /** Single-chat audio clips currently downloading or transcribing via Whisper, keyed by turnKey. */
+    const activeVoiceTranscriptions = new Set<string>();
     /** Unified group turns in flight, by conversation: one at a time per group. */
     const activeGroups = new Set<string>();
+    const totalInFlight = () => activeUsers.size + activeGroups.size + activeVoiceTranscriptions.size;
     const employees = new Map<string, { at: number; name: string | null; department: AccountDepartmentInfo | null }>();
     const lastTurnAt = new Map<string, number>();
     const groupWindows = new Map<string, number[]>();
@@ -1200,7 +1220,13 @@ export function createDingtalkBotBridge(deps: {
             const recent = await loadRecentSessions(key, sender.accountId);
             if (recent && recent.entries.length > 0) {
                 const greeting = inbound.media.length === 0 && text === inbound.typed && isBotGreeting(text);
-                const stash = greeting ? null : { text, media: inbound.media, mediaTruncated: inbound.mediaTruncated };
+                const stash = greeting ? null : {
+                    text,
+                    media: inbound.media,
+                    mediaTruncated: inbound.mediaTruncated,
+                    ...(inbound.isAudioMessage ? { isAudioMessage: true } : {}),
+                    ...(inbound.wantsVoiceReply ? { wantsVoiceReply: true } : {}),
+                };
                 if (runtime.botControlCardTemplateId) {
                     // The list becomes session buttons on a control card; the Markdown list is only its fallback.
                     inbound.sink = [];
@@ -1285,7 +1311,18 @@ export function createDingtalkBotBridge(deps: {
             if (picker.entries.length > 0 || stash) setBounded(pickers, key, { ...picker, expiresAt: now() + BOT_PICKER_WINDOW_MS });
         };
         // Clear any panel sink before running a stashed turn so turn notices never go into a dead sink.
-        const resumed = stash ? { ...inbound, sink: undefined, text: stash.text, typed: stash.text, media: stash.media, mediaTruncated: stash.mediaTruncated } : inbound;
+        const resumed = stash
+            ? {
+                ...inbound,
+                sink: undefined,
+                text: stash.text,
+                typed: stash.text,
+                media: stash.media,
+                mediaTruncated: stash.mediaTruncated,
+                ...(stash.isAudioMessage ? { isAudioMessage: true } : {}),
+                ...(stash.wantsVoiceReply ? { wantsVoiceReply: true } : {}),
+            }
+            : inbound;
         if (choice === 0) {
             let landing: BotSessionEntry | null;
             try {
@@ -1694,6 +1731,34 @@ export function createDingtalkBotBridge(deps: {
                 + (mediaNote ? `\n\n> 附件提示：${mediaNote}。` : '');
             const channel = await reply.finish(finalText);
             if (!channel) log('DingTalk robot reply could not be delivered');
+            const shouldSendVoice = !inbound.isGroup && !speaker && (inbound.isAudioMessage === true || inbound.wantsVoiceReply === true);
+            const voiceRobotCode = inbound.robotCode ?? runtime.credentials?.appKey ?? '';
+            if (shouldSendVoice && voiceRobotCode && body.trim() && outcome !== 'timeout') {
+                try {
+                    const clip = await (deps.synthesizeVoice
+                        ? deps.synthesizeVoice(body)
+                        : synthesizeOggVoiceWithServerTts({ text: body }));
+                    if (clip && clip.bytes.byteLength > 0) {
+                        const uploaded = await uploadDingtalkRobotMedia(
+                            { fetch: deps.fetch as unknown as DingtalkMediaFetchLike, getAppToken: deps.backend.getAppToken },
+                            { type: 'voice', fileName: clip.fileName, mimeType: clip.mimeType, bytes: clip.bytes },
+                        );
+                        if (uploaded.ok) {
+                            await sendProactiveDmAudio(
+                                { fetch: deps.fetch, getAppToken: deps.backend.getAppToken },
+                                {
+                                    robotCode: voiceRobotCode,
+                                    userId: inbound.senderStaffId,
+                                    mediaId: uploaded.mediaId,
+                                    durationMs: clip.durationMs,
+                                },
+                            );
+                        }
+                    }
+                } catch {
+                    // Outbound voice clip is strictly best-effort and never breaks the primary text/card reply.
+                }
+            }
         } catch (error) {
             if (!replyOpen) throw error;
             // The card (if any) is already on screen: close it with the outcome instead of leaving it spinning.
@@ -2317,7 +2382,7 @@ export function createDingtalkBotBridge(deps: {
             await notice(inbound, `group-rate:${groupId}`, '本群提问有点密集，请稍后再试。', 60_000);
             return;
         }
-        if (activeUsers.size + activeGroups.size >= runtime.botMaxConcurrent) {
+        if (totalInFlight() >= runtime.botMaxConcurrent) {
             await notice(inbound, `capacity:${who}`, '当前使用的人较多，请稍后再试。');
             return;
         }
@@ -2413,6 +2478,65 @@ export function createDingtalkBotBridge(deps: {
                 BOT_PERMISSION_NOTICE_COOLDOWN_MS,
             );
             return;
+        }
+
+        const turnKey = personal ? `${inbound.isGroup ? 'group' : 'dm'}:${inbound.conversationId}` : sender.accountId;
+
+        // Single-chat inbound voice fallback: when DingTalk omits or returns empty `recognition`,
+        // enforce per-user/cooldown/global admission BEFORE downloading or invoking server Whisper.
+        if (!inbound.isGroup && inbound.isAudioMessage && !inbound.typed && inbound.audioDownloadCode) {
+            if (activeUsers.has(turnKey) || activeVoiceTranscriptions.has(turnKey)) {
+                await notice(inbound, `busy:${turnKey}`, '上一条消息还在处理中，请等它回复后再发。');
+                return;
+            }
+            const audioAt = now();
+            const audioCooldownMs = runtime.botUserCooldownSec * 1_000;
+            const prevAudioTurn = lastTurnAt.get(turnKey);
+            if (audioCooldownMs > 0 && prevAudioTurn !== undefined && audioAt - prevAudioTurn < audioCooldownMs) {
+                await notice(inbound, `cooldown:${sender.accountId}`, '发送得有点快，请稍等几秒再试。');
+                return;
+            }
+            if (totalInFlight() >= runtime.botMaxConcurrent) {
+                await notice(inbound, `capacity:${sender.accountId}`, '当前使用的人较多，请稍后再试。');
+                return;
+            }
+            activeVoiceTranscriptions.add(turnKey);
+            try {
+                const audioRobotCode = inbound.robotCode ?? runtime.credentials?.appKey ?? '';
+                const downloadedAudio = await downloadBotInboundAudio(
+                    { fetch: deps.fetch, getAppToken: deps.backend.getAppToken },
+                    { downloadCode: inbound.audioDownloadCode, robotCode: audioRobotCode },
+                ).catch(() => null);
+                if (downloadedAudio?.bytes?.byteLength) {
+                    const transcribed = await (deps.transcribeAudio
+                        ? deps.transcribeAudio(downloadedAudio.bytes)
+                        : transcribeBufferWithServerWhisper({ bytes: downloadedAudio.bytes })
+                    ).catch(() => null);
+                    const cleanTranscript = typeof transcribed === 'string' ? transcribed.trim() : '';
+                    if (cleanTranscript) {
+                        inbound.typed = cleanTranscript;
+                        inbound.text = [extractBotQuote(payload), cleanTranscript].filter(Boolean).join('\n\n');
+                    }
+                }
+            } finally {
+                activeVoiceTranscriptions.delete(turnKey);
+            }
+        }
+
+        // Explicit DM voice-reply request (`/voice <question>` or natural phrase like "语音回复").
+        if (!inbound.isGroup && inbound.typed) {
+            if (/^\/voice(?:\s|$)/i.test(inbound.typed)) {
+                const stripped = inbound.typed.replace(/^\/voice\s*/i, '').trim();
+                if (!stripped) {
+                    await say(inbound, '用法：直接发送语音消息会自动附带语音条回复；也可发送 `/voice 你的问题` 或在消息中注明「语音回复」。');
+                    return;
+                }
+                inbound.typed = stripped;
+                inbound.text = [extractBotQuote(payload), stripped].filter(Boolean).join('\n\n');
+                inbound.wantsVoiceReply = true;
+            } else if (/(?:语音回复|发语音|发条语音|用语音说|用语音回|voice\s+reply)/i.test(inbound.typed)) {
+                inbound.wantsVoiceReply = true;
+            }
         }
 
         // Pictures and files are taken in single chat only; a group of a personal robot is still a group.
@@ -2512,8 +2636,7 @@ export function createDingtalkBotBridge(deps: {
         // Rule 3: one turn per user, cooldown, per-group window, global cap. Checked and taken together,
         // synchronously, so two messages arriving at once can never both pass.
         // A personal robot serves one person in several chats: there the turn slot is per chat.
-        const turnKey = personal ? `${inbound.isGroup ? 'group' : 'dm'}:${inbound.conversationId}` : sender.accountId;
-        if (activeUsers.has(turnKey)) {
+        if (activeUsers.has(turnKey) || activeVoiceTranscriptions.has(turnKey)) {
             await notice(inbound, `busy:${turnKey}`, '上一条消息还在处理中，请等它回复后再发。');
             return;
         }
@@ -2533,7 +2656,7 @@ export function createDingtalkBotBridge(deps: {
                 return;
             }
         }
-        if (activeUsers.size + activeGroups.size >= runtime.botMaxConcurrent) {
+        if (totalInFlight() >= runtime.botMaxConcurrent) {
             await notice(inbound, `capacity:${sender.accountId}`, '当前使用的人较多，请稍后再试。');
             return;
         }

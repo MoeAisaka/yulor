@@ -1366,4 +1366,129 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
             resetHonorsStoreCacheForTests();
         }
     });
+
+    it('merges fresh external liveTelemetry snapshots and drops stale or future-skewed entries', () => {
+        const nowMs = Date.now();
+        externalUsageStore.resetCacheForTests();
+        externalUsageStore.put('acct_admin', {
+            sourceKey: 'owner-live-test',
+            replace: true,
+            buckets: [],
+            liveTelemetry: {
+                capturedAt: nowMs - 60_000,
+                runningConcurrency: 3,
+                activeSessions: 12,
+                traffic1hBytes: 42_000_000,
+                traffic24hBytes: 310_000_000,
+                byAccount: { acct_owner: { running: 3, active: 12 } },
+            },
+        }, nowMs);
+        const fresh = externalUsageStore.getFreshLiveTelemetry(nowMs, 10 * 60_000);
+        expect(fresh.runningConcurrency).toBe(3);
+        expect(fresh.activeSessions).toBe(12);
+        expect(fresh.traffic1hBytes).toBe(42_000_000);
+        expect(fresh.traffic24hBytes).toBe(310_000_000);
+        expect(fresh.byAccount.acct_owner).toEqual({ running: 3, active: 12 });
+
+        // Stale out-of-order snapshot with older capturedAt must NOT overwrite newer liveTelemetry
+        externalUsageStore.put('acct_admin', {
+            sourceKey: 'owner-live-test',
+            replace: true,
+            buckets: [],
+            liveTelemetry: {
+                capturedAt: nowMs - 180_000,
+                runningConcurrency: 0,
+                activeSessions: 0,
+                traffic1hBytes: 0,
+                traffic24hBytes: 0,
+                byAccount: {},
+            },
+        }, nowMs);
+        expect(externalUsageStore.getFreshLiveTelemetry(nowMs, 10 * 60_000).runningConcurrency).toBe(3);
+
+        // Over-capacity byAccount (> 256) rejected explicitly instead of silent truncation
+        const tooManyAccounts: Record<string, { running: number; active: number }> = {};
+        for (let i = 0; i < 257; i += 1) tooManyAccounts[`acct_${i}`] = { running: 1, active: 1 };
+        expect(() => externalUsageStore.put('acct_admin', {
+            sourceKey: 'owner-live-test',
+            replace: true,
+            buckets: [],
+            liveTelemetry: {
+                capturedAt: nowMs - 10_000,
+                runningConcurrency: 257,
+                activeSessions: 257,
+                traffic1hBytes: 0,
+                traffic24hBytes: 0,
+                byAccount: tooManyAccounts,
+            },
+        }, nowMs)).toThrow(/256/);
+
+        // Stale after maxAgeMs -> ignored
+        const stale = externalUsageStore.getFreshLiveTelemetry(nowMs + 12 * 60_000, 10 * 60_000);
+        expect(stale.runningConcurrency).toBe(0);
+        expect(stale.traffic1hBytes).toBe(0);
+        expect(stale.byAccount).toEqual({});
+
+        // Future timestamp beyond 60s skew -> ignored
+        externalUsageStore.put('acct_admin', {
+            sourceKey: 'owner-live-test',
+            replace: true,
+            buckets: [],
+            liveTelemetry: {
+                capturedAt: nowMs + 180_000,
+                runningConcurrency: 9,
+                activeSessions: 9,
+                traffic1hBytes: 99,
+                traffic24hBytes: 99,
+            },
+        }, nowMs);
+        expect(externalUsageStore.getFreshLiveTelemetry(nowMs, 10 * 60_000).runningConcurrency).toBe(0);
+        externalUsageStore.deleteSource('owner-live-test', nowMs);
+    });
+
+    it('returns personal-only traffic and concurrency when GET /v1/lmc/leaderboard/live-telemetry uses scope=mine', async () => {
+        const {
+            recordAccountAiTraffic,
+            recordSessionActivitySample,
+            resetUserTelemetryForTests,
+        } = await import('../access/userTelemetry');
+        resetUserTelemetryForTests();
+        const app = buildApp();
+        await app.ready();
+        try {
+            // Traffic 1s before 1h window (inside 24h) and 1s before 24h window (outside both) must respect exact rolling boundaries
+            recordAccountAiTraffic({ accountId: 'acct_admin', provider: 'claude', upBytes: 3_000, downBytes: 3_000, occurredAt: nowMs - 86_400_000 - 1_000 });
+            recordAccountAiTraffic({ accountId: 'acct_admin', provider: 'claude', upBytes: 2_000, downBytes: 4_000, occurredAt: nowMs - 3_600_000 - 1_000 });
+            recordAccountAiTraffic({ accountId: 'acct_admin', provider: 'claude', upBytes: 1_000, downBytes: 2_000, occurredAt: nowMs - 60_000 });
+            recordAccountAiTraffic({ accountId: 'acct_bob', provider: 'claude', upBytes: 50_000, downBytes: 50_000, occurredAt: nowMs - 60_000 });
+            recordSessionActivitySample({ sessionId: 's-admin', accountId: 'acct_admin', thinking: true, now: nowMs });
+            recordSessionActivitySample({ sessionId: 's-bob', accountId: 'acct_bob', thinking: true, now: nowMs });
+
+            const mineRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/leaderboard/live-telemetry?scope=mine',
+                headers: { authorization: 'Bearer admin-web' },
+            });
+            expect(mineRes.statusCode).toBe(200);
+            expect(mineRes.json()).toMatchObject({
+                runningConcurrency: 1,
+                activeSessions: 1,
+                traffic1hBytes: 3_000,
+                traffic24hBytes: 9_000,
+                byAccount: { acct_admin: { running: 1, active: 1 } },
+            });
+
+            const allRes = await app.inject({
+                method: 'GET',
+                url: '/v1/lmc/leaderboard/live-telemetry',
+                headers: { authorization: 'Bearer admin-web' },
+            });
+            expect(allRes.statusCode).toBe(200);
+            expect(allRes.json().runningConcurrency).toBe(2);
+            expect(allRes.json().traffic1hBytes).toBe(103_000);
+        } finally {
+            resetUserTelemetryForTests();
+            await app.close();
+        }
+    });
 });

@@ -10,7 +10,7 @@ import { getCachedTeamQuotaByMachine } from '@/app/api/quotaHistory';
 import { lmcAuth } from '../auth';
 import { computeHostKey } from '../hostPoolPeers';
 import { accessTransaction } from './transaction';
-import { AccessError, SHARED_MACHINE_ENGINES, type AccountRole, type SharedMachineEngine } from './policy';
+import { AccessError, SHARED_MACHINE_ENGINES, canExecuteMachine, canExecuteMachineEngine, type AccountRole, type SharedMachineEngine } from './policy';
 import { decryptResourceJson } from './resourceCrypto';
 import { clusterStore, DEFAULT_CLUSTER_POOL_ID, type ClusterMachineSlotBinding } from './clusterStore';
 import { clusterPoolForbidden, clusterPoolLoadOpts, isMachineInAccountPool, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess } from './clusterPools';
@@ -839,21 +839,42 @@ function catalogIds(raw: unknown): string[] | null {
 }
 
 /** Aggregates pool-wide concurrency across direct cluster nodes and deduplicated sibling-center external hosts. */
-export function aggregateClusterPoolLoad(
+export interface ClusterPoolLoadBreakdown {
+    directActiveSessions: number;
+    directBusyRequests: number;
+    externalActiveSessions: number;
+    externalBusyRequests: number;
+    activeSessions: number;
+    busyRequests: number;
+}
+
+export function aggregateClusterPoolLoadBreakdown(
     nodes: readonly ClusterNode[],
     engine: ClusterEngine,
-): Map<string, { activeSessions: number; busyRequests: number }> {
+): Map<string, ClusterPoolLoadBreakdown> {
     const directHostKeys = new Set<string>();
-    const totals = new Map<string, { activeSessions: number; busyRequests: number; seenExternal: Set<string> }>();
+    const totals = new Map<string, {
+        directActive: number;
+        directBusy: number;
+        externalActive: number;
+        externalBusy: number;
+        seenExternal: Set<string>;
+    }>();
 
     for (const n of nodes) {
         if (!n.active) continue;
         if (n.hostKey) directHostKeys.add(n.hostKey);
         const pool = n.pools[engine];
         if (!pool?.poolId) continue;
-        const acc = totals.get(pool.poolId) ?? { activeSessions: 0, busyRequests: 0, seenExternal: new Set<string>() };
-        acc.activeSessions += pool.activeSessions ?? 0;
-        acc.busyRequests += pool.busyRequests ?? 0;
+        const acc = totals.get(pool.poolId) ?? {
+            directActive: 0,
+            directBusy: 0,
+            externalActive: 0,
+            externalBusy: 0,
+            seenExternal: new Set<string>(),
+        };
+        acc.directActive += pool.activeSessions ?? 0;
+        acc.directBusy += pool.busyRequests ?? 0;
         totals.set(pool.poolId, acc);
     }
 
@@ -866,33 +887,77 @@ export function aggregateClusterPoolLoad(
                 const acc = totals.get(c.poolId);
                 if (!acc || acc.seenExternal.has(ext.hostKey)) continue;
                 acc.seenExternal.add(ext.hostKey);
-                acc.activeSessions += c.live;
-                acc.busyRequests += c.busy;
+                acc.externalActive += c.live;
+                acc.externalBusy += c.busy;
             }
         }
     }
 
-    const out = new Map<string, { activeSessions: number; busyRequests: number }>();
+    const out = new Map<string, ClusterPoolLoadBreakdown>();
     for (const [poolId, acc] of totals.entries()) {
+        const directActiveSessions = Math.min(10_000, acc.directActive);
+        const directBusyRequests = Math.min(10_000, acc.directBusy);
+        const externalActiveSessions = Math.min(10_000, acc.externalActive);
+        const externalBusyRequests = Math.min(10_000, acc.externalBusy);
         out.set(poolId, {
-            activeSessions: Math.min(10_000, acc.activeSessions),
-            busyRequests: Math.min(10_000, acc.busyRequests),
+            directActiveSessions,
+            directBusyRequests,
+            externalActiveSessions,
+            externalBusyRequests,
+            activeSessions: Math.min(10_000, directActiveSessions + externalActiveSessions),
+            busyRequests: Math.min(10_000, directBusyRequests + externalBusyRequests),
         });
+    }
+    return out;
+}
+
+export function aggregateClusterPoolLoad(
+    nodes: readonly ClusterNode[],
+    engine: ClusterEngine,
+): Map<string, { activeSessions: number; busyRequests: number }> {
+    const out = new Map<string, { activeSessions: number; busyRequests: number }>();
+    for (const [poolId, b] of aggregateClusterPoolLoadBreakdown(nodes, engine).entries()) {
+        out.set(poolId, { activeSessions: b.activeSessions, busyRequests: b.busyRequests });
     }
     return out;
 }
 
 /** Converts nodes into scheduler candidates for `engine` from the perspective of `accountId`. */
 export async function buildClusterCandidates(nodes: readonly ClusterNode[], engine: ClusterEngine, accountId: string): Promise<ClusterCandidate[]> {
-    const { byMachine } = await loadLiveDeviceRunCounts({
-        machineIds: nodes.map((n) => n.machineId),
-        accountId,
-        reconcileStale: false,
-    });
+    const machineIds = nodes.map((n) => n.machineId);
+    const [{ byMachine }, policies] = await Promise.all([
+        loadLiveDeviceRunCounts({
+            machineIds,
+            accountId,
+            reconcileStale: false,
+        }),
+        machineIds.length > 0 && typeof db.lmcResourcePolicy?.findMany === 'function'
+            ? db.lmcResourcePolicy.findMany({
+                where: { kind: 'machine', resourceId: { in: machineIds } },
+                include: { grants: { where: { accountId } } },
+            }).catch(() => [])
+            : Promise.resolve([]),
+    ]);
+    const policyByMachine = new Map<string, { ownerAccountId: string; actions: string[] }>();
+    for (const p of policies as Array<{ resourceId?: string; ownerAccountId?: string; grants?: Array<{ actions?: unknown }> }>) {
+        if (!p?.resourceId || !p?.ownerAccountId) continue;
+        const rawActions = Array.isArray(p.grants?.[0]?.actions) ? (p.grants![0].actions as string[]) : [];
+        policyByMachine.set(p.resourceId, { ownerAccountId: p.ownerAccountId, actions: rawActions });
+    }
     const poolTotals = aggregateClusterPoolLoad(nodes, engine);
     return nodes.map((n) => {
         const pool = n.pools[engine];
         const poolAgg = pool?.poolId ? poolTotals.get(pool.poolId) : undefined;
+        const policy = policyByMachine.get(n.machineId);
+        const isOwner = n.ownerId === accountId;
+        const hasExplicitGrant = Boolean(
+            !isOwner
+            && policy
+            && policy.ownerAccountId === n.ownerId
+            && policy.actions.includes('read')
+            && canExecuteMachine(policy.actions),
+        );
+        const engineForbidden = hasExplicitGrant && !canExecuteMachineEngine(policy!.actions, engine);
         return {
             machineId: n.machineId,
             mode: 'cluster' as const,
@@ -919,6 +984,7 @@ export async function buildClusterCandidates(nodes: readonly ClusterNode[], engi
             tags: n.tags ?? [],
             clusterPoolId: n.clusterPoolId ?? DEFAULT_CLUSTER_POOL_ID,
             bindingDriftBlocked: Boolean(n.slotBinding?.blockedEngines.includes(engine)),
+            ...(engineForbidden ? { engineForbidden: true } : {}),
         };
     });
 }

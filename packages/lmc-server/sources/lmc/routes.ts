@@ -23,7 +23,7 @@ import { collectRegisteredAgentHostTargets, resolveAllowedPersonalPrivateIps } f
 import { clusterStore } from './access/clusterStore';
 import { clusterPoolLoadOpts, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess } from './access/clusterPools';
 import { createClusterRun } from './access/clusterDispatch';
-import { loadClusterNodes, resolveClusterAllowedEngines } from './access/clusterRuntime';
+import { aggregateClusterPoolLoadBreakdown, loadClusterNodes, resolveClusterAllowedEngines } from './access/clusterRuntime';
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
@@ -1890,7 +1890,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     request: {
                         requestId: randomUUID(),
                         engine: chosenEngine,
-                        title: 'Yulor 阅览室 · 快问',
+                        title: 'Yulor 决策台 · 快问',
                         project: 'default',
                         ...(chosenProfile.modelMode ? { modelMode: chosenProfile.modelMode } : {}),
                         ...(chosenProfile.effortLevel ? { effortLevel: chosenProfile.effortLevel } : {}),
@@ -1953,6 +1953,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             const sevenDaysAgo = now - sevenDaysMs;
             const tokens24hByAccount = new Map<string, number>();
             const tokens7dByAccount = new Map<string, number>();
+            const requests1hByAccount = new Map<string, number>();
             for (const ev of allEvents) {
                 const evTok = typeof ev.tokens === 'number' && Number.isFinite(ev.tokens) && ev.tokens > 0 ? ev.tokens : 0;
                 const evReq = typeof ev.requests === 'number' && Number.isFinite(ev.requests) && ev.requests > 0 ? ev.requests : 1;
@@ -1971,6 +1972,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     if (ev.timestampMs >= oneHourAgo && ev.timestampMs <= now) {
                         tokens1h += evTok;
                         requests1h += evReq;
+                        requests1hByAccount.set(ev.accountId, (requests1hByAccount.get(ev.accountId) ?? 0) + evReq);
                     }
                 } else {
                     const span = endMs - ev.timestampMs;
@@ -1994,8 +1996,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     const ov1 = Math.max(0, Math.min(endMs, now) - Math.max(ev.timestampMs, oneHourAgo));
                     if (ov1 > 0) {
                         const ratio = ov1 / span;
+                        const partReq1h = Math.max(1, Math.round(evReq * ratio));
                         tokens1h += Math.round(evTok * ratio);
-                        requests1h += Math.max(1, Math.round(evReq * ratio));
+                        requests1h += partReq1h;
+                        requests1hByAccount.set(ev.accountId, (requests1hByAccount.get(ev.accountId) ?? 0) + partReq1h);
                     }
                 }
             }
@@ -2022,24 +2026,56 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
 
             const traffic1h = queryFleetTrafficRange(oneHourAgo, now, now);
             const traffic24h = queryFleetTrafficRange(oneDayAgo, now, now);
+            const externalLive = externalUsageStore.getFreshLiveTelemetry(now);
 
             let maxConcurrencySum = 0;
             let clusterActiveSessionsSum = 0;
+            let localPoolBusySum = 0;
+            let localPoolActiveSum = 0;
+            let siblingPoolBusySum = 0;
+            let siblingPoolActiveSum = 0;
+            const POOL_ENGINES = ['agy', 'claude', 'codex'] as const;
+            for (const eng of POOL_ENGINES) {
+                for (const agg of aggregateClusterPoolLoadBreakdown(nodes, eng).values()) {
+                    localPoolBusySum += agg.directBusyRequests;
+                    localPoolActiveSum += agg.directActiveSessions;
+                    siblingPoolBusySum += agg.externalBusyRequests;
+                    siblingPoolActiveSum += agg.externalActiveSessions;
+                }
+            }
             const nodeMetricsByMachineId: Record<string, LiveNodeThroughputSample> = {};
             for (const node of nodes) {
                 const cap = typeof node.concurrencyLimits?.machineTotalLimit === 'number' && node.concurrencyLimits.machineTotalLimit > 0
                     ? node.concurrencyLimits.machineTotalLimit
                     : null;
-                if (node.active && cap !== null) {
+                if (!node.active) {
+                    nodeMetricsByMachineId[node.machineId] = {
+                        activeConcurrency: 0,
+                        activeSessions: 0,
+                        maxConcurrency: cap,
+                        traffic1hBytes: traffic1h.byMachine[node.machineId]?.aiTotalBytes ?? 0,
+                        traffic24hBytes: traffic24h.byMachine[node.machineId]?.aiTotalBytes ?? 0,
+                    };
+                    continue;
+                }
+                if (cap !== null) {
                     maxConcurrencySum += cap;
+                }
+                let nodePoolBusy = 0;
+                let nodePoolActive = 0;
+                for (const eng of POOL_ENGINES) {
+                    nodePoolBusy += node.pools[eng]?.busyRequests ?? 0;
+                    nodePoolActive += node.pools[eng]?.activeSessions ?? 0;
                 }
                 const liveMachineRun = Math.max(
                     thinkingByMachine.get(node.machineId) ?? 0,
                     fleetConcurrency.byMachine[node.machineId]?.running ?? 0,
+                    nodePoolBusy,
                 );
                 const liveMachineActive = Math.max(
                     node.activeRuns ?? 0,
                     fleetConcurrency.byMachine[node.machineId]?.active ?? 0,
+                    nodePoolActive,
                 );
                 clusterActiveSessionsSum += liveMachineActive;
                 nodeMetricsByMachineId[node.machineId] = {
@@ -2051,16 +2087,25 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 };
             }
 
+            const localRunning = Math.max(fleetConcurrency.runningConcurrency, localPoolBusySum);
+            const externalRunning = Math.max(externalLive.runningConcurrency, siblingPoolBusySum);
+            const localActive = Math.max(
+                fleetConcurrency.activeSessions,
+                clusterActiveSessionsSum,
+                localPoolActiveSum,
+            );
+            const externalActive = Math.max(externalLive.activeSessions, siblingPoolActiveSum);
+
             const throughput = {
                 tokens1h: Math.round(tokens1h),
                 tokens24h: Math.round(tokens24h),
                 requests1h: Math.round(requests1h),
                 requests24h: Math.round(requests24h),
-                runningConcurrency: fleetConcurrency.runningConcurrency,
-                activeSessions: Math.max(fleetConcurrency.activeSessions, clusterActiveSessionsSum),
+                runningConcurrency: localRunning + externalRunning,
+                activeSessions: localActive + externalActive,
                 maxConcurrency: maxConcurrencySum > 0 ? maxConcurrencySum : null,
-                traffic1hBytes: traffic1h.totalBytes,
-                traffic24hBytes: traffic24h.totalBytes,
+                traffic1hBytes: traffic1h.totalBytes + externalLive.traffic1hBytes,
+                traffic24hBytes: traffic24h.totalBytes + externalLive.traffic24hBytes,
                 capturedAt: now,
             };
 
@@ -2074,6 +2119,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     total: number;
                     active: number;
                     runningConcurrency: number;
+                    activeSessions: number;
+                    requests1h: number;
                     tokens24h: number;
                     tokens7d: number;
                 }>();
@@ -2082,13 +2129,17 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     const gname = m.department?.topDeptName || '其他成员';
                     const prev = groupMap.get(gid);
                     const isAct = activeIds.has(m.id) ? 1 : 0;
-                    const acctRun = fleetConcurrency.byAccount[m.id]?.running ?? 0;
+                    const acctRun = (fleetConcurrency.byAccount[m.id]?.running ?? 0) + (externalLive.byAccount[m.id]?.running ?? 0);
+                    const acctActiveSess = (fleetConcurrency.byAccount[m.id]?.active ?? 0) + (externalLive.byAccount[m.id]?.active ?? 0);
+                    const acctReq1h = Math.round(requests1hByAccount.get(m.id) ?? 0);
                     const acctTok24 = Math.round(tokens24hByAccount.get(m.id) ?? 0);
                     const acctTok7d = Math.round(tokens7dByAccount.get(m.id) ?? 0);
                     if (prev) {
                         prev.total += 1;
                         prev.active += isAct;
                         prev.runningConcurrency += acctRun;
+                        prev.activeSessions += acctActiveSess;
+                        prev.requests1h += acctReq1h;
                         prev.tokens24h += acctTok24;
                         prev.tokens7d += acctTok7d;
                     } else {
@@ -2098,6 +2149,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                             total: 1,
                             active: isAct,
                             runningConcurrency: acctRun,
+                            activeSessions: acctActiveSess,
+                            requests1h: acctReq1h,
                             tokens24h: acctTok24,
                             tokens7d: acctTok7d,
                         });
@@ -3236,7 +3289,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                 robotCode: dtCreds.appKey,
                                 userId: binding.userId,
                                 title: `${input.fromDisplayName} 交代跟进`,
-                                text: `**${input.fromDisplayName}** 在阅览室对报告 **${input.resourceName}** 交代了跟进事项：\n\n> ${input.note.replace(/\n+/g, '\n> ')}\n\n[在 Yulor 中查看报告](${targetUrl})`,
+                                text: `**${input.fromDisplayName}** 在决策台对报告 **${input.resourceName}** 交代了跟进事项：\n\n> ${input.note.replace(/\n+/g, '\n> ')}\n\n[在 Yulor 中查看报告](${targetUrl})`,
                             },
                         ).catch(() => false);
                     }
