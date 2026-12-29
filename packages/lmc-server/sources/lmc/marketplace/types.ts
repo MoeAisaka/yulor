@@ -150,6 +150,41 @@ export const MarketplaceFieldSpecSchema = z.object({
 }).strict();
 export type MarketplaceFieldSpec = z.infer<typeof MarketplaceFieldSpecSchema>;
 
+export const McpRelayResourceRuleSchema = z.object({
+    resourceKey: z.string().trim().min(1).max(160).regex(/^[A-Za-z0-9._:/-]+$/),
+    label: z.string().trim().max(80).optional(),
+    mode: z.enum(['read_only', 'restricted_write', 'team_write']),
+    allowedAccountIds: z.array(z.string().trim().min(1).max(128)).max(100).optional(),
+    allowedDepartments: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+    allowedRoles: z.array(z.enum(['admin', 'executive', 'co_admin', 'member'])).max(4).optional(),
+    ownerAccountId: z.string().trim().min(1).max(128).optional(),
+}).strict();
+export type McpRelayResourceRule = z.infer<typeof McpRelayResourceRuleSchema>;
+
+export const McpRelayPolicySchema = z.object({
+    enabled: z.boolean().default(true),
+    preset: z.enum(['custom', 'figma']).default('custom'),
+    defaultWritePolicy: z.enum(['deny', 'allow_admin_only', 'allow_all']).default('deny'),
+    failClosedUnknownTools: z.boolean().default(true),
+    requireResourceKeyForWrite: z.boolean().default(true),
+    allowMemberPersonalResources: z.boolean().default(false),
+    readOnlyTools: z.array(z.string().trim().min(1).max(128)).max(200).optional(),
+    writeTools: z.array(z.string().trim().min(1).max(128)).max(200).optional(),
+    blockedTools: z.array(z.string().trim().min(1).max(128)).max(100).optional(),
+    elevatedToolAccounts: z.array(z.string().trim().min(1).max(128)).max(50).optional(),
+    resourceRules: z.array(McpRelayResourceRuleSchema).max(200).default([]),
+    resourceArgKeys: z.array(z.string().trim().min(1).max(64)).max(24).optional(),
+}).strict();
+export type McpRelayPolicy = z.infer<typeof McpRelayPolicySchema>;
+
+export interface PersonalRelayResourceClaim {
+    resourceKey: string;
+    label: string;
+    ownerAccountId: string;
+    ownerName: string;
+    createdAt: number;
+}
+
 export const McpSpecSchema = z.object({
     serverName: z.string().regex(SAFE_SLUG_RE),
     transport: z.enum(MCP_TRANSPORTS),
@@ -179,9 +214,18 @@ export const McpSpecSchema = z.object({
     ).optional(),
     /** Optional remote MCP OAuth 2.0 configuration (mode: none/auto/oauth2, optional scopes/clientId/authorizationServer). */
     oauth: McpOAuthConfigSchema.optional(),
+    /** Optional server-side relay tool & resource ACL policy (requires `serverRelay: true`, e.g. shared Figma account governance). */
+    relayPolicy: McpRelayPolicySchema.optional(),
 }).strict().superRefine((val, ctx) => {
     const trimmedUrl = (val.url ?? '').trim();
     const hasTlsPin = typeof val.tlsPinSha256 === 'string' && val.tlsPinSha256.trim().length > 0;
+    if (val.relayPolicy && val.serverRelay !== true) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['relayPolicy'],
+            message: '代理权限策略仅适用于开启服务端直连（serverRelay）的团队 HTTP MCP',
+        });
+    }
     if (val.serverRelay === true) {
         if (val.transport !== 'http') {
             ctx.addIssue({
@@ -851,6 +895,8 @@ export interface StoredMarketplaceFile {
     sharedHostCatalog?: Record<string, StoredHostSharedItem>;
     /** Sanitized member-shared capabilities. Absent in files written before team sharing existed. */
     communityItems?: Record<string, StoredCommunitySharedItem>;
+    /** Member-claimed personal resource keys for shared-account serverRelay MCPs (keyed by itemId -> resourceKey). */
+    personalRelayResources?: Record<string, Record<string, PersonalRelayResourceClaim>>;
     accounts: Record<string, StoredAccountMarketplaceState>;
 }
 

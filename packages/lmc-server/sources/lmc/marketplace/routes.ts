@@ -28,6 +28,8 @@ import {
     type OAuthTokenEndpointAuthMethod,
 } from './oauth';
 import { probeMarketplaceMcpItem } from './probe';
+import { inspectMcpRelayPostBody } from './relayPolicy';
+import { mcpRelayAuditStore } from './relayAudit';
 import { PinnedHttpError, pinnedHttpStreamRequest } from '../resourceHub/tlsPin';
 import {
     buildPromptSuggestions,
@@ -1832,6 +1834,49 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 }
             }
 
+            // Server-side MCP relay tool & resource ACL gate (e.g. shared Figma account governance).
+            if (req.method === 'POST' && target.relayPolicy?.enabled === true) {
+                const sessionId = typeof (actor.tokenExtras as { sessionId?: unknown } | undefined)?.sessionId === 'string'
+                    ? String((actor.tokenExtras as { sessionId: string }).sessionId)
+                    : null;
+                const actorDept = identity?.topDeptName ?? identity?.deptPath ?? null;
+                const inspection = inspectMcpRelayPostBody(
+                    outboundBody,
+                    target.relayPolicy,
+                    target.personalRelayResources,
+                    {
+                        accountId: actor.id,
+                        role: actor.role,
+                        department: actorDept,
+                        deptPath: identity?.deptPath ?? null,
+                        displayName: identity?.displayName ?? null,
+                        sessionId,
+                    },
+                );
+                for (const dec of inspection.auditedDecisions) {
+                    mcpRelayAuditStore.append({
+                        itemId: target.itemId,
+                        serverName: target.serverName,
+                        accountId: actor.id,
+                        displayName: identity?.displayName ?? null,
+                        department: actorDept,
+                        role: actor.role,
+                        sessionId,
+                        toolName: dec.toolName,
+                        category: dec.category,
+                        resourceKeys: dec.resourceKeys,
+                        decision: dec.allowed ? 'allow' : 'deny',
+                        reason: dec.reason,
+                    });
+                }
+                if (!inspection.forward) {
+                    return reply
+                        .code(inspection.httpStatus ?? 200)
+                        .header('content-type', 'application/json')
+                        .send(inspection.responseBody);
+                }
+            }
+
             const MCP_RELAY_NON_SSE_DEADLINE_MS = 45_000;
             const MCP_RELAY_SSE_IDLE_MS = 5 * 60_000;
             const MCP_RELAY_SSE_HARD_MAX_MS = 60 * 60_000;
@@ -1994,5 +2039,74 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         scope.post('/v1/lmc/marketplace/mcp-relay/:id', { bodyLimit: MCP_RELAY_BODY_LIMIT }, handleMcpRelay);
         scope.get('/v1/lmc/marketplace/mcp-relay/:id', handleMcpRelay);
         scope.delete('/v1/lmc/marketplace/mcp-relay/:id', handleMcpRelay);
+
+        // ── Shared-Account MCP Relay Personal Subprojects & Write Audit Ledger ──
+        const relayResourceClaimBodySchema = z.object({
+            resourceKey: z.string().trim().min(1).max(512),
+            label: z.string().trim().max(80).optional(),
+        }).strict();
+
+        const relayResourceDeleteParamsSchema = z.object({
+            id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/i),
+            resourceKey: z.string().trim().min(1).max(160),
+        }).strict();
+
+        const relayAuditQuerySchema = z.object({
+            itemId: z.string().trim().max(80).optional(),
+            accountId: z.string().trim().max(128).optional(),
+            decision: z.enum(['allow', 'deny']).optional(),
+            limit: z.coerce.number().int().min(1).max(200).optional(),
+        }).strict();
+
+        scope.get('/v1/lmc/marketplace/items/:id/relay-resources', async (req) => {
+            const actor = await requireAuth(req, ['web']);
+            const { id } = parse(itemParamsSchema, req.params);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            return {
+                ok: true,
+                ...marketplaceStore.listRelayResources(id, actor.id, actor.role, audienceCtx),
+            };
+        });
+
+        scope.post('/v1/lmc/marketplace/items/:id/relay-resources', async (req) => {
+            const actor = await requireAuth(req, ['web']);
+            const { id } = parse(itemParamsSchema, req.params);
+            const body = parse(relayResourceClaimBodySchema, req.body ?? {});
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            let ownerName = actor.id;
+            if (deps.loadAccountIdentity) {
+                try {
+                    const ident = await deps.loadAccountIdentity(actor.id);
+                    if (ident?.displayName) ownerName = ident.displayName;
+                } catch {}
+            }
+            const claim = marketplaceStore.claimPersonalRelayResource(
+                id,
+                actor.id,
+                ownerName,
+                actor.role,
+                body.resourceKey,
+                body.label,
+                audienceCtx,
+            );
+            return { ok: true, claim };
+        });
+
+        scope.delete('/v1/lmc/marketplace/items/:id/relay-resources/:resourceKey', async (req) => {
+            const actor = await requireAuth(req, ['web']);
+            const { id, resourceKey } = parse(relayResourceDeleteParamsSchema, req.params);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const removed = marketplaceStore.releasePersonalRelayResource(id, actor.id, actor.role, resourceKey, audienceCtx);
+            return { ok: true, removed };
+        });
+
+        scope.get('/v1/lmc/marketplace/admin/relay-audit', async (req) => {
+            await requireMarketplaceWebAdmin(req);
+            const query = parse(relayAuditQuerySchema, req.query ?? {});
+            return {
+                ok: true,
+                entries: mcpRelayAuditStore.list(query),
+            };
+        });
     });
 }

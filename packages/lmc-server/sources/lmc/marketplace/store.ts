@@ -71,7 +71,9 @@ import {
     type MarketplaceViewResponse,
     type McpOAuthConfig,
     type McpOAuthStatusView,
+    type McpRelayPolicy,
     type McpSpec,
+    type PersonalRelayResourceClaim,
     type ResolvedMarketplaceItemView,
     type RuntimeContextSpec,
     type RuntimeManagedSshHost,
@@ -94,6 +96,8 @@ import {
     type StoredSubscription,
     type SubscriptionPatch,
 } from './types';
+
+import { normalizeRelayResourceKey } from './relayPolicy';
 
 const OAUTH_REFRESH_LEAD_SECONDS = 300;
 const OAUTH_FORCE_REFRESH_COOLDOWN_MS = 5_000;
@@ -269,6 +273,7 @@ function emptyFile(): StoredMarketplaceFile {
         catalogAudiences: {},
         adminItems: {},
         sharedHostCatalog: {},
+        personalRelayResources: {},
         accounts: {},
     };
 }
@@ -332,6 +337,9 @@ function normalizeParsedMarketplaceFile(raw: unknown): StoredMarketplaceFile | n
         adminItems: obj.adminItems && typeof obj.adminItems === 'object' ? obj.adminItems : {},
         sharedHostCatalog: obj.sharedHostCatalog && typeof obj.sharedHostCatalog === 'object' ? obj.sharedHostCatalog : {},
         communityItems: readCommunityItems(obj.communityItems),
+        ...(obj.personalRelayResources && typeof obj.personalRelayResources === 'object' && !Array.isArray(obj.personalRelayResources)
+            ? { personalRelayResources: obj.personalRelayResources as Record<string, Record<string, PersonalRelayResourceClaim>> }
+            : {}),
         accounts,
     };
 }
@@ -532,6 +540,7 @@ function payloadUsesIdentityToken(input: { mcp?: McpSpec; secretValues?: Record<
         input.mcp?.requireDirectoryBinding === true
         || input.mcp?.identityTokenTtlSeconds !== undefined
         || input.mcp?.serverRelay === true
+        || input.mcp?.relayPolicy !== undefined
         || (typeof input.mcp?.tlsPinSha256 === 'string' && input.mcp.tlsPinSha256.trim().length > 0)
     ) {
         return true;
@@ -556,6 +565,7 @@ function storedAdminItemUsesIdentityToken(item: StoredCatalogItem): boolean {
         item.mcp?.requireDirectoryBinding === true
         || item.mcp?.identityTokenTtlSeconds !== undefined
         || item.mcp?.serverRelay === true
+        || item.mcp?.relayPolicy !== undefined
         || (typeof item.mcp?.tlsPinSha256 === 'string' && item.mcp.tlsPinSha256.trim().length > 0)
     ) {
         return true;
@@ -745,9 +755,27 @@ function validateItemPayload(
     }
 }
 
-function sanitizeMcpSpecForView(spec: McpSpec): McpSpec {
+function sanitizeRelayPolicyForView(policy: McpRelayPolicy | undefined, role?: AccountRole): McpRelayPolicy | undefined {
+    if (!policy) return undefined;
+    if (role === 'admin') return policy;
+    return {
+        enabled: policy.enabled,
+        preset: policy.preset,
+        defaultWritePolicy: policy.defaultWritePolicy,
+        failClosedUnknownTools: policy.failClosedUnknownTools,
+        requireResourceKeyForWrite: policy.requireResourceKeyForWrite,
+        allowMemberPersonalResources: policy.allowMemberPersonalResources,
+        resourceRules: (policy.resourceRules ?? []).map((r) => ({
+            resourceKey: r.resourceKey,
+            ...(r.label ? { label: r.label } : {}),
+            mode: r.mode,
+        })),
+    };
+}
+
+function sanitizeMcpSpecForView(spec: McpSpec, role?: AccountRole): McpSpec {
     // Strip any inline header/env secret values from client views; pure `${FIELD_KEY}` placeholders,
-    // non-secret defaults & field specs remain.
+    // non-secret defaults & field specs remain. Also strip admin-only relayPolicy ACL member lists for non-admins.
     const cleanHeaders = spec.headers
         ? Object.fromEntries(Object.entries(spec.headers).map(([k, v]) => [k, isFieldPlaceholderValue(v) ? v.trim() : '']))
         : undefined;
@@ -755,11 +783,14 @@ function sanitizeMcpSpecForView(spec: McpSpec): McpSpec {
         ? Object.fromEntries(Object.entries(spec.env).map(([k, v]) => [k, isFieldPlaceholderValue(v) ? v.trim() : '']))
         : undefined;
     const urlIsSecret = spec.fields.some((f) => f.target === 'url' && f.secret);
+    const cleanRelayPolicy = sanitizeRelayPolicyForView(spec.relayPolicy, role);
+    const { relayPolicy: _omitPolicy, ...rest } = spec;
     return {
-        ...spec,
+        ...rest,
         url: urlIsSecret ? undefined : spec.url,
         ...(cleanHeaders ? { headers: cleanHeaders } : {}),
         ...(cleanEnv ? { env: cleanEnv } : {}),
+        ...(cleanRelayPolicy ? { relayPolicy: cleanRelayPolicy } : {}),
     };
 }
 
@@ -1904,7 +1935,7 @@ function buildResolvedItemView(
         configured: fieldState.configured && !oauthRequiredMissing,
         missingRequiredFields: fieldState.missingRequiredFields,
         fields: fieldState.fields,
-        mcp: entry.mcp ? sanitizeMcpSpecForView(entry.mcp) : undefined,
+        mcp: entry.mcp ? sanitizeMcpSpecForView(entry.mcp, role) : undefined,
         skill: entry.skill,
         workflow: entry.workflow,
         context: normalizedCtx ?? entry.context,
@@ -4881,6 +4912,9 @@ export const marketplaceStore = {
             throw new AccessError(403, 'identity_token_admin_only', '签章身份透传 MCP 仅限管理员删除');
         }
         delete state.adminItems[itemId];
+        if (state.personalRelayResources?.[itemId]) {
+            delete state.personalRelayResources[itemId];
+        }
         for (const acct of Object.values(state.accounts)) {
             delete acct.subscriptions[itemId];
             delete acct.managedItemOverrides[itemId];
@@ -6472,6 +6506,8 @@ export const marketplaceStore = {
         url: string;
         headers: Record<string, string>;
         tlsPinSha256: string | null;
+        relayPolicy: McpRelayPolicy | null;
+        personalRelayResources: Record<string, PersonalRelayResourceClaim>;
     } | null {
         if (!identity) return null;
         if (identity.dingtalkOffboarded === true) return null;
@@ -6555,7 +6591,150 @@ export const marketplaceStore = {
             url: resolved.url,
             headers: resolved.headers ?? {},
             tlsPinSha256: resolved.tlsPinSha256 ?? null,
+            relayPolicy: item.mcp.relayPolicy ?? null,
+            personalRelayResources: state.personalRelayResources?.[itemId] ?? {},
         };
+    },
+
+    listRelayResources(itemId: string, accountId: string, role: AccountRole, audienceCtx?: AccountAudienceContext | null) {
+        const state = readState();
+        const item = state.adminItems[itemId];
+        if (!item || item.kind !== 'mcp' || !item.mcp || item.mcp.serverRelay !== true) {
+            throw new AccessError(404, 'relay_item_not_found', '未找到开启服务端直连的团队 MCP 能力');
+        }
+        if (role !== 'admin') {
+            if (item.policy === 'disabled') {
+                throw new AccessError(403, 'forbidden', '该能力已停用');
+            }
+            const managed = state.accounts[accountId]?.managedItemOverrides?.[itemId];
+            if (item.audience && !matchesMarketplaceAudience(item.audience, accountId, audienceCtx) && managed?.enabled !== true) {
+                throw new AccessError(403, 'forbidden', '当前账号无权访问该团队 MCP 能力');
+            }
+        }
+        const policy = item.mcp.relayPolicy ?? null;
+        const claims = Object.values(state.personalRelayResources?.[itemId] ?? {});
+        const visibleClaims = role === 'admin'
+            ? claims
+            : claims.filter((c) => c.ownerAccountId === accountId);
+        const protectedRules = (policy?.resourceRules ?? []).map((r) => ({
+            resourceKey: r.resourceKey,
+            label: r.label ?? '',
+            mode: r.mode,
+            ...(role === 'admin'
+                ? {
+                    allowedAccountIds: r.allowedAccountIds ?? [],
+                    allowedDepartments: r.allowedDepartments ?? [],
+                    allowedRoles: r.allowedRoles ?? [],
+                    ownerAccountId: r.ownerAccountId ?? null,
+                }
+                : {}),
+        }));
+        return {
+            itemId,
+            serverName: item.mcp.serverName,
+            policyEnabled: policy?.enabled === true,
+            preset: policy?.preset ?? 'custom',
+            allowMemberPersonalResources: policy?.allowMemberPersonalResources === true,
+            protectedRules,
+            personalClaims: visibleClaims.sort((a, b) => b.createdAt - a.createdAt),
+        };
+    },
+
+    claimPersonalRelayResource(
+        itemId: string,
+        accountId: string,
+        ownerName: string,
+        role: AccountRole,
+        rawResourceKey: string,
+        rawLabel?: string,
+        audienceCtx?: AccountAudienceContext | null,
+    ): PersonalRelayResourceClaim {
+        const state = readStateForMutation();
+        const item = state.adminItems[itemId];
+        if (!item || item.kind !== 'mcp' || !item.mcp || item.mcp.serverRelay !== true) {
+            throw new AccessError(404, 'relay_item_not_found', '未找到开启服务端直连的团队 MCP 能力');
+        }
+        if (role !== 'admin') {
+            if (item.policy === 'disabled') {
+                throw new AccessError(403, 'forbidden', '该能力已停用');
+            }
+            const managed = state.accounts[accountId]?.managedItemOverrides?.[itemId];
+            if (item.audience && !matchesMarketplaceAudience(item.audience, accountId, audienceCtx) && managed?.enabled !== true) {
+                throw new AccessError(403, 'forbidden', '当前账号无权访问该团队 MCP 能力');
+            }
+        }
+        const policy = item.mcp.relayPolicy;
+        if (!policy?.enabled) {
+            throw new AccessError(400, 'relay_policy_not_enabled', '该能力尚未启用代理权限策略');
+        }
+        if (role !== 'admin' && policy.allowMemberPersonalResources !== true) {
+            throw new AccessError(403, 'personal_resources_disabled', '管理员未开启该共享 MCP 的个人子项目登记功能');
+        }
+        const resourceKey = normalizeRelayResourceKey(rawResourceKey, policy.preset);
+        if (!resourceKey) {
+            throw new AccessError(400, 'invalid_resource_key', '请输入有效的项目标识（fileKey）或完整 Figma 链接');
+        }
+        // Admin-managed rules ALWAYS take precedence; members can never hijack protected projects.
+        if ((policy.resourceRules ?? []).some((r) => r.resourceKey === resourceKey)) {
+            throw new AccessError(409, 'resource_protected_by_admin', '该项目已由管理员纳管，不能登记为个人子项目');
+        }
+        if (!state.personalRelayResources) state.personalRelayResources = {};
+        if (!state.personalRelayResources[itemId]) state.personalRelayResources[itemId] = {};
+        const existing = state.personalRelayResources[itemId][resourceKey];
+        if (existing && existing.ownerAccountId !== accountId && role !== 'admin') {
+            throw new AccessError(409, 'resource_already_claimed', '该项目已被其他成员登记');
+        }
+        const perAccountCount = Object.values(state.personalRelayResources[itemId])
+            .filter((c) => c.ownerAccountId === accountId).length;
+        if (!existing && role !== 'admin' && perAccountCount >= 50) {
+            throw new AccessError(400, 'personal_resource_limit', '单个成员最多登记 50 个个人子项目');
+        }
+        const claim: PersonalRelayResourceClaim = {
+            resourceKey,
+            label: (rawLabel ?? '').trim().slice(0, 80) || resourceKey,
+            ownerAccountId: existing && role === 'admin' ? existing.ownerAccountId : accountId,
+            ownerName: (ownerName || accountId).trim().slice(0, 64),
+            createdAt: existing?.createdAt ?? Date.now(),
+        };
+        state.personalRelayResources[itemId][resourceKey] = claim;
+        state.revision += 1;
+        writeState(state);
+        return claim;
+    },
+
+    releasePersonalRelayResource(
+        itemId: string,
+        accountId: string,
+        role: AccountRole,
+        rawResourceKey: string,
+        audienceCtx?: AccountAudienceContext | null,
+    ): boolean {
+        const state = readStateForMutation();
+        const item = state.adminItems[itemId];
+        if (!item || item.kind !== 'mcp' || !item.mcp || item.mcp.serverRelay !== true) {
+            throw new AccessError(404, 'relay_item_not_found', '未找到开启服务端直连的团队 MCP 能力');
+        }
+        if (role !== 'admin') {
+            if (item.policy === 'disabled') {
+                throw new AccessError(403, 'forbidden', '该能力已停用');
+            }
+            const managed = state.accounts[accountId]?.managedItemOverrides?.[itemId];
+            if (item.audience && !matchesMarketplaceAudience(item.audience, accountId, audienceCtx) && managed?.enabled !== true) {
+                throw new AccessError(403, 'forbidden', '当前账号无权操作该团队 MCP 能力');
+            }
+        }
+        const bucket = state.personalRelayResources?.[itemId];
+        if (!bucket) return false;
+        const resourceKey = normalizeRelayResourceKey(rawResourceKey, item.mcp.relayPolicy?.preset ?? 'figma') ?? rawResourceKey.trim();
+        const existing = bucket[resourceKey];
+        if (!existing) return false;
+        if (existing.ownerAccountId !== accountId && role !== 'admin') {
+            throw new AccessError(403, 'forbidden', '仅项目登记人或管理员可取消登记');
+        }
+        delete bucket[resourceKey];
+        state.revision += 1;
+        writeState(state);
+        return true;
     },
 
     validateEnabledMcpsForPreflight(

@@ -1,17 +1,19 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { VOICE_MAX_AUDIO_BYTES } from 'lmc-wire';
+import { VOICE_MAX_AUDIO_BYTES, VoiceCommandRequestSchema, VoiceTtsRequestSchema } from 'lmc-wire';
 import { createInFlightAdmission } from '@/app/api/bodyLimits';
 import { AccessError, isFullAdmin } from '../access/policy';
 import { isPendingApprovalBlocked } from '../access/pendingApproval';
 import { readSessionCookies } from '../sessionCookies';
-import { resolveWhisperTranscriptionUrl, voiceConfigStore } from './store';
+import { resolveOpenAiTtsUrl, routeVoiceCommand } from './director';
+import { assertSafeResolvedVoiceHost, executePinnedVoicePost, resolveWhisperTranscriptionUrl, voiceConfigStore, type VoiceDnsLookup } from './store';
 
 export interface VoiceRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: any } | null>;
     loadAccount: (userId: string) => Promise<{ id: string; role: string; enabled: boolean } | null>;
     fetchImpl?: typeof fetch;
+    dnsLookup?: VoiceDnsLookup;
 }
 
 const AUDIO_MIME_TO_EXT: Record<string, string> = {
@@ -29,6 +31,7 @@ const AUDIO_MIME_TO_EXT: Record<string, string> = {
 };
 
 const MAX_RESPONSE_BYTES = 512 * 1024;
+const MAX_TTS_RESPONSE_BYTES = 2 * 1024 * 1024;
 const JSON_TRANSCRIBE_BODY_LIMIT = Math.ceil(VOICE_MAX_AUDIO_BYTES * 1.4) + 64 * 1024;
 
 const updateConfigBodySchema = z.object({
@@ -38,6 +41,14 @@ const updateConfigBodySchema = z.object({
     language: z.string().max(32).optional(),
     timeoutMs: z.number().int().min(3_000).max(120_000).optional(),
     apiKey: z.string().max(512).nullable().optional(),
+    commanderEnabled: z.boolean().optional(),
+    directorBaseUrl: z.string().max(512).optional(),
+    directorModel: z.string().max(128).optional(),
+    directorApiKey: z.string().max(512).nullable().optional(),
+    ttsBaseUrl: z.string().max(512).optional(),
+    ttsModel: z.string().max(128).optional(),
+    ttsVoice: z.string().max(64).optional(),
+    ttsApiKey: z.string().max(512).nullable().optional(),
 }).strict();
 
 const jsonTranscribeBodySchema = z.object({
@@ -59,7 +70,9 @@ function normalizeAudioMime(raw: string | undefined): string {
 
 export function registerVoiceRoutes(app: FastifyInstance<any, any, any, any>, deps: VoiceRouteDeps): void {
     const transcribeAdmission = createInFlightAdmission(4);
-    const doFetch = deps.fetchImpl ?? globalThis.fetch;
+    const commandAdmission = createInFlightAdmission(8);
+    const ttsAdmission = createInFlightAdmission(4);
+    const customFetch = deps.fetchImpl;
 
     app.register(async (scope) => {
         // Parse raw audio bodies strictly inside this scoped plugin (zero disk persistence).
@@ -196,83 +209,99 @@ export function registerVoiceRoutes(app: FastifyInstance<any, any, any, any>, de
                 if (prompt) form.append('prompt', prompt);
 
                 const endpoint = resolveWhisperTranscriptionUrl(cfg.whisperBaseUrl);
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+                const deadlineMs = Date.now() + cfg.timeoutMs;
                 let rawText = '';
                 let respCt = '';
-                try {
-                    let upstream: Response;
+                if (customFetch) {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), Math.max(1, deadlineMs - Date.now()));
                     try {
-                        upstream = await doFetch(endpoint, {
-                            method: 'POST',
-                            headers: cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : undefined,
-                            body: form,
-                            signal: controller.signal,
-                            // Prevent redirect-based SSRF to cloud metadata or unintended hosts.
-                            redirect: 'error',
-                        });
-                    } catch (err: any) {
-                        if (err?.name === 'AbortError' || controller.signal.aborted) {
-                            throw new AccessError(504, 'whisper_timeout', '语音转写超时，请稍后重试');
-                        }
-                        throw new AccessError(502, 'whisper_unreachable', '无法连接管理员配置的 Whisper 语音服务');
-                    }
-
-                    if (!upstream.ok) {
-                        throw new AccessError(502, 'whisper_upstream_error', `语音转写服务返回错误 (${upstream.status})`);
-                    }
-
-                    respCt = (upstream.headers.get('content-type') || '').toLowerCase();
-                    if (upstream.body && typeof upstream.body.getReader === 'function') {
-                        const reader = upstream.body.getReader();
-                        const chunks: Uint8Array[] = [];
-                        let totalBytes = 0;
-                        const onAbort = () => {
-                            reader.cancel().catch(() => undefined);
-                        };
-                        controller.signal.addEventListener('abort', onAbort, { once: true });
+                        await assertSafeResolvedVoiceHost(endpoint, deps.dnsLookup, Math.max(1, deadlineMs - Date.now()));
+                        let upstream: Response;
                         try {
-                            while (true) {
-                                if (controller.signal.aborted) {
+                            upstream = await customFetch(endpoint, {
+                                method: 'POST',
+                                headers: cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : undefined,
+                                body: form,
+                                signal: controller.signal,
+                                redirect: 'error',
+                            });
+                        } catch (err: any) {
+                            if (err?.name === 'AbortError' || controller.signal.aborted) {
+                                throw new AccessError(504, 'whisper_timeout', '语音转写超时，请稍后重试');
+                            }
+                            throw new AccessError(502, 'whisper_unreachable', '无法连接管理员配置的 Whisper 语音服务');
+                        }
+                        if (!upstream.ok) {
+                            throw new AccessError(502, 'whisper_upstream_error', `语音转写服务返回错误 (${upstream.status})`);
+                        }
+                        respCt = (upstream.headers.get('content-type') || '').toLowerCase();
+                        if (upstream.body && typeof upstream.body.getReader === 'function') {
+                            const reader = upstream.body.getReader();
+                            const chunks: Uint8Array[] = [];
+                            let totalBytes = 0;
+                            const onAbort = () => { reader.cancel().catch(() => undefined); };
+                            controller.signal.addEventListener('abort', onAbort, { once: true });
+                            try {
+                                while (true) {
+                                    if (controller.signal.aborted) throw new AccessError(504, 'whisper_timeout', '语音转写超时，请稍后重试');
+                                    const { done, value } = await reader.read();
+                                    if (done) break;
+                                    if (value) {
+                                        totalBytes += value.byteLength;
+                                        if (totalBytes > MAX_RESPONSE_BYTES) {
+                                            await reader.cancel().catch(() => undefined);
+                                            throw new AccessError(502, 'whisper_response_too_large', '语音转写返回内容过长');
+                                        }
+                                        chunks.push(value);
+                                    }
+                                }
+                            } catch (err: any) {
+                                if (err instanceof AccessError) throw err;
+                                if (err?.name === 'AbortError' || controller.signal.aborted) {
                                     throw new AccessError(504, 'whisper_timeout', '语音转写超时，请稍后重试');
                                 }
-                                const { done, value } = await reader.read();
-                                if (done) break;
-                                if (value) {
-                                    totalBytes += value.byteLength;
-                                    if (totalBytes > MAX_RESPONSE_BYTES) {
-                                        await reader.cancel().catch(() => undefined);
-                                        throw new AccessError(502, 'whisper_response_too_large', '语音转写返回内容过长');
-                                    }
-                                    chunks.push(value);
+                                throw new AccessError(502, 'whisper_unreachable', '语音转写响应读取中断');
+                            } finally {
+                                controller.signal.removeEventListener('abort', onAbort);
+                                reader.releaseLock();
+                            }
+                            rawText = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
+                        } else {
+                            try {
+                                rawText = await upstream.text();
+                            } catch (err: any) {
+                                if (err?.name === 'AbortError' || controller.signal.aborted) {
+                                    throw new AccessError(504, 'whisper_timeout', '语音转写超时，请稍后重试');
                                 }
+                                throw new AccessError(502, 'whisper_unreachable', '语音转写响应读取中断');
                             }
-                        } catch (err: any) {
-                            if (err instanceof AccessError) throw err;
-                            if (err?.name === 'AbortError' || controller.signal.aborted) {
-                                throw new AccessError(504, 'whisper_timeout', '语音转写超时，请稍后重试');
+                            if (Buffer.byteLength(rawText, 'utf8') > MAX_RESPONSE_BYTES) {
+                                throw new AccessError(502, 'whisper_response_too_large', '语音转写返回内容过长');
                             }
-                            throw new AccessError(502, 'whisper_unreachable', '语音转写响应读取中断');
-                        } finally {
-                            controller.signal.removeEventListener('abort', onAbort);
-                            reader.releaseLock();
                         }
-                        rawText = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
-                    } else {
-                        try {
-                            rawText = await upstream.text();
-                        } catch (err: any) {
-                            if (err?.name === 'AbortError' || controller.signal.aborted) {
-                                throw new AccessError(504, 'whisper_timeout', '语音转写超时，请稍后重试');
-                            }
-                            throw new AccessError(502, 'whisper_unreachable', '语音转写响应读取中断');
-                        }
-                        if (Buffer.byteLength(rawText, 'utf8') > MAX_RESPONSE_BYTES) {
-                            throw new AccessError(502, 'whisper_response_too_large', '语音转写返回内容过长');
-                        }
+                    } finally {
+                        clearTimeout(timer);
                     }
-                } finally {
-                    clearTimeout(timer);
+                } else {
+                    const serialized = new Response(form);
+                    const multipartBody = Buffer.from(await serialized.arrayBuffer());
+                    const multipartCt = serialized.headers.get('content-type') || 'multipart/form-data';
+                    const pinned = await executePinnedVoicePost(endpoint, {
+                        headers: {
+                            'Content-Type': multipartCt,
+                            ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}),
+                        },
+                        body: multipartBody,
+                        timeoutMs: Math.max(1, deadlineMs - Date.now()),
+                        maxResponseBytes: MAX_RESPONSE_BYTES,
+                        dnsLookup: deps.dnsLookup,
+                    });
+                    if (pinned.status < 200 || pinned.status >= 300) {
+                        throw new AccessError(502, 'whisper_upstream_error', `语音转写服务返回错误 (${pinned.status})`);
+                    }
+                    respCt = pinned.contentType;
+                    rawText = pinned.body.toString('utf8');
                 }
 
                 let text = '';
@@ -301,6 +330,155 @@ export function registerVoiceRoutes(app: FastifyInstance<any, any, any, any>, de
                     ...(detectedLang ? { language: detectedLang } : {}),
                     ...(durationSec !== undefined ? { durationSec } : {}),
                 };
+            } finally {
+                release?.();
+            }
+        });
+
+        // Seamless Voice Commander intent router (deterministic fast-path + optional intranet Director LLM)
+        scope.post('/v1/lmc/voice/command', {
+            bodyLimit: 64 * 1024,
+            onRequest: async (req, reply) => {
+                await requireWebUser(req, true);
+                const slot = commandAdmission.acquire(req as any, reply as any);
+                if (!slot.ok) {
+                    if (slot.reason === 'closed') throw new AccessError(499, 'client_closed', '客户端已断开连接');
+                    throw new AccessError(503, 'voice_busy', '当前语音指挥并发已满，请稍后再试');
+                }
+                (req as any).__voiceCommandRelease = slot.release;
+            },
+        }, async (req) => {
+            const release: (() => void) | undefined = (req as any).__voiceCommandRelease;
+            try {
+                const cfg = voiceConfigStore.getRuntimeConfig();
+                if (!cfg.commanderEnabled) {
+                    throw new AccessError(403, 'voice_commander_disabled', '管理员已关闭语音指挥模式');
+                }
+                const parsed = VoiceCommandRequestSchema.parse(req.body ?? {});
+                const directorCfg = cfg.directorBaseUrl && cfg.directorModel
+                    ? {
+                        baseUrl: cfg.directorBaseUrl,
+                        model: cfg.directorModel,
+                        ...(cfg.directorApiKey ? { apiKey: cfg.directorApiKey } : {}),
+                        timeoutMs: Math.min(cfg.timeoutMs, 10_000),
+                    }
+                    : null;
+                return await routeVoiceCommand(parsed, directorCfg, customFetch, deps.dnsLookup);
+            } finally {
+                release?.();
+            }
+        });
+
+        // Optional server-side TTS synthesis proxy (when unconfigured, client falls back to browser Web Speech TTS)
+        scope.post('/v1/lmc/voice/tts', {
+            bodyLimit: 16 * 1024,
+            onRequest: async (req, reply) => {
+                await requireWebUser(req, true);
+                const slot = ttsAdmission.acquire(req as any, reply as any);
+                if (!slot.ok) {
+                    if (slot.reason === 'closed') throw new AccessError(499, 'client_closed', '客户端已断开连接');
+                    throw new AccessError(503, 'voice_busy', '当前语音播报并发已满，请稍后再试');
+                }
+                (req as any).__voiceTtsRelease = slot.release;
+            },
+        }, async (req, reply) => {
+            const release: (() => void) | undefined = (req as any).__voiceTtsRelease;
+            try {
+                const cfg = voiceConfigStore.getRuntimeConfig();
+                if (!cfg.commanderEnabled || !cfg.ttsBaseUrl) {
+                    throw new AccessError(503, 'voice_tts_not_configured', '服务端语音合成未配置，客户端将回退本地语音播报');
+                }
+                const parsed = VoiceTtsRequestSchema.parse(req.body ?? {});
+                const endpoint = resolveOpenAiTtsUrl(cfg.ttsBaseUrl);
+                const ttsTimeoutMs = Math.min(cfg.timeoutMs, 15_000);
+                const deadlineMs = Date.now() + ttsTimeoutMs;
+                const ttsPayload = JSON.stringify({
+                    model: cfg.ttsModel || 'tts-1',
+                    voice: parsed.voice || cfg.ttsVoice || 'alloy',
+                    input: parsed.text,
+                    response_format: 'mp3',
+                });
+                const ttsHeaders: Record<string, string> = {
+                    'Content-Type': 'application/json',
+                    ...(cfg.ttsApiKey ? { Authorization: `Bearer ${cfg.ttsApiKey}` } : {}),
+                };
+                if (customFetch) {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), Math.max(1, deadlineMs - Date.now()));
+                    try {
+                        await assertSafeResolvedVoiceHost(endpoint, deps.dnsLookup, Math.max(1, deadlineMs - Date.now()));
+                        const upstream = await customFetch(endpoint, {
+                            method: 'POST',
+                            headers: ttsHeaders,
+                            body: ttsPayload,
+                            signal: controller.signal,
+                            redirect: 'error',
+                        });
+                        if (!upstream.ok) {
+                            throw new AccessError(502, 'tts_upstream_error', `语音合成服务返回错误 (${upstream.status})`);
+                        }
+                        const chunks: Uint8Array[] = [];
+                        let total = 0;
+                        if (upstream.body && typeof upstream.body.getReader === 'function') {
+                            const reader = upstream.body.getReader();
+                            const onAbort = () => { reader.cancel().catch(() => undefined); };
+                            controller.signal.addEventListener('abort', onAbort, { once: true });
+                            try {
+                                while (true) {
+                                    const { done, value } = await reader.read();
+                                    if (done) break;
+                                    if (value) {
+                                        total += value.byteLength;
+                                        if (total > MAX_TTS_RESPONSE_BYTES) {
+                                            await reader.cancel().catch(() => undefined);
+                                            throw new AccessError(502, 'tts_response_too_large', '语音合成音频超过上限');
+                                        }
+                                        chunks.push(value);
+                                    }
+                                }
+                            } finally {
+                                controller.signal.removeEventListener('abort', onAbort);
+                                reader.releaseLock();
+                            }
+                        } else {
+                            const ab = await upstream.arrayBuffer();
+                            if (ab.byteLength > MAX_TTS_RESPONSE_BYTES) {
+                                throw new AccessError(502, 'tts_response_too_large', '语音合成音频超过上限');
+                            }
+                            chunks.push(new Uint8Array(ab));
+                        }
+                        const audio = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+                        const ct = (upstream.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+                        const safeCt = /^audio\/(mpeg|mp3|ogg|wav|webm|aac|flac|mp4)$/i.test(ct) ? ct : 'audio/mpeg';
+                        return reply.code(200).header('Content-Type', safeCt).header('Cache-Control', 'no-store').send(audio);
+                    } catch (err: any) {
+                        if (err instanceof AccessError) throw err;
+                        if (err?.name === 'AbortError' || controller.signal.aborted) {
+                            throw new AccessError(504, 'tts_timeout', '语音合成超时');
+                        }
+                        throw new AccessError(502, 'tts_unreachable', '无法连接语音合成服务');
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                }
+                const pinned = await executePinnedVoicePost(endpoint, {
+                    headers: ttsHeaders,
+                    body: Buffer.from(ttsPayload, 'utf8'),
+                    timeoutMs: Math.max(1, deadlineMs - Date.now()),
+                    maxResponseBytes: MAX_TTS_RESPONSE_BYTES,
+                    dnsLookup: deps.dnsLookup,
+                    timeoutCode: 'tts_timeout',
+                    timeoutMessage: '语音合成超时',
+                    unreachableCode: 'tts_unreachable',
+                    unreachableMessage: '无法连接语音合成服务',
+                    tooLargeCode: 'tts_response_too_large',
+                    tooLargeMessage: '语音合成音频超过上限',
+                });
+                if (pinned.status < 200 || pinned.status >= 300) {
+                    throw new AccessError(502, 'tts_upstream_error', `语音合成服务返回错误 (${pinned.status})`);
+                }
+                const safeCt = /^audio\/(mpeg|mp3|ogg|wav|webm|aac|flac|mp4)$/i.test(pinned.contentType) ? pinned.contentType : 'audio/mpeg';
+                return reply.code(200).header('Content-Type', safeCt).header('Cache-Control', 'no-store').send(pinned.body);
             } finally {
                 release?.();
             }

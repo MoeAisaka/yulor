@@ -600,6 +600,17 @@ export const VoiceAdminConfigSchema = z.object({
     language: z.string().max(32).default(''),
     timeoutMs: z.number().int().min(3_000).max(120_000).default(30_000),
     hasApiKey: z.boolean().default(false),
+    /** Seamless Voice Commander toggle (VAD + fast-path / director LLM routing + short spoken confirmation). */
+    commanderEnabled: z.boolean().default(true),
+    /** Optional OpenAI-compatible chat completions endpoint (e.g. intranet local LLM) for ambiguous voice intents. */
+    directorBaseUrl: z.string().max(512).default(''),
+    directorModel: z.string().max(128).default(''),
+    hasDirectorApiKey: z.boolean().default(false),
+    /** Optional OpenAI-compatible TTS endpoint (`/v1/audio/speech`); falls back to browser Web Speech TTS when blank. */
+    ttsBaseUrl: z.string().max(512).default(''),
+    ttsModel: z.string().max(128).default(''),
+    ttsVoice: z.string().max(64).default(''),
+    hasTtsApiKey: z.boolean().default(false),
     updatedAt: z.number().int().nonnegative().optional(),
     updatedBy: z.string().max(128).optional(),
 });
@@ -611,6 +622,9 @@ export const VoicePublicConfigSchema = z.object({
     maxAudioBytes: z.number().int().positive(),
     model: z.string().max(128).optional(),
     language: z.string().max(32).optional(),
+    commanderEnabled: z.boolean().optional(),
+    directorConfigured: z.boolean().optional(),
+    ttsConfigured: z.boolean().optional(),
 });
 export type VoicePublicConfig = z.infer<typeof VoicePublicConfigSchema>;
 
@@ -621,3 +635,95 @@ export const VoiceTranscribeResponseSchema = z.object({
     durationSec: z.number().nonnegative().optional(),
 });
 export type VoiceTranscribeResponse = z.infer<typeof VoiceTranscribeResponseSchema>;
+
+export const VoiceCommandContextSchema = z.object({
+    activeSessionId: z.string().max(128).optional(),
+    activeSessionTitle: z.string().max(200).optional(),
+    activeSessionBusy: z.boolean().optional(),
+    inReadingRoom: z.boolean().optional(),
+    pendingPermissions: z.array(z.object({
+        id: z.string().min(1).max(128),
+        sessionId: z.string().min(1).max(128),
+        toolName: z.string().max(128),
+        summary: z.string().max(200).optional(),
+    }).strict()).max(12).optional(),
+    recentSessions: z.array(z.object({
+        id: z.string().min(1).max(128),
+        title: z.string().max(200),
+        active: z.boolean().optional(),
+    }).strict()).max(24).optional(),
+    specialists: z.array(z.object({
+        id: z.string().min(1).max(128),
+        name: z.string().min(1).max(80),
+        role: z.string().max(120).optional(),
+    }).strict()).max(24).optional(),
+}).strict();
+export type VoiceCommandContext = z.infer<typeof VoiceCommandContextSchema>;
+
+export const VoiceCommandRequestSchema = z.object({
+    transcript: z.string().trim().min(1).max(2_000),
+    locale: z.string().max(32).optional(),
+    context: VoiceCommandContextSchema.default({}),
+}).strict();
+export type VoiceCommandRequest = z.infer<typeof VoiceCommandRequestSchema>;
+
+export const VoiceCommandActionSchema = z.discriminatedUnion('type', [
+    z.object({ type: z.literal('abort_turn') }).strict(),
+    z.object({ type: z.literal('interrupt_and_steer'), text: z.string().min(1).max(2_000) }).strict(),
+    z.object({
+        type: z.literal('approve_permission'),
+        permissionId: z.string().min(1).max(128),
+        sessionId: z.string().min(1).max(128),
+    }).strict(),
+    z.object({
+        type: z.literal('reject_permission'),
+        permissionId: z.string().min(1).max(128),
+        sessionId: z.string().min(1).max(128),
+        reason: z.string().max(300).optional(),
+    }).strict(),
+    z.object({
+        type: z.literal('switch_session'),
+        sessionId: z.string().min(1).max(128),
+        sessionTitle: z.string().max(200).optional(),
+    }).strict(),
+    z.object({
+        type: z.literal('open_route'),
+        route: z.enum(['reading_room', 'resources', 'inbox', 'new_session']),
+    }).strict(),
+    z.object({
+        type: z.literal('dispatch_specialist'),
+        specialistId: z.string().min(1).max(128),
+        specialistName: z.string().max(80),
+        prompt: z.string().min(1).max(2_000),
+    }).strict(),
+    z.object({
+        type: z.literal('reading_room_ask'),
+        question: z.string().min(1).max(2_000),
+    }).strict(),
+    z.object({
+        type: z.literal('send_to_session'),
+        text: z.string().min(1).max(2_000),
+        sessionId: z.string().max(128).optional(),
+    }).strict(),
+    z.object({
+        type: z.literal('noop'),
+        reason: z.string().max(240),
+    }).strict(),
+]);
+export type VoiceCommandAction = z.infer<typeof VoiceCommandActionSchema>;
+
+export const VoiceCommandResponseSchema = z.object({
+    ok: z.literal(true),
+    source: z.enum(['fast_path', 'director_llm']),
+    action: VoiceCommandActionSchema,
+    spokenReply: z.string().max(180),
+    requiresConfirm: z.boolean(),
+    confidence: z.number().min(0).max(1),
+}).strict();
+export type VoiceCommandResponse = z.infer<typeof VoiceCommandResponseSchema>;
+
+export const VoiceTtsRequestSchema = z.object({
+    text: z.string().trim().min(1).max(240),
+    voice: z.string().max(64).optional(),
+}).strict();
+export type VoiceTtsRequest = z.infer<typeof VoiceTtsRequestSchema>;

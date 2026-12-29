@@ -22,6 +22,7 @@ import { useScheduledRoutinesRuntime } from '@/sync/scheduledRoutinesRuntime';
 import { DingtalkResultHandler } from '@/components/lmc/dingtalk/DingtalkResultHandler';
 import { OidcResultHandler } from '@/components/lmc/oidc/OidcResultHandler';
 import { DingtalkPendingApprovalScreen } from '@/components/lmc/dingtalk/DingtalkPendingApprovalScreen';
+import { VoiceCommanderDock } from '@/components/lmc/voice/VoiceCommanderDock';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 
 /** Background relays that call workspace APIs; never mounted for an account awaiting approval. */
@@ -74,6 +75,7 @@ export default function RootLayout() {
             {auth.isAuthenticated && <DingtalkResultHandler />}
             {auth.isAuthenticated && <OidcResultHandler />}
             {auth.isAuthenticated && !pendingApproval && <WorkspaceRuntime />}
+            {auth.isAuthenticated && !pendingApproval && <VoiceCommanderDock />}
         <Stack
             screenLayout={({ children }) => auth.isAuthenticated && !currentInvitation()
                 ? (pendingApproval ? <DingtalkPendingApprovalScreen /> : <>{children}</>)

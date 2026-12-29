@@ -13,7 +13,7 @@ import { Typography } from '@/constants/Typography';
 import { uiFont, uiTones } from '@/components/ui/tokens';
 import { getVoiceConfig, updateVoiceConfig, type VoiceConfigPatch } from '@/sync/apiVoiceProxy';
 import { useLocalSettingMutable } from '@/sync/storage';
-import { t } from '@/text';
+import { isChineseLanguage, t } from '@/text';
 import { MissionButton, MissionCheckbox, MissionField } from './missionUi';
 import { browserSpeechRecognition, invalidateVoiceConfig, useVoiceDictation } from './useVoiceDictation';
 import { VoiceDictationStatus, VoiceInputButton } from './VoiceInputButton';
@@ -25,6 +25,14 @@ interface Form {
     language: string;
     timeoutSeconds: string;
     apiKey: string;
+    commanderEnabled: boolean;
+    directorBaseUrl: string;
+    directorModel: string;
+    directorApiKey: string;
+    ttsBaseUrl: string;
+    ttsModel: string;
+    ttsVoice: string;
+    ttsApiKey: string;
 }
 
 const toForm = (config: VoiceAdminConfig): Form => ({
@@ -34,6 +42,14 @@ const toForm = (config: VoiceAdminConfig): Form => ({
     language: config.language,
     timeoutSeconds: String(Math.round(config.timeoutMs / 1000)),
     apiKey: '',
+    commanderEnabled: config.commanderEnabled !== false,
+    directorBaseUrl: config.directorBaseUrl ?? '',
+    directorModel: config.directorModel ?? '',
+    directorApiKey: '',
+    ttsBaseUrl: config.ttsBaseUrl ?? '',
+    ttsModel: config.ttsModel ?? '',
+    ttsVoice: config.ttsVoice ?? '',
+    ttsApiKey: '',
 });
 
 /** Records a short sample through the same path the composer uses. */
@@ -115,10 +131,19 @@ export function VoiceAdminCard() {
             timeoutMs: seconds * 1000,
             // Blank keeps the stored key, which the server never sends back.
             ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
+            commanderEnabled: form.commanderEnabled,
+            directorBaseUrl: form.directorBaseUrl.trim(),
+            directorModel: form.directorModel.trim(),
+            ...(form.directorApiKey.trim() ? { directorApiKey: form.directorApiKey.trim() } : {}),
+            ttsBaseUrl: form.ttsBaseUrl.trim(),
+            ttsModel: form.ttsModel.trim(),
+            ttsVoice: form.ttsVoice.trim(),
+            ...(form.ttsApiKey.trim() ? { ttsApiKey: form.ttsApiKey.trim() } : {}),
         });
     };
 
     const note = { ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() };
+    const zh = isChineseLanguage();
 
     return (
         <ItemGroup title={t('lmc.voice.title')}>
@@ -151,6 +176,64 @@ export function VoiceAdminCard() {
                             autoCorrect={false}
                             onChangeText={(apiKey) => update({ apiKey })}
                         />
+                        <MissionCheckbox
+                            testID="voice-commander-enabled"
+                            checked={form.commanderEnabled}
+                            label={zh ? '启用无缝语音指挥（VAD 自动停顿提交、打断改向、语音播报反馈）' : 'Enable Seamless Voice Commander (VAD auto-commit, barge-in steer, spoken confirmation)'}
+                            onToggle={() => update({ commanderEnabled: !form.commanderEnabled })}
+                        />
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                            <View style={{ flexGrow: 2, flexBasis: 190, minWidth: 0 }}>
+                                <MissionField
+                                    testID="voice-director-url"
+                                    label={zh ? '意图路由模型地址（可选，如本地 OpenAI 兼容端点）' : 'Intent Director Endpoint (optional OpenAI-compatible URL)'}
+                                    value={form.directorBaseUrl}
+                                    maxLength={512}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    placeholder="http://llm.example.internal:8000/v1"
+                                    onChangeText={(directorBaseUrl) => update({ directorBaseUrl })}
+                                />
+                            </View>
+                            <View style={{ flexGrow: 1, flexBasis: 120, minWidth: 0 }}>
+                                <MissionField
+                                    testID="voice-director-model"
+                                    label={zh ? '路由模型名（可选）' : 'Director Model (optional)'}
+                                    value={form.directorModel}
+                                    maxLength={128}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    placeholder="local-director-model"
+                                    onChangeText={(directorModel) => update({ directorModel })}
+                                />
+                            </View>
+                        </View>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                            <View style={{ flexGrow: 2, flexBasis: 190, minWidth: 0 }}>
+                                <MissionField
+                                    testID="voice-tts-url"
+                                    label={zh ? '服务端 TTS 地址（可选，留空自动使用浏览器本地播报）' : 'Server TTS Endpoint (optional; falls back to browser speech)'}
+                                    value={form.ttsBaseUrl}
+                                    maxLength={512}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    placeholder="http://tts.example.internal:8000/v1"
+                                    onChangeText={(ttsBaseUrl) => update({ ttsBaseUrl })}
+                                />
+                            </View>
+                            <View style={{ flexGrow: 1, flexBasis: 90, minWidth: 0 }}>
+                                <MissionField
+                                    testID="voice-tts-voice"
+                                    label={zh ? '播报音色' : 'TTS Voice'}
+                                    value={form.ttsVoice}
+                                    maxLength={64}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    placeholder="alloy"
+                                    onChangeText={(ttsVoice) => update({ ttsVoice })}
+                                />
+                            </View>
+                        </View>
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
                             {admin.hasApiKey ? (
                                 <MissionButton testID="voice-clear-key" kind="danger" label={t('lmc.voice.clearKey')} disabled={saving} onPress={() => void save({ apiKey: null })} />

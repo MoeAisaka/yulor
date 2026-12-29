@@ -73,7 +73,7 @@ export function sanitizeMcpSpecForCommunity(spec: McpSpec): McpSpec {
     };
     const headers = keepPlaceholders(spec.headers);
     const env = keepPlaceholders(spec.env);
-    const { headers: _h, env: _e, cwd: _cwd, oauth: rawOauth, ...rest } = spec;
+    const { headers: _h, env: _e, cwd: _cwd, oauth: rawOauth, relayPolicy: _rp, ...rest } = spec;
     const safeOauth = rawOauth
         ? {
             mode: rawOauth.mode,

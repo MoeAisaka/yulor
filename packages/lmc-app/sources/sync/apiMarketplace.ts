@@ -1250,3 +1250,74 @@ export function useAiPersonalizationStore(autoFetch = true): AiPersonalizationSt
         setData: setAiPersonalizationStoreData,
     }), [snap]);
 }
+
+export interface McpRelayProtectedRuleView {
+    resourceKey: string;
+    label: string;
+    mode: 'read_only' | 'restricted_write' | 'team_write';
+    allowedAccountIds?: string[];
+    allowedDepartments?: string[];
+    allowedRoles?: string[];
+    ownerAccountId?: string | null;
+}
+
+export interface McpRelayPersonalClaimView {
+    resourceKey: string;
+    label: string;
+    ownerAccountId: string;
+    ownerName: string;
+    createdAt: number;
+}
+
+export interface McpRelayResourcesResponse {
+    ok: true;
+    itemId: string;
+    serverName: string;
+    policyEnabled: boolean;
+    preset: 'custom' | 'figma';
+    allowMemberPersonalResources: boolean;
+    protectedRules: McpRelayProtectedRuleView[];
+    personalClaims: McpRelayPersonalClaimView[];
+}
+
+export interface McpRelayAuditEntryView {
+    id: string;
+    ts: number;
+    itemId: string;
+    serverName: string;
+    accountId: string;
+    displayName: string | null;
+    department: string | null;
+    role: string;
+    sessionId: string | null;
+    toolName: string;
+    category: 'read' | 'write' | 'blocked';
+    resourceKeys: string[];
+    decision: 'allow' | 'deny';
+    reason: string;
+}
+
+export const listMcpRelayResources = (itemId: string) =>
+    accountRequest<McpRelayResourcesResponse>(`/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/relay-resources`);
+
+export const claimMcpRelayPersonalResource = (itemId: string, resourceKey: string, label?: string) =>
+    accountRequest<{ ok: true; claim: McpRelayPersonalClaimView }>(`/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/relay-resources`, {
+        method: 'POST',
+        body: JSON.stringify({ resourceKey, ...(label ? { label } : {}) }),
+    });
+
+export const releaseMcpRelayPersonalResource = (itemId: string, resourceKey: string) =>
+    accountRequest<{ ok: true; removed: boolean }>(
+        `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/relay-resources/${encodeURIComponent(resourceKey)}`,
+        { method: 'DELETE' },
+    );
+
+export const fetchMcpRelayAuditLog = (params?: { itemId?: string; accountId?: string; decision?: 'allow' | 'deny'; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.itemId) q.set('itemId', params.itemId);
+    if (params?.accountId) q.set('accountId', params.accountId);
+    if (params?.decision) q.set('decision', params.decision);
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return accountRequest<{ ok: true; entries: McpRelayAuditEntryView[] }>(`/v1/lmc/marketplace/admin/relay-audit${qs ? `?${qs}` : ''}`);
+};

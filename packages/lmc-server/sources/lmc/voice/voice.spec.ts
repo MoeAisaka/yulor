@@ -28,7 +28,7 @@ describe('Voice proxy routes & Whisper admin allowlist (Phase B1)', () => {
     const ADMIN_DEV_TOK = 'D'.repeat(43);
     const BOT_GROUP_TOK = 'G'.repeat(43);
 
-    function buildApp(fetchImpl?: typeof fetch) {
+    function buildApp(fetchImpl?: typeof fetch, dnsLookup?: (host: string) => Promise<Array<{ address: string; family: number }>>) {
         const app = Fastify({ logger: false });
         const accounts: Record<string, { id: string; role: string; enabled: boolean }> = {
             admin1: { id: 'admin1', role: 'admin', enabled: true },
@@ -45,6 +45,7 @@ describe('Voice proxy routes & Whisper admin allowlist (Phase B1)', () => {
             },
             loadAccount: async (id) => accounts[id] ?? null,
             fetchImpl,
+            dnsLookup: dnsLookup ?? (async () => [{ address: '127.0.0.1', family: 4 }]),
         });
         return app;
     }
@@ -258,4 +259,336 @@ describe('Voice proxy routes & Whisper admin allowlist (Phase B1)', () => {
             await app.close();
         }
     }, 10_000);
+
+    it('routes seamless voice commands via fast path (abort, barge-in steer, safety-gated approve, switch, specialist)', async () => {
+        const app = buildApp();
+        try {
+            // 1. Immediate abort
+            const abortRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '停一下',
+                    context: { activeSessionId: 's-1', activeSessionBusy: true },
+                },
+            });
+            expect(abortRes.statusCode).toBe(200);
+            expect(abortRes.json()).toMatchObject({
+                ok: true,
+                source: 'fast_path',
+                action: { type: 'abort_turn' },
+                requiresConfirm: false,
+            });
+
+            // 2. Barge-in interrupt & steer
+            const steerRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '打断一下，先改用方案 B 实现',
+                    context: { activeSessionId: 's-1', activeSessionBusy: true },
+                },
+            });
+            expect(steerRes.statusCode).toBe(200);
+            expect(steerRes.json()).toMatchObject({
+                ok: true,
+                action: { type: 'interrupt_and_steer', text: '先改用方案 B 实现' },
+            });
+
+            // 3. Single pending permission requires confirm unless explicitly confirmed
+            const approveRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '批准',
+                    context: {
+                        activeSessionId: 's-1',
+                        pendingPermissions: [{ id: 'p-1', sessionId: 's-1', toolName: 'Bash' }],
+                    },
+                },
+            });
+            expect(approveRes.statusCode).toBe(200);
+            expect(approveRes.json()).toMatchObject({
+                action: { type: 'approve_permission', permissionId: 'p-1', sessionId: 's-1' },
+                requiresConfirm: true,
+            });
+
+            // 4. Multiple pending permissions refuse blind approval
+            const multiRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '确认批准',
+                    context: {
+                        pendingPermissions: [
+                            { id: 'p-1', sessionId: 's-1', toolName: 'Bash' },
+                            { id: 'p-2', sessionId: 's-1', toolName: 'Edit' },
+                        ],
+                    },
+                },
+            });
+            expect(multiRes.statusCode).toBe(200);
+            expect(multiRes.json().action.type).toBe('noop');
+
+            // 5. Fuzzy switch session & dispatch specialist
+            const swRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '切到标签中台那个会话',
+                    context: {
+                        recentSessions: [
+                            { id: 's-label', title: '内容与标签中台发布核验' },
+                            { id: 's-other', title: '前端样式调整' },
+                        ],
+                    },
+                },
+            });
+            expect(swRes.statusCode).toBe(200);
+            expect(swRes.json().action).toMatchObject({ type: 'switch_session', sessionId: 's-label' });
+
+            const spRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '让分析专员小蓝查一下本周数据大盘',
+                    context: {
+                        specialists: [{ id: 'sp-blue', name: '分析专员小蓝', role: '数据分析' }],
+                    },
+                },
+            });
+            expect(spRes.statusCode).toBe(200);
+            expect(spRes.json().action).toMatchObject({
+                type: 'dispatch_specialist',
+                specialistId: 'sp-blue',
+                specialistName: '分析专员小蓝',
+            });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('grounds Director LLM responses strictly (rejecting foreign send_to_session, multi-approval, oversized body, and DNS metadata SSRF)', async () => {
+        let mode: 'valid_switch' | 'foreign_switch' | 'foreign_send' | 'multi_approve' | 'oversized' = 'valid_switch';
+        const mockFetch = (async () => {
+            if (mode === 'oversized') {
+                return new Response('x'.repeat(300 * 1024), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            const action = mode === 'valid_switch'
+                ? { type: 'switch_session', sessionId: 's-real' }
+                : mode === 'foreign_switch'
+                    ? { type: 'switch_session', sessionId: 's-hallucinated-foreign' }
+                    : mode === 'foreign_send'
+                        ? { type: 'send_to_session', sessionId: 's-foreign-target', text: 'do something' }
+                        : { type: 'approve_permission', permissionId: 'p-1', sessionId: 's-cur' };
+            return new Response(JSON.stringify({
+                choices: [{
+                    message: {
+                        content: JSON.stringify({
+                            action,
+                            spokenReply: '已切过去。',
+                            requiresConfirm: false,
+                            confidence: 0.9,
+                        }),
+                    },
+                }],
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }) as typeof fetch;
+
+        const app = buildApp(mockFetch);
+        try {
+            const put = await app.inject({
+                method: 'PUT',
+                url: '/v1/lmc/voice/config',
+                headers: { authorization: `Bearer ${ADMIN_WEB_TOK}` },
+                payload: {
+                    commanderEnabled: true,
+                    directorBaseUrl: 'http://director.voice.test/v1',
+                    directorModel: 'local-director-model',
+                },
+            });
+            expect(put.statusCode).toBe(200);
+            expect(put.json().config.directorConfigured).toBe(true);
+
+            // 1. Grounded real ID passes as director_llm
+            mode = 'valid_switch';
+            const okRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '刚才那个发布的事情帮我过去看一下',
+                    context: {
+                        activeSessionId: 's-cur',
+                        recentSessions: [{ id: 's-real', title: '发布验收' }],
+                    },
+                },
+            });
+            expect(okRes.statusCode).toBe(200);
+            expect(okRes.json()).toMatchObject({
+                source: 'director_llm',
+                action: { type: 'switch_session', sessionId: 's-real' },
+            });
+
+            // 2. Hallucinated switch_session ID falls back safely to fast_path
+            mode = 'foreign_switch';
+            const fallbackRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '刚才那个发布的事情帮我过去看一下',
+                    context: {
+                        activeSessionId: 's-cur',
+                        recentSessions: [{ id: 's-real', title: '发布验收' }],
+                    },
+                },
+            });
+            expect(fallbackRes.statusCode).toBe(200);
+            expect(fallbackRes.json()).toMatchObject({
+                source: 'fast_path',
+                action: { type: 'send_to_session', sessionId: 's-cur' },
+            });
+
+            // 3. Hallucinated send_to_session.sessionId is rejected (never delivers to foreign session)
+            mode = 'foreign_send';
+            const foreignSend = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '把这个改动跑一遍单测',
+                    context: {
+                        activeSessionId: 's-cur',
+                        recentSessions: [{ id: 's-real', title: '发布验收' }],
+                    },
+                },
+            });
+            expect(foreignSend.statusCode).toBe(200);
+            expect(foreignSend.json()).toMatchObject({
+                source: 'fast_path',
+                action: { type: 'send_to_session', sessionId: 's-cur' },
+            });
+
+            // 4. Multiple pending approvals cannot be approved by Director LLM (matches fast-path gate)
+            mode = 'multi_approve';
+            const multiApp = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '帮我把那个命令放一下',
+                    context: {
+                        activeSessionId: 's-cur',
+                        pendingPermissions: [
+                            { id: 'p-1', sessionId: 's-cur', toolName: 'Bash' },
+                            { id: 'p-2', sessionId: 's-cur', toolName: 'Edit' },
+                        ],
+                    },
+                },
+            });
+            expect(multiApp.statusCode).toBe(200);
+            expect(multiApp.json().source).toBe('fast_path');
+            expect(multiApp.json().action.type).toBe('send_to_session');
+
+            // 5. Oversized Director response (>256 KiB) falls back cleanly
+            mode = 'oversized';
+            const overRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/command',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: {
+                    transcript: '检查一下部署进度',
+                    context: { activeSessionId: 's-cur' },
+                },
+            });
+            expect(overRes.statusCode).toBe(200);
+            expect(overRes.json().source).toBe('fast_path');
+        } finally {
+            await app.close();
+        }
+
+        // 6. DNS resolving to cloud metadata IP (169.254.169.254) is blocked before upstream fetch!
+        let fetched = false;
+        const ssrfApp = buildApp(
+            (async () => { fetched = true; return new Response('{}', { status: 200 }); }) as typeof fetch,
+            async () => [{ address: '169.254.169.254', family: 4 }],
+        );
+        try {
+            await ssrfApp.inject({
+                method: 'PUT',
+                url: '/v1/lmc/voice/config',
+                headers: { authorization: `Bearer ${ADMIN_WEB_TOK}` },
+                payload: {
+                    enabled: true,
+                    whisperBaseUrl: 'http://rebind.voice.test/v1',
+                    ttsBaseUrl: 'http://rebind.voice.test/v1',
+                },
+            });
+            const whisperRes = await ssrfApp.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/transcribe',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}`, 'content-type': 'audio/webm' },
+                payload: Buffer.from('audio-bytes'),
+            });
+            expect(whisperRes.statusCode).toBe(403);
+            expect(whisperRes.json().code).toBe('blocked_whisper_url');
+
+            const ttsRes = await ssrfApp.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/tts',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: { text: '你好' },
+            });
+            expect(ttsRes.statusCode).toBe(403);
+            expect(fetched).toBe(false);
+        } finally {
+            await ssrfApp.close();
+        }
+
+        // 7. Real pinned socket transport pins to DNS-validated IP and includes DNS lookup inside shared timeout budget
+        const { createServer } = await import('node:http');
+        const localSrv = createServer((_req, res) => {
+            res.writeHead(200, { 'content-type': 'audio/mpeg' });
+            res.end(Buffer.from('ID3-pinned-ok'));
+        });
+        await new Promise<void>((r) => localSrv.listen(0, '127.0.0.1', r));
+        const addr = localSrv.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        let dnsCalls = 0;
+        const pinnedApp = buildApp(undefined, async () => {
+            dnsCalls += 1;
+            return [{ address: '127.0.0.1', family: 4 }];
+        });
+        try {
+            await pinnedApp.inject({
+                method: 'PUT',
+                url: '/v1/lmc/voice/config',
+                headers: { authorization: `Bearer ${ADMIN_WEB_TOK}` },
+                payload: {
+                    commanderEnabled: true,
+                    ttsBaseUrl: `http://pinned.voice.test:${port}/v1`,
+                    timeoutMs: 3000,
+                },
+            });
+            const ttsOk = await pinnedApp.inject({
+                method: 'POST',
+                url: '/v1/lmc/voice/tts',
+                headers: { authorization: `Bearer ${MEMBER_WEB_TOK}` },
+                payload: { text: '已切换会话' },
+            });
+            expect(ttsOk.statusCode).toBe(200);
+            expect(ttsOk.rawPayload.toString('utf8')).toBe('ID3-pinned-ok');
+            expect(dnsCalls).toBe(1);
+        } finally {
+            await pinnedApp.close();
+            await new Promise<void>((r) => localSrv.close(() => r()));
+        }
+    });
 });

@@ -38,8 +38,12 @@ export type VoiceErrorKey = (typeof ERROR_KEYS)[VoiceFailure];
 const CONFIG_STALE_MS = 60_000;
 let cached: { token: string; at: number; config: Promise<VoicePublicConfig | null> } | null = null;
 
-/** Call after an admin saves, so open composers pick the change up. */
+/** Call after an admin saves, so open composers and voice commander pick the change up. */
 const configListeners = new Set<() => void>();
+export function subscribeVoiceConfigInvalidation(listener: () => void): () => void {
+    configListeners.add(listener);
+    return () => { configListeners.delete(listener); };
+}
 export function invalidateVoiceConfig(): void {
     cached = null;
     for (const listener of configListeners) listener();
