@@ -476,6 +476,13 @@ export const MetadataSchema = z.object({
         tabCount: z.number(),
         updatedAt: z.number(),
     }).passthrough().optional(),
+    /** Digital Specialist execution metadata written by the runner; keeps background specialist runs out of personal daily sidebars. */
+    specialist: z.object({
+        specialistId: z.string().optional(),
+        runId: z.string().optional(),
+        permissionMode: z.enum(['default', 'read-only']).optional(),
+        allowedMarketplaceItemIds: z.array(z.string()).optional(),
+    }).passthrough().optional().catch(undefined),
     transferredFromAccountId: z.string().optional(),
     /** Canonical owner-authored custom session name, synced to admins & collaborators viewing shared sessions. */
     customName: z.string().max(200).nullable().optional(),

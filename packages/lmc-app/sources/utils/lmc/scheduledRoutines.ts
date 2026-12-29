@@ -1,6 +1,7 @@
 import type { ScheduledRoutine } from '@/sync/settings';
 import type { Session } from '@/sync/storageTypes';
 import type { Message } from '@/sync/typesMessage';
+import { isHiddenSpecialistSession } from './specialistSessionVisibility';
 
 function resolveSessionTitle(session: Session): string {
     const custom = session.customName?.trim();
@@ -440,7 +441,7 @@ export function detectSessionSchedules(
 ): DetectedSessionSchedule[] {
     const detected: DetectedSessionSchedule[] = [];
     for (const [sessionId, session] of Object.entries(sessions)) {
-        if (session.shared || excludedSessionIds?.has(sessionId)) continue;
+        if (session.shared || excludedSessionIds?.has(sessionId) || isHiddenSpecialistSession(session)) continue;
         const msgs = sessionMessages[sessionId]?.messages ?? [];
         const sessionTitle = resolveSessionTitle(session);
         for (const msg of msgs) {

@@ -14,6 +14,7 @@ import type {
 } from 'lmc-wire';
 import type { CreateMissionDraftBody, MissionBudgetPatch } from '@/sync/apiMissions';
 import type { UiTone } from '@/components/ui/tokens';
+import { isHiddenSpecialistSession } from '@/utils/lmc/specialistSessionVisibility';
 
 export const MISSION_STATUS_KEYS = {
     draft: 'lmc.missions.statusDraft',
@@ -350,6 +351,7 @@ export interface HubSessionLike {
         isSideChat?: boolean;
         orchestration?: { role?: string } | null;
         dingtalkBot?: { mode?: string } | null;
+        specialist?: { specialistId?: string; runId?: string } | null;
     } | null;
 }
 
@@ -361,13 +363,13 @@ export interface HubSessionChoice<S extends HubSessionLike> {
 }
 
 /**
- * Sessions a mission may mount on: no worker children, side chats or group-bot chats.
+ * Sessions a mission may mount on: no worker children, side chats, group-bot chats, or background specialist runs.
  * Active ones come first, then the most recently updated; busy ones stay listed but marked.
  */
 export function selectEligibleHubSessions<S extends HubSessionLike>(sessions: readonly S[], missions: readonly Pick<AutopilotMission, 'sessionId' | 'status'>[]): HubSessionChoice<S>[] {
     const busy = new Set(missions.filter((mission) => mission.sessionId && !isTerminalMission(mission)).map((mission) => mission.sessionId));
     return sessions
-        .filter((session) => session.metadata?.orchestration?.role !== 'worker' && !session.metadata?.isSideChat && session.metadata?.dingtalkBot?.mode !== 'group')
+        .filter((session) => session.metadata?.orchestration?.role !== 'worker' && !session.metadata?.isSideChat && session.metadata?.dingtalkBot?.mode !== 'group' && !isHiddenSpecialistSession(session))
         .map((session) => ({ session, engine: missionEngineFromFlavor(session.metadata?.flavor), busy: busy.has(session.id) }))
         .sort((a, b) => Number(Boolean(b.session.active)) - Number(Boolean(a.session.active)) || (b.session.updatedAt ?? 0) - (a.session.updatedAt ?? 0));
 }

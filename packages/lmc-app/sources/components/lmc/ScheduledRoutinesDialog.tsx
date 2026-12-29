@@ -23,6 +23,7 @@ import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { useLiaisonPendingCount } from '@/sync/apiLiaison';
 import { useSpecialistsPendingCount } from '@/sync/apiSpecialists';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
+import { isHiddenSpecialistSession } from '@/utils/lmc/specialistSessionVisibility';
 import type { ScheduledRoutine } from '@/sync/settings';
 import { getSessionName } from '@/utils/sessionUtils';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
@@ -122,7 +123,7 @@ export const ScheduledRoutinesDialog = React.memo(function ScheduledRoutinesDial
 
     const eligibleSessions = React.useMemo(() => (
         allSessions
-            .filter((s) => !s.shared && !lockedSet.has(s.id))
+            .filter((s) => !s.shared && !lockedSet.has(s.id) && !isHiddenSpecialistSession(s))
             .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
             .slice(0, 30)
     ), [allSessions, lockedSet]);

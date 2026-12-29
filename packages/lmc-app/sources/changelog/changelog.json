@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.208 — 重塑无缝语音指挥毛玻璃悬浮 HUD、输入框上方自动避让居中定位与交互体验修复",
+  "latestTitle": "Yulor 2.10.209 — 默认从个人日常侧边栏隐藏数字员工后台执行会话（统一归口至自动化中心执行台账）",
   "entries": [
+    {
+      "title": "Yulor 2.10.209 — 默认从个人日常侧边栏隐藏数字员工后台执行会话（统一归口至自动化中心执行台账）",
+      "summary": "2026-12-29 · 网页端工作区降噪优化（零服务端与 Agent CLI 改动、零数据库迁移）：为携带 `metadata.specialist` 标记的数字员工后台执行会话（含定时巡检与同事派单）新增统一可见性规则，默认从个人日常会话侧边栏、收起态缩略图轨、最近会话、新建页最近工作区、快捷搜索、自主任务挂载会话、个人工作复盘、语音切换列表、定时任务绑定与检测列表、同事联络拦截及个人未读/完工浏览器通知中隐藏，不再打扰宿主机管理员的日常对话列表；用户仍可通过「自动化中心 → 数字员工执行台账」随时点开对应会话查看实时日志或接管，同时保持宿主机并发计数不受影响。",
+      "markdown": "- **数字员工后台执行会话统一降噪归口（`lmc-app/sources/{sync/{storageTypes.ts,storage.ts},utils/{lmc/{specialistSessionVisibility.{ts,test.ts},deviceEngineGroups.ts,accountSessionGroups.ts,stageManagerSessions.ts,recentTargets.ts,liaisonMessage.ts,briefingsViewModel.ts,reflectRecap.ts,scheduledRoutines.ts},sessionCompletionNotifications.ts},components/lmc/{DeviceEngineSessionList.tsx,ScheduledRoutinesDialog.tsx,missionsViewModel.ts,ReflectDialog.tsx,voice/useVoiceCommander.ts},app/(app)/session/recent.tsx}`）**：\n  - 在 `MetadataSchema` 显式声明 `specialist`（兼容仅含单字段的局部标记）并抽取纯函数 `isHiddenSpecialistSession`，统一过滤个人日常侧边栏、归档列表、收起态 Stage 缩略图轨、命令面板、移动端列表、最近会话与最近工作区快捷入口、自主任务挂载会话、个人复盘收录与发送目标、定时任务绑定下拉与自动检测列表、语音指挥切换上下文、决策台返回工作区兜底目标、同事联络候选会话以及个人未读圆点与浏览器完工通知。\n  - 保留底层会话存储映射（`useSession` / `useAllSessions`），确保从「自动化中心 → 数字员工执行台账」直接打开 `/session/:id` 查看或接管执行过程，以及设备并发统计与用量面板均保持完全正常。\n- **验证范围**：覆盖 `lmc-app` `tsc --noEmit`、`specialistSessionVisibility.test.ts` 及关联会话列表/Stage/任务/复盘/通知/语音/决策台回归单测、独立跨模型 Codex Code Review 与纯 MIT 隐私扫描。"
+    },
     {
       "title": "Yulor 2.10.208 — 重塑无缝语音指挥毛玻璃悬浮 HUD、输入框上方自动避让居中定位与交互体验修复",
       "summary": "2026-12-29 · 网页端无缝语音指挥视觉与微交互全面升级（零服务端与 Agent CLI 改动、零数据库迁移）：（1）彻底去除旧版整块粉红警告底色与暗红大按钮，重塑为浅/深双主题通透磨砂玻璃悬浮 HUD（1px 细描边 + 柔和高层次投影），将状态语义收敛至左侧圆形声波指示徽章（指令珊瑚微光、听写品牌蓝、确认柔和琥珀），配合墨色「发送 / 填入」主按钮与清晰的主副双行不截断文案；（2）新增会话输入框实测定位引擎，在会话页自动居中悬浮于输入框正上方 14px 并随输入框增高与窗口缩放实时避让，彻底告别压住聚焦蓝框；（3）升级「指令 / 听写」分段胶囊切换、播报态新增真实可点「轻触插话」按钮、统一确认卡与非会话页悬浮球质感，并修复结果/报错态点关闭按钮不消失及新一轮录音残留上一轮识别文字两处问题。",

@@ -9,6 +9,7 @@
 import type { LiaisonAnswerSource, LiaisonRequest, LiaisonRequestKind, LiaisonRequestStatus, LiaisonRouting } from '@/sync/apiLiaison';
 import type { ToolCall, UserTextMessage } from '@/sync/typesMessage';
 import { shortToolBaseName, unwrapMcpToolCall } from './orchestrationTools';
+import { isHiddenSpecialistSession } from './specialistSessionVisibility';
 
 const LIAISON_MCP_SERVERS = new Set(['lmc', 'happy', 'yulor']);
 
@@ -65,6 +66,7 @@ export type EligibleLiaisonSession = {
         peerCollaborationLocked?: boolean;
         isSideChat?: boolean;
         orchestration?: { role?: string } | null;
+        specialist?: { specialistId?: string; runId?: string } | null;
     } | null;
 };
 
@@ -295,7 +297,8 @@ export function isEligibleLiaisonSession(
     return meta.peerCollaborationIsolated !== true
         && meta.peerCollaborationLocked !== true
         && meta.isSideChat !== true
-        && meta.orchestration?.role !== 'worker';
+        && meta.orchestration?.role !== 'worker'
+        && !isHiddenSpecialistSession(session);
 }
 
 /**

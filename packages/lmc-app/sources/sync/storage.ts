@@ -3,6 +3,7 @@ import type { SharedMachinesClusterSummary } from './apiAccounts';
 import { normalizePermissionModeForEngine } from 'lmc-wire';
 import { isSessionArchived } from './sessionArchive';
 import { isHiddenPrewarmedQuickAskSession } from '@/utils/lmc/quickAskVisibility';
+import { isHiddenSpecialistSession } from '@/utils/lmc/specialistSessionVisibility';
 import { resolveWorkerPermissionMode } from './workerPermission';
 import { create } from "zustand";
 import { log } from '@/log';
@@ -420,9 +421,9 @@ function buildSessionListViewData(
     const archivedSessions: Session[] = [];
 
     Object.values(sessions).forEach(session => {
-        // Side chats, bound worker sessions, and unused pre-warmed Quick Ask sessions
-        // stay hidden from top-level lists and pickers.
-        if (session.metadata?.isSideChat || session.metadata?.orchestration?.role === 'worker' || isHiddenPrewarmedQuickAskSession(session)) {
+        // Side chats, bound worker sessions, background digital specialist runs, and unused
+        // pre-warmed Quick Ask sessions stay hidden from top-level lists and pickers.
+        if (session.metadata?.isSideChat || session.metadata?.orchestration?.role === 'worker' || isHiddenPrewarmedQuickAskSession(session) || isHiddenSpecialistSession(session)) {
             return;
         }
         // The archive is a flat chronological tail, not part of any project.
@@ -708,8 +709,8 @@ export const storage = create<StorageState>()((set, get) => {
 
             // Process all sessions from merged set
             Object.values(mergedSessions).forEach(session => {
-                // Side chats are hidden children — never in any session list.
-                if (session.metadata?.isSideChat) {
+                // Side chats and background digital specialist runs never appear in top-level lists.
+                if (session.metadata?.isSideChat || isHiddenSpecialistSession(session)) {
                     return;
                 }
                 if (activeSet.has(session.id)) {
@@ -815,6 +816,9 @@ export const storage = create<StorageState>()((set, get) => {
                     || (oldSession.agentState?.requests && Object.keys(oldSession.agentState.requests).length > 0);
                 const newSession = mergedSessions[session.id];
                 if (!newSession || !wasActive) return;
+                if (newSession.metadata?.isSideChat || newSession.metadata?.orchestration?.role === 'worker' || isHiddenSpecialistSession(newSession)) {
+                    return;
+                }
                 const isNowIdle = newSession.thinking !== true
                     && newSession.presence === 'online'
                     && (!newSession.agentState?.requests || Object.keys(newSession.agentState.requests).length === 0);

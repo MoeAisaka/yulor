@@ -8,6 +8,7 @@ import type {
 import { isSessionArchived } from '@/sync/sessionArchive';
 import type { Session } from '@/sync/storageTypes';
 import { isSessionLocked } from './lockedChats';
+import { isHiddenSpecialistSession } from './specialistSessionVisibility';
 
 export const BRIEFING_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 export const BRIEFING_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
@@ -52,7 +53,7 @@ export function resolveLoungeExit({ history, sessions, lockedSessionIds, lockedU
         return { kind: 'back', count: here - at };
     }
     const latest = open
-        .filter((session) => session.active && session.metadata?.orchestration?.role !== 'worker')
+        .filter((session) => session.active && session.metadata?.orchestration?.role !== 'worker' && !isHiddenSpecialistSession(session))
         .reduce<Session | null>((best, session) => (!best || session.updatedAt > best.updatedAt ? session : best), null);
     return latest ? { kind: 'session', sessionId: latest.id } : { kind: 'new' };
 }

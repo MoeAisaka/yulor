@@ -4,6 +4,7 @@ import { resolveSessionState } from '@/sync/sessionState';
 import { getSessionActivityAt } from '@/utils/sessionActivity';
 import { isSessionLocked } from './lockedChats';
 import { isHiddenPrewarmedQuickAskSession } from './quickAskVisibility';
+import { isHiddenSpecialistSession } from './specialistSessionVisibility';
 import { resolveLmcSessionTone, type LmcSessionTone } from './sessionStatusLine';
 
 /** The most windows the stage shows; the rest stay in the full session list. */
@@ -59,7 +60,8 @@ export function isStageManagerEligible(
         && !isSessionLocked(session.id, lockedSessionIds)
         && session.metadata?.orchestration?.role !== 'worker'
         && session.metadata?.isSideChat !== true
-        && !isHiddenPrewarmedQuickAskSession(session);
+        && !isHiddenPrewarmedQuickAskSession(session)
+        && !isHiddenSpecialistSession(session);
 }
 
 function toneOf(session: Session, unread: boolean, hubWorking: boolean): LmcSessionTone {

@@ -1,6 +1,7 @@
 import type { Machine, Session } from '@/sync/storageTypes';
 import { stripInlineComposerPrediction } from 'lmc-wire';
 import type { Message } from '@/sync/typesMessage';
+import { isHiddenSpecialistSession } from './specialistSessionVisibility';
 
 function resolveSessionTitle(session: Session): string {
     const custom = session.customName?.trim();
@@ -109,7 +110,7 @@ export function buildReflectRecap(options: {
     const entries: ReflectSessionEntry[] = [];
 
     const candidates = options.sessions
-        .filter((s) => !options.excludedSessionIds?.has(s.id))
+        .filter((s) => !options.excludedSessionIds?.has(s.id) && !isHiddenSpecialistSession(s))
         .filter((s) => (s.updatedAt ?? s.createdAt ?? 0) >= cutoff)
         .sort((a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0));
 

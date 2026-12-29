@@ -3,6 +3,7 @@ import * as Notifications from 'expo-notifications';
 import type { Session } from '@/sync/storageTypes';
 import { getSessionName } from '@/utils/sessionUtils';
 import { playCompletionChime } from '@/utils/lmc/completionChime';
+import { isHiddenSpecialistSession } from '@/utils/lmc/specialistSessionVisibility';
 import { t } from '@/text';
 
 export type WebNotificationPermission = 'granted' | 'denied' | 'default' | 'unsupported';
@@ -127,6 +128,7 @@ export function collectCompletedSessionsForNotification(
         if (!oldSession || !newSession) continue;
 
         if (newSession.metadata?.isSideChat) continue;
+        if (isHiddenSpecialistSession(newSession)) continue;
         const team = newSession.metadata?.team;
         if (typeof team === 'object' && team !== null && 'role' in team && team.role === 'worker') continue;
         if (newSession.shared && currentViewingSessionId !== sessionId) continue;

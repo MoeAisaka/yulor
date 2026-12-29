@@ -34,6 +34,7 @@ import { startSpeechDictation, type VoiceFailure } from '../voiceRecorder';
 import { startVadVoiceRecording } from './voiceVad';
 import { speakShortConfirmation, type SpeechHandle } from './voiceSpeech';
 import { useVoiceCommanderBridge } from './voiceCommanderBridge';
+import { isHiddenSpecialistSession } from '@/utils/lmc/specialistSessionVisibility';
 
 export type VoiceCommanderPhase =
     | 'idle'
@@ -117,7 +118,7 @@ export function buildVoiceCommandContext(pathname: string, specialistsRoster: Re
     }
 
     const recentSessions = Object.values(sessionsMap)
-        .filter((s: any) => s && typeof s.id === 'string' && s.id !== activeSessionId)
+        .filter((s: any) => s && typeof s.id === 'string' && s.id !== activeSessionId && !isHiddenSpecialistSession(s))
         .sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
         .slice(0, 18)
         .map((s: any) => ({

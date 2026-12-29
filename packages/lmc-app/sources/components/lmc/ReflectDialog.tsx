@@ -11,6 +11,7 @@ import { t } from '@/text';
 import { storage, useAllMachines, useAllSessions, useSetting } from '@/sync/storage';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { buildReflectRecap, type ReflectRangeDays } from '@/utils/lmc/reflectRecap';
+import { isHiddenSpecialistSession } from '@/utils/lmc/specialistSessionVisibility';
 import { UtilityDialog } from './UtilityDialog';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { uiDialog, uiStableGutter } from '@/components/ui/tokens';
@@ -51,7 +52,10 @@ export const ReflectDialog = React.memo(function ReflectDialog({
     }, [recap.markdown]);
 
     const handleRefineInChat = React.useCallback(() => {
-        const targetId = currentSessionId && !lockedSessionIds.includes(currentSessionId)
+        const currentSession = currentSessionId ? storage.getState().sessions[currentSessionId] : null;
+        const targetId = currentSessionId
+            && !lockedSessionIds.includes(currentSessionId)
+            && !isHiddenSpecialistSession(currentSession)
             ? currentSessionId
             : recap.entries[0]?.sessionId;
         if (!targetId) return;

@@ -15,6 +15,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { t } from '@/text';
 import { MobileGlassSurface } from '@/components/MobileGlass';
 import { isHiddenPrewarmedQuickAskSession } from '@/utils/lmc/quickAskVisibility';
+import { isHiddenSpecialistSession } from '@/utils/lmc/specialistSessionVisibility';
 
 interface SessionHistoryItem {
     type: 'session' | 'date-header';
@@ -177,7 +178,7 @@ export default function SessionHistory() {
     const navigateToSession = useNavigateToSession();
     
     const groupedItems = React.useMemo(() => {
-        return groupSessionsByDate(allSessions.filter((s) => !isHiddenPrewarmedQuickAskSession(s)));
+        return groupSessionsByDate(allSessions.filter((s) => !isHiddenPrewarmedQuickAskSession(s) && !isHiddenSpecialistSession(s)));
     }, [allSessions]);
     
     const renderItem = React.useCallback(({ item, index }: { item: SessionHistoryItem, index: number }) => {

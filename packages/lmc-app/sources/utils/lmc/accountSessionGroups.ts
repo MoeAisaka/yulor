@@ -3,6 +3,7 @@ import { compareSessionCreation, compareStableIds } from '@/sync/sessionOrder';
 import { collectArchivedSessions, isArchivedForList, sessionNeedsReply } from './deviceEngineGroups';
 import { splitHubGroups, type LmcHubGroup } from './hubGroups';
 import { isHiddenPrewarmedQuickAskSession } from './quickAskVisibility';
+import { isHiddenSpecialistSession } from './specialistSessionVisibility';
 
 export interface SessionShareGrant {
     accountId: string;
@@ -167,7 +168,9 @@ function countGroupSessions(hubs: LmcHubGroup[], sessions: Session[]): { totalCo
 export function partitionSessionsByAccount(
     input: PartitionSessionsByAccountInput,
 ): PartitionSessionsByAccountResult {
-    const visibleSessions = input.sessions.filter((session) => !isHiddenPrewarmedQuickAskSession(session));
+    const visibleSessions = input.sessions.filter(
+        (session) => !isHiddenPrewarmedQuickAskSession(session) && !isHiddenSpecialistSession(session),
+    );
     const isArchived = input.isArchived ?? isArchivedForList;
     const compareSessions = input.compareSessions ?? compareSessionCreation;
     const shareLabelBySessionId: Record<string, SessionShareLabel> = {};
