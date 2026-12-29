@@ -381,8 +381,6 @@ export function DevicesUpgradePane({ onNavigate }: { onNavigate?: () => void }) 
                 )}
                 {tier}
                 {connectivity}
-                {/* Renders nothing unless this browser has a voice option of its own. */}
-                <VoiceAdminCard />
             </View>
         );
     }

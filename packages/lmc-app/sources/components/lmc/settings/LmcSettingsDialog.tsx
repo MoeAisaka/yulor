@@ -241,6 +241,7 @@ export function LmcSettingsView({
             t('settingsLanguage.currentLanguage'),
             t('settingsFeatures.commandPalette'),
             t('settingsAppearance.input'), t('settingsAppearance.alwaysShowContextSize'), t('settingsFeatures.enterToSend'),
+            t('lmc.voice.title'), t('lmc.voice.browserToggle'), '语音', '语音输入', '语音指挥', 'voice',
             t('settingsAppearance.display'), t('settingsAppearance.groupSessionsByEngine'), t('settingsAppearance.compactToolCalls'),
             t('settingsFeatures.fileDiffsSidebar'), t('settingsFeatures.groupToolCalls'), t('settingsAppearance.showLineNumbersInToolViews'),
             t('lmc.interactive.settingTitle'), t('lmc.interactive.settingSubtitle'),

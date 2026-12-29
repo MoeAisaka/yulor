@@ -5,8 +5,9 @@ import { SettingsRowIcon } from '@/components/lmc/settings/settingsPrimitives';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Switch } from '@/components/Switch';
-import { useSettingMutable } from '@/sync/storage';
+import { useLocalSettingMutable, useSettingMutable } from '@/sync/storage';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { browserSpeechRecognition } from '@/components/lmc/useVoiceDictation';
 import { useUpdates } from '@/hooks/useUpdates';
 import { SettingsMenuHost, SettingsSelect, type SelectOption } from '@/components/lmc/SettingsSelect';
 import { getV280CopyA } from '@/utils/lmc/v280CopyA';
@@ -28,6 +29,8 @@ export default function GeneralSettingsScreen() {
     const [groupSessionsByEngine, setGroupSessionsByEngine] = useSettingMutable('sessionListGroupByEngine');
     const [agentInputEnterToSend, setAgentInputEnterToSend] = useSettingMutable('agentInputEnterToSend');
     const [composerInputPrediction, setComposerInputPrediction] = useSettingMutable('composerInputPrediction');
+    const [browserSpeech, setBrowserSpeech] = useLocalSettingMutable('voiceBrowserSpeechEnabled');
+    const browserSpeechAvailable = Platform.OS === 'web' && browserSpeechRecognition() !== null;
     const { composerPredictionLlm } = useCurrentLmcAccount();
     const [fileDiffsSidebar, setFileDiffsSidebar] = useSettingMutable('fileDiffsSidebar');
     const [groupToolCalls, setGroupToolCalls] = useSettingMutable('groupToolCalls');
@@ -137,9 +140,24 @@ export default function GeneralSettingsScreen() {
                                     />
                                 }
                                 showChevron={false}
-                                showDivider={false}
+                                showDivider={browserSpeechAvailable}
                             />
-
+                            {browserSpeechAvailable && (
+                                <Item
+                                    title={t('lmc.voice.browserToggle')}
+                                    subtitle={t('lmc.voice.browserPrivacy')}
+                                    icon={<SettingsRowIcon name="mic-outline" />}
+                                    rightElement={
+                                        <Switch
+                                            testID="settings-voice-browser-speech"
+                                            value={browserSpeech}
+                                            onValueChange={setBrowserSpeech}
+                                        />
+                                    }
+                                    showChevron={false}
+                                    showDivider={false}
+                                />
+                            )}
                         </>
                     )}
                 </ItemGroup>

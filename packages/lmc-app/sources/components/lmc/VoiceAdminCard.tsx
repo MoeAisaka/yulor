@@ -1,7 +1,6 @@
 /**
- * Voice input settings. Full admins (the server returns `adminConfig` only to
- * them) configure the Whisper endpoint; anyone on a desktop browser can opt in to
- * the browser's own speech service. Renders nothing when neither applies.
+ * Admin server-side voice settings (Whisper, Director LLM & TTS).
+ * Personal desktop browser speech opt-in lives under Settings → General & Chat → Input.
  */
 import * as React from 'react';
 import { Platform, View } from 'react-native';
@@ -12,10 +11,9 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { uiFont, uiTones } from '@/components/ui/tokens';
 import { getVoiceConfig, updateVoiceConfig, type VoiceConfigPatch } from '@/sync/apiVoiceProxy';
-import { useLocalSettingMutable } from '@/sync/storage';
 import { isChineseLanguage, t } from '@/text';
 import { MissionButton, MissionCheckbox, MissionField } from './missionUi';
-import { browserSpeechRecognition, invalidateVoiceConfig, useVoiceDictation } from './useVoiceDictation';
+import { invalidateVoiceConfig, useVoiceDictation } from './useVoiceDictation';
 import { VoiceDictationStatus, VoiceInputButton } from './VoiceInputButton';
 
 interface Form {
@@ -77,8 +75,6 @@ export function VoiceAdminCard() {
     const [form, setForm] = React.useState<Form | null>(null);
     const [saving, setSaving] = React.useState(false);
     const [status, setStatus] = React.useState<{ ok: boolean; text: string } | null>(null);
-    const [browserSpeech, setBrowserSpeech] = useLocalSettingMutable('voiceBrowserSpeechEnabled');
-    const browserAvailable = browserSpeechRecognition() !== null;
 
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
@@ -91,7 +87,7 @@ export function VoiceAdminCard() {
         return () => { alive = false; };
     }, []);
 
-    if (Platform.OS !== 'web' || (!admin && !browserAvailable)) return null;
+    if (Platform.OS !== 'web' || !admin || !form) return null;
 
     const update = (patch: Partial<Form>) => {
         setStatus(null);
@@ -148,106 +144,103 @@ export function VoiceAdminCard() {
     return (
         <ItemGroup title={t('lmc.voice.title')}>
             <View testID="voice-admin-card" style={{ padding: 12, gap: 10 }}>
-                {admin && form ? (
-                    <>
-                        <Text style={note}>{t('lmc.voice.serverDescription')}</Text>
-                        <MissionCheckbox testID="voice-enabled" checked={form.enabled} label={t('lmc.voice.enable')} onToggle={() => update({ enabled: !form.enabled })} />
-                        <MissionField testID="voice-base-url" label={t('lmc.voice.baseUrl')} value={form.whisperBaseUrl} maxLength={512} autoCapitalize="none" autoCorrect={false} placeholder="http://whisper.example.internal:8000/v1" onChangeText={(whisperBaseUrl) => update({ whisperBaseUrl })} />
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                            <View style={{ flexGrow: 2, flexBasis: 150, minWidth: 0 }}>
-                                <MissionField label={t('lmc.voice.model')} value={form.model} maxLength={128} autoCapitalize="none" autoCorrect={false} onChangeText={(model) => update({ model })} />
-                            </View>
-                            <View style={{ flexGrow: 1, flexBasis: 90, minWidth: 0 }}>
-                                <MissionField label={t('lmc.voice.language')} value={form.language} maxLength={32} autoCapitalize="none" autoCorrect={false} placeholder="auto" onChangeText={(language) => update({ language })} />
-                            </View>
-                            <View style={{ flexGrow: 1, flexBasis: 90, minWidth: 0 }}>
-                                <MissionField label={t('lmc.voice.timeout')} value={form.timeoutSeconds} keyboardType="number-pad" onChangeText={(value) => update({ timeoutSeconds: value.replace(/[^\d]/g, '') })} />
-                            </View>
-                        </View>
+                <Text style={note}>{t('lmc.voice.serverDescription')}</Text>
+                <MissionCheckbox testID="voice-enabled" checked={form.enabled} label={t('lmc.voice.enable')} onToggle={() => update({ enabled: !form.enabled })} />
+                <MissionField testID="voice-base-url" label={t('lmc.voice.baseUrl')} value={form.whisperBaseUrl} maxLength={512} autoCapitalize="none" autoCorrect={false} placeholder="http://whisper.example.internal:8000/v1" onChangeText={(whisperBaseUrl) => update({ whisperBaseUrl })} />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <View style={{ flexGrow: 2, flexBasis: 150, minWidth: 0 }}>
+                        <MissionField label={t('lmc.voice.model')} value={form.model} maxLength={128} autoCapitalize="none" autoCorrect={false} onChangeText={(model) => update({ model })} />
+                    </View>
+                    <View style={{ flexGrow: 1, flexBasis: 90, minWidth: 0 }}>
+                        <MissionField label={t('lmc.voice.language')} value={form.language} maxLength={32} autoCapitalize="none" autoCorrect={false} placeholder="auto" onChangeText={(language) => update({ language })} />
+                    </View>
+                    <View style={{ flexGrow: 1, flexBasis: 90, minWidth: 0 }}>
+                        <MissionField label={t('lmc.voice.timeout')} value={form.timeoutSeconds} keyboardType="number-pad" onChangeText={(value) => update({ timeoutSeconds: value.replace(/[^\d]/g, '') })} />
+                    </View>
+                </View>
+                <MissionField
+                    testID="voice-api-key"
+                    label={t('lmc.voice.apiKey')}
+                    hint={admin.hasApiKey ? t('lmc.voice.apiKeyStored') : t('lmc.voice.apiKeyNone')}
+                    value={form.apiKey}
+                    maxLength={512}
+                    secureTextEntry
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    onChangeText={(apiKey) => update({ apiKey })}
+                />
+                <MissionCheckbox
+                    testID="voice-commander-enabled"
+                    checked={form.commanderEnabled}
+                    label={zh ? '启用无缝语音指挥（VAD 自动停顿提交、打断改向、语音播报反馈）' : 'Enable Seamless Voice Commander (VAD auto-commit, barge-in steer, spoken confirmation)'}
+                    onToggle={() => update({ commanderEnabled: !form.commanderEnabled })}
+                />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <View style={{ flexGrow: 2, flexBasis: 190, minWidth: 0 }}>
                         <MissionField
-                            testID="voice-api-key"
-                            label={t('lmc.voice.apiKey')}
-                            hint={admin.hasApiKey ? t('lmc.voice.apiKeyStored') : t('lmc.voice.apiKeyNone')}
-                            value={form.apiKey}
+                            testID="voice-director-url"
+                            label={zh ? '意图路由模型地址（可选，如本地 OpenAI 兼容端点）' : 'Intent Director Endpoint (optional OpenAI-compatible URL)'}
+                            value={form.directorBaseUrl}
                             maxLength={512}
-                            secureTextEntry
-                            autoComplete="off"
                             autoCapitalize="none"
                             autoCorrect={false}
-                            onChangeText={(apiKey) => update({ apiKey })}
+                            placeholder="http://llm.example.internal:8000/v1"
+                            onChangeText={(directorBaseUrl) => update({ directorBaseUrl })}
                         />
-                        <MissionCheckbox
-                            testID="voice-commander-enabled"
-                            checked={form.commanderEnabled}
-                            label={zh ? '启用无缝语音指挥（VAD 自动停顿提交、打断改向、语音播报反馈）' : 'Enable Seamless Voice Commander (VAD auto-commit, barge-in steer, spoken confirmation)'}
-                            onToggle={() => update({ commanderEnabled: !form.commanderEnabled })}
-                        />
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                            <View style={{ flexGrow: 2, flexBasis: 190, minWidth: 0 }}>
-                                <MissionField
-                                    testID="voice-director-url"
-                                    label={zh ? '意图路由模型地址（可选，如本地 OpenAI 兼容端点）' : 'Intent Director Endpoint (optional OpenAI-compatible URL)'}
-                                    value={form.directorBaseUrl}
-                                    maxLength={512}
-                                    autoCapitalize="none"
-                                    autoCorrect={false}
-                                    placeholder="http://llm.example.internal:8000/v1"
-                                    onChangeText={(directorBaseUrl) => update({ directorBaseUrl })}
-                                />
-                            </View>
-                            <View style={{ flexGrow: 1, flexBasis: 120, minWidth: 0 }}>
-                                <MissionField
-                                    testID="voice-director-model"
-                                    label={zh ? '路由模型名（可选）' : 'Director Model (optional)'}
-                                    value={form.directorModel}
-                                    maxLength={128}
-                                    autoCapitalize="none"
-                                    autoCorrect={false}
-                                    placeholder="local-director-model"
-                                    onChangeText={(directorModel) => update({ directorModel })}
-                                />
-                            </View>
-                        </View>
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                            <View style={{ flexGrow: 2, flexBasis: 190, minWidth: 0 }}>
-                                <MissionField
-                                    testID="voice-tts-url"
-                                    label={zh ? '服务端 TTS 地址（可选，留空自动使用浏览器本地播报）' : 'Server TTS Endpoint (optional; falls back to browser speech)'}
-                                    value={form.ttsBaseUrl}
-                                    maxLength={512}
-                                    autoCapitalize="none"
-                                    autoCorrect={false}
-                                    placeholder="http://tts.example.internal:8000/v1"
-                                    onChangeText={(ttsBaseUrl) => update({ ttsBaseUrl })}
-                                />
-                            </View>
-                            <View style={{ flexGrow: 1, flexBasis: 90, minWidth: 0 }}>
-                                <MissionField
-                                    testID="voice-tts-voice"
-                                    label={zh ? '播报音色' : 'TTS Voice'}
-                                    value={form.ttsVoice}
-                                    maxLength={64}
-                                    autoCapitalize="none"
-                                    autoCorrect={false}
-                                    placeholder="alloy"
-                                    onChangeText={(ttsVoice) => update({ ttsVoice })}
-                                />
-                            </View>
-                        </View>
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
-                            {admin.hasApiKey ? (
-                                <MissionButton testID="voice-clear-key" kind="danger" label={t('lmc.voice.clearKey')} disabled={saving} onPress={() => void save({ apiKey: null })} />
-                            ) : null}
-                            <MissionButton testID="voice-save" kind="primary" label={t('common.save')} busy={saving} onPress={submit} />
-                        </View>
-                        {status ? <Text style={{ ...note, color: uiTones(theme)[status.ok ? 'success' : 'danger'].fg }}>{status.text}</Text> : null}
-                    </>
-                ) : null}
-                {browserAvailable ? (
-                    <View style={{ gap: 4 }}>
-                        <MissionCheckbox testID="voice-browser-speech" checked={browserSpeech} label={t('lmc.voice.browserToggle')} onToggle={() => setBrowserSpeech(!browserSpeech)} />
-                        <Text style={note}>{t('lmc.voice.browserPrivacy')}</Text>
                     </View>
+                    <View style={{ flexGrow: 1, flexBasis: 120, minWidth: 0 }}>
+                        <MissionField
+                            testID="voice-director-model"
+                            label={zh ? '路由模型名（可选）' : 'Director Model (optional)'}
+                            value={form.directorModel}
+                            maxLength={128}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            placeholder="local-director-model"
+                            onChangeText={(directorModel) => update({ directorModel })}
+                        />
+                    </View>
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <View style={{ flexGrow: 2, flexBasis: 190, minWidth: 0 }}>
+                        <MissionField
+                            testID="voice-tts-url"
+                            label={zh ? '服务端 TTS 地址（可选，留空自动使用浏览器本地播报）' : 'Server TTS Endpoint (optional; falls back to browser speech)'}
+                            value={form.ttsBaseUrl}
+                            maxLength={512}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            placeholder="http://tts.example.internal:8000/v1"
+                            onChangeText={(ttsBaseUrl) => update({ ttsBaseUrl })}
+                        />
+                    </View>
+                    <View style={{ flexGrow: 1, flexBasis: 90, minWidth: 0 }}>
+                        <MissionField
+                            testID="voice-tts-voice"
+                            label={zh ? '播报音色' : 'TTS Voice'}
+                            value={form.ttsVoice}
+                            maxLength={64}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            placeholder="alloy"
+                            onChangeText={(ttsVoice) => update({ ttsVoice })}
+                        />
+                    </View>
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
+                    {admin.hasApiKey ? (
+                        <MissionButton testID="voice-clear-key" kind="danger" label={t('lmc.voice.clearKey')} disabled={saving} onPress={() => void save({ apiKey: null })} />
+                    ) : null}
+                    <MissionButton testID="voice-save" kind="primary" label={t('common.save')} busy={saving} onPress={submit} />
+                </View>
+                {status ? <Text style={{ ...note, color: uiTones(theme)[status.ok ? 'success' : 'danger'].fg }}>{status.text}</Text> : null}
+                {!form.enabled ? (
+                    <Text style={note}>
+                        {zh
+                            ? '未启用服务端 Whisper 时，各成员可在「设置 → 通用与对话 → 输入」中开启本机浏览器语音识别。'
+                            : 'When server Whisper is off, members can enable local browser speech recognition under Settings → General & Chat → Input.'}
+                    </Text>
                 ) : null}
                 <VoiceTest />
             </View>

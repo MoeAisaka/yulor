@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.202 — 无缝语音指挥 Phase 1（VAD 停顿自动提交、插话改向与短语音确认）及共享账号 MCP 服务端代理权限治理 Phase 1（Figma 只读/分级写入与写审计）",
+  "latestTitle": "Yulor 2.10.203 — 浏览器语音识别个人开关上移至「设置 → 通用与对话 → 输入」",
   "entries": [
+    {
+      "title": "Yulor 2.10.203 — 浏览器语音识别个人开关上移至「设置 → 通用与对话 → 输入」",
+      "summary": "2026-12-29 · 前端设置入口体验优化（零服务端与 Agent CLI 改动、零数据库迁移）：将个人桌面端「在这台电脑上使用浏览器语音识别」开关从深层的「设备 → 平台运维」直接提至「设置 → 通用与对话 → 输入」（位于「回车发送」下方），同步补齐设置搜索框的语音关键词命中，并移除普通成员设备页的重复语音卡片，管理员服务端 Whisper / Director / TTS 配置仍独立保留于「设备 → 平台运维」。",
+      "markdown": "- **浏览器语音识别开关上移与设置搜索对齐（`lmc-app/sources/{app/(app)/settings/{general.tsx,general.test.ts},components/lmc/{VoiceAdminCard.tsx,settings/{LmcSettingsDialog.tsx,DevicesUpgradePane.tsx}}}`）**：\n  - 在 `GeneralSettingsScreen` 的「输入」分组内新增桌面 Web 浏览器语音识别 `Switch`（复用 `voiceBrowserSpeechEnabled` 本地配置与 12 语种现有文案，浏览器不支持时自动隐藏且保持分隔线整洁），开启后即刻联动输入框听写与悬浮无缝语音指挥胶囊（`Alt+Shift+V`）。\n  - 在 `LmcSettingsDialog` 的 `general` 搜索词表中补充语音与语音指挥关键词，从普通成员 `DevicesUpgradePane` 移除冗余卡片，并将 `VoiceAdminCard` 收口为纯管理员服务端语音配置卡片（附带成员个人开关入口提示）。\n- **验证范围**：覆盖 `lmc-app` `tsc --noEmit`、新增 `general.test.ts` 与现有语音指挥回归单测、双中心 Web 构建与纯 MIT 隐私扫描。"
+    },
     {
       "title": "Yulor 2.10.202 — 无缝语音指挥 Phase 1（VAD 停顿自动提交、插话改向与短语音确认）及共享账号 MCP 服务端代理权限治理 Phase 1（Figma 只读/分级写入与写审计）",
       "summary": "2026-12-29 · 服务端、协议包与网页端同步升级（零 Agent CLI 改动、零数据库迁移）：（1）无缝语音指挥 Phase 1 MVP：面向 Web 端新增悬浮语音指挥胶囊（`Alt+Shift+V` / 点击唤起），内置 Web Audio RMS VAD 停顿自动提交与实时声波可视化；服务端新增 `/v1/lmc/voice/command` 意图路由（毫秒级确定性快路径覆盖立即停止、运行中插话改向、待审批安全确认/拒绝、模糊切会话、打开阅览室/资源中心/消息盒与呼叫数字专员，并支持可选内网 OpenAI 兼容 Director 模型兜底且严格校验上下文 ID 归属防幻觉）；新增 `/v1/lmc/voice/tts` 可选语音播报代理与浏览器本地短语音确认（自动剥离代码/链接、点击或开口即插话打断）；（2）共享账号 MCP 服务端代理权限治理 Phase 1（适配全员共用 Figma 账号）：在服务端 `mcp-relay/:id` 新增 `relayPolicy` 策略引擎与内置 `figma` 预设，统一对 JSON-RPC 单条与批量 `tools/call` 实施读/写/高危工具分级（默认 `fail-closed` 拦截 `figma_execute` 及未白名单写入，自动解析 Figma 链接与分支 `fileKey`，防止跨文件夹带绕过）；支持管理员纳管只读/限定写入项目与成员自助登记个人子项目（不可抢占管理员纳管或他人已登记项目），全部写操作与拒绝记录写入哈希链审计台账并向管理员开放 `/v1/lmc/marketplace/admin/relay-audit`。",
