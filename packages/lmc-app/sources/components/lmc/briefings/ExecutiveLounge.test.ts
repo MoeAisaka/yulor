@@ -38,9 +38,18 @@ function flat(style: any): any {
     return Array.isArray(value) ? Object.assign({}, ...value.map(flat)) : value ?? {};
 }
 function dom(tag: string) {
-    return ({ children, testID, onPress, accessibilityLabel, disabled, style }: any) => {
+    return ({ children, testID, onPress, accessibilityLabel, disabled, style, dataSet }: any) => {
         const s = flat(style);
+        const dataAttrs: Record<string, string> = {};
+        if (dataSet && typeof dataSet === 'object') {
+            for (const [k, v] of Object.entries(dataSet)) {
+                if (v !== undefined && v !== null) {
+                    dataAttrs[`data-${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`] = String(v);
+                }
+            }
+        }
         return React.createElement(tag, {
+            ...dataAttrs,
             'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, disabled,
             'data-radius': tag === 'button' ? String(s.borderRadius) : (s.borderRadius !== undefined ? String(s.borderRadius) : undefined),
             'data-top-left-radius': s.borderTopLeftRadius !== undefined ? String(s.borderTopLeftRadius) : undefined,
@@ -647,6 +656,27 @@ describe('the executive home', () => {
         await press('infra-server-gate');
         expect(state.show).toHaveBeenCalledTimes(1);
         expect(state.show.mock.lastCall![0].props.server).toMatchObject({ id: 'gate' });
+    });
+
+    it('renders continuous phase-locked relay flow segments across top, gateway fan-out, and egress', async () => {
+        const threeAgentHome = {
+            ...executiveHome,
+            infraLedger: {
+                ...executiveHome.infraLedger,
+                servers: [
+                    { ...executiveHome.infraLedger.servers[0], nodeRole: 'gateway' as const, liveStatus: 'online' as const },
+                    { ...executiveHome.infraLedger.servers[1], id: 'n1', name: 'Node 1', nodeRole: 'agent' as const, liveStatus: 'online' as const, activeConcurrency: 1 },
+                    { ...executiveHome.infraLedger.servers[1], id: 'n2', name: 'Node 2', nodeRole: 'agent' as const, liveStatus: 'online' as const, activeConcurrency: 1 },
+                    { ...executiveHome.infraLedger.servers[1], id: 'n3', name: 'Node 3', nodeRole: 'agent' as const, liveStatus: 'online' as const, activeConcurrency: 0, cpuPercent: 75 },
+                ],
+            },
+        };
+        state.overview = overview({ executiveHome: threeAgentHome });
+        await lounge();
+        const segs = Array.from(host.querySelectorAll('[data-lmc-lounge-flow]')).map((el) => el.getAttribute('data-lmc-lounge-flow'));
+        for (const expected of ['spine', 'trunk', 'bus-l', 'bus-r', 'drop-c', 'drop-o', 'egress-c', 'egress-o']) {
+            expect(segs).toContain(expected);
+        }
     });
 
     it('keeps the top card for live figures or digital staff alone when there are no department seats', async () => {

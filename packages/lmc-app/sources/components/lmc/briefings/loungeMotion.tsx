@@ -55,15 +55,25 @@ export const LOUNGE_CSS = `
 @keyframes lmc-lounge-sheet-out{to{transform:translate3d(0,100%,0)}}
 @keyframes lmc-lounge-grow{from{transform:scaleX(0)}}
 @keyframes lmc-lounge-breathe{0%,100%{opacity:.5;transform:scale(1)}50%{opacity:0;transform:scale(2.4)}}
-@keyframes lmc-lounge-flow-y{0%{opacity:0;transform:translate3d(0,-100%,0)}18%{opacity:.92}82%{opacity:.92}100%{opacity:0;transform:translate3d(0,320%,0)}}
-@keyframes lmc-lounge-flow-bus{0%{opacity:0;transform:scaleX(.08)}22%{opacity:.78}78%{opacity:.78}100%{opacity:0;transform:scaleX(1)}}
+@keyframes lmc-lounge-seg-spine{0%{opacity:0;transform:translate3d(0,-100%,0)}4%{opacity:.95}15%{opacity:.95}18%,100%{opacity:0;transform:translate3d(0,100%,0)}}
+@keyframes lmc-lounge-seg-trunk{0%,21%{opacity:0;transform:translate3d(0,-100%,0)}24%{opacity:.95}35%{opacity:.95}38%,100%{opacity:0;transform:translate3d(0,100%,0)}}
+@keyframes lmc-lounge-seg-bus-l{0%,32%{opacity:0;transform:translate3d(210%,0,0)}35%{opacity:.95}53%{opacity:.95}56%,100%{opacity:0;transform:translate3d(-100%,0,0)}}
+@keyframes lmc-lounge-seg-bus-r{0%,32%{opacity:0;transform:translate3d(-100%,0,0)}35%{opacity:.95}53%{opacity:.95}56%,100%{opacity:0;transform:translate3d(210%,0,0)}}
+@keyframes lmc-lounge-seg-drop-c{0%,32%{opacity:0;transform:translate3d(0,-100%,0)}35%{opacity:.95}45%{opacity:.95}48%,100%{opacity:0;transform:translate3d(0,100%,0)}}
+@keyframes lmc-lounge-seg-drop-o{0%,48%{opacity:0;transform:translate3d(0,-100%,0)}51%{opacity:.95}61%{opacity:.95}64%,100%{opacity:0;transform:translate3d(0,100%,0)}}
+@keyframes lmc-lounge-seg-egress-c{0%,58%{opacity:0;transform:translate3d(0,-100%,0)}61%{opacity:.95}71%{opacity:.95}74%,100%{opacity:0;transform:translate3d(0,100%,0)}}
+@keyframes lmc-lounge-seg-egress-o{0%,74%{opacity:0;transform:translate3d(0,-100%,0)}77%{opacity:.95}87%{opacity:.95}90%,100%{opacity:0;transform:translate3d(0,100%,0)}}
 ${at('breathe')}{animation:lmc-lounge-breathe 2.6s ease-in-out infinite}
-[data-lmc-lounge-flow="live-y"]{animation:lmc-lounge-flow-y 1.9s cubic-bezier(.4,0,.2,1) infinite;will-change:transform,opacity}
-[data-lmc-lounge-flow="idle-y"]{animation:lmc-lounge-flow-y 3.4s cubic-bezier(.4,0,.2,1) infinite;will-change:transform,opacity}
-[data-lmc-lounge-flow="live-bus"]{animation:lmc-lounge-flow-bus 1.9s cubic-bezier(.4,0,.2,1) infinite;transform-origin:50% 50%;will-change:transform,opacity}
-[data-lmc-lounge-flow="idle-bus"]{animation:lmc-lounge-flow-bus 3.4s cubic-bezier(.4,0,.2,1) infinite;transform-origin:50% 50%;will-change:transform,opacity}
-[data-lmc-lounge-flow-tier="1"]{animation-delay:0.55s}
-[data-lmc-lounge-flow-tier="2"]{animation-delay:1.1s}
+[data-lmc-lounge-flow]{animation-duration:3.2s;animation-timing-function:linear;animation-iteration-count:infinite;will-change:transform,opacity}
+[data-lmc-lounge-flow-pace="idle"]{animation-duration:5.2s}
+[data-lmc-lounge-flow="spine"]{animation-name:lmc-lounge-seg-spine}
+[data-lmc-lounge-flow="trunk"]{animation-name:lmc-lounge-seg-trunk}
+[data-lmc-lounge-flow="bus-l"]{animation-name:lmc-lounge-seg-bus-l}
+[data-lmc-lounge-flow="bus-r"]{animation-name:lmc-lounge-seg-bus-r}
+[data-lmc-lounge-flow="drop-c"]{animation-name:lmc-lounge-seg-drop-c}
+[data-lmc-lounge-flow="drop-o"]{animation-name:lmc-lounge-seg-drop-o}
+[data-lmc-lounge-flow="egress-c"]{animation-name:lmc-lounge-seg-egress-c}
+[data-lmc-lounge-flow="egress-o"]{animation-name:lmc-lounge-seg-egress-o}
 [${PLAY}="enter"] ${at('enter')}{animation:lmc-lounge-rise 520ms ${SILK} backwards}
 ${Array.from({ length: ENTER_STEPS }, (_, step) => `[${PLAY}="enter"] [data-lmc-lounge-enter="${step}"]{animation-delay:${step * ENTER_STAGGER}ms}`).join('\n')}
 [${PLAY}="rise"]{animation:lmc-lounge-rise 520ms ${SILK} var(--lounge-delay,0ms) backwards}

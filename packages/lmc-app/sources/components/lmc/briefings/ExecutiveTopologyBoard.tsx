@@ -75,15 +75,17 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
     const gatewayOnline = gateway.some((s) => s.liveStatus === 'online' || s.liveStatus === 'degraded');
     const anyAgentOnline = agent.some((s) => s.liveStatus === 'online' || s.liveStatus === 'degraded');
     const liveRunning = (throughput?.runningConcurrency ?? 0) > 0 || (throughput?.activeSessions ?? 0) > 0;
-    const topFlow: ConnectorFlow = !gatewayOnline ? 'off' : liveRunning ? 'live' : 'idle';
-    const midFlow: ConnectorFlow = !anyAgentOnline ? 'off' : liveRunning ? 'live' : 'idle';
+    const masterPace: 'live' | 'idle' = liveRunning ? 'live' : 'idle';
+    const topFlow: ConnectorFlow = !gatewayOnline ? 'off' : masterPace;
+    const midFlow: ConnectorFlow = !anyAgentOnline ? 'off' : masterPace;
+    const splitCenterX = gateway.length > 0 && gatewayCenters.length === 1 ? gatewayCenters[0] : middle[0];
 
     return (
         <View testID="executive-topology" style={{ gap: 28 }}>
             {hasDiagram ? (
                 <View style={{ width }}>
                     {hasSurface ? <CommandSurface seats={seats} throughput={throughput} staff={staff} width={width} onSelectDepartment={onSelectDepartment} onOpenSpecialist={onOpenSpecialist} /> : null}
-                    {hasSurface && gateway.length > 0 ? <Connector width={width} from={middle} to={gatewayCenters} flow={topFlow} tier={0} /> : null}
+                    {hasSurface && gateway.length > 0 ? <Connector width={width} from={middle} to={gatewayCenters} flow={topFlow} pace={masterPace} stage="top" /> : null}
                     {gateway.length > 0 ? (
                         <View testID="topology-gateway" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: GAP }}>
                             {gateway.map((server) => (
@@ -91,21 +93,33 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
                             ))}
                         </View>
                     ) : null}
-                    {(hasSurface || gateway.length > 0) && agent.length > 0 ? <Connector width={width} from={gateway.length > 0 ? gatewayCenters : middle} to={agentCenters} flow={midFlow} tier={1} /> : null}
+                    {(hasSurface || gateway.length > 0) && agent.length > 0 ? <Connector width={width} from={gateway.length > 0 ? gatewayCenters : middle} to={agentCenters} flow={midFlow} pace={masterPace} stage="fanout" /> : null}
                     {agent.length > 0 ? (
                         <View testID="topology-agents" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: GAP, rowGap: 24 }}>
-                            {agent.map((server) => {
+                            {agent.map((server, idx) => {
                                 const nodeOnline = server.liveStatus === 'online' || server.liveStatus === 'degraded';
                                 const egressDown = server.egressStatus === 'down';
+                                const nodeActive = (server.activeConcurrency ?? 0) > 0
+                                    || (server.activeSessions ?? 0) > 0
+                                    || (server.traffic1hBytes ?? 0) > 0
+                                    || (server.cpuPercent ?? 0) >= 15;
                                 const nodeFlow: ConnectorFlow = !nodeOnline || egressDown
                                     ? 'off'
-                                    : (server.activeConcurrency ?? 0) > 0 || (server.activeSessions ?? 0) > 0 || (server.traffic1hBytes ?? 0) > 0
-                                        ? 'live'
-                                        : 'idle';
+                                    : nodeActive ? 'live' : 'idle';
+                                const colCenter = agentCenters.length === agent.length ? agentCenters[idx] : middle[0];
+                                const isCenterCol = agent.length === 1 || Math.abs(colCenter - splitCenterX) <= 2;
                                 return (
                                     <View key={server.id} style={{ width: agentWidth }}>
                                         <AgentNode server={server} onPress={() => onOpenServer(server)} />
-                                        <Connector width={agentWidth} height={20} from={[Math.round(agentWidth / 2)]} to={[Math.round(agentWidth / 2)]} flow={nodeFlow} tier={2} />
+                                        <Connector
+                                            width={agentWidth}
+                                            height={20}
+                                            from={[Math.round(agentWidth / 2)]}
+                                            to={[Math.round(agentWidth / 2)]}
+                                            flow={nodeFlow}
+                                            pace={masterPace}
+                                            stage={isCenterCol ? 'egress-center' : 'egress-outer'}
+                                        />
                                         <EgressCard server={server} />
                                     </View>
                                 );
@@ -130,14 +144,35 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
 });
 
 type ConnectorFlow = 'live' | 'idle' | 'off';
+type ConnectorStage = 'top' | 'fanout' | 'egress-center' | 'egress-outer';
 
-function Connector({ width, from, to, height = LINK, flow = 'off', tier = 0 }: {
+function verticalBeamStyle(color: string) {
+    return {
+        width: '100%' as const,
+        height: '100%' as const,
+        borderRadius: 1,
+        backgroundImage: `linear-gradient(180deg, transparent 0%, ${color} 72%, ${color} 90%, transparent 100%)`,
+    } as any;
+}
+
+function horizontalBeamStyle(color: string, direction: 'left' | 'right') {
+    const deg = direction === 'left' ? '270deg' : '90deg';
+    return {
+        width: '48%' as const,
+        height: '100%' as const,
+        borderRadius: 1,
+        backgroundImage: `linear-gradient(${deg}, transparent 0%, ${color} 72%, ${color} 90%, transparent 100%)`,
+    } as any;
+}
+
+function Connector({ width, from, to, height = LINK, flow = 'off', pace = 'live', stage = 'top' }: {
     width: number;
     from: readonly number[];
     to: readonly number[];
     height?: number;
     flow?: ConnectorFlow;
-    tier?: 0 | 1 | 2;
+    pace?: 'live' | 'idle';
+    stage?: ConnectorStage;
 }) {
     const c = useLoungePalette();
     const basePath = connectorPath(from, to, height);
@@ -148,9 +183,15 @@ function Connector({ width, from, to, height = LINK, flow = 'off', tier = 0 }: {
     const left = xs.length > 0 ? Math.min(...xs) : 0;
     const right = xs.length > 0 ? Math.max(...xs) : 0;
     const hasBus = right > left;
-    const flowY = flow === 'live' ? 'live-y' : 'idle-y';
-    const flowBus = flow === 'live' ? 'live-bus' : 'idle-bus';
-    const beadHeight = Math.max(8, Math.round((hasBus ? mid : height) * 0.42));
+    const splitX = from.length === 1 ? from[0] : Math.round((left + right) / 2);
+    const straightSeg = stage === 'top'
+        ? 'spine'
+        : stage === 'egress-center'
+            ? 'egress-c'
+            : stage === 'egress-outer'
+                ? 'egress-o'
+                : 'drop-c';
+    const paceAttr = pace === 'idle' ? 'idle' : 'live';
     return (
         <View pointerEvents="none" style={{ width, height, position: 'relative', overflow: 'hidden' }}>
             <Svg width={width} height={height}>
@@ -161,17 +202,13 @@ function Connector({ width, from, to, height = LINK, flow = 'off', tier = 0 }: {
                     {!hasBus ? from.map((x, idx) => (
                         <View
                             key={`full-${idx}`}
-                            {...webData({ lmcLoungeFlow: flowY, lmcLoungeFlowTier: String(tier) })}
-                            style={{
-                                position: 'absolute',
-                                left: x - 1,
-                                top: 0,
-                                width: 2,
-                                height: beadHeight,
-                                borderRadius: 1,
-                                backgroundColor: pulseColor,
-                            }}
-                        />
+                            style={{ position: 'absolute', left: x - 1, top: 0, width: 2, height, overflow: 'hidden' }}
+                        >
+                            <View
+                                {...webData({ lmcLoungeFlow: straightSeg, lmcLoungeFlowPace: paceAttr })}
+                                style={verticalBeamStyle(pulseColor)}
+                            />
+                        </View>
                     )) : (
                         <>
                             {from.map((x, idx) => (
@@ -180,34 +217,45 @@ function Connector({ width, from, to, height = LINK, flow = 'off', tier = 0 }: {
                                     style={{ position: 'absolute', left: x - 1, top: 0, width: 2, height: mid, overflow: 'hidden' }}
                                 >
                                     <View
-                                        {...webData({ lmcLoungeFlow: flowY, lmcLoungeFlowTier: String(tier) })}
-                                        style={{ width: 2, height: beadHeight, borderRadius: 1, backgroundColor: pulseColor }}
+                                        {...webData({ lmcLoungeFlow: 'trunk', lmcLoungeFlowPace: paceAttr })}
+                                        style={verticalBeamStyle(pulseColor)}
                                     />
                                 </View>
                             ))}
-                            <View
-                                {...webData({ lmcLoungeFlow: flowBus, lmcLoungeFlowTier: String(tier) })}
-                                style={{
-                                    position: 'absolute',
-                                    left,
-                                    top: mid - 1,
-                                    width: right - left,
-                                    height: 2,
-                                    borderRadius: 1,
-                                    backgroundColor: pulseColor,
-                                }}
-                            />
-                            {to.map((x, idx) => (
+                            {left < splitX ? (
                                 <View
-                                    key={`bot-${idx}`}
-                                    style={{ position: 'absolute', left: x - 1, top: mid, width: 2, height: height - mid, overflow: 'hidden' }}
+                                    style={{ position: 'absolute', left, top: mid - 1, width: splitX - left, height: 2, overflow: 'hidden' }}
                                 >
                                     <View
-                                        {...webData({ lmcLoungeFlow: flowY, lmcLoungeFlowTier: String(tier) })}
-                                        style={{ width: 2, height: beadHeight, borderRadius: 1, backgroundColor: pulseColor }}
+                                        {...webData({ lmcLoungeFlow: 'bus-l', lmcLoungeFlowPace: paceAttr })}
+                                        style={horizontalBeamStyle(pulseColor, 'left')}
                                     />
                                 </View>
-                            ))}
+                            ) : null}
+                            {right > splitX ? (
+                                <View
+                                    style={{ position: 'absolute', left: splitX, top: mid - 1, width: right - splitX, height: 2, overflow: 'hidden' }}
+                                >
+                                    <View
+                                        {...webData({ lmcLoungeFlow: 'bus-r', lmcLoungeFlowPace: paceAttr })}
+                                        style={horizontalBeamStyle(pulseColor, 'right')}
+                                    />
+                                </View>
+                            ) : null}
+                            {to.map((x, idx) => {
+                                const isCenter = Math.abs(x - splitX) <= 2;
+                                return (
+                                    <View
+                                        key={`bot-${idx}`}
+                                        style={{ position: 'absolute', left: x - 1, top: mid, width: 2, height: height - mid, overflow: 'hidden' }}
+                                    >
+                                        <View
+                                            {...webData({ lmcLoungeFlow: isCenter ? 'drop-c' : 'drop-o', lmcLoungeFlowPace: paceAttr })}
+                                            style={verticalBeamStyle(pulseColor)}
+                                        />
+                                    </View>
+                                );
+                            })}
                         </>
                     )}
                 </>
