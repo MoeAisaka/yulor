@@ -391,7 +391,7 @@ export function buildLeaderboardBoard(input: {
     members: readonly LeaderboardMember[];
     usageEvents: readonly LeaderboardUsageEvent[];
     communityItems: readonly LeaderboardCommunityItem[];
-    /** Product feedback records scored once confirmed/planned (+20) or resolved (+40). */
+    /** Product feedback records scored once confirmed/planned (+8) or resolved (+15). */
     feedbackItems?: readonly LeaderboardFeedbackItem[];
     /** Per shared item, already limited to the same window. */
     invocations: ReadonlyMap<string, ItemInvocationSummary>;

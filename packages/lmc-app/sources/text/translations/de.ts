@@ -2945,7 +2945,7 @@ export const de: TranslationStructure = {
             formulaIntro: 'Jede Zahl der Rangliste ergibt sich aus den drei Formeln unten, ohne versteckte Gewichtung.',
             formulaUsage: 'Aktive Tage × 12 + aktive Nettostunden × 10 + Anfragen × 0,15 (max. 200 pro aktivem Tag) + log10(1 + Tokens / 100K) × 18 + jeder weitere Kanal × 15',
             formulaKnowledge: 'Umfang V (Arbeitsnotizen, über 30 weich gedeckelt) × 4 + V × Kristallreinheit × 8 + Team-Wissenseinträge × 40',
-            formulaEcosystem: 'Geteilte Fähigkeiten × 20 (max. 15) + empfohlen × 50 + Abonnenten × 15 + Nutzungen durch andere × 4 + Likes × 12 + angenommenes Feedback × 20 / behoben × 40 (max. 20) + Zustimmungen × 6',
+            formulaEcosystem: 'Geteilte Fähigkeiten × 20 (max. 15) + empfohlen × 50 + Abonnenten × 15 + Nutzungen durch andere × 4 + Likes × 12 + angenommenes Feedback × 8 / behoben × 15 (max. 10) + Zustimmungen × 2',
             formulaGuard: 'Aktive Zeit fasst Aktionen innerhalb von 5 Minuten zusammen und zählt höchstens 8 Stunden pro Tag. Die Nutzung einer geteilten Fähigkeit zählt pro Person höchstens 3-mal täglich, die des Autors nie.',
             axisFocus: 'Fokus',
             axisThroughput: 'Durchsatz',

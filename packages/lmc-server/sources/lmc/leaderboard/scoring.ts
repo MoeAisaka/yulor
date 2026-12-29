@@ -11,15 +11,15 @@
  * softCap(B) = B<=30 ? B : 30 + 15*ln(1+(B-30)/15); crystalPurity uses smoothed purity, importance, and sharedAll credit.
  * ecosystemPoints = min(publishedSharedCount, 15)*20 + promotedCount*50 + uniqueSubscribers*15
  *                 + effectiveInvocations*4 + receivedLikes*12
- *                 + min(feedbackResolvedCount, 20)*40
- *                 + min(feedbackAdoptedCount, max(0, 20 - min(feedbackResolvedCount, 20)))*20
- *                 + feedbackSupporters*6
+ *                 + min(feedbackResolvedCount, 10)*15
+ *                 + min(feedbackAdoptedCount, max(0, 10 - min(feedbackResolvedCount, 10)))*8
+ *                 + feedbackSupporters*2
  *
  * What keeps it hard to game: requests are capped at 200 per active day, tokens count on a log
  * scale, active time merges bursts and is capped at 8 hours a day, published items are capped at
  * 15, an invocation counts at most 3 times per caller per item per day (never the author's own),
- * and product feedback scores only after admin confirmation/scheduling (+20) or resolution (+40)
- * up to 20 items per period (peer supporters exclude the author and cap at 10 per item).
+ * and product feedback scores only after admin confirmation/scheduling (+8) or resolution (+15)
+ * up to 10 items per period (peer supporters exclude the author and cap at 5 per item).
  */
 
 export const LEADERBOARD_AXES = ['focus', 'throughput', 'reach', 'crystals', 'purity', 'influence'] as const;
@@ -31,11 +31,11 @@ export const ACTIVITY_MIN_SEGMENT_MS = 30_000;
 export const ACTIVITY_DAILY_CAP_MS = 8 * 3_600_000;
 export const REQUESTS_CAP_PER_ACTIVE_DAY = 200;
 export const PUBLISHED_SHARED_CAP = 15;
-export const FEEDBACK_SCORED_CAP = 20;
-export const FEEDBACK_SUPPORTERS_PER_ITEM_CAP = 10;
-export const FEEDBACK_ADOPTED_POINTS = 20;
-export const FEEDBACK_RESOLVED_POINTS = 40;
-export const FEEDBACK_SUPPORTER_POINTS = 6;
+export const FEEDBACK_SCORED_CAP = 10;
+export const FEEDBACK_SUPPORTERS_PER_ITEM_CAP = 5;
+export const FEEDBACK_ADOPTED_POINTS = 8;
+export const FEEDBACK_RESOLVED_POINTS = 15;
+export const FEEDBACK_SUPPORTER_POINTS = 2;
 export const PLAZA_POST_SCORED_CAP = 12;
 export const PLAZA_FEATURED_SCORED_CAP = 10;
 export const PLAZA_LIKES_PER_POST_CAP = 15;

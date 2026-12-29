@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.204 — Out-of-the-Box Default Voice & 15-Second Reading Room Probe Recovery",
+  "latestTitle": "Yulor 2.10.205 — Rebalance Leaderboard Product Feedback Scoring Weight & Period Cap",
   "entries": [
+    {
+      "title": "Yulor 2.10.205 — Rebalance Leaderboard Product Feedback Scoring Weight & Period Cap",
+      "summary": "2026-12-29 · Synchronized server and web leaderboard scoring rebalance (zero Agent CLI changes, zero database migrations): lowers product feedback/suggestion scoring share in the leaderboard ecosystem dimension—confirmed/planned +20 -> +8, resolved +40 -> +15, peer endorsements +6 -> +2, period scored item cap 20 -> 10, and per-item supporter cap 10 -> 5—keeping leaderboard rankings anchored on deep AI usage, business knowledge crystallization, and shared capabilities; refreshes formula tooltips across all 12 locales.",
+      "markdown": "- **Rebalance leaderboard feedback weights (`lmc-server/sources/lmc/leaderboard/{scoring.ts,board.ts,leaderboard.spec.ts}`, `lmc-app/sources/text/**`)**:\n  - Lowers `FEEDBACK_ADOPTED_POINTS` (20 -> 8), `FEEDBACK_RESOLVED_POINTS` (40 -> 15), `FEEDBACK_SUPPORTER_POINTS` (6 -> 2), `FEEDBACK_SCORED_CAP` (20 -> 10), and `FEEDBACK_SUPPORTERS_PER_ITEM_CAP` (10 -> 5), reducing the theoretical period ceiling from 2,000 to 250 points so suggestions remain rewarded without overshadowing core AI usage and knowledge work.\n  - Updates `lmc.leaderboard.formulaEcosystem` across all 12 locales and aligns leaderboard unit/integration tests.\n- **Verification scope**: Covered by `lmc-server`/`lmc-app` `tsc --noEmit`, leaderboard regression suite, dual-center rollout, and pure-MIT privacy scan."
+    },
     {
       "title": "Yulor 2.10.204 — Out-of-the-Box Default Voice & 15-Second Reading Room Probe Recovery",
       "summary": "2026-12-29 · Synchronized server and web polish (zero Agent CLI changes, zero database migrations): (1) Out-of-the-box voice—flips the default of `voiceBrowserSpeechEnabled` to `true` and updates 12-locale copy so desktop members can use voice dictation and Seamless Voice Commander immediately with zero setup (still toggleable anytime under Settings -> General & Chat -> Input; automatically superseded by server Whisper when configured); (2) Faster Reading Room probe recovery—raises HTTP probe timeout from 2.5s to 4s and shortens failed-probe cache TTL from 3 minutes to 15 seconds while keeping 3-minute caching for healthy probes, preventing transient hiccups from sticking cards in offline state.",

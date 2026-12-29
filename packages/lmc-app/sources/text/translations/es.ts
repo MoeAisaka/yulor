@@ -2945,7 +2945,7 @@ export const es: TranslationStructure = {
             formulaIntro: 'Cada cifra de la clasificación sale de las tres fórmulas siguientes, sin ponderaciones ocultas.',
             formulaUsage: 'Días activos × 12 + horas activas netas × 10 + solicitudes × 0,15 (máx. 200 por día activo) + log10(1 + tokens / 100K) × 18 + cada canal adicional × 15',
             formulaKnowledge: 'Volumen V (memorias de trabajo, tope suave por encima de 30) × 4 + V × pureza cristalina × 8 + entradas de conocimiento del equipo × 40',
-            formulaEcosystem: 'Capacidades compartidas × 20 (máx. 15) + recomendadas × 50 + suscriptores × 15 + usos de otros × 4 + me gusta × 12 + comentarios adoptados × 20 / resueltos × 40 (máx. 20) + apoyos × 6',
+            formulaEcosystem: 'Capacidades compartidas × 20 (máx. 15) + recomendadas × 50 + suscriptores × 15 + usos de otros × 4 + me gusta × 12 + comentarios adoptados × 8 / resueltos × 15 (máx. 10) + apoyos × 2',
             formulaGuard: 'El tiempo activo agrupa acciones separadas por menos de 5 minutos y cuenta 8 horas al día como máximo. El uso de una capacidad compartida cuenta 3 veces al día por persona como máximo, nunca el del autor.',
             axisFocus: 'Enfoque',
             axisThroughput: 'Rendimiento',

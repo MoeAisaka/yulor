@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.204 — 语音默认开箱即用与阅览室失败探活 15 秒快速自愈",
+  "latestTitle": "Yulor 2.10.205 — 降低天梯榜产品反馈/提建议得分权重与周期上限",
   "entries": [
+    {
+      "title": "Yulor 2.10.205 — 降低天梯榜产品反馈/提建议得分权重与周期上限",
+      "summary": "2026-12-29 · 服务端与前端天梯榜计分口径同步平衡（零 Agent CLI 改动、零数据库迁移）：下调产品反馈/提建议在天梯榜生态分中的占比——已排期/确认由 +20 降至 +8、已修复由 +40 降至 +15、同事赞同由 +6 降至 +2，单周期有效反馈计分上限由 20 条降至 10 条（单条同事赞同上限由 10 人降至 5 人），确保天梯榜核心权重聚焦于深度 AI 使用、业务知识结晶与共享能力贡献；同步更新 12 语种天梯榜公式说明文案。",
+      "markdown": "- **天梯榜产品反馈计分权重下调（`lmc-server/sources/lmc/leaderboard/{scoring.ts,board.ts,leaderboard.spec.ts}`、`lmc-app/sources/text/**`）**：\n  - 调整计分常量：`FEEDBACK_ADOPTED_POINTS`（20 → 8）、`FEEDBACK_RESOLVED_POINTS`（40 → 15）、`FEEDBACK_SUPPORTER_POINTS`（6 → 2）、`FEEDBACK_SCORED_CAP`（20 → 10）、`FEEDBACK_SUPPORTERS_PER_ITEM_CAP`（10 → 5），单周期产品反馈最高理论加分由 2,000 分收口至 250 分，保留正向鼓励同时防止高频提建议拉偏总榜。\n  - 同步刷新 12 语种 `lmc.leaderboard.formulaEcosystem` 口径说明与全部天梯榜回归单测。\n- **验证范围**：覆盖 `lmc-server` / `lmc-app` `tsc --noEmit`、天梯榜全套回归单测、双中心部署与纯 MIT 隐私扫描。"
+    },
     {
       "title": "Yulor 2.10.204 — 语音默认开箱即用与阅览室失败探活 15 秒快速自愈",
       "summary": "2026-12-29 · 服务端与前端体验同步优化（零 Agent CLI 改动、零数据库迁移）：（1）语音输入与无缝语音指挥默认开箱即用：将桌面浏览器语音识别开关（`voiceBrowserSpeechEnabled`）默认值改为开启并同步更新 12 语种说明文案，未配置服务端 Whisper 时成员无需手动翻找设置即可直接使用（仍可在「设置 → 通用与对话 → 输入」随时关闭）；配置服务端 Whisper 后自动优先走服务端零代理内网转写并覆盖桌面与移动端；（2）阅览室节点探活自愈加固：将 HTTP 探活超时放宽至 4 秒，并将失败结果缓存时间从 3 分钟缩短至 15 秒（成功结果仍保留 3 分钟缓存），避免内网节点偶发瞬时抖动被长时间锁定为离线。",

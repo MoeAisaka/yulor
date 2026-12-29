@@ -2695,7 +2695,7 @@ export const en: TranslationStructure = {
             formulaIntro: 'Every number on the board comes from the three formulas below. Nothing is weighted in secret.',
             formulaUsage: 'Active days × 12 + net active hours × 10 + requests × 0.15 (up to 200 per active day) + log10(1 + tokens / 100K) × 18 + each extra channel × 15',
             formulaKnowledge: 'Volume V (work memories, soft-capped above 30) × 4 + V × crystal purity × 8 + team knowledge entries × 40',
-            formulaEcosystem: 'Shared capabilities × 20 (up to 15) + recommended × 50 + subscribers × 15 + uses by others × 4 + likes × 12 + adopted feedback × 20 / resolved × 40 (up to 20) + teammate endorsements × 6',
+            formulaEcosystem: 'Shared capabilities × 20 (up to 15) + recommended × 50 + subscribers × 15 + uses by others × 4 + likes × 12 + adopted feedback × 8 / resolved × 15 (up to 10) + teammate endorsements × 2',
             formulaGuard: 'Active time merges bursts within 5 minutes and counts at most 8 hours a day. One person’s use of a shared capability counts at most 3 times per day, and never the author’s own.',
             axisFocus: 'Active time',
             axisThroughput: 'AI output',

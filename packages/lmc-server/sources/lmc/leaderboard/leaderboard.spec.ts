@@ -110,8 +110,8 @@ describe('leaderboard scoring', () => {
             feedbackAdoptedCount: 2,
             feedbackSupporters: 3,
         })).toEqual({
-            points: 4 * 40 + 2 * 20 + 3 * 6,
-            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 218, plaza: 0 },
+            points: 4 * 15 + 2 * 8 + 3 * 2,
+            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 82, plaza: 0 },
         });
         // Plaza BBS scoring: quality posts (+15, cap 12), featured (+40, cap 10), peer likes (+6, cap 15/post)
         expect(computeEcosystemPoints({
@@ -127,17 +127,17 @@ describe('leaderboard scoring', () => {
             points: 2 * 15 + 1 * 40 + 5 * 6,
             parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 0, plaza: 100 },
         });
-        // Period feedback cap (20 items) prioritizes resolved (+40) before adopted (+20)
+        // Period feedback cap (10 items) prioritizes resolved (+15) before adopted (+8)
         expect(computeEcosystemPoints({
             publishedSharedCount: 0,
             promotedCount: 0,
             uniqueSubscribers: 0,
             effectiveInvocations: 0,
             receivedLikes: 0,
-            feedbackResolvedCount: 15,
-            feedbackAdoptedCount: 12,
+            feedbackResolvedCount: 7,
+            feedbackAdoptedCount: 6,
             feedbackSupporters: 0,
-        }).parts.feedback).toBe(15 * 40 + 5 * 20);
+        }).parts.feedback).toBe(7 * 15 + 3 * 8);
         expect(computeEcosystemPoints({ publishedSharedCount: -3, promotedCount: Number.NaN, uniqueSubscribers: 0, effectiveInvocations: 0, receivedLikes: 0 }).points).toBe(0);
     });
 
@@ -902,7 +902,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         expect(corruptRead.json().entries.find((e: any) => e.accountId === 'acct_bob')).toMatchObject({ cheerCount: 0, cheeredByMe: false });
     });
 
-    it('scores confirmed/planned (+20) and resolved (+40) product feedback plus peer supporters (+6) with anti-gaming caps', () => {
+    it('scores confirmed/planned (+8) and resolved (+15) product feedback plus peer supporters (+2) with anti-gaming caps', () => {
         const nowMs = Date.UTC(2026, 11, 22, 10, 0, 0);
         const members = [
             { id: 'acct_alice', displayName: 'Alice', department: null },
@@ -913,13 +913,13 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
             // Open and wont_fix must score 0 (even with votes)
             { id: 'fb_open', authorAccountId: 'acct_alice', status: 'open', createdAt: nowMs - 1000, updatedAt: nowMs - 1000, statusUpdatedAt: null, voterIds: ['acct_alice', 'acct_bob'] },
             { id: 'fb_wont', authorAccountId: 'acct_alice', status: 'wont_fix', createdAt: nowMs - 1000, updatedAt: nowMs - 500, statusUpdatedAt: nowMs - 500, voterIds: ['acct_bob'] },
-            // Planned (+20) + 1 valid peer supporter (+6); self-vote and unknown voter excluded
+            // Planned (+8) + 1 valid peer supporter (+2); self-vote and unknown voter excluded
             { id: 'fb_plan', authorAccountId: 'acct_alice', status: 'planned', createdAt: nowMs - 10 * 86_400_000, updatedAt: nowMs - 1000, statusUpdatedAt: nowMs - 1000, voterIds: ['acct_alice', 'acct_bob', 'acct_ghost'] },
-            // Resolved (+40) + 12 peer supporters capped at 10 (+60)
+            // Resolved (+15) + 12 peer supporters capped at 5 (+10)
             { id: 'fb_res', authorAccountId: 'acct_alice', status: 'resolved', createdAt: nowMs - 1000, updatedAt: nowMs - 500, statusUpdatedAt: nowMs - 500, voterIds: ['acct_alice', ...Array.from({ length: 12 }, (_, i) => `acct_p${i}`)] },
             // Outside weekly window (20 days ago) -> excluded on week, included on month
             { id: 'fb_old', authorAccountId: 'acct_alice', status: 'resolved', createdAt: nowMs - 20 * 86_400_000, updatedAt: nowMs - 20 * 86_400_000, statusUpdatedAt: nowMs - 20 * 86_400_000, voterIds: ['acct_bob'] },
-            // Period cap check for Bob: 25 confirmed items with 1 supporter each -> capped at 20 items & 20 supporters
+            // Period cap check for Bob: 25 confirmed items with 1 supporter each -> capped at 10 items & 10 supporters
             ...Array.from({ length: 25 }, (_, i) => ({
                 id: `fb_bob_${i}`,
                 authorAccountId: 'acct_bob',
@@ -943,23 +943,23 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
             knowledge: { updatedAt: null, accounts: {} },
         });
         const aliceWeek = weekBoard.entries.find((e) => e.accountId === 'acct_alice')!;
-        // planned(20) + resolved(40) + supporters(1 + 10 = 11)*6 = 126
-        expect(aliceWeek.ecosystemPoints).toBe(126);
-        expect(aliceWeek.parts.ecosystem.feedback).toBe(126);
+        // planned(8) + resolved(15) + supporters(1 + 5 = 6)*2 = 35
+        expect(aliceWeek.ecosystemPoints).toBe(35);
+        expect(aliceWeek.parts.ecosystem.feedback).toBe(35);
         expect(aliceWeek.inputs.ecosystem).toMatchObject({
             feedbackAdoptedCount: 1,
             feedbackResolvedCount: 1,
-            feedbackSupporters: 11,
+            feedbackSupporters: 6,
         });
-        expect(aliceWeek.axes.influence.raw).toBe(126);
+        expect(aliceWeek.axes.influence.raw).toBe(35);
 
         const bobWeek = weekBoard.entries.find((e) => e.accountId === 'acct_bob')!;
-        // Capped at 20 confirmed items (400) + 20 supporters (120) = 520
-        expect(bobWeek.parts.ecosystem.feedback).toBe(520);
+        // Capped at 10 confirmed items (80) + 10 supporters (20) = 100
+        expect(bobWeek.parts.ecosystem.feedback).toBe(100);
         expect(bobWeek.inputs.ecosystem).toMatchObject({
-            feedbackAdoptedCount: 20,
+            feedbackAdoptedCount: 10,
             feedbackResolvedCount: 0,
-            feedbackSupporters: 20,
+            feedbackSupporters: 10,
         });
 
         const monthBoard = buildLeaderboardBoard({
@@ -974,12 +974,12 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
             knowledge: { updatedAt: null, accounts: {} },
         });
         const aliceMonth = monthBoard.entries.find((e) => e.accountId === 'acct_alice')!;
-        // Adds fb_old: +40 + 6 = +46 -> 172
-        expect(aliceMonth.parts.ecosystem.feedback).toBe(172);
+        // Adds fb_old: +15 + 2 = +17 -> 52
+        expect(aliceMonth.parts.ecosystem.feedback).toBe(52);
         expect(aliceMonth.inputs.ecosystem).toMatchObject({
             feedbackAdoptedCount: 1,
             feedbackResolvedCount: 2,
-            feedbackSupporters: 12,
+            feedbackSupporters: 7,
         });
     });
 
@@ -1007,7 +1007,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         let board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
         expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(0);
 
-        // 2. Admin triages to planned -> immediately +20 without waiting for 30s cache expiry
+        // 2. Admin triages to planned -> immediately +8 without waiting for 30s cache expiry
         const triagePlan = await app.inject({
             method: 'PATCH',
             url: `/v1/lmc/feedback/${fbId}/triage`,
@@ -1016,9 +1016,9 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         });
         expect(triagePlan.statusCode).toBe(200);
         board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
-        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(20);
+        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(8);
 
-        // 3. Peer Bob upvotes -> immediately +26 (+20 planned + 6 peer supporter)
+        // 3. Peer Bob upvotes -> immediately +10 (+8 planned + 2 peer supporter)
         const vote = await app.inject({
             method: 'POST',
             url: `/v1/lmc/feedback/${fbId}/vote`,
@@ -1027,9 +1027,9 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         });
         expect(vote.statusCode).toBe(200);
         board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
-        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(26);
+        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(10);
 
-        // 4. Admin marks resolved -> upgrades to +46 (+40 resolved + 6 peer supporter)
+        // 4. Admin marks resolved -> upgrades to +17 (+15 resolved + 2 peer supporter)
         const triageRes = await app.inject({
             method: 'PATCH',
             url: `/v1/lmc/feedback/${fbId}/triage`,
@@ -1038,7 +1038,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         });
         expect(triageRes.statusCode).toBe(200);
         board = (await get(app, '/v1/lmc/leaderboard?period=week', 'alice-web')).json();
-        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(46);
+        expect(board.entries.find((e: any) => e.accountId === 'acct_alice').parts.ecosystem.feedback).toBe(17);
 
         // 5. Reversing to wont_fix drops back to 0 immediately
         const triageWont = await app.inject({
