@@ -1285,4 +1285,19 @@ export const teamLiaisonStore = {
     escalateStaleAutoRequests(nowMs = Date.now()): LiaisonRequestRecord[] {
         return this.sweepStaleRequests(nowMs).escalated;
     },
+
+    /** Lists all liaison requests (outbound or inbound) linked to a specific session ID. */
+    listRequestsForSession(sessionId: string): LiaisonRequestRecord[] {
+        if (!sessionId) return [];
+        const state = readFileState(false);
+        return state.requests
+            .filter((r) => (
+                r.fromSessionId === sessionId
+                || r.targetSessionId === sessionId
+                || r.approvedTargetSessionId === sessionId
+                || r.inboundClaimedBySessionId === sessionId
+                || r.answeredBySessionId === sessionId
+            ))
+            .map((r) => ({ ...r }));
+    },
 };

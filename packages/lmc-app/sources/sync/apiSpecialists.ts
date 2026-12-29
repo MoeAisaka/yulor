@@ -120,6 +120,8 @@ export interface DigitalSpecialist {
     icon: SpecialistIcon;
     avatarFile?: string | null;
     avatarUrl?: string | null;
+    /** The dedicated account its work runs under, apart from every person's. */
+    serviceAccountId?: string | null;
     enabled: boolean;
     ownerAccountId: string;
     ownerName: string;
@@ -416,8 +418,16 @@ export const saveSpecialist = (specialistId: string | null, input: SpecialistPat
 export const removeSpecialist = (specialistId: string) =>
     write(() => deleteSpecialistRequest(specialistId), () => setState({ specialists: getState().specialists.filter((item) => item.id !== specialistId) }));
 
+const realtimeListeners = new Set<() => void>();
+/** For whoever shows specialists without holding the whole ledger, such as a chat's collaborators. */
+export function onSpecialistsRealtime(listener: () => void): () => void {
+    realtimeListeners.add(listener);
+    return () => { realtimeListeners.delete(listener); };
+}
+
 /** The socket layer calls this for `lmc-specialists-changed`. Nobody watching means nothing to fetch. */
 export function handleRealtimeSpecialistsChanged(): void {
+    realtimeListeners.forEach((listener) => { try { listener(); } catch { /* One listener never stops the rest. */ } });
     if (countWatchers + rosterWatchers + paneWatchers === 0 || !claim()) return;
     void refreshSpecialists({ force: true });
 }

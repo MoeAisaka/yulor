@@ -388,8 +388,16 @@ export async function cancelLiaison(id: string): Promise<LiaisonRequest> {
     return request;
 }
 
+const realtimeListeners = new Set<() => void>();
+/** For lightweight listeners (such as session collaboration headers) that react to liaison socket events without loading the full store. */
+export function onLiaisonRealtime(listener: () => void): () => void {
+    realtimeListeners.add(listener);
+    return () => { realtimeListeners.delete(listener); };
+}
+
 /** The socket layer calls this for `lmc-liaison-changed`. Nobody watching means nothing to fetch. */
 export function handleRealtimeLiaisonChanged(): void {
+    realtimeListeners.forEach((listener) => { try { listener(); } catch { /* One listener never stops the rest. */ } });
     if (countWatchers + paneWatchers === 0 || !claim()) return;
     if (paneWatchers > 0) setState({ revision: state.revision + 1 });
     void refreshLiaison({ force: true });

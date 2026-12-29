@@ -727,13 +727,21 @@ export async function dispatchPromptToLocalSession(
     prompt: string,
     routineTitle: string,
     serverUrl = configuration.serverUrl,
-    options?: { missionDispatch?: boolean; routineId?: string; displayPrefix?: string },
+    options?: {
+        missionDispatch?: boolean;
+        routineId?: string;
+        displayPrefix?: string;
+        encryptionKeyBase64?: string;
+        encryptionVariant?: 'dataKey' | 'legacy';
+    },
 ): Promise<{ delivered: true; channel: 'local-session' } | { delivered: false; reason: string }> {
-    const persisted = readPersistedSessions()[sessionId];
-    if (!persisted?.encryptionKey) {
+    const persisted = options?.encryptionKeyBase64 ? null : readPersistedSessions()[sessionId];
+    const keyBase64 = options?.encryptionKeyBase64 || persisted?.encryptionKey;
+    const variant: 'dataKey' | 'legacy' = options?.encryptionVariant ?? persisted?.encryptionVariant ?? 'dataKey';
+    if (!keyBase64) {
         return { delivered: false, reason: 'Session encryption key is not held on this machine' };
     }
-    const key = decodeBase64(persisted.encryptionKey);
+    const key = decodeBase64(keyBase64);
     const localId = randomUUID();
     const prefix = options?.displayPrefix?.trim();
     const record = {
@@ -751,7 +759,7 @@ export async function dispatchPromptToLocalSession(
             ...(!options?.missionDispatch && !prefix && options?.routineId ? { routineId: options.routineId } : {}),
         },
     };
-    const encrypted = encodeBase64(encrypt(key, persisted.encryptionVariant, record));
+    const encrypted = encodeBase64(encrypt(key, variant, record));
     const base = serverUrl.replace(/\/$/, '');
     await axios.post(
         `${base}/v3/sessions/${encodeURIComponent(sessionId)}/messages`,

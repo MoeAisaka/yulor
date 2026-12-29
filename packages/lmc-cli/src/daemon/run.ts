@@ -56,6 +56,7 @@ import type { PersistedSession } from '@/persistence';
 import { cleanupDaemonState, isDaemonRunningCurrentlyInstalledLmcVersion, stopDaemon } from './controlClient';
 import { SUPERVISED_FLAG } from './supervision';
 import { startDaemonControlServer } from './controlServer';
+import { SharedRuntimeSchema, type SharedRuntime } from 'lmc-wire';
 import { statSync, mkdirSync, writeFileSync, existsSync } from 'fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'path';
@@ -1706,6 +1707,7 @@ export async function startDaemon(): Promise<void> {
       prompt: string,
       label: string,
       displayPrefix?: string,
+      overrideAuth?: { token?: string; encryptionKeyBase64?: string },
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
       const delays = [0, 400, 900, 1600];
       let lastError = 'Prompt delivery failed';
@@ -1713,12 +1715,15 @@ export async function startDaemon(): Promise<void> {
         if (delay > 0) await new Promise((resolveDelay) => setTimeout(resolveDelay, delay));
         try {
           const delivered = await dispatchPromptToLocalSession(
-            credentials.token,
+            overrideAuth?.token || credentials.token,
             sessionId,
             prompt,
             label,
             configuration.serverUrl,
-            displayPrefix ? { displayPrefix } : undefined,
+            {
+              ...(displayPrefix ? { displayPrefix } : {}),
+              ...(overrideAuth?.encryptionKeyBase64 ? { encryptionKeyBase64: overrideAuth.encryptionKeyBase64 } : {}),
+            },
           );
           if (delivered.delivered) return { ok: true };
           lastError = delivered.reason;
@@ -1796,6 +1801,7 @@ export async function startDaemon(): Promise<void> {
         specialistName?: string;
         runId?: string;
         allowedMarketplaceItemIds?: string[];
+        specialistRuntime?: unknown;
       };
       const baseDir = typeof req.directory === 'string' ? req.directory.trim() : '';
       const specialistId = typeof req.specialistId === 'string' ? req.specialistId.trim() : '';
@@ -1803,6 +1809,20 @@ export async function startDaemon(): Promise<void> {
       if (!baseDir) return { ok: false, error: 'Specialist directory is required.' };
       if (!/^sp_[a-z0-9]{8,24}$/.test(specialistId) || !/^sr_[a-z0-9]{10,32}$/.test(runId)) {
         return { ok: false, error: 'Invalid specialist dispatch metadata.' };
+      }
+      let parsedRuntime: SharedRuntime | null = null;
+      if (req.specialistRuntime !== undefined && req.specialistRuntime !== null) {
+        const parsed = SharedRuntimeSchema.safeParse(req.specialistRuntime);
+        if (
+          !parsed.success
+          || parsed.data.specialistService !== true
+          || parsed.data.machineId !== machineId
+          || parsed.data.specialistId !== specialistId
+          || parsed.data.specialistRunId !== runId
+        ) {
+          return { ok: false, error: 'Invalid specialist service-account runtime payload.' };
+        }
+        parsedRuntime = parsed.data;
       }
       const agent = req.agent === 'claude' || req.agent === 'codex' || req.agent === 'agy' ? req.agent : 'agy';
       // Hard-clamp autonomous specialist permissions: never yolo / bypassPermissions.
@@ -1826,42 +1846,62 @@ export async function startDaemon(): Promise<void> {
       const allowedItems = Array.isArray(req.allowedMarketplaceItemIds)
         ? req.allowedMarketplaceItemIds.filter((id): id is string => typeof id === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(id.trim()))
         : [];
-      const spawned = await spawnSession({
-        directory: targetDir,
-        agent,
-        modelMode: typeof req.modelMode === 'string' && req.modelMode.trim() ? req.modelMode.trim() : undefined,
-        effortLevel: typeof req.effortLevel === 'string' && req.effortLevel.trim() ? req.effortLevel.trim() : undefined,
-        permissionMode: safePermissionMode,
-        forceExplicitPermissionMode: true,
-        title: typeof req.title === 'string' && req.title.trim() ? req.title.trim().slice(0, 80) : `【${req.specialistName || '专员'}】任务`,
-        specialistContext: {
-          specialistId,
-          runId,
+      let runtimeFile: string | null = null;
+      try {
+        if (parsedRuntime) {
+          const folder = join(configuration.lmcHomeDir, 'shared-runtimes');
+          await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+          runtimeFile = join(folder, `${randomUUID()}.json`);
+          await fs.writeFile(runtimeFile, JSON.stringify(parsedRuntime), { mode: 0o600, flag: 'wx' });
+        }
+        const spawned = await spawnSession({
+          directory: targetDir,
+          agent,
+          ...(runtimeFile ? { sharedRuntimeFile: runtimeFile } : {}),
+          modelMode: typeof req.modelMode === 'string' && req.modelMode.trim() ? req.modelMode.trim() : undefined,
+          effortLevel: typeof req.effortLevel === 'string' && req.effortLevel.trim() ? req.effortLevel.trim() : undefined,
           permissionMode: safePermissionMode,
-          allowedMarketplaceItemIds: allowedItems,
-        },
-      });
-      if (spawned.type !== 'success') {
-        return {
-          ok: false,
-          error: spawned.type === 'error' ? spawned.errorMessage : 'Directory creation requires confirmation',
-        };
-      }
-      const sessionId = spawned.sessionId;
-      if (typeof req.prompt === 'string' && req.prompt.trim()) {
-        const delivered = await deliverLocalPromptWithRetry(
-          sessionId,
-          req.prompt.trim(),
-          req.specialistName || req.title || '数字专员',
-          '数字专员',
-        );
-        if (!delivered.ok) {
-          logger.warn(`[DAEMON RUN] specialist prompt delivery failed for ${sessionId}; stopping orphan session: ${delivered.error}`);
+          forceExplicitPermissionMode: true,
+          title: typeof req.title === 'string' && req.title.trim() ? req.title.trim().slice(0, 80) : `【${req.specialistName || '专员'}】任务`,
+          specialistContext: {
+            specialistId,
+            runId,
+            permissionMode: safePermissionMode,
+            allowedMarketplaceItemIds: allowedItems,
+          },
+        });
+        if (spawned.type !== 'success') {
+          return {
+            ok: false,
+            error: spawned.type === 'error' ? spawned.errorMessage : 'Directory creation requires confirmation',
+          };
+        }
+        const sessionId = spawned.sessionId;
+        if (parsedRuntime && sessionId !== parsedRuntime.sessionId) {
+          logger.warn(`[DAEMON RUN] specialist-dispatch spawned mismatched sessionId ${sessionId} (expected ${parsedRuntime.sessionId}); stopping stray session`);
           stopSession(sessionId);
-          return { ok: false, error: `专员会话启动后投递任务指令失败：${delivered.error}` };
+          return { ok: false, error: 'Specialist session ID mismatch with pre-created service-account session.' };
+        }
+        if (typeof req.prompt === 'string' && req.prompt.trim()) {
+          const delivered = await deliverLocalPromptWithRetry(
+            sessionId,
+            req.prompt.trim(),
+            req.specialistName || req.title || '数字专员',
+            '数字专员',
+            parsedRuntime ? { token: parsedRuntime.token, encryptionKeyBase64: parsedRuntime.key } : undefined,
+          );
+          if (!delivered.ok) {
+            logger.warn(`[DAEMON RUN] specialist prompt delivery failed for ${sessionId}; stopping orphan session: ${delivered.error}`);
+            stopSession(sessionId);
+            return { ok: false, error: `专员会话启动后投递任务指令失败：${delivered.error}` };
+          }
+        }
+        return { ok: true, sessionId, directory: targetDir };
+      } finally {
+        if (runtimeFile) {
+          await fs.unlink(runtimeFile).catch(() => {});
         }
       }
-      return { ok: true, sessionId, directory: targetDir };
     });
 
     apiMachine.registerDeviceHandler('specialist-continue', async (params: unknown) => {
@@ -1873,6 +1913,7 @@ export async function startDaemon(): Promise<void> {
         runId?: string;
         permissionMode?: string;
         allowedMarketplaceItemIds?: string[];
+        specialistRuntime?: unknown;
       };
       const sessionId = typeof req.sessionId === 'string' ? req.sessionId.trim() : '';
       const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : '';
@@ -1881,36 +1922,113 @@ export async function startDaemon(): Promise<void> {
       }
       const specialistId = typeof req.specialistId === 'string' ? req.specialistId.trim() : '';
       const runId = typeof req.runId === 'string' ? req.runId.trim() : '';
+      let parsedRuntime: SharedRuntime | null = null;
+      if (req.specialistRuntime !== undefined && req.specialistRuntime !== null) {
+        const parsed = SharedRuntimeSchema.safeParse(req.specialistRuntime);
+        if (
+          !parsed.success
+          || parsed.data.specialistService !== true
+          || parsed.data.sessionId !== sessionId
+          || parsed.data.machineId !== machineId
+          || !specialistId
+          || !runId
+          || parsed.data.specialistId !== specialistId
+          || parsed.data.specialistRunId !== runId
+        ) {
+          return { ok: false, error: 'Invalid specialist service-account continue runtime payload.' };
+        }
+        parsedRuntime = parsed.data;
+      }
       const safePermissionMode = normalizeSpecialistPermissionMode(req.permissionMode);
       const allowedItems = Array.isArray(req.allowedMarketplaceItemIds)
         ? req.allowedMarketplaceItemIds.filter((id): id is string => typeof id === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(id.trim()))
         : [];
       const live = findLiveSession(sessionId);
-      if (!live) {
-        const resumed = await resumeSession(sessionId, {
-          ...(specialistId && runId
-            ? {
-              specialistContext: {
-                specialistId,
-                runId,
-                permissionMode: safePermissionMode,
-                allowedMarketplaceItemIds: allowedItems,
-              },
+      let runtimeFile: string | null = null;
+      try {
+        if (!live) {
+          if (parsedRuntime) {
+            const folder = join(configuration.lmcHomeDir, 'shared-runtimes');
+            await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+            runtimeFile = join(folder, `${randomUUID()}.json`);
+            await fs.writeFile(runtimeFile, JSON.stringify(parsedRuntime), { mode: 0o600, flag: 'wx' });
+            const resumeDir = typeof parsedRuntime.metadata.path === 'string' && parsedRuntime.metadata.path.trim()
+              ? parsedRuntime.metadata.path.trim()
+              : currentDefaultWorkspaceDir;
+            const resumeAgyId = parsedRuntime.engine === 'agy' && typeof parsedRuntime.metadata.agyConversationId === 'string'
+              ? parsedRuntime.metadata.agyConversationId
+              : undefined;
+            const resumeClaudeId = parsedRuntime.engine === 'claude' && typeof parsedRuntime.metadata.claudeSessionId === 'string'
+              ? parsedRuntime.metadata.claudeSessionId
+              : undefined;
+            const resumeCodexId = parsedRuntime.engine === 'codex' && typeof parsedRuntime.metadata.codexThreadId === 'string'
+              ? parsedRuntime.metadata.codexThreadId
+              : undefined;
+            const woken = await spawnSession({
+              directory: resumeDir,
+              agent: parsedRuntime.engine,
+              sharedRuntimeFile: runtimeFile,
+              ...(parsedRuntime.modelMode ? { modelMode: parsedRuntime.modelMode } : {}),
+              ...(parsedRuntime.effortLevel ? { effortLevel: parsedRuntime.effortLevel } : {}),
+              permissionMode: safePermissionMode,
+              forceExplicitPermissionMode: true,
+              ...(resumeAgyId ? { resumeAgyConversationId: resumeAgyId } : {}),
+              ...(resumeClaudeId ? { resumeClaudeSessionId: resumeClaudeId } : {}),
+              ...(resumeCodexId ? { resumeCodexThreadId: resumeCodexId } : {}),
+              ...(specialistId && runId
+                ? {
+                  specialistContext: {
+                    specialistId,
+                    runId,
+                    permissionMode: safePermissionMode,
+                    allowedMarketplaceItemIds: allowedItems,
+                  },
+                }
+                : {}),
+            });
+            if (woken.type !== 'success') {
+              return {
+                ok: false,
+                error: woken.type === 'error' ? woken.errorMessage : 'Unable to wake dormant specialist service session',
+              };
             }
-            : {}),
-        });
-        if (resumed.type !== 'success') {
-          return {
-            ok: false,
-            error: resumed.type === 'error' ? resumed.errorMessage : 'Unable to wake dormant specialist session',
-          };
+          } else {
+            const resumed = await resumeSession(sessionId, {
+              ...(specialistId && runId
+                ? {
+                  specialistContext: {
+                    specialistId,
+                    runId,
+                    permissionMode: safePermissionMode,
+                    allowedMarketplaceItemIds: allowedItems,
+                  },
+                }
+                : {}),
+            });
+            if (resumed.type !== 'success') {
+              return {
+                ok: false,
+                error: resumed.type === 'error' ? resumed.errorMessage : 'Unable to wake dormant specialist session',
+              };
+            }
+          }
+        }
+        const delivered = await deliverLocalPromptWithRetry(
+          sessionId,
+          prompt,
+          req.title || '数字专员审批回执',
+          '数字专员',
+          parsedRuntime ? { token: parsedRuntime.token, encryptionKeyBase64: parsedRuntime.key } : undefined,
+        );
+        if (!delivered.ok) {
+          return { ok: false, error: delivered.error };
+        }
+        return { ok: true, sessionId };
+      } finally {
+        if (runtimeFile) {
+          await fs.unlink(runtimeFile).catch(() => {});
         }
       }
-      const delivered = await deliverLocalPromptWithRetry(sessionId, prompt, req.title || '数字专员审批回执', '数字专员');
-      if (!delivered.ok) {
-        return { ok: false, error: delivered.error };
-      }
-      return { ok: true, sessionId };
     });
 
     apiMachine.registerDeviceHandler('specialist-stop', async (params: unknown) => {

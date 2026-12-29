@@ -156,6 +156,8 @@ export interface DigitalSpecialist {
     avatarFile?: string | null;
     enabled: boolean;
     ownerAccountId: string;
+    /** Dedicated non-human service account ID owning this specialist's isolated execution sessions. */
+    serviceAccountId?: string | null;
     approverAccountIds: string[];
     audience: MarketplaceAudience;
     execution: SpecialistExecutionConfig;
@@ -200,6 +202,8 @@ export interface SpecialistRun {
     triggerKind: SpecialistTriggerKind;
     triggeredByAccountId: string | null;
     triggeredByName: string;
+    /** Calling human member's session ID when dispatched via in-session collaboration (`team_specialist`). */
+    sourceSessionId?: string | null;
     inputTitle: string;
     inputPrompt: string;
     contextSummary: string | null;
@@ -263,6 +267,8 @@ export interface ClientDigitalSpecialist {
     enabled: boolean;
     ownerAccountId: string;
     ownerName: string;
+    serviceAccountId?: string | null;
+    serviceAccountUsername?: string | null;
     approverAccountIds: string[];
     audience: MarketplaceAudience;
     execution: {
@@ -303,6 +309,8 @@ export interface ClientSpecialistRun {
     triggerKind: SpecialistTriggerKind;
     triggeredByAccountId: string | null;
     triggeredByName: string;
+    /** Calling human member's session ID when dispatched via in-session collaboration (`team_specialist`). */
+    sourceSessionId?: string | null;
     inputTitle: string;
     inputPrompt: string;
     contextSummary: string | null;
@@ -425,6 +433,7 @@ export const SpecialistDispatchInputSchema = z.object({
     title: z.string().trim().min(2).max(120),
     prompt: z.string().trim().min(2).max(4000),
     contextSummary: z.string().trim().max(600).optional(),
+    sourceSessionId: z.string().trim().regex(SAFE_ACCOUNT_ID_RE).optional(),
 });
 
 export const SpecialistRunReportInputSchema = z.object({

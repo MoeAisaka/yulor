@@ -5,6 +5,7 @@ import { Prisma } from '@/generated/client';
 import { authRevocations, normalizeAndValidateUsername, prepareLmcAccount } from '../auth';
 import { accessTransaction } from './transaction';
 import { AccessError, resolveAllowedMachineEngines, validateAccountChange, type Actor, type AccountRole } from './policy';
+import { withHumanAccountWhere } from '../specialists/serviceAccount';
 import { clusterStore } from './clusterStore';
 import {
     drainRevokedMachineSessions,
@@ -180,7 +181,7 @@ export const accountsService = {
     },
     async list(id: string) {
         requireAdmin(await loadActor(id));
-        const rows = await db.account.findMany({ select: publicAccount, orderBy: { createdAt: 'asc' }, take: 1000 });
+        const rows = await db.account.findMany({ where: withHumanAccountWhere(), select: publicAccount, orderBy: { createdAt: 'asc' }, take: 1000 });
         const ids = rows.map((r) => r.id);
         const stored = memberPolicyStore.list(ids);
         const tiers = portableSshStore.summarizeTiers(ids);
@@ -809,7 +810,7 @@ export const accountsService = {
         // for member-grouped session lists and sharing pickers. Admin remarks (`adminNote`)
         // are included strictly for administrator callers and never exposed to regular members.
         const rows = await db.account.findMany({
-            where: { enabled: true },
+            where: withHumanAccountWhere({ enabled: true }),
             select: { id: true, username: true, firstName: true, lastName: true, avatar: true, role: true },
             orderBy: { username: 'asc' },
             take: 1000,
@@ -1108,7 +1109,7 @@ export const accountsService = {
         requireAdmin(await loadActor(actorId));
         const profiles = roleProfileStore.list();
         const accounts = await db.account.findMany({
-            where: { role: { not: 'admin' } },
+            where: withHumanAccountWhere({ role: { not: 'admin' } }),
             select: { id: true, enabled: true },
             take: 1000,
         });
@@ -1274,7 +1275,7 @@ export const accountsService = {
         const bindProfile = rawInput.bindProfile !== false;
 
         const targets = await db.account.findMany({
-            where: { id: { in: requestedIds } },
+            where: withHumanAccountWhere({ id: { in: requestedIds } }),
             select: publicAccount,
         });
         const targetById = new Map(targets.map((t) => [t.id, t]));

@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Prisma } from '@/generated/client';
 import { isPendingApprovalBlocked, parseBearerAuthorization, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '@/lmc/access/pendingApproval';
+import { specialistStore } from '../specialists/store';
 import { assertBotScopeNotMutated, assertOrchestrationRoleNotForged } from '@/app/api/socket/sessionUpdateHandler';
 import { isRequestClosed } from '@/app/api/bodyLimits';
 import { db } from '@/storage/db';
@@ -4537,26 +4538,63 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             }
             return { type: 'success', sessionId: created.id };
         });
+        const assertSpecialistServiceRuntimeAuthorized = (
+            runtime: { userId: string; extras?: Record<string, unknown> },
+            sessionId: string,
+        ) => {
+            const runId = typeof runtime.extras?.specialistRunId === 'string' ? runtime.extras.specialistRunId : '';
+            const specId = typeof runtime.extras?.specialistId === 'string' ? runtime.extras.specialistId : '';
+            const tokenMachineId = typeof runtime.extras?.machineId === 'string' ? runtime.extras.machineId : '';
+            const spec = specId ? specialistStore.getSpecialist(specId) : null;
+            const run = runId ? specialistStore.getRun(runId) : null;
+            if (
+                !spec
+                || !spec.enabled
+                || !spec.serviceAccountId
+                || spec.serviceAccountId !== runtime.userId
+                || !run
+                || run.specialistId !== spec.id
+                || run.sessionId !== sessionId
+            ) {
+                throw new AccessError(403, 'specialist_session_revoked', '专员运行权限已失效');
+            }
+            const expectedMachineId = run.executionSnapshot?.machineId || run.machineId || spec.execution.machineId;
+            if (!tokenMachineId || tokenMachineId !== expectedMachineId) {
+                throw new AccessError(403, 'specialist_session_revoked', '专员宿主机绑定不匹配');
+            }
+            if (run.status === 'cancelled' || run.status === 'failed' || run.status === 'completed') {
+                throw new AccessError(403, 'specialist_run_ended', '专员运行已结束');
+            }
+        };
         scope.post('/v1/lmc/runtime/:id/start', { bodyLimit: 8 * 1024 * 1024 }, async req => {
             const runtime = await identity(req.headers.authorization, 'session');
             const { id: sessionId } = idSchema.parse(req.params);
             if (runtime.extras?.sessionId !== sessionId) throw new AccessError(403, 'scope', '会话身份不匹配');
+            const isSpecialistService = runtime.extras?.specialistService === true;
             const expectedMachineId = typeof runtime.extras?.machineId === 'string' ? runtime.extras.machineId : undefined;
             const rtScope = parseRuntimeScope(runtime.extras);
             const input = z.object({ metadata: z.string().max(1024 * 1024), agentState: z.string().nullable() }).strict().parse(req.body);
+            if (isSpecialistService) {
+                assertSpecialistServiceRuntimeAuthorized(runtime, sessionId);
+            }
             await accessTransaction(async tx => {
-                await authorizeDeviceRun(tx, sessionId, { expectedMachineId });
-                const runRow = await tx.lmcDeviceRun.findUnique({ where: { sessionId }, select: { state: true } });
-                if (runRow && runRow.state !== 'claimed' && runRow.state !== 'active') {
-                    throw new AccessError(409, 'run_not_claimed', '当前运行状态不允许写入启动元数据');
+                if (!isSpecialistService) {
+                    await authorizeDeviceRun(tx, sessionId, { expectedMachineId });
+                    const runRow = await tx.lmcDeviceRun.findUnique({ where: { sessionId }, select: { state: true } });
+                    if (runRow && runRow.state !== 'claimed' && runRow.state !== 'active') {
+                        throw new AccessError(409, 'run_not_claimed', '当前运行状态不允许写入启动元数据');
+                    }
+                }
+                const [existingSession, actorRow] = await Promise.all([
+                    tx.session.findUnique({ where: { id: sessionId }, select: { accountId: true, metadata: true, dataEncryptionKey: true } }),
+                    tx.account.findUnique({ where: { id: runtime.userId }, select: { role: true } }),
+                ]);
+                if (!existingSession || existingSession.accountId !== runtime.userId) {
+                    throw new AccessError(403, 'specialist_session_revoked', '会话归属不匹配');
                 }
                 if (multiAccountEnabled()) {
-                    const [existingSession, actorRow] = await Promise.all([
-                        tx.session.findUnique({ where: { id: sessionId }, select: { metadata: true, dataEncryptionKey: true } }),
-                        tx.account.findUnique({ where: { id: runtime.userId }, select: { role: true } }),
-                    ]);
                     const actorRole = (actorRow?.role as AccountRole) ?? 'member';
-                    if (existingSession?.dataEncryptionKey) {
+                    if (existingSession.dataEncryptionKey) {
                         await lmcAuth.withResourceKey(
                             tx,
                             { accountId: runtime.userId, ownerKey: existingSession.dataEncryptionKey, keyMode: 'sealed' },
@@ -4590,7 +4628,9 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     }
                 }
                 await tx.session.update({ where: { id: sessionId }, data: { metadata: input.metadata, metadataVersion: { increment: 1 }, agentState: input.agentState, agentStateVersion: { increment: 1 }, active: true, lastActiveAt: new Date() } });
-                await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'active' } });
+                if (!isSpecialistService) {
+                    await tx.lmcDeviceRun.update({ where: { sessionId }, data: { state: 'active' } });
+                }
             });
             void notifySharedSession(runtime.userId, sessionId);
             const session = await readableSession(runtime.userId, sessionId, runtime.kind);
@@ -4600,6 +4640,10 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const runtime = await identity(req.headers.authorization, 'session');
             const { id: sessionId } = idSchema.parse(req.params);
             if (runtime.extras?.sessionId !== sessionId) throw new AccessError(403, 'scope', '会话身份不匹配');
+            if (runtime.extras?.specialistService === true) {
+                assertSpecialistServiceRuntimeAuthorized(runtime, sessionId);
+                return { allowed: true };
+            }
             const expectedMachineId = typeof runtime.extras?.machineId === 'string' ? runtime.extras.machineId : undefined;
             await accessTransaction(tx => authorizeDeviceRun(tx, sessionId, { expectedMachineId, allowGraceDrain: true }));
             return { allowed: true };

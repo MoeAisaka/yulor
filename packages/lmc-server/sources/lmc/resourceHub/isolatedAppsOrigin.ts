@@ -286,15 +286,16 @@ export function isBlockedProxyIp(
 }
 
 /**
- * Parses `LMC_INTERNAL_APP_ALLOWED_HOSTS` (comma-separated entries of `hostname` or `hostname:port`
- * or `http(s)://hostname[:port]`) governing which upstream intranet targets non-admin members
- * are authorized to register as `internal_app` reverse-proxy resources.
+ * Parses `LMC_INTERNAL_APP_ALLOWED_HOSTS` (comma-separated entries of `hostname`, `hostname:port`,
+ * `http(s)://hostname[:port]`, or a single-label sandbox prefix wildcard such as `yulor-app-*:8080`)
+ * governing which upstream intranet targets non-admin members are authorized to register as
+ * `internal_app` reverse-proxy resources.
  */
 export function parseInternalAppAllowedHosts(
     raw = process.env.LMC_INTERNAL_APP_ALLOWED_HOSTS,
-): Array<{ protocol?: 'http:' | 'https:'; hostname: string; port?: number }> {
+): Array<{ protocol?: 'http:' | 'https:'; hostname?: string; hostnamePrefix?: string; port?: number }> {
     if (!raw?.trim()) return [];
-    const rules: Array<{ protocol?: 'http:' | 'https:'; hostname: string; port?: number }> = [];
+    const rules: Array<{ protocol?: 'http:' | 'https:'; hostname?: string; hostnamePrefix?: string; port?: number }> = [];
     for (const part of raw.split(',')) {
         const trimmed = part.trim().toLowerCase();
         if (!trimmed) continue;
@@ -304,18 +305,35 @@ export function parseInternalAppAllowedHosts(
             const explicitMatch = /^(?:https?:\/\/)?(?:\[[^\]]+\]|[^:/\s?#]+)(?::(\d+))?$/i.exec(trimmed);
             if (!explicitMatch) continue;
             const explicitPortRaw = explicitMatch[1];
+            const explicitPort = explicitPortRaw !== undefined ? Number.parseInt(explicitPortRaw, 10) : undefined;
+            if (explicitPort !== undefined && (!Number.isInteger(explicitPort) || explicitPort < 1 || explicitPort > 65535)) {
+                continue;
+            }
+            const protoMatch = hasProto ? /^(https?:)\/\//i.exec(trimmed) : null;
+            const protocol = protoMatch ? (protoMatch[1].toLowerCase() as 'http:' | 'https:') : undefined;
+            const withoutProto = hasProto ? trimmed.replace(/^https?:\/\//i, '') : trimmed;
+            const hostPart = explicitPortRaw !== undefined ? withoutProto.slice(0, -(explicitPortRaw.length + 1)) : withoutProto;
+            // Support strictly single-label sandbox container prefix wildcards (e.g. `yulor-app-*`, minimum 3-char prefix ending in `-` or alnum, no dots).
+            if (hostPart.endsWith('*')) {
+                const prefix = hostPart.slice(0, -1);
+                if (!/^[a-z0-9][a-z0-9-]{1,30}-$/.test(prefix)) {
+                    continue;
+                }
+                rules.push({
+                    ...(protocol ? { protocol } : {}),
+                    hostnamePrefix: prefix,
+                    ...(explicitPort !== undefined ? { port: explicitPort } : {}),
+                });
+                continue;
+            }
             const parsed = new URL(hasProto ? trimmed : `http://${trimmed}`);
             if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
                 continue;
             }
             const hostname = parsed.hostname.toLowerCase();
             if (!hostname) continue;
-            const explicitPort = explicitPortRaw !== undefined ? Number.parseInt(explicitPortRaw, 10) : undefined;
-            if (explicitPort !== undefined && (!Number.isInteger(explicitPort) || explicitPort < 1 || explicitPort > 65535)) {
-                continue;
-            }
             rules.push({
-                ...(hasProto ? { protocol: parsed.protocol as 'http:' | 'https:' } : {}),
+                ...(protocol ? { protocol } : {}),
                 hostname,
                 ...(explicitPort !== undefined ? { port: explicitPort } : {}),
             });
@@ -325,6 +343,8 @@ export function parseInternalAppAllowedHosts(
     }
     return rules;
 }
+
+const SAFE_SANDBOX_SLUG_SUFFIX_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /**
  * Authorizes an `internal_app` upstream target:
@@ -350,11 +370,17 @@ export function checkInternalAppTargetAuthorization(
         };
     }
     const host = url.hostname.toLowerCase();
-    const matched = rules.some((rule) => (
-        rule.hostname === host
-        && (rule.protocol === undefined || rule.protocol === url.protocol)
-        && (rule.port === undefined || rule.port === port)
-    ));
+    const matched = rules.some((rule) => {
+        if (rule.protocol !== undefined && rule.protocol !== url.protocol) return false;
+        if (rule.port !== undefined && rule.port !== port) return false;
+        if (rule.hostname !== undefined) return rule.hostname === host;
+        if (rule.hostnamePrefix !== undefined) {
+            if (!host.startsWith(rule.hostnamePrefix) || host.includes('.')) return false;
+            const suffix = host.slice(rule.hostnamePrefix.length);
+            return SAFE_SANDBOX_SLUG_SUFFIX_RE.test(suffix);
+        }
+        return false;
+    });
     if (!matched) {
         return {
             ok: false,

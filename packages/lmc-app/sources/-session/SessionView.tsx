@@ -65,6 +65,7 @@ import {
 import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { CHAT_HEADER_WEB_FEATHER_HEIGHT, ChatHeaderView } from '@/components/ChatHeaderView';
 import { HubOrchestrationHeaderPill } from '@/components/lmc/HubOrchestrationPod';
+import { SessionCollaborationPill } from '@/components/lmc/SessionCollaborationPill';
 import { SessionBoundLanWorkspacePill } from '@/components/lmc/BoundLanWorkspacePicker';
 import { buildMobileToolboxItems, resolveMobileToolboxDotTone, type MobileHeaderToolboxProps } from '@/components/lmc/MobileHeaderToolbox';
 import { openLmcSettings } from '@/components/lmc/settings/LmcSettingsDialog';
@@ -1227,6 +1228,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             useMobileHeaderToolbox ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
                                     <HubOrchestrationHeaderPill sessionId={sessionId} paneWidth={paneWidth} />
+                                    <SessionCollaborationPill sessionId={sessionId} paneWidth={paneWidth} />
                                     <SessionBoundLanWorkspacePill sessionId={sessionId} compact />
                                     <SessionHeaderActions
                                         key={sessionId}
@@ -1249,6 +1251,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             ) : session ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
                                     <HubOrchestrationHeaderPill sessionId={sessionId} paneWidth={paneWidth} />
+                                    <SessionCollaborationPill sessionId={sessionId} paneWidth={paneWidth} />
                                     <SessionBoundLanWorkspacePill sessionId={sessionId} />
                                     {headerRight}
                                     {(!isTablet || Platform.OS === 'web') && paneActions}

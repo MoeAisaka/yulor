@@ -4073,6 +4073,7 @@ export async function runTeamSpecialist(
                     title: args.title.trim(),
                     prompt: args.prompt.trim(),
                     ...(args.context_summary?.trim() ? { contextSummary: args.context_summary.trim() } : {}),
+                    ...(port.sessionId ? { sourceSessionId: port.sessionId } : {}),
                 });
                 return { isError: false, text: compactJson(res) };
             }

@@ -761,4 +761,34 @@ describe('Resource Hub isolated apps origin, static bundles, internal app proxy 
         });
         expect(del.statusCode).toBe(200);
     });
+
+    it('authorizes single-label Docker sandbox prefix wildcards while rejecting dots, wrong ports, and broad wildcards', async () => {
+        const { parseInternalAppAllowedHosts, checkInternalAppTargetAuthorization } = await import('./isolatedAppsOrigin');
+        const rules = parseInternalAppAllowedHosts('http://yulor-app-*:8080, *, a*, bad.host-*');
+        expect(rules).toEqual([{ protocol: 'http:', hostnamePrefix: 'yulor-app-', port: 8080 }]);
+
+        const allow = checkInternalAppTargetAuthorization(new URL('http://yulor-app-demo-1:8080'), 8080, {
+            isAdmin: false,
+            allowedHostsRaw: 'http://yulor-app-*:8080',
+        });
+        expect(allow.ok).toBe(true);
+
+        const wrongPort = checkInternalAppTargetAuthorization(new URL('http://yulor-app-demo-1:9090'), 9090, {
+            isAdmin: false,
+            allowedHostsRaw: 'http://yulor-app-*:8080',
+        });
+        expect(wrongPort.ok).toBe(false);
+
+        const dotted = checkInternalAppTargetAuthorization(new URL('http://yulor-app-demo.evil.com:8080'), 8080, {
+            isAdmin: false,
+            allowedHostsRaw: 'http://yulor-app-*:8080',
+        });
+        expect(dotted.ok).toBe(false);
+
+        const emptySuffix = checkInternalAppTargetAuthorization(new URL('http://yulor-app-:8080'), 8080, {
+            isAdmin: false,
+            allowedHostsRaw: 'http://yulor-app-*:8080',
+        });
+        expect(emptySuffix.ok).toBe(false);
+    });
 });

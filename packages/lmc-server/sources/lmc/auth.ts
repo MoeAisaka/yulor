@@ -30,6 +30,9 @@ authRevocations.setMaxListeners(0); // One bounded subscription per live socket;
 export const PERMANENT_LOGIN_EXPIRES_AT = new Date('9999-12-31T23:59:59.000Z');
 
 const DISALLOWED_USERNAME_CHARS_RE = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+const RESERVED_SPECIALIST_USERNAME_PREFIX = '__specialist__';
+const isReservedSpecialistUsername = (raw: string | null | undefined): boolean =>
+    typeof raw === 'string' && raw.startsWith(RESERVED_SPECIALIST_USERNAME_PREFIX);
 const CONSECUTIVE_MARK_RE = /\p{M}{2,}/u;
 const BAD_SEPARATOR_SEQ_RE = /(?:\.\.|  | \.|\. )/;
 /**
@@ -47,6 +50,7 @@ export function normalizeAndValidateUsername(raw: unknown): string | null {
     if (typeof raw !== 'string') return null;
     const normalized = raw.normalize('NFC').trim();
     if (normalized.length < 2 || normalized.length > 64) return null;
+    if (isReservedSpecialistUsername(normalized)) return null;
     if (DISALLOWED_USERNAME_CHARS_RE.test(normalized)) return null;
     if (CONSECUTIVE_MARK_RE.test(normalized)) return null;
     if (BAD_SEPARATOR_SEQ_RE.test(normalized)) return null;
@@ -63,6 +67,7 @@ export function foldUsernameForUniqueness(raw: string): string {
 export async function prepareLmcAccount(username: string, password: string, opts?: { role?: 'admin' | 'executive' | 'co_admin' | 'member' }) {
     if (
         typeof username !== 'string'
+        || isReservedSpecialistUsername(username)
         || DISALLOWED_USERNAME_CHARS_RE.test(username)
         || !/^[\p{L}\p{N}_-]{3,64}$/u.test(username)
         || password.length < 12
@@ -93,7 +98,11 @@ export const lmcAuth = {
     async createSessionToken(tx: Prisma.TransactionClient, accountId: string, sessionId: string, machineId: string, extraScope?: Record<string, unknown>) {
         const token = randomBytes(32).toString('base64url');
         const extras = { ...(extraScope ?? {}), sessionId, machineId } as Prisma.InputJsonObject;
-        await tx.lmcLogin.create({ data: { hash: hashToken(token), accountId, kind: 'session', extras, expiresAt: PERMANENT_LOGIN_EXPIRES_AT } });
+        // Specialist service session tokens carry a bounded 24h TTL as defense-in-depth (in addition to explicit revocation on run end).
+        const expiresAt = extraScope?.specialistService === true
+            ? new Date(Date.now() + 24 * 60 * 60_000)
+            : PERMANENT_LOGIN_EXPIRES_AT;
+        await tx.lmcLogin.create({ data: { hash: hashToken(token), accountId, kind: 'session', extras, expiresAt } });
         return token;
     },
     async resourcePublicKey(tx: Prisma.TransactionClient, accountId: string) {
@@ -127,6 +136,48 @@ export const lmcAuth = {
         try { return rewrapFileKey(ownerSecret, recipientSecret, file.ownerKey, file.keyMode); }
         finally { ownerSecret.fill(0); recipientSecret.fill(0); }
     },
+    async createServiceAccount(opts: { username: string; firstName: string; lastName?: string | null }): Promise<string> {
+        if (!isReservedSpecialistUsername(opts.username) || !/^__specialist__sp_[a-z0-9]{8,24}$/.test(opts.username)) {
+            throw new Error('Invalid specialist service account username');
+        }
+        const secret = randomBytes(32);
+        const publicKey = Buffer.from(nacl.sign.keyPair.fromSeed(secret).publicKey).toString('hex');
+        try {
+            return await db.$transaction(async (tx) => {
+                const account = await tx.account.create({
+                    data: {
+                        username: opts.username,
+                        publicKey,
+                        role: 'member',
+                        enabled: true,
+                        lmcPasswordHash: null,
+                        firstName: opts.firstName.trim().slice(0, 64) || '数字专员',
+                        ...(opts.lastName?.trim() ? { lastName: opts.lastName.trim().slice(0, 64) } : {}),
+                    },
+                });
+                await tx.account.update({ where: { id: account.id }, data: { lmcSecret: seal(secret, account.id) } });
+                return account.id;
+            });
+        } finally {
+            secret.fill(0);
+        }
+    },
+    async ensureServiceAccountSecret(accountId: string, secretBytes: Buffer): Promise<void> {
+        const secret = Buffer.from(secretBytes);
+        const publicKey = Buffer.from(nacl.sign.keyPair.fromSeed(secret).publicKey).toString('hex');
+        try {
+            await db.account.update({
+                where: { id: accountId },
+                data: {
+                    publicKey,
+                    lmcSecret: seal(secret, accountId),
+                    lmcPasswordHash: null,
+                },
+            });
+        } finally {
+            secret.fill(0);
+        }
+    },
     async createAccount(username: string, password: string, opts?: { role?: 'admin' | 'executive' | 'co_admin' | 'member' }) {
         return db.$transaction(await prepareLmcAccount(username, password, opts));
     },
@@ -159,14 +210,15 @@ export const lmcAuth = {
     async loginWithGate(username: string, password: string, gate?: (account: { id: string; role: string }) => Promise<boolean>): Promise<{ ok: true; token: string; secret: string } | { ok: false; reason: 'invalid' | 'blocked' }> {
         if (typeof username !== 'string' || typeof password !== 'string' || password.length > 256) return { ok: false, reason: 'invalid' };
         const rawLookup = username.trim();
-        if (!rawLookup || rawLookup.length > 64) return { ok: false, reason: 'invalid' };
+        if (!rawLookup || rawLookup.length > 64 || isReservedSpecialistUsername(rawLookup)) return { ok: false, reason: 'invalid' };
         let account = await db.account.findUnique({ where: { username: rawLookup } });
         if (!account) {
             const nfcLookup = rawLookup.normalize('NFC');
-            if (nfcLookup !== rawLookup && nfcLookup.length <= 64) {
+            if (nfcLookup !== rawLookup && nfcLookup.length <= 64 && !isReservedSpecialistUsername(nfcLookup)) {
                 account = await db.account.findUnique({ where: { username: nfcLookup } });
             }
         }
+        if (isReservedSpecialistUsername(account?.username)) return { ok: false, reason: 'invalid' };
         const [salt, digest] = (account?.lmcPasswordHash || '00000000000000000000000000000000:'+'00'.repeat(32)).split(':');
         const actual = await derive(password, salt), expected = Buffer.from(digest, 'hex');
         if (expected.length !== actual.length || !timingSafeEqual(actual, expected) || !account?.lmcSecret || !account.enabled) return { ok: false, reason: 'invalid' };
@@ -177,8 +229,8 @@ export const lmcAuth = {
     async createToken(userId: string, extras?: Prisma.InputJsonValue, kind: 'web' | 'device' = 'device') {
         const token = randomBytes(32).toString('base64url');
         await accessTransaction(async tx => {
-            const account = await tx.account.findUnique({ where: { id: userId }, select: { enabled: true } });
-            if (!account?.enabled) throw new Error('Account is unavailable');
+            const account = await tx.account.findUnique({ where: { id: userId }, select: { enabled: true, username: true } });
+            if (!account?.enabled || isReservedSpecialistUsername(account.username)) throw new Error('Account is unavailable');
             const expiresAt = kind === 'web' ? new Date(Date.now() + 30 * 86400_000) : PERMANENT_LOGIN_EXPIRES_AT;
             await tx.lmcLogin.create({ data: { hash: hashToken(token), accountId: userId, kind, ...(extras === undefined ? {} : { extras }), expiresAt } });
         });
@@ -186,9 +238,22 @@ export const lmcAuth = {
     },
     async verifyToken(token: string): Promise<{ userId: string; extras?: any; kind: string } | null> {
         if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-        const login = await db.lmcLogin.findUnique({ where: { hash: hashToken(token) }, include: { account: { select: { enabled: true } } } });
+        const login = await db.lmcLogin.findUnique({ where: { hash: hashToken(token) }, include: { account: { select: { enabled: true, username: true } } } });
         const notExpired = login ? (login.kind !== 'web' || login.expiresAt.getTime() > Date.now()) : false;
-        return login && login.account.enabled && notExpired ? { userId: login.accountId, extras: login.extras, kind: login.kind } : null;
+        if (!login || !login.account.enabled || !notExpired) return null;
+        // Non-human specialist service accounts may ONLY authenticate via server-minted specialist session tokens.
+        if (isReservedSpecialistUsername(login.account.username)) {
+            const extrasObj = login.extras && typeof login.extras === 'object' && !Array.isArray(login.extras)
+                ? login.extras as Record<string, unknown>
+                : null;
+            if (login.kind !== 'session' || extrasObj?.specialistService !== true) {
+                return null;
+            }
+            if (login.expiresAt.getTime() <= Date.now()) {
+                return null;
+            }
+        }
+        return { userId: login.accountId, extras: login.extras, kind: login.kind };
     },
     /**
      * The key paired agents use to talk to each other, derived from the account
@@ -205,6 +270,7 @@ export const lmcAuth = {
         const verified = await this.verifyToken(token);
         if (!verified || verified.kind !== 'web') return null;
         const account = await db.account.findUnique({ where: { id: verified.userId } });
+        if (isReservedSpecialistUsername(account?.username)) return null;
         return account?.lmcSecret ? { token, secret: open(account.lmcSecret, account.id) } : null;
     },
     async invalidateToken(token: string) {
@@ -214,6 +280,25 @@ export const lmcAuth = {
     async invalidateUserTokens(userId: string) {
         await db.lmcLogin.deleteMany({ where: { accountId: userId } });
         authRevocations.emit('user', userId);
+    },
+    /** Revokes all specialist-service session tokens bound to `(accountId, sessionId)` and disconnects active sockets. */
+    async revokeSpecialistSessionTokens(accountId: string, sessionId: string): Promise<number> {
+        const rows = await db.lmcLogin.findMany({
+            where: { accountId, kind: 'session' },
+            select: { hash: true, extras: true },
+        });
+        const matched = rows.filter((row) => {
+            const extras = row.extras && typeof row.extras === 'object' && !Array.isArray(row.extras)
+                ? row.extras as Record<string, unknown>
+                : null;
+            return extras?.specialistService === true && extras?.sessionId === sessionId;
+        });
+        if (matched.length === 0) return 0;
+        await db.lmcLogin.deleteMany({ where: { hash: { in: matched.map((r) => r.hash) } } });
+        for (const row of matched) {
+            authRevocations.emit('hash', row.hash);
+        }
+        return matched.length;
     },
     unwrapSecretBytes(lmcSecret: string | null | undefined, accountId: string): Buffer | null {
         if (!lmcSecret) return null;

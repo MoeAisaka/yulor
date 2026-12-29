@@ -40,5 +40,9 @@ export const SharedRuntimeSchema = z.object({
     clusterManaged: z.boolean().optional(),
     clusterLeaseEpoch: z.number().int().nonnegative().optional(),
     clusterSync: ClusterSyncHintSchema.optional(),
+    /** Dedicated non-human Digital Specialist service account runtime (executes in specialist's configured directory, never human shared workspace). */
+    specialistService: z.boolean().optional(),
+    specialistId: z.string().regex(/^sp_[a-z0-9]{8,24}$/).optional(),
+    specialistRunId: z.string().regex(/^sr_[a-z0-9]{10,32}$/).optional(),
 });
 export type SharedRuntime = z.infer<typeof SharedRuntimeSchema>;

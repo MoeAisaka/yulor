@@ -295,6 +295,9 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
         ...(avatarFile ? { avatarFile } : {}),
         enabled: obj.enabled !== false,
         ownerAccountId,
+        ...(typeof obj.serviceAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.serviceAccountId.trim())
+            ? { serviceAccountId: obj.serviceAccountId.trim() }
+            : {}),
         approverAccountIds: dedupIds(obj.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST),
         audience: normalizeMarketplaceAudience(obj.audience),
         execution: {
@@ -368,6 +371,9 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
             ? obj.triggeredByAccountId.trim().slice(0, 191)
             : null,
         triggeredByName: scrubSpecialistText(obj.triggeredByName, 60, false) || '系统',
+        ...(typeof obj.sourceSessionId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.sourceSessionId.trim())
+            ? { sourceSessionId: obj.sourceSessionId.trim() }
+            : {}),
         inputTitle: scrubSpecialistText(obj.inputTitle, 120, false) || '专员任务',
         inputPrompt: scrubSpecialistText(obj.inputPrompt, 4000, true),
         contextSummary: typeof obj.contextSummary === 'string' && obj.contextSummary.trim()
@@ -1045,6 +1051,7 @@ export const specialistStore = {
         triggerKind: SpecialistTriggerKind;
         triggeredByAccountId: string | null;
         triggeredByName: string;
+        sourceSessionId?: string | null;
         inputTitle: string;
         inputPrompt: string;
         contextSummary?: string | null;
@@ -1062,6 +1069,9 @@ export const specialistStore = {
             throw new AccessError(429, 'specialist_busy', `该专员当前已有 ${activeCount} 个进行中或待审批任务，请稍后再派单`);
         }
 
+        const cleanSourceSessionId = typeof input.sourceSessionId === 'string' && SAFE_ACCOUNT_ID_RE.test(input.sourceSessionId.trim())
+            ? input.sourceSessionId.trim()
+            : null;
         const run: SpecialistRun = {
             id: `sr_${randomBytes(8).toString('hex')}`,
             specialistId: spec.id,
@@ -1071,6 +1081,7 @@ export const specialistStore = {
             triggerKind: input.triggerKind,
             triggeredByAccountId: input.triggeredByAccountId,
             triggeredByName: scrubSpecialistText(input.triggeredByName, 60, false) || '成员',
+            ...(cleanSourceSessionId ? { sourceSessionId: cleanSourceSessionId } : {}),
             inputTitle: scrubSpecialistText(input.inputTitle, 120, false) || `${spec.name} 任务`,
             inputPrompt: scrubSpecialistText(input.inputPrompt, 4000, true),
             contextSummary: input.contextSummary ? scrubSpecialistText(input.contextSummary, 600, true) : null,
@@ -1206,6 +1217,29 @@ export const specialistStore = {
         return { specialist: cloneSpecialist(spec), run: cloneRun(run), deduplicated: false };
     },
 
+    /** Pre-binds the pre-created specialist session ID BEFORE dispatching RPC so startup /start & /authorize succeed. */
+    prebindRunSession(runId: string, sessionId: string, nowMs = Date.now()): SpecialistRun | null {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find((r) => r.id === runId);
+        if (!run || TERMINAL_STATUSES.has(run.status)) return null;
+        run.sessionId = sessionId.trim().slice(0, 191);
+        run.updatedAt = nowMs;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return cloneRun(run);
+    },
+
+    /** Clears a pre-bound session ID when dispatch RPC fails before the session starts. */
+    clearPreboundRunSession(runId: string, expectedSessionId: string, nowMs = Date.now()): void {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find((r) => r.id === runId);
+        if (!run || run.sessionId !== expectedSessionId) return;
+        run.sessionId = null;
+        run.updatedAt = nowMs;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+    },
+
     markRunDispatched(runId: string, sessionId: string, nowMs = Date.now()): SpecialistRun | null {
         const state = cloneFileState(readFileState(true));
         const run = state.runs.find((r) => r.id === runId);
@@ -1227,6 +1261,7 @@ export const specialistStore = {
         const run = state.runs.find((r) => r.id === runId);
         if (!run) return null;
         if (TERMINAL_STATUSES.has(run.status)) return cloneRun(run);
+        run.sessionId = null;
         run.status = 'failed';
         run.error = scrubSpecialistText(errorMessage, 500, false) || '派发到执行宿主机失败';
         run.progressNote = null;
@@ -1461,5 +1496,33 @@ export const specialistStore = {
             return (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0);
         });
         return items;
+    },
+
+    setSpecialistServiceAccountId(specialistId: string, accountId: string, nowMs = Date.now()): DigitalSpecialist | null {
+        const cleanAcct = accountId.trim();
+        if (!SAFE_ACCOUNT_ID_RE.test(cleanAcct)) return null;
+        const state = cloneFileState(readFileState(true));
+        const spec = state.specialists.find((s) => s.id === specialistId);
+        if (!spec) return null;
+        if (spec.serviceAccountId === cleanAcct) {
+            return cloneSpecialist(spec);
+        }
+        spec.serviceAccountId = cleanAcct;
+        spec.updatedAt = nowMs;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return cloneSpecialist(spec);
+    },
+
+    listRunsForSourceSession(sessionId: string): SpecialistRun[] {
+        if (!sessionId) return [];
+        try {
+            const data = readFileState(false);
+            return data.runs
+                .filter((r) => r.sourceSessionId === sessionId)
+                .map(cloneRun);
+        } catch {
+            return [];
+        }
     },
 };

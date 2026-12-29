@@ -112,6 +112,8 @@ export interface MarketplaceRouteDeps {
     listTeamAccounts?: () => Promise<MarketplaceMemberSummary[]>;
     /** Display name and top-level department shown next to an item the account shares with the team. */
     loadAuthorProfile?: (userId: string) => Promise<{ name: string; department?: string } | null>;
+    /** Resolves configured allowed Marketplace item IDs for a dedicated Digital Specialist service session. */
+    resolveSpecialistAllowedItemIds?: (specialistId?: string, runId?: string) => readonly string[] | null;
     onAdminMutation?: (input: {
         actorId: string;
         targetAccountId?: string;
@@ -353,6 +355,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         /** True for the credential of an executive confidential session (read-only memory + local cleanup). */
         const isConfidentialSession = (actor: { tokenKind: string; tokenExtras?: unknown }): boolean =>
             actor.tokenKind === 'session' && parseRuntimeScope(actor.tokenExtras)?.confidential === true;
+        const specialistServiceScope = (actor: { tokenKind: string; tokenExtras?: unknown }) => {
+            if (actor.tokenKind !== 'session') return null;
+            const parsed = parseRuntimeScope(actor.tokenExtras);
+            return parsed?.specialistService === true ? parsed : null;
+        };
 
         /**
          * Marketplace governance accepts browser ('web') credentials for both 'admin' and
@@ -449,22 +456,28 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const groupSafeOnly = isGroupBotSession(actor);
             const quickAskOnly = !groupSafeOnly && isQuickAskSession(actor);
             const confidentialOnly = !groupSafeOnly && isConfidentialSession(actor);
+            const specScope = (!groupSafeOnly && !quickAskOnly) ? specialistServiceScope(actor) : null;
+            const specialistServiceOnly = Boolean(specScope);
+            const specialistAllowedItemIds = specScope
+                ? (deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [])
+                : undefined;
             let identity: MarketplaceRuntimeIdentity | null = null;
-            if (!groupSafeOnly && deps.loadAccountIdentity) {
+            if (!groupSafeOnly && !specialistServiceOnly && deps.loadAccountIdentity) {
                 try {
                     identity = await deps.loadAccountIdentity(actor.id);
                 } catch {
                     identity = null;
                 }
             }
-            const audienceCtx = groupSafeOnly ? null : await loadAudienceCtx(actor.id);
-            const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly) && deps.resolveAllowedPersonalPrivateIps
+            const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
+            const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
                 : undefined;
             return marketplaceStore.getRevisions(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
+                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
             });
@@ -535,6 +548,13 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 throw new AccessError(403, 'forbidden', '群聊机器人会话不可读取个人 OAuth 授权状态');
             }
             const { id } = parse(itemParamsSchema, req.params);
+            const specScope = specialistServiceScope(actor);
+            if (specScope) {
+                const allowed = deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [];
+                if (allowed.length > 0 && !allowed.includes(id)) {
+                    throw new AccessError(403, 'specialist_mcp_not_allowed', '该数字专员未被授权访问此服务端转发 MCP');
+                }
+            }
             let identity: MarketplaceRuntimeIdentity | null = null;
             if (deps.loadAccountIdentity) {
                 try {
@@ -1718,19 +1738,24 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const groupSafeOnly = isGroupBotSession(actor);
             const quickAskOnly = !groupSafeOnly && isQuickAskSession(actor);
             const confidentialOnly = !groupSafeOnly && isConfidentialSession(actor);
+            const specScope = (!groupSafeOnly && !quickAskOnly) ? specialistServiceScope(actor) : null;
+            const specialistServiceOnly = Boolean(specScope);
+            const specialistAllowedItemIds = specScope
+                ? (deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [])
+                : undefined;
             let identity: MarketplaceRuntimeIdentity | null = null;
             // Never load or mint a signed host/admin `${yulor:identityToken}` for a public group-bot session.
             // Quick Ask sessions belong strictly to the authenticated member/executive, so they keep their own
             // identity token for admin-approved team data-query MCPs (`quickAskAllowed: true`).
-            if (!groupSafeOnly && deps.loadAccountIdentity) {
+            if (!groupSafeOnly && !specialistServiceOnly && deps.loadAccountIdentity) {
                 try {
                     identity = await deps.loadAccountIdentity(actor.id);
                 } catch {
                     identity = null;
                 }
             }
-            const audienceCtx = groupSafeOnly ? null : await loadAudienceCtx(actor.id);
-            if (!groupSafeOnly && !quickAskOnly) {
+            const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
+            if (!groupSafeOnly && !quickAskOnly && !specialistServiceOnly) {
                 const rawForce = typeof (req.query as Record<string, unknown> | undefined)?.forceRefreshOAuth === 'string'
                     ? String((req.query as Record<string, unknown>).forceRefreshOAuth).trim()
                     : '';
@@ -1749,13 +1774,14 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     },
                 }).catch(() => undefined);
             }
-            const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly) && deps.resolveAllowedPersonalPrivateIps
+            const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
                 : undefined;
             return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
+                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
             });
@@ -1789,6 +1815,13 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 throw new AccessError(403, 'group_session_forbidden', '群机器人只读会话不允许调用服务端转发 MCP');
             }
             const { id } = parse(itemParamsSchema, req.params);
+            const specScope = specialistServiceScope(actor);
+            if (specScope) {
+                const allowed = deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [];
+                if (allowed.length > 0 && !allowed.includes(id)) {
+                    throw new AccessError(403, 'specialist_mcp_not_allowed', '该数字专员未被授权访问此服务端转发 MCP');
+                }
+            }
             let identity: MarketplaceRuntimeIdentity | null = null;
             if (deps.loadAccountIdentity) {
                 try {

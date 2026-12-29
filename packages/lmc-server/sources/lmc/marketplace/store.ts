@@ -5825,6 +5825,8 @@ export const marketplaceStore = {
             groupSafeOnly?: boolean;
             quickAskOnly?: boolean;
             confidentialOnly?: boolean;
+            specialistServiceOnly?: boolean;
+            specialistAllowedItemIds?: readonly string[];
             skipCommunityUsage?: boolean;
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
@@ -5833,7 +5835,11 @@ export const marketplaceStore = {
         const groupSafeOnly = options?.groupSafeOnly === true;
         const quickAskOnly = !groupSafeOnly && options?.quickAskOnly === true;
         const confidentialOnly = !groupSafeOnly && options?.confidentialOnly === true;
-        const restrictedBundle = groupSafeOnly || quickAskOnly;
+        const specialistServiceOnly = !groupSafeOnly && !quickAskOnly && options?.specialistServiceOnly === true;
+        const specialistAllowedSet = specialistServiceOnly && Array.isArray(options?.specialistAllowedItemIds) && options.specialistAllowedItemIds.length > 0
+            ? new Set(options.specialistAllowedItemIds.map((id) => id.trim()).filter(Boolean))
+            : null;
+        const restrictedBundle = groupSafeOnly || quickAskOnly || specialistServiceOnly;
         const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
         const sanitizedAllowedPersonalPrivateIps: string[] = [];
         if (!restrictedBundle && Array.isArray(options?.allowedPersonalPrivateIps)) {
@@ -5934,17 +5940,31 @@ export const marketplaceStore = {
                     if (isTeamManaged && hasAccountProvidedData(entry.id)) continue;
                 }
             }
-            const sub = groupSafeOnly ? undefined : storedAcct?.subscriptions[entry.id];
-            const managed = groupSafeOnly ? undefined : storedAcct?.managedItemOverrides[entry.id];
+            if (specialistServiceOnly) {
+                // Dedicated non-human Digital Specialist service account: strictly excludes member-authored
+                // personal/community items and personal credentials; when an explicit allowlist is configured,
+                // admits ONLY those admin-approved team/builtin item IDs.
+                if (isMemberAuthoredScope(entry.scope)) continue;
+                if (hasAccountProvidedData(entry.id)) continue;
+                if (specialistAllowedSet) {
+                    if (!specialistAllowedSet.has(entry.id)) continue;
+                } else if (entry.policy !== 'required' && entry.policy !== 'default_on') {
+                    continue;
+                }
+            }
+            const sub = (groupSafeOnly || specialistServiceOnly) ? undefined : storedAcct?.subscriptions[entry.id];
+            const managed = (groupSafeOnly || specialistServiceOnly) ? undefined : storedAcct?.managedItemOverrides[entry.id];
             const oauthCred = restrictedBundle ? undefined : storedAcct?.oauthCredentials?.[entry.id];
             const supportsAudience = entry.scope === 'builtin' || entry.scope === 'team' || entry.scope === 'host';
-            const inAudienceScope = !supportsAudience
+            const inAudienceScope = specialistAllowedSet?.has(entry.id)
+                || !supportsAudience
                 || matchesMarketplaceAudience(entry.audience, accountId, resolvedAudienceCtx)
                 || managed?.enabled === true;
             if (!inAudienceScope) continue;
             const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx, oauthCred);
             const locallyActive = isInstalledLocally(entry) && sub?.enabled !== false && view.lockReason !== 'admin_grant_required';
-            const digestEnabled = view.enabled || locallyActive;
+            const specialistForceEnabled = Boolean(specialistAllowedSet?.has(entry.id));
+            const digestEnabled = specialistForceEnabled || view.enabled || locallyActive;
             const compactDesc = (entry.description || entry.descriptionEn || entry.name)
                 .replace(/\s+/g, ' ')
                 .trim()
@@ -5975,7 +5995,7 @@ export const marketplaceStore = {
                 });
             }
 
-            const effectiveEnabled = view.enabled || (role === 'admin' && locallyActive && entry.mcp?.transport === 'builtin');
+            const effectiveEnabled = specialistForceEnabled || view.enabled || (role === 'admin' && locallyActive && entry.mcp?.transport === 'builtin');
             if (!effectiveEnabled) continue;
 
             if (entry.kind === 'mcp' && entry.mcp) {
@@ -6398,6 +6418,8 @@ export const marketplaceStore = {
             groupSafeOnly?: boolean;
             quickAskOnly?: boolean;
             confidentialOnly?: boolean;
+            specialistServiceOnly?: boolean;
+            specialistAllowedItemIds?: readonly string[];
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
         },
@@ -6407,7 +6429,11 @@ export const marketplaceStore = {
             const groupSafeOnly = options?.groupSafeOnly === true;
             const quickAskOnly = !groupSafeOnly && options?.quickAskOnly === true;
             const confidentialOnly = !groupSafeOnly && options?.confidentialOnly === true;
-            const restrictedBundle = groupSafeOnly || quickAskOnly;
+            const specialistServiceOnly = !groupSafeOnly && !quickAskOnly && options?.specialistServiceOnly === true;
+            const specKey = specialistServiceOnly
+                ? (Array.isArray(options?.specialistAllowedItemIds) ? [...options.specialistAllowedItemIds].sort().join(',') : '*')
+                : '';
+            const restrictedBundle = groupSafeOnly || quickAskOnly || specialistServiceOnly;
             const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
             const deptKey = resolvedAudienceCtx?.deptIds?.length
                 ? [...resolvedAudienceCtx.deptIds].sort().join(',')
@@ -6426,7 +6452,7 @@ export const marketplaceStore = {
                 ips.sort();
                 ipKey = ips.join(',');
             }
-            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\0${deptKey}\0${ipKey}\0${getMarketplaceSecretEnvDigest()}`;
+            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\0${specialistServiceOnly ? `1:${specKey}` : '0'}\0${deptKey}\0${ipKey}\0${getMarketplaceSecretEnvDigest()}`;
             const cached = revisionsMemoCache.get(memoKey);
             if (cached) {
                 return { ...cached };

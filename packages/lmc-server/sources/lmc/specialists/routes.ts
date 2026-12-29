@@ -14,6 +14,7 @@ import {
 } from '../botTriggerRoutes';
 import type { AccountAudienceContext } from '../marketplace/types';
 import { createSpecialistScheduler, type SpecialistSchedulerHandle } from './scheduler';
+import { isSpecialistServiceUsername, specialistServiceUsername } from './serviceAccount';
 import {
     canAccountApproveSpecialist,
     computeSpecialistStats,
@@ -47,6 +48,8 @@ export interface SpecialistActor {
     displayName: string;
     tokenKind: 'web' | 'device' | 'session';
     scopedSessionId: string | null;
+    specialistService?: boolean;
+    specialistRunId?: string | null;
 }
 
 export interface SpecialistMachineOption {
@@ -78,6 +81,7 @@ export interface SpecialistRouteDeps {
         run: SpecialistRun;
         prompt: string;
         title: string;
+        onSessionPrepared?: (sessionId: string) => Promise<boolean> | boolean;
     }) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>;
     continueSpecialistSession?: (input: {
         specialist: DigitalSpecialist | null;
@@ -93,6 +97,12 @@ export interface SpecialistRouteDeps {
         machineId: string;
         sessionId: string;
     }) => Promise<{ ok: boolean; error?: string }>;
+    revokeSpecialistSessionTokens?: (input: {
+        serviceAccountId: string | null | undefined;
+        sessionId: string;
+    }) => Promise<void>;
+    ensureServiceAccount?: (specialist: DigitalSpecialist) => Promise<{ accountId: string; username: string } | null>;
+    syncServiceAccount?: (specialist: DigitalSpecialist) => Promise<void>;
     accountExists?: (accountId: string) => Promise<boolean>;
     onApprovalRequired?: (input: {
         specialist: DigitalSpecialist;
@@ -348,12 +358,32 @@ export function registerSpecialistRoutes(
         });
     };
 
+    const revokeSessionTokensBestEffort = (
+        serviceAccountId: string | null | undefined,
+        sessionId: string | null | undefined,
+        delayMs = 0,
+    ): void => {
+        if (!sessionId || !deps.revokeSpecialistSessionTokens) return;
+        const invoke = () => {
+            void deps.revokeSpecialistSessionTokens?.({ serviceAccountId, sessionId }).catch((err) => {
+                deps.log?.(`[specialists] revoke session tokens ${sessionId} failed: ${err instanceof Error ? err.message : String(err)}`);
+            });
+        };
+        if (delayMs > 0) {
+            const timer = setTimeout(invoke, delayMs);
+            timer.unref?.();
+        } else {
+            invoke();
+        }
+    };
+
     const handleReapedRuns = async (reaped: SpecialistRun[]): Promise<void> => {
         for (const r of reaped) {
             const spec = specialistStore.getSpecialist(r.specialistId);
             const machineId = r.executionSnapshot?.machineId || r.machineId;
             if (r.sessionId) {
                 void stopSessionBestEffort(machineId, r.sessionId);
+                revokeSessionTokensBestEffort(spec?.serviceAccountId, r.sessionId);
             }
             const recipients = collectNotifyAccounts(spec, r);
             deps.notifyRealtime?.(recipients);
@@ -398,7 +428,14 @@ export function registerSpecialistRoutes(
         const title = `【${specialist.name}】${run.inputTitle}`.slice(0, 80);
         let res: { ok: true; sessionId: string } | { ok: false; error: string };
         try {
-            res = await deps.dispatchSpecialistSession({ specialist, run, prompt, title });
+            res = await deps.dispatchSpecialistSession({
+                specialist,
+                run,
+                prompt,
+                title,
+                onSessionPrepared: async (sessionId) =>
+                    withSpecialistLock(specialist.id, async () => Boolean(specialistStore.prebindRunSession(run.id, sessionId, now()))),
+            });
         } catch (err) {
             res = { ok: false, error: err instanceof Error ? err.message : '派发专员会话异常' };
         }
@@ -418,6 +455,7 @@ export function registerSpecialistRoutes(
         if (orphanSessionToStop) {
             const machineId = updated.executionSnapshot?.machineId || updated.machineId || specialist.execution.machineId;
             void stopSessionBestEffort(machineId, orphanSessionToStop);
+            revokeSessionTokensBestEffort(specialist.serviceAccountId, orphanSessionToStop);
         }
         deps.notifyRealtime?.(collectNotifyAccounts(specialist, updated));
         if (updated.status === 'failed') {
@@ -477,6 +515,7 @@ export function registerSpecialistRoutes(
         if (opts?.adminOnly && acct.role !== 'admin') {
             throw new AccessError(403, 'admin_only', '仅主管理员可创建、修改或删除数字专员配置');
         }
+        const isSpecService = runtimeScope?.specialistService === true;
         return {
             id: acct.id,
             role: acct.role,
@@ -484,6 +523,7 @@ export function registerSpecialistRoutes(
             displayName: acct.displayName,
             tokenKind,
             scopedSessionId: runtimeScope?.sessionId ?? null,
+            ...(isSpecService ? { specialistService: true, specialistRunId: runtimeScope?.specialistRunId ?? null } : {}),
         };
     };
 
@@ -525,8 +565,9 @@ export function registerSpecialistRoutes(
 
         if (run.sessionId && snapshotMachineId) {
             if (body.decision === 'reject') {
-                // Rejecting stops the running specialist agent cleanly so it cannot continue.
+                // Rejecting stops the running specialist agent cleanly and revokes its runtime tokens immediately.
                 void stopSessionBestEffort(snapshotMachineId, run.sessionId);
+                revokeSessionTokensBestEffort(specialist?.serviceAccountId, run.sessionId);
             } else if (specialist && deps.continueSpecialistSession) {
                 const prompt = buildSpecialistContinuationPrompt(specialist, run, resolvedApproval);
                 const title = `${specialist.name} · 审批回执`;
@@ -644,6 +685,8 @@ export function registerSpecialistRoutes(
                     enabled: spec.enabled,
                     ownerAccountId: spec.ownerAccountId,
                     ownerName: ownerNames[spec.ownerAccountId] || spec.ownerAccountId.slice(0, 8),
+                    serviceAccountId: spec.serviceAccountId ?? null,
+                    serviceAccountUsername: spec.serviceAccountId ? specialistServiceUsername(spec.id) : null,
                     approverAccountIds: spec.approverAccountIds,
                     audience: spec.audience,
                     execution: {
@@ -792,6 +835,9 @@ export function registerSpecialistRoutes(
         // 4. Manual member/admin dispatch
         scope.post<{ Params: { id: string } }>('/v1/lmc/specialists/:id/dispatch', { bodyLimit: 64 * 1024 }, async (req, reply) => {
             const actor = await requireActor(req);
+            if (actor.specialistService) {
+                throw new AccessError(403, 'specialist_cannot_dispatch', '运行中的数字专员会话不可递归调度其他专员');
+            }
             if (!checkRate(`dispatch:${actor.id}`, 15)) {
                 throw new AccessError(429, 'rate_limited', '派单过于频繁，请稍后再试');
             }
@@ -800,6 +846,19 @@ export function registerSpecialistRoutes(
                 throw new AccessError(400, 'invalid_specialist_id', '专员 ID 格式无效');
             }
             const input = SpecialistDispatchInputSchema.parse(req.body ?? {});
+            let resolvedSourceSessionId: string | null = null;
+            if (actor.scopedSessionId) {
+                if (input.sourceSessionId && input.sourceSessionId !== actor.scopedSessionId) {
+                    throw new AccessError(403, 'session_mismatch', '会话凭证只能以当前所属会话发起专员协同');
+                }
+                resolvedSourceSessionId = actor.scopedSessionId;
+            } else if (input.sourceSessionId) {
+                const owned = await deps.ownsSession(actor.id, input.sourceSessionId);
+                if (!owned) {
+                    throw new AccessError(403, 'session_not_owned', '仅能绑定当前账号名下的会话作为协同来源');
+                }
+                resolvedSourceSessionId = input.sourceSessionId;
+            }
             specialistStore.assertReadable();
             const reaped = specialistStore.reapStaleRuns(now());
             if (reaped.length > 0) void handleReapedRuns(reaped);
@@ -823,6 +882,7 @@ export function registerSpecialistRoutes(
                     triggerKind: 'manual',
                     triggeredByAccountId: actor.id,
                     triggeredByName: actor.displayName,
+                    sourceSessionId: resolvedSourceSessionId,
                     inputTitle: input.title,
                     inputPrompt: input.prompt,
                     contextSummary: input.contextSummary ?? null,
@@ -850,6 +910,9 @@ export function registerSpecialistRoutes(
                 throw new AccessError(400, 'invalid_run_id', '运行单号格式无效');
             }
             const body = SpecialistRunReportInputSchema.parse(req.body ?? {});
+            if (actor.specialistRunId && actor.specialistRunId !== runId) {
+                throw new AccessError(403, 'specialist_run_mismatch', '专员会话凭证只能回传自身绑定的运行单号');
+            }
             if (actor.scopedSessionId && body.sessionId !== actor.scopedSessionId) {
                 throw new AccessError(403, 'session_mismatch', '会话凭证只能回传自身绑定的专员任务');
             }
@@ -884,6 +947,8 @@ export function registerSpecialistRoutes(
                 const approvers = [...new Set([specialist.ownerAccountId, ...specialist.approverAccountIds])];
                 void deps.onApprovalRequired?.({ specialist, run, recipientAccountIds: approvers }).catch(() => {});
             } else if (body.action === 'complete' || body.action === 'fail') {
+                // Allow a brief flush window for the specialist CLI to emit its final turn-end message before revoking tokens.
+                revokeSessionTokensBestEffort(specialist?.serviceAccountId, run.sessionId, 10_000);
                 const finishRecipients = new Set<string>();
                 if (run.triggeredByAccountId) finishRecipients.add(run.triggeredByAccountId);
                 if (specialist && (body.action === 'fail' || specialist.delivery.notifyOwnerOnComplete)) {
@@ -951,6 +1016,7 @@ export function registerSpecialistRoutes(
             if (run.sessionId) {
                 const machineId = run.executionSnapshot?.machineId || run.machineId || specialist?.execution.machineId;
                 void stopSessionBestEffort(machineId, run.sessionId);
+                revokeSessionTokensBestEffort(specialist?.serviceAccountId, run.sessionId);
             }
             deps.notifyRealtime?.(collectNotifyAccounts(specialist, run));
             if (preRun.pendingApproval?.id) {
@@ -987,9 +1053,20 @@ export function registerSpecialistRoutes(
             }
             const input = SpecialistCreateInputSchema.parse(req.body ?? {});
             await validateOwnerAndApprovers(input.ownerAccountId ?? actor.id, input.approverAccountIds);
-            const { specialist, webhookSecret } = await withSpecialistLock('__admin__', async () =>
+            const { specialist: createdSpecialist, webhookSecret } = await withSpecialistLock('__admin__', async () =>
                 specialistStore.createSpecialist(input, actor.id, now()),
             );
+            let specialist = createdSpecialist;
+            if (deps.ensureServiceAccount) {
+                try {
+                    const svc = await deps.ensureServiceAccount(createdSpecialist);
+                    if (svc?.accountId) {
+                        specialist = specialistStore.setSpecialistServiceAccountId(createdSpecialist.id, svc.accountId, now()) ?? createdSpecialist;
+                    }
+                } catch (err) {
+                    deps.log?.(`[specialists] failed to provision service account for ${createdSpecialist.id}: ${err instanceof Error ? err.message : String(err)}`);
+                }
+            }
             const [ownerNames, machineNames] = await Promise.all([
                 deps.listAccountNames ? deps.listAccountNames([specialist.ownerAccountId]).catch(() => ({} as Record<string, string>)) : Promise.resolve({} as Record<string, string>),
                 deps.listMachineNames ? deps.listMachineNames([specialist.execution.machineId]).catch(() => ({} as Record<string, string>)) : Promise.resolve({} as Record<string, string>),
@@ -999,10 +1076,13 @@ export function registerSpecialistRoutes(
                 specialistId: specialist.id,
                 name: specialist.name,
                 machineId: specialist.execution.machineId,
+                serviceAccountId: specialist.serviceAccountId ?? null,
             });
             const clientView: ClientDigitalSpecialist = {
                 ...specialist,
                 ownerName: ownerNames[specialist.ownerAccountId] || specialist.ownerAccountId.slice(0, 8),
+                serviceAccountId: specialist.serviceAccountId ?? null,
+                serviceAccountUsername: specialist.serviceAccountId ? specialistServiceUsername(specialist.id) : null,
                 execution: {
                     ...specialist.execution,
                     machineName: machineNames[specialist.execution.machineId] || specialist.execution.machineId.slice(0, 12),
@@ -1037,9 +1117,22 @@ export function registerSpecialistRoutes(
             }
             const patch = SpecialistUpdateInputSchema.parse(req.body ?? {});
             await validateOwnerAndApprovers(patch.ownerAccountId, patch.approverAccountIds);
-            const { specialist, webhookSecret } = await withSpecialistLock(id, async () =>
+            const { specialist: updatedSpecialist, webhookSecret } = await withSpecialistLock(id, async () =>
                 specialistStore.updateSpecialist(id, patch, now()),
             );
+            let specialist = updatedSpecialist;
+            if (!specialist.serviceAccountId && deps.ensureServiceAccount) {
+                try {
+                    const svc = await deps.ensureServiceAccount(specialist);
+                    if (svc?.accountId) {
+                        specialist = specialistStore.setSpecialistServiceAccountId(specialist.id, svc.accountId, now()) ?? specialist;
+                    }
+                } catch (err) {
+                    deps.log?.(`[specialists] failed to provision service account on update for ${specialist.id}: ${err instanceof Error ? err.message : String(err)}`);
+                }
+            } else if (deps.syncServiceAccount && (patch.name !== undefined || patch.role !== undefined)) {
+                void deps.syncServiceAccount(specialist).catch(() => {});
+            }
             const snap = specialistStore.readSnapshot();
             const [ownerNames, machineNames] = await Promise.all([
                 deps.listAccountNames ? deps.listAccountNames([specialist.ownerAccountId]).catch(() => ({} as Record<string, string>)) : Promise.resolve({} as Record<string, string>),
@@ -1053,6 +1146,8 @@ export function registerSpecialistRoutes(
             const clientView: ClientDigitalSpecialist = {
                 ...specialist,
                 ownerName: ownerNames[specialist.ownerAccountId] || specialist.ownerAccountId.slice(0, 8),
+                serviceAccountId: specialist.serviceAccountId ?? null,
+                serviceAccountUsername: specialist.serviceAccountId ? specialistServiceUsername(specialist.id) : null,
                 execution: {
                     ...specialist.execution,
                     machineName: machineNames[specialist.execution.machineId] || specialist.execution.machineId.slice(0, 12),
@@ -1095,6 +1190,7 @@ export function registerSpecialistRoutes(
                 if (cr.sessionId) {
                     const mId = cr.executionSnapshot?.machineId || cr.machineId || existing?.execution.machineId;
                     void stopSessionBestEffort(mId, cr.sessionId);
+                    revokeSessionTokensBestEffort(existing?.serviceAccountId, cr.sessionId);
                 }
             }
             deps.notifyRealtime?.(collectNotifyAccounts(existing));

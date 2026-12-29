@@ -20,15 +20,38 @@ export const SESSION_WRITABLE_KV_KEYS = new Set<string>([
 
 /** `botMode` marks a session driven by the chat robot; `'group'` replies land in a company group chat. */
 export type RuntimeBotMode = 'dm' | 'group';
-export type RuntimeScope = { sessionId: string; machineId: string; botMode?: RuntimeBotMode; quickAsk?: true; confidential?: true };
+export type RuntimeScope = {
+    sessionId: string;
+    machineId: string;
+    botMode?: RuntimeBotMode;
+    quickAsk?: true;
+    confidential?: true;
+    specialistService?: true;
+    specialistId?: string;
+    specialistRunId?: string;
+};
 export function parseRuntimeScope(value: unknown): RuntimeScope | null {
-    const scope = value as (Partial<RuntimeScope> & { botMode?: unknown; quickAsk?: unknown; confidential?: unknown }) | null;
+    const scope = value as (Partial<RuntimeScope> & {
+        botMode?: unknown;
+        quickAsk?: unknown;
+        confidential?: unknown;
+        specialistService?: unknown;
+        specialistId?: unknown;
+        specialistRunId?: unknown;
+    }) | null;
     if (!(scope && typeof scope.sessionId === 'string' && /^[\w-]{1,191}$/.test(scope.sessionId) && typeof scope.machineId === 'string' && /^[\w-]{1,191}$/.test(scope.machineId))) return null;
     const quickAsk = scope.quickAsk === true ? { quickAsk: true as const } : {};
     const confidential = scope.confidential === true ? { confidential: true as const } : {};
-    if (scope.botMode === undefined || scope.botMode === null) return { sessionId: scope.sessionId, machineId: scope.machineId, ...quickAsk, ...confidential };
+    const specialistService = scope.specialistService === true
+        ? {
+            specialistService: true as const,
+            ...(typeof scope.specialistId === 'string' && /^sp_[a-z0-9]{8,24}$/.test(scope.specialistId) ? { specialistId: scope.specialistId } : {}),
+            ...(typeof scope.specialistRunId === 'string' && /^sr_[a-z0-9]{10,32}$/.test(scope.specialistRunId) ? { specialistRunId: scope.specialistRunId } : {}),
+        }
+        : {};
+    if (scope.botMode === undefined || scope.botMode === null) return { sessionId: scope.sessionId, machineId: scope.machineId, ...quickAsk, ...confidential, ...specialistService };
     // The server alone writes this marker. An unreadable value gets the most restricted mode.
-    return { sessionId: scope.sessionId, machineId: scope.machineId, botMode: scope.botMode === 'dm' ? 'dm' : 'group', ...quickAsk, ...confidential };
+    return { sessionId: scope.sessionId, machineId: scope.machineId, botMode: scope.botMode === 'dm' ? 'dm' : 'group', ...quickAsk, ...confidential, ...specialistService };
 }
 
 /** Where a chat-robot session answers. Stored in the session's encrypted metadata as `dingtalkBot`. */
@@ -181,6 +204,78 @@ function deniedForConfidentialSession(scope: RuntimeScope, method: string, pathn
     return false;
 }
 
+/**
+ * Strict default-deny allowlist for dedicated non-human Digital Specialist service-account sessions.
+ * Confines the specialist strictly to its own session lifecycle/messages, its own run status & report
+ * callback (never dispatching other specialists), its allowlisted Marketplace runtime/relay endpoints,
+ * session-bound file deliverables, and Resource Hub session endpoints.
+ */
+async function allowsSpecialistServiceRuntimeHttp(
+    scope: RuntimeScope,
+    method: string,
+    pathname: string,
+    body?: any,
+    searchParams?: URLSearchParams,
+): Promise<boolean> {
+    const sid = encodeURIComponent(scope.sessionId);
+    if (method === 'GET' && pathname === `/v1/sessions/${sid}`) return true;
+    if (['GET', 'POST'].includes(method) && pathname === `/v3/sessions/${sid}/messages`) return true;
+    if (method === 'POST' && pathname === `/v1/sessions/${sid}/push-event`) return true;
+    if (method === 'POST' && pathname === `/v1/sessions/${sid}/archive`) return true;
+    if (method === 'POST' && [`/v1/lmc/runtime/${sid}/start`, `/v1/lmc/runtime/${sid}/authorize`, `/v1/lmc/sessions/${sid}/commands/claim`].includes(pathname)) return true;
+    if (method === 'GET' && pathname === `/v1/lmc/sessions/${sid}/commands/pending`) return true;
+    if (method === 'GET' && pathname === `/v1/sessions/${sid}/file-deliveries`) return true;
+    if (method === 'POST' && new RegExp(`^/v1/sessions/${sid}/file-deliveries/[\\w-]+/ack$`).test(pathname)) return true;
+    if (['GET', 'PUT', 'POST'].includes(method) && pathname.startsWith(`/v1/sessions/${sid}/attachments/`)) return true;
+    if (method === 'GET' && pathname === `/v1/lmc/runtime/${sid}/published-files`) return true;
+    if (method === 'POST' && pathname === '/v1/lmc/cluster/health-signal') return body?.machineId === scope.machineId;
+    if (method === 'GET' && (pathname === '/v1/lmc/marketplace/runtime' || pathname === '/v1/lmc/marketplace/revisions')) return true;
+    if (['POST', 'GET', 'DELETE'].includes(method) && /^\/v1\/lmc\/marketplace\/mcp-relay\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
+    // Specialist run self-status and self-report ONLY (strictly forbids dispatching other specialists).
+    if (scope.specialistRunId) {
+        const rid = encodeURIComponent(scope.specialistRunId);
+        if (method === 'GET' && pathname === `/v1/lmc/specialists/runs/${rid}`) return true;
+        if (method === 'POST' && pathname === `/v1/lmc/specialists/runs/${rid}/report`) {
+            return body?.sessionId === scope.sessionId;
+        }
+    }
+    if (method === 'GET' && pathname === '/v1/lmc/specialists') return true;
+    // Resource Hub read-only search/context + session-bound deliverables (routes enforce write/read-only boundaries).
+    if (method === 'GET' && pathname === '/v1/lmc/resource-hub/publications') {
+        return searchParams?.get('sessionId') === scope.sessionId;
+    }
+    if (method === 'GET' && (pathname === '/v1/lmc/resource-hub/search' || pathname === '/v1/lmc/resource-hub/taxonomy')) return true;
+    if (method === 'GET' && /^\/v1\/lmc\/resource-hub\/resources\/[A-Za-z0-9][A-Za-z0-9._-]{1,79}\/ai-context$/.test(pathname)) return true;
+    if (method === 'POST' && pathname === '/v1/lmc/resource-hub/bundles/upload') {
+        return searchParams?.get('sessionId') === scope.sessionId;
+    }
+    if (method === 'POST' && (pathname === '/v1/lmc/resource-hub/agent/create' || pathname === '/v1/lmc/resource-hub/agent/update' || pathname === '/v1/lmc/resource-hub/auto-sync-report')) {
+        return body?.sessionId === scope.sessionId;
+    }
+    // Session-bound file publishing for deliverables
+    if (method === 'GET' && pathname === '/v1/files/capabilities') return true;
+    if (method === 'POST' && pathname === '/v1/files') {
+        if (typeof body?.id !== 'string') return false;
+        const existing = await db.fileAsset.findUnique({ where: { id: body.id }, select: { runtimeSessionId: true } });
+        return !existing || existing.runtimeSessionId === scope.sessionId;
+    }
+    const share = pathname.match(/^\/v1\/file-shares\/([\w-]+)$/);
+    if (share && method === 'DELETE') {
+        const row = await db.fileShare.findUnique({ where: { id: share[1] }, select: { asset: { select: { runtimeSessionId: true } } } });
+        return row?.asset.runtimeSessionId === scope.sessionId;
+    }
+    const file = pathname.match(/^\/v1\/files\/([\w-]+)(?:\/(?:parts\/\d+|complete|abort|shares))?$/);
+    if (file && ['GET', 'PUT', 'POST'].includes(method)) {
+        const row = await db.fileAsset.findUnique({ where: { id: file[1] }, select: { runtimeSessionId: true } });
+        if (row?.runtimeSessionId === scope.sessionId) return true;
+        if (method === 'GET' && !pathname.includes('/shares')) {
+            return !!await db.fileDelivery.findFirst({ where: { assetId: file[1], sessionId: scope.sessionId }, select: { id: true } });
+        }
+        return false;
+    }
+    return false;
+}
+
 /** Default deny: a session runner can only access its own session, read-only transcripts of same-account sessions, own account Marketplace, same-host SSH/worker launch, and session-bound agent mail. */
 export async function allowsRuntimeHttp(
     scope: RuntimeScope,
@@ -192,6 +287,7 @@ export async function allowsRuntimeHttp(
 ): Promise<boolean> {
     const sid = encodeURIComponent(scope.sessionId);
     const mid = encodeURIComponent(scope.machineId);
+    if (scope.specialistService === true) return allowsSpecialistServiceRuntimeHttp(scope, method, pathname, body, searchParams);
     if (scope.botMode === 'group' && deniedForGroupBot(scope, method, pathname)) return false;
     if (scope.quickAsk === true) return allowsQuickAskRuntimeHttp(scope, method, pathname, body);
     if (scope.confidential === true && deniedForConfidentialSession(scope, method, pathname, body)) return false;
