@@ -30,6 +30,13 @@ import {
 import { probeMarketplaceMcpItem } from './probe';
 import { inspectMcpRelayPostBody } from './relayPolicy';
 import { mcpRelayAuditStore } from './relayAudit';
+import {
+    buildCustomizedFigmaPluginZip,
+    derivePersonalBridgeChannel,
+    isValidFigmaBridgeChannel,
+    resolveBridgeInternalUrl,
+    signFigmaBridgePluginToken,
+} from './figmaBridge';
 import { PinnedHttpError, pinnedHttpStreamRequest } from '../resourceHub/tlsPin';
 import {
     buildPromptSuggestions,
@@ -60,6 +67,7 @@ import {
     type MarketplaceCommentTag,
     McpOAuthCompleteInputSchema,
     McpOAuthStartInputSchema,
+    McpRelayPolicySchema,
     SAFE_ACCOUNT_ID_RE,
     SAFE_COMMENT_ID_RE,
     SAFE_ITEM_ID_RE,
@@ -1852,6 +1860,39 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             for (const [hk, hv] of Object.entries(target.headers)) {
                 upstreamHeaders[hk] = hv;
             }
+            // Inject server-authoritative actor, visible-channel & revocation-revision context for Figma Bridge presets.
+            if (target.relayPolicy?.enabled === true && target.relayPolicy.preset === 'figma_bridge') {
+                for (const key of Object.keys(upstreamHeaders)) {
+                    const low = key.toLowerCase();
+                    if (
+                        low === 'x-yulor-actor-id'
+                        || low === 'x-yulor-actor-role'
+                        || low === 'x-yulor-visible-channels'
+                        || low === 'x-yulor-channel-min-revs'
+                    ) {
+                        delete upstreamHeaders[key];
+                    }
+                }
+                const visibleSet = new Set<string>();
+                for (const rule of target.relayPolicy.resourceRules ?? []) {
+                    if (rule.resourceKey) visibleSet.add(rule.resourceKey);
+                }
+                for (const claim of Object.values(target.personalRelayResources ?? {})) {
+                    if (actor.role === 'admin' || claim.ownerAccountId === actor.id) {
+                        visibleSet.add(claim.resourceKey);
+                    }
+                }
+                upstreamHeaders['X-Yulor-Actor-Id'] = actor.id;
+                upstreamHeaders['X-Yulor-Actor-Role'] = actor.role === 'admin' ? 'admin' : 'member';
+                upstreamHeaders['X-Yulor-Visible-Channels'] = [...visibleSet].join(',');
+                const minRevPairs = Object.entries(target.relayChannelRevisions ?? {})
+                    .filter(([, rev]) => typeof rev === 'number' && Number.isInteger(rev) && rev >= 1)
+                    .sort(([a], [b]) => a.localeCompare(b))
+                    .map(([ch, rev]) => `${ch}:${rev}`);
+                if (minRevPairs.length > 0) {
+                    upstreamHeaders['X-Yulor-Channel-Min-Revs'] = minRevPairs.join(',');
+                }
+            }
 
             let outboundBody: Buffer | undefined;
             if (req.method !== 'GET' && req.method !== 'HEAD' && req.body !== undefined && req.body !== null) {
@@ -2125,12 +2166,396 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return { ok: true, claim };
         });
 
+        const callBridgeInternalJson = async (
+            bridgeCtx: ReturnType<typeof marketplaceStore.resolveBridgeAdminRuntime>,
+            internalPath: string,
+            method: 'GET' | 'POST' = 'GET',
+            timeoutMs = 5_000,
+            payload?: unknown,
+        ): Promise<{ status: number; data: unknown }> => {
+            if (!bridgeCtx.bridgeSecret) {
+                throw new AccessError(400, 'bridge_secret_not_configured', `管理员尚未在请求头 ${bridgeCtx.secretHeaderName} 中配置 Bridge 密钥`);
+            }
+            const targetUrl = resolveBridgeInternalUrl(bridgeCtx.mcpUrl, internalPath);
+            const bodyBuf = payload !== undefined ? Buffer.from(JSON.stringify(payload), 'utf8') : undefined;
+            const res = await pinnedHttpStreamRequest(targetUrl, {
+                method,
+                headers: {
+                    accept: 'application/json',
+                    ...(bodyBuf ? { 'content-type': 'application/json' } : {}),
+                    [bridgeCtx.secretHeaderName]: bridgeCtx.bridgeSecret,
+                },
+                ...(bodyBuf ? { body: bodyBuf } : {}),
+                tlsPinSha256: bridgeCtx.tlsPinSha256,
+                timeoutMs,
+            });
+            const MAX_INTERNAL_BYTES = 2 * 1024 * 1024;
+            const chunks: Buffer[] = [];
+            let total = 0;
+            await new Promise<void>((resolve, reject) => {
+                let settled = false;
+                const done = (err?: Error) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(bodyTimer);
+                    if (err) reject(err);
+                    else resolve();
+                };
+                const bodyTimer = setTimeout(() => {
+                    res.abort();
+                    done(new Error('bridge_body_timeout'));
+                }, timeoutMs);
+                res.stream.on('data', (chunk: Buffer | string) => {
+                    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                    total += buf.length;
+                    if (total > MAX_INTERNAL_BYTES) {
+                        res.abort();
+                        done(new Error('bridge_response_too_large'));
+                        return;
+                    }
+                    chunks.push(buf);
+                });
+                res.stream.once('end', () => done());
+                res.stream.once('error', (err) => done(err instanceof Error ? err : new Error(String(err))));
+                res.stream.once('close', () => done());
+            });
+            const text = Buffer.concat(chunks).toString('utf8');
+            let data: unknown = null;
+            try {
+                data = text ? JSON.parse(text) : null;
+            } catch {
+                data = null;
+            }
+            return { status: res.status, data };
+        };
+
+        const syncedBridgeRevDigestByItem = new Map<string, string>();
+
+        const computeChannelRevisionsDigest = (revisions: Record<string, number>): string =>
+            Object.entries(revisions)
+                .filter(([, rev]) => typeof rev === 'number' && Number.isInteger(rev) && rev >= 1)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([ch, rev]) => `${ch}:${rev}`)
+                .join(',');
+
+        const syncBridgeRevocationsIfNeeded = async (
+            bridgeCtx: ReturnType<typeof marketplaceStore.resolveBridgeAdminRuntime>,
+            force = false,
+        ): Promise<boolean> => {
+            if (!bridgeCtx.bridgeSecret) return false;
+            const digest = computeChannelRevisionsDigest(bridgeCtx.channelRevisions);
+            if (!force && !digest) return true;
+            if (!force && syncedBridgeRevDigestByItem.get(bridgeCtx.itemId) === digest) return true;
+            const minChannelRev: Record<string, number> = {};
+            for (const [ch, rev] of Object.entries(bridgeCtx.channelRevisions)) {
+                if (typeof rev === 'number' && Number.isInteger(rev) && rev >= 1) {
+                    minChannelRev[ch] = rev;
+                }
+            }
+            try {
+                const res = await callBridgeInternalJson(
+                    bridgeCtx,
+                    '/internal/revocations/sync',
+                    'POST',
+                    3_000,
+                    { authoritative: true, minChannelRev },
+                );
+                if (res.status >= 200 && res.status < 300) {
+                    syncedBridgeRevDigestByItem.set(bridgeCtx.itemId, digest);
+                    return true;
+                }
+                syncedBridgeRevDigestByItem.delete(bridgeCtx.itemId);
+                return false;
+            } catch {
+                syncedBridgeRevDigestByItem.delete(bridgeCtx.itemId);
+                return false;
+            }
+        };
+
+        const bestEffortDisconnectBridgeChannels = async (
+            itemId: string,
+            actorId: string,
+            actorRole: AccountRole,
+            channels: readonly string[],
+            audienceCtx?: AccountAudienceContext | null,
+        ) => {
+            const validChannels = channels.filter((ch) => isValidFigmaBridgeChannel(ch));
+            if (validChannels.length === 0) return;
+            syncedBridgeRevDigestByItem.delete(itemId);
+            try {
+                const bridgeCtx = marketplaceStore.resolveBridgeAdminRuntime(itemId, actorId, actorRole, audienceCtx);
+                if (!bridgeCtx.bridgeSecret) return;
+                const settled = await Promise.allSettled(
+                    validChannels.map((ch) => {
+                        const minRev = bridgeCtx.channelRevisions[ch];
+                        return callBridgeInternalJson(
+                            bridgeCtx,
+                            `/internal/channels/${encodeURIComponent(ch)}/disconnect`,
+                            'POST',
+                            3_000,
+                            typeof minRev === 'number' && minRev >= 1 ? { minRev } : undefined,
+                        );
+                    }),
+                );
+                const allOk = settled.every((r) => r.status === 'fulfilled' && r.value.status >= 200 && r.value.status < 300);
+                if (allOk) {
+                    await syncBridgeRevocationsIfNeeded(bridgeCtx, false);
+                }
+            } catch {
+                // Bridge offline: cleared synced digest ensures the next Bridge call reconciles all revocations automatically.
+            }
+        };
+
         scope.delete('/v1/lmc/marketplace/items/:id/relay-resources/:resourceKey', async (req) => {
             const actor = await requireAuth(req, ['web']);
             const { id, resourceKey } = parse(relayResourceDeleteParamsSchema, req.params);
             const audienceCtx = await loadAudienceCtx(actor.id);
             const removed = marketplaceStore.releasePersonalRelayResource(id, actor.id, actor.role, resourceKey, audienceCtx);
+            if (removed) {
+                await bestEffortDisconnectBridgeChannels(id, actor.id, actor.role, [resourceKey], audienceCtx);
+            }
             return { ok: true, removed };
+        });
+
+        scope.put('/v1/lmc/marketplace/admin/items/:id/relay-policy', { bodyLimit: 128 * 1024 }, async (req) => {
+            const actor = await requireMarketplaceWebAdmin(req);
+            const { id } = parse(itemParamsSchema, req.params);
+            const nextPolicy = parse(McpRelayPolicySchema, req.body ?? {});
+            const result = marketplaceStore.updateAdminRelayPolicy(id, nextPolicy, actor.role);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            if (result.evictedPersonalKeys.length > 0) {
+                await bestEffortDisconnectBridgeChannels(id, actor.id, actor.role, result.evictedPersonalKeys, audienceCtx);
+            }
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                action: 'marketplace.relay_policy.update',
+                detail: {
+                    itemId: id,
+                    enabled: result.policy.enabled,
+                    preset: result.policy.preset,
+                    rulesCount: result.policy.resourceRules.length,
+                    allowMemberPersonalResources: result.policy.allowMemberPersonalResources,
+                    evictedPersonalKeys: result.evictedPersonalKeys,
+                },
+            });
+            return {
+                ok: true,
+                evictedPersonalKeys: result.evictedPersonalKeys,
+                ...marketplaceStore.listRelayResources(id, actor.id, actor.role, audienceCtx),
+            };
+        });
+
+        const memberBridgeTokenBodySchema = z.object({
+            channel: z.string().trim().min(2).max(64).optional(),
+            label: z.string().trim().max(80).optional(),
+            ttlDays: z.number().int().min(1).max(180).default(30),
+        }).strict();
+
+        const adminBridgeTokenBodySchema = z.object({
+            channel: z.string().trim().min(2).max(64),
+            readReplica: z.boolean().default(false),
+            label: z.string().trim().max(80).optional(),
+            ttlDays: z.number().int().min(1).max(365).default(90),
+        }).strict();
+
+        scope.post('/v1/lmc/marketplace/items/:id/bridge-token', { bodyLimit: 8 * 1024 }, async (req) => {
+            const actor = await requireAuth(req, ['web']);
+            const { id } = parse(itemParamsSchema, req.params);
+            const body = parse(memberBridgeTokenBodySchema, req.body ?? {});
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const bridgeCtx = marketplaceStore.resolveBridgeAdminRuntime(id, actor.id, actor.role, audienceCtx);
+            if (!bridgeCtx.bridgeSecret || bridgeCtx.bridgeSecret.length < 16) {
+                throw new AccessError(400, 'bridge_secret_not_configured', `管理员尚未在请求头 ${bridgeCtx.secretHeaderName} 中配置至少 16 位的 Bridge 通信密钥`);
+            }
+            if (actor.role !== 'admin' && bridgeCtx.policy.allowMemberPersonalResources !== true) {
+                throw new AccessError(403, 'personal_resources_disabled', '管理员未开启个人 Figma 频道自服务登记');
+            }
+            const channel = body.channel
+                ? body.channel.trim()
+                : derivePersonalBridgeChannel(actor.id, body.label);
+            if (!isValidFigmaBridgeChannel(channel)) {
+                throw new AccessError(400, 'invalid_channel', '频道 ID 仅支持字母、数字、点、下划线和连字符（2–64 位）');
+            }
+            const existingClaim = bridgeCtx.personalClaims[channel];
+            if (existingClaim && existingClaim.ownerAccountId !== actor.id) {
+                throw new AccessError(409, 'resource_already_claimed', '该频道已被其他成员登记');
+            }
+            let ownerName = actor.id;
+            if (deps.loadAccountIdentity) {
+                try {
+                    const ident = await deps.loadAccountIdentity(actor.id);
+                    if (ident?.displayName) ownerName = ident.displayName;
+                } catch {}
+            }
+            const claim = marketplaceStore.claimPersonalRelayResource(
+                id,
+                actor.id,
+                ownerName,
+                actor.role,
+                channel,
+                body.label || channel,
+                audienceCtx,
+            );
+            const signed = signFigmaBridgePluginToken(bridgeCtx.bridgeSecret, {
+                channel: claim.resourceKey,
+                kind: 'personal',
+                ownerAccountId: claim.ownerAccountId,
+                label: claim.label,
+                readReplica: false,
+                rev: bridgeCtx.channelRevisions[claim.resourceKey] ?? 0,
+                ttlSeconds: body.ttlDays * 24 * 60 * 60,
+            });
+            await syncBridgeRevocationsIfNeeded(bridgeCtx, true);
+            return {
+                ok: true,
+                channel: signed.channel,
+                kind: signed.kind,
+                readReplica: signed.readReplica,
+                token: signed.token,
+                wsPublicUrl: bridgeCtx.wsPublicUrl,
+                expiresAt: signed.exp ? signed.exp * 1000 : null,
+                claim,
+            };
+        });
+
+        scope.post('/v1/lmc/marketplace/admin/items/:id/bridge-token', { bodyLimit: 8 * 1024 }, async (req) => {
+            const actor = await requireMarketplaceWebAdmin(req);
+            const { id } = parse(itemParamsSchema, req.params);
+            const body = parse(adminBridgeTokenBodySchema, req.body ?? {});
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const bridgeCtx = marketplaceStore.resolveBridgeAdminRuntime(id, actor.id, actor.role, audienceCtx);
+            if (!bridgeCtx.bridgeSecret || bridgeCtx.bridgeSecret.length < 16) {
+                throw new AccessError(400, 'bridge_secret_not_configured', `管理员尚未在请求头 ${bridgeCtx.secretHeaderName} 中配置至少 16 位的 Bridge 通信密钥`);
+            }
+            const rule = (bridgeCtx.policy.resourceRules ?? []).find((r) => r.resourceKey === body.channel);
+            if (!rule) {
+                throw new AccessError(404, 'protected_rule_not_found', `受保护频道 ${body.channel} 尚未在权限规则中配置，请先保存规则后再签发插件口令`);
+            }
+            const signed = signFigmaBridgePluginToken(bridgeCtx.bridgeSecret, {
+                channel: rule.resourceKey,
+                kind: 'protected',
+                label: body.label || rule.label || rule.resourceKey,
+                readReplica: body.readReplica,
+                rev: bridgeCtx.channelRevisions[rule.resourceKey] ?? 0,
+                ttlSeconds: body.ttlDays * 24 * 60 * 60,
+            });
+            await syncBridgeRevocationsIfNeeded(bridgeCtx, true);
+            await deps.onAdminMutation?.({
+                actorId: actor.id,
+                action: 'marketplace.bridge_token.mint_protected',
+                detail: {
+                    itemId: id,
+                    channel: signed.channel,
+                    readReplica: signed.readReplica,
+                    ttlDays: body.ttlDays,
+                },
+            });
+            return {
+                ok: true,
+                channel: signed.channel,
+                kind: signed.kind,
+                readReplica: signed.readReplica,
+                token: signed.token,
+                wsPublicUrl: bridgeCtx.wsPublicUrl,
+                expiresAt: signed.exp ? signed.exp * 1000 : null,
+            };
+        });
+
+        scope.get('/v1/lmc/marketplace/items/:id/bridge-channels', async (req) => {
+            const actor = await requireAuth(req, ['web']);
+            const { id } = parse(itemParamsSchema, req.params);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const bridgeCtx = marketplaceStore.resolveBridgeAdminRuntime(id, actor.id, actor.role, audienceCtx);
+            if (!bridgeCtx.bridgeSecret) {
+                return {
+                    ok: true,
+                    bridgeOnline: false,
+                    error: 'bridge_secret_not_configured',
+                    wsPublicUrl: bridgeCtx.wsPublicUrl,
+                    channels: [],
+                };
+            }
+            try {
+                await syncBridgeRevocationsIfNeeded(bridgeCtx);
+                const res = await callBridgeInternalJson(bridgeCtx, '/internal/channels', 'GET', 5_000);
+                if (res.status >= 200 && res.status < 300 && res.data && typeof res.data === 'object' && (res.data as { revocationStoreDegraded?: unknown }).revocationStoreDegraded === true) {
+                    await syncBridgeRevocationsIfNeeded(bridgeCtx, true);
+                }
+                if (res.status < 200 || res.status >= 300 || !res.data || typeof res.data !== 'object') {
+                    return {
+                        ok: true,
+                        bridgeOnline: false,
+                        error: `bridge_http_${res.status}`,
+                        wsPublicUrl: bridgeCtx.wsPublicUrl,
+                        channels: [],
+                    };
+                }
+                const rawChannels = Array.isArray((res.data as { channels?: unknown[] }).channels)
+                    ? ((res.data as { channels: Record<string, unknown>[] }).channels)
+                    : [];
+                const filtered = rawChannels
+                    .filter((ch) => {
+                        if (!ch || typeof ch !== 'object') return false;
+                        if (actor.role === 'admin') return true;
+                        if (ch.kind === 'protected') return true;
+                        const chId = String(ch.id ?? '');
+                        return ch.kind === 'personal'
+                            && ch.ownerAccountId === actor.id
+                            && bridgeCtx.personalClaims[chId]?.ownerAccountId === actor.id;
+                    })
+                    .map((ch) => ({
+                        id: String(ch.id ?? ''),
+                        kind: ch.kind === 'protected' ? 'protected' as const : 'personal' as const,
+                        label: typeof ch.label === 'string' ? ch.label : '',
+                        documentName: typeof ch.documentName === 'string' ? ch.documentName : '',
+                        connected: ch.connected === true,
+                        writable: ch.writable === true,
+                        primaryCount: typeof ch.primaryCount === 'number' ? ch.primaryCount : 0,
+                        replicaCount: typeof ch.replicaCount === 'number' ? ch.replicaCount : 0,
+                        totalClients: typeof ch.totalClients === 'number' ? ch.totalClients : 0,
+                        inFlight: typeof ch.inFlight === 'number' ? ch.inFlight : 0,
+                        writeQueueDepth: typeof ch.writeQueueDepth === 'number' ? ch.writeQueueDepth : 0,
+                        readCount: typeof ch.readCount === 'number' ? ch.readCount : 0,
+                        writeCount: typeof ch.writeCount === 'number' ? ch.writeCount : 0,
+                        cacheHits: typeof ch.cacheHits === 'number' ? ch.cacheHits : 0,
+                        lastActiveAt: typeof ch.lastActiveAt === 'number' ? ch.lastActiveAt : null,
+                        ...(actor.role === 'admin' && typeof ch.ownerAccountId === 'string'
+                            ? { ownerAccountId: ch.ownerAccountId }
+                            : {}),
+                    }));
+                return {
+                    ok: true,
+                    bridgeOnline: true,
+                    wsPublicUrl: bridgeCtx.wsPublicUrl,
+                    channels: filtered,
+                };
+            } catch {
+                return {
+                    ok: true,
+                    bridgeOnline: false,
+                    error: 'bridge_unreachable',
+                    wsPublicUrl: bridgeCtx.wsPublicUrl,
+                    channels: [],
+                };
+            }
+        });
+
+        scope.get('/v1/lmc/marketplace/items/:id/bridge-plugin.zip', async (req, reply) => {
+            const actor = await requireAuth(req, ['web']);
+            const { id } = parse(itemParamsSchema, req.params);
+            const audienceCtx = await loadAudienceCtx(actor.id);
+            const bridgeCtx = marketplaceStore.resolveBridgeAdminRuntime(id, actor.id, actor.role, audienceCtx);
+            if (!bridgeCtx.wsPublicUrl) {
+                throw new AccessError(400, 'bridge_ws_url_not_configured', '管理员尚未配置插件 WebSocket 公网/内网接入地址（wsPublicUrl）');
+            }
+            const zipBuf = buildCustomizedFigmaPluginZip(bridgeCtx.wsPublicUrl, bridgeCtx.itemName);
+            return reply
+                .code(200)
+                .header('content-type', 'application/zip')
+                .header('content-disposition', 'attachment; filename="yulor-figma-bridge-plugin.zip"')
+                .header('cache-control', 'private, no-store')
+                .header('x-content-type-options', 'nosniff')
+                .send(zipBuf);
         });
 
         scope.get('/v1/lmc/marketplace/admin/relay-audit', async (req) => {

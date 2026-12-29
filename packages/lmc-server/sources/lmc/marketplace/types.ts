@@ -161,9 +161,43 @@ export const McpRelayResourceRuleSchema = z.object({
 }).strict();
 export type McpRelayResourceRule = z.infer<typeof McpRelayResourceRuleSchema>;
 
+export const McpRelayBridgeConfigSchema = z.object({
+    /** Public WebSocket URL for Figma Desktop plugins (e.g. `wss://yulor.example.com/figma-bridge-ws`). */
+    wsPublicUrl: z.string().trim().max(512).optional(),
+}).strict().superRefine((val, ctx) => {
+    if (val.wsPublicUrl && val.wsPublicUrl.length > 0) {
+        const raw = val.wsPublicUrl;
+        if (/[\r\n\u0000-\u001f"'<>\\`]/.test(raw)) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['wsPublicUrl'],
+                message: 'Bridge WebSocket 地址包含非法字符',
+            });
+            return;
+        }
+        try {
+            const parsed = new URL(raw);
+            if ((parsed.protocol !== 'wss:' && parsed.protocol !== 'ws:') || parsed.username || parsed.password || !parsed.hostname) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['wsPublicUrl'],
+                    message: 'Bridge WebSocket 地址必须是合法的 ws:// 或 wss:// 地址且不含内嵌凭据',
+                });
+            }
+        } catch {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['wsPublicUrl'],
+                message: 'Bridge WebSocket 地址格式无效',
+            });
+        }
+    }
+});
+export type McpRelayBridgeConfig = z.infer<typeof McpRelayBridgeConfigSchema>;
+
 export const McpRelayPolicySchema = z.object({
     enabled: z.boolean().default(true),
-    preset: z.enum(['custom', 'figma']).default('custom'),
+    preset: z.enum(['custom', 'figma', 'figma_bridge']).default('custom'),
     defaultWritePolicy: z.enum(['deny', 'allow_admin_only', 'allow_all']).default('deny'),
     failClosedUnknownTools: z.boolean().default(true),
     requireResourceKeyForWrite: z.boolean().default(true),
@@ -174,7 +208,29 @@ export const McpRelayPolicySchema = z.object({
     elevatedToolAccounts: z.array(z.string().trim().min(1).max(128)).max(50).optional(),
     resourceRules: z.array(McpRelayResourceRuleSchema).max(200).default([]),
     resourceArgKeys: z.array(z.string().trim().min(1).max(64)).max(24).optional(),
-}).strict();
+    bridgeConfig: McpRelayBridgeConfigSchema.optional(),
+}).strict().superRefine((val, ctx) => {
+    const seen = new Set<string>();
+    const safeBridgeChannelRe = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;
+    for (let i = 0; i < val.resourceRules.length; i++) {
+        const key = val.resourceRules[i].resourceKey;
+        if (seen.has(key)) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['resourceRules', i, 'resourceKey'],
+                message: `资源规则标识重复：${key}`,
+            });
+        }
+        seen.add(key);
+        if (val.preset === 'figma_bridge' && !safeBridgeChannelRe.test(key)) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['resourceRules', i, 'resourceKey'],
+                message: `Figma Bridge 频道标识仅支持字母、数字、点、下划线和连字符（2–64 位）：${key}`,
+            });
+        }
+    }
+});
 export type McpRelayPolicy = z.infer<typeof McpRelayPolicySchema>;
 
 export interface PersonalRelayResourceClaim {
@@ -897,6 +953,8 @@ export interface StoredMarketplaceFile {
     communityItems?: Record<string, StoredCommunitySharedItem>;
     /** Member-claimed personal resource keys for shared-account serverRelay MCPs (keyed by itemId -> resourceKey). */
     personalRelayResources?: Record<string, Record<string, PersonalRelayResourceClaim>>;
+    /** Monotonic revocation revision per Bridge channel (keyed by itemId -> channel -> minRev). */
+    relayChannelRevisions?: Record<string, Record<string, number>>;
     accounts: Record<string, StoredAccountMarketplaceState>;
 }
 

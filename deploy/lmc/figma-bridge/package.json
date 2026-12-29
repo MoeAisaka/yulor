@@ -1,0 +1,15 @@
+{
+  "name": "yulor-figma-bridge",
+  "version": "1.0.0",
+  "description": "Concurrency-hardened, token-authenticated Figma Plugin WebSocket + Streamable HTTP MCP bridge managed behind Yulor Server relayPolicy.",
+  "license": "MIT",
+  "type": "module",
+  "main": "server/index.mjs",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test tests/bridge.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

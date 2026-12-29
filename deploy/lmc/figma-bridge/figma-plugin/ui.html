@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Yulor Figma Bridge</title>
+<style>
+  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body { margin: 0; padding: 14px; font-size: 13px; background: var(--figma-color-bg, #ffffff); color: var(--figma-color-text, #111827); }
+  .card { border: 1px solid var(--figma-color-border, #e5e7eb); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+  .title { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+  .muted { color: var(--figma-color-text-secondary, #6b7280); font-size: 12px; line-height: 1.45; }
+  label { display: block; font-weight: 600; font-size: 12px; margin: 10px 0 4px; }
+  input, textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--figma-color-border, #d1d5db); border-radius: 8px; padding: 8px; font-size: 12px; background: transparent; color: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  textarea { resize: vertical; min-height: 68px; }
+  .row { display: flex; gap: 8px; margin-top: 12px; }
+  button { flex: 1; height: 34px; border-radius: 8px; border: 1px solid var(--figma-color-border, #d1d5db); font-weight: 600; font-size: 12px; cursor: pointer; background: transparent; color: inherit; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #ffffff; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: rgba(107,114,128,0.14); }
+  .pill.ok { background: rgba(16,185,129,0.16); color: #059669; }
+  .pill.err { background: rgba(239,68,68,0.16); color: #dc2626; }
+  .log { max-height: 92px; overflow: auto; font-family: ui-monospace, Menlo, monospace; font-size: 11px; margin-top: 8px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="title">Yulor Figma Bridge</div>
+    <div class="muted" id="docName">正在读取当前设计稿…</div>
+    <div style="margin-top:8px;"><span id="statusPill" class="pill">未连接</span></div>
+  </div>
+
+  <div class="card">
+    <label for="wsUrl">中转 WebSocket 地址</label>
+    <input id="wsUrl" type="text" placeholder="wss://your-yulor-host/figma-bridge-ws" />
+    <label for="token">Yulor 插件连接口令（yfb1...）</label>
+    <textarea id="token" placeholder="在 Yulor 能力市场 → Figma Bridge 中一键复制个人口令或受保护频道口令"></textarea>
+    <div class="row">
+      <button id="connectBtn" class="primary">连接中转</button>
+      <button id="disconnectBtn" disabled>断开</button>
+    </div>
+    <div class="log muted" id="logBox"></div>
+  </div>
+
+<script>
+const DEFAULT_WS_URL = '__YULOR_BRIDGE_WS_URL__';
+const wsInput = document.getElementById('wsUrl');
+const tokenInput = document.getElementById('token');
+const statusPill = document.getElementById('statusPill');
+const docNameEl = document.getElementById('docName');
+const connectBtn = document.getElementById('connectBtn');
+const disconnectBtn = document.getElementById('disconnectBtn');
+const logBox = document.getElementById('logBox');
+
+if (DEFAULT_WS_URL && /^wss?:\/\//i.test(DEFAULT_WS_URL)) {
+  wsInput.value = DEFAULT_WS_URL;
+}
+
+let ws = null;
+let manualClose = false;
+let reconnectTimer = null;
+let pingTimer = null;
+let docMeta = { documentName: 'Untitled Figma File', pages: [] };
+
+function appendLog(line) {
+  const ts = new Date().toLocaleTimeString();
+  logBox.textContent = `[${ts}] ${line}\n` + logBox.textContent.slice(0, 1200);
+}
+
+function setStatus(text, cls) {
+  statusPill.textContent = text;
+  statusPill.className = 'pill' + (cls ? ' ' + cls : '');
+}
+
+function stopTimers() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+}
+
+function connect() {
+  const url = wsInput.value.trim();
+  const token = tokenInput.value.trim();
+  if (!url || !/^wss?:\/\//i.test(url)) {
+    setStatus('地址无效', 'err');
+    appendLog('请输入有效的 ws:// 或 wss:// 地址');
+    return;
+  }
+  if (!token || !token.startsWith('yfb1.')) {
+    setStatus('缺少口令', 'err');
+    appendLog('请粘贴以 yfb1. 开头的 Yulor 插件口令');
+    return;
+  }
+  manualClose = false;
+  stopTimers();
+  if (ws) { try { ws.close(); } catch {} ws = null; }
+  setStatus('连接中…', '');
+  connectBtn.disabled = true;
+  disconnectBtn.disabled = false;
+
+  ws = new WebSocket(url);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({
+      type: 'join',
+      token,
+      documentName: docMeta.documentName,
+      pages: docMeta.pages,
+    }));
+    pingTimer = setInterval(() => {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping' }));
+    }, 20000);
+  };
+  ws.onmessage = (ev) => {
+    let data;
+    try { data = JSON.parse(ev.data); } catch { return; }
+    if (data.type === 'joined') {
+      const mode = data.kind === 'protected'
+        ? (data.readReplica ? '受保护只读副本' : '受保护主通道')
+        : '个人频道';
+      setStatus(`已连接 · ${mode} (${data.channel})`, 'ok');
+      appendLog(`已加入频道 ${data.channel} [${mode}]`);
+    } else if (data.type === 'error') {
+      setStatus(data.message || '连接被拒绝', 'err');
+      appendLog(`错误: ${data.message || data.code}`);
+    } else if (data.type === 'command' && data.message) {
+      appendLog(`执行: ${data.message.command}`);
+      parent.postMessage({ pluginMessage: { type: 'command', id: data.message.id, command: data.message.command, params: data.message.params } }, '*');
+    }
+  };
+  ws.onclose = (ev) => {
+    stopTimers();
+    connectBtn.disabled = false;
+    disconnectBtn.disabled = true;
+    if (manualClose || ev.code === 4401 || ev.code === 4403 || ev.code === 4000) {
+      const reason = manualClose
+        ? '已断开'
+        : ev.code === 4403 || ev.code === 4000
+          ? `频道已释放或口令失效 (${ev.code})`
+          : `鉴权失败 (${ev.code})`;
+      setStatus(reason, manualClose ? '' : 'err');
+      if (!manualClose) appendLog(`${reason}，已停止自动重连`);
+      return;
+    }
+    setStatus('连接断开，5 秒后重连…', 'err');
+    reconnectTimer = setTimeout(connect, 5000);
+  };
+  ws.onerror = () => {
+    appendLog('WebSocket 网络异常');
+  };
+}
+
+connectBtn.onclick = connect;
+disconnectBtn.onclick = () => {
+  manualClose = true;
+  stopTimers();
+  if (ws) { try { ws.close(1000, 'User disconnected'); } catch {} ws = null; }
+  setStatus('已断开', '');
+  connectBtn.disabled = false;
+  disconnectBtn.disabled = true;
+};
+
+window.onmessage = (event) => {
+  const msg = event.data && event.data.pluginMessage;
+  if (!msg) return;
+  if (msg.type === 'doc-meta') {
+    docMeta = { documentName: msg.documentName || 'Untitled Figma File', pages: msg.pages || [] };
+    docNameEl.textContent = `当前文件：${docMeta.documentName}（${docMeta.pages.length} 页）`;
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'doc-meta', documentName: docMeta.documentName, pages: docMeta.pages }));
+    }
+  } else if (msg.type === 'command-result') {
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'message', message: { id: msg.id, result: msg.result, error: msg.error } }));
+    }
+  }
+};
+
+parent.postMessage({ pluginMessage: { type: 'request-meta' } }, '*');
+</script>
+</body>
+</html>

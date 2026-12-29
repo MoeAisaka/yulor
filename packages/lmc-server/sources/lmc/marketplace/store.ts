@@ -72,6 +72,7 @@ import {
     type McpOAuthConfig,
     type McpOAuthStatusView,
     type McpRelayPolicy,
+    McpRelayPolicySchema,
     type McpSpec,
     type PersonalRelayResourceClaim,
     type ResolvedMarketplaceItemView,
@@ -98,6 +99,7 @@ import {
 } from './types';
 
 import { normalizeRelayResourceKey } from './relayPolicy';
+import { DEFAULT_FIGMA_BRIDGE_SECRET_HEADER } from './figmaBridge';
 
 const OAUTH_REFRESH_LEAD_SECONDS = 300;
 const OAUTH_FORCE_REFRESH_COOLDOWN_MS = 5_000;
@@ -274,6 +276,7 @@ function emptyFile(): StoredMarketplaceFile {
         adminItems: {},
         sharedHostCatalog: {},
         personalRelayResources: {},
+        relayChannelRevisions: {},
         accounts: {},
     };
 }
@@ -339,6 +342,9 @@ function normalizeParsedMarketplaceFile(raw: unknown): StoredMarketplaceFile | n
         communityItems: readCommunityItems(obj.communityItems),
         ...(obj.personalRelayResources && typeof obj.personalRelayResources === 'object' && !Array.isArray(obj.personalRelayResources)
             ? { personalRelayResources: obj.personalRelayResources as Record<string, Record<string, PersonalRelayResourceClaim>> }
+            : {}),
+        ...(obj.relayChannelRevisions && typeof obj.relayChannelRevisions === 'object' && !Array.isArray(obj.relayChannelRevisions)
+            ? { relayChannelRevisions: obj.relayChannelRevisions as Record<string, Record<string, number>> }
             : {}),
         accounts,
     };
@@ -765,6 +771,9 @@ function sanitizeRelayPolicyForView(policy: McpRelayPolicy | undefined, role?: A
         failClosedUnknownTools: policy.failClosedUnknownTools,
         requireResourceKeyForWrite: policy.requireResourceKeyForWrite,
         allowMemberPersonalResources: policy.allowMemberPersonalResources,
+        ...(policy.bridgeConfig?.wsPublicUrl
+            ? { bridgeConfig: { wsPublicUrl: policy.bridgeConfig.wsPublicUrl } }
+            : {}),
         resourceRules: (policy.resourceRules ?? []).map((r) => ({
             resourceKey: r.resourceKey,
             ...(r.label ? { label: r.label } : {}),
@@ -4915,6 +4924,9 @@ export const marketplaceStore = {
         if (state.personalRelayResources?.[itemId]) {
             delete state.personalRelayResources[itemId];
         }
+        if (state.relayChannelRevisions?.[itemId]) {
+            delete state.relayChannelRevisions[itemId];
+        }
         for (const acct of Object.values(state.accounts)) {
             delete acct.subscriptions[itemId];
             delete acct.managedItemOverrides[itemId];
@@ -6534,6 +6546,7 @@ export const marketplaceStore = {
         tlsPinSha256: string | null;
         relayPolicy: McpRelayPolicy | null;
         personalRelayResources: Record<string, PersonalRelayResourceClaim>;
+        relayChannelRevisions: Record<string, number>;
     } | null {
         if (!identity) return null;
         if (identity.dingtalkOffboarded === true) return null;
@@ -6619,6 +6632,7 @@ export const marketplaceStore = {
             tlsPinSha256: resolved.tlsPinSha256 ?? null,
             relayPolicy: item.mcp.relayPolicy ?? null,
             personalRelayResources: state.personalRelayResources?.[itemId] ?? {},
+            relayChannelRevisions: state.relayChannelRevisions?.[itemId] ?? {},
         };
     },
 
@@ -6660,9 +6674,165 @@ export const marketplaceStore = {
             serverName: item.mcp.serverName,
             policyEnabled: policy?.enabled === true,
             preset: policy?.preset ?? 'custom',
+            defaultWritePolicy: policy?.defaultWritePolicy ?? 'deny',
+            failClosedUnknownTools: policy?.failClosedUnknownTools !== false,
+            requireResourceKeyForWrite: policy?.requireResourceKeyForWrite !== false,
             allowMemberPersonalResources: policy?.allowMemberPersonalResources === true,
+            wsPublicUrl: policy?.bridgeConfig?.wsPublicUrl ?? null,
+            ...(role === 'admin'
+                ? {
+                    blockedTools: policy?.blockedTools ?? [],
+                    elevatedToolAccounts: policy?.elevatedToolAccounts ?? [],
+                    bridgeConfig: policy?.bridgeConfig ?? null,
+                }
+                : {}),
             protectedRules,
             personalClaims: visibleClaims.sort((a, b) => b.createdAt - a.createdAt),
+        };
+    },
+
+    updateAdminRelayPolicy(
+        itemId: string,
+        rawPolicy: McpRelayPolicy,
+        role: AccountRole,
+    ): { policy: McpRelayPolicy; evictedPersonalKeys: string[] } {
+        if (role !== 'admin') {
+            throw new AccessError(403, 'admin_required', '修改共享 MCP 代理权限策略仅限管理员操作');
+        }
+        const parsed = McpRelayPolicySchema.parse(rawPolicy);
+        const state = readStateForMutation();
+        const item = state.adminItems[itemId];
+        if (!item || item.kind !== 'mcp' || !item.mcp || item.mcp.serverRelay !== true) {
+            throw new AccessError(404, 'relay_item_not_found', '未找到开启服务端直连的团队 MCP 能力');
+        }
+        item.mcp.relayPolicy = parsed;
+        item.updatedAt = Date.now();
+        const evictedPersonalKeys: string[] = [];
+        const bucket = state.personalRelayResources?.[itemId];
+        if (bucket) {
+            const ruleKeys = new Set((parsed.resourceRules ?? []).map((r) => r.resourceKey));
+            for (const key of Object.keys(bucket)) {
+                if (ruleKeys.has(key)) {
+                    delete bucket[key];
+                    evictedPersonalKeys.push(key);
+                    if (!state.relayChannelRevisions) state.relayChannelRevisions = {};
+                    if (!state.relayChannelRevisions[itemId]) state.relayChannelRevisions[itemId] = {};
+                    state.relayChannelRevisions[itemId][key] = (state.relayChannelRevisions[itemId][key] ?? 0) + 1;
+                }
+            }
+        }
+        state.revision += 1;
+        writeState(state);
+        return { policy: parsed, evictedPersonalKeys };
+    },
+
+    resolveBridgeAdminRuntime(
+        itemId: string,
+        accountId: string,
+        role: AccountRole,
+        audienceCtx?: AccountAudienceContext | null,
+    ): {
+        itemId: string;
+        itemName: string;
+        serverName: string;
+        mcpUrl: string;
+        tlsPinSha256: string | null;
+        wsPublicUrl: string | null;
+        secretHeaderName: string;
+        bridgeSecret: string | null;
+        policy: McpRelayPolicy;
+        personalClaims: Record<string, PersonalRelayResourceClaim>;
+        channelRevisions: Record<string, number>;
+    } {
+        const state = readState();
+        const item = state.adminItems[itemId];
+        if (!item || item.kind !== 'mcp' || !item.mcp || item.mcp.serverRelay !== true) {
+            throw new AccessError(404, 'relay_item_not_found', '未找到开启服务端直连的团队 MCP 能力');
+        }
+        if (role !== 'admin') {
+            if (item.policy === 'disabled') {
+                throw new AccessError(403, 'forbidden', '该能力已停用');
+            }
+            const managed = state.accounts[accountId]?.managedItemOverrides?.[itemId];
+            if (item.audience && !matchesMarketplaceAudience(item.audience, accountId, audienceCtx) && managed?.enabled !== true) {
+                throw new AccessError(403, 'forbidden', '当前账号无权访问该团队 MCP 能力');
+            }
+        }
+        const policy = item.mcp.relayPolicy;
+        if (!policy?.enabled || policy.preset !== 'figma_bridge') {
+            throw new AccessError(400, 'bridge_preset_required', '该团队 MCP 未启用 Figma Bridge 协作预设');
+        }
+
+        const secretHeaderName = DEFAULT_FIGMA_BRIDGE_SECRET_HEADER;
+        const targetLower = secretHeaderName.toLowerCase();
+        let bridgeSecret: string | null = null;
+
+        // 1. Sealed inline headers (`header:<HeaderName>`)
+        if (item.sealedSecretFields) {
+            for (const [sk, sealed] of Object.entries(item.sealedSecretFields)) {
+                if (!sk.startsWith('header:')) continue;
+                const hName = sk.slice('header:'.length).trim();
+                if (hName.toLowerCase() !== targetLower) continue;
+                try {
+                    const plain = openMarketplaceSecret(sealed, aadFor('__team__', `custom-item:${item.id}`, sk)).trim();
+                    if (plain) {
+                        bridgeSecret = plain;
+                        break;
+                    }
+                } catch {
+                    // ignore unreadable
+                }
+            }
+        }
+        // 2. Plaintext inline headers (if not sealed)
+        if (!bridgeSecret && item.mcp.headers) {
+            for (const [hk, hv] of Object.entries(item.mcp.headers)) {
+                if (hk.trim().toLowerCase() !== targetLower) continue;
+                const trimmed = hv.trim();
+                if (trimmed && !isFieldPlaceholderValue(trimmed)) {
+                    bridgeSecret = trimmed;
+                    break;
+                }
+            }
+        }
+        // 3. Declared header field with team-level sealed value or defaultValue
+        if (!bridgeSecret) {
+            for (const field of item.mcp.fields ?? []) {
+                if (field.target !== 'header') continue;
+                const hName = (field.targetName?.trim() || field.key.trim()).toLowerCase();
+                if (hName !== targetLower) continue;
+                if (item.sealedSecretFields?.[field.key]) {
+                    try {
+                        const plain = openMarketplaceSecret(
+                            item.sealedSecretFields[field.key],
+                            aadFor('__team__', `custom-item:${item.id}`, field.key),
+                        ).trim();
+                        if (plain) {
+                            bridgeSecret = plain;
+                            break;
+                        }
+                    } catch {
+                        // ignore
+                    }
+                } else if (field.defaultValue?.trim()) {
+                    bridgeSecret = field.defaultValue.trim();
+                    break;
+                }
+            }
+        }
+
+        return {
+            itemId: item.id,
+            itemName: item.name,
+            serverName: item.mcp.serverName,
+            mcpUrl: (item.mcp.url ?? '').trim(),
+            tlsPinSha256: item.mcp.tlsPinSha256 ?? null,
+            wsPublicUrl: policy.bridgeConfig?.wsPublicUrl ?? null,
+            secretHeaderName,
+            bridgeSecret,
+            policy,
+            personalClaims: state.personalRelayResources?.[itemId] ?? {},
+            channelRevisions: state.relayChannelRevisions?.[itemId] ?? {},
         };
     },
 
@@ -6758,6 +6928,9 @@ export const marketplaceStore = {
             throw new AccessError(403, 'forbidden', '仅项目登记人或管理员可取消登记');
         }
         delete bucket[resourceKey];
+        if (!state.relayChannelRevisions) state.relayChannelRevisions = {};
+        if (!state.relayChannelRevisions[itemId]) state.relayChannelRevisions[itemId] = {};
+        state.relayChannelRevisions[itemId][resourceKey] = (state.relayChannelRevisions[itemId][resourceKey] ?? 0) + 1;
         state.revision += 1;
         writeState(state);
         return true;

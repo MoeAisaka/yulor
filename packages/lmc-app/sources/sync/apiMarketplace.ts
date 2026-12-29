@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { accountRequest } from './apiAccounts';
+import { getServerUrl } from './serverConfig';
 import { sync } from './sync';
 
 export type MarketplaceKind = 'mcp' | 'skill' | 'workflow' | 'context';
@@ -115,6 +116,8 @@ export interface MarketplaceMcpSpec {
     quickAskAllowed?: boolean;
     /** What those chats call it while they wait; its name when missing. */
     quickAskWaitLabel?: string;
+    /** Optional server-side relay tool & resource ACL policy (requires `serverRelay: true`). */
+    relayPolicy?: McpRelayPolicyView;
     serverName: string;
     transport: McpTransport;
     url?: string;
@@ -1251,14 +1254,44 @@ export function useAiPersonalizationStore(autoFetch = true): AiPersonalizationSt
     }), [snap]);
 }
 
+export type McpRelayPreset = 'custom' | 'figma' | 'figma_bridge';
+
+export interface McpRelayBridgeConfigView {
+    wsPublicUrl?: string;
+}
+
 export interface McpRelayProtectedRuleView {
     resourceKey: string;
     label: string;
     mode: 'read_only' | 'restricted_write' | 'team_write';
     allowedAccountIds?: string[];
     allowedDepartments?: string[];
-    allowedRoles?: string[];
+    allowedRoles?: Array<'admin' | 'executive' | 'co_admin' | 'member'>;
     ownerAccountId?: string | null;
+}
+
+export interface McpRelayPolicyView {
+    enabled: boolean;
+    preset: McpRelayPreset;
+    defaultWritePolicy: 'deny' | 'allow_admin_only' | 'allow_all';
+    failClosedUnknownTools: boolean;
+    requireResourceKeyForWrite: boolean;
+    allowMemberPersonalResources: boolean;
+    readOnlyTools?: string[];
+    writeTools?: string[];
+    blockedTools?: string[];
+    elevatedToolAccounts?: string[];
+    resourceRules: Array<{
+        resourceKey: string;
+        label?: string;
+        mode: 'read_only' | 'restricted_write' | 'team_write';
+        allowedAccountIds?: string[];
+        allowedDepartments?: string[];
+        allowedRoles?: Array<'admin' | 'executive' | 'co_admin' | 'member'>;
+        ownerAccountId?: string;
+    }>;
+    resourceArgKeys?: string[];
+    bridgeConfig?: McpRelayBridgeConfigView;
 }
 
 export interface McpRelayPersonalClaimView {
@@ -1274,10 +1307,55 @@ export interface McpRelayResourcesResponse {
     itemId: string;
     serverName: string;
     policyEnabled: boolean;
-    preset: 'custom' | 'figma';
+    preset: McpRelayPreset;
+    defaultWritePolicy?: 'deny' | 'allow_admin_only' | 'allow_all';
+    failClosedUnknownTools?: boolean;
+    requireResourceKeyForWrite?: boolean;
     allowMemberPersonalResources: boolean;
+    wsPublicUrl?: string | null;
+    blockedTools?: string[];
+    elevatedToolAccounts?: string[];
+    bridgeConfig?: McpRelayBridgeConfigView | null;
     protectedRules: McpRelayProtectedRuleView[];
     personalClaims: McpRelayPersonalClaimView[];
+}
+
+export interface FigmaBridgeChannelView {
+    id: string;
+    kind: 'protected' | 'personal';
+    label: string;
+    documentName: string;
+    connected: boolean;
+    writable: boolean;
+    primaryCount: number;
+    replicaCount: number;
+    totalClients: number;
+    inFlight: number;
+    writeQueueDepth: number;
+    readCount: number;
+    writeCount: number;
+    cacheHits: number;
+    lastActiveAt: number | null;
+    ownerAccountId?: string;
+}
+
+export interface FigmaBridgeChannelsResponse {
+    ok: true;
+    bridgeOnline: boolean;
+    error?: string;
+    wsPublicUrl: string | null;
+    channels: FigmaBridgeChannelView[];
+}
+
+export interface FigmaBridgeTokenResponse {
+    ok: true;
+    channel: string;
+    kind: 'protected' | 'personal';
+    readReplica: boolean;
+    token: string;
+    wsPublicUrl: string | null;
+    expiresAt: number | null;
+    claim?: McpRelayPersonalClaimView;
 }
 
 export interface McpRelayAuditEntryView {
@@ -1291,7 +1369,7 @@ export interface McpRelayAuditEntryView {
     role: string;
     sessionId: string | null;
     toolName: string;
-    category: 'read' | 'write' | 'blocked';
+    category: 'read' | 'write' | 'blocked' | 'unknown';
     resourceKeys: string[];
     decision: 'allow' | 'deny';
     reason: string;
@@ -1299,6 +1377,15 @@ export interface McpRelayAuditEntryView {
 
 export const listMcpRelayResources = (itemId: string) =>
     accountRequest<McpRelayResourcesResponse>(`/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/relay-resources`);
+
+export const updateAdminMcpRelayPolicy = (itemId: string, policy: McpRelayPolicyView) =>
+    accountRequest<McpRelayResourcesResponse & { evictedPersonalKeys: string[] }>(
+        `/v1/lmc/marketplace/admin/items/${encodeURIComponent(itemId)}/relay-policy`,
+        {
+            method: 'PUT',
+            body: JSON.stringify(policy),
+        },
+    );
 
 export const claimMcpRelayPersonalResource = (itemId: string, resourceKey: string, label?: string) =>
     accountRequest<{ ok: true; claim: McpRelayPersonalClaimView }>(`/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/relay-resources`, {
@@ -1311,6 +1398,71 @@ export const releaseMcpRelayPersonalResource = (itemId: string, resourceKey: str
         `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/relay-resources/${encodeURIComponent(resourceKey)}`,
         { method: 'DELETE' },
     );
+
+export const mintPersonalFigmaBridgeToken = (
+    itemId: string,
+    input?: { channel?: string; label?: string; ttlDays?: number },
+) =>
+    accountRequest<FigmaBridgeTokenResponse>(
+        `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/bridge-token`,
+        {
+            method: 'POST',
+            body: JSON.stringify(input ?? {}),
+        },
+    );
+
+export const mintAdminFigmaBridgeToken = (
+    itemId: string,
+    input: { channel: string; readReplica?: boolean; label?: string; ttlDays?: number },
+) =>
+    accountRequest<FigmaBridgeTokenResponse>(
+        `/v1/lmc/marketplace/admin/items/${encodeURIComponent(itemId)}/bridge-token`,
+        {
+            method: 'POST',
+            body: JSON.stringify(input),
+        },
+    );
+
+export const listFigmaBridgeChannels = (itemId: string) =>
+    accountRequest<FigmaBridgeChannelsResponse>(
+        `/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/bridge-channels`,
+    );
+
+export async function downloadFigmaBridgePluginZip(itemId: string): Promise<{ filename: string }> {
+    const credentials = sync.getCredentials();
+    if (!credentials?.token) {
+        throw new Error('Sign in required');
+    }
+    const url = `${getServerUrl()}/v1/lmc/marketplace/items/${encodeURIComponent(itemId)}/bridge-plugin.zip`;
+    const response = await fetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+            Authorization: `Bearer ${credentials.token}`,
+        },
+        signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+        const errBody = await response.json().catch(() => ({} as { error?: string }));
+        throw new Error(typeof errBody?.error === 'string' && errBody.error ? errBody.error : `Download failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const filename = 'yulor-figma-bridge-plugin.zip';
+    if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+            const link = document.createElement('a');
+            link.href = blobUrl;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        } finally {
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+        }
+    }
+    return { filename };
+}
 
 export const fetchMcpRelayAuditLog = (params?: { itemId?: string; accountId?: string; decision?: 'allow' | 'deny'; limit?: number }) => {
     const q = new URLSearchParams();

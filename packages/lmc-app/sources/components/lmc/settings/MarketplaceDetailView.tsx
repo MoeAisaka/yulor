@@ -10,6 +10,7 @@ import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 import { StableTabLabel } from '@/components/ui/StableTabLabel';
 import { touchTarget, uiRadius, uiSettingsCardRadius, uiSpace, uiStableGutter, uiTones, withAlpha } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { estimateContextTokens, type MarketplaceItemView, type MarketplacePolicy } from '@/sync/apiMarketplace';
 import { canonicalCommentItemId, canPromoteCommunityToTeam, canSubscribeCommunityItem, commentCountForItem, formatCommunityCount, reviewActionsFor } from '@/sync/marketplaceCommunity';
 import { extractWorkflowPlaceholders } from '@/utils/lmc/customCapabilityParser';
@@ -26,6 +27,7 @@ import { isOutsideAudience } from './marketplaceAudience';
 import { MarketplaceSquircleIcon } from './MarketplaceSquircleIcon';
 import { describeMcp, editTarget, hasVersionHistory } from './marketplaceVersions';
 import { McpOAuthSection, type McpOAuthController } from './McpOAuth';
+import { McpRelayPolicySection } from './McpRelayPolicySection';
 import { PolicyRequiredHint } from './McpServerRelayFields';
 import { smoothScroll, useSmoothHeight } from '@/hooks/usePaneMotion';
 
@@ -104,6 +106,8 @@ export function MarketplaceDetailView({
     const editable = editTarget(item) !== null;
     const versioned = hasVersionHistory(item);
     const meta = item.scope === 'community' ? item.community : undefined;
+    // A co-administrator governs the marketplace but not who may write through a relayed MCP.
+    const fullAdmin = useCurrentLmcAccount().isAdmin === true;
     const governed = isAdmin && item.scope !== 'personal' && !onHost;
     const landOnComments = initialSection === 'comments' && discussable;
 
@@ -346,7 +350,11 @@ export function MarketplaceDetailView({
                         {hero}
                         {share.share ? <CommunityShareSection item={item} zh={zh} controller={share} /> : null}
                         {item.kind === 'mcp' ? (
-                            <ConnectionCard item={item} zh={zh} card={card} probe={probe} oauth={oauth} probeStatus={probeStatus} onConfigure={onConfigure} />
+                            <>
+                                <ConnectionCard item={item} zh={zh} card={card} probe={probe} oauth={oauth} probeStatus={probeStatus} onConfigure={onConfigure} />
+                                {item.scope === 'team' && item.mcp?.serverRelay === true && (item.mcp?.relayPolicy?.enabled || fullAdmin)
+                                    ? <McpRelayPolicySection item={item} zh={zh} compact={compact} card={card} /> : null}
+                            </>
                         ) : (
                             <ContentCard item={item} zh={zh} card={card} copied={copied === 'content'} onCopy={(text) => void copy('content', text)} onPreview={onPreview} onOffload={editable ? onOffload : undefined} />
                         )}

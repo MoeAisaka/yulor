@@ -109,7 +109,40 @@ export const FIGMA_PRESET_WRITE_TOOLS: readonly string[] = [
     'figjam_auto_arrange',
 ];
 
+export const FIGMA_BRIDGE_PRESET_READ_TOOLS: readonly string[] = [
+    'list_channels',
+    'join_channel',
+    'get_document_info',
+    'get_selection',
+    'get_node_info',
+    'get_nodes_info',
+    'get_local_components',
+    'get_styles',
+    'scan_text_nodes',
+    'export_node_as_image',
+];
+
+export const FIGMA_BRIDGE_PRESET_WRITE_TOOLS: readonly string[] = [
+    'create_component_instance',
+    'clone_node',
+    'create_frame',
+    'create_rectangle',
+    'create_text',
+    'set_text_content',
+    'set_multiple_text_contents',
+    'set_fill_color',
+    'set_stroke_color',
+    'set_corner_radius',
+    'move_node',
+    'resize_node',
+    'set_auto_layout',
+    'delete_node',
+];
+
 const DEFAULT_RESOURCE_ARG_KEYS = new Set([
+    'channel',
+    'channel_id',
+    'channelid',
     'filekey',
     'file_key',
     'fileid',
@@ -135,6 +168,7 @@ const DEFAULT_RESOURCE_ARG_KEYS = new Set([
 const FIGMA_URL_TOKEN_RE = /(?:https?:\/\/)?(?:[a-z0-9-]+\.)*figma\.com(?:\/[^\s"'<>)\]}]+)?/gi;
 const FIGMA_PATH_RE = /^\/(?:design|file|board|slides|proto|make|deck)\/([A-Za-z0-9_-]{8,128})(?:\/(.*))?$/i;
 const SAFE_DIRECT_KEY_RE = /^[A-Za-z0-9._:/-]{4,160}$/;
+const SAFE_BRIDGE_CHANNEL_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/;
 
 function toolNameVariants(toolName: string): string[] {
     const clean = toolName.trim().toLowerCase();
@@ -237,9 +271,15 @@ export function extractFigmaKeysFromString(raw: string): string[] {
  * Normalizes a user-supplied resource identifier (accepts either a raw Figma fileKey or a full Figma URL).
  * Returns null if invalid or ambiguous.
  */
-export function normalizeRelayResourceKey(raw: string, preset: 'custom' | 'figma' = 'figma'): string | null {
+export function normalizeRelayResourceKey(
+    raw: string,
+    preset: 'custom' | 'figma' | 'figma_bridge' = 'figma',
+): string | null {
     const trimmed = raw.trim();
     if (!trimmed || trimmed.length > 512) return null;
+    if (preset === 'figma_bridge') {
+        return SAFE_BRIDGE_CHANNEL_KEY_RE.test(trimmed) ? trimmed : null;
+    }
     if (preset === 'figma' && /figma\.com/i.test(trimmed)) {
         const res = extractFigmaKeysStrict(trimmed);
         if (res.incomplete || res.keys.length === 0) return null;
@@ -289,7 +329,8 @@ export function extractResourceKeysDetailed(
                 return;
             }
             if (parentKey && argKeySet.has(parentKey.toLowerCase())) {
-                if (SAFE_DIRECT_KEY_RE.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+                const keyRe = policy.preset === 'figma_bridge' ? SAFE_BRIDGE_CHANNEL_KEY_RE : SAFE_DIRECT_KEY_RE;
+                if (keyRe.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
                     keys.add(trimmed);
                 } else {
                     incomplete = true;
@@ -336,10 +377,12 @@ export function classifyRelayTool(toolName: string, policy: McpRelayPolicy): Rel
 
     const writePatterns = [
         ...(policy.preset === 'figma' ? FIGMA_PRESET_WRITE_TOOLS : []),
+        ...(policy.preset === 'figma_bridge' ? FIGMA_BRIDGE_PRESET_WRITE_TOOLS : []),
         ...(policy.writeTools ?? []),
     ];
     const readPatterns = [
         ...(policy.preset === 'figma' ? FIGMA_PRESET_READ_TOOLS : []),
+        ...(policy.preset === 'figma_bridge' ? FIGMA_BRIDGE_PRESET_READ_TOOLS : []),
         ...(policy.readOnlyTools ?? []),
     ];
 
@@ -424,7 +467,43 @@ export function evaluateRelayToolCall(
         }
     }
 
+    const ruleByKey = new Map<string, McpRelayResourceRule>();
+    for (const rule of policy.resourceRules ?? []) {
+        ruleByKey.set(rule.resourceKey, rule);
+    }
+
     if (category === 'read') {
+        // Double-lock personal channel read isolation for Figma Bridge: members cannot read or join
+        // another member's personal channel even if they guess its channel ID.
+        if (policy.preset === 'figma_bridge') {
+            if (extracted.incomplete) {
+                return {
+                    allowed: false,
+                    category,
+                    toolName: cleanTool,
+                    resourceKeys,
+                    reason: 'incomplete_resource_parse',
+                    message: `只读操作 ${cleanTool} 的频道参数不合法或结构过深，已按最小权限原则拒绝执行`,
+                    shouldAudit: true,
+                };
+            }
+            for (const key of resourceKeys) {
+                if (ruleByKey.has(key)) continue;
+                const claim = personalClaims?.[key];
+                if (claim && claim.ownerAccountId !== actor.accountId) {
+                    const labelSuffix = claim.label ? `「${claim.label}」` : `(${key})`;
+                    return {
+                        allowed: false,
+                        category,
+                        toolName: cleanTool,
+                        resourceKeys,
+                        reason: 'personal_resource_owned_by_other',
+                        message: `个人频道 ${labelSuffix} 归属其他成员，不可读取或加入`,
+                        shouldAudit: true,
+                    };
+                }
+            }
+        }
         return {
             allowed: true,
             category,
@@ -450,13 +529,11 @@ export function evaluateRelayToolCall(
     }
 
     // Write tool (or elevated blocked tool) governance:
-    const ruleByKey = new Map<string, McpRelayResourceRule>();
-    for (const rule of policy.resourceRules ?? []) {
-        ruleByKey.set(rule.resourceKey, rule);
-    }
-
     const requireKey = policy.requireResourceKeyForWrite !== false
-        && (policy.preset === 'figma' || ruleByKey.size > 0 || policy.allowMemberPersonalResources === true);
+        && (policy.preset === 'figma' || policy.preset === 'figma_bridge' || ruleByKey.size > 0 || policy.allowMemberPersonalResources === true);
+    const keyHintText = policy.preset === 'figma_bridge'
+        ? '频道 ID（channel）'
+        : '文件标识（fileKey / Figma 链接）';
 
     if (resourceKeys.length === 0) {
         if (category === 'blocked') {
@@ -466,7 +543,7 @@ export function evaluateRelayToolCall(
                 toolName: cleanTool,
                 resourceKeys,
                 reason: 'missing_resource_key',
-                message: `高风险工具 ${cleanTool} 必须明确指定目标项目标识（fileKey / Figma 链接）`,
+                message: `高风险工具 ${cleanTool} 必须明确指定目标${keyHintText}`,
                 shouldAudit: true,
             };
         }
@@ -477,7 +554,7 @@ export function evaluateRelayToolCall(
                 toolName: cleanTool,
                 resourceKeys,
                 reason: 'missing_resource_key',
-                message: `共享账号写操作 ${cleanTool} 必须明确指定目标文件标识（fileKey / Figma 链接），未指定时默认拒绝写入`,
+                message: `共享账号写操作 ${cleanTool} 必须明确指定目标${keyHintText}，未指定时默认拒绝写入`,
                 shouldAudit: true,
             };
         }

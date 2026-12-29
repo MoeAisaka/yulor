@@ -1,0 +1,13 @@
+{
+  "name": "Yulor Figma Bridge",
+  "id": "yulor-figma-bridge-plugin",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "networkAccess": {
+    "allowedDomains": ["__YULOR_BRIDGE_ALLOWED_DOMAIN__"],
+    "reasoning": "Connect Figma Desktop to the organization's Yulor Figma Bridge WebSocket relay with signed channel tokens."
+  }
+}

@@ -3,7 +3,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { copyMock, shareMock, refreshMock, confirmMock } = vi.hoisted(() => ({ copyMock: vi.fn(async () => true), shareMock: vi.fn(async () => ({})), refreshMock: vi.fn(async () => undefined), confirmMock: vi.fn(async () => true) }));
+const { copyMock, shareMock, refreshMock, confirmMock, accountMock } = vi.hoisted(() => ({ accountMock: { isAdmin: false }, copyMock: vi.fn(async () => true), shareMock: vi.fn(async () => ({})), refreshMock: vi.fn(async () => undefined), confirmMock: vi.fn(async () => true) }));
 
 vi.mock('react-native', () => ({ ActivityIndicator: 'ActivityIndicator', Platform: { OS: 'ios', select: (m: any) => m.ios ?? m.default }, ScrollView: 'ScrollView', TextInput: 'TextInput', View: 'View', useWindowDimensions: () => ({ width: 1280, height: 800 }) }));
 vi.mock('react-native-svg', () => ({ default: 'Svg', Circle: 'Circle', Path: 'Path', Rect: 'Rect' }));
@@ -32,6 +32,8 @@ vi.mock('./MarketplaceSquircleIcon', () => ({ MarketplaceSquircleIcon: 'Marketpl
 vi.mock('./MarketplaceCommentsPanel', () => ({ MarketplaceCommentsPanel: 'MarketplaceCommentsPanel' }));
 vi.mock('./MarketplacePromoteModal', () => ({ MarketplacePromoteModal: 'MarketplacePromoteModal' }));
 vi.mock('./McpOAuth', () => ({ McpOAuthSection: 'McpOAuthSection' }));
+vi.mock('./McpRelayPolicySection', () => ({ McpRelayPolicySection: 'McpRelayPolicySection' }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => accountMock }));
 vi.mock('./MarketplaceEditOverlay', () => ({ DialogButton: 'DialogButton', VersionPill: 'VersionPill' }));
 
 import { MarketplaceDetailView, previewMarkdown } from './MarketplaceDetailView';
@@ -42,7 +44,7 @@ const shared = { scope: 'community', community: { status: 'published', authorAcc
 describe('MarketplaceDetailView', () => {
     const mounted: any[] = [];
     const handlers = { onBack: vi.fn(), onToggle: vi.fn(), onConfigure: vi.fn(), onPreview: vi.fn(), onRun: vi.fn(), onDelete: vi.fn(), onPolicyChange: vi.fn(), onEdit: vi.fn(), onOffload: vi.fn(), onShowVersions: vi.fn(), onAudience: vi.fn() };
-    beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.clearAllMocks(); });
+    beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.clearAllMocks(); accountMock.isAdmin = false; });
     afterEach(async () => { for (const tree of mounted.splice(0)) await act(async () => tree.unmount()); vi.unstubAllGlobals(); });
     const mount = async (patch: object = {}, props: object = {}) => {
         let tree: any;
@@ -54,6 +56,23 @@ describe('MarketplaceDetailView', () => {
     const one = (tree: any, id: string) => { expect(all(tree, id), id).toHaveLength(1); return all(tree, id)[0]; };
     const press = (tree: any, id: string) => act(async () => one(tree, id).props.onPress());
     const text = (node: any): string => (node.children ?? []).map((child: any) => (typeof child === 'string' ? child : text(child))).join('');
+
+    it('shows relay governance under the connection of a relayed team MCP only: to everyone once it is on, to a full administrator before that', async () => {
+        const relayed = (patch: object = {}, mcp: object = {}) => ({ kind: 'mcp', scope: 'team', content: undefined, mcp: { transport: 'http', url: 'https://mcp.example/mcp', fields: [], serverRelay: true, relayPolicy: { enabled: true }, ...mcp }, ...patch });
+        const shown = async (patch: object, props: object = {}) => (await mount(patch, props)).root.findAll((node: any) => node.type === 'McpRelayPolicySection');
+        const section = await shown(relayed());
+        expect(section).toHaveLength(1);
+        expect(section[0].props).toMatchObject({ item: expect.objectContaining({ id: 'a' }), zh: true, compact: false });
+        expect(await shown(relayed({}, { relayPolicy: { enabled: false } }))).toHaveLength(0);
+        expect(await shown(relayed({}, { relayPolicy: undefined }))).toHaveLength(0);
+        // A co-administrator governs the marketplace, yet is not a full administrator.
+        expect(await shown(relayed({}, { relayPolicy: undefined }), { isAdmin: true })).toHaveLength(0);
+        accountMock.isAdmin = true;
+        expect(await shown(relayed({}, { relayPolicy: undefined }))).toHaveLength(1);
+        expect(await shown(relayed({}, { serverRelay: false }))).toHaveLength(0);
+        expect(await shown(relayed({ scope: 'personal' }))).toHaveLength(0);
+        expect(await shown(relayed({ kind: 'skill', content: '# x' }))).toHaveLength(0);
+    });
 
     it('goes back, copies, and enables from the hero', async () => {
         const tree = await mount();
