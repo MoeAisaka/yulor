@@ -63,6 +63,7 @@ import {
     type ManagedItemOverridePatch,
     type ManagedSecretSlotView,
     type ManagedSecretUpsert,
+    type MarketplaceActiveSpecialistDigestItem,
     type MarketplaceAudience,
     type MarketplaceKind,
     type MarketplacePolicy,
@@ -2784,6 +2785,39 @@ function sanitizeSafeSlug(raw: string): string {
     const cleaned = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 62);
     if (!cleaned || !/^[a-z0-9]/.test(cleaned)) return `cap-${cleaned || 'item'}`.slice(0, 63);
     return cleaned.length >= 2 ? cleaned : `${cleaned}-0`;
+}
+
+const MAX_ACTIVE_SPECIALISTS_DIGEST = 16;
+const SAFE_SPECIALIST_DIGEST_ID_RE = /^sp_[a-z0-9]{8,24}$/;
+
+function normalizeActiveSpecialistsDigest(
+    raw: readonly MarketplaceActiveSpecialistDigestItem[] | undefined,
+): MarketplaceActiveSpecialistDigestItem[] {
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const seen = new Set<string>();
+    const out: MarketplaceActiveSpecialistDigestItem[] = [];
+    const clean = (value: unknown, maxChars: number): string => {
+        if (typeof value !== 'string') return '';
+        const text = value
+            .replace(/[\x00-\x1f\x7f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        const chars = Array.from(text);
+        return chars.length <= maxChars ? text : `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`;
+    };
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const id = typeof item.id === 'string' ? item.id.trim() : '';
+        if (!SAFE_SPECIALIST_DIGEST_ID_RE.test(id) || seen.has(id)) continue;
+        const name = clean(item.name, 48);
+        const role = clean(item.role, 48);
+        const duty = clean(item.duty, 120);
+        if (!name || !duty) continue;
+        seen.add(id);
+        out.push({ id, name, role: role || name, duty });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return out.slice(0, MAX_ACTIVE_SPECIALISTS_DIGEST);
 }
 
 export const marketplaceStore = {
@@ -5842,6 +5876,7 @@ export const marketplaceStore = {
             skipCommunityUsage?: boolean;
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
+            activeSpecialists?: readonly MarketplaceActiveSpecialistDigestItem[];
         },
     ): MarketplaceRuntimeBundle {
         const groupSafeOnly = options?.groupSafeOnly === true;
@@ -6012,9 +6047,9 @@ export const marketplaceStore = {
 
             if (entry.kind === 'mcp' && entry.mcp) {
                 if (entry.mcp.transport === 'builtin') {
-                    // Confidential sessions must NEVER mount writable personal `nowledge-mem`;
-                    // they receive read-only shared memory only via `confidentialSharedMemorySpace`.
-                    if (confidentialOnly && entry.id === MEMORY_BUILTIN_ITEM_ID) {
+                    // Confidential and Digital Specialist service sessions must NEVER mount writable personal `nowledge-mem`;
+                    // they receive read-only shared memory only via `confidentialSharedMemorySpace` / `specialistSharedMemorySpace`.
+                    if ((confidentialOnly || specialistServiceOnly) && entry.id === MEMORY_BUILTIN_ITEM_ID) {
                         continue;
                     }
                     builtinRequiredMcps.push(entry.mcp.serverName);
@@ -6317,6 +6352,14 @@ export const marketplaceStore = {
         const confidentialSharedMemorySpace = confidentialOnly && sharedMemoryAllowedByAdmin
             ? GROUP_SAFE_SHARED_MEMORY_SPACE
             : undefined;
+        const specialistSharedMemorySpace = specialistServiceOnly
+            && sharedMemoryAllowedByAdmin
+            && (!specialistAllowedSet || specialistAllowedSet.has(MEMORY_BUILTIN_ITEM_ID))
+            ? GROUP_SAFE_SHARED_MEMORY_SPACE
+            : undefined;
+        const boundedActiveSpecialists = !restrictedBundle && !confidentialOnly
+            ? normalizeActiveSpecialistsDigest(options?.activeSpecialists)
+            : [];
 
         // Ensure role param keeps single-user parity & future policy hooks.
         void role;
@@ -6326,13 +6369,15 @@ export const marketplaceStore = {
         const sortedFailedPreflight = [...new Set(failedPreflightMcpIds)].sort();
         const mcpFingerprintInput = {
             builtinRequiredMcps: sortedBuiltins,
-            // Only on a group-safe / quick-ask / confidential bundle, so every other bundle keeps the revision it had;
+            // Only on a group-safe / quick-ask / confidential / specialist bundle, so every other bundle keeps the revision it had;
             // a change of the memory policy moves the revision and the runner remounts.
             ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
             ...(quickAskOnly ? { quickAskOnly: true } : {}),
             ...(quickAskSharedMemorySpace ? { quickAskSharedMemorySpace } : {}),
             ...(confidentialOnly ? { confidentialOnly: true } : {}),
             ...(confidentialSharedMemorySpace ? { confidentialSharedMemorySpace } : {}),
+            ...(specialistServiceOnly ? { specialistServiceOnly: true } : {}),
+            ...(specialistSharedMemorySpace ? { specialistSharedMemorySpace } : {}),
             failedPreflightMcpIds: sortedFailedPreflight,
             mcpServers: sortedMcps.map((s) => ({
                 serverName: s.serverName,
@@ -6377,6 +6422,7 @@ export const marketplaceStore = {
                 .sort((a, b) => a.itemId.localeCompare(b.itemId))
                 .map((w) => ({ itemId: w.itemId, slug: w.slug, slashCommand: w.slashCommand, name: w.name, content: w.content })),
             catalogDigest: boundedCatalogDigest,
+            ...(boundedActiveSpecialists.length > 0 ? { activeSpecialistsDigest: boundedActiveSpecialists } : {}),
         };
         const mcpRevKey = process.env.HANDY_MASTER_SECRET?.trim() || 'yulor-mcp-rev-hmac-v1';
         const mcpRevision = createHmac('sha256', mcpRevKey).update(JSON.stringify(mcpFingerprintInput)).digest('hex').slice(0, 16);
@@ -6396,14 +6442,17 @@ export const marketplaceStore = {
             managedEnv,
             managedSshHosts,
             catalogDigest: boundedCatalogDigest,
+            ...(boundedActiveSpecialists.length > 0 ? { activeSpecialistsDigest: boundedActiveSpecialists } : {}),
             ...(restrictedBundle ? {} : { aiPersonalization: normalizedAi }),
-            // Tells the runner this is the group-safe or quick-ask bundle, so it applies its own limits too.
+            // Tells the runner this is the group-safe, quick-ask, confidential, or specialist bundle, so it applies its own limits too.
             ...(groupSafeOnly ? { groupSafeOnly: true as const } : {}),
             ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
             ...(quickAskOnly ? { quickAskOnly: true as const } : {}),
             ...(quickAskSharedMemorySpace ? { quickAskSharedMemorySpace } : {}),
             ...(confidentialOnly ? { confidentialOnly: true as const } : {}),
             ...(confidentialSharedMemorySpace ? { confidentialSharedMemorySpace } : {}),
+            ...(specialistServiceOnly ? { specialistServiceOnly: true as const } : {}),
+            ...(specialistSharedMemorySpace ? { specialistSharedMemorySpace } : {}),
             summary: {
                 revision: state.revision,
                 mcpCount: activeMcpsSummary.length,
@@ -6434,6 +6483,7 @@ export const marketplaceStore = {
             specialistAllowedItemIds?: readonly string[];
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
+            activeSpecialists?: readonly MarketplaceActiveSpecialistDigestItem[];
         },
     ): MarketplaceRevisionsResponse {
         const checked = readStateChecked();
@@ -6464,7 +6514,13 @@ export const marketplaceStore = {
                 ips.sort();
                 ipKey = ips.join(',');
             }
-            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\0${specialistServiceOnly ? `1:${specKey}` : '0'}\0${deptKey}\0${ipKey}\0${getMarketplaceSecretEnvDigest()}`;
+            const normalizedActiveSpecs = !restrictedBundle && !confidentialOnly
+                ? normalizeActiveSpecialistsDigest(options?.activeSpecialists)
+                : [];
+            const activeSpecKey = normalizedActiveSpecs.length > 0
+                ? createHash('sha256').update(JSON.stringify(normalizedActiveSpecs)).digest('hex').slice(0, 16)
+                : '';
+            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\0${specialistServiceOnly ? `1:${specKey}` : '0'}\0${deptKey}\0${ipKey}\0${activeSpecKey}\0${getMarketplaceSecretEnvDigest()}`;
             const cached = revisionsMemoCache.get(memoKey);
             if (cached) {
                 return { ...cached };

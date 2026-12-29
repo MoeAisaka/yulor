@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import { normalizeAndValidateUsername } from '../auth';
 import { allowsRuntimeHttp, parseRuntimeScope } from '../access/runtimeScope';
+import { marketplaceStore } from '../marketplace/store';
 import {
     HUMAN_ACCOUNT_WHERE,
     isSpecialistServiceUsername,
@@ -10,6 +14,20 @@ import {
 } from './serviceAccount';
 
 describe('specialist non-human service account boundaries', () => {
+    const tmpDirs: string[] = [];
+    const origDataDir = process.env.DATA_DIR;
+    const origMasterKey = process.env.LMC_MASTER_KEY;
+
+    afterEach(() => {
+        if (origDataDir === undefined) delete process.env.DATA_DIR;
+        else process.env.DATA_DIR = origDataDir;
+        if (origMasterKey === undefined) delete process.env.LMC_MASTER_KEY;
+        else process.env.LMC_MASTER_KEY = origMasterKey;
+        for (const dir of tmpDirs.splice(0)) {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it('derives and validates reserved __specialist__ usernames and rejects human registration', () => {
         const username = specialistServiceUsername('sp_xiaoren0001');
         expect(username).toBe('__specialist__sp_xiaoren0001');
@@ -72,5 +90,84 @@ describe('specialist non-human service account boundaries', () => {
         expect(await allowsRuntimeHttp(scope!, 'GET', '/v1/lmc/ssh/profile')).toBe(false);
         expect(await allowsRuntimeHttp(scope!, 'GET', '/v1/kv/lmc:routines:v1')).toBe(false);
         expect(await allowsRuntimeHttp(scope!, 'POST', '/v1/lmc/feedback')).toBe(false);
+    });
+
+    it('grants specialist read-only shared memory strictly by allowlist/policy and injects sanitized activeSpecialistsDigest for human sessions', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-spec-marketplace-'));
+        tmpDirs.push(dir);
+        process.env.DATA_DIR = dir;
+        process.env.LMC_MASTER_KEY = 'a'.repeat(64);
+
+        // 1. Specialist with allowlist including nowledge-mem gets specialistSharedMemorySpace: 'shared-all' and keeps builtinRequiredMcps=['lmc']
+        const specWithMem = marketplaceStore.resolveRuntimeBundle('acct_spec_1', 'member', null, {
+            specialistServiceOnly: true,
+            specialistAllowedItemIds: ['nowledge-mem'],
+            activeSpecialists: [{ id: 'sp_xiaoren0001', name: 'Dev Spec', role: 'Dev', duty: 'Logs & code' }],
+        });
+        expect(specWithMem.specialistServiceOnly).toBe(true);
+        expect(specWithMem.specialistSharedMemorySpace).toBe('shared-all');
+        expect(specWithMem.builtinRequiredMcps).toEqual(['lmc']);
+        expect(specWithMem.activeSpecialistsDigest).toBeUndefined();
+
+        // 2. Specialist with allowlist excluding nowledge-mem does NOT get specialistSharedMemorySpace
+        const specWithoutMem = marketplaceStore.resolveRuntimeBundle('acct_spec_1', 'member', null, {
+            specialistServiceOnly: true,
+            specialistAllowedItemIds: ['team-content-hub'],
+        });
+        expect(specWithoutMem.specialistServiceOnly).toBe(true);
+        expect(specWithoutMem.specialistSharedMemorySpace).toBeUndefined();
+        expect(specWithoutMem.mcpRevision).not.toBe(specWithMem.mcpRevision);
+
+        // 3. Specialist with empty allowlist still inherits shared-all when admin allows nowledge-mem
+        const specDefaultMem = marketplaceStore.resolveRuntimeBundle('acct_spec_1', 'member', null, {
+            specialistServiceOnly: true,
+            specialistAllowedItemIds: [],
+        });
+        expect(specDefaultMem.specialistSharedMemorySpace).toBe('shared-all');
+
+        // 4. Admin disabling nowledge-mem revokes specialistSharedMemorySpace immediately
+        marketplaceStore.setAdminItemPolicy('nowledge-mem', 'disabled');
+        const specPolicyOff = marketplaceStore.resolveRuntimeBundle('acct_spec_1', 'member', null, {
+            specialistServiceOnly: true,
+            specialistAllowedItemIds: ['nowledge-mem'],
+        });
+        expect(specPolicyOff.specialistSharedMemorySpace).toBeUndefined();
+
+        // 5. Human session receives sanitized activeSpecialistsDigest and moves hotRevision when roster changes
+        const revA = marketplaceStore.getRevisions('acct_human_1', 'member', null, {
+            activeSpecialists: [
+                { id: 'sp_xiaoren0001', name: 'Dev\nSpec', role: 'Backend', duty: 'Inspect\tlogs' },
+                { id: 'bad-id!', name: 'Invalid', role: 'Bad', duty: 'Should skip' },
+            ],
+        });
+        const bundleA = marketplaceStore.resolveRuntimeBundle('acct_human_1', 'member', null, {
+            activeSpecialists: [
+                { id: 'sp_xiaoren0001', name: 'Dev\nSpec', role: 'Backend', duty: 'Inspect\tlogs' },
+                { id: 'bad-id!', name: 'Invalid', role: 'Bad', duty: 'Should skip' },
+            ],
+        });
+        expect(bundleA.activeSpecialistsDigest).toEqual([
+            { id: 'sp_xiaoren0001', name: 'Dev Spec', role: 'Backend', duty: 'Inspect logs' },
+        ]);
+        expect(revA.hotRevision).toBe(bundleA.hotRevision);
+
+        const revB = marketplaceStore.getRevisions('acct_human_1', 'member', null, {
+            activeSpecialists: [
+                { id: 'sp_xiaoren0001', name: 'Dev Spec', role: 'Backend', duty: 'Inspect logs & metrics' },
+            ],
+        });
+        expect(revB.hotRevision).not.toBe(revA.hotRevision);
+
+        // 6. Restricted/confidential sessions never receive activeSpecialistsDigest
+        const groupBundle = marketplaceStore.resolveRuntimeBundle('acct_human_1', 'member', null, {
+            groupSafeOnly: true,
+            activeSpecialists: [{ id: 'sp_xiaoren0001', name: 'Dev Spec', role: 'Backend', duty: 'Inspect logs' }],
+        });
+        const confBundle = marketplaceStore.resolveRuntimeBundle('acct_human_1', 'member', null, {
+            confidentialOnly: true,
+            activeSpecialists: [{ id: 'sp_xiaoren0001', name: 'Dev Spec', role: 'Backend', duty: 'Inspect logs' }],
+        });
+        expect(groupBundle.activeSpecialistsDigest).toBeUndefined();
+        expect(confBundle.activeSpecialistsDigest).toBeUndefined();
     });
 });

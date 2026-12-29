@@ -8,6 +8,7 @@ import {
     AI_PERSONALIZATION_BEGIN,
     AI_PERSONALIZATION_END,
     applyManagedMarketplaceEnv,
+    applySpecialistCapabilityAllowlist,
     buildMarketplaceDirectMcpMap,
     computeMarketplaceCatalogFingerprint,
     createMarketplaceCatalogFreshnessTracker,
@@ -1527,5 +1528,89 @@ describe('pinned contexts full-budget render and changed-only hot-sync delta', (
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
+    });
+});
+
+describe('activeSpecialistsDigest rendering, hot-sync delta, allowlist stripping & team collaboration standards', () => {
+    it('renders sanitized activeSpecialistsDigest even with empty catalogDigest and tracks roster changes in fingerprint + delta', () => {
+        const rendered = renderMarketplaceCatalogPromptBlock({
+            catalogDigest: [],
+            activeSpecialistsDigest: [
+                {
+                    id: 'sp_xiaorui0002',
+                    name: 'Data <!-- inject --> `Rui`',
+                    role: 'Analytics',
+                    duty: 'Run BI queries\nwith live SQL',
+                },
+            ],
+        });
+        expect(rendered).toContain('### Active Team Digital Specialists');
+        expect(rendered).toContain("Data &lt;!-- inject --> 'Rui'");
+        expect(rendered).toContain('`sp_xiaorui0002`');
+        expect(rendered).toContain('Run BI queries with live SQL');
+        expect(rendered).not.toContain('<!-- inject -->');
+
+        const prev = {
+            catalogDigest: [],
+            activeSpecialistsDigest: [
+                { id: 'sp_xiaorui0002', name: 'Data Rui', role: 'Analytics', duty: 'BI queries' },
+            ],
+        };
+        const next = {
+            catalogDigest: [],
+            activeSpecialistsDigest: [
+                { id: 'sp_xiaorui0002', name: 'Data Rui', role: 'Analytics', duty: 'BI queries' },
+                { id: 'sp_xiaozhi0004', name: 'Knowledge Zhi', role: 'Curator', duty: 'Team wiki & SOP' },
+            ],
+        };
+        expect(computeMarketplaceCatalogFingerprint(prev)).not.toBe(computeMarketplaceCatalogFingerprint(next));
+        const delta = formatMarketplaceCatalogDeltaNotice(prev, next);
+        expect(delta).toContain('Active Team Digital Specialists updated');
+        expect(delta).toContain('Knowledge Zhi (`sp_xiaozhi0004`)');
+
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('<!-- YULOR-TEAM-COLLABORATION v1 BEGIN -->');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('team_specialist');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('team_liaison');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).not.toContain('Yulor 阅览室');
+    });
+
+    it('applySpecialistCapabilityAllowlist strips activeSpecialistsDigest and enforces nowledge-mem allowlist on specialistSharedMemorySpace', () => {
+        const baseBundle: MarketplaceRuntimeBundle = {
+            revision: 1,
+            accountId: 'acct_spec',
+            specialistServiceOnly: true,
+            specialistSharedMemorySpace: 'shared-all',
+            builtinRequiredMcps: ['lmc'],
+            mcpServers: [],
+            skills: [],
+            workflows: [],
+            managedEnv: { SECRET: '1' },
+            managedSshHosts: [],
+            activeSpecialistsDigest: [
+                { id: 'sp_xiaorui0002', name: 'Data Rui', role: 'Analytics', duty: 'BI' },
+            ],
+            summary: {
+                revision: 1,
+                mcpCount: 0,
+                skillCount: 0,
+                workflowCount: 0,
+                activeMcps: [],
+                activeSkills: [],
+                activeWorkflows: [],
+            },
+        };
+
+        const withNmem = applySpecialistCapabilityAllowlist(baseBundle, 'nowledge-mem,team-content-hub', true);
+        expect(withNmem.activeSpecialistsDigest).toBeUndefined();
+        expect(withNmem.specialistSharedMemorySpace).toBe('shared-all');
+        expect(withNmem.managedEnv).toEqual({});
+
+        const withoutNmem = applySpecialistCapabilityAllowlist(baseBundle, 'team-content-hub', true);
+        expect(withoutNmem.activeSpecialistsDigest).toBeUndefined();
+        expect(withoutNmem.specialistSharedMemorySpace).toBeUndefined();
+
+        const noAllowlist = applySpecialistCapabilityAllowlist(baseBundle, '', true);
+        expect(noAllowlist.activeSpecialistsDigest).toBeUndefined();
+        expect(noAllowlist.specialistSharedMemorySpace).toBe('shared-all');
     });
 });

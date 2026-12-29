@@ -121,7 +121,7 @@ import {
     notifySpecialistRunFinished,
 } from './notifications/service';
 import { registerSpecialistRoutes } from './specialists/routes';
-import { specialistStore } from './specialists/store';
+import { isSpecialistVisibleToAccount, specialistStore } from './specialists/store';
 import {
     ensureSpecialistServiceAccount,
     isSpecialistServiceUsername,
@@ -1324,6 +1324,21 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 if (spec) return spec.execution.allowedMarketplaceItemIds;
             }
             return [];
+        },
+        listActiveSpecialistsDigest: (accountId, role, audienceCtx) => {
+            try {
+                return specialistStore
+                    .listSpecialists()
+                    .filter((s) => s.enabled && s.triggers.manualEnabled && isSpecialistVisibleToAccount(s, accountId, role, audienceCtx))
+                    .map((s) => ({
+                        id: s.id,
+                        name: s.name,
+                        role: s.role,
+                        duty: s.duty,
+                    }));
+            } catch {
+                return [];
+            }
         },
         loadAccountRole: async (userId: string) => {
             const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });

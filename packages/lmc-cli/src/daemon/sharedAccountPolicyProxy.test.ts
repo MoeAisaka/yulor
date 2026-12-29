@@ -2048,4 +2048,114 @@ describe('sharedAccountPolicyProxy', () => {
             await new Promise<void>((resolveClose) => dataUpstream.close(() => resolveClose()));
         }
     });
+
+    it('specialistServiceOnly mounts read-only shared-all memory only when attested and never creates personal writable memory', async () => {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+        writePolicy({ sharedAllSpaceId: 'shared-all' });
+
+        const specBundle = (space?: string): MarketplaceRuntimeBundle => bundleOf({
+            builtinRequiredMcps: ['lmc'],
+            specialistServiceOnly: true,
+            ...(space ? { specialistSharedMemorySpace: space } : {}),
+        });
+
+        const wsDir = join(lmcHome, 'ws-spec');
+        const runtime = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_spec_svc',
+            accountUsername: '__specialist__sp_xiaozhi0004',
+            marketplaceBundle: specBundle('shared-all'),
+            workspaceDir: wsDir,
+            engine: 'agy',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+        });
+        runtimes.push(runtime);
+        expect(runtime.spaceId).toBeUndefined();
+        expect(runtime.sharedReadOnlySpaceId).toBe('shared-all');
+        expect(runtime.groupSafeReadOnlyNmemMounted).toBe(true);
+        expect(runtime.mcpServers).toHaveProperty('nowledge-mem');
+
+        const mcp = runtime.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
+        const readRes = await fetch(mcp.url, {
+            method: 'POST',
+            headers: { ...mcp.headers, 'X-Nmem-Space-Id': 'default' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_search', arguments: { query: 'sop' } } }),
+        });
+        expect(readRes.status).toBe(200);
+        expect(nmem.mcpCalls().at(-1)?.headers['x-nmem-space-id']).toBe('shared-all');
+
+        const writeRes = await fetch(mcp.url, {
+            method: 'POST',
+            headers: mcp.headers,
+            body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_add', arguments: { content: 'blocked' } } }),
+        });
+        const writeJson = await writeRes.json() as { error?: { code?: number }; result?: { isError?: boolean } };
+        expect(Boolean(writeJson.error) || writeJson.result?.isError === true).toBe(true);
+
+        const specAgy = prepareAgySharedAccountIsolation({
+            accountId: 'acct_spec_svc',
+            workspaceDir: wsDir,
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            managedMcpServers: runtime.mcpServers,
+            managedEnv: runtime.env,
+            userRoot: runtime.userRoot,
+            sharedReadOnlySpaceId: runtime.sharedReadOnlySpaceId,
+            marketplaceBundle: specBundle('shared-all'),
+        });
+        linkCleanups.push(() => specAgy.cleanupLinksForTesting?.());
+        expect(specAgy.isManagedMcpServerCurrent('nowledge-mem')).toBe(true);
+        const agyRules = readFileSync(join(specAgy.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8');
+        expect(agyRules).toContain('Read-only team knowledge Space ID: `shared-all`');
+        expect(existsSync(join(specAgy.profileHomeDir, '.gemini', 'config', 'plugins', 'yulor-pinned-contexts', 'skills'))).toBe(false);
+
+        const noMemRuntime = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_spec_svc_nomem',
+            accountUsername: '__specialist__sp_nomem0001',
+            marketplaceBundle: specBundle(),
+            workspaceDir: join(lmcHome, 'ws-spec-nomem'),
+            engine: 'agy',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+        });
+        runtimes.push(noMemRuntime);
+        expect(noMemRuntime.spaceId).toBeUndefined();
+        expect(noMemRuntime.sharedReadOnlySpaceId).toBeUndefined();
+        expect(noMemRuntime.groupSafeReadOnlyNmemMounted).toBe(false);
+        expect(noMemRuntime.mcpServers).not.toHaveProperty('nowledge-mem');
+
+        // P1 regression: explicit specialistServiceOnly=true fails closed even when marketplaceBundle fetch failed (null)
+        const prevNmemReqCount = nmem.requests.length;
+        const nullBundleSpec = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_spec_svc_null',
+            accountUsername: '__specialist__sp_null0001',
+            marketplaceBundle: null,
+            specialistServiceOnly: true,
+            workspaceDir: join(lmcHome, 'ws-spec-null'),
+            engine: 'agy',
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+        });
+        runtimes.push(nullBundleSpec);
+        expect(nullBundleSpec.spaceId).toBeUndefined();
+        expect(nullBundleSpec.sharedReadOnlySpaceId).toBeUndefined();
+        expect(nullBundleSpec.groupSafeReadOnlyNmemMounted).toBe(false);
+        expect(nullBundleSpec.mcpServers).not.toHaveProperty('nowledge-mem');
+        expect(nmem.requests.length).toBe(prevNmemReqCount);
+        const nullSpecAgy = prepareAgySharedAccountIsolation({
+            accountId: 'acct_spec_svc_null',
+            workspaceDir: join(lmcHome, 'ws-spec-null'),
+            lmcHomeDir: lmcHome,
+            hostHomeDir: hostHome,
+            managedMcpServers: nullBundleSpec.mcpServers,
+            managedEnv: nullBundleSpec.env,
+            userRoot: nullBundleSpec.userRoot,
+            marketplaceBundle: null,
+            specialistServiceOnly: true,
+        });
+        linkCleanups.push(() => nullSpecAgy.cleanupLinksForTesting?.());
+        expect(readFileSync(join(nullSpecAgy.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8')).toContain('### Personal Memory (Disabled)');
+        expect(existsSync(join(nullSpecAgy.profileHomeDir, '.gemini', 'config', 'plugins', 'yulor-pinned-contexts', 'skills'))).toBe(false);
+    });
 });

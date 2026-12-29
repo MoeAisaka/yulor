@@ -1177,6 +1177,10 @@ export async function runCodex(opts: {
         isConfidentialSessionMetadata(session.getMetadata())
         || marketplaceBundle?.confidentialOnly === true,
     );
+    const isSpecialistServiceSession = Boolean(
+        specialistBirth
+        || marketplaceBundle?.specialistServiceOnly === true,
+    );
     sharedPolicyRuntime = policyAccountId
         ? await startSharedAccountPolicyRuntime({
             accountId: policyAccountId,
@@ -1184,6 +1188,7 @@ export async function runCodex(opts: {
             marketplaceBundle,
             quickAskOnly: isQuickAskSession,
             confidentialOnly: isConfidentialSession,
+            specialistServiceOnly: isSpecialistServiceSession,
             getAuthToken: sharedAuthTokenGetter,
             workspaceDir: sharedRuntime ? process.cwd() : undefined,
             engine: 'codex',

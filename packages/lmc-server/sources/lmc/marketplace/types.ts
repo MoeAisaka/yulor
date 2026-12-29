@@ -1177,6 +1177,13 @@ export interface MarketplaceCatalogDigestItem {
     injectionMode?: ContextInjectionMode;
 }
 
+export interface MarketplaceActiveSpecialistDigestItem {
+    id: string;
+    name: string;
+    role: string;
+    duty: string;
+}
+
 export interface MarketplaceRuntimeBundle {
     revision: number;
     hotRevision: string;
@@ -1191,6 +1198,12 @@ export interface MarketplaceRuntimeBundle {
     managedEnv: Record<string, string>;
     managedSshHosts: RuntimeManagedSshHost[];
     catalogDigest: MarketplaceCatalogDigestItem[];
+    /**
+     * Compact, audience-filtered digest of enabled, manually dispatchable team Digital Specialists
+     * so human sessions know who is on duty from Turn 1 and can proactively delegate via `team_specialist`.
+     * Absent on restricted (`groupSafeOnly` / `quickAskOnly` / `specialistServiceOnly`) and confidential bundles.
+     */
+    activeSpecialistsDigest?: MarketplaceActiveSpecialistDigestItem[];
     aiPersonalization?: StoredAiPersonalization;
     /**
      * Present (and true) only on the bundle of a session that answers in a company group chat:
@@ -1227,6 +1240,17 @@ export interface MarketplaceRuntimeBundle {
      * ever writing back to any shared or personal memory store.
      */
     confidentialSharedMemorySpace?: string;
+    /**
+     * Present (and true) only on the bundle of a dedicated non-human Digital Specialist service
+     * account session: strictly disables personal writable memory and member-authored capabilities.
+     */
+    specialistServiceOnly?: true;
+    /**
+     * Server-attested read-only shared company memory space (`shared-all`) a Digital Specialist
+     * session may query when admin policy and the specialist's allowlist permit `nowledge-mem`
+     * (double-locked by host policy's `nmemAutoProvision.sharedAllSpaceId` and read-only firewall).
+     */
+    specialistSharedMemorySpace?: string;
     summary: {
         revision: number;
         mcpCount: number;

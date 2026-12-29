@@ -62,6 +62,7 @@ import {
     LocalInventoryReportSchema,
     ManagedItemOverridePatchSchema,
     ManagedSecretUpsertSchema,
+    type MarketplaceActiveSpecialistDigestItem,
     MarketplaceCommentCreateInputSchema,
     MarketplaceCommentLikeInputSchema,
     type MarketplaceCommentTag,
@@ -122,6 +123,12 @@ export interface MarketplaceRouteDeps {
     loadAuthorProfile?: (userId: string) => Promise<{ name: string; department?: string } | null>;
     /** Resolves configured allowed Marketplace item IDs for a dedicated Digital Specialist service session. */
     resolveSpecialistAllowedItemIds?: (specialistId?: string, runId?: string) => readonly string[] | null;
+    /** Lists enabled, manually dispatchable Digital Specialists visible to a human member for Turn-1 proactive delegation. */
+    listActiveSpecialistsDigest?: (
+        accountId: string,
+        role: AccountRole,
+        audienceCtx: AccountAudienceContext | null,
+    ) => readonly MarketplaceActiveSpecialistDigestItem[];
     onAdminMutation?: (input: {
         actorId: string;
         targetAccountId?: string;
@@ -481,6 +488,9 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
                 : undefined;
+            const activeSpecialists = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.listActiveSpecialistsDigest
+                ? deps.listActiveSpecialistsDigest(actor.id, actor.role, audienceCtx)
+                : undefined;
             return marketplaceStore.getRevisions(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
@@ -488,6 +498,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
+                ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),
             });
         });
 
@@ -1785,6 +1796,9 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
                 : undefined;
+            const activeSpecialists = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.listActiveSpecialistsDigest
+                ? deps.listActiveSpecialistsDigest(actor.id, actor.role, audienceCtx)
+                : undefined;
             return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
@@ -1792,6 +1806,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
+                ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),
             });
         });
 

@@ -626,6 +626,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     isConfidentialSessionMetadata(session.getMetadata())
     || marketplaceBundle?.confidentialOnly === true,
   );
+  const isSpecialistServiceSession = Boolean(
+    specialistBirth
+    || marketplaceBundle?.specialistServiceOnly === true,
+  );
   let sharedPolicyRuntime = policyAccountId
     ? await startSharedAccountPolicyRuntime({
         accountId: policyAccountId,
@@ -633,6 +637,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         marketplaceBundle,
         quickAskOnly: isQuickAskSession,
         confidentialOnly: isConfidentialSession,
+        specialistServiceOnly: isSpecialistServiceSession,
         getAuthToken: sharedAuthTokenGetter,
         workspaceDir: sharedRuntime ? process.cwd() : undefined,
         engine: 'agy',
@@ -690,8 +695,16 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     const directSqls = !policyAccountId
       ? extractDirectSqlMcpServers(bundle.mcpServers).map((s) => s.serverName)
       : [];
-    const hasVerifiedNmem = bundle.mcpServers.some((s) => s.serverName === 'nowledge-mem')
-      && (sharedPolicyRuntime?.groupSafeReadOnlyNmemMounted === true || ownerMountedMcpServers.includes('nowledge-mem'));
+    const hasVerifiedNmem = (
+      sharedPolicyRuntime?.groupSafeReadOnlyNmemMounted === true
+      && (
+        (bundle.specialistServiceOnly === true && Boolean(bundle.specialistSharedMemorySpace))
+        || bundle.mcpServers.some((s) => s.serverName === 'nowledge-mem')
+      )
+    ) || (
+      bundle.mcpServers.some((s) => s.serverName === 'nowledge-mem')
+      && ownerMountedMcpServers.includes('nowledge-mem')
+    );
     const effectiveMode = specialistBirth.permissionMode === 'read-only' || permissionMode === 'read-only' || permissionMode === 'plan'
       ? 'read-only' as const
       : 'default' as const;
@@ -757,6 +770,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         marketplaceBundle,
         quickAskOnly: isQuickAskSession,
         confidentialOnly: isConfidentialSession,
+        specialistServiceOnly: isSpecialistServiceSession,
         preserveManagedMcpsOnMissingBundle: initialMarketplaceFetch.fetchFailed,
       })
     : null;
@@ -1760,6 +1774,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                     marketplaceBundle: recovered.bundle,
                     quickAskOnly: isQuickAskSession,
                     confidentialOnly: isConfidentialSession,
+                    specialistServiceOnly: isSpecialistServiceSession,
                     getAuthToken: sharedAuthTokenGetter,
                     workspaceDir: process.cwd(),
                     engine: 'agy',

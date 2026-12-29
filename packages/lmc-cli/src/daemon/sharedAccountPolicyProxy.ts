@@ -344,6 +344,8 @@ export interface StartSharedAccountPolicyRuntimeOptions {
     /** Explicit Reading Room Quick Ask isolation signal from session metadata (keeps isolation fail-closed even if bundle fetch fails). */
     quickAskOnly?: boolean;
     confidentialOnly?: boolean;
+    /** Explicit Digital Specialist service-account signal from birth env/metadata (keeps personal memory fail-closed even if bundle fetch fails). */
+    specialistServiceOnly?: boolean;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -2133,13 +2135,14 @@ export async function startSharedAccountPolicyRuntime(
         expandLeadingTilde(opts.codexHomeDir ?? process.env.CODEX_HOME ?? join(hostHomeDir, '.codex'), hostHomeDir),
     );
 
-    // Group-chat, Quick Ask, and executive confidential sessions never get personal writable memory or conversation capture.
+    // Group-chat, Quick Ask, executive confidential, and Digital Specialist service sessions never get personal writable memory or conversation capture.
     const groupSafeOnly = opts.marketplaceBundle?.groupSafeOnly === true;
     const quickAskOnly = !groupSafeOnly && (opts.quickAskOnly === true || opts.marketplaceBundle?.quickAskOnly === true);
     const confidentialOnly = !groupSafeOnly && (opts.confidentialOnly === true || opts.marketplaceBundle?.confidentialOnly === true);
-    const restrictedBundle = groupSafeOnly || quickAskOnly;
+    const specialistServiceOnly = !groupSafeOnly && !quickAskOnly && !confidentialOnly && (opts.specialistServiceOnly === true || opts.marketplaceBundle?.specialistServiceOnly === true);
+    const restrictedBundle = groupSafeOnly || quickAskOnly || specialistServiceOnly;
     const isPersonalMemoryOff = (bundle: MarketplaceRuntimeBundle | null | undefined): boolean =>
-        quickAskOnly || confidentialOnly || Boolean(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || bundle.confidentialOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
+        quickAskOnly || confidentialOnly || specialistServiceOnly || Boolean(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || bundle.confidentialOnly === true || bundle.specialistServiceOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
     const nmemDisabledByMarketplace = isPersonalMemoryOff(opts.marketplaceBundle);
     const defaultPolicy = loadSharedAccountDefaultPolicy(lmcHomeDir);
     const nmemAutoProvision = defaultPolicy?.nmemAutoProvision;
@@ -2149,6 +2152,7 @@ export async function startSharedAccountPolicyRuntime(
             (groupSafeOnly && opts.marketplaceBundle?.groupSafeSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
             || (quickAskOnly && opts.marketplaceBundle?.quickAskSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
             || (confidentialOnly && opts.marketplaceBundle?.confidentialSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
+            || (specialistServiceOnly && opts.marketplaceBundle?.specialistSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
         )
         ? nmemAutoProvision.sharedAllSpaceId
         : undefined;
@@ -2457,6 +2461,7 @@ export async function startSharedAccountPolicyRuntime(
                         (nextBundle?.groupSafeOnly === true && nextBundle.groupSafeSharedMemorySpace === restrictedSharedSpaceId)
                         || (nextBundle?.quickAskOnly === true && nextBundle.quickAskSharedMemorySpace === restrictedSharedSpaceId)
                         || (nextBundle?.confidentialOnly === true && nextBundle.confidentialSharedMemorySpace === restrictedSharedSpaceId)
+                        || (nextBundle?.specialistServiceOnly === true && nextBundle.specialistSharedMemorySpace === restrictedSharedSpaceId)
                     );
                 const extraTargets = [isolatedCodexAgentsPath, isolatedClaudeMdPath].filter(
                     (p): p is string => Boolean(p),

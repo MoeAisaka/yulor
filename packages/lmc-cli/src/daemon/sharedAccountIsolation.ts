@@ -1568,6 +1568,7 @@ export interface PrepareAgySharedAccountIsolationOptions {
     /** When true, isolate into the account's dedicated `quick-ask` profile subfolder and fail closed on personal memory even if the bundle fetch failed. */
     quickAskOnly?: boolean;
     confidentialOnly?: boolean;
+    specialistServiceOnly?: boolean;
 }
 
 export interface AgySharedAccountIsolation {
@@ -1625,6 +1626,7 @@ export function prepareAgySharedAccountIsolation(
 
     const isQuickAsk = opts.quickAskOnly === true || opts.marketplaceBundle?.quickAskOnly === true;
     const isConfidential = opts.confidentialOnly === true || opts.marketplaceBundle?.confidentialOnly === true;
+    const isSpecialistService = opts.specialistServiceOnly === true || opts.marketplaceBundle?.specialistServiceOnly === true;
     const profileRoot = isQuickAsk
         ? join(lmcHomeDir, 'shared-profiles', safeAccountId, 'quick-ask')
         : join(lmcHomeDir, 'shared-profiles', safeAccountId);
@@ -1740,10 +1742,12 @@ export function prepareAgySharedAccountIsolation(
         }
         const agyMemoryEnabled = !isQuickAsk
             && !isConfidential
-            && !(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || bundle.confidentialOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
+            && !isSpecialistService
+            && !(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || bundle.confidentialOnly === true || bundle.specialistServiceOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
         const restrictedMemoryOffered = (bundle?.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace === opts.sharedReadOnlySpaceId)
             || (bundle?.quickAskOnly === true && bundle.quickAskSharedMemorySpace === opts.sharedReadOnlySpaceId)
-            || (bundle?.confidentialOnly === true && bundle.confidentialSharedMemorySpace === opts.sharedReadOnlySpaceId);
+            || (bundle?.confidentialOnly === true && bundle.confidentialSharedMemorySpace === opts.sharedReadOnlySpaceId)
+            || (bundle?.specialistServiceOnly === true && bundle.specialistSharedMemorySpace === opts.sharedReadOnlySpaceId);
         const aiPersonalizationBlock = bundle
             ? renderAiPersonalizationPromptBlock(bundle)
             : undefined;
@@ -1764,7 +1768,9 @@ export function prepareAgySharedAccountIsolation(
         try {
             materializeAgyPinnedContextPlugin(bundle, geminiConfigDir, {
                 extraCatalogBlock: marketplaceCatalogBlock,
-                playbooks: isQuickAsk || bundle?.quickAskOnly === true ? [] : YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS,
+                playbooks: isQuickAsk || isSpecialistService || bundle?.quickAskOnly === true || bundle?.specialistServiceOnly === true
+                    ? []
+                    : YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS,
             });
             pluginMaterialized = true;
         } catch (pluginErr) {

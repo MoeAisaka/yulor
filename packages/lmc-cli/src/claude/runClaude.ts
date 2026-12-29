@@ -639,6 +639,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         isConfidentialSessionMetadata(session.getMetadata())
         || marketplaceBundle?.confidentialOnly === true,
     );
+    const isSpecialistServiceSession = Boolean(
+        specialistBirth
+        || marketplaceBundle?.specialistServiceOnly === true,
+    );
     let sharedPolicyRuntime = null as Awaited<ReturnType<typeof startSharedAccountPolicyRuntime>> | null;
     const sharedAuthTokenGetter = sharedRuntime
         ? () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : sharedRuntime.token)
@@ -651,6 +655,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 marketplaceBundle,
                 quickAskOnly: isQuickAskSession,
                 confidentialOnly: isConfidentialSession,
+                specialistServiceOnly: isSpecialistServiceSession,
                 getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
@@ -671,6 +676,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 marketplaceBundle,
                 quickAskOnly: isQuickAskSession,
                 confidentialOnly: isConfidentialSession,
+                specialistServiceOnly: isSpecialistServiceSession,
                 getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
