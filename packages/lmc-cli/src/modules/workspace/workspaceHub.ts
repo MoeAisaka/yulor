@@ -283,7 +283,12 @@ export function createWorkspaceSessionHub(
         })
         : null;
     const panelHtmlMemory = new Map<string, string>();
-    const previewManager = new WorkspacePreviewManager(cwd, options.sharedTerminalEnv ? { extraEnv: options.sharedTerminalEnv } : {});
+    const readClientMetadata = () => (typeof client.getMetadata === 'function' ? client.getMetadata() : null);
+    const isSharedRestricted = (): boolean => Boolean(readClientMetadata()?.sharedDevice || options.sharedTerminalEnv);
+    const previewManager = new WorkspacePreviewManager(cwd, {
+        ...(options.sharedTerminalEnv ? { extraEnv: options.sharedTerminalEnv } : {}),
+        ...(isSharedRestricted() ? { sharedRestricted: true } : {}),
+    });
     const syncTerminalMeta = (meta: ActiveTerminalMeta | null) => {
         if (typeof client.updateMetadata !== 'function') return;
         void client.updateMetadata((m) => ({ ...m, activeTerminal: meta ?? undefined })).catch(() => {});
@@ -296,8 +301,6 @@ export function createWorkspaceSessionHub(
         if (typeof client.updateMetadata !== 'function') return;
         void client.updateMetadata((m) => ({ ...m, activeBrowserHandoff: meta ?? undefined })).catch(() => {});
     };
-    const readClientMetadata = () => (typeof client.getMetadata === 'function' ? client.getMetadata() : null);
-    const isSharedRestricted = (): boolean => Boolean(readClientMetadata()?.sharedDevice || options.sharedTerminalEnv);
     /** Fail-closed gate for mutating/exec tools, checked inside the hub so a stray registration cannot bypass it. */
     const refuseMutating = (tool: WorkspaceMutatingToolName): WorkspaceToolResponse | null => {
         if (options.isGroupBot === true) {

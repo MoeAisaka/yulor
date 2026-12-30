@@ -510,6 +510,9 @@ describe('Resource Hub isolated apps origin, static bundles, internal app proxy 
         expect(isBlockedProxyIp('0.0.0.0')).not.toBeNull();
         expect(validateInternalAppUpstreamUrl('http://192.168.1.137:3306/').ok).toBe(false);
         expect(validateInternalAppUpstreamUrl('http://192.168.1.137:14242/').ok).toBe(false);
+        for (const proxyPort of [1080, 7890, 7897, 9090, 10808]) {
+            expect(validateInternalAppUpstreamUrl(`http://192.168.20.15:${proxyPort}/`).ok).toBe(false);
+        }
         expect(validateInternalAppUpstreamUrl('http://169.254.169.254/latest/meta-data/').ok).toBe(false);
         expect(validateInternalAppUpstreamUrl('http://localhost:8080/', { allowLoopback: false }).ok).toBe(false);
 

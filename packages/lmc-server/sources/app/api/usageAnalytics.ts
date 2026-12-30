@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
 import { quotaHistoryHandler, quotaHistoryRoutes } from './quotaHistory';
 import { resolveMemberWeeklyQuotaForAccount, type MemberWeeklyQuotaSummary } from './memberWeeklyQuota';
 import { honorStore } from '@/lmc/honors/store';
+import { withHumanAccountWhere } from '@/lmc/specialists/serviceAccount';
+import { externalUsageStore, type ExternalAnalyticsBucket } from '@/lmc/leaderboard/externalUsageStore';
 import { z } from 'zod';
 import { USAGE_CHANNELS, UsageRecordSchema, usageTotal, type UsageChannel, type UsageRecord } from 'lmc-wire';
 import { db } from '@/storage/db';
@@ -1019,6 +1022,64 @@ function parseCompositeCursor(cursor: string | undefined): { kind: 'none' } | { 
     return { kind: 'legacy', id: cursor };
 }
 
+type ExternalQueryBreakdownItem = {
+    engine: UsageRecord['engine'];
+    model: string | null;
+    requests: number;
+    tokens: number;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+};
+
+function normalizeExternalEngine(raw: string | undefined): UsageRecord['engine'] {
+    if (raw === 'claude' || raw === 'codex' || raw === 'agy') return raw;
+    return 'agy';
+}
+
+/**
+ * Resolves a federated usage bucket into consistent breakdown items shared by both
+ * `/v2/usage/query` and `/v2/usage/team-breakdown`, ensuring legacy buckets without
+ * an explicit breakdown still reconcile identically across views.
+ */
+function resolveExternalBucketItems(b: ExternalAnalyticsBucket): ExternalQueryBreakdownItem[] {
+    if (b.breakdown.length > 0) {
+        return b.breakdown.map((item) => ({
+            engine: normalizeExternalEngine(item.engine),
+            model: item.model && item.model !== 'unknown' ? item.model : null,
+            requests: Math.max(1, item.requests),
+            tokens: item.tokens,
+            input: item.input,
+            output: item.output,
+            cacheRead: item.cacheRead,
+            cacheWrite: item.cacheWrite,
+        }));
+    }
+    const bTot = b.hasTokenSplit ? (b.input + b.output + b.cacheRead + b.cacheWrite) : b.tokens;
+    if (bTot <= 0 && b.requests <= 0) return [];
+    return [{
+        engine: 'agy',
+        model: null,
+        requests: Math.max(1, b.requests),
+        tokens: bTot,
+        input: b.input,
+        output: b.output,
+        cacheRead: b.cacheRead,
+        cacheWrite: b.cacheWrite,
+    }];
+}
+
+function parseExternalPageCursor(cursor: string | undefined): { version: number; offset: number } | 'invalid' | null {
+    if (!cursor || !cursor.startsWith('b:')) return null;
+    const match = /^b:(\d{1,15}):(\d{1,9})$/.exec(cursor);
+    if (!match) return 'invalid';
+    const version = Number.parseInt(match[1], 10);
+    const offset = Number.parseInt(match[2], 10);
+    if (!Number.isSafeInteger(version) || version < 0 || !Number.isSafeInteger(offset) || offset < 0) return 'invalid';
+    return { version, offset };
+}
+
 export function usageAnalyticsRoutes(app: Fastify) {
     quotaHistoryRoutes(app);
     app.post('/v2/usage/query', { preHandler: app.authenticate, schema: { body: z.object({
@@ -1039,12 +1100,19 @@ export function usageAnalyticsRoutes(app: Fastify) {
             teamViewerRole = actor.role;
         }
         if (end <= start || end - start > 32 * 86400_000) return reply.code(400).send({ error: 'Invalid time range' });
+        const extCursor = parseExternalPageCursor(cursor);
+        if (extCursor === 'invalid') return reply.code(400).send({ error: 'Invalid cursor' });
+        const isExtPageCursor = extCursor !== null;
+        const extStoreVersion = externalUsageStore.getVersion();
+        if (isExtPageCursor && extCursor.version !== extStoreVersion) {
+            return reply.code(409).send({ error: 'Usage snapshot updated; restart query from first page.', code: 'usage_snapshot_stale' });
+        }
         const now = Date.now();
         const snapshotAt = Math.min(request.body.snapshotAt ?? now, now);
         const base = scope === 'team'
             ? { key: { startsWith: 'u2:' }, sessionId: { not: null } }
             : { accountId: request.userId, key: { startsWith: 'u2:' }, sessionId: { not: null } };
-        const parsedCursor = parseCompositeCursor(cursor);
+        const parsedCursor = isExtPageCursor ? { kind: 'none' as const } : parseCompositeCursor(cursor);
 
         const createdAtRange = { gte: new Date(start), lt: new Date(end) };
         const updatedAtRange = { ...(updatedSince ? { gte: new Date(updatedSince) } : {}), lte: new Date(snapshotAt) };
@@ -1078,17 +1146,19 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const cachedFirst = collectedSinceCache.get(collectedCacheKey);
         const needCollectedSince = !cursor && (!cachedFirst || now - cachedFirst.fetchedAt > COLLECTED_SINCE_TTL_MS);
 
-        const [reports, first] = await Promise.all([
-            db.usageReport.findMany({
-                where,
-                orderBy,
-                take: USAGE_PAGE_SIZE + 1,
-                select: { id: true, accountId: true, createdAt: true, data: true },
-            }),
-            needCollectedSince
-                ? db.usageReport.findFirst({ where: base, orderBy: { createdAt: 'asc' }, select: { createdAt: true } })
-                : Promise.resolve(null),
-        ]);
+        const [reports, first] = isExtPageCursor
+            ? [[], null]
+            : await Promise.all([
+                db.usageReport.findMany({
+                    where,
+                    orderBy,
+                    take: USAGE_PAGE_SIZE + 1,
+                    select: { id: true, accountId: true, createdAt: true, data: true },
+                }),
+                needCollectedSince
+                    ? db.usageReport.findFirst({ where: base, orderBy: { createdAt: 'asc' }, select: { createdAt: true } })
+                    : Promise.resolve(null),
+            ]);
 
         let collectedSince = cachedFirst?.value ?? null;
         if (needCollectedSince) {
@@ -1191,11 +1261,133 @@ export function usageAnalyticsRoutes(app: Fastify) {
             }
         }
         const lastRow = hasMore ? pageRows[pageRows.length - 1] : null;
-        const nextCursor = lastRow
+        let nextCursor: string | null = lastRow
             ? (parsedCursor.kind === 'legacy' || !(lastRow.createdAt instanceof Date)
                 ? lastRow.id
                 : `${lastRow.createdAt.getTime()}|${lastRow.id}`)
             : null;
+
+        // Seamlessly merge pure-numeric federated usage buckets with bounded pagination (<= USAGE_PAGE_SIZE per page)
+        // under each member's own accountId (zero external-source labels, zero private session/machine metadata).
+        if (!hasMore) {
+            const effectiveExtUntil = Math.min(end, snapshotAt + 1);
+            const extBuckets = effectiveExtUntil > start
+                ? externalUsageStore.listAnalyticsBuckets({
+                    sinceMs: start,
+                    untilMs: effectiveExtUntil,
+                    accountId: scope === 'mine' ? request.userId : undefined,
+                    updatedSince,
+                })
+                : [];
+            if (extBuckets.length > 0) {
+                const extAccountIds = Array.from(new Set(extBuckets.map((b) => b.accountId)));
+                const extAccounts = await db.account.findMany({
+                    where: withHumanAccountWhere({ id: { in: extAccountIds } }),
+                    select: { id: true, role: true },
+                });
+                const validExtAccountRole = new Map((extAccounts ?? []).map((a) => [a.id, a.role]));
+                const extDepartments = scope === 'team' && filterPoolId && validExtAccountRole.size > 0
+                    ? await resolveAccountDepartments(Array.from(validExtAccountRole.keys())).catch(() => new Map<string, AccountDepartmentInfo | null>())
+                    : new Map<string, AccountDepartmentInfo | null>();
+                const deptPoolIdx = scope === 'team' && filterPoolId ? safeDepartmentPoolIndex() : new Map<string, string>();
+
+                const filteredBuckets: Array<{ bucket: ExternalAnalyticsBucket; items: ExternalQueryBreakdownItem[] }> = [];
+                let totalExpandedRecords = 0;
+                for (const b of extBuckets) {
+                    const acctRole = validExtAccountRole.get(b.accountId);
+                    if (!acctRole) continue;
+                    if (scope === 'team' && filterPoolId) {
+                        const dept = extDepartments.get(b.accountId) ?? null;
+                        const primaryPool = resolvePoolAttributionFromDepartment(b.accountId, acctRole, dept, deptPoolIdx).poolId;
+                        if (primaryPool !== filterPoolId) continue;
+                    }
+                    const items = resolveExternalBucketItems(b);
+                    if (items.length === 0) continue;
+                    filteredBuckets.push({ bucket: b, items });
+                    for (const item of items) {
+                        totalExpandedRecords += Math.min(200, Math.max(1, item.requests));
+                    }
+                    if (!cursor && (collectedSince === null || b.startMs < collectedSince)) {
+                        collectedSince = b.startMs;
+                    }
+                }
+
+                const expandPerRequest = totalExpandedRecords <= 50_000;
+                const splitInt = (total: number, parts: number, index: number): number => {
+                    const baseVal = Math.floor(total / parts);
+                    return index === 0 ? total - baseVal * (parts - 1) : baseVal;
+                };
+                const startOffset = extCursor ? extCursor.offset : 0;
+                const pageBudget = Math.max(0, USAGE_PAGE_SIZE - records.length);
+                let globalIndex = 0;
+                let emitted = 0;
+                let moreExternal = false;
+
+                if (pageBudget === 0 && filteredBuckets.length > 0) {
+                    moreExternal = true;
+                } else {
+                    outer: for (const { bucket: b, items } of filteredBuckets) {
+                        const isOwnExt = b.accountId === request.userId;
+                        const isProtectedExt = scope === 'team' && teamViewerRole !== 'admin' && !isOwnExt;
+                        const dayBucket = Math.floor(b.startMs / 86_400_000);
+                        const sidBasis = b.sessionTags[0]
+                            ? `${b.sourceId}:${b.accountId}:tag:${b.sessionTags[0]}`
+                            : `${b.sourceId}:${b.accountId}:day:${dayBucket}`;
+                        const neutralSid = isProtectedExt
+                            ? 'protected'
+                            : `s_${createHash('sha256').update(sidBasis).digest('hex').slice(0, 12)}`;
+
+                        for (let itemIdx = 0; itemIdx < items.length; itemIdx += 1) {
+                            const item = items[itemIdx];
+                            const count = expandPerRequest ? Math.min(200, Math.max(1, item.requests)) : 1;
+                            if (globalIndex + count <= startOffset) {
+                                globalIndex += count;
+                                continue;
+                            }
+                            const span = Math.max(0, Math.min(effectiveExtUntil - 1, b.endMs) - b.startMs);
+                            const firstPart = Math.max(0, startOffset - globalIndex);
+                            for (let part = firstPart; part < count; part += 1) {
+                                if (emitted >= pageBudget) {
+                                    moreExternal = true;
+                                    break outer;
+                                }
+                                const ts = count > 1 && span > 0
+                                    ? Math.min(effectiveExtUntil - 1, b.startMs + Math.floor((span * part) / (count - 1)))
+                                    : Math.min(effectiveExtUntil - 1, b.startMs);
+                                const hashKey = createHash('sha256')
+                                    .update(`${b.sourceId}:${b.accountId}:${b.channel}:${b.startMs}:${item.engine}:${item.model ?? ''}:${itemIdx}:${part}`)
+                                    .digest('hex')
+                                    .slice(0, 24);
+                                records.push({
+                                    key: `u2:${item.engine}:${hashKey}`,
+                                    sessionId: neutralSid,
+                                    machineId: 'default',
+                                    engine: item.engine,
+                                    model: item.model,
+                                    startedAt: ts,
+                                    occurredAt: ts,
+                                    tokens: {
+                                        input: splitInt(item.input, count, part),
+                                        output: splitInt(item.output, count, part),
+                                        cacheRead: splitInt(item.cacheRead, count, part),
+                                        cacheWrite: splitInt(item.cacheWrite, count, part),
+                                    },
+                                    channel: b.channel,
+                                });
+                                if (scope === 'team' && !isProtectedExt) {
+                                    sessionAccounts[neutralSid] = b.accountId;
+                                }
+                                emitted += 1;
+                            }
+                            globalIndex += count;
+                        }
+                    }
+                }
+                if (moreExternal) {
+                    nextCursor = `b:${extStoreVersion}:${startOffset + emitted}`;
+                }
+            }
+        }
         if (scope === 'team') {
             return {
                 records,
@@ -1337,6 +1529,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const endDate = new Date(end);
         const [accounts, fileAssets, activeSessions] = await Promise.all([
             db.account.findMany({
+                where: withHumanAccountWhere(),
                 select: {
                     id: true,
                     username: true,
@@ -1698,7 +1891,105 @@ export function usageAnalyticsRoutes(app: Fastify) {
         }
         const truncated = accounts.length >= 500 || reportsTruncated || fileAssets.length >= 20000;
 
+        // Seamlessly merge pure-numeric federated usage buckets into each human account's analytics
+        // so Dashboard members/departments/pools match the unified leaderboard without source leakage.
+        const externalAnalyticsBuckets: ExternalAnalyticsBucket[] = externalUsageStore.listAnalyticsBuckets({
+            sinceMs: start,
+            untilMs: end,
+        });
+        for (const b of externalAnalyticsBuckets) {
+            if (!teamAccountIds.has(b.accountId)) continue;
+            const st = byAccount.get(b.accountId);
+            if (!st) continue;
+            const bTot = b.hasTokenSplit ? (b.input + b.output + b.cacheRead + b.cacheWrite) : b.tokens;
+            st.input += b.input;
+            st.output += b.output;
+            st.cacheRead += b.cacheRead;
+            st.cacheWrite += b.cacheWrite;
+            st.totalTokens += bTot;
+            st.requests += b.requests;
+            if (b.sessionTags.length > 0) {
+                for (const tag of b.sessionTags) st.sessionIds.add(`t:${b.sourceId}:${tag}`);
+            } else {
+                st.sessionIds.add(`d:${b.sourceId}:${Math.floor(b.startMs / 86_400_000)}`);
+            }
+
+            const channelEntry = st.channels[b.channel];
+            channelEntry.tokens += bTot;
+            channelEntry.requests += b.requests;
+
+            const initiatorPrimaryPoolId = primaryPoolAttrByAccount.get(b.accountId)?.poolId ?? FALLBACK_DEFAULT_POOL_ID;
+            const execBucket = ensureExecPool(initiatorPrimaryPoolId);
+            execBucket.totals.input += b.input;
+            execBucket.totals.output += b.output;
+            execBucket.totals.cacheRead += b.cacheRead;
+            execBucket.totals.cacheWrite += b.cacheWrite;
+            execBucket.totals.totalTokens += bTot;
+            execBucket.totals.requests += b.requests;
+            if (b.sessionTags.length > 0) {
+                for (const tag of b.sessionTags) execBucket.sessionIds.add(`t:${b.sourceId}:${tag}`);
+            } else {
+                execBucket.sessionIds.add(`d:${b.sourceId}:${b.accountId}:${Math.floor(b.startMs / 86_400_000)}`);
+            }
+            execBucket.channels[b.channel].tokens += bTot;
+            execBucket.channels[b.channel].requests += b.requests;
+            execBucket.accountTokens.set(b.accountId, (execBucket.accountTokens.get(b.accountId) ?? 0) + bTot);
+
+            const absHour = Math.floor(b.startMs / 3600_000);
+            const resolvedItems = resolveExternalBucketItems(b);
+            for (const item of resolvedItems) {
+                const eng = item.engine;
+                if (!st.engines[eng]) st.engines[eng] = { tokens: 0, requests: 0 };
+                st.engines[eng].tokens += item.tokens;
+                st.engines[eng].requests += item.requests;
+
+                const modelLabel = item.model ?? 'unknown';
+                const modelKey = `${eng}:${modelLabel}`;
+                const mEntry = st.models.get(modelKey) ?? { model: modelLabel, engine: eng, tokens: 0, requests: 0 };
+                mEntry.tokens += item.tokens;
+                mEntry.requests += item.requests;
+                st.models.set(modelKey, mEntry);
+
+                if (!execBucket.engines[eng]) execBucket.engines[eng] = { tokens: 0, requests: 0 };
+                execBucket.engines[eng].tokens += item.tokens;
+                execBucket.engines[eng].requests += item.requests;
+                const execModel = execBucket.models.get(modelKey) ?? { model: modelLabel, engine: eng, tokens: 0, requests: 0 };
+                execModel.tokens += item.tokens;
+                execModel.requests += item.requests;
+                execBucket.models.set(modelKey, execModel);
+
+                const est = estimateUsageRecordAiBytes({
+                    key: '',
+                    sessionId: '',
+                    machineId: '',
+                    engine: eng,
+                    model: item.model,
+                    occurredAt: b.startMs,
+                    tokens: {
+                        input: item.input,
+                        output: item.output,
+                        cacheRead: item.cacheRead,
+                        cacheWrite: item.cacheWrite,
+                    },
+                });
+                const hourEst = st.estAiByHour.get(absHour);
+                if (hourEst) {
+                    hourEst.up += est.up;
+                    hourEst.down += est.down;
+                } else {
+                    st.estAiByHour.set(absHour, est);
+                }
+            }
+
+            const shiftedMs = b.startMs - tzOffsetMinutes * 60_000;
+            const hourOfDay = ((Math.floor(shiftedMs / 3600_000) % 24) + 24) % 24;
+            st.hourly[hourOfDay].requests += b.requests;
+            st.hourly[hourOfDay].tokens += bTot;
+            st.hourBucketCounts.set(absHour, (st.hourBucketCounts.get(absHour) ?? 0) + b.requests);
+        }
+
         const now = Date.now();
+        const externalLive = externalUsageStore.getFreshLiveTelemetry(now);
         const adminNotesByAccount = memberPolicyStore.listAdminNotes(accounts.map((acc) => acc.id));
         const users: TeamUserUsageRow[] = accounts.map((acc) => {
             const st = byAccount.get(acc.id) ?? makeEmpty();
@@ -1774,7 +2065,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
                     requestsLastHour: telemetry.requestsLastHour,
                 },
                 memory: {
-                    activeSessions: Math.max(activeCountByAccount.get(acc.id) ?? 0, telemetry.activeSessionCount),
+                    activeSessions: Math.max(activeCountByAccount.get(acc.id) ?? 0, telemetry.activeSessionCount)
+                        + (externalLive.byAccount[acc.id]?.active ?? 0),
                     liveMemoryBytes: telemetry.liveMemoryBytes,
                     peakMemoryBytes: telemetry.peakMemoryBytes,
                 },
@@ -1862,7 +2154,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const sessionWhere = scope === 'team' ? {} : { accountId: request.userId };
         const [accounts, totalSessionsRaw, activeGroups, fleetConcurrency] = await Promise.all([
             scope === 'team'
-                ? db.account.findMany({ select: { id: true }, take: 500 })
+                ? db.account.findMany({ where: withHumanAccountWhere(), select: { id: true }, take: 500 })
                 : Promise.resolve([{ id: request.userId }]),
             db.session.count({ where: sessionWhere }),
             db.session.groupBy({
@@ -1879,23 +2171,29 @@ export function usageAnalyticsRoutes(app: Fastify) {
         for (const row of activeGroups) {
             activeDbByAccount.set(row.accountId, row._count._all);
         }
+        const externalLive = externalUsageStore.getFreshLiveTelemetry(now);
 
-        let running = 0;
-        let activeSessions = 0;
+        let localRunning = 0;
+        let localActiveSessions = 0;
         let onlineSessions = 0;
         let liveMemoryBytes = 0;
         let aiUpBytes = 0;
         let aiDownBytes = 0;
         let syncBytes = 0;
+        let externalRunningTotal = 0;
+        let externalActiveTotal = 0;
         const measuredAiHoursSet = new Set<number>();
 
         for (const acc of accounts) {
             const telemetry = getUserTelemetrySnapshot(acc.id, now);
             const traffic = queryAccountTrafficRange(acc.id, start, end);
             const dbActive = activeDbByAccount.get(acc.id) ?? 0;
-            running += telemetry.runningConcurrency;
-            activeSessions += Math.max(dbActive, telemetry.onlineSessionCount, telemetry.activeSessionCount);
-            onlineSessions += telemetry.onlineSessionCount;
+            const extAcc = externalLive.byAccount[acc.id];
+            localRunning += telemetry.runningConcurrency;
+            localActiveSessions += Math.max(dbActive, telemetry.onlineSessionCount, telemetry.activeSessionCount);
+            externalRunningTotal += extAcc?.running ?? 0;
+            externalActiveTotal += extAcc?.active ?? 0;
+            onlineSessions += telemetry.onlineSessionCount + (extAcc?.active ?? 0);
             liveMemoryBytes += telemetry.liveMemoryBytes;
             aiUpBytes += traffic.aiUpBytes;
             aiDownBytes += traffic.aiDownBytes;
@@ -1905,11 +2203,14 @@ export function usageAnalyticsRoutes(app: Fastify) {
             }
         }
 
-        if (fleetConcurrency) {
-            running = Math.max(running, fleetConcurrency.running);
-            activeSessions = Math.max(activeSessions, fleetConcurrency.activeSessions);
-        }
-        const totalSessions = Math.max(totalSessionsRaw, activeSessions);
+        // `fleetConcurrency` already aggregates direct + cross-center host peers, so taking the max
+        // against `(local + federated)` avoids double-counting overlapping external hosts while still
+        // reflecting federated sessions running on non-peer devices.
+        const combinedRunning = localRunning + externalRunningTotal;
+        const combinedActiveSessions = localActiveSessions + externalActiveTotal;
+        const running = fleetConcurrency ? Math.max(combinedRunning, fleetConcurrency.running) : combinedRunning;
+        const activeSessions = fleetConcurrency ? Math.max(combinedActiveSessions, fleetConcurrency.activeSessions) : combinedActiveSessions;
+        const totalSessions = Math.max(totalSessionsRaw + externalActiveTotal, activeSessions);
 
         return {
             scope,

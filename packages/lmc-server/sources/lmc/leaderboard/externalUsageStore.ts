@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { AccessError } from '../access/policy';
@@ -15,12 +15,28 @@ import type { LeaderboardUsageEvent, LeaderboardWindow } from './board';
 
 const SAFE_ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,191}$/;
 export const SAFE_EXTERNAL_SOURCE_KEY_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const SAFE_ENGINE_RE = /^[a-z0-9_-]{1,32}$/;
+const SAFE_MODEL_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
+const SAFE_SESSION_TAG_RE = /^[A-Za-z0-9_-]{1,48}$/;
 const MAX_SOURCES = 32;
 const MAX_BUCKETS_PER_SOURCE = 250_000;
 const MAX_BUCKET_SPAN_MS = 24 * 3_600_000;
 const MAX_TIMESTAMP_MS = 9_000_000_000_000;
 const MAX_LIVE_TELEMETRY_ACCOUNTS = 256;
+const MAX_BREAKDOWN_ITEMS_PER_BUCKET = 16;
+const MAX_SESSION_TAGS_PER_BUCKET = 32;
 const CHANNELS = ['yulor_web', 'dingtalk_dm', 'dingtalk_group'] as const;
+
+export const ExternalUsageBreakdownItemSchema = z.object({
+    engine: z.string().regex(SAFE_ENGINE_RE),
+    model: z.string().regex(SAFE_MODEL_RE),
+    requests: z.number().int().min(1).max(1_000_000),
+    tokens: z.number().int().min(0).max(100_000_000_000),
+    input: z.number().int().min(0).max(100_000_000_000).optional(),
+    output: z.number().int().min(0).max(100_000_000_000).optional(),
+    cacheRead: z.number().int().min(0).max(100_000_000_000).optional(),
+    cacheWrite: z.number().int().min(0).max(100_000_000_000).optional(),
+}).strict();
 
 export const ExternalUsageBucketInputSchema = z.object({
     accountId: z.string().regex(SAFE_ACCOUNT_ID_RE),
@@ -29,6 +45,12 @@ export const ExternalUsageBucketInputSchema = z.object({
     requests: z.number().int().min(1).max(1_000_000),
     tokens: z.number().int().min(0).max(100_000_000_000),
     channel: z.enum(CHANNELS).default('yulor_web'),
+    input: z.number().int().min(0).max(100_000_000_000).optional(),
+    output: z.number().int().min(0).max(100_000_000_000).optional(),
+    cacheRead: z.number().int().min(0).max(100_000_000_000).optional(),
+    cacheWrite: z.number().int().min(0).max(100_000_000_000).optional(),
+    breakdown: z.array(ExternalUsageBreakdownItemSchema).max(MAX_BREAKDOWN_ITEMS_PER_BUCKET).optional(),
+    sessionTags: z.array(z.string().regex(SAFE_SESSION_TAG_RE)).max(MAX_SESSION_TAGS_PER_BUCKET).optional(),
 }).strict().refine((b) => b.endMs === undefined || (b.endMs >= b.startMs && b.endMs - b.startMs <= MAX_BUCKET_SPAN_MS), {
     message: 'endMs must be >= startMs and within 24 hours of startMs',
 });
@@ -71,6 +93,17 @@ export interface StoredExternalLiveTelemetry {
     byAccount: Record<string, { running: number; active: number }>;
 }
 
+export interface StoredExternalUsageBreakdownItem {
+    engine: string;
+    model: string;
+    requests: number;
+    tokens: number;
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+}
+
 export interface StoredExternalUsageBucket {
     accountId: string;
     startMs: number;
@@ -78,6 +111,40 @@ export interface StoredExternalUsageBucket {
     requests: number;
     tokens: number;
     channel: (typeof CHANNELS)[number];
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    breakdown?: StoredExternalUsageBreakdownItem[];
+    sessionTags?: string[];
+}
+
+export interface ExternalAnalyticsBreakdownItem {
+    engine: string;
+    model: string;
+    requests: number;
+    tokens: number;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+}
+
+export interface ExternalAnalyticsBucket {
+    sourceId: string;
+    accountId: string;
+    startMs: number;
+    endMs: number;
+    requests: number;
+    tokens: number;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    hasTokenSplit: boolean;
+    channel: (typeof CHANNELS)[number];
+    breakdown: ExternalAnalyticsBreakdownItem[];
+    sessionTags: string[];
 }
 
 interface StoredExternalUsageSource {
@@ -108,6 +175,39 @@ function normalizeChannel(value: unknown): (typeof CHANNELS)[number] {
     return value === 'dingtalk_dm' || value === 'dingtalk_group' ? value : 'yulor_web';
 }
 
+function normalizeOptionalTokenInt(value: unknown): number | undefined {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+    return safeInt(value, 0, 100_000_000_000);
+}
+
+function normalizeBreakdownItem(raw: unknown): StoredExternalUsageBreakdownItem | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.engine !== 'string' || !SAFE_ENGINE_RE.test(obj.engine)) return null;
+    if (typeof obj.model !== 'string' || !SAFE_MODEL_RE.test(obj.model)) return null;
+    const requests = safeInt(obj.requests, 1, 1_000_000);
+    const input = normalizeOptionalTokenInt(obj.input);
+    const output = normalizeOptionalTokenInt(obj.output);
+    const cacheRead = normalizeOptionalTokenInt(obj.cacheRead);
+    const cacheWrite = normalizeOptionalTokenInt(obj.cacheWrite);
+    const hasSplit = input !== undefined || output !== undefined || cacheRead !== undefined || cacheWrite !== undefined;
+    const splitSum = (input ?? 0) + (output ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
+    const rawTokens = safeInt(obj.tokens, 0, 100_000_000_000);
+    const tokens = hasSplit ? Math.min(100_000_000_000, splitSum) : rawTokens;
+    return {
+        engine: obj.engine,
+        model: obj.model,
+        requests,
+        tokens,
+        ...(hasSplit ? {
+            input: input ?? 0,
+            output: output ?? 0,
+            cacheRead: cacheRead ?? 0,
+            cacheWrite: cacheWrite ?? 0,
+        } : {}),
+    };
+}
+
 function normalizeBucket(raw: unknown): StoredExternalUsageBucket | null {
     if (!raw || typeof raw !== 'object') return null;
     const obj = raw as Record<string, unknown>;
@@ -117,7 +217,36 @@ function normalizeBucket(raw: unknown): StoredExternalUsageBucket | null {
     const rawEnd = typeof obj.endMs === 'number' && Number.isFinite(obj.endMs) ? Math.floor(obj.endMs) : startMs;
     const endMs = Math.min(MAX_TIMESTAMP_MS, startMs + MAX_BUCKET_SPAN_MS, Math.max(startMs, rawEnd));
     const requests = safeInt(obj.requests, 1, 1_000_000);
-    const tokens = safeInt(obj.tokens, 0, 100_000_000_000);
+    const input = normalizeOptionalTokenInt(obj.input);
+    const output = normalizeOptionalTokenInt(obj.output);
+    const cacheRead = normalizeOptionalTokenInt(obj.cacheRead);
+    const cacheWrite = normalizeOptionalTokenInt(obj.cacheWrite);
+    const hasSplit = input !== undefined || output !== undefined || cacheRead !== undefined || cacheWrite !== undefined;
+    const splitSum = (input ?? 0) + (output ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
+    const rawTokens = safeInt(obj.tokens, 0, 100_000_000_000);
+    const tokens = hasSplit && splitSum > 0 ? Math.min(100_000_000_000, splitSum) : rawTokens;
+    let breakdown: StoredExternalUsageBreakdownItem[] | undefined;
+    if (Array.isArray(obj.breakdown) && obj.breakdown.length > 0) {
+        const items: StoredExternalUsageBreakdownItem[] = [];
+        for (const item of obj.breakdown) {
+            const norm = normalizeBreakdownItem(item);
+            if (norm) items.push(norm);
+            if (items.length >= MAX_BREAKDOWN_ITEMS_PER_BUCKET) break;
+        }
+        if (items.length > 0) breakdown = items;
+    }
+    let sessionTags: string[] | undefined;
+    if (Array.isArray(obj.sessionTags) && obj.sessionTags.length > 0) {
+        const seen = new Set<string>();
+        const tags: string[] = [];
+        for (const rawTag of obj.sessionTags) {
+            if (typeof rawTag !== 'string' || !SAFE_SESSION_TAG_RE.test(rawTag) || seen.has(rawTag)) continue;
+            seen.add(rawTag);
+            tags.push(rawTag);
+            if (tags.length >= MAX_SESSION_TAGS_PER_BUCKET) break;
+        }
+        if (tags.length > 0) sessionTags = tags;
+    }
     return {
         accountId: obj.accountId,
         startMs,
@@ -125,6 +254,14 @@ function normalizeBucket(raw: unknown): StoredExternalUsageBucket | null {
         requests,
         tokens,
         channel: normalizeChannel(obj.channel),
+        ...(hasSplit ? {
+            input: input ?? 0,
+            output: output ?? 0,
+            cacheRead: cacheRead ?? 0,
+            cacheWrite: cacheWrite ?? 0,
+        } : {}),
+        ...(breakdown ? { breakdown } : {}),
+        ...(sessionTags ? { sessionTags } : {}),
     };
 }
 
@@ -226,6 +363,11 @@ export const externalUsageStore = {
         cachedFile = null;
     },
 
+    /** Returns the monotonic store revision timestamp used to pin paginated federated queries. */
+    getVersion(): number {
+        return readFile().updatedAt ?? 0;
+    },
+
     /** Aggregates fresh live concurrency & traffic snapshots pushed by external centers within `maxAgeMs`. */
     getFreshLiveTelemetry(
         nowMs = Date.now(),
@@ -263,6 +405,82 @@ export const externalUsageStore = {
             }
         }
         return { runningConcurrency, activeSessions, traffic1hBytes, traffic24hBytes, byAccount };
+    },
+
+    listAnalyticsBuckets(query: {
+        sinceMs: number;
+        untilMs: number;
+        accountId?: string;
+        updatedSince?: number;
+    }): ExternalAnalyticsBucket[] {
+        const state = readFile();
+        const out: ExternalAnalyticsBucket[] = [];
+        const { sinceMs, untilMs, accountId, updatedSince } = query;
+        const scaleInt = (value: number, ratio: number): number => (ratio >= 1 ? value : Math.round(value * ratio));
+        for (const [sourceKey, source] of Object.entries(state.sources).sort(([a], [b]) => a.localeCompare(b))) {
+            const sourceUpdatedAt = source.updatedAt;
+            const sourceId = createHash('sha256').update(`ext-src:${sourceKey}`).digest('hex').slice(0, 12);
+            for (const b of source.buckets) {
+                if (accountId && b.accountId !== accountId) continue;
+                if (b.startMs >= untilMs || b.endMs < sinceMs) continue;
+                if (updatedSince !== undefined && sourceUpdatedAt < updatedSince && b.endMs < updatedSince) continue;
+                const fullSpan = b.endMs - b.startMs;
+                let overlapStart = b.startMs;
+                let overlapEnd = b.endMs;
+                let ratio = 1;
+                if (fullSpan > 0) {
+                    overlapStart = Math.max(b.startMs, sinceMs);
+                    overlapEnd = Math.min(b.endMs, untilMs);
+                    if (overlapEnd <= overlapStart) continue;
+                    ratio = (overlapEnd - overlapStart) / fullSpan;
+                } else if (b.startMs < sinceMs) {
+                    continue;
+                }
+                const hasTokenSplit = b.input !== undefined || b.output !== undefined || b.cacheRead !== undefined || b.cacheWrite !== undefined;
+                const input = hasTokenSplit ? scaleInt(b.input ?? 0, ratio) : scaleInt(b.tokens, ratio);
+                const output = hasTokenSplit ? scaleInt(b.output ?? 0, ratio) : 0;
+                const cacheRead = hasTokenSplit ? scaleInt(b.cacheRead ?? 0, ratio) : 0;
+                const cacheWrite = hasTokenSplit ? scaleInt(b.cacheWrite ?? 0, ratio) : 0;
+                const tokens = hasTokenSplit ? (input + output + cacheRead + cacheWrite) : input;
+                const requests = ratio >= 1 ? b.requests : (b.requests > 0 ? Math.max(1, Math.round(b.requests * ratio)) : 0);
+                const breakdown: ExternalAnalyticsBreakdownItem[] = (b.breakdown ?? []).map((item) => {
+                    const itemHasSplit = item.input !== undefined || item.output !== undefined || item.cacheRead !== undefined || item.cacheWrite !== undefined;
+                    const iIn = itemHasSplit ? scaleInt(item.input ?? 0, ratio) : scaleInt(item.tokens, ratio);
+                    const iOut = itemHasSplit ? scaleInt(item.output ?? 0, ratio) : 0;
+                    const iCr = itemHasSplit ? scaleInt(item.cacheRead ?? 0, ratio) : 0;
+                    const iCw = itemHasSplit ? scaleInt(item.cacheWrite ?? 0, ratio) : 0;
+                    const iTot = itemHasSplit ? (iIn + iOut + iCr + iCw) : iIn;
+                    const iReq = ratio >= 1 ? item.requests : (item.requests > 0 ? Math.max(1, Math.round(item.requests * ratio)) : 0);
+                    return {
+                        engine: item.engine,
+                        model: item.model,
+                        requests: iReq,
+                        tokens: iTot,
+                        input: iIn,
+                        output: iOut,
+                        cacheRead: iCr,
+                        cacheWrite: iCw,
+                    };
+                });
+                out.push({
+                    sourceId,
+                    accountId: b.accountId,
+                    startMs: overlapStart,
+                    endMs: overlapEnd,
+                    requests,
+                    tokens,
+                    input,
+                    output,
+                    cacheRead,
+                    cacheWrite,
+                    hasTokenSplit,
+                    channel: b.channel,
+                    breakdown,
+                    sessionTags: b.sessionTags ? [...b.sessionTags] : [],
+                });
+            }
+        }
+        return out;
     },
 
     listEvents(window: LeaderboardWindow): LeaderboardUsageEvent[] {
@@ -370,13 +588,14 @@ export const externalUsageStore = {
             };
         }
 
+        const nextVersion = Math.max(nowMs, (current.updatedAt ?? 0) + 1);
         const nextState: StoredExternalUsageFile = {
             schemaVersion: 1,
-            updatedAt: nowMs,
+            updatedAt: nextVersion,
             sources,
         };
         writeFile(nextState);
-        return { sourceKey: input.sourceKey, buckets: bounded.length, updatedAt: nowMs };
+        return { sourceKey: input.sourceKey, buckets: bounded.length, updatedAt: nextVersion };
     },
 
     deleteSource(sourceKey: string, nowMs = Date.now()): { sourceKey: string; removed: boolean; updatedAt: number } {
@@ -384,9 +603,10 @@ export const externalUsageStore = {
         if (!Object.hasOwn(current.sources, sourceKey)) {
             return { sourceKey, removed: false, updatedAt: nowMs };
         }
+        const nextVersion = Math.max(nowMs, (current.updatedAt ?? 0) + 1);
         const sources = { ...current.sources };
         delete sources[sourceKey];
-        writeFile({ schemaVersion: 1, updatedAt: nowMs, sources });
-        return { sourceKey, removed: true, updatedAt: nowMs };
+        writeFile({ schemaVersion: 1, updatedAt: nextVersion, sources });
+        return { sourceKey, removed: true, updatedAt: nextVersion };
     },
 };

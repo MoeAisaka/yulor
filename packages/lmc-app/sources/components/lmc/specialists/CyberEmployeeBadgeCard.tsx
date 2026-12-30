@@ -1,6 +1,7 @@
 /** A cyber employee's badge, made like the one on a lanyard: a slot, a portrait, a number and a barcode. */
 import * as React from 'react';
 import { Image, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -14,7 +15,6 @@ import { t } from '@/text';
 import { badgeCode, badgeLook, barcodePath, staffNumber } from '@/utils/lmc/cyberBadge';
 import { isWeb, print, useBriefingImage } from '../briefings/loungeTheme';
 import { MissionButton } from '../missionUi';
-import { UtilityDialog } from '../UtilityDialog';
 import { YulorLogo } from '../YulorLogo';
 import type { BadgeTone, CyberBadge } from './cyberBadgeModel';
 
@@ -94,6 +94,10 @@ export interface CyberEmployeeBadgeCardProps {
     width: number;
     /** Makes the portrait and the name open something, the full badge as a rule. */
     onOpen?: () => void;
+    /** Optional close control embedded in the lanyard slot row when presented standalone without an outer window. */
+    onClose?: () => void;
+    /** Tightens vertical rhythm so the standalone floating card fits cleanly in a single viewport without clipping. */
+    compact?: boolean;
     /** Keeps long duties to a few lines, where badges hang side by side. */
     brief?: boolean;
     /** Below the badge's own print, for what can be done from here. */
@@ -101,21 +105,22 @@ export interface CyberEmployeeBadgeCardProps {
     testID?: string;
 }
 
-export const CyberEmployeeBadgeCard = React.memo(function CyberEmployeeBadgeCard({ badge, width, onOpen, brief = false, children, testID }: CyberEmployeeBadgeCardProps) {
+export const CyberEmployeeBadgeCard = React.memo(function CyberEmployeeBadgeCard({ badge, width, onOpen, onClose, compact = false, brief = false, children, testID }: CyberEmployeeBadgeCardProps) {
     const p = useBadgePalette();
     const picture = useBriefingImage(badge.avatarUrl);
     const narrow = width < 320;
-    const pad = narrow ? 16 : 24;
+    const pad = narrow ? 16 : compact ? 20 : 24;
     const inner = width - pad * 2 - 2;
-    const portrait = Math.round(Math.min(narrow ? 132 : 176, inner * 0.62));
+    const portrait = Math.round(Math.min(narrow ? 124 : compact ? 136 : 168, inner * (compact ? 0.52 : 0.6)));
+    const barcodeHeight = compact ? 28 : BARCODE_HEIGHT;
     const number = staffNumber(badge.id, badge.badgeNumber);
     const code = badgeCode(badge.id, badge.badgeNumber);
-    const bars = React.useMemo(() => barcodePath(code, BARCODE_HEIGHT), [code]);
+    const bars = React.useMemo(() => barcodePath(code, barcodeHeight), [code, barcodeHeight]);
     const tone = p.tones[badge.status.tone];
     const small = { fontSize: 12, lineHeight: 18, color: p.sub, ...Typography.default() };
 
     const face = (
-        <View style={{ alignItems: 'center', gap: 12 }}>
+        <View style={{ alignItems: 'center', gap: compact ? 8 : 12 }}>
             <View style={{ width: inner, alignItems: 'center' }}>
                 <Star size={16} color={p.star} style={{ left: narrow ? 6 : 14, top: Math.round(portrait * 0.3) }} />
                 <Star size={20} color={p.star} style={{ right: narrow ? 10 : 24, top: Math.round(portrait * 0.16) }} />
@@ -132,19 +137,41 @@ export const CyberEmployeeBadgeCard = React.memo(function CyberEmployeeBadgeCard
                 </View>
             </View>
             <View style={{ alignItems: 'center', gap: 2, maxWidth: inner }}>
-                <Text numberOfLines={2} style={{ fontSize: narrow ? 22 : 28, lineHeight: narrow ? 30 : 38, letterSpacing: 0.5, textAlign: 'center', color: p.ink, ...Typography.default('semiBold'), fontWeight: '700' }}>{badge.name}</Text>
-                <Text numberOfLines={1} style={{ fontSize: narrow ? 10 : 12, lineHeight: 18, letterSpacing: narrow ? 1 : 1.6, color: p.sub, ...Typography.default('semiBold') }}>{badge.subtitle}</Text>
+                <Text numberOfLines={2} style={{ fontSize: narrow ? 21 : compact ? 24 : 28, lineHeight: narrow ? 28 : compact ? 31 : 36, letterSpacing: 0.5, textAlign: 'center', color: p.ink, ...Typography.default('semiBold'), fontWeight: '700' }}>{badge.name}</Text>
+                <Text numberOfLines={1} style={{ fontSize: narrow ? 10 : 11, lineHeight: 16, letterSpacing: narrow ? 1 : 1.5, color: p.sub, ...Typography.default('semiBold') }}>{badge.subtitle}</Text>
             </View>
         </View>
     );
 
     return (
-        <View testID={testID} style={{ width, flexGrow: 1, borderRadius: RADIUS, borderWidth: 1, borderColor: p.edge, backgroundColor: p.card, overflow: 'hidden', boxShadow: p.dark ? '0 12px 32px -12px rgba(0,0,0,.6)' : '0 12px 32px -14px rgba(20,23,31,.24)' }}>
+        <View testID={testID} style={{ width, flexGrow: 1, borderRadius: RADIUS, borderWidth: 1, borderColor: p.edge, backgroundColor: p.card, overflow: 'hidden', boxShadow: p.dark ? '0 20px 48px -12px rgba(0,0,0,.72)' : '0 20px 48px -14px rgba(20,23,31,.28)' }}>
             <View style={{ flexDirection: 'row', height: BAR }}>
                 {BAND.map((color) => <View key={color} style={{ flex: 1, backgroundColor: color }} />)}
             </View>
-            <View style={{ flexGrow: 1, paddingHorizontal: pad, paddingTop: 12, paddingBottom: 16, gap: 14 }}>
-                <View style={{ alignSelf: 'center', width: narrow ? 64 : 80, height: 13, borderRadius: 7, backgroundColor: p.slot, borderWidth: 1, borderColor: p.slotEdge, boxShadow: p.dark ? 'inset 0 1px 2px rgba(0,0,0,.6)' : 'inset 0 1px 2px rgba(20,23,31,.16)' }} />
+            <View style={{ flexGrow: 1, paddingHorizontal: pad, paddingTop: compact ? 10 : 12, paddingBottom: compact ? 14 : 16, gap: compact ? 10 : 13 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: onClose ? 28 : 13 }}>
+                    <View style={{ width: onClose ? 28 : 0 }} />
+                    <View style={{ width: narrow ? 64 : 80, height: 13, borderRadius: 7, backgroundColor: p.slot, borderWidth: 1, borderColor: p.slotEdge, boxShadow: p.dark ? 'inset 0 1px 2px rgba(0,0,0,.6)' : 'inset 0 1px 2px rgba(20,23,31,.16)' }} />
+                    {onClose ? (
+                        <Pressable
+                            testID="cyber-badge-close"
+                            accessibilityRole="button"
+                            accessibilityLabel={t('lmc.dialogs.closeDialog', { title: t('lmc.staffBadge.title') })}
+                            onPress={onClose}
+                            hitSlop={8}
+                            style={({ pressed }) => ({
+                                width: 28,
+                                height: 28,
+                                borderRadius: 14,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                backgroundColor: pressed ? p.slot : 'transparent',
+                            })}
+                        >
+                            <Ionicons name="close" size={18} color={p.sub} />
+                        </Pressable>
+                    ) : <View style={{ width: 0 }} />}
+                </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <View style={{ flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 7 }}>
                         <YulorLogo size={20} />
@@ -159,10 +186,10 @@ export const CyberEmployeeBadgeCard = React.memo(function CyberEmployeeBadgeCard
                 {onOpen
                     ? <Pressable interaction="none" testID={testID ? `${testID}-open` : undefined} accessibilityRole="button" accessibilityLabel={t('lmc.staffBadge.open', { name: badge.name })} onPress={onOpen} style={({ pressed }) => ({ borderRadius: 16, opacity: pressed ? 0.85 : 1 })}>{face}</Pressable>
                     : face}
-                <View style={{ flexDirection: 'row', alignItems: 'stretch', borderRadius: 12, borderWidth: 1, borderColor: p.insetEdge, backgroundColor: p.inset, paddingVertical: 10, paddingHorizontal: narrow ? 10 : 14 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'stretch', borderRadius: 12, borderWidth: 1, borderColor: p.insetEdge, backgroundColor: p.inset, paddingVertical: compact ? 8 : 10, paddingHorizontal: narrow ? 10 : 14 }}>
                     <View style={{ flex: 1, minWidth: 0, paddingRight: 10 }}>
                         <Text numberOfLines={1} style={small}>{t('lmc.staffBadge.role')}</Text>
-                        <Text numberOfLines={2} style={{ fontSize: narrow ? 14 : 16, lineHeight: narrow ? 21 : 24, color: p.ink, ...Typography.default('semiBold') }}>{badge.role}</Text>
+                        <Text numberOfLines={2} style={{ fontSize: narrow ? 14 : 16, lineHeight: narrow ? 20 : 23, color: p.ink, ...Typography.default('semiBold') }}>{badge.role}</Text>
                     </View>
                     <View style={{ width: 1, backgroundColor: p.insetEdge }} />
                     <View style={{ flexShrink: 0, paddingLeft: narrow ? 10 : 14 }}>
@@ -170,21 +197,21 @@ export const CyberEmployeeBadgeCard = React.memo(function CyberEmployeeBadgeCard
                         <Text testID="cyber-badge-number" style={{ fontSize: narrow ? 16 : 20, lineHeight: 24, color: p.accent, ...Typography.mono('semiBold') }}>{`NO.${number}`}</Text>
                     </View>
                 </View>
-                <View style={{ flexGrow: 1, gap: 6 }}>
+                <View style={{ flexGrow: 1, gap: compact ? 4 : 6 }}>
                     {badge.facts.map((fact) => (
                         <View key={fact.label} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
-                            <Text numberOfLines={2} style={{ width: narrow ? 58 : 76, flexShrink: 0, fontSize: 13, lineHeight: 20, color: p.sub, ...Typography.default() }}>{fact.label}</Text>
-                            <Text numberOfLines={brief ? 3 : undefined} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 20, color: p.ink, ...Typography.default('semiBold') }}>{fact.value}</Text>
+                            <Text numberOfLines={2} style={{ width: narrow ? 58 : 76, flexShrink: 0, fontSize: 13, lineHeight: 19, color: p.sub, ...Typography.default() }}>{fact.label}</Text>
+                            <Text numberOfLines={brief ? 3 : undefined} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 19, color: p.ink, ...Typography.default('semiBold') }}>{fact.value}</Text>
                         </View>
                     ))}
                 </View>
-                <View style={{ alignItems: 'center', gap: 5, paddingTop: 14, borderTopWidth: 1, borderTopColor: p.edge }}>
+                <View style={{ alignItems: 'center', gap: compact ? 4 : 5, paddingTop: compact ? 10 : 14, borderTopWidth: 1, borderTopColor: p.edge }}>
                     {/* Always dark bars on a light ground, or a scanner reads nothing. */}
-                    <View style={{ paddingHorizontal: p.dark ? 10 : 0, paddingVertical: p.dark ? 6 : 0, borderRadius: 6, backgroundColor: p.dark ? PALE : p.card }}>
-                        <Svg testID="cyber-badge-barcode" width={Math.min(inner - (p.dark ? 20 : 0), narrow ? 200 : 260)} height={BARCODE_HEIGHT} viewBox={`0 0 ${bars.width} ${BARCODE_HEIGHT}`} preserveAspectRatio="none"><Path d={bars.d} fill={print.ink} /></Svg>
+                    <View style={{ paddingHorizontal: p.dark ? 10 : 0, paddingVertical: p.dark ? 5 : 0, borderRadius: 6, backgroundColor: p.dark ? PALE : p.card }}>
+                        <Svg testID="cyber-badge-barcode" width={Math.min(inner - (p.dark ? 20 : 0), narrow ? 200 : 250)} height={barcodeHeight} viewBox={`0 0 ${bars.width} ${barcodeHeight}`} preserveAspectRatio="none"><Path d={bars.d} fill={print.ink} /></Svg>
                     </View>
-                    <Text numberOfLines={1} style={{ fontSize: narrow ? 9 : 11, lineHeight: 16, color: p.ink, ...Typography.mono() }}>{`ID: ${code} · ACTIVE 24/7`}</Text>
-                    <Text numberOfLines={2} style={{ textAlign: 'center', fontSize: 11, lineHeight: 16, color: p.sub, ...Typography.default() }}>{t('lmc.staffBadge.tagline')}</Text>
+                    <Text numberOfLines={1} style={{ fontSize: narrow ? 9 : 11, lineHeight: 15, color: p.ink, ...Typography.mono() }}>{`ID: ${code} · ACTIVE 24/7`}</Text>
+                    <Text numberOfLines={2} style={{ textAlign: 'center', fontSize: 11, lineHeight: 15, color: p.sub, ...Typography.default() }}>{t('lmc.staffBadge.tagline')}</Text>
                 </View>
                 {children}
             </View>
@@ -194,16 +221,40 @@ export const CyberEmployeeBadgeCard = React.memo(function CyberEmployeeBadgeCard
 
 export interface CyberBadgeAction { label: string; icon?: React.ComponentProps<typeof MissionButton>['icon']; onPress: () => void }
 
+/** Frameless floating lanyard badge modal: renders the physical badge directly over the backdrop with no outer window chrome. */
 export const CyberEmployeeBadgeDialog = React.memo(function CyberEmployeeBadgeDialog({ badge, action, onClose }: { badge: CyberBadge; action?: CyberBadgeAction | null; onClose?: () => void }) {
-    const { width } = useWindowDimensions();
+    const { width, height } = useWindowDimensions();
+    const availWidth = Math.max(0, width - 28);
+    const cardWidth = Math.min(392, availWidth > 0 ? availWidth : width);
+    const compact = height < 860;
+    const availHeight = Math.max(0, height - 28);
+    const maxModalHeight = availHeight > 0 ? availHeight : height;
     return (
-        <UtilityDialog title={t('lmc.staffBadge.title')} onClose={onClose} maxWidth={440} fitContent testID="cyber-badge-dialog">
-            <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 16, paddingTop: 20, paddingBottom: 24 }}>
-                <CyberEmployeeBadgeCard badge={badge} width={Math.min(380, width - 24 - 34)} testID="cyber-badge" />
+        <View
+            testID="cyber-badge-dialog"
+            {...(isWeb ? { role: 'dialog', 'aria-label': t('lmc.staffBadge.title'), dataSet: { lmcDialog: 'true' } } : {})}
+            style={{ width: cardWidth, maxHeight: maxModalHeight, alignItems: 'center' }}
+        >
+            <ScrollView
+                style={{ width: cardWidth, flexShrink: 1 }}
+                contentContainerStyle={{ alignItems: 'center' }}
+                showsVerticalScrollIndicator={false}
+            >
+                <CyberEmployeeBadgeCard badge={badge} width={cardWidth} onClose={onClose} compact={compact} testID="cyber-badge">
+                    {action ? (
+                        <View style={{ alignItems: 'center', paddingTop: compact ? 4 : 6 }}>
+                            <MissionButton
+                                testID="cyber-badge-action"
+                                kind="primary"
+                                icon={action.icon}
+                                label={action.label}
+                                onPress={() => { onClose?.(); action.onPress(); }}
+                            />
+                        </View>
+                    ) : null}
+                </CyberEmployeeBadgeCard>
             </ScrollView>
-            {/* Outside the scroll, so it is in reach on a short window. */}
-            {action ? <View style={{ flexShrink: 0, alignItems: 'center', paddingVertical: 12 }}><MissionButton testID="cyber-badge-action" kind="primary" icon={action.icon} label={action.label} onPress={() => { onClose?.(); action.onPress(); }} /></View> : null}
-        </UtilityDialog>
+        </View>
     );
 });
 

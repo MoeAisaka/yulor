@@ -392,4 +392,79 @@ describe('previewTools', () => {
             rmSync(dir, { recursive: true, force: true });
         }
     });
+
+    it('restricts shared-host live preview to assigned localhost ports, blocks proxy/admin ports, public URLs, reverse proxies, and wildcard binds', async () => {
+        const sharedEnv = {
+            LMC_SHARED_ACCOUNT_ID: 'acct-shared-1',
+            LMC_USER_PORT_START: '24000',
+            LMC_USER_PORT_END: '24049',
+        };
+        const mgr = new WorkspacePreviewManager(process.cwd(), {
+            disableCdp: true,
+            extraEnv: sharedEnv,
+            hostLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        });
+        activeManagers.push(mgr);
+
+        // Missing or invalid assigned port range on shared hosts must fail closed
+        const noRangeMgr = new WorkspacePreviewManager(process.cwd(), {
+            disableCdp: true,
+            sharedRestricted: true,
+            extraEnv: { LMC_SHARED_ACCOUNT_ID: 'acct-no-range' },
+        });
+        activeManagers.push(noRangeMgr);
+        expect((await noRangeMgr.start({ port: 24001 })).ok).toBe(false);
+        const badRangeMgr = new WorkspacePreviewManager(process.cwd(), {
+            disableCdp: true,
+            extraEnv: { LMC_SHARED_ACCOUNT_ID: 'acct-bad-range', LMC_USER_PORT_START: '25000', LMC_USER_PORT_END: '24000' },
+        });
+        activeManagers.push(badRangeMgr);
+        expect((await badRangeMgr.start({ port: 24500 })).ok).toBe(false);
+
+        // Proxy / infra ports and out-of-range loopback ports are blocked
+        expect((await mgr.start({ port: 7897 })).ok).toBe(false);
+        expect((await mgr.start({ port: 9090 })).ok).toBe(false);
+        expect((await mgr.start({ port: 14242 })).ok).toBe(false);
+        expect((await mgr.start({ port: 23999 })).ok).toBe(false);
+        expect((await mgr.start({ port: 24050 })).ok).toBe(false);
+        // Public external URLs are blocked on shared hosts to prevent proxy/egress abuse
+        expect((await mgr.start({ url: 'https://example.com/' })).ok).toBe(false);
+        // Reverse-proxy executables, non-loopback host binds, and out-of-range port args/env are blocked
+        expect((await mgr.start({ port: 24001, command: 'caddy reverse-proxy --from 127.0.0.1:24001 --to 127.0.0.1:7897' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'nginx -c ./nginx.conf' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'vite --host 0.0.0.0 --port 24001' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'vite --host 192.0.2.10 --port 24001' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'gunicorn -b 127.0.0.1:7897 app:app' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'gunicorn -b=127.0.0.1:7897 app:app' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'vite -h=0.0.0.0 --port 24001' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'uvicorn --listen=localhost:9090 app:app' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'BIND=127.0.0.1:7897 node server.js' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'vite --port 7897' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'PORT=7897 node server.js' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'HOST=0.0.0.0 node server.js' })).ok).toBe(false);
+        expect((await mgr.start({ port: 24001, command: 'vite --host --port 24001' })).ok).toBe(false);
+        // In-range localhost port remains allowed and shared inspect stays on redirect-validated HTTP mode (no CDP)
+        const fixture = await startFixtureServer();
+        const sharedFixtureMgr = new WorkspacePreviewManager(process.cwd(), {
+            extraEnv: {
+                LMC_SHARED_ACCOUNT_ID: 'acct-shared-2',
+                LMC_USER_PORT_START: String(fixture.port),
+                LMC_USER_PORT_END: String(fixture.port + 10),
+            },
+        });
+        activeManagers.push(sharedFixtureMgr);
+        const started = await sharedFixtureMgr.start({ port: fixture.port });
+        expect(started.ok).toBe(true);
+        const snap = await sharedFixtureMgr.inspect({ includeScreenshot: true });
+        expect(snap.ok).toBe(true);
+        expect(snap.mode).toBe('http');
+        expect(snap.screenshotDataUrl).toBeUndefined();
+
+        const allowed = await validatePreviewUrlTarget('http://127.0.0.1:24010/', {
+            allowLoopback: true,
+            sharedRestricted: true,
+            sharedLoopbackPortRange: { start: 24000, end: 24049 },
+        });
+        expect(allowed).toEqual({ ok: true, url: 'http://127.0.0.1:24010/', isLoopback: true });
+    });
 });

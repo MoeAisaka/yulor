@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { UsageRecordSchema, type UsageRecord } from 'lmc-wire';
+import { externalUsageStore } from '@/lmc/leaderboard/externalUsageStore';
 const mocks = vi.hoisted(() => ({
     account: { findUnique: vi.fn(), findMany: vi.fn() },
     session: { findFirst: vi.fn(), findMany: vi.fn(), groupBy: vi.fn(), count: vi.fn() },
@@ -1219,5 +1223,224 @@ describe('server-authoritative usage channel (v2.10.54)', () => {
             { department: DESIGN, totals: { input: 7, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 7, requests: 1, sessions: 1 }, engines: {}, models: [], aiTrafficBytes: 0, channels: { dingtalk_group: { tokens: 7, requests: 1 } } },
         ]);
         expect(rows[0].channels).toEqual({ yulor_web: { tokens: 0, requests: 0 }, dingtalk_dm: { tokens: 0, requests: 0 }, dingtalk_group: { tokens: 12, requests: 3 } });
+    });
+
+    it('excludes specialist service accounts from team queries and merges pure-numeric federated usage seamlessly into team-breakdown, overview-metrics, and query without source labels', async () => {
+        const prevDataDir = process.env.DATA_DIR;
+        const tempDir = mkdtempSync(join(tmpdir(), 'lmc-usage-ext-'));
+        process.env.DATA_DIR = tempDir;
+        externalUsageStore.resetCacheForTests();
+        resetUsageAnalyticsCachesForTests();
+        resetUserTelemetryForTests();
+
+        try {
+            const now = Date.now();
+            const start = now - 3_600_000;
+            const end = now + 60_000;
+            const bucketStart = now - 600_000;
+            const bucketEnd = now - 480_000;
+
+            externalUsageStore.put('u-admin', {
+                sourceKey: 'primary-fed',
+                replace: true,
+                buckets: [
+                    {
+                        accountId: 'u-admin',
+                        startMs: bucketStart,
+                        endMs: bucketEnd,
+                        requests: 3,
+                        tokens: 1500,
+                        input: 400,
+                        output: 200,
+                        cacheRead: 800,
+                        cacheWrite: 100,
+                        channel: 'yulor_web',
+                        breakdown: [
+                            { engine: 'agy', model: 'gemini-4-neon', requests: 2, tokens: 1000, input: 300, output: 100, cacheRead: 500, cacheWrite: 100 },
+                            { engine: 'codex', model: 'gpt-6.3-astra', requests: 1, tokens: 500, input: 100, output: 100, cacheRead: 300, cacheWrite: 0 },
+                        ],
+                        sessionTags: ['w1a2b3c4'],
+                    },
+                    {
+                        // Unknown / non-human account must be ignored cleanly
+                        accountId: 'ghost-service-acct',
+                        startMs: bucketStart,
+                        endMs: bucketEnd,
+                        requests: 5,
+                        tokens: 9999,
+                        channel: 'yulor_web',
+                    },
+                ],
+                liveTelemetry: {
+                    capturedAt: now,
+                    runningConcurrency: 1,
+                    activeSessions: 2,
+                    traffic1hBytes: 4096,
+                    traffic24hBytes: 8192,
+                    byAccount: {
+                        'u-admin': { running: 1, active: 2 },
+                        'ghost-service-acct': { running: 9, active: 9 },
+                    },
+                },
+            }, now);
+
+            // 1. POST /v2/usage/team-breakdown applies withHumanAccountWhere and merges external numbers transparently
+            const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+            let activeUser = 'u-admin';
+            app.decorate('authenticate', async (req: any) => { req.userId = activeUser; });
+            usageAnalyticsRoutes(app as any);
+
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+            mocks.account.findMany.mockResolvedValueOnce([
+                { id: 'u-admin', username: 'owner', role: 'admin', enabled: true },
+                { id: 'u-member', username: 'alice', role: 'member', enabled: true },
+            ]);
+            mocks.fileAsset.findMany.mockResolvedValueOnce([]);
+            mocks.session.groupBy.mockResolvedValueOnce([]);
+            mocks.usageReport.findMany.mockResolvedValueOnce([]);
+            mocks.listAdminNotes.mockReturnValueOnce({});
+            mocks.resolveAccountDepartments.mockResolvedValueOnce(new Map([['u-admin', null], ['u-member', DESIGN]]));
+
+            const tbRes = await app.inject({ method: 'POST', url: '/v2/usage/team-breakdown', payload: { start, end } });
+            expect(tbRes.statusCode).toBe(200);
+            expect(mocks.account.findMany).toHaveBeenCalledWith(expect.objectContaining({
+                where: expect.objectContaining({
+                    OR: expect.any(Array),
+                }),
+            }));
+            const tbJson = tbRes.json();
+            const tbRaw = JSON.stringify(tbJson);
+            expect(tbRaw).not.toContain('primary-fed');
+            expect(tbRaw).not.toContain('ghost-service-acct');
+            const ownerRow = tbJson.users.find((u: any) => u.accountId === 'u-admin');
+            expect(ownerRow.totals).toEqual({
+                input: 400,
+                output: 200,
+                cacheRead: 800,
+                cacheWrite: 100,
+                totalTokens: 1500,
+                requests: 3,
+                sessions: 1,
+            });
+            expect(ownerRow.engines).toEqual({
+                agy: { tokens: 1000, requests: 2 },
+                codex: { tokens: 500, requests: 1 },
+            });
+            expect(ownerRow.memory.activeSessions).toBe(2);
+
+            // 2a. POST /v2/usage/overview-metrics avoids double-counting overlapping external hosts in fleetConcurrency
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+            mocks.account.findMany.mockResolvedValueOnce([{ id: 'u-admin' }, { id: 'u-member' }]);
+            mocks.session.count.mockResolvedValueOnce(10);
+            mocks.session.groupBy.mockResolvedValueOnce([]);
+            mocks.loadFleetLiveConcurrency.mockResolvedValueOnce({ running: 3, activeSessions: 5 });
+
+            const omOverlapRes = await app.inject({ method: 'POST', url: '/v2/usage/overview-metrics', payload: { start, end, scope: 'team' } });
+            expect(omOverlapRes.statusCode).toBe(200);
+            // localRunning(0) + externalRunning(1) = 1 vs fleetConcurrency(3) -> max = 3 (no double count)
+            expect(omOverlapRes.json().concurrency.running).toBe(3);
+            expect(omOverlapRes.json().concurrency.activeSessions).toBe(5);
+
+            // 2b. Non-overlapping external activity exceeding fleetConcurrency is accurately reflected
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+            mocks.account.findMany.mockResolvedValueOnce([{ id: 'u-admin' }, { id: 'u-member' }]);
+            mocks.session.count.mockResolvedValueOnce(10);
+            mocks.session.groupBy.mockResolvedValueOnce([{ accountId: 'u-member', _count: { _all: 4 } }]);
+            mocks.loadFleetLiveConcurrency.mockResolvedValueOnce({ running: 0, activeSessions: 4 });
+
+            const omExtraRes = await app.inject({ method: 'POST', url: '/v2/usage/overview-metrics', payload: { start, end, scope: 'team' } });
+            expect(omExtraRes.statusCode).toBe(200);
+            expect(omExtraRes.json().concurrency.running).toBe(1);
+            expect(omExtraRes.json().concurrency.activeSessions).toBe(6);
+
+            // 3. POST /v2/usage/query (admin scope=team) returns exact split records with opaque source-isolated IDs
+            //    and never exposes raw sourceKey or raw sessionTags; also test legacy bucket + second source isolation.
+            externalUsageStore.put('u-admin', {
+                sourceKey: 'secondary-fed',
+                replace: true,
+                buckets: [
+                    {
+                        // Identical timestamp/tag/account on a second source + legacy bucket without breakdown
+                        accountId: 'u-admin',
+                        startMs: bucketStart,
+                        endMs: bucketEnd,
+                        requests: 1,
+                        tokens: 250,
+                        channel: 'yulor_web',
+                        sessionTags: ['w1a2b3c4'],
+                    },
+                ],
+            }, now);
+
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+            mocks.usageReport.findMany.mockResolvedValueOnce([]);
+            mocks.usageReport.findFirst.mockResolvedValueOnce(null);
+            mocks.account.findMany.mockResolvedValueOnce([{ id: 'u-admin', role: 'admin' }]);
+
+            const qAdminRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team' } });
+            expect(qAdminRes.statusCode).toBe(200);
+            const qAdmin = qAdminRes.json();
+            expect(qAdmin.records).toHaveLength(4);
+            const sumTok = qAdmin.records.reduce((acc: number, r: any) => acc + r.tokens.input + r.tokens.output + r.tokens.cacheRead + r.tokens.cacheWrite, 0);
+            expect(sumTok).toBe(1750);
+            const distinctKeys = new Set(qAdmin.records.map((r: any) => r.key));
+            const distinctSids = new Set(qAdmin.records.map((r: any) => r.sessionId));
+            expect(distinctKeys.size).toBe(4);
+            expect(distinctSids.size).toBe(2);
+            const qAdminRaw = JSON.stringify(qAdmin);
+            expect(qAdminRaw).not.toContain('primary-fed');
+            expect(qAdminRaw).not.toContain('secondary-fed');
+            expect(qAdminRaw).not.toContain('w1a2b3c4');
+            for (const r of qAdmin.records) {
+                expect(UsageRecordSchema.safeParse(r).success).toBe(true);
+                expect(r.machineId).toBe('default');
+                expect(r.key).not.toContain('ext');
+            }
+
+            // 3b. Version-pinned cursor `b:<version>:<offset>` slices cleanly, rejects malformed cursor (400), and rejects stale version (409)
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+            const qBadCursor = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team', cursor: 'b:-5' } });
+            expect(qBadCursor.statusCode).toBe(400);
+            const curVer = externalUsageStore.getVersion();
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+            mocks.account.findMany.mockResolvedValueOnce([{ id: 'u-admin', role: 'admin' }]);
+            const qSlice = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team', cursor: `b:${curVer}:2` } });
+            expect(qSlice.statusCode).toBe(200);
+            expect(qSlice.json().records).toHaveLength(2);
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+            const qStale = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team', cursor: `b:${curVer - 1}:2` } });
+            expect(qStale.statusCode).toBe(409);
+            // Same-millisecond update must still advance store version monotonically and invalidate the prior cursor
+            externalUsageStore.put('u-admin', {
+                sourceKey: 'secondary-fed',
+                replace: true,
+                buckets: [{ accountId: 'u-admin', startMs: bucketStart, endMs: bucketEnd, requests: 1, tokens: 250, channel: 'yulor_web', sessionTags: ['w1a2b3c4'] }],
+            }, now);
+            expect(externalUsageStore.getVersion()).toBeGreaterThan(curVer);
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'admin', enabled: true });
+            const qSameMsStale = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team', cursor: `b:${curVer}:2` } });
+            expect(qSameMsStale.statusCode).toBe(409);
+
+            // 4. POST /v2/usage/query (executive scope=team) fails closed and masks external admin rows as 'protected'
+            activeUser = 'u-exec';
+            mocks.account.findUnique.mockResolvedValueOnce({ role: 'executive', enabled: true });
+            mocks.usageReport.findMany.mockResolvedValueOnce([]);
+            mocks.usageReport.findFirst.mockResolvedValueOnce(null);
+            mocks.account.findMany.mockResolvedValueOnce([{ id: 'u-admin', role: 'admin' }]);
+
+            const qExecRes = await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end, scope: 'team' } });
+            expect(qExecRes.statusCode).toBe(200);
+            const qExec = qExecRes.json();
+            expect(qExec.records).toHaveLength(4);
+            expect(qExec.records.every((r: any) => r.sessionId === 'protected')).toBe(true);
+            expect(qExec.sessionAccounts).toEqual({});
+
+            await app.close();
+        } finally {
+            externalUsageStore.resetCacheForTests();
+            if (prevDataDir === undefined) delete process.env.DATA_DIR;
+            else process.env.DATA_DIR = prevDataDir;
+            rmSync(tempDir, { recursive: true, force: true });
+        }
     });
 });

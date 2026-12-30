@@ -357,6 +357,8 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
             os: 'windows',
         });
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('No Agent Host Takeover');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('No Reverse-Proxying Yulor or Egress Abuse');
+        expect(Buffer.byteLength(ALL_MEMBER_GLOBAL_RULES_MD, 'utf8')).toBeLessThan(7000);
 
         // Per-account host-owned forbidden-agent-hosts cache isolates member A from member B and admins
         const cacheRoot = makeTempDir('lmc-forbidden-cache-');

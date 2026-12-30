@@ -146,18 +146,63 @@ function isBlockedPreviewHost(hostname: string): boolean {
     return false;
 }
 
+const BLOCKED_SHARED_PREVIEW_PORTS: ReadonlySet<number> = new Set([
+    22, 23, 25, 53, 1080, 1081, 2375, 2376, 3306, 4193, 5432, 6379,
+    7890, 7891, 7897, 7898, 7899, 9090, 9091, 10808, 10809, 11455, 14242, 27017,
+]);
+
+/** Reverse-proxy binaries disallowed in shared-host preview_start to prevent local proxy/tunnel abuse. */
+const SHARED_DISALLOWED_PREVIEW_EXECUTABLES: ReadonlySet<string> = new Set(['caddy', 'nginx']);
+
+export interface SharedPreviewPortRange {
+    start: number;
+    end: number;
+}
+
+export function resolveSharedPreviewPortRange(env?: Record<string, string>): SharedPreviewPortRange | null {
+    if (!env) return null;
+    const rawStart = Number.parseInt(env.LMC_USER_PORT_START ?? '', 10);
+    const rawEnd = Number.parseInt(env.LMC_USER_PORT_END ?? '', 10);
+    if (!Number.isInteger(rawStart) || !Number.isInteger(rawEnd) || rawStart < 1024 || rawEnd > 65535 || rawStart > rawEnd) {
+        return null;
+    }
+    return { start: rawStart, end: rawEnd };
+}
+
 export async function validatePreviewUrlTarget(
     rawUrl: string,
-    opts?: { allowLoopback?: boolean; lookup?: HostLookup },
+    opts?: {
+        allowLoopback?: boolean;
+        lookup?: HostLookup;
+        sharedRestricted?: boolean;
+        sharedLoopbackPortRange?: SharedPreviewPortRange | null;
+    },
 ): Promise<{ ok: true; url: string; isLoopback: boolean } | { ok: false; error: string }> {
     const normalized = normalizePreviewUrl({ url: rawUrl });
     if (!normalized.ok) return normalized;
     const parsed = new URL(normalized.url);
+    const sharedRestricted = opts?.sharedRestricted === true || Boolean(opts?.sharedLoopbackPortRange);
     if (isLoopbackPreviewHostname(parsed.hostname)) {
         if (opts?.allowLoopback === false) {
             return { ok: false, error: 'Preview URL target is blocked for security reasons.' };
         }
+        if (sharedRestricted) {
+            if (!opts?.sharedLoopbackPortRange) {
+                return { ok: false, error: 'Shared-host live preview requires an assigned dev port range.' };
+            }
+            const port = parsed.port ? Number.parseInt(parsed.port, 10) : (parsed.protocol === 'https:' ? 443 : 80);
+            if (!Number.isInteger(port) || BLOCKED_SHARED_PREVIEW_PORTS.has(port)) {
+                return { ok: false, error: 'Preview loopback port is blocked on shared hosts.' };
+            }
+            const { start, end } = opts.sharedLoopbackPortRange;
+            if (port < start || port > end) {
+                return { ok: false, error: `Preview loopback port ${port} is outside your assigned dev port range (${start}-${end}).` };
+            }
+        }
         return { ok: true, url: parsed.toString(), isLoopback: true };
+    }
+    if (sharedRestricted) {
+        return { ok: false, error: 'Shared-host live preview only supports local dev servers on localhost within your assigned port range.' };
     }
     const pinned = await resolveAndPinHost(parsed.hostname, {
         isAllowed: isStrictlyPublicIp,
@@ -699,8 +744,21 @@ export class WorkspacePreviewManager {
 
     constructor(
         private readonly defaultCwd: string,
-        private readonly options: { disableCdp?: boolean; extraEnv?: Record<string, string>; hostLookup?: HostLookup } = {},
+        private readonly options: {
+            disableCdp?: boolean;
+            extraEnv?: Record<string, string>;
+            sharedRestricted?: boolean;
+            hostLookup?: HostLookup;
+        } = {},
     ) {}
+
+    private sharedValidationOpts(): { sharedRestricted: boolean; sharedLoopbackPortRange: SharedPreviewPortRange | null } {
+        const range = resolveSharedPreviewPortRange(this.options.extraEnv);
+        const sharedRestricted = this.options.sharedRestricted === true
+            || Boolean(this.options.extraEnv?.LMC_SHARED_ACCOUNT_ID?.trim())
+            || range !== null;
+        return { sharedRestricted, sharedLoopbackPortRange: range };
+    }
 
     async start(args: {
         id?: string;
@@ -713,9 +771,11 @@ export class WorkspacePreviewManager {
     }): Promise<{ ok: true; preview: LivePreviewMeta; reachable: boolean } | { ok: false; error: string }> {
         const normalized = normalizePreviewUrl({ url: args.url, port: args.port });
         if (!normalized.ok) return normalized;
+        const sharedOpts = this.sharedValidationOpts();
         const validatedTarget = await validatePreviewUrlTarget(normalized.url, {
             allowLoopback: true,
             lookup: this.options.hostLookup,
+            ...sharedOpts,
         });
         if (!validatedTarget.ok) return validatedTarget;
 
@@ -736,7 +796,114 @@ export class WorkspacePreviewManager {
         if (args.command?.trim()) {
             const parsed = parsePreviewCommand(args.command);
             if (!parsed.ok) return parsed;
-            const env = buildPreviewEnv(process.env, this.options.extraEnv, parsed.env);
+            const targetUrlObj = new URL(validatedTarget.url);
+            const targetPort = targetUrlObj.port
+                ? Number.parseInt(targetUrlObj.port, 10)
+                : (targetUrlObj.protocol === 'https:' ? 443 : 80);
+            if (sharedOpts.sharedRestricted) {
+                const bare = parsed.file.toLowerCase().replace(/\.(cmd|exe|bat)$/, '').split(/[\\/]/).pop() ?? '';
+                if (SHARED_DISALLOWED_PREVIEW_EXECUTABLES.has(bare)) {
+                    return { ok: false, error: `Preview executable "${parsed.file}" is not allowed on shared hosts.` };
+                }
+                const range = sharedOpts.sharedLoopbackPortRange;
+                if (!range) {
+                    return { ok: false, error: 'Shared-host live preview requires an assigned dev port range.' };
+                }
+                const isAllowedSharedBindSpec = (rawSpec: string): boolean => {
+                    const trimmed = rawSpec.trim().toLowerCase();
+                    if (!trimmed) return false;
+                    let hostPart = trimmed;
+                    let portPart: string | null = null;
+                    if (trimmed.startsWith('[')) {
+                        const closeIdx = trimmed.indexOf(']');
+                        if (closeIdx < 0) return false;
+                        hostPart = trimmed.slice(1, closeIdx);
+                        const rest = trimmed.slice(closeIdx + 1);
+                        if (rest) {
+                            if (!/^:\d+$/.test(rest)) return false;
+                            portPart = rest.slice(1);
+                        }
+                    } else {
+                        const lastColon = trimmed.lastIndexOf(':');
+                        const firstColon = trimmed.indexOf(':');
+                        if (lastColon >= 0 && lastColon === firstColon) {
+                            hostPart = trimmed.slice(0, lastColon);
+                            portPart = trimmed.slice(lastColon + 1);
+                            if (!/^\d+$/.test(portPart)) return false;
+                        }
+                    }
+                    if (hostPart !== '127.0.0.1' && hostPart !== 'localhost' && hostPart !== '::1') {
+                        return false;
+                    }
+                    if (portPart !== null) {
+                        const p = Number.parseInt(portPart, 10);
+                        if (!Number.isInteger(p) || p < range.start || p > range.end || BLOCKED_SHARED_PREVIEW_PORTS.has(p)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                };
+                for (const key of ['HOST', 'HOSTNAME', 'BIND', 'LISTEN_HOST']) {
+                    const val = parsed.env[key]?.trim();
+                    if (val && !isAllowedSharedBindSpec(val)) {
+                        return { ok: false, error: 'Shared-host preview dev servers must bind strictly to localhost within your assigned dev port range.' };
+                    }
+                }
+                const envPortRaw = parsed.env.PORT?.trim();
+                if (envPortRaw) {
+                    const envPort = Number.parseInt(envPortRaw, 10);
+                    if (!/^\d+$/.test(envPortRaw) || envPort < range.start || envPort > range.end || BLOCKED_SHARED_PREVIEW_PORTS.has(envPort)) {
+                        return { ok: false, error: `Shared-host preview PORT must stay within your assigned dev port range (${range.start}-${range.end}).` };
+                    }
+                }
+                const wildcardHostRe = /^(?:0\.0\.0\.0|::|\[::\]|0\.0\.0\.0:\d+|\[::\]:\d+)$/;
+                const hostFlagRe = /^--?(?:host|hostname|bind|listen|address|h|b)=(.+)$/i;
+                const portFlagRe = /^--?(?:port|p)=(\d+)$/i;
+                for (let i = 0; i < parsed.args.length; i += 1) {
+                    const arg = parsed.args[i];
+                    const lower = arg.toLowerCase();
+                    if (wildcardHostRe.test(arg)) {
+                        return { ok: false, error: 'Shared-host preview dev servers must bind strictly to localhost (127.0.0.1), not all interfaces.' };
+                    }
+                    const hostEq = hostFlagRe.exec(arg);
+                    if (hostEq) {
+                        if (!isAllowedSharedBindSpec(hostEq[1])) {
+                            return { ok: false, error: 'Shared-host preview dev servers must bind strictly to localhost within your assigned dev port range.' };
+                        }
+                        continue;
+                    }
+                    if (lower === '--host' || lower === '-h' || lower === '--hostname' || lower === '--bind' || lower === '-b' || lower === '--listen' || lower === '--address') {
+                        const nextArg = parsed.args[i + 1];
+                        if (!nextArg || nextArg.startsWith('-') || !isAllowedSharedBindSpec(nextArg)) {
+                            return { ok: false, error: 'Shared-host preview dev servers must bind strictly to localhost within your assigned dev port range.' };
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    const portEq = portFlagRe.exec(arg);
+                    if (portEq) {
+                        const p = Number.parseInt(portEq[1], 10);
+                        if (p < range.start || p > range.end || BLOCKED_SHARED_PREVIEW_PORTS.has(p)) {
+                            return { ok: false, error: `Shared-host preview port ${p} is outside your assigned dev port range (${range.start}-${range.end}).` };
+                        }
+                        continue;
+                    }
+                    if (lower === '--port' || lower === '-p') {
+                        const nextArg = parsed.args[i + 1];
+                        if (nextArg && /^\d+$/.test(nextArg)) {
+                            const p = Number.parseInt(nextArg, 10);
+                            if (p < range.start || p > range.end || BLOCKED_SHARED_PREVIEW_PORTS.has(p)) {
+                                return { ok: false, error: `Shared-host preview port ${p} is outside your assigned dev port range (${range.start}-${range.end}).` };
+                            }
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            const lockedExtraEnv = sharedOpts.sharedRestricted
+                ? { ...(this.options.extraEnv ?? {}), HOST: '127.0.0.1', PORT: String(targetPort) }
+                : this.options.extraEnv;
+            const env = buildPreviewEnv(process.env, lockedExtraEnv, parsed.env);
             // Windows cannot spawn .cmd shims without cmd.exe; the argv was already stripped of every
             // character cmd.exe would interpret, so it is passed as one /c line.
             const [rawFile, rawArgv] = process.platform === 'win32'
@@ -907,10 +1074,12 @@ export class WorkspacePreviewManager {
         let pageTitle: string | undefined;
         let fetchError: string | undefined;
 
+        const sharedOpts = this.sharedValidationOpts();
         try {
             const initialCheck = await validatePreviewUrlTarget(targetUrl, {
                 allowLoopback: true,
                 lookup: this.options.hostLookup,
+                ...sharedOpts,
             });
             if (!initialCheck.ok) {
                 throw new Error(initialCheck.error);
@@ -927,6 +1096,7 @@ export class WorkspacePreviewManager {
                     const nextCheck = await validatePreviewUrlTarget(nextUrl, {
                         allowLoopback: allowLoopbackRedirect,
                         lookup: this.options.hostLookup,
+                        ...sharedOpts,
                     });
                     if (!nextCheck.ok) {
                         throw new Error('Redirect target blocked for security reasons.');
@@ -949,7 +1119,9 @@ export class WorkspacePreviewManager {
         }
         const latencyMs = Date.now() - started;
 
-        const browserBin = this.options.disableCdp ? null : detectHeadlessBrowserBinary();
+        // On shared hosts, keep preview inspection on the redirect-validated HTTP path only so an
+        // unconstrained headless browser cannot independently follow JS/meta redirects or load remote origins.
+        const browserBin = (this.options.disableCdp || sharedOpts.sharedRestricted) ? null : detectHeadlessBrowserBinary();
         let cdpResult: Awaited<ReturnType<typeof captureWithHeadlessCdp>> = null;
         if (browserBin && !fetchError) {
             cdpResult = await captureWithHeadlessCdp(browserBin, targetUrl, viewport, {

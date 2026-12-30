@@ -110,14 +110,21 @@ describe('the badge', () => {
         expect([$('cyber-badge-picture'), $('cyber-badge-drawn') !== null]).toEqual([null, true]);
     });
 
-    it('closes before its action runs, and has no button without one', async () => {
+    it('renders framelessly without an outer UtilityDialog, embeds close control, closes before its action runs, and omits button without action', async () => {
         const calls: string[] = [];
         const badge = badgeOfStaff(member, 'On duty');
         await show(React.createElement(CyberEmployeeBadgeDialog, { badge, action: { label: 'Ask', onPress: () => calls.push('ask') }, onClose: () => calls.push('close') }));
+        expect($('dialog')).toBeNull();
+        expect($('cyber-badge-dialog')).not.toBeNull();
+        expect($('cyber-badge-close')).not.toBeNull();
+        await press('cyber-badge-close');
+        expect(calls).toEqual(['close']);
+        calls.length = 0;
         await press('cyber-badge-action');
         expect(calls).toEqual(['close', 'ask']);
         await show(React.createElement(CyberEmployeeBadgeDialog, { badge }));
         expect($('cyber-badge-action')).toBeNull();
+        expect($('cyber-badge-close')).toBeNull();
     });
 });
 
