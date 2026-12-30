@@ -1,12 +1,22 @@
 import { describe, it, expect, vi } from 'vitest';
 import { realpathSync } from 'node:fs';
-import { findLiveSessionProcess, findOrphanedSessionPid, SingleFlight, findProviderSessionPid } from './sessionSpawnGuard';
+import { findLiveSessionProcess, findOrphanedSessionPid, SingleFlight, findProviderSessionPid, isLmcDaemonProcess, looksLikeHappyCli } from './sessionSpawnGuard';
 import type { TrackedSession } from './types';
 
-// Only ~/.lmc/agent-releases is relocated (symlinked) to an external volume; every
-// other candidate root resolves to itself.
-vi.mock('node:fs', () => ({ realpathSync: vi.fn((p: string) => /[\\/]\.lmc[\\/]agent-releases$/.test(p)
-    ? '/Volumes/External Disk/LMC-runtime/runtime/agent-releases' : p) }));
+// Simulate relocated (symlinked/junctioned) release roots:
+// - ~/.lmc/agent-releases -> /Volumes/External Disk/LMC-runtime/runtime/agent-releases
+// - ~/.lmc/agent/runtime-releases -> /Volumes/External Disk/LMC-runtime/agent/runtime-releases
+vi.mock('node:fs', () => ({
+    realpathSync: vi.fn((p: string) => {
+        if (/[\\/]\.lmc[\\/]agent-releases$/.test(p)) {
+            return '/Volumes/External Disk/LMC-runtime/runtime/agent-releases';
+        }
+        if (/[\\/]\.lmc[\\/]agent[\\/]runtime-releases$/.test(p)) {
+            return '/Volumes/External Disk/LMC-runtime/agent/runtime-releases';
+        }
+        return p;
+    }),
+}));
 
 const tracked = (pid: number, happySessionId?: string): TrackedSession => ({
     startedBy: 'daemon',
@@ -284,10 +294,24 @@ describe('Yulor CLI install layouts', () => {
         '/usr/local/bin/node /Users/dev/.yulor/cli/releases/1.2.295/dist/index.js claude',
         '/usr/local/bin/node /Users/dev/.yulor/agent-releases/1.2.295/dist/index.mjs codex',
         '/usr/local/bin/node /home/dev/.yulor/agent/releases/1.2.295/dist/index.mjs claude',
+        '/usr/local/bin/node /home/dev/.yulor/agent/runtime-releases/deploy-v365/dist/index.mjs claude',
+        String.raw`node --no-warnings --no-deprecation C:\Users\moeai\.lmc\agent\runtime-releases\deploy-v364-local-20261230\dist\index.mjs claude --happy-starting-mode remote --started-by daemon --resume ba8f0b7d-fab3-4a23-ba97-5837091cf746`,
+        String.raw`node --no-warnings --no-deprecation C:\Users\moeai\.lmc\agent-company\runtime-releases\deploy-v364-local-20261230\dist\index.mjs codex --started-by daemon`,
         String.raw`"C:\Program Files\nodejs\node.exe" "C:\Users\Dev\.Yulor\CLI\1.2.295\dist\index.mjs" claude --started-by daemon`,
         String.raw`"C:\Program Files\nodejs\node.exe" C:\Users\Dev\.YULOR\cli\Current\Dist\Index.MJS codex --resume abc`,
+        'node --no-warnings --no-deprecation /Volumes/External Disk/LMC-runtime/agent/runtime-releases/deploy-v364-local-20261230/dist/index.mjs claude --resume ba8f0b7d-fab3-4a23-ba97-5837091cf746',
     ])('recognizes the Yulor session wrapper: %s', async cmd => {
         expect(await findOrphanedSessionPid(session, async () => at(cmd))).toBe(123);
+    });
+
+    it('recognizes daemon and prevents duplicate Claude resume under runtime-releases', () => {
+        const claudeId = 'ba8f0b7d-fab3-4a23-ba97-5837091cf746';
+        const wrapperCmd = String.raw`node --no-warnings --no-deprecation C:\Users\moeai\.lmc\agent\runtime-releases\deploy-v362-local-20261230\dist\index.mjs claude --happy-starting-mode remote --started-by daemon --resume ${claudeId}`;
+        const relocatedDaemonCmd = 'node --no-warnings --no-deprecation /Volumes/External Disk/LMC-runtime/agent/runtime-releases/deploy-v364-local-20261230/dist/index.mjs daemon start-sync';
+        expect(looksLikeHappyCli({ pid: 20376, cmd: wrapperCmd })).toBe(true);
+        expect(findProviderSessionPid([{ pid: 20376, cmd: wrapperCmd }], claudeId)).toBe(20376);
+        expect(looksLikeHappyCli({ pid: 101044, cmd: relocatedDaemonCmd })).toBe(false);
+        expect(isLmcDaemonProcess({ pid: 101044, cmd: relocatedDaemonCmd })).toBe(true);
     });
 
     it('matches a Yulor wrapper by the conversation it resumes', () => {
@@ -299,6 +323,12 @@ describe('Yulor CLI install layouts', () => {
         '/usr/local/bin/node /Users/dev/.yulor/cli/current/dist/index.mjs daemon start-sync',
         '/usr/local/bin/node /Users/dev/.yulor/cli/current/dist/index.mjs mcp',
         '/usr/local/bin/node /Users/dev/.yulor/cli/../../tmp/dist/index.mjs claude',
+        '/usr/local/bin/node /Users/dev/.lmc/agent/runtime-releases/../evil/dist/index.mjs claude',
+        '/usr/local/bin/node /Users/dev/.lmc/agent-../runtime-releases/v1/dist/index.mjs claude',
+        '/usr/local/bin/node /Volumes/External Disk/LMC-runtime/runtime/agent-releases/foo/../v1/dist/index.mjs claude',
+        '/usr/local/bin/node /Volumes/External Disk/LMC-runtime/runtime/agent-releases/./v1/dist/index.mjs claude',
+        String.raw`node C:\Users\moeai\.lmc\agent\runtime-releases\deploy-v364\..\evil\dist\index.mjs claude`,
+        '/usr/local/bin/node /Users/dev/.lmc/agent/runtime-releases/claude-0.3.357/bin/claude.js claude',
         '/usr/local/bin/node /Users/dev/.yulor/cli/a/b/dist/index.mjs claude',
         '/usr/local/bin/node /Users/dev/.yulor/other/1.2.295/dist/index.mjs claude',
         '/usr/local/bin/node /Users/dev/yulor/cli/current/dist/index.mjs claude',
@@ -307,5 +337,31 @@ describe('Yulor CLI install layouts', () => {
         '/usr/local/bin/node /opt/helper.mjs /Users/dev/.yulor/cli/current/dist/index.mjs claude',
     ])('rejects non-Yulor or non-session entry fail-closed: %s', async cmd => {
         expect(await findOrphanedSessionPid(session, async () => at(cmd))).toBeUndefined();
+    });
+
+    it('defers duplicate spawn when relocated root verification hits a transient FS error', async () => {
+        const transient = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        const cmd = `node /Volumes/External Disk/LMC-runtime/agent/runtime-releases/deploy-v364/dist/index.mjs claude --resume ${thread}`;
+        vi.mocked(realpathSync).mockImplementation(() => { throw transient; });
+        try {
+            // Helper predicate stays boolean fail-closed (never kills unverified PIDs).
+            expect(looksLikeHappyCli({ pid: 123, cmd })).toBe(false);
+            // Orphan and provider duplicate guards throw so startup recovery defers instead of duplicating.
+            await expect(findOrphanedSessionPid(session, async () => [{ pid: 123, name: 'node', cmd }]))
+                .rejects.toThrow('Cannot verify existing session process location');
+            expect(() => findProviderSessionPid([{ pid: 123, name: 'node', cmd }], thread))
+                .toThrow('Cannot verify existing session process location');
+        } finally {
+            vi.mocked(realpathSync).mockImplementation((p: any) => {
+                const s = String(p);
+                if (/[\\/]\.lmc[\\/]agent-releases$/.test(s)) {
+                    return '/Volumes/External Disk/LMC-runtime/runtime/agent-releases';
+                }
+                if (/[\\/]\.lmc[\\/]agent[\\/]runtime-releases$/.test(s)) {
+                    return '/Volumes/External Disk/LMC-runtime/agent/runtime-releases';
+                }
+                return s;
+            });
+        }
     });
 });

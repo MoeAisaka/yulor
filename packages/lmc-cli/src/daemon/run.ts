@@ -2518,7 +2518,13 @@ export async function startDaemon(): Promise<void> {
       const processes = await listSessionProcesses();
       for (const [id, tracked] of sessionIdToFinishedSession) {
         if (findLiveSession(id)) continue;
-        const pid = await findOrphanedSessionPid(tracked, async () => processes, sessionBoot(id));
+        let pid: number | undefined;
+        try {
+          pid = await findOrphanedSessionPid(tracked, async () => processes, sessionBoot(id));
+        } catch (error) {
+          logger.warn(`[DAEMON] Deferring adoption for ${id}`, error);
+          continue;
+        }
         if (!pid) continue;
         pidToTrackedSession.set(pid, { ...tracked, pid, startedBy: 'adopted' });
         rememberActiveSession(id, pid);
