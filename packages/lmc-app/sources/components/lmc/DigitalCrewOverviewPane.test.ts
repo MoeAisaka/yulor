@@ -154,14 +154,16 @@ afterEach(() => {
 describe('DigitalCrewOverviewPane specialist avatar & lanyard badge', () => {
     it('renders specialist portrait avatar + hanging mini badge + NO.xxxx pill on desktop and opens the full badge dialog', async () => {
         const onOpenSpecialists = vi.fn();
-        state.specialists = [sampleSpecialist()];
+        state.specialists = [sampleSpecialist({ badgeNumber: 1, accessScope: 'exclusive', audience: { mode: 'targeted', deptIds: [], accountIds: [], excludeAccountIds: [] } })];
         await renderPane({ onOpenSpecialists });
 
         const avatarBtn = $('crew-badge-specialist:sp_demo_001');
         const idPill = $('crew-badge-id-specialist:sp_demo_001');
+        const scopePill = $('crew-scope-specialist:sp_demo_001');
         expect(avatarBtn).not.toBeNull();
         expect(idPill).not.toBeNull();
-        expect(idPill!.textContent).toContain(`NO.${staffNumber('sp_demo_001')}`);
+        expect(idPill!.textContent).toContain('NO.0001');
+        expect(scopePill).not.toBeNull();
         expect(avatarBtn!.querySelector('[data-testid="cyber-avatar-picture"]')?.getAttribute('data-src')).toBe('https://example.com/demo.webp');
         expect(avatarBtn!.querySelector('[data-testid="cyber-avatar-mini-badge"]')).not.toBeNull();
 

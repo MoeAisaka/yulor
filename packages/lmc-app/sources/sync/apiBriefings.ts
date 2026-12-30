@@ -29,6 +29,8 @@ export interface BriefingProductionLine {
 
 export interface BriefingDigitalStaff {
     id: string;
+    badgeNumber?: number;
+    accessScope?: 'public' | 'exclusive';
     name: string;
     role: string;
     duty: string;

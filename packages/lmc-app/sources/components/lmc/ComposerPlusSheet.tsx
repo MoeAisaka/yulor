@@ -9,7 +9,7 @@ import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { lmcColors } from './lmcColors';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
-import { openLmcSettings } from './settings/LmcSettingsDialog';
+import { openMarketplace } from './MarketplaceDialog';
 import { refreshMarketplaceStore, useMarketplaceStore } from '@/sync/apiMarketplace';
 import {
     computeAnchoredPopoverBox,
@@ -192,7 +192,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
         icon: 'blocks-plus',
         title: t('lmc.settings.marketplace'),
         subtitle: zh ? '管理 MCP 工具、技能与固定上下文' : 'Manage MCP servers, Skills & pinned contexts',
-        onPress: () => runAction(() => openLmcSettings('marketplace')),
+        onPress: () => runAction(() => openMarketplace()),
     });
 
     const isCompactViewport = viewport.width < 640;
@@ -392,7 +392,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                                     <View style={{ paddingLeft: 12, paddingRight: 6, paddingTop: 2, paddingBottom: 6 }}>
                                         {enabledWorkflows.length === 0 ? (
                                             <Pressable
-                                                onPress={() => runAction(() => openLmcSettings('marketplace'))}
+                                                onPress={() => runAction(() => openMarketplace())}
                                                 style={({ pressed }) => ({
                                                     paddingHorizontal: 10,
                                                     paddingVertical: 8,

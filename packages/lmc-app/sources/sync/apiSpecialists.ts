@@ -110,8 +110,12 @@ export interface SpecialistExecution {
     systemInstructions: string;
 }
 
+export type SpecialistAccessScope = 'public' | 'exclusive';
+
 export interface DigitalSpecialist {
     id: string;
+    badgeNumber?: number;
+    accessScope?: SpecialistAccessScope;
     slug: string;
     name: string;
     role: string;
@@ -142,6 +146,8 @@ export interface DigitalSpecialist {
 /** What the Reading Room shows of a specialist on duty. */
 export interface LiveReadingRoomSpecialist {
     id: string;
+    badgeNumber?: number;
+    accessScope?: SpecialistAccessScope;
     name: string;
     role: string;
     duty: string;
@@ -189,6 +195,7 @@ export interface SpecialistInput {
     enabled: boolean;
     ownerAccountId?: string;
     approverAccountIds: string[];
+    accessScope?: SpecialistAccessScope;
     audience: MarketplaceAudience;
     execution: SpecialistExecutionInput;
     triggers: {

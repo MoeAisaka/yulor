@@ -23,7 +23,7 @@ import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { CyberEmployeeAvatarWithBadge, openCyberEmployeeBadge } from './specialists/CyberEmployeeBadgeCard';
 import { badgeOfSpecialist, type BadgeTone } from './specialists/cyberBadgeModel';
 import { openSpecialistDispatch } from './specialists/SpecialistDispatchDialog';
-import { activeTriggers } from './specialists/specialistsModel';
+import { activeTriggers, specialistAccessScope } from './specialists/specialistsModel';
 
 /** From here the readout, the filters and the search share one line. */
 const ONE_LINE_BAR_FROM = 1000;
@@ -164,8 +164,18 @@ const CrewRow = React.memo(function CrewRow({ member, first, narrow, now, canTag
                                     })}
                                 >
                                     <Ionicons name="id-card-outline" size={11} color={colors.brandInk} />
-                                    <Text style={{ fontSize: 10, lineHeight: 14, color: theme.colors.textSecondary, ...Typography.mono('semiBold') }}>{`NO.${staffNumber(member.specialist.id)}`}</Text>
+                                    <Text style={{ fontSize: 10, lineHeight: 14, color: theme.colors.textSecondary, ...Typography.mono('semiBold') }}>{`NO.${staffNumber(member.specialist.id, member.specialist.badgeNumber)}`}</Text>
                                 </Pressable>
+                            ) : null}
+                            {member.source === 'specialist' && specialistAccessScope(member.specialist) === 'exclusive' ? (
+                                <View
+                                    testID={`crew-scope-${member.key}`}
+                                    pointerEvents="none"
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0, paddingHorizontal: 6, paddingVertical: 1, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: uiTones(theme).warning.border, backgroundColor: uiTones(theme).warning.bg }}
+                                >
+                                    <Ionicons name="lock-closed-outline" size={10} color={uiTones(theme).warning.fg} />
+                                    <Text numberOfLines={1} style={{ ...uiFont.micro, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>{t('lmc.specialists.scopeExclusiveShort')}</Text>
+                                </View>
                             ) : null}
                             {member.role ? (
                                 <View pointerEvents="none" style={{ flexShrink: 0, maxWidth: narrow ? 96 : 160, paddingHorizontal: 7, paddingVertical: 1, borderRadius: uiRadius.pill, backgroundColor: lit ? colors.brandSoft : colors.subtle }}>

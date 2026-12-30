@@ -72,12 +72,13 @@ function Toggle({ title, hint, value, onChange, testID }: { title: string; hint?
     );
 }
 
-function Labelled({ label, children }: { label: string; children: React.ReactNode }) {
+function Labelled({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
     const { theme } = useUnistyles();
     return (
         <View style={{ gap: 4, minWidth: 0 }}>
             <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{label}</Text>
             {children}
+            {hint ? <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{hint}</Text> : null}
         </View>
     );
 }
@@ -251,12 +252,12 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                                 <SpecialistPicker testID="specialist-owner" label={t('lmc.specialists.owner')} placeholder={t('lmc.specialists.choose')} hint={t('lmc.specialists.ownerHint')} options={members} value={form.ownerId ? [form.ownerId] : []} onChange={([ownerId]) => set({ ownerId, approverIds: form.approverIds.filter((id) => id !== ownerId) })} />,
                                 <SpecialistPicker testID="specialist-approvers" multiple max={SPECIALIST_LIMITS.approvers} label={t('lmc.specialists.approvers')} placeholder={t('lmc.specialists.approversNone')} options={members.filter((member) => member.id !== form.ownerId)} value={form.approverIds} onChange={(approverIds) => set({ approverIds })} />,
                             )}
-                            <Labelled label={t('lmc.specialists.audience')}>
-                                <MissionSegmented testID="specialist-audience" value={form.targeted ? 'targeted' : 'all'} onChange={(mode) => set({ targeted: mode === 'targeted' })} options={[{ value: 'all', label: t('lmc.specialists.audienceAll') }, { value: 'targeted', label: t('lmc.specialists.audienceTargeted') }]} />
+                            <Labelled label={t('lmc.specialists.accessScope')} hint={form.targeted ? t('lmc.specialists.scopeExclusiveHint') : t('lmc.specialists.scopePublicHint')}>
+                                <MissionSegmented testID="specialist-audience" value={form.targeted ? 'targeted' : 'all'} onChange={(mode) => set({ targeted: mode === 'targeted' })} options={[{ value: 'all', label: t('lmc.specialists.scopePublic') }, { value: 'targeted', label: t('lmc.specialists.scopeExclusive') }]} />
                             </Labelled>
                             {form.targeted ? pair(
-                                <SpecialistPicker testID="specialist-depts" multiple max={64} label={t('lmc.specialists.departments')} placeholder={t('lmc.specialists.choose')} options={options.departments.map((dept) => ({ id: dept.id, label: dept.name }))} value={form.deptIds} onChange={(deptIds) => set({ deptIds })} />,
-                                <SpecialistPicker testID="specialist-members" multiple max={200} label={t('lmc.specialists.members')} placeholder={t('lmc.specialists.choose')} options={members} value={form.memberIds} onChange={(memberIds) => set({ memberIds })} />,
+                                <SpecialistPicker testID="specialist-depts" multiple max={64} label={t('lmc.specialists.departments')} placeholder={t('lmc.specialists.chooseOptional')} options={options.departments.map((dept) => ({ id: dept.id, label: dept.name }))} value={form.deptIds} onChange={(deptIds) => set({ deptIds })} />,
+                                <SpecialistPicker testID="specialist-members" multiple max={200} label={t('lmc.specialists.members')} placeholder={t('lmc.specialists.chooseOptional')} options={members} value={form.memberIds} onChange={(memberIds) => set({ memberIds })} />,
                             ) : null}
                         </Section>
 

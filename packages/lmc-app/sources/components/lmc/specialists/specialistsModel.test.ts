@@ -13,7 +13,7 @@ vi.mock('../resourceHub/resourceHubController', () => ({ openHubResource: opened
 
 import type { DigitalSpecialist, SpecialistRun } from '@/sync/apiSpecialists';
 import { openDeliverable } from './openDeliverable';
-import { activeTriggers, arrangeRuns, formFor, formProblem, inputFrom, pickMachine, specialistErrorText, type SpecialistForm } from './specialistsModel';
+import { activeTriggers, arrangeRuns, exclusiveScopeSummary, formFor, formProblem, inputFrom, pickMachine, specialistAccessScope, specialistErrorText, type SpecialistForm } from './specialistsModel';
 
 const run = (id: string, status: SpecialistRun['status'], canApprove = false, specialistId = 'a') => ({ id, status, canApprove, specialistId, pendingApproval: status === 'needs_approval' ? { id: 'p' } : null }) as unknown as SpecialistRun;
 const ids = (runs: SpecialistRun[]) => runs.map((item) => item.id);
@@ -44,19 +44,27 @@ describe('the edit form', () => {
         expect(pickMachine({ ...first, directory: '/mine' }, 'm2', machines).directory).toBe('/mine');
     });
 
-    it('names the first thing that is missing', () => {
+    it('names the first thing that is missing and allows owner/approver-only exclusive specialists', () => {
         expect(formProblem(filled())).toBeNull();
         expect(formProblem(filled({ name: 'A' }))?.field).toBe('name');
-        expect(formProblem(filled({ targeted: true }))?.field).toBe('audience');
+        // Exclusive staff with no extra departments/members is valid (restricted to owner, approvers & admins).
+        expect(formProblem(filled({ targeted: true }))).toBeNull();
         expect(formProblem(filled({ directory: ' ' }))?.field).toBe('directory');
         expect(formProblem(filled({ scheduled: true, cron: '0 9 * *', schedulePrompt: 'x' }))?.field).toBe('cron');
         expect(formProblem(filled({ scheduled: true }))?.field).toBe('schedulePrompt');
         expect(formProblem(filled({ cron: '' }))).toBeNull();
     });
 
+    it('derives public vs exclusive accessScope and summarizes exclusive authorization', () => {
+        expect(specialistAccessScope(stored)).toBe('exclusive');
+        expect(specialistAccessScope({ accessScope: 'public', audience: { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] } })).toBe('public');
+        expect(exclusiveScopeSummary({ audience: { mode: 'targeted', deptIds: [], accountIds: [], excludeAccountIds: [] } })).toBe('exclusiveOwnerOnly');
+        expect(exclusiveScopeSummary({ audience: { mode: 'targeted', deptIds: ['d1'], accountIds: ['m1', 'm2'], excludeAccountIds: [] } })).toBe('exclusiveDeptCount · exclusiveMemberCount');
+    });
+
     it('sends a new specialist without what was never set up', () => {
         const input = inputFrom(filled({ approverIds: ['me', 'you'] }), null);
-        expect(input).toMatchObject({ name: 'Ana', ownerAccountId: 'me', approverAccountIds: ['you'], audience: { mode: 'all' }, triggers: { manualEnabled: true, schedule: null, webhook: null }, execution: { permissionMode: 'default' } });
+        expect(input).toMatchObject({ name: 'Ana', ownerAccountId: 'me', approverAccountIds: ['you'], accessScope: 'public', audience: { mode: 'all' }, triggers: { manualEnabled: true, schedule: null, webhook: null }, execution: { permissionMode: 'default' } });
         expect([input.execution.model, input.execution.effort]).toEqual([undefined, undefined]);
     });
 

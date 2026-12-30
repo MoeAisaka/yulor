@@ -15,6 +15,7 @@ import {
     fetchSpecialists,
     onSpecialistsRealtime,
     type DigitalSpecialist,
+    type SpecialistAccessScope,
     type SpecialistIcon,
 } from './apiSpecialists';
 import {
@@ -28,6 +29,8 @@ import { sync } from './sync';
 
 export interface MentionableSpecialist {
     id: string;
+    badgeNumber?: number;
+    accessScope?: SpecialistAccessScope;
     name: string;
     slug: string;
     role: string;
@@ -247,6 +250,8 @@ function toMentionableSpecialist(raw: DigitalSpecialist): MentionableSpecialist 
     if (!raw.id || !name) return null;
     return {
         id: raw.id,
+        ...(typeof raw.badgeNumber === 'number' ? { badgeNumber: raw.badgeNumber } : {}),
+        accessScope: raw.accessScope ?? (raw.audience?.mode === 'targeted' ? 'exclusive' : 'public'),
         name,
         slug: normalizeLabel(raw.slug),
         role: normalizeLabel(raw.role),

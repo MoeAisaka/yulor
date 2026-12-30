@@ -24,7 +24,7 @@ import { openCrewHub, openCrewRecruit, openMissionsDashboard, openSpecialistsHub
 import { CyberEmployeeAvatarWithBadge, openCyberEmployeeBadge } from './specialists/CyberEmployeeBadgeCard';
 import { badgeOfSpecialist, type BadgeTone } from './specialists/cyberBadgeModel';
 import { openSpecialistDispatch } from './specialists/SpecialistDispatchDialog';
-import { activeTriggers } from './specialists/specialistsModel';
+import { activeTriggers, specialistAccessScope } from './specialists/specialistsModel';
 
 export const CREW_POPOVER_REPLACES_TOOLTIP = true;
 
@@ -302,10 +302,17 @@ const GlanceRow = React.memo(function GlanceRow({ member, now, onOpen, onOpenBad
     const tone = uiTones(theme)[status.tone];
     const line = member.source === 'routine' && member.status === 'standby' ? crewScheduleText(member, now) : member.summary || crewScheduleText(member, now);
     const label = [member.name, member.role, status.label, line].filter(Boolean).join(', ');
+    const isExclusiveSpecialist = member.source === 'specialist' && specialistAccessScope(member.specialist) === 'exclusive';
     const textBlock = (
         <View pointerEvents="none" style={{ flex: 1, minWidth: 0 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                 <Text numberOfLines={1} style={{ ...uiFont.bodySm, flexShrink: 1, color: theme.colors.text, ...Typography.default('semiBold') }}>{member.name}</Text>
+                {isExclusiveSpecialist ? (
+                    <View style={{ flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 2, paddingHorizontal: 5, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: uiTones(theme).warning.border, backgroundColor: uiTones(theme).warning.bg }}>
+                        <Ionicons name="lock-closed-outline" size={9} color={uiTones(theme).warning.fg} />
+                        <Text numberOfLines={1} style={{ ...uiFont.micro, color: uiTones(theme).warning.fg, ...Typography.default('semiBold') }}>{t('lmc.specialists.scopeExclusiveShort')}</Text>
+                    </View>
+                ) : null}
                 {member.role ? (
                     <View style={{ flexShrink: 0, maxWidth: 120, paddingHorizontal: 6, borderRadius: uiRadius.pill, backgroundColor: colors.brandSoft }}>
                         <Text numberOfLines={1} style={{ ...uiFont.micro, color: colors.brandInk, ...Typography.default('semiBold') }}>{member.role}</Text>

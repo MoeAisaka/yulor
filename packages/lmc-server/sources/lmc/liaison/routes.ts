@@ -178,7 +178,7 @@ export interface LiaisonAndExecutiveRouteDeps {
     listTeamKnowledge?: (viewer: { accountId: string; role: AccountRole }) => Promise<ExecutiveKnowledgeHit[]>;
     listTeamRoutineRecaps?: (viewer: { accountId: string; role: AccountRole }) => Promise<ExecutiveRoutineRecapHit[]>;
     listSharedSessionsForActor?: (accountId: string, authKind: 'web' | 'device' | 'session') => Promise<ExecutiveSharedSessionHit[]>;
-    listSpecialistsIntel?: () => Promise<ExecutiveSpecialistHit[]>;
+    listSpecialistsIntel?: (viewer: { accountId: string; role: AccountRole }) => Promise<ExecutiveSpecialistHit[]>;
     listExecutiveResources?: (viewer: { accountId: string; role: AccountRole; isExecutive: boolean }) => Promise<ExecutiveResourceHit[]>;
     /** Read-only cross-member session search for executives/admins (excludes admin sessions for non-admins and confidential sessions for all). */
     listExecutiveMemberSessions?: (input: {
@@ -1000,7 +1000,7 @@ export function registerLiaisonAndExecutiveRoutes(
                 want('knowledge') && deps.listTeamKnowledge ? deps.listTeamKnowledge(viewer).catch(() => []) : Promise.resolve([]),
                 want('briefings_routines') && deps.listTeamRoutineRecaps ? deps.listTeamRoutineRecaps(viewer).catch(() => []) : Promise.resolve([]),
                 want('shared_sessions') && deps.listSharedSessionsForActor ? deps.listSharedSessionsForActor(actor.id, actor.tokenKind).catch(() => []) : Promise.resolve([]),
-                want('specialists') && deps.listSpecialistsIntel ? deps.listSpecialistsIntel().catch(() => []) : Promise.resolve([]),
+                want('specialists') && deps.listSpecialistsIntel ? deps.listSpecialistsIntel(viewer).catch(() => []) : Promise.resolve([]),
                 want('resources') && deps.listExecutiveResources
                     ? deps.listExecutiveResources({ accountId: actor.id, role: actor.role, isExecutive: actor.role === 'admin' || actor.role === 'executive' || actor.executiveBriefing }).catch(() => [])
                     : Promise.resolve([]),

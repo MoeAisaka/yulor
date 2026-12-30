@@ -1,7 +1,7 @@
 /** What the specialist screens share: names for states, filters, the edit form and its rules. */
 import {
     SPECIALIST_LIMITS, awaitsMe, isActiveRun,
-    type DigitalSpecialist, type SpecialistAdminOptions, type SpecialistAgent, type SpecialistEffort, type SpecialistIcon, type SpecialistInput,
+    type DigitalSpecialist, type SpecialistAccessScope, type SpecialistAdminOptions, type SpecialistAgent, type SpecialistEffort, type SpecialistIcon, type SpecialistInput,
     type SpecialistPermissionMode, type SpecialistRun, type SpecialistRunStatus, type SpecialistTriggerKind, type SpecialistWebhookProvider,
 } from '@/sync/apiSpecialists';
 import type { UiTone } from '@/components/ui/tokens';
@@ -9,6 +9,23 @@ import { t } from '@/text';
 import { triggerLabel } from './specialistIcons';
 
 export const AGENT_NAMES: Record<SpecialistAgent, string> = { agy: 'Antigravity', claude: 'Claude', codex: 'Codex' };
+
+export type RosterScopeFilter = 'all' | SpecialistAccessScope;
+
+export function specialistAccessScope(specialist: Pick<DigitalSpecialist, 'accessScope' | 'audience'>): SpecialistAccessScope {
+    if (specialist.accessScope === 'exclusive' || specialist.accessScope === 'public') return specialist.accessScope;
+    return specialist.audience?.mode === 'targeted' ? 'exclusive' : 'public';
+}
+
+export function exclusiveScopeSummary(specialist: Pick<DigitalSpecialist, 'audience'>): string {
+    const depts = specialist.audience?.deptIds?.length ?? 0;
+    const members = specialist.audience?.accountIds?.length ?? 0;
+    if (depts === 0 && members === 0) return t('lmc.specialists.exclusiveOwnerOnly');
+    const parts: string[] = [];
+    if (depts > 0) parts.push(t('lmc.specialists.exclusiveDeptCount', { count: depts }));
+    if (members > 0) parts.push(t('lmc.specialists.exclusiveMemberCount', { count: members }));
+    return parts.join(' · ');
+}
 
 export type RunFilter = 'all' | 'mine' | 'running' | 'done';
 /** Waiting runs that someone else decides are still under way for this person. */
@@ -175,8 +192,6 @@ export function formProblem(form: SpecialistForm): SpecialistFormProblem | null 
     if (short(form.name)) return { field: 'name', text: t('lmc.specialists.needName') };
     if (short(form.role)) return { field: 'role', text: t('lmc.specialists.needRole') };
     if (short(form.duty)) return { field: 'duty', text: t('lmc.specialists.needDuty') };
-    // Aimed at nobody would hide it from everyone but administrators.
-    if (form.targeted && form.deptIds.length + form.memberIds.length === 0) return { field: 'audience', text: t('lmc.specialists.needAudience') };
     if (!form.machineId) return { field: 'machine', text: t('lmc.specialists.needMachine') };
     if (!form.directory.trim()) return { field: 'directory', text: t('lmc.specialists.needDirectory') };
     if (form.scheduled && form.cron.trim().split(/\s+/).length !== 5) return { field: 'cron', text: t('lmc.specialists.needCron') };
@@ -200,6 +215,7 @@ export function inputFrom(form: SpecialistForm, before: DigitalSpecialist | null
         enabled: form.enabled,
         ...(form.ownerId ? { ownerAccountId: form.ownerId } : {}),
         approverAccountIds: form.approverIds.filter((id) => id !== form.ownerId).slice(0, SPECIALIST_LIMITS.approvers),
+        accessScope: form.targeted ? 'exclusive' : 'public',
         audience: form.targeted
             ? { mode: 'targeted', deptIds: form.deptIds, accountIds: form.memberIds, excludeAccountIds: before?.audience.excludeAccountIds ?? [] }
             : { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] },

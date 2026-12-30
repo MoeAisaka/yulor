@@ -84,6 +84,20 @@ describe('buildDigitalCrewRoster', () => {
         const status = (canApprove: boolean) => build({ specialists: [specialist('s', { canApprove, stats: { pendingApprovals: 1, activeRuns: 1 } })] }).members[0].status;
         expect([status(true), status(false)]).toEqual(['attention', 'working']);
     });
+
+    it('sorts mixed tagged routines, missions, and numbered specialists transitively and keeps specialists in badge order', () => {
+        const s1 = specialist('a', { badgeNumber: 1, updatedAt: 100, createdAt: 1000 });
+        const s2 = specialist('b', { badgeNumber: 2, updatedAt: 300, createdAt: 2000 });
+        const s3 = specialist('c', { badgeNumber: 3, updatedAt: 50, createdAt: 3000 });
+        const rTagged = routine('r1', { agentName: 'Bot', agentRole: 'Ops', lastRunAt: 200 });
+        const mTagged = mission('m1', { status: 'draft', agentName: 'Watch', agentRole: 'Ops', updatedAt: 400 });
+
+        const forward = keys({ specialists: [s3, s1, s2], routines: [rTagged], missions: [mTagged] });
+        const reversed = keys({ specialists: [s2, s3, s1], routines: [rTagged], missions: [mTagged] });
+        const expected = ['specialist:a', 'specialist:b', 'specialist:c', 'mission:m1', 'routine:r1'];
+        expect(forward).toEqual(expected);
+        expect(reversed).toEqual(expected);
+    });
 });
 
 describe('filters and the glance', () => {

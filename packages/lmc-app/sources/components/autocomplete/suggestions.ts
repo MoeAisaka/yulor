@@ -195,7 +195,9 @@ function collaboratorRows(sessionId: string, searchTerm: string, isZh: boolean):
             online: true,
             status: cand.specialist.activeRuns > 0
                 ? { label: isZh ? '忙碌中' : 'Active', tone: 'success' }
-                : { label: isZh ? '数字专员' : 'Specialist', tone: 'accent' },
+                : cand.specialist.accessScope === 'exclusive'
+                    ? { label: isZh ? '专属专员' : 'Exclusive', tone: 'neutral' }
+                    : { label: isZh ? '公共专员' : 'Public', tone: 'accent' },
         }),
         onSelect: () => {
             recordCollaborationMentionSelection(sessionId, cand);

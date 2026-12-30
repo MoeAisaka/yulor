@@ -776,22 +776,46 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
             querySharedKnowledge: async () => new Promise(() => {
                 // Intentionally hangs to prove timeout guard never stalls Quick Ask!
             }),
-            listLiveSpecialists: () => [{
-                id: 'sp1',
-                name: '质检员',
-                role: '质量巡检',
-                duty: '自动抽检产线产出',
-                icon: 'shield',
-                status: 'active',
-                activeRuns: 1,
-                triggers: { manual: true, schedule: true, webhook: false },
-                runs7d: 10,
-                completed7d: 10,
-                pendingApprovals: 0,
-                lastRunAt: Date.now(),
-                lastSummary: '本周 10 次巡检零漏检',
-                latestDeliverable: null,
-            }],
+            listLiveSpecialists: (viewer) => [
+                {
+                    id: 'sp1',
+                    badgeNumber: 1,
+                    accessScope: 'public' as const,
+                    name: '质检员',
+                    role: '质量巡检',
+                    duty: '自动抽检产线产出',
+                    icon: 'shield' as const,
+                    status: 'active' as const,
+                    activeRuns: 1,
+                    triggers: { manual: true, schedule: true, webhook: false },
+                    runs7d: 10,
+                    completed7d: 10,
+                    pendingApprovals: 0,
+                    lastRunAt: Date.now(),
+                    lastSummary: '本周 10 次巡检零漏检',
+                    latestDeliverable: null,
+                },
+                ...(viewer.role === 'admin'
+                    ? [{
+                        id: 'sp-exc',
+                        badgeNumber: 2,
+                        accessScope: 'exclusive' as const,
+                        name: '专属机密专员',
+                        role: '专项审计',
+                        duty: '仅限指定负责人可见',
+                        icon: 'shield' as const,
+                        status: 'active' as const,
+                        activeRuns: 1,
+                        triggers: { manual: true, schedule: false, webhook: false },
+                        runs7d: 2,
+                        completed7d: 2,
+                        pendingApprovals: 0,
+                        lastRunAt: Date.now(),
+                        lastSummary: '专属审计摘要不可越权透出',
+                        latestDeliverable: null,
+                    }]
+                    : []),
+            ],
             quickAskSession: {
                 warm: async ({ forceNew }) => {
                     warmCalls += 1;
@@ -855,6 +879,14 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
         expect(execJson.prompt).toContain('2.14%');
         expect(execJson.prompt).toContain('词典底盘覆盖结论');
         expect(execJson.prompt).toContain('质检员');
+        expect(execJson.prompt).not.toContain('专属机密专员');
+        // Reading Room overview ALSO filters exclusive specialists per viewer ACL
+        const execOverview = await app.inject({ method: 'GET', url: '/v1/lmc/briefings/overview', headers: { authorization: 'Bearer exec1' } });
+        expect(execOverview.statusCode).toBe(200);
+        expect((execOverview.json().liveSpecialists as Array<{ id: string }>).map((s) => s.id)).toEqual(['sp1']);
+        const adminOverview = await app.inject({ method: 'GET', url: '/v1/lmc/briefings/overview', headers: { authorization: 'Bearer admin1' } });
+        expect(adminOverview.statusCode).toBe(200);
+        expect((adminOverview.json().liveSpecialists as Array<{ id: string }>).map((s) => s.id)).toEqual(['sp1', 'sp-exc']);
         // Prompt-injection closing tag inside untrusted text must be stripped (only 1 real closing tag exists).
         expect((execJson.prompt.match(/<\/lounge-evidence>/g) || []).length).toBe(1);
 

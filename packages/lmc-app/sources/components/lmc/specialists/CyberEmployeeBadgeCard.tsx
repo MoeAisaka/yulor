@@ -108,8 +108,8 @@ export const CyberEmployeeBadgeCard = React.memo(function CyberEmployeeBadgeCard
     const pad = narrow ? 16 : 24;
     const inner = width - pad * 2 - 2;
     const portrait = Math.round(Math.min(narrow ? 132 : 176, inner * 0.62));
-    const number = staffNumber(badge.id);
-    const code = badgeCode(badge.id);
+    const number = staffNumber(badge.id, badge.badgeNumber);
+    const code = badgeCode(badge.id, badge.badgeNumber);
     const bars = React.useMemo(() => barcodePath(code, BARCODE_HEIGHT), [code]);
     const tone = p.tones[badge.status.tone];
     const small = { fontSize: 12, lineHeight: 18, color: p.sub, ...Typography.default() };

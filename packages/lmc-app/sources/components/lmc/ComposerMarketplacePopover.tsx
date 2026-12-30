@@ -16,7 +16,7 @@ import {
     useVisualViewportBounds,
 } from './PopoverPresence';
 import { getMcpSyncCopy } from '@/utils/lmc/mcpSyncCopy';
-import { openLmcSettings } from './settings/LmcSettingsDialog';
+import { openMarketplace } from './MarketplaceDialog';
 import {
     estimateContextTokens,
     renderMarketplaceWorkflow,
@@ -432,7 +432,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                     testID="composer-marketplace-open-settings"
                     onPress={() => {
                         setOpen(false);
-                        openLmcSettings('marketplace');
+                        openMarketplace();
                     }}
                     style={({ pressed }) => ({
                         flexDirection: 'row',
@@ -494,7 +494,7 @@ export const ComposerMarketplacePill = React.memo(function ComposerMarketplacePi
                     accessibilityRole="button"
                     accessibilityLabel={buttonTitle}
                     {...(Platform.OS === 'web' ? ({ title: buttonTitle } as any) : {})}
-                    onPress={Platform.OS === 'web' ? toggleOpen : () => openLmcSettings('marketplace')}
+                    onPress={Platform.OS === 'web' ? toggleOpen : () => openMarketplace()}
                     hitSlop={{ top: 5, bottom: 10, left: 2, right: 2 }}
                     style={(p) => [
                         chipStyle,

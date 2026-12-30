@@ -180,11 +180,30 @@ function specialistMember(specialist: DigitalSpecialist): CrewMember {
     };
 }
 
-/** Attention, working, standby, done; then those with a tag; then the most recent. The key settles a tie. */
+/** Specialists stay grouped ahead of missions/routines within the same status+tag tier so sequential badge sorting is strictly transitive across mixed sources. */
+const SOURCE_TIER: Record<CrewSource, number> = { specialist: 0, mission: 1, routine: 1 };
+
+function specialistBadgeSortKey(specialist: DigitalSpecialist): number {
+    return typeof specialist.badgeNumber === 'number' && Number.isSafeInteger(specialist.badgeNumber) && specialist.badgeNumber > 0
+        ? specialist.badgeNumber
+        : Number.MAX_SAFE_INTEGER;
+}
+
+/** Attention, working, standby, done; then tagged; then specialists by sequential badgeNumber ahead of other sources by recency. Strictly transitive. */
 function compareCrew(a: CrewMember, b: CrewMember): number {
-    return STATUS_RANK[a.status] - STATUS_RANK[b.status]
-        || Number(b.tagged) - Number(a.tagged)
-        || b.updatedAt - a.updatedAt
+    const statusDiff = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+    if (statusDiff !== 0) return statusDiff;
+    const tagDiff = Number(b.tagged) - Number(a.tagged);
+    if (tagDiff !== 0) return tagDiff;
+    const sourceTierDiff = SOURCE_TIER[a.source] - SOURCE_TIER[b.source];
+    if (sourceTierDiff !== 0) return sourceTierDiff;
+    if (a.source === 'specialist' && b.source === 'specialist') {
+        const badgeDiff = specialistBadgeSortKey(a.specialist) - specialistBadgeSortKey(b.specialist);
+        if (badgeDiff !== 0) return badgeDiff;
+        const createdDiff = (a.specialist.createdAt ?? 0) - (b.specialist.createdAt ?? 0);
+        if (createdDiff !== 0) return createdDiff;
+    }
+    return b.updatedAt - a.updatedAt
         || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 

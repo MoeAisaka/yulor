@@ -27,6 +27,7 @@ import { lmcColors } from './lmcColors';
 import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { YulorIcon } from './YulorIcon';
 import { openHostNetworkEnvDialog } from './HostNetworkEnvDialog';
+import { openMarketplace } from './MarketplaceDialog';
 import { openLmcSettings } from './settings/LmcSettingsDialog';
 import { usePaneFill, usePaneInset } from './settings/flatSettings';
 import { uiStableGutter, uiSettingsCardRadius } from '@/components/ui/tokens';
@@ -666,7 +667,7 @@ export const OnboardingWorkbench = React.memo(function OnboardingWorkbench({
                         <Pressable
                             testID="onboarding-open-marketplace"
                             interaction="control"
-                            onPress={() => openLmcSettings('marketplace')}
+                            onPress={() => openMarketplace()}
                             style={({ pressed }) => ({
                                 flexDirection: 'row',
                                 alignItems: 'center',

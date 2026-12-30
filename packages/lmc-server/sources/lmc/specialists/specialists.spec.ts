@@ -938,4 +938,212 @@ describe('Digital Specialists (v2.10.160)', () => {
         const onDisk = JSON.parse(readFileSync(join(tempDir, 'lmc-specialists.json'), 'utf8'));
         expect(Object.keys(onDisk.externalRunKeys ?? {}).some((k) => k.startsWith(`${specId}:`))).toBe(false);
     });
+
+    it('assigns persistent sequential badge numbers without recycling deleted slots and backfills legacy records in creation order', async () => {
+        const s1 = await createSampleSpecialist({ name: '专员一号', slug: 'seq-one', audience: { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] } });
+        const s2 = await createSampleSpecialist({ name: '专员二号', slug: 'seq-two', audience: { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] } });
+        const s3 = await createSampleSpecialist({ name: '专员三号', slug: 'seq-three', audience: { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] } });
+        expect(s1.statusCode).toBe(201);
+        expect(s2.statusCode).toBe(201);
+        expect(s3.statusCode).toBe(201);
+        expect([s1.json().specialist.badgeNumber, s2.json().specialist.badgeNumber, s3.json().specialist.badgeNumber]).toEqual([1, 2, 3]);
+
+        // Deleting #2 must NOT shift #3 or recycle #2 on the next creation
+        const del = await app.inject({
+            method: 'DELETE',
+            url: `/v1/lmc/specialists/admin/${s2.json().specialist.id}`,
+            headers: { authorization: 'Bearer admin-web' },
+        });
+        expect(del.statusCode).toBe(200);
+
+        const s4 = await createSampleSpecialist({ name: '专员四号', slug: 'seq-four', audience: { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] } });
+        expect(s4.statusCode).toBe(201);
+        expect(s4.json().specialist.badgeNumber).toBe(4);
+
+        // Roster returns specialists sorted sequentially by badgeNumber asc
+        const roster = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/specialists',
+            headers: { authorization: 'Bearer admin-web' },
+        });
+        expect(roster.statusCode).toBe(200);
+        expect(roster.json().specialists.map((s: any) => s.badgeNumber)).toEqual([1, 3, 4]);
+
+        // Legacy file without badgeNumber / nextBadgeNumber backfills deterministically in (createdAt asc, index asc) order
+        const filePath = join(tempDir, 'lmc-specialists.json');
+        const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+        delete raw.nextBadgeNumber;
+        raw.specialists = raw.specialists.map((s: any, i: number) => {
+            const copy = { ...s, createdAt: 1_000_000 + (i === 0 ? 300 : i === 1 ? 100 : 200) };
+            delete copy.badgeNumber;
+            return copy;
+        });
+        writeFileSync(filePath, JSON.stringify(raw, null, 2));
+        specialistStore.resetCacheForTests();
+
+        const backfilled = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/specialists',
+            headers: { authorization: 'Bearer admin-web' },
+        });
+        expect(backfilled.statusCode).toBe(200);
+        const list = backfilled.json().specialists as Array<{ id: string; badgeNumber: number; name: string }>;
+        expect(list.map((s) => s.badgeNumber)).toEqual([1, 2, 3]);
+        // Earliest createdAt (i=1 -> s3) gets #1, then i=2 (s4) gets #2, then i=0 (s1) gets #3
+        expect(list.map((s) => s.id)).toEqual([
+            s3.json().specialist.id,
+            s4.json().specialist.id,
+            s1.json().specialist.id,
+        ]);
+
+        // Mixed new + legacy backfill MUST honor persisted nextBadgeNumber and never recycle deleted slots
+        const mixed = JSON.parse(readFileSync(filePath, 'utf8'));
+        mixed.nextBadgeNumber = 6;
+        mixed.specialists = [
+            { ...mixed.specialists[0], badgeNumber: 1 },
+            { ...mixed.specialists[1], badgeNumber: 3 },
+            (() => {
+                const legacy = { ...mixed.specialists[2] };
+                delete legacy.badgeNumber;
+                return legacy;
+            })(),
+        ];
+        writeFileSync(filePath, JSON.stringify(mixed, null, 2));
+        specialistStore.resetCacheForTests();
+        const mixedRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/specialists',
+            headers: { authorization: 'Bearer admin-web' },
+        });
+        expect(mixedRes.statusCode).toBe(200);
+        expect(mixedRes.json().specialists.map((s: any) => s.badgeNumber)).toEqual([1, 3, 6]);
+
+        // Saturated nextBadgeNumber above MAX_BADGE_NUMBER rejects creation instead of wrapping back to 1
+        const saturated = JSON.parse(readFileSync(filePath, 'utf8'));
+        saturated.nextBadgeNumber = 1_000_000;
+        saturated.specialists = [{ ...saturated.specialists[0], badgeNumber: 999_999 }];
+        writeFileSync(filePath, JSON.stringify(saturated, null, 2));
+        specialistStore.resetCacheForTests();
+        const overflowCreate = await createSampleSpecialist({ name: '超限专员', slug: 'seq-overflow' });
+        expect(overflowCreate.statusCode).toBe(409);
+        expect(overflowCreate.json().code).toBe('specialist_badge_limit_reached');
+
+        // Saturated nextBadgeNumber + unnumbered legacy entry MUST fail closed (503), never recycling #1
+        const saturatedLegacy = JSON.parse(readFileSync(filePath, 'utf8'));
+        saturatedLegacy.nextBadgeNumber = 1_000_000;
+        const legacyUnnumbered = { ...mixed.specialists[1] };
+        delete legacyUnnumbered.badgeNumber;
+        saturatedLegacy.specialists = [{ ...mixed.specialists[0], badgeNumber: 3 }, legacyUnnumbered];
+        writeFileSync(filePath, JSON.stringify(saturatedLegacy, null, 2));
+        specialistStore.resetCacheForTests();
+        const failClosedRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/specialists',
+            headers: { authorization: 'Bearer admin-web' },
+        });
+        expect(failClosedRes.statusCode).toBe(503);
+        expect(failClosedRes.json().code).toBe('specialists_store_unavailable');
+    });
+
+    it('enforces public vs exclusive accessScope, owner/approver-only exclusive specialists, and rejects contradictory payloads', async () => {
+        // Contradictory accessScope + audience rejected with 400
+        const badExclusive = await createSampleSpecialist({
+            name: '冲突专员A',
+            accessScope: 'exclusive',
+            audience: { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] },
+        });
+        expect(badExclusive.statusCode).toBe(400);
+
+        const badPublic = await createSampleSpecialist({
+            name: '冲突专员B',
+            accessScope: 'public',
+            audience: { mode: 'targeted', deptIds: ['dept-eng'], accountIds: [], excludeAccountIds: [] },
+        });
+        expect(badPublic.statusCode).toBe(400);
+
+        // Owner/approver-only exclusive specialist (empty deptIds & accountIds)
+        const created = await createSampleSpecialist({
+            name: '专属核查官',
+            accessScope: 'exclusive',
+            audience: { mode: 'targeted', deptIds: [], accountIds: [], excludeAccountIds: [] },
+        });
+        expect(created.statusCode).toBe(201);
+        const spec = created.json().specialist;
+        expect(spec.accessScope).toBe('exclusive');
+        expect(spec.audience.mode).toBe('targeted');
+
+        // Unrelated member (eng-web / ops-web) cannot see or dispatch the exclusive specialist
+        const engList = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/specialists',
+            headers: { authorization: 'Bearer eng-web' },
+        });
+        expect(engList.statusCode).toBe(200);
+        expect(engList.json().specialists.some((s: any) => s.id === spec.id)).toBe(false);
+
+        const engDispatch = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/${spec.id}/dispatch`,
+            headers: { authorization: 'Bearer eng-web' },
+            payload: { title: '越权测试', prompt: '尝试调用专属专员' },
+        });
+        expect(engDispatch.statusCode).toBe(404);
+
+        // Owner & approver CAN see it; live reading room projection carries badgeNumber + accessScope
+        const ownerList = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/specialists',
+            headers: { authorization: 'Bearer owner-web' },
+        });
+        expect(ownerList.statusCode).toBe(200);
+        expect(ownerList.json().specialists).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ id: spec.id, accessScope: 'exclusive', badgeNumber: spec.badgeNumber }),
+            ]),
+        );
+
+        const live = specialistStore.listLiveReadingRoomSpecialists(nowMs);
+        expect(live.find((s) => s.id === spec.id)).toMatchObject({
+            badgeNumber: spec.badgeNumber,
+            accessScope: 'exclusive',
+        });
+        // Unauthorized executive viewer MUST NOT see the exclusive specialist in Reading Room / Intel projections
+        const liveUnauthorizedExec = specialistStore.listLiveReadingRoomSpecialists(nowMs, {
+            accountId: 'acct_exec_other',
+            role: 'executive',
+            audienceCtx: { deptIds: ['dept-ops'] },
+        });
+        expect(liveUnauthorizedExec.some((s) => s.id === spec.id)).toBe(false);
+        // Owner, approver, and full admin DO see it in Reading Room projections
+        const liveOwner = specialistStore.listLiveReadingRoomSpecialists(nowMs, {
+            accountId: 'acct_owner',
+            role: 'executive',
+            audienceCtx: { deptIds: [] },
+        });
+        expect(liveOwner.some((s) => s.id === spec.id)).toBe(true);
+        const liveAdmin = specialistStore.listLiveReadingRoomSpecialists(nowMs, {
+            accountId: 'acct_admin',
+            role: 'admin',
+            audienceCtx: null,
+        });
+        expect(liveAdmin.some((s) => s.id === spec.id)).toBe(true);
+
+        // Admin switching accessScope -> 'public' via PATCH opens visibility to all members
+        const flipped = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/specialists/admin/${spec.id}`,
+            headers: { authorization: 'Bearer admin-web' },
+            payload: { accessScope: 'public' },
+        });
+        expect(flipped.statusCode).toBe(200);
+        expect(flipped.json().specialist.accessScope).toBe('public');
+        expect(flipped.json().specialist.audience.mode).toBe('all');
+
+        const engListAfter = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/specialists',
+            headers: { authorization: 'Bearer eng-web' },
+        });
+        expect(engListAfter.json().specialists.some((s: any) => s.id === spec.id && s.accessScope === 'public')).toBe(true);
+    });
 });

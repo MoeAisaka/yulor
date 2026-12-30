@@ -44,6 +44,14 @@ export type SpecialistTriggerKind = (typeof SPECIALIST_TRIGGER_KINDS)[number];
 export const SPECIALIST_DELIVERABLE_KINDS = ['resource_hub', 'file', 'link'] as const;
 export type SpecialistDeliverableKind = (typeof SPECIALIST_DELIVERABLE_KINDS)[number];
 
+/** Public specialists are open to all active members; exclusive specialists restrict visibility & dispatch to authorized owners, approvers, departments, or members. */
+export const SPECIALIST_ACCESS_SCOPES = ['public', 'exclusive'] as const;
+export type SpecialistAccessScope = (typeof SPECIALIST_ACCESS_SCOPES)[number];
+
+export function deriveSpecialistAccessScope(audience: Pick<MarketplaceAudience, 'mode'> | null | undefined): SpecialistAccessScope {
+    return audience?.mode === 'targeted' ? 'exclusive' : 'public';
+}
+
 export const SPECIALIST_ID_RE = /^sp_[a-z0-9]{8,24}$/;
 export const SPECIALIST_RUN_ID_RE = /^sr_[a-z0-9]{10,32}$/;
 export const SPECIALIST_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
@@ -147,6 +155,8 @@ export interface SpecialistDeliveryConfig {
 
 export interface DigitalSpecialist {
     id: string;
+    /** Persistent sequential employee badge number (1 -> NO.0001, 2 -> NO.0002, ...). */
+    badgeNumber: number;
     slug: string;
     name: string;
     role: string;
@@ -256,6 +266,8 @@ export interface ClientSpecialistWebhook {
 
 export interface ClientDigitalSpecialist {
     id: string;
+    badgeNumber: number;
+    accessScope: SpecialistAccessScope;
     slug: string;
     name: string;
     role: string;
@@ -332,6 +344,8 @@ export interface ClientSpecialistRun {
 
 export interface LiveReadingRoomSpecialist {
     id: string;
+    badgeNumber: number;
+    accessScope: SpecialistAccessScope;
     name: string;
     role: string;
     duty: string;
@@ -390,6 +404,7 @@ export const SpecialistCreateInputSchema = z.object({
     enabled: z.boolean().default(true),
     ownerAccountId: z.string().trim().regex(SAFE_ACCOUNT_ID_RE).optional(),
     approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).default([]),
+    accessScope: z.enum(SPECIALIST_ACCESS_SCOPES).optional(),
     audience: MarketplaceAudienceSchema.optional(),
     execution: SpecialistExecutionInputSchema,
     triggers: z.object({
@@ -402,6 +417,21 @@ export const SpecialistCreateInputSchema = z.object({
         showInReadingRoom: z.boolean().default(true),
         notifyOwnerOnComplete: z.boolean().default(false),
     }).default({ showInReadingRoom: true, notifyOwnerOnComplete: false }),
+}).superRefine((val, ctx) => {
+    if (val.accessScope === 'public' && val.audience?.mode === 'targeted') {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['audience', 'mode'],
+            message: '公共员工不能设置为定向授权范围',
+        });
+    }
+    if (val.accessScope === 'exclusive' && val.audience?.mode === 'all') {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['audience', 'mode'],
+            message: '专属员工不能设置为全员可见范围',
+        });
+    }
 });
 
 export const SpecialistUpdateInputSchema = z.object({
@@ -414,6 +444,7 @@ export const SpecialistUpdateInputSchema = z.object({
     enabled: z.boolean().optional(),
     ownerAccountId: z.string().trim().regex(SAFE_ACCOUNT_ID_RE).optional(),
     approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).optional(),
+    accessScope: z.enum(SPECIALIST_ACCESS_SCOPES).optional(),
     audience: MarketplaceAudienceSchema.optional(),
     execution: SpecialistExecutionInputSchema.partial().optional(),
     triggers: z.object({
@@ -427,6 +458,21 @@ export const SpecialistUpdateInputSchema = z.object({
         notifyOwnerOnComplete: z.boolean().optional(),
     }).optional(),
     rotateWebhookSecret: z.boolean().optional(),
+}).superRefine((val, ctx) => {
+    if (val.accessScope === 'public' && val.audience?.mode === 'targeted') {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['audience', 'mode'],
+            message: '公共员工不能设置为定向授权范围',
+        });
+    }
+    if (val.accessScope === 'exclusive' && val.audience?.mode === 'all') {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['audience', 'mode'],
+            message: '专属员工不能设置为全员可见范围',
+        });
+    }
 });
 
 export const SpecialistDispatchInputSchema = z.object({

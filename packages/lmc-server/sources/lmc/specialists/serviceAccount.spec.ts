@@ -177,6 +177,7 @@ describe('specialist non-human service account boundaries', () => {
     it('injects explicit no-shell read-only sandbox guidance into read-only specialist dispatch prompts only', () => {
         const makeSpec = (permissionMode: 'read-only' | 'default') => ({
             id: 'sp_xiaorui0002',
+            badgeNumber: 2,
             slug: 'xiaorui',
             name: '数分小瑞',
             role: '数据播报',

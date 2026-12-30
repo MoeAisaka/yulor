@@ -56,8 +56,9 @@ vi.mock('./elevation', () => ({
     lmcSurfaceBorder: () => ({}),
 }));
 
-vi.mock('./settings/LmcSettingsDialog', () => ({
-    openLmcSettings: vi.fn(),
+const openMarketplaceMock = vi.hoisted(() => vi.fn());
+vi.mock('./MarketplaceDialog', () => ({
+    openMarketplace: openMarketplaceMock,
 }));
 
 vi.mock('./PersonalPcWorkspaceSkillsSection', () => ({ PersonalPcWorkspaceSkillsSection: () => null }));

@@ -65,8 +65,12 @@ describe('the number and the barcode', () => {
             expect(badgeLook(id, 5)).toBeLessThan(5);
         }
         expect(new Set(Array.from({ length: 50 }, (_, index) => staffNumber(`sp_${index}`))).size).toBeGreaterThan(45);
+        expect(staffNumber('ada', 1)).toBe('0001');
+        expect(staffNumber('bob', 12)).toBe('0012');
+        expect(staffNumber('carol', 10000)).toBe('10000');
+        expect(badgeCode('ada', 3)).toBe('YULOR-AI-0003');
         expect(barcodePath(badgeCode('ada'), 34)).toEqual(barcodePath(badgeCode('ada'), 34));
-        expect(barcodePath(badgeCode('ada'), 34).d).not.toBe(barcodePath(badgeCode('bob'), 34).d);
+        expect(barcodePath(badgeCode('ada', 1), 34).d).not.toBe(barcodePath(badgeCode('ada', 2), 34).d);
     });
 
     it('make a whole Code 39: five bars a character with its start and stop, each with three wide elements', () => {
@@ -89,6 +93,14 @@ describe('the badge', () => {
             expect($('cyber-badge-barcode')!.querySelector('b')!.dataset.d).toBe(barcodePath(badgeCode('ada'), 34).d);
             act(() => root.render(null));
         }
+    });
+
+    it('prints sequential badge numbers and access tier when provided', async () => {
+        await show(React.createElement(CyberEmployeeBadgeCard, { badge: badgeOfStaff({ ...member, badgeNumber: 7, accessScope: 'exclusive' }, 'On duty'), width: 360, testID: 'badge' }));
+        const text = $('badge')!.textContent!;
+        expect(text).toContain('NO.0007');
+        expect(text).toContain('ID: YULOR-AI-0007 · ACTIVE 24/7');
+        expect(text).toContain('scopeExclusive');
     });
 
     it('shows the picture when there is one, and draws a portrait when there is none', async () => {
@@ -123,9 +135,29 @@ describe('the roster', () => {
         await press('specialist-badge-sp_a');
         const { badge, action } = state.show.mock.lastCall![0].props;
         expect(badge).toMatchObject({ id: 'sp_a', name: 'Checker', role: 'QA', avatarUrl: 'https://example.com/checker.png', status: { tone: 'scheduled', label: 'standby' } });
-        expect(badge.facts.map((fact: any) => fact.value)).toEqual(['Checks', 'triggerManual', 'Sam', 'weekStats:4,3']);
+        expect(badge.facts.map((fact: any) => fact.value)).toEqual(['scopePublic', 'Checks', 'triggerManual', 'Sam', 'weekStats:4,3']);
         action.onPress();
         expect(state.dispatch).toHaveBeenCalledWith(state.specialists[0], expect.any(Function));
+    });
+
+    it('filters roster cards between public and exclusive specialists and prints sequential NO.xxxx IDs', async () => {
+        state.specialists = [
+            specialist({ id: 'sp_pub', badgeNumber: 1, name: 'PubBot', accessScope: 'public', audience: { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] } }),
+            specialist({ id: 'sp_exc', badgeNumber: 2, name: 'ExcBot', accessScope: 'exclusive', audience: { mode: 'targeted', deptIds: [], accountIds: [], excludeAccountIds: [] } }),
+        ];
+        await show(React.createElement(SpecialistsHubPane as any, { onOpenSession: vi.fn() }));
+        expect($('specialist-card-sp_pub')?.textContent).toContain('NO.0001');
+        expect($('specialist-card-sp_exc')?.textContent).toContain('NO.0002');
+        expect($('specialist-card-sp_pub')?.textContent).toContain('scopePublic');
+        expect($('specialist-card-sp_exc')?.textContent).toContain('scopeExclusive');
+
+        await press('specialists-scope-filter-exclusive');
+        expect($('specialist-card-sp_pub')).toBeNull();
+        expect($('specialist-card-sp_exc')).not.toBeNull();
+
+        await press('specialists-scope-filter-public');
+        expect($('specialist-card-sp_pub')).not.toBeNull();
+        expect($('specialist-card-sp_exc')).toBeNull();
     });
 
     it('leaves the order out for someone who may not place one', async () => {

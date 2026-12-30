@@ -29,9 +29,11 @@ import {
     SPECIALIST_RUN_ID_RE,
     SPECIALIST_SLUG_RE,
     SAFE_ACCOUNT_ID_RE,
+    deriveSpecialistAccessScope,
     isSafeDeliverableUrl,
     type DigitalSpecialist,
     type LiveReadingRoomSpecialist,
+    type SpecialistAccessScope,
     type SpecialistAgent,
     type SpecialistApprovalRecord,
     type SpecialistCreateInputSchema,
@@ -62,6 +64,8 @@ const VALID_PERMISSIONS = new Set<string>(SPECIALIST_PERMISSION_MODES);
 interface StoredSpecialistsFile {
     version: 1;
     updatedAt: number;
+    /** Monotonic counter for assigning sequential specialist badge numbers (1 -> NO.0001, ...). */
+    nextBadgeNumber?: number;
     specialists: DigitalSpecialist[];
     runs: SpecialistRun[];
     /** Dedicated idempotency registry for external runs (`${specialistId}:${externalKey}` -> runId) surviving run list rotation. */
@@ -69,6 +73,88 @@ interface StoredSpecialistsFile {
 }
 
 const MAX_EXTERNAL_RUN_KEYS = 2000;
+const MAX_BADGE_NUMBER = 999_999;
+
+function normalizeBadgeNumber(raw: unknown): number | null {
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw)) return null;
+    return raw >= 1 && raw <= MAX_BADGE_NUMBER ? raw : null;
+}
+
+function normalizeNextBadgeNumber(raw: unknown): number | null {
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw)) return null;
+    return raw >= 1 && raw <= MAX_BADGE_NUMBER + 1 ? raw : null;
+}
+
+/**
+ * Ensures every specialist has a unique positive sequential `badgeNumber`, preserving
+ * already-stored numbers and backfilling legacy records deterministically in
+ * `(createdAt asc, originalIndex asc)` order without recycling numbers below
+ * `storedNextBadgeNumber`. Returns the next monotonic badge number (up to `MAX_BADGE_NUMBER + 1`).
+ */
+function assignSequentialBadgeNumbers(
+    specialists: DigitalSpecialist[],
+    storedNextBadgeNumber?: unknown,
+): number {
+    const used = new Set<number>();
+    let maxAssigned = 0;
+    const missing: Array<{ spec: DigitalSpecialist; originalIndex: number }> = [];
+
+    specialists.forEach((spec, originalIndex) => {
+        const num = normalizeBadgeNumber(spec.badgeNumber);
+        if (num !== null && !used.has(num)) {
+            spec.badgeNumber = num;
+            used.add(num);
+            if (num > maxAssigned) maxAssigned = num;
+        } else {
+            spec.badgeNumber = 0;
+            missing.push({ spec, originalIndex });
+        }
+    });
+
+    const storedNext = normalizeNextBadgeNumber(storedNextBadgeNumber) ?? 1;
+    let nextCandidate = Math.max(storedNext, maxAssigned + 1);
+
+    if (missing.length > 0) {
+        missing.sort((a, b) => a.spec.createdAt - b.spec.createdAt || a.originalIndex - b.originalIndex);
+        for (const item of missing) {
+            while (used.has(nextCandidate)) nextCandidate += 1;
+            if (nextCandidate > MAX_BADGE_NUMBER) {
+                throw new Error('Specialist badge number space exhausted');
+            }
+            item.spec.badgeNumber = nextCandidate;
+            used.add(nextCandidate);
+            if (nextCandidate > maxAssigned) maxAssigned = nextCandidate;
+            nextCandidate += 1;
+        }
+    }
+
+    return Math.min(MAX_BADGE_NUMBER + 1, Math.max(storedNext, nextCandidate, maxAssigned + 1));
+}
+
+function resolveSpecialistAudience(
+    accessScope: SpecialistAccessScope | undefined,
+    audience: DigitalSpecialist['audience'] | undefined,
+    fallback: DigitalSpecialist['audience'],
+) {
+    const base = audience !== undefined ? normalizeMarketplaceAudience(audience) : normalizeMarketplaceAudience(fallback);
+    if (accessScope === 'public') {
+        return normalizeMarketplaceAudience({
+            mode: 'all',
+            deptIds: [],
+            accountIds: [],
+            excludeAccountIds: base.excludeAccountIds,
+        });
+    }
+    if (accessScope === 'exclusive') {
+        return normalizeMarketplaceAudience({
+            mode: 'targeted',
+            deptIds: base.deptIds,
+            accountIds: base.accountIds,
+            excludeAccountIds: base.excludeAccountIds,
+        });
+    }
+    return base;
+}
 
 function storeFilePath(): string {
     if (process.env.LMC_SPECIALISTS_PATH) return process.env.LMC_SPECIALISTS_PATH;
@@ -80,6 +166,7 @@ function emptyFile(): StoredSpecialistsFile {
     return {
         version: 1,
         updatedAt: 0,
+        nextBadgeNumber: 1,
         specialists: [],
         runs: [],
         externalRunKeys: {},
@@ -284,8 +371,10 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
         ? obj.delivery
         : {}) as Record<string, unknown>;
 
+    const badgeNumber = normalizeBadgeNumber(obj.badgeNumber) ?? 0;
     return {
         id: obj.id,
+        badgeNumber,
         slug,
         name,
         role,
@@ -464,9 +553,11 @@ function readFileState(strict: boolean): StoredSpecialistsFile {
                 }
             }
         }
+        const nextBadgeNumber = assignSequentialBadgeNumbers(specialists, parsed.nextBadgeNumber);
         const data: StoredSpecialistsFile = {
             version: 1,
             updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
+            nextBadgeNumber,
             specialists,
             runs,
             ...(Object.keys(externalRunKeys).length > 0 ? { externalRunKeys } : {}),
@@ -503,6 +594,7 @@ function cloneFileState(src: StoredSpecialistsFile): StoredSpecialistsFile {
     return {
         version: 1,
         updatedAt: src.updatedAt,
+        nextBadgeNumber: src.nextBadgeNumber,
         specialists: src.specialists.map(cloneSpecialist),
         runs: src.runs.map(cloneRun),
         ...(src.externalRunKeys && Object.keys(src.externalRunKeys).length > 0
@@ -723,8 +815,14 @@ export const specialistStore = {
         }
 
         const ownerAccountId = input.ownerAccountId || actorId;
+        const maxExistingBadge = state.specialists.reduce((max, s) => Math.max(max, normalizeBadgeNumber(s.badgeNumber) ?? 0), 0);
+        const badgeNumber = Math.max(normalizeNextBadgeNumber(state.nextBadgeNumber) ?? 1, maxExistingBadge + 1);
+        if (badgeNumber > MAX_BADGE_NUMBER) {
+            throw new AccessError(409, 'specialist_badge_limit_reached', '数字专员工牌号已达上限，无法继续分配');
+        }
         const created: DigitalSpecialist = {
             id,
+            badgeNumber,
             slug,
             name: scrubSpecialistText(input.name, 48, false),
             role: scrubSpecialistText(input.role, 48, false),
@@ -736,7 +834,7 @@ export const specialistStore = {
             ownerAccountId,
             approverAccountIds: dedupIds(input.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST)
                 .filter((aid) => aid !== ownerAccountId),
-            audience: input.audience ? normalizeMarketplaceAudience(input.audience) : { ...DEFAULT_MARKETPLACE_AUDIENCE },
+            audience: resolveSpecialistAudience(input.accessScope, input.audience, { ...DEFAULT_MARKETPLACE_AUDIENCE }),
             execution: {
                 machineId: input.execution.machineId.trim(),
                 directory: input.execution.directory.trim(),
@@ -769,7 +867,8 @@ export const specialistStore = {
             createdBy: actorId,
         };
 
-        state.specialists.unshift(created);
+        state.specialists.push(created);
+        state.nextBadgeNumber = badgeNumber + 1;
         state.updatedAt = nowMs;
         writeFileState(state);
         return { specialist: cloneSpecialist(created), ...(webhookSecret ? { webhookSecret } : {}) };
@@ -879,7 +978,7 @@ export const specialistStore = {
             ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
             ownerAccountId: nextOwner,
             approverAccountIds: nextApprovers,
-            audience: patch.audience !== undefined ? normalizeMarketplaceAudience(patch.audience) : cur.audience,
+            audience: resolveSpecialistAudience(patch.accessScope, patch.audience, cur.audience),
             execution: nextExec,
             triggers: {
                 manualEnabled: patch.triggers?.manualEnabled ?? cur.triggers.manualEnabled,
@@ -1444,14 +1543,21 @@ export const specialistStore = {
         return { run: cloneRun(run), specialist: specialist ? cloneSpecialist(specialist) : null };
     },
 
-    listLiveReadingRoomSpecialists(nowMs = Date.now()): LiveReadingRoomSpecialist[] {
+    listLiveReadingRoomSpecialists(
+        nowMs = Date.now(),
+        viewer?: { accountId: string; role: AccountRole; audienceCtx?: AccountAudienceContext | null },
+    ): LiveReadingRoomSpecialist[] {
         let data: StoredSpecialistsFile;
         try {
             data = readFileState(false);
         } catch {
             return [];
         }
-        const visible = data.specialists.filter((s) => s.enabled && s.delivery.showInReadingRoom);
+        const visible = data.specialists.filter((s) =>
+            s.enabled
+            && s.delivery.showInReadingRoom
+            && (!viewer || isSpecialistVisibleToAccount(s, viewer.accountId, viewer.role, viewer.audienceCtx)),
+        );
         const items: LiveReadingRoomSpecialist[] = visible.map((spec) => {
             const stats = computeSpecialistStats(data.runs, spec.id, nowMs);
             const specRuns = data.runs.filter((r) => r.specialistId === spec.id);
@@ -1467,6 +1573,8 @@ export const specialistStore = {
                         : 'standby';
             return {
                 id: spec.id,
+                badgeNumber: spec.badgeNumber,
+                accessScope: deriveSpecialistAccessScope(spec.audience),
                 name: spec.name,
                 role: spec.role,
                 duty: spec.duty,

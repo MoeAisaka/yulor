@@ -1631,7 +1631,16 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
             return map;
         },
-        listLiveSpecialists: () => specialistStore.listLiveReadingRoomSpecialists(),
+        listLiveSpecialists: async (viewer) => {
+            const audienceCtx = viewer.role === 'admin'
+                ? null
+                : await loadAccountAudienceContext(viewer.accountId).catch(() => null);
+            return specialistStore.listLiveReadingRoomSpecialists(Date.now(), {
+                accountId: viewer.accountId,
+                role: viewer.role,
+                audienceCtx,
+            });
+        },
         getSharedKnowledgeOverview: () => defaultSharedKnowledgeClient.getOverview(),
         querySharedKnowledge: (opts) => defaultSharedKnowledgeClient.query(opts),
         getExecutiveResourceDeck: async (viewer) => {
@@ -3948,7 +3957,15 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 updatedAt: row.updatedAt.getTime(),
             }));
         },
-        listSpecialistsIntel: async () => specialistStore.listLiveReadingRoomSpecialists().map((s) => ({
+        listSpecialistsIntel: async (viewer) => {
+            const audienceCtx = viewer.role === 'admin'
+                ? null
+                : await loadAccountAudienceContext(viewer.accountId).catch(() => null);
+            return specialistStore.listLiveReadingRoomSpecialists(Date.now(), {
+                accountId: viewer.accountId,
+                role: viewer.role,
+                audienceCtx,
+            }).map((s) => ({
             id: s.id,
             name: s.name,
             role: s.role,
@@ -3963,7 +3980,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             latestDeliverable: s.latestDeliverable
                 ? { label: s.latestDeliverable.label, url: s.latestDeliverable.url, kind: s.latestDeliverable.kind }
                 : null,
-        })),
+            }));
+        },
         listExecutiveResources: async (viewer) => {
             if (!isNativeResourceHubEnabled()) return [];
             const lib = nativeResourceHubStore.getLibraryForViewer(viewer, { includeArchived: false });

@@ -7,6 +7,7 @@ import type { LiaisonRequestRecord } from './liaison/store';
 function makeSpecialist(overrides: Partial<DigitalSpecialist> = {}): DigitalSpecialist {
     return {
         id: 'sp_xiaoren0001',
+        badgeNumber: 1,
         slug: 'xiaoren',
         name: '研发小仁',
         role: '缺陷自动值守',

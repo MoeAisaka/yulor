@@ -27,6 +27,7 @@ import {
     SPECIALIST_ID_RE,
     SPECIALIST_RUN_ID_RE,
     SPECIALIST_RUN_STATUSES,
+    deriveSpecialistAccessScope,
     SpecialistCreateInputSchema,
     SpecialistDecisionInputSchema,
     SpecialistDispatchInputSchema,
@@ -662,9 +663,9 @@ export function registerSpecialistRoutes(
                 : await deps.loadAudienceContext?.(actor.id).catch(() => null);
             const snap = specialistStore.readSnapshot();
             const nowMs = now();
-            const visible = snap.specialists.filter((s) =>
-                isSpecialistVisibleToAccount(s, actor.id, actor.role, audienceCtx),
-            );
+            const visible = snap.specialists
+                .filter((s) => isSpecialistVisibleToAccount(s, actor.id, actor.role, audienceCtx))
+                .sort((a, b) => a.badgeNumber - b.badgeNumber || a.createdAt - b.createdAt);
             const ownerIds = [...new Set(visible.map((s) => s.ownerAccountId))];
             const machineIds = [...new Set(visible.map((s) => s.execution.machineId))];
             const [ownerNames, machineNames] = await Promise.all([
@@ -685,6 +686,8 @@ export function registerSpecialistRoutes(
                     .map((r) => toClientRun(r, spec, actor));
                 return {
                     id: spec.id,
+                    badgeNumber: spec.badgeNumber,
+                    accessScope: deriveSpecialistAccessScope(spec.audience),
                     slug: spec.slug,
                     name: spec.name,
                     role: spec.role,
@@ -1091,6 +1094,7 @@ export function registerSpecialistRoutes(
             });
             const clientView: ClientDigitalSpecialist = {
                 ...specialist,
+                accessScope: deriveSpecialistAccessScope(specialist.audience),
                 ownerName: ownerNames[specialist.ownerAccountId] || specialist.ownerAccountId.slice(0, 8),
                 serviceAccountId: specialist.serviceAccountId ?? null,
                 serviceAccountUsername: specialist.serviceAccountId ? specialistServiceUsername(specialist.id) : null,
@@ -1156,6 +1160,7 @@ export function registerSpecialistRoutes(
             });
             const clientView: ClientDigitalSpecialist = {
                 ...specialist,
+                accessScope: deriveSpecialistAccessScope(specialist.audience),
                 ownerName: ownerNames[specialist.ownerAccountId] || specialist.ownerAccountId.slice(0, 8),
                 serviceAccountId: specialist.serviceAccountId ?? null,
                 serviceAccountUsername: specialist.serviceAccountId ? specialistServiceUsername(specialist.id) : null,

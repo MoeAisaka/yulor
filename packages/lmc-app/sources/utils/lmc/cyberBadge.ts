@@ -10,12 +10,18 @@ function hash(text: string): number {
     return value;
 }
 
-/** Four digits, never 0000. Two people may share one: it is a face on a badge, not a key. */
-export function staffNumber(id: string): string {
+/**
+ * Formats a cyber employee's sequential badge number (`1` -> `'0001'`, `12` -> `'0012'`).
+ * Falls back to a deterministic 4-digit FNV-1a hash only when a legacy snapshot has no persisted number.
+ */
+export function staffNumber(id: string, badgeNumber?: number | null): string {
+    if (typeof badgeNumber === 'number' && Number.isSafeInteger(badgeNumber) && badgeNumber > 0) {
+        return String(badgeNumber).padStart(4, '0');
+    }
     return String((hash(id) % 9999) + 1).padStart(4, '0');
 }
 
-export const badgeCode = (id: string) => `YULOR-AI-${staffNumber(id)}`;
+export const badgeCode = (id: string, badgeNumber?: number | null) => `YULOR-AI-${staffNumber(id, badgeNumber)}`;
 
 /** One of `count` looks for the drawn portrait. */
 export const badgeLook = (id: string, count: number) => (hash(`look:${id}`) >>> 8) % count;

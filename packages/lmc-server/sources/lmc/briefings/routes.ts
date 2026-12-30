@@ -83,7 +83,7 @@ export interface BriefingRouteDeps {
     isBriefingsAdmin?: (accountId: string) => boolean;
     listQuickAskMcpHints?: (viewer: { accountId: string; role: AccountRole }) => Promise<Array<{ serverName: string; name: string; waitLabel: string }>>;
     listMemberNames?: () => Promise<Record<string, string>>;
-    listLiveSpecialists?: () => LiveReadingRoomSpecialist[];
+    listLiveSpecialists?: (viewer: { accountId: string; role: AccountRole }) => LiveReadingRoomSpecialist[] | Promise<LiveReadingRoomSpecialist[]>;
     getSharedKnowledgeOverview?: () => Promise<SharedKnowledgeOverview>;
     querySharedKnowledge?: (opts: {
         q?: string;
@@ -434,7 +434,9 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
             }));
             const latestPublished = issues.find((it) => it.status === 'published') ?? issues[0] ?? null;
             const unreadCount = briefingStore.countUnread(actor.id, actor.canManage);
-            const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
+            const liveSpecialists = deps.listLiveSpecialists
+                ? await Promise.resolve(deps.listLiveSpecialists({ accountId: actor.id, role: actor.role })).catch(() => [])
+                : [];
             const isExecutiveViewer = actor.role === 'admin' || actor.role === 'executive' || actor.isExecutiveDefault;
             const rawExecutiveHome = briefingStore.getExecutiveHome();
             const [sharedKnowledge, resourceDeck, quickAskMcpHints, executiveHome] = await Promise.all([
@@ -537,7 +539,9 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                     ? deps.hydrateExecutiveHome(rawExecutiveHome).catch(() => null)
                     : Promise.resolve(null),
             ]);
-            const liveSpecialists = deps.listLiveSpecialists ? deps.listLiveSpecialists() : [];
+            const liveSpecialists = deps.listLiveSpecialists
+                ? await Promise.resolve(deps.listLiveSpecialists({ accountId: actor.id, role: actor.role })).catch(() => [])
+                : [];
             const built = await buildQuickAskContextPack({
                 question: body.question,
                 lang: body.lang,
