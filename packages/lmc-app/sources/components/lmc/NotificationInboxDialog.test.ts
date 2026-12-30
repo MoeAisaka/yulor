@@ -273,6 +273,11 @@ describe('NotificationInboxDialog & NotificationInboxButton', () => {
         expect(byTestId(tree, 'inbox-row-n1')).toHaveLength(1);
         expect(byTestId(tree, 'inbox-row-n2')).toHaveLength(1);
 
+        // Root fills UtilityDialog height without a hardcoded maxHeight cap that leaves a blank bottom band.
+        const rootStyle = byTestId(tree, 'inbox-root')[0].props.style;
+        expect(rootStyle).toMatchObject({ flex: 1, minHeight: 0 });
+        expect(rootStyle.maxHeight).toBeUndefined();
+
         // Ensure delete Pressable is NOT nested inside the open Pressable.
         const openBtn = byTestId(tree, 'inbox-open-n1')[0];
         const nestedPressables = openBtn.findAll((n: any) => n !== openBtn && n.type === 'Pressable');

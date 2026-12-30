@@ -17,6 +17,7 @@ import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplac
 const READ_ONLY_MCP_METHODS: ReadonlySet<string> = new Set([
     'initialize',
     'notifications/initialized',
+    'notifications/roots/list_changed',
     'ping',
     'tools/list',
     'tools/call',
@@ -68,8 +69,6 @@ export interface NmemMemberSpaces {
  */
 const MEMBER_MCP_METHODS: ReadonlySet<string> = new Set([
     ...READ_ONLY_MCP_METHODS,
-    'notifications/cancelled',
-    'notifications/progress',
     'prompts/list',
     'resources/list',
     'resources/templates/list',
@@ -112,7 +111,13 @@ function parseMcpMessage(
     const { method } = message;
     const id = typeof message.id === 'string' || typeof message.id === 'number' ? message.id : null;
     if (!allowedMethods.has(method)) return refuse(id, -32601, 'Method not allowed on this memory route');
-    if (id === null && !method.startsWith('notifications/')) {
+    if (method.startsWith('notifications/')) {
+        if (Object.hasOwn(message, 'id') && message.id !== undefined) {
+            return refuse(id, -32600, 'Notifications must not include a request id');
+        }
+        return { ok: true, method, id: null };
+    }
+    if (id === null) {
         return refuse(null, -32600, 'Request id is required');
     }
     return { ok: true, method, id, ...(isPlainRecord(message.params) ? { params: message.params } : {}) };

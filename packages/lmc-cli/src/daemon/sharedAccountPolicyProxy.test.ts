@@ -18,6 +18,10 @@ import {
     startSharedAccountPolicyRuntime,
     type SharedAccountPolicyRuntime,
 } from './sharedAccountPolicyProxy';
+import {
+    guardNmemMemberRequest,
+    guardNmemReadOnlyRequest,
+} from './nmemReadOnlyFirewall';
 import { GROUP_SAFE_NMEM_READONLY_TOOLS, type MarketplaceRuntimeBundle } from '@/modules/marketplace/marketplaceRuntime';
 
 interface RecordedRequest {
@@ -1783,7 +1787,7 @@ describe('sharedAccountPolicyProxy', () => {
         expect(duplicate.upstream[0].message.params).toEqual({ name: 'memory_search', arguments: { space_id: 'shared-all' } });
 
         // Handshake passes; the server-push stream is closed; ending the session still works.
-        for (const message of [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'ping' }]) {
+        for (const message of [{ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', method: 'notifications/roots/list_changed' }, { jsonrpc: '2.0', id: 2, method: 'ping' }]) {
             expect((await send(message)).upstream.map((item) => item.message)).toEqual([message]);
         }
         expect((await send(undefined, { method: 'GET', body: undefined })).status).toBe(405);
@@ -2157,5 +2161,80 @@ describe('sharedAccountPolicyProxy', () => {
         linkCleanups.push(() => nullSpecAgy.cleanupLinksForTesting?.());
         expect(readFileSync(join(nullSpecAgy.profileHomeDir, '.gemini', 'AGENTS.md'), 'utf8')).toContain('### Personal Memory (Disabled)');
         expect(existsSync(join(nullSpecAgy.profileHomeDir, '.gemini', 'config', 'plugins', 'yulor-pinned-contexts', 'skills'))).toBe(false);
+    });
+
+    it('permits standard MCP client lifecycle notifications including notifications/roots/list_changed on read-only and member nmem routes while keeping strict guards', () => {
+        const rootsChanged = Buffer.from(JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'notifications/roots/list_changed',
+            params: { ignored: 'should-be-stripped' },
+        }), 'utf8');
+        const roRoots = guardNmemReadOnlyRequest(rootsChanged, 'shared-all');
+        expect(roRoots.ok).toBe(true);
+        if (roRoots.ok) {
+            expect(roRoots.spaceId).toBe('shared-all');
+            expect(JSON.parse(roRoots.body.toString('utf8'))).toEqual({
+                jsonrpc: '2.0',
+                method: 'notifications/roots/list_changed',
+            });
+        }
+
+        const memRoots = guardNmemMemberRequest(rootsChanged, { memberSpaceId: 'member-alice', sharedAllSpaceId: 'shared-all' });
+        expect(memRoots.ok).toBe(true);
+        if (memRoots.ok) {
+            expect(memRoots.spaceId).toBe('member-alice');
+            expect(JSON.parse(memRoots.body.toString('utf8'))).toEqual({
+                jsonrpc: '2.0',
+                method: 'notifications/roots/list_changed',
+            });
+        }
+
+        const cancelled = Buffer.from(JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'notifications/cancelled',
+            params: { requestId: 7, reason: 'client_timeout' },
+        }), 'utf8');
+        expect(guardNmemReadOnlyRequest(cancelled, 'shared-all').ok).toBe(false);
+        expect(guardNmemMemberRequest(cancelled, { memberSpaceId: 'member-alice', sharedAllSpaceId: 'shared-all' }).ok).toBe(false);
+
+        const progress = Buffer.from(JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'notifications/progress',
+            params: { progressToken: 'p1', progress: 1, total: 2 },
+        }), 'utf8');
+        expect(guardNmemReadOnlyRequest(progress, 'shared-all').ok).toBe(false);
+        expect(guardNmemMemberRequest(progress, { memberSpaceId: 'member-alice', sharedAllSpaceId: 'shared-all' }).ok).toBe(false);
+
+        // Notifications carrying any id member (including null) or unknown method must still be refused
+        const notifWithId = Buffer.from(JSON.stringify({
+            jsonrpc: '2.0',
+            id: 99,
+            method: 'notifications/roots/list_changed',
+        }), 'utf8');
+        expect(guardNmemReadOnlyRequest(notifWithId, 'shared-all').ok).toBe(false);
+
+        const notifWithNullId = Buffer.from(JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            method: 'notifications/roots/list_changed',
+        }), 'utf8');
+        expect(guardNmemReadOnlyRequest(notifWithNullId, 'shared-all').ok).toBe(false);
+        expect(guardNmemMemberRequest(notifWithNullId, { memberSpaceId: 'member-alice', sharedAllSpaceId: 'shared-all' }).ok).toBe(false);
+
+        const unknownNotif = Buffer.from(JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'notifications/evil',
+        }), 'utf8');
+        expect(guardNmemReadOnlyRequest(unknownNotif, 'shared-all').ok).toBe(false);
+        expect(guardNmemMemberRequest(unknownNotif, { memberSpaceId: 'member-alice', sharedAllSpaceId: 'shared-all' }).ok).toBe(false);
+
+        // Read-only route still refuses write tools
+        const writeCall = Buffer.from(JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: { name: 'memory_add', arguments: { title: 'x', content: 'y', space_id: 'shared-all' } },
+        }), 'utf8');
+        expect(guardNmemReadOnlyRequest(writeCall, 'shared-all').ok).toBe(false);
     });
 });

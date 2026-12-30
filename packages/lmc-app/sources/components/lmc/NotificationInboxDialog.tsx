@@ -375,7 +375,7 @@ export const NotificationInboxDialog = React.memo(function NotificationInboxDial
             maxWidth={uiDialog.compactWidth}
             testID="notification-inbox-dialog"
         >
-            <View style={styles.root}>
+            <View testID="inbox-root" style={styles.root}>
                 <View style={[styles.toolbar, { borderBottomColor: theme.colors.divider }]}>
                     <SettingsSegmentedControl
                         testID="inbox-filter"
@@ -574,8 +574,7 @@ export const NotificationInboxButton = React.memo(function NotificationInboxButt
 const styles = StyleSheet.create(() => ({
     root: {
         flex: 1,
-        minHeight: 360,
-        maxHeight: 620,
+        minHeight: 0,
     },
     toolbar: {
         flexDirection: 'row',

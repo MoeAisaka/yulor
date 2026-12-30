@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.214 — 修复数字员工无头会话只读文件与 MCP Schema 读取拦截及误判结单",
+  "latestTitle": "Yulor 2.10.215 — 修复共享记忆防火墙拦截 MCP 通知、消息盒子底部空白与长猫气泡拉伸色块",
   "entries": [
+    {
+      "title": "Yulor 2.10.215 — 修复共享记忆防火墙拦截 MCP 通知、消息盒子底部空白与长猫气泡拉伸色块",
+      "summary": "2026-12-30 · Agent CLI（`1.2.361`）与网页端体验修复（零服务端与数据库改动）：（1）在 `nmemReadOnlyFirewall` 的只读与成员路由白名单中放行无参标准 MCP 握手通知 `notifications/roots/list_changed`，统一剥离客户端附带 `params` 并严格拒绝携带任意 `id` 字段（含 `null`）的伪通知，同时维持对 `notifications/cancelled`、`notifications/progress` 等未放行通知与写工具的拒绝边界，修复 Antigravity 初始化 `nowledge-mem` MCP 握手期间发送 `notifications/roots/list_changed` 被返回 `403 Forbidden` 导致数字员工、群聊机器人或共享成员会话断开共享记忆连接的问题；（2）移除消息盒子（`NotificationInboxDialog`）根容器硬编码的 `maxHeight: 620`，消除大屏弹窗底部出现空白遮罩并截断列表的问题；（3）将长猫 9-Slice 气泡底图（橘猫/暹罗/奶橘/奶牛）的肚子拉伸区统一打平为 0 偏差纯色并改用无损 WebP 编码，消除大图消息竖向高倍拉伸后出现有损压缩色块的问题。",
+      "markdown": "- **共享记忆 MCP 协议通知兼容性修复（`lmc-cli 1.2.361`：`src/daemon/{nmemReadOnlyFirewall.ts,sharedAccountPolicyProxy.test.ts}`）**：\n  - 将无参标准 MCP 客户端生命周期通知 `notifications/roots/list_changed` 纳入 `READ_ONLY_MCP_METHODS`（并自动覆盖 `MEMBER_MCP_METHODS`），对所有放行的无参通知一律剥离客户端附加 `params`，并严格拒绝携带任意 `id` 字段（含 `id: null`）的伪通知以及 `notifications/cancelled`、`notifications/progress` 等未列入白名单的通知方法。\n  - 补充全链路代理与单元回归用例，覆盖只读与成员路由的 `notifications/roots/list_changed` 放行、参数剥离、伪通知拦截、未授权通知拦截与写工具拒绝。\n- **消息盒子弹窗铺满布局修复（`lmc-app`：`sources/components/lmc/{NotificationInboxDialog.tsx,NotificationInboxDialog.test.ts}`）**：\n  - 将 `NotificationInboxDialog` 根容器样式收口为 `flex: 1, minHeight: 0`（移除固定 `maxHeight: 620`），使列表自然铺满外层 `UtilityDialog` 高度并消除底部空白截断，补充布局回归断言。\n- **长猫 9-Slice 气泡肚子无损纯色去色块（`lmc-app`：`sources/assets/images/honors/bubble-*-cat-*.webp`）**：\n  - 对橘猫、暹罗猫、奶橘猫及奶牛猫浅色版 9-Slice 底图肚子连通纯色区做 0 偏差打平并转为无损 WebP，保持花纹、轮廓与四爪细节不变，彻底消除长图高倍拉伸时放大有损量化宏块造成的色块。\n- **验证范围**：覆盖 `lmc-cli` 与 `lmc-app` `tsc --noEmit`、`sharedAccountPolicyProxy.test.ts` 与 `NotificationInboxDialog.test.ts` 回归单测、全部 10 张长猫底图 0 偏差校验、独立跨模型 Codex Code Review 及纯 MIT 隐私扫描。"
+    },
     {
       "title": "Yulor 2.10.214 — 修复数字员工无头会话只读文件与 MCP Schema 读取拦截及误判结单",
       "summary": "2026-12-30 · Agent CLI（`1.2.360`）与服务端数字员工稳定性修复（零数据库迁移）：（1）修复 `agy` 无头数字专员会话读取自身授权 MCP Schema、已同步技能文档与工作区非敏感源码时被权限网关误拦截的问题，严格通过实路径防逃逸与敏感文件黑名单锁定只读边界；（2）修复专员回合内工具权限被拦截且未产出工具后结论时，回合结束守卫将开场进展文本误判为 `completed` 结单的问题，改为准确标记 `failed` 并在正常产出时优先采纳工具后最终结论；（3）在服务端只读专员派单提示中补充无终端只读沙箱说明，避免模型首轮误触 `run_command` 导致并发批次受阻。",
