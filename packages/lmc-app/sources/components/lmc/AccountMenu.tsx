@@ -6,7 +6,6 @@ import { openMarketplace } from '@/components/lmc/MarketplaceDialog';
 import { openFeedback } from '@/components/lmc/FeedbackDialog';
 import { useCommunityFeatures, useOwnHonorFrame } from '@/sync/useMemberHonors';
 import { openWiki } from '@/components/lmc/wiki/WikiDialog';
-import { openReflectDialog } from '@/components/lmc/ReflectDialog';
 import { formatFeedbackBadgeCount, useOpenFeedbackCount } from '@/sync/apiFeedback';
 import * as React from 'react';
 import { Platform, ScrollView, View, useWindowDimensions } from 'react-native';
@@ -300,7 +299,6 @@ export function AccountMenu({
                     <AccountMenuItem icon="trophy-outline" label={t('lmc.leaderboard.tab')} onPress={go(() => openLeaderboard())} page="/leaderboard" />
                 )}
                 <AccountMenuItem icon="book-outline" label="Yulor Wiki" onPress={go(() => openWiki())} />
-                <AccountMenuItem icon="sparkles-outline" label={t('lmc.workspace.reflectTitle')} onPress={go(() => openReflectDialog())} />
                 {(community.communityPlazaEnabled || community.feedbackBoardEnabled) && (
                     <AccountMenuItem icon="chatbubbles-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} page="/community" />
                 )}

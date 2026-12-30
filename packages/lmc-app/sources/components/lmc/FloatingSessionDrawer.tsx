@@ -20,7 +20,6 @@ import { AutomationHubButton } from './AutomationHubButton';
 import { BriefingsNavButton } from './briefings/BriefingsNavButton';
 import { HubNavButton } from './resourceHub/native/HubNavButton';
 import { NotificationInboxButton, openNotificationInbox } from './NotificationInboxDialog';
-import { openReflectDialog } from './ReflectDialog';
 import { openWiki } from './wiki/WikiDialog';
 import { useSessionDrawer } from './sessionDrawerStore';
 import { refreshAdminSharingOverviewIfStale } from '@/sync/adminSharingOverview';
@@ -205,20 +204,19 @@ export const FloatingSessionDrawer = React.memo(() => {
                             />
                             <BriefingsNavButton testID="drawer-briefings-button" size={HEADER_ACTION_SIZE} rowGap={HEADER_ACTION_GAP} style={styles.headerAction} onOpen={close} />
                             <HubNavButton testID="drawer-resources-button" size={HEADER_ACTION_SIZE} rowGap={HEADER_ACTION_GAP} style={styles.headerAction} onOpen={close} />
-                            {/* The account menu holds these two on the web; the native app has no such menu. */}
-                            {Platform.OS !== 'web' ? ([['drawer-reflect-button', 'sparkles-outline', t('lmc.workspace.reflectTitle'), openReflectDialog], ['drawer-wiki-button', 'book-outline', 'Yulor Wiki', () => openWiki()]] as const).map(([testID, icon, label, open]) => (
+                            {/* The account menu holds Wiki on the web; the native app has no such menu. */}
+                            {Platform.OS !== 'web' ? (
                                 <Pressable
-                                    key={testID}
-                                    testID={testID}
+                                    testID="drawer-wiki-button"
                                     accessibilityRole="button"
-                                    accessibilityLabel={label}
-                                    onPress={() => { close(); open(); }}
+                                    accessibilityLabel="Yulor Wiki"
+                                    onPress={() => { close(); openWiki(); }}
                                     {...HEADER_TOUCH_TARGET}
                                     style={({ pressed }) => [styles.headerAction, { opacity: pressed ? 0.6 : 0.85 }]}
                                 >
-                                    <Ionicons name={icon} size={16} color={theme.colors.textSecondary} />
+                                    <Ionicons name="book-outline" size={16} color={theme.colors.textSecondary} />
                                 </Pressable>
-                            )) : null}
+                            ) : null}
                         </View>
                     </View>
                     <DeviceEngineSessionList onNavigate={close} accountMenuPanelRef={panelRef} searchPlacement="bottom" />

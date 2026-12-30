@@ -25,7 +25,7 @@ export type WikiIcon =
 
 export type WikiActionKey =
     | 'new_session' | 'marketplace' | 'feedback' | 'changelog' | 'leaderboard' | 'routines' | 'missions' | 'review_queue'
-    | 'reflect' | 'tier' | 'connect_pc' | 'usage' | 'members' | 'devices' | 'memory' | 'notifications';
+    | 'tier' | 'connect_pc' | 'usage' | 'members' | 'devices' | 'memory' | 'notifications';
 
 export interface WikiArticle {
     id: string;
@@ -69,7 +69,6 @@ export const WIKI_ACTION_LABELS: Record<WikiActionKey, WikiText> = {
     routines: { zh: '打开定时任务', en: 'Open routines' },
     missions: { zh: '打开自主任务', en: 'Open missions' },
     review_queue: { zh: '打开审查队列', en: 'Open review queue' },
-    reflect: { zh: '打开工作复盘', en: 'Open Reflect' },
     tier: { zh: '绑定电脑并升级', en: 'Bind a PC and upgrade' },
     connect_pc: { zh: '管理已绑定的电脑', en: 'Manage bound PCs' },
     usage: { zh: '打开仪表盘', en: 'Open dashboard' },
@@ -327,15 +326,6 @@ export const WIKI_ARTICLES: readonly WikiArticle[] = [
         steps: {
             zh: ['点侧栏的「自动化中心」（手机在会话抽屉顶部），切到「待审队列」，数字表示还有几项待处理。', '看过方案、改动、告警等条目的摘要后，批准或忽略。', '需要上下文时点「打开会话」跳回原处。'],
             en: ['Open Automation in the sidebar, or at the top of the session drawer on a phone, and switch to Reviews. The number shows how many items are open.', 'Read the summary of each plan, change or alert, then approve or dismiss it.', 'Press Open session when you need the context.'],
-        },
-    },
-    {
-        id: 'reflect', category: 'autonomy', audience: 'all', icon: 'stats-chart-outline', action: 'reflect',
-        title: { zh: '工作复盘（Reflect）', en: 'Reflect on your work' },
-        summary: { zh: '按时间范围回看做过的会话，快速整理成周报或复盘。', en: 'Look back over your sessions and turn them into a weekly update.' },
-        steps: {
-            zh: ['点左下角头像打开账户菜单，选择「工作复盘」。', '选择近 7 天、近 30 天或全部。', '用「AI 润色」整理成文，或复制为 Markdown。'],
-            en: ['Press your avatar at the bottom left and choose Work Recap.', 'Choose the last 7 days, 30 days or everything loaded.', 'Let AI refine it, or copy it as Markdown.'],
         },
     },
     // ── Devices & extensions ─────────────────────────────────────────────────

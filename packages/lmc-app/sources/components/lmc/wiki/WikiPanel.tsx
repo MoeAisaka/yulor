@@ -23,7 +23,6 @@ import { openFeedback } from '../FeedbackDialog';
 import { openLanSshGuide } from '../lazyDialogs';
 import { openLeaderboard } from '../LeaderboardDialog';
 import { openMarketplace } from '../MarketplaceDialog';
-import { openReflectDialog } from '../ReflectDialog';
 import { openReviewQueueDialog } from '../ReviewQueueDialog';
 import { openMissionsHub, openScheduledRoutines } from '../ScheduledRoutinesDialog';
 import { openLmcSettings } from '../settings/LmcSettingsDialog';
@@ -761,7 +760,6 @@ export function WikiPanel({ initialArticleId, onClose }: { initialArticleId?: st
             routines: openScheduledRoutines,
             missions: openMissionsHub,
             review_queue: openReviewQueueDialog,
-            reflect: openReflectDialog,
             tier: openYulorTierDialog,
             connect_pc: () => openLanSshGuide(),
             usage: openUsage,

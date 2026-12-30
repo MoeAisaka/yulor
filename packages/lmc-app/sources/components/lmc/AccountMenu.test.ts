@@ -198,7 +198,8 @@ describe('AccountMenu and Settings consolidation', () => {
             tree = create(React.createElement(AccountMenu, { anchor: { x: 12, y: 700, width: 320 } }));
         });
         const labels = tree.root.findAllByType('Text').map((node: any) => node.children.join(''));
-        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', 'Yulor Wiki', '工作复盘', '产品反馈', '能力市场', '设置', '退出登录']);
+        expect(labels).toEqual(['A', 'Alice', '设置', 'Yulor 能力版本', '查看个人电脑能力', '查看', '仪表盘', 'Yulor Wiki', '产品反馈', '能力市场', '设置', '退出登录']);
+        expect(labels).not.toContain('工作复盘');
         // Signed out as far as the sync client knows: no tier request is made.
         expect(fetchPortableSshProfile).not.toHaveBeenCalled();
         expect(labels).not.toContain('设备与 Agent 升级');
@@ -231,8 +232,8 @@ describe('AccountMenu and Settings consolidation', () => {
         expect(memberLabels).toContain('天梯榜');
         expect(memberLabels).toContain('Yulor Wiki');
         expect(memberLabels.indexOf('Yulor Wiki')).toBe(memberLabels.indexOf('天梯榜') + 1);
-        expect(memberLabels.indexOf('工作复盘')).toBe(memberLabels.indexOf('Yulor Wiki') + 1);
-        expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('工作复盘') + 1);
+        expect(memberLabels).not.toContain('工作复盘');
+        expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('Yulor Wiki') + 1);
         expect(memberLabels).toContain('能力市场');
         expect(memberLabels).toContain('设置');
         openLeaderboard.mockClear();
@@ -283,7 +284,7 @@ describe('AccountMenu and Settings consolidation', () => {
         vi.unstubAllGlobals();
     });
 
-    it('opens beside a narrow trigger with bottoms level, inside the window, and offers the recap', async () => {
+    it('opens beside a narrow trigger with bottoms level, inside the window, without the removed Reflect item', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const render = async (anchor: any) => {
             let tree: any;
@@ -296,8 +297,8 @@ describe('AccountMenu and Settings consolidation', () => {
         // Hanging over the bottom edge, it is pulled back in.
         expect((await render({ x: 8, y: 790, width: 340, beside: { right: 56, bottom: 830 } })).style).toMatchObject({ bottom: 8, maxHeight: 784 });
         const recap = tree.root.findAllByType('Pressable').find((node: any) => node.findAllByType('Text').some((label: any) => label.children.join('') === '工作复盘'));
-        await act(async () => recap.props.onPress());
-        expect(openReflectDialog).toHaveBeenCalledTimes(1);
+        expect(recap).toBeUndefined();
+        expect(openReflectDialog).not.toHaveBeenCalled();
         vi.unstubAllGlobals();
     });
 
