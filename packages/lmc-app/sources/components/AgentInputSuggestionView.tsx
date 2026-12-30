@@ -1,12 +1,14 @@
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Image, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
-import { touchTarget, uiTones, type UiTone } from '@/components/ui/tokens';
+import { lmcColors, touchTarget, uiTones, type UiTone } from '@/components/ui/tokens';
+import { useBriefingImage } from '@/components/lmc/briefings/loungeTheme';
+import { monogram } from '@/utils/lmc/sessionCollaboration';
 
 interface CommandSuggestionProps {
     command: string;
@@ -123,7 +125,130 @@ export const SkillSetupAction = React.memo(({ slug, label, accessibilityLabel, o
     );
 });
 
+const COLLAB_SPECIALIST_GLYPHS: Record<string, keyof typeof Ionicons.glyphMap> = {
+    analytics: 'analytics-outline',
+    shield: 'shield-checkmark-outline',
+    code: 'code-slash-outline',
+    document: 'document-text-outline',
+    radar: 'radio-outline',
+    sparkles: 'sparkles-outline',
+    rocket: 'rocket-outline',
+    megaphone: 'megaphone-outline',
+    layers: 'layers-outline',
+    pulse: 'pulse-outline',
+};
+
+export interface CollaboratorMentionSuggestionProps {
+    kind: 'specialist' | 'colleague';
+    id: string;
+    name: string;
+    meta?: string;
+    subtitle?: string;
+    avatarUrl?: string | null;
+    icon?: string | null;
+    online?: boolean;
+    status?: { label: string; tone: UiTone };
+}
+
+export const CollaboratorMentionSuggestion = React.memo(({
+    kind,
+    id,
+    name,
+    meta,
+    subtitle,
+    avatarUrl = null,
+    icon = null,
+    online = false,
+    status,
+}: CollaboratorMentionSuggestionProps) => {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const picture = useBriefingImage(avatarUrl);
+    const tone = status ? uiTones(theme)[status.tone] : null;
+    const isSpecialist = kind === 'specialist';
+    const letters = Array.from(monogram(name)).slice(0, 2).join('');
+
+    return (
+        <View testID={`collab-suggestion-${kind}-${id}`} style={styles.skillRow}>
+            <View style={styles.collabAvatarWrap}>
+                <View style={[styles.collabAvatar, { backgroundColor: isSpecialist ? colors.brandSoft : colors.subtle }]}>
+                    {picture?.src ? (
+                        <Image source={{ uri: picture.src }} accessibilityIgnoresInvertColors style={styles.collabAvatarImage} />
+                    ) : isSpecialist ? (
+                        <Ionicons name={COLLAB_SPECIALIST_GLYPHS[icon ?? ''] ?? 'sparkles-outline'} size={15} color={colors.brandInk} />
+                    ) : (
+                        <Text numberOfLines={1} style={styles.collabAvatarMonogram}>{letters}</Text>
+                    )}
+                </View>
+                {online ? (
+                    <View
+                        pointerEvents="none"
+                        style={[
+                            styles.collabOnlineDot,
+                            { backgroundColor: uiTones(theme).success.fg, borderColor: theme.colors.surface },
+                        ]}
+                    />
+                ) : null}
+            </View>
+            <View style={styles.skillWords}>
+                <View style={styles.skillTitleLine}>
+                    <Text numberOfLines={1} style={styles.skillTitle}>{name}</Text>
+                    {meta ? <Text numberOfLines={1} style={styles.collabMeta}>{meta}</Text> : null}
+                </View>
+                {subtitle ? <Text numberOfLines={1} style={styles.skillDescription}>{subtitle}</Text> : null}
+            </View>
+            {status && tone ? (
+                <View testID="collab-suggestion-status" style={[styles.skillPill, { backgroundColor: tone.bg, borderColor: tone.border }]}>
+                    <Text numberOfLines={1} style={[styles.skillPillText, { color: tone.fg }]}>{status.label}</Text>
+                </View>
+            ) : null}
+        </View>
+    );
+});
+
 const styles = StyleSheet.create((theme) => ({
+    collabAvatarWrap: {
+        width: 28,
+        height: 28,
+        flexShrink: 0,
+        position: 'relative',
+    },
+    collabAvatar: {
+        width: 28,
+        height: 28,
+        borderRadius: 14,
+        overflow: 'hidden',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    collabAvatarImage: {
+        width: 28,
+        height: 28,
+        borderRadius: 14,
+    },
+    collabAvatarMonogram: {
+        fontSize: 11,
+        lineHeight: 14,
+        color: theme.colors.text,
+        ...Typography.default('semiBold'),
+    },
+    collabOnlineDot: {
+        position: 'absolute',
+        right: -1,
+        bottom: -1,
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        borderWidth: 1.5,
+    },
+    collabMeta: {
+        flexShrink: 2,
+        minWidth: 0,
+        fontSize: 12,
+        lineHeight: 18,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
+    },
     skillRow: {
         flexDirection: 'row',
         alignItems: 'center',

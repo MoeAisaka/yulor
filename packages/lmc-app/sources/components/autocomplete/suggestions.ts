@@ -1,10 +1,20 @@
-import { CommandSuggestion, FileMentionSuggestion, SkillMentionSuggestion, SkillSetupAction } from '@/components/AgentInputSuggestionView';
+import { CollaboratorMentionSuggestion, CommandSuggestion, FileMentionSuggestion, SkillMentionSuggestion, SkillSetupAction } from '@/components/AgentInputSuggestionView';
 import * as React from 'react';
 import { searchFiles, FileItem } from '@/sync/suggestionFile';
 import { isReservedCommand, searchCommands, CommandItem } from '@/sync/suggestionCommands';
 import { getMarketplaceStoreSnapshot, refreshMarketplaceStore, updateMarketplaceSubscription } from '@/sync/apiMarketplace';
 import { getCachedWorkspaceSkills, getConfiguredWorkspaceDirs, getWorkspaceSkillsEntry, refreshConfiguredWorkspaceSkills } from '@/sync/workspaceSkillsStore';
 import { buildGroupedSkillSuggestions, getRecentSkillKeys, recordRecentSkillUse, STRONG_SKILL_MATCH, type SkillMentionItem, type SkillMentionSection } from '@/sync/skillMentionStore';
+import {
+    buildCollaborationMentionSuggestions,
+    getCachedMentionColleagues,
+    getCachedMentionSpecialists,
+    getRecentCollaborationMentionKeys,
+    looksLikeFilePathQuery,
+    recordCollaborationMentionSelection,
+    refreshCollaborationMentions,
+    type CollaborationMentionCandidate,
+} from '@/sync/collaborationMentionStore';
 import { showToast } from '@/components/lmc/Toast';
 import { openMarketplace } from '@/components/lmc/MarketplaceDialog';
 import { getCurrentLanguage, isChineseLanguage } from '@/text';
@@ -141,10 +151,104 @@ export async function getCommandSuggestions(sessionId: string, query: string): P
     }
 }
 
-export async function getFileMentionSuggestions(sessionId: string, query: string): Promise<ActiveSuggestion[]> {
+export interface SuggestionContextOptions {
+    /** Enables `@Digital Specialist` and `@Colleague AI Liaison` sections in the `@` mention menu. */
+    enableCollaborators?: boolean;
+}
+
+function colleagueSubtitle(candidate: Extract<CollaborationMentionCandidate, { kind: 'colleague' }>, isZh: boolean): string {
+    const firstWork = candidate.colleague.openWork[0];
+    if (firstWork?.title) {
+        return isZh ? `进行中：${firstWork.title}` : `Working on: ${firstWork.title}`;
+    }
+    if (candidate.colleague.hasActiveSession && candidate.colleague.autoReadOnlyReply) {
+        return isZh ? 'AI 在线 · 支持无打扰只读直连' : 'AI online · Direct read-only Q&A';
+    }
+    if (candidate.colleague.hasActiveSession) {
+        return isZh ? '在线 · 联络需本人确认' : 'Online · Requires owner confirmation';
+    }
+    return isZh ? '离线 · 留言将待本人确认' : 'Offline · Queued for owner confirmation';
+}
+
+function collaboratorRows(sessionId: string, searchTerm: string, isZh: boolean): ActiveSuggestion[] {
+    const matched = buildCollaborationMentionSuggestions({
+        specialists: getCachedMentionSpecialists(),
+        colleagues: getCachedMentionColleagues(),
+        recentKeys: getRecentCollaborationMentionKeys(),
+        query: searchTerm,
+    });
+    const specialistSection = isZh ? '数字专员' : 'Digital Specialists';
+    const colleagueSection = isZh ? '同事 · AI 互联' : 'Colleagues · AI Liaison';
+
+    const specRows: ActiveSuggestion[] = matched.specialists.map((cand) => ({
+        key: `collab-${cand.key}`,
+        text: cand.mentionText,
+        section: specialistSection,
+        component: () => React.createElement(CollaboratorMentionSuggestion, {
+            kind: 'specialist',
+            id: cand.specialist.id,
+            name: cand.specialist.name,
+            meta: cand.specialist.role || undefined,
+            subtitle: cand.specialist.duty || undefined,
+            avatarUrl: cand.specialist.avatarUrl,
+            icon: cand.specialist.icon,
+            online: true,
+            status: cand.specialist.activeRuns > 0
+                ? { label: isZh ? '忙碌中' : 'Active', tone: 'success' }
+                : { label: isZh ? '数字专员' : 'Specialist', tone: 'accent' },
+        }),
+        onSelect: () => {
+            recordCollaborationMentionSelection(sessionId, cand);
+        },
+    }));
+
+    const colRows: ActiveSuggestion[] = matched.colleagues.map((cand) => ({
+        key: `collab-${cand.key}`,
+        text: cand.mentionText,
+        section: colleagueSection,
+        component: () => React.createElement(CollaboratorMentionSuggestion, {
+            kind: 'colleague',
+            id: cand.colleague.accountId,
+            name: cand.colleague.displayName,
+            meta: cand.colleague.department || undefined,
+            subtitle: colleagueSubtitle(cand, isZh),
+            avatarUrl: cand.colleague.avatarUrl,
+            online: cand.colleague.hasActiveSession,
+            status: cand.colleague.hasActiveSession && cand.colleague.autoReadOnlyReply
+                ? { label: isZh ? '可直连' : 'Direct', tone: 'success' }
+                : { label: isZh ? '需确认' : 'Confirm', tone: 'neutral' },
+        }),
+        onSelect: () => {
+            recordCollaborationMentionSelection(sessionId, cand);
+        },
+    }));
+
+    return [...specRows, ...colRows];
+}
+
+export async function getFileMentionSuggestions(
+    sessionId: string,
+    query: string,
+    options?: SuggestionContextOptions,
+): Promise<ActiveSuggestion[]> {
     // Remove the "@" prefix for searching
     const searchTerm = query.slice(1);
     const focus = parseSkillTrigger(searchTerm);
+    const isZh = usesChinese();
+    const allowCollaborators = options?.enableCollaborators !== false
+        && !focus
+        && !/\s/.test(searchTerm)
+        && !looksLikeFilePathQuery(searchTerm);
+
+    const filesPromise: Promise<FileItem[]> = searchFiles(sessionId, searchTerm, { limit: 50 }).catch((error) => {
+        console.error('Error fetching file suggestions:', error);
+        return [];
+    });
+    // Never block file autocomplete on cold collaborator network requests: kick off a
+    // background refresh (which notifies open menus via `subscribeCollaborationMentions`).
+    if (allowCollaborators) {
+        void refreshCollaborationMentions();
+    }
 
     let skills: ActiveSuggestion[] = [];
     // A space ends the mention: what follows is the message.
@@ -158,29 +262,30 @@ export async function getFileMentionSuggestions(sessionId: string, query: string
         skills = skillRows(sections, asMention);
     }
 
-    let files: ActiveSuggestion[] = [];
-    try {
-        // Use the file search cache with fuzzy matching
-        const found = await searchFiles(sessionId, searchTerm, { limit: 50 });
+    const found = await filesPromise;
+    const collaborators = allowCollaborators ? collaboratorRows(sessionId, searchTerm, isZh) : [];
+    const hasMultipleSections = collaborators.length > 0 || skills.length > 0;
 
-        // Convert FileItem to suggestion format
-        files = found.map((file: FileItem) => ({
-            key: `file-${file.fullPath}`,
-            text: `@${file.fullPath}`,
-            section: skills.length > 0 ? (usesChinese() ? '文件' : 'Files') : undefined,
-            component: () => React.createElement(FileMentionSuggestion, {
-                fileName: file.fileName,
-                filePath: file.filePath,
-                fileType: file.fileType
-            })
-        }));
-    } catch (error) {
-        console.error('Error fetching file suggestions:', error);
-    }
-    return focus ? [...skills, ...files] : [...files, ...skills];
+    const files: ActiveSuggestion[] = found.map((file: FileItem) => ({
+        key: `file-${file.fullPath}`,
+        text: `@${file.fullPath}`,
+        section: hasMultipleSections ? (isZh ? '文件' : 'Files') : undefined,
+        component: () => React.createElement(FileMentionSuggestion, {
+            fileName: file.fileName,
+            filePath: file.filePath,
+            fileType: file.fileType,
+        }),
+    }));
+
+    if (focus) return [...skills, ...files];
+    return [...collaborators, ...files, ...skills];
 }
 
-export async function getSuggestions(sessionId: string, query: string): Promise<ActiveSuggestion[]> {
+export async function getSuggestions(
+    sessionId: string,
+    query: string,
+    options?: SuggestionContextOptions,
+): Promise<ActiveSuggestion[]> {
     if (!query || query.length === 0) {
         return [];
     }
@@ -190,7 +295,7 @@ export async function getSuggestions(sessionId: string, query: string): Promise<
     }
 
     if (query.startsWith('@')) {
-        return getFileMentionSuggestions(sessionId, query);
+        return getFileMentionSuggestions(sessionId, query, options);
     }
 
     return getSkillSuggestions(query);

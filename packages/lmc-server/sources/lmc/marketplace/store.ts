@@ -5887,7 +5887,7 @@ export const marketplaceStore = {
             ? new Set(options.specialistAllowedItemIds.map((id) => id.trim()).filter(Boolean))
             : null;
         const restrictedBundle = groupSafeOnly || quickAskOnly || specialistServiceOnly;
-        const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
+        const resolvedAudienceCtx = specialistServiceOnly ? null : audienceContextFromIdentity(options?.audienceContext, identity);
         const sanitizedAllowedPersonalPrivateIps: string[] = [];
         if (!restrictedBundle && Array.isArray(options?.allowedPersonalPrivateIps)) {
             const seenPrivateIps = new Set<string>();
@@ -6076,9 +6076,9 @@ export const marketplaceStore = {
                         managed,
                         secretLookup,
                         role,
-                        null,
+                        specialistServiceOnly ? identity : null,
                         fpProv,
-                        { deterministicIdentitySentinel: !groupSafeOnly },
+                        { deterministicIdentitySentinel: !groupSafeOnly && !specialistServiceOnly },
                         oauthCred,
                     );
                     if (fpMcp) {
@@ -6093,7 +6093,21 @@ export const marketplaceStore = {
                         ) {
                             fpMcp.allowedPrivateIps = [...sanitizedAllowedPersonalPrivateIps];
                         }
-                        mcpFingerprintSpecs.push(fpMcp);
+                        // For specialistServiceOnly, redact rotating signed token strings in the fingerprint
+                        // while preserving exact mount/drop presence so mcpRevision flips immediately when
+                        // delegated identity transitions between valid and revoked/offboarded.
+                        const fingerprintEntry = specialistServiceOnly && fpMcp.headers
+                            ? {
+                                ...fpMcp,
+                                headers: Object.fromEntries(
+                                    Object.entries(fpMcp.headers).map(([hk, hv]) => [
+                                        hk,
+                                        hv.includes('yulor_id_v1.') ? '__YULOR_SPECIALIST_IDENTITY_ACTIVE__' : hv,
+                                    ]),
+                                ),
+                            }
+                            : fpMcp;
+                        mcpFingerprintSpecs.push(fingerprintEntry);
                         seenFingerprintServerNames.add(fpMcp.serverName);
                     }
                     const isRestrictedNonAdminStdio = isMemberAuthoredScope(entry.scope) && entry.mcp.transport === 'stdio' && role !== 'admin';
@@ -6487,15 +6501,11 @@ export const marketplaceStore = {
         },
     ): MarketplaceRevisionsResponse {
         const checked = readStateChecked();
-        if (checked.ok) {
+        if (checked.ok && options?.specialistServiceOnly !== true) {
             const groupSafeOnly = options?.groupSafeOnly === true;
             const quickAskOnly = !groupSafeOnly && options?.quickAskOnly === true;
             const confidentialOnly = !groupSafeOnly && options?.confidentialOnly === true;
-            const specialistServiceOnly = !groupSafeOnly && !quickAskOnly && options?.specialistServiceOnly === true;
-            const specKey = specialistServiceOnly
-                ? (Array.isArray(options?.specialistAllowedItemIds) ? [...options.specialistAllowedItemIds].sort().join(',') : '*')
-                : '';
-            const restrictedBundle = groupSafeOnly || quickAskOnly || specialistServiceOnly;
+            const restrictedBundle = groupSafeOnly || quickAskOnly;
             const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
             const deptKey = resolvedAudienceCtx?.deptIds?.length
                 ? [...resolvedAudienceCtx.deptIds].sort().join(',')
@@ -6520,7 +6530,7 @@ export const marketplaceStore = {
             const activeSpecKey = normalizedActiveSpecs.length > 0
                 ? createHash('sha256').update(JSON.stringify(normalizedActiveSpecs)).digest('hex').slice(0, 16)
                 : '';
-            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\0${specialistServiceOnly ? `1:${specKey}` : '0'}\0${deptKey}\0${ipKey}\0${activeSpecKey}\0${getMarketplaceSecretEnvDigest()}`;
+            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\x000\0${deptKey}\0${ipKey}\0${activeSpecKey}\0${getMarketplaceSecretEnvDigest()}`;
             const cached = revisionsMemoCache.get(memoKey);
             if (cached) {
                 return { ...cached };
@@ -6592,7 +6602,12 @@ export const marketplaceStore = {
         role: AccountRole,
         itemId: string,
         identity: MarketplaceRuntimeIdentity | null,
-        options?: { audienceContext?: AccountAudienceContext | null; quickAskOnly?: boolean },
+        options?: {
+            audienceContext?: AccountAudienceContext | null;
+            quickAskOnly?: boolean;
+            specialistServiceOnly?: boolean;
+            specialistAllowedItemIds?: readonly string[];
+        },
     ): {
         itemId: string;
         serverName: string;
@@ -6611,7 +6626,12 @@ export const marketplaceStore = {
         if (!item || item.kind !== 'mcp' || !item.mcp || item.mcp.serverRelay !== true) {
             return null;
         }
-        if (options?.quickAskOnly === true && item.mcp.quickAskAllowed !== true) {
+        const quickAskOnly = options?.quickAskOnly === true;
+        const specialistServiceOnly = !quickAskOnly && options?.specialistServiceOnly === true;
+        const specialistAllowedSet = specialistServiceOnly && Array.isArray(options?.specialistAllowedItemIds) && options.specialistAllowedItemIds.length > 0
+            ? new Set(options.specialistAllowedItemIds.map((id) => id.trim()).filter(Boolean))
+            : null;
+        if (quickAskOnly && item.mcp.quickAskAllowed !== true) {
             return null;
         }
         if (item.mcp.transport !== 'http') {
@@ -6631,25 +6651,38 @@ export const marketplaceStore = {
         ) {
             return null;
         }
-        const resolvedAudienceCtx = audienceContextFromIdentity(options?.audienceContext, identity);
+        const resolvedAudienceCtx = specialistServiceOnly ? null : audienceContextFromIdentity(options?.audienceContext, identity);
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const entry = entries.find((e) => e.id === itemId && e.scope === 'team');
         if (!entry || entry.policy === 'disabled') return null;
-        const acct = state.accounts[accountId];
-        const sub = acct?.subscriptions?.[entry.id];
-        const managed = acct?.managedItemOverrides?.[entry.id];
-        const oauthCred = acct?.oauthCredentials?.[entry.id];
-        if (options?.quickAskOnly === true) {
-            const hasAccountProvidedData = Boolean(oauthCred?.sealedAccessToken) || [sub?.config, sub?.sealedSecrets, managed?.config, managed?.sealedSecrets]
+        if (specialistServiceOnly) {
+            if (specialistAllowedSet) {
+                if (!specialistAllowedSet.has(entry.id)) return null;
+            } else if (entry.policy !== 'required' && entry.policy !== 'default_on') {
+                return null;
+            }
+        }
+        const storedAcct = state.accounts[accountId];
+        const storedSub = storedAcct?.subscriptions?.[entry.id];
+        const storedManaged = storedAcct?.managedItemOverrides?.[entry.id];
+        const storedOauthCred = storedAcct?.oauthCredentials?.[entry.id];
+        if (quickAskOnly || specialistServiceOnly) {
+            const hasAccountProvidedData = Boolean(storedOauthCred?.sealedAccessToken) || [storedSub?.config, storedSub?.sealedSecrets, storedManaged?.config, storedManaged?.sealedSecrets]
                 .some((record) => record && typeof record === 'object' && Object.keys(record).length > 0);
             if (hasAccountProvidedData) return null;
         }
-        const inAudienceScope = matchesMarketplaceAudience(entry.audience, accountId, resolvedAudienceCtx)
+        const acct = specialistServiceOnly ? undefined : storedAcct;
+        const sub = specialistServiceOnly ? undefined : storedSub;
+        const managed = specialistServiceOnly ? undefined : storedManaged;
+        const oauthCred = specialistServiceOnly ? undefined : storedOauthCred;
+        const specialistForceEnabled = Boolean(specialistAllowedSet?.has(entry.id));
+        const inAudienceScope = specialistForceEnabled
+            || matchesMarketplaceAudience(entry.audience, accountId, resolvedAudienceCtx)
             || managed?.enabled === true;
         if (!inAudienceScope) return null;
         const vault = openSecretVault(accountId, acct);
         const view = buildResolvedItemView(entry, sub, managed, role, accountId, resolvedAudienceCtx, oauthCred);
-        if (!view || !view.enabled) return null;
+        if (!view || (!specialistForceEnabled && !view.enabled)) return null;
 
         const provenance: { urlFromAdmin: boolean; hasAdminSecretHeaders: boolean; urlFromSubscriberField?: boolean } = {
             urlFromAdmin: false,
@@ -6687,9 +6720,25 @@ export const marketplaceStore = {
             headers: resolved.headers ?? {},
             tlsPinSha256: resolved.tlsPinSha256 ?? null,
             relayPolicy: item.mcp.relayPolicy ?? null,
-            personalRelayResources: state.personalRelayResources?.[itemId] ?? {},
+            personalRelayResources: specialistServiceOnly ? {} : (state.personalRelayResources?.[itemId] ?? {}),
             relayChannelRevisions: state.relayChannelRevisions?.[itemId] ?? {},
         };
+    },
+
+    resolveMcpServerNames(itemIds: readonly string[]): Record<string, string> {
+        if (!Array.isArray(itemIds) || itemIds.length === 0) return {};
+        const wanted = new Set(itemIds.map((id) => id.trim()).filter(Boolean));
+        if (wanted.size === 0) return {};
+        const state = readState();
+        const entries = collectCatalogEntriesForAccount(state, '', false);
+        const out: Record<string, string> = {};
+        for (const entry of entries) {
+            if (!wanted.has(entry.id)) continue;
+            if (entry.kind === 'mcp' && entry.mcp?.serverName?.trim()) {
+                out[entry.id] = entry.mcp.serverName.trim();
+            }
+        }
+        return out;
     },
 
     listRelayResources(itemId: string, accountId: string, role: AccountRole, audienceCtx?: AccountAudienceContext | null) {

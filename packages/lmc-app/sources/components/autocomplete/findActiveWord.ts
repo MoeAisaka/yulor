@@ -13,8 +13,12 @@
  *   Returns undefined if no prefixed word is found at cursor position
  */
 
-// Characters that stop the active word search
-const STOP_CHARACTERS = ['\n', ',', '(', ')', '[', ']', '{', '}', '<', '>', ';', '!', '?', '.'];
+// Characters that stop the active word search (ASCII + CJK punctuation)
+const STOP_CHARACTERS = [
+    '\n', ',', '(', ')', '[', ']', '{', '}', '<', '>', ';', '!', '?', '.',
+    '，', '。', '、', '！', '？', '；', '：', '（', '）', '【', '】', '《', '》', '“', '”', '‘', '’', '\u3000',
+];
+const ASCII_EMAIL_LOCAL_RE = /[A-Za-z0-9._%+-]/;
 
 interface Selection {
     start: number;
@@ -60,7 +64,12 @@ function findActiveWordStart(
         // Check if this is a prefix character at word boundary
         else if (
             prefixes.includes(char) &&
-            (startIndex === 0 || content.charAt(startIndex - 1) === ' ' || content.charAt(startIndex - 1) === '\n')
+            (
+                startIndex === 0
+                || content.charAt(startIndex - 1) === ' '
+                || content.charAt(startIndex - 1) === '\n'
+                || (char === '@' && !ASCII_EMAIL_LOCAL_RE.test(content.charAt(startIndex - 1)))
+            )
         ) {
             // For @ prefix, continue searching backwards to include the entire file path
             if (char === '@') {

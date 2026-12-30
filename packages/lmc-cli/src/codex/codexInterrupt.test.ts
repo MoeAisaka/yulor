@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,6 +16,7 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: v
 vi.mock('@/utils/engineLoginContext', () => ({ engineLoginContext: () => ({ supported: false }) }));
 
 import { CodexAppServerClient } from './codexAppServerClient';
+import { hasActiveCodexTurn } from './runCodex';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -164,5 +167,22 @@ describe('Codex insert interruption recovery', () => {
             expect(f.requests.filter(r => r.method === 'thread/resume').at(-1)?.params).toMatchObject({ threadId: 'original', model: 'test', approvalPolicy: 'never' });
             expect(f.requests.filter(r => r.method === 'thread/start')).toHaveLength(1);
         } finally { await client.disconnect(); }
+    });
+
+    it('guards early startup messages before CodexAppServerClient is constructed', () => {
+        expect(hasActiveCodexTurn(undefined)).toBe(false);
+        expect(hasActiveCodexTurn(null)).toBe(false);
+        expect(hasActiveCodexTurn({ turnId: null })).toBe(false);
+        expect(hasActiveCodexTurn({ turnId: '' })).toBe(false);
+        expect(hasActiveCodexTurn({ turnId: 'turn-1' })).toBe(true);
+
+        const src = readFileSync(join(__dirname, 'runCodex.ts'), 'utf8');
+        const assignIdx = src.indexOf('client = new CodexAppServerClient(');
+        expect(assignIdx).toBeGreaterThan(0);
+        const beforeClientInit = src.slice(0, assignIdx);
+        expect(beforeClientInit).not.toMatch(/\bclient\.turnId\b/);
+        expect(beforeClientInit.indexOf('session.onUserMessage(handleUserMessage)')).toBeGreaterThan(
+            beforeClientInit.indexOf('const doneNotifier = createDebouncedDoneNotifier('),
+        );
     });
 });

@@ -613,4 +613,33 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             rmSync(root, { recursive: true, force: true });
         }
     });
+
+    it('permits explicit read-only BI/SQL query tools in read-only specialist mode while keeping mutating tools denied', () => {
+        for (const safeTool of [
+            'run_sql',
+            'run_readonly_sql',
+            'execute_readonly_sql',
+            'query_sql',
+            'sql_query',
+            'ask_data',
+            'reply_clarification',
+            'inspect_schema',
+            'get_query_result',
+            'list_my_queries',
+        ]) {
+            expect(isSpecialistSafeMcpToolName(safeTool, 'read-only')).toBe(true);
+        }
+        for (const unsafeTool of [
+            'run_command',
+            'execute_sql',
+            'reply_comment',
+            'getAndDelete',
+            'browserClick',
+            'delete_query',
+            'create_record',
+            'update_table',
+        ]) {
+            expect(isSpecialistSafeMcpToolName(unsafeTool, 'read-only')).toBe(false);
+        }
+    });
 });

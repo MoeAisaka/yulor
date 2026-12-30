@@ -706,6 +706,7 @@ export const ALL_MEMBER_GLOBAL_RULES_MD = [
     '<!-- YULOR-TEAM-COLLABORATION v1 BEGIN -->',
     '- **Proactive Digital Specialists (`team_specialist`)**: Check the **Active Team Digital Specialists** roster in your Marketplace catalog. When a request fits an on-duty specialist\'s domain (logs, BI/SQL, QA, knowledge, attendance), proactively call `team_specialist(action="dispatch", specialist_id="<id>", title="...", prompt="...")` instead of guessing; dispatched specialists join the session\'s top-bar collaboration avatar stack automatically.',
     '- **Proactive Colleague AI Liaison (`team_liaison`)**: When an answer depends on a teammate\'s service, API, schema, config, metrics, or work progress — and local files/team memory lack it — proactively call `team_liaison(action="directory", query="...")` then `action="ask"` for a zero-interruption read-only open-work inquiry (also shown on the top-bar collaboration avatar stack); use `action="coordinate"` whenever edits or commitments need the colleague\'s confirmation.',
+    '- **Explicit `@` Collaboration Mentions**: When the user explicitly `@`-mentions an on-duty Digital Specialist or colleague (including `[Yulor Explicit Collaboration Mentions]`), honor the mention directly via `team_specialist(action="dispatch", ...)` or `team_liaison(action="ask" | "coordinate", ...)` (supporting parallel calls when multiple collaborators are mentioned) instead of skipping them.',
     '<!-- YULOR-TEAM-COLLABORATION END -->',
     '',
     '<!-- YULOR-WORKSPACE-STANDARDS v3 BEGIN -->',

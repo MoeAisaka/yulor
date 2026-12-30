@@ -123,6 +123,12 @@ export interface MarketplaceRouteDeps {
     loadAuthorProfile?: (userId: string) => Promise<{ name: string; department?: string } | null>;
     /** Resolves configured allowed Marketplace item IDs for a dedicated Digital Specialist service session. */
     resolveSpecialistAllowedItemIds?: (specialistId?: string, runId?: string) => readonly string[] | null;
+    /**
+     * Resolves the delegated human account ID whose directory identity may be signed into
+     * `${yulor:identityToken}` for allowlisted team MCPs during an active Digital Specialist run
+     * (dispatching member for manual runs; specialist owner for autonomous schedule/webhook runs).
+     */
+    resolveSpecialistIdentityAccountId?: (specialistId?: string, runId?: string) => string | null;
     /** Lists enabled, manually dispatchable Digital Specialists visible to a human member for Turn-1 proactive delegation. */
     listActiveSpecialistsDigest?: (
         accountId: string,
@@ -466,6 +472,34 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return marketplaceStore.getView(actor.id, actor.role, audienceCtx);
         });
 
+        const loadRuntimeIdentity = async (
+            actorId: string,
+            specScope: { specialistId?: string; specialistRunId?: string } | null,
+            groupSafeOnly: boolean,
+        ): Promise<MarketplaceRuntimeIdentity | null> => {
+            if (groupSafeOnly || !deps.loadAccountIdentity) return null;
+            const targetAccountId = specScope
+                ? (deps.resolveSpecialistIdentityAccountId?.(specScope.specialistId, specScope.specialistRunId) ?? null)
+                : actorId;
+            if (!targetAccountId) return null;
+            let loaded: MarketplaceRuntimeIdentity | null;
+            try {
+                loaded = await deps.loadAccountIdentity(targetAccountId);
+            } catch {
+                return null;
+            }
+            if (!loaded) return null;
+            if (specScope) {
+                // Re-verify active run & delegated account AFTER the async DB read so a run that
+                // terminated mid-lookup can never mint a fresh identity assertion, and clamp role
+                // strictly to `member` so admin dispatchers/owners never grant admin claims downstream.
+                const rechecked = deps.resolveSpecialistIdentityAccountId?.(specScope.specialistId, specScope.specialistRunId) ?? null;
+                if (!rechecked || rechecked !== targetAccountId) return null;
+                return { ...loaded, role: 'member' };
+            }
+            return loaded;
+        };
+
         scope.get('/v1/lmc/marketplace/revisions', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const groupSafeOnly = isGroupBotSession(actor);
@@ -476,14 +510,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const specialistAllowedItemIds = specScope
                 ? (deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [])
                 : undefined;
-            let identity: MarketplaceRuntimeIdentity | null = null;
-            if (!groupSafeOnly && !specialistServiceOnly && deps.loadAccountIdentity) {
-                try {
-                    identity = await deps.loadAccountIdentity(actor.id);
-                } catch {
-                    identity = null;
-                }
-            }
+            const identity = await loadRuntimeIdentity(actor.id, specScope, groupSafeOnly);
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
             const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
@@ -1762,17 +1789,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const specialistAllowedItemIds = specScope
                 ? (deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [])
                 : undefined;
-            let identity: MarketplaceRuntimeIdentity | null = null;
             // Never load or mint a signed host/admin `${yulor:identityToken}` for a public group-bot session.
-            // Quick Ask sessions belong strictly to the authenticated member/executive, so they keep their own
-            // identity token for admin-approved team data-query MCPs (`quickAskAllowed: true`).
-            if (!groupSafeOnly && !specialistServiceOnly && deps.loadAccountIdentity) {
-                try {
-                    identity = await deps.loadAccountIdentity(actor.id);
-                } catch {
-                    identity = null;
-                }
-            }
+            // Quick Ask sessions carry the member's own identity; active Digital Specialist service runs
+            // delegate strictly to the dispatching member's identity (or specialist owner on schedule/webhook).
+            const identity = await loadRuntimeIdentity(actor.id, specScope, groupSafeOnly);
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
             if (!groupSafeOnly && !quickAskOnly && !specialistServiceOnly) {
                 const rawForce = typeof (req.query as Record<string, unknown> | undefined)?.forceRefreshOAuth === 'string'
@@ -1839,29 +1859,25 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             }
             const { id } = parse(itemParamsSchema, req.params);
             const specScope = specialistServiceScope(actor);
-            if (specScope) {
-                const allowed = deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [];
-                if (allowed.length > 0 && !allowed.includes(id)) {
-                    throw new AccessError(403, 'specialist_mcp_not_allowed', '该数字专员未被授权访问此服务端转发 MCP');
-                }
+            const specialistAllowedItemIds = specScope
+                ? (deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [])
+                : undefined;
+            if (specScope && specialistAllowedItemIds && specialistAllowedItemIds.length > 0 && !specialistAllowedItemIds.includes(id)) {
+                throw new AccessError(403, 'specialist_mcp_not_allowed', '该数字专员未被授权访问此服务端转发 MCP');
             }
-            let identity: MarketplaceRuntimeIdentity | null = null;
-            if (deps.loadAccountIdentity) {
-                try {
-                    identity = await deps.loadAccountIdentity(actor.id);
-                } catch {
-                    identity = null;
-                }
-            }
-            const audienceCtx = await loadAudienceCtx(actor.id);
+            const identity = await loadRuntimeIdentity(actor.id, specScope, false);
+            const audienceCtx = specScope ? null : await loadAudienceCtx(actor.id);
             const quickAskOnly = isQuickAskSession(actor);
             const target = marketplaceStore.resolveTeamMcpRelayTarget(actor.id, actor.role, id, identity, {
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
+                ...(specScope ? { specialistServiceOnly: true, specialistAllowedItemIds } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
             });
             if (!target) {
                 throw new AccessError(403, 'mcp_relay_unavailable', '该能力未启用、未开启服务端直连或当前账号不满足身份绑定要求');
             }
+            const relayActorId = specScope && identity ? identity.accountId : actor.id;
+            const relayActorRole: AccountRole = specScope ? 'member' : actor.role;
 
             const upstreamHeaders: Record<string, string> = {};
             for (const name of MCP_RELAY_FORWARDED_CLIENT_HEADERS) {
@@ -1893,12 +1909,12 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     if (rule.resourceKey) visibleSet.add(rule.resourceKey);
                 }
                 for (const claim of Object.values(target.personalRelayResources ?? {})) {
-                    if (actor.role === 'admin' || claim.ownerAccountId === actor.id) {
+                    if (relayActorRole === 'admin' || claim.ownerAccountId === relayActorId) {
                         visibleSet.add(claim.resourceKey);
                     }
                 }
-                upstreamHeaders['X-Yulor-Actor-Id'] = actor.id;
-                upstreamHeaders['X-Yulor-Actor-Role'] = actor.role === 'admin' ? 'admin' : 'member';
+                upstreamHeaders['X-Yulor-Actor-Id'] = relayActorId;
+                upstreamHeaders['X-Yulor-Actor-Role'] = relayActorRole === 'admin' ? 'admin' : 'member';
                 upstreamHeaders['X-Yulor-Visible-Channels'] = [...visibleSet].join(',');
                 const minRevPairs = Object.entries(target.relayChannelRevisions ?? {})
                     .filter(([, rev]) => typeof rev === 'number' && Number.isInteger(rev) && rev >= 1)
@@ -1934,8 +1950,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     target.relayPolicy,
                     target.personalRelayResources,
                     {
-                        accountId: actor.id,
-                        role: actor.role,
+                        accountId: relayActorId,
+                        role: relayActorRole,
                         department: actorDept,
                         deptPath: identity?.deptPath ?? null,
                         displayName: identity?.displayName ?? null,

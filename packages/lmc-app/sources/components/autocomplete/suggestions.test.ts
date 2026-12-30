@@ -1,13 +1,37 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
-    items: [] as any[], loaded: true, files: vi.fn(), commands: vi.fn(), refresh: vi.fn(), subscribe: vi.fn(), toast: vi.fn(), open: vi.fn(), record: vi.fn(), recent: [] as string[],
+    items: [] as any[],
+    loaded: true,
+    files: vi.fn(),
+    commands: vi.fn(),
+    refresh: vi.fn(),
+    subscribe: vi.fn(),
+    toast: vi.fn(),
+    open: vi.fn(),
+    record: vi.fn(),
+    recent: [] as string[],
+    specialists: [] as any[],
+    colleagues: [] as any[],
+    collabRefresh: vi.fn(),
+    collabSelect: vi.fn(),
 }));
-vi.mock('@/components/AgentInputSuggestionView', () => ({ CommandSuggestion: 'Command', FileMentionSuggestion: 'File', SkillMentionSuggestion: 'Skill', SkillSetupAction: 'Setup' }));
+vi.mock('@/components/AgentInputSuggestionView', () => ({ CollaboratorMentionSuggestion: 'Collaborator', CommandSuggestion: 'Command', FileMentionSuggestion: 'File', SkillMentionSuggestion: 'Skill', SkillSetupAction: 'Setup' }));
 vi.mock('@/sync/suggestionFile', () => ({ searchFiles: m.files }));
 vi.mock('@/sync/suggestionCommands', () => ({ searchCommands: m.commands, isReservedCommand: (name: string) => ['compact', 'review'].includes(name) }));
 vi.mock('@/sync/apiMarketplace', () => ({ getMarketplaceStoreSnapshot: () => ({ data: m.loaded ? { items: m.items } : null }), refreshMarketplaceStore: m.refresh, updateMarketplaceSubscription: m.subscribe }));
 vi.mock('@/sync/workspaceSkillsStore', () => ({ getCachedWorkspaceSkills: () => [], getConfiguredWorkspaceDirs: () => [], getWorkspaceSkillsEntry: () => undefined, refreshConfiguredWorkspaceSkills: vi.fn() }));
+vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'tok' }) } }));
+vi.mock('@/sync/apiSpecialists', () => ({ fetchSpecialists: vi.fn().mockResolvedValue({ specialists: [] }), onSpecialistsRealtime: () => () => {} }));
+vi.mock('@/sync/apiLiaison', () => ({ fetchLiaisonDirectory: vi.fn().mockResolvedValue({ available: false, colleagues: [] }), onLiaisonRealtime: () => () => {} }));
+vi.mock('@/sync/collaborationMentionStore', async (original) => ({
+    ...(await original<any>()),
+    refreshCollaborationMentions: m.collabRefresh,
+    getCachedMentionSpecialists: () => m.specialists,
+    getCachedMentionColleagues: () => m.colleagues,
+    getRecentCollaborationMentionKeys: () => [],
+    recordCollaborationMentionSelection: m.collabSelect,
+}));
 vi.mock('@/sync/storage', () => ({ storage: { getState: () => ({ profile: { id: 'a' } }) } }));
 vi.mock('@/sync/skillMentionStore', async (original) => ({ ...(await original<any>()), getRecentSkillKeys: () => m.recent, recordRecentSkillUse: m.record }));
 vi.mock('@/components/lmc/Toast', () => ({ showToast: m.toast }));
@@ -25,6 +49,8 @@ describe('composer suggestions', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         m.loaded = true; m.recent = ['notes'];
+        m.specialists = []; m.colleagues = [];
+        m.collabRefresh.mockResolvedValue(undefined);
         m.items = [skill('notes', { enabled: true }), skill('data-query', { enabled: true }), skill('charts'), skill('vault', { configured: false }), skill('compact', { enabled: true })];
         m.commands.mockImplementation(async (_s: string, q: string) => ['compact', 'clear', 'data-query'].filter((c) => c.includes(q.split(' ')[0])).map((command) => ({ command })));
         m.files.mockResolvedValue([{ fullPath: 'src/data.ts', filePath: 'src/', fileName: 'data.ts', fileType: 'file' }]);
@@ -90,5 +116,35 @@ describe('composer suggestions', () => {
         m.loaded = false;
         m.refresh.mockImplementationOnce(async () => { m.loaded = true; });
         expect((await list('skill')).length).toBeGreaterThan(0);
+    });
+
+    it('shows Digital Specialists and Colleagues above Files under @, suppresses them for file paths, and records selections', async () => {
+        m.specialists = [{ id: 'sp_dev', name: 'DevBot', slug: 'devbot', role: 'Dev', duty: 'Issue triage', icon: 'code', avatarUrl: null, activeRuns: 0 }];
+        m.colleagues = [{ accountId: 'u_bob', displayName: 'Bob', department: 'Platform', avatarUrl: null, hasActiveSession: true, autoReadOnlyReply: true, openWork: [] }];
+
+        const bare = await list('@');
+        expect(bare.slice(0, 3)).toEqual([
+            ['Digital Specialists', '@DevBot'],
+            ['Colleagues · AI Liaison', '@Bob'],
+            ['Files', '@src/data.ts'],
+        ]);
+
+        // Selecting a collaborator records it for the session
+        const specRow = await pick('@dev', '@DevBot');
+        specRow.onSelect?.();
+        expect(m.collabSelect).toHaveBeenCalledWith('s', expect.objectContaining({ kind: 'specialist', mentionText: '@DevBot' }));
+
+        // File path queries suppress collaborators cleanly
+        const pathRows = await list('@src/data.ts');
+        expect(pathRows.some(([sec]) => sec === 'Digital Specialists' || sec === 'Colleagues · AI Liaison')).toBe(false);
+
+        // Restricted contexts disable collaborator mentions completely
+        const restricted = (await getSuggestions('s', '@', { enableCollaborators: false })).map((r) => [r.section, r.text]);
+        expect(restricted.some(([sec]) => sec === 'Digital Specialists' || sec === 'Colleagues · AI Liaison')).toBe(false);
+
+        // Cold collaborator refresh MUST NEVER block file suggestions
+        m.collabRefresh.mockImplementationOnce(() => new Promise(() => {}));
+        const nonBlocking = await list('@data');
+        expect(nonBlocking.some(([, text]) => text === '@src/data.ts')).toBe(true);
     });
 });

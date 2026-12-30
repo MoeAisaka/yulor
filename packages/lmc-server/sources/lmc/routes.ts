@@ -1263,7 +1263,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     });
     const loadMarketplaceAccountIdentity = async (userId: string) => {
         const [acct, dtBinding] = await Promise.all([
-            db.account.findUnique({ where: { id: userId }, select: { id: true, username: true, role: true } }),
+            db.account.findUnique({ where: { id: userId }, select: { id: true, username: true, role: true, enabled: true } }),
             db.lmcDingtalkBinding.findUnique({
                 where: { accountId: userId },
                 select: {
@@ -1281,7 +1281,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 },
             }),
         ]);
-        if (!acct) return null;
+        if (!acct || !acct.enabled) return null;
         const adminNote = memberPolicyStore.getAdminNote(userId);
         const deptOverridden = Boolean(memberPolicyStore.listDepartmentOverrideIds([userId])[userId]);
         const rawDeptIds = Array.isArray(dtBinding?.deptIds)
@@ -1324,6 +1324,27 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 if (spec) return spec.execution.allowedMarketplaceItemIds;
             }
             return [];
+        },
+        resolveSpecialistIdentityAccountId: (specialistId?: string, runId?: string) => {
+            if (!runId) return null;
+            const run = specialistStore.getRun(runId);
+            if (!run) return null;
+            if (specialistId && run.specialistId !== specialistId) return null;
+            if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
+                return null;
+            }
+            // Human-dispatched runs strictly carry the dispatching member's own identity & RBAC
+            // (never escalating to the specialist owner or admin).
+            if (run.triggeredByAccountId) {
+                return run.triggeredByAccountId;
+            }
+            // Autonomous schedule/webhook runs (no human dispatcher) fall back strictly to the
+            // specialist's configured owner account for downstream audit & directory checks.
+            if (run.triggerKind === 'schedule' || run.triggerKind === 'webhook') {
+                const spec = specialistStore.getSpecialist(run.specialistId);
+                return spec?.ownerAccountId ?? null;
+            }
+            return null;
         },
         listActiveSpecialistsDigest: (accountId, role, audienceCtx) => {
             try {
@@ -4445,6 +4466,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         ensureServiceAccount: async (specialist) => ensureSpecialistServiceAccount(specialist),
         syncServiceAccount: async (specialist) => syncSpecialistServiceAccountProfile(specialist),
+        resolveAllowedItemServerNames: (itemIds) => marketplaceStore.resolveMcpServerNames(itemIds),
         dispatchSpecialistSession: async ({ specialist, run, prompt, title, onSessionPrepared }) => {
             const machine = await db.machine.findUnique({
                 where: { id: specialist.execution.machineId },

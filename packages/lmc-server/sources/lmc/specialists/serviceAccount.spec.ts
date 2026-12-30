@@ -1,9 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Fastify from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { normalizeAndValidateUsername } from '../auth';
 import { allowsRuntimeHttp, parseRuntimeScope } from '../access/runtimeScope';
+import { registerMarketplaceRoutes } from '../marketplace/routes';
 import { marketplaceStore } from '../marketplace/store';
 import { buildSpecialistDispatchPrompt } from './routes';
 import {
@@ -232,5 +234,267 @@ describe('specialist non-human service account boundaries', () => {
         expect(roPrompt).toContain('严禁调用 run_command');
         expect(roPrompt).toContain('read_file');
         expect(defPrompt).not.toContain('当前为无终端只读沙箱');
+
+        // Annotates allowlist entries whose mounted MCP serverName differs from itemId
+        const specWithAlias = makeSpec('read-only');
+        specWithAlias.execution.allowedMarketplaceItemIds = ['nowledge-mem', 'team-mcp-metrics-001', 'team-sql-query'];
+        const aliasPrompt = buildSpecialistDispatchPrompt(specWithAlias, run, undefined, {
+            'team-mcp-metrics-001': 'metrics-srv',
+            'team-sql-query': 'team-sql-query',
+        });
+        expect(aliasPrompt).toContain('team-mcp-metrics-001（MCP服务名: metrics-srv）');
+        expect(aliasPrompt).toContain('team-sql-query');
+        expect(aliasPrompt).not.toContain('team-sql-query（MCP服务名:');
+        expect(aliasPrompt).toContain('勿直接传入能力条目 ID');
+    });
+
+    it('delegates caller directory identity strictly for allowlisted specialist team MCPs without widening audience', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-spec-identity-'));
+        tmpDirs.push(dir);
+        process.env.DATA_DIR = dir;
+        process.env.LMC_MASTER_KEY = 'b'.repeat(64);
+        const prevIdentitySecret = process.env.LMC_MCP_IDENTITY_SECRET;
+        process.env.LMC_MCP_IDENTITY_SECRET = 'c'.repeat(64);
+
+        try {
+            // 1. Admin publishes an identity-token team MCP, a directory-bound team MCP, a relayed team MCP, and a dept-targeted team MCP
+            const sqlItem = marketplaceStore.createAdminCatalogItem('acct_admin', {
+                kind: 'mcp',
+                name: 'Team SQL Query',
+                description: 'Read-only BI query MCP',
+                category: 'operations',
+                policy: 'default_on',
+                mcp: {
+                    serverName: 'team-sql-query',
+                    transport: 'http',
+                    url: 'http://192.168.10.20:4195/mcp',
+                    headers: { Authorization: 'Bearer ${yulor:identityToken}' },
+                    fields: [],
+                },
+            });
+            const hubItem = marketplaceStore.createAdminCatalogItem('acct_admin', {
+                kind: 'mcp',
+                name: 'Team Content Hub',
+                description: 'Directory-bound hub MCP',
+                category: 'operations',
+                policy: 'default_on',
+                mcp: {
+                    serverName: 'team-content-hub',
+                    transport: 'http',
+                    url: 'http://192.168.10.30/api/mcp',
+                    headers: { 'X-Yulor-Identity': '${yulor:identityToken}' },
+                    requireDirectoryBinding: true,
+                    fields: [],
+                },
+            });
+            const relayItem = marketplaceStore.createAdminCatalogItem('acct_admin', {
+                kind: 'mcp',
+                name: 'Team Relayed Bridge',
+                description: 'Server-relayed MCP',
+                category: 'design',
+                policy: 'optional',
+                mcp: {
+                    serverName: 'team-relayed-bridge',
+                    transport: 'http',
+                    url: 'http://192.168.10.40:3055/mcp',
+                    serverRelay: true,
+                    headers: { 'X-Yulor-Identity': '${yulor:identityToken}' },
+                    requireDirectoryBinding: true,
+                    fields: [],
+                },
+            });
+            const targetedDeptItem = marketplaceStore.createAdminCatalogItem('acct_admin', {
+                kind: 'mcp',
+                name: 'Dept Secret MCP',
+                description: 'Targeted to dept 777 only',
+                category: 'operations',
+                policy: 'default_on',
+                audience: { mode: 'targeted', deptIds: ['777'], accountIds: [], excludeAccountIds: [] },
+                mcp: {
+                    serverName: 'dept-secret-mcp',
+                    transport: 'http',
+                    url: 'http://192.168.10.50/mcp',
+                    fields: [],
+                },
+            });
+
+            expect(marketplaceStore.resolveMcpServerNames([sqlItem.id, hubItem.id, 'missing-id'])).toEqual({
+                [sqlItem.id]: 'team-sql-query',
+                [hubItem.id]: 'team-content-hub',
+            });
+
+            const activeIdentity = {
+                accountId: 'acct_member_1',
+                username: 'member1',
+                displayName: 'Member One',
+                role: 'member' as const,
+                corpId: 'corp_demo',
+                unionId: 'union_demo',
+                dingtalkUserId: 'dt_user_1',
+                dingtalkOffboarded: false,
+                deptIds: [777],
+            };
+            const offboardedIdentity = { ...activeIdentity, dingtalkOffboarded: true };
+            const unboundIdentity = { ...activeIdentity, corpId: null, unionId: null, dingtalkUserId: null };
+
+            // Without delegated identity -> both identity-protected MCPs are dropped
+            const noIdBundle = marketplaceStore.resolveRuntimeBundle('acct_spec_svc', 'member', null, {
+                specialistServiceOnly: true,
+                specialistAllowedItemIds: [sqlItem.id, hubItem.id],
+            });
+            expect(noIdBundle.mcpServers).toEqual([]);
+
+            // With active delegated member identity -> both allowlisted MCPs mount with signed headers
+            const withIdBundle = marketplaceStore.resolveRuntimeBundle('acct_spec_svc', 'member', activeIdentity, {
+                specialistServiceOnly: true,
+                specialistAllowedItemIds: [sqlItem.id, hubItem.id],
+            });
+            expect(withIdBundle.mcpServers.map((s) => s.serverName).sort()).toEqual(['team-content-hub', 'team-sql-query']);
+            for (const srv of withIdBundle.mcpServers) {
+                expect(srv.blindProxy).toBe(true);
+            }
+
+            // Delegated identity's deptIds MUST NOT widen audience when specialist has no explicit allowlist
+            const unconstrainedBundle = marketplaceStore.resolveRuntimeBundle('acct_spec_svc', 'member', activeIdentity, {
+                specialistServiceOnly: true,
+                specialistAllowedItemIds: [],
+            });
+            expect(unconstrainedBundle.mcpServers.map((s) => s.serverName)).not.toContain('dept-secret-mcp');
+            expect(unconstrainedBundle.mcpServers.map((s) => s.serverName)).toContain('team-sql-query');
+
+            // Offboarded dispatcher fails closed on both identity-token and directory-bound MCPs
+            const offboardedBundle = marketplaceStore.resolveRuntimeBundle('acct_spec_svc', 'member', offboardedIdentity, {
+                specialistServiceOnly: true,
+                specialistAllowedItemIds: [sqlItem.id, hubItem.id],
+            });
+            expect(offboardedBundle.mcpServers).toEqual([]);
+
+            // Unbound dispatcher still fails closed on requireDirectoryBinding MCP
+            const unboundBundle = marketplaceStore.resolveRuntimeBundle('acct_spec_svc', 'member', unboundIdentity, {
+                specialistServiceOnly: true,
+                specialistAllowedItemIds: [hubItem.id],
+            });
+            expect(unboundBundle.mcpServers).toEqual([]);
+
+            // Server-relayed MCP target obeys specialistServiceOnly allowlist, identity binding, and strips personalRelayResources
+            const relayOk = marketplaceStore.resolveTeamMcpRelayTarget('acct_spec_svc', 'member', relayItem.id, activeIdentity, {
+                specialistServiceOnly: true,
+                specialistAllowedItemIds: [relayItem.id],
+            });
+            expect(relayOk?.serverName).toBe('team-relayed-bridge');
+            expect(relayOk?.personalRelayResources).toEqual({});
+            expect(relayOk?.headers['X-Yulor-Identity']).toContain('yulor_id_v1.');
+
+            const relayDeniedNotAllowed = marketplaceStore.resolveTeamMcpRelayTarget('acct_spec_svc', 'member', relayItem.id, activeIdentity, {
+                specialistServiceOnly: true,
+                specialistAllowedItemIds: [sqlItem.id],
+            });
+            expect(relayDeniedNotAllowed).toBeNull();
+
+            const relayDeniedOffboarded = marketplaceStore.resolveTeamMcpRelayTarget('acct_spec_svc', 'member', relayItem.id, offboardedIdentity, {
+                specialistServiceOnly: true,
+                specialistAllowedItemIds: [relayItem.id],
+            });
+            expect(relayDeniedOffboarded).toBeNull();
+
+            // Route-level /v1/lmc/marketplace/runtime & /revisions delegate identity strictly via
+            // resolveSpecialistIdentityAccountId, clamp delegated admin role to `member`, guard async
+            // termination TOCTOU, and move mcpRevision immediately when delegated identity is revoked.
+            let activeDelegatedAccountId: string | null = 'acct_admin_dispatcher';
+            let simulateTerminalDuringDbLookup = false;
+            const adminIdentity = {
+                ...activeIdentity,
+                accountId: 'acct_admin_dispatcher',
+                username: 'admin1',
+                displayName: 'Admin One',
+                role: 'admin' as const,
+            };
+            const app = Fastify();
+            registerMarketplaceRoutes(app, {
+                origin: 'https://yulor.example.test',
+                verifyToken: async (token) => token === 'tok_spec_run'
+                    ? {
+                        userId: 'acct_spec_svc',
+                        kind: 'session',
+                        extras: {
+                            sessionId: 'sess_spec_1',
+                            machineId: 'mach_1',
+                            specialistService: true,
+                            specialistId: 'sp_analytics01',
+                            specialistRunId: 'sr_active123456',
+                        },
+                    }
+                    : null,
+                loadAccountRole: async (userId) => ({ id: userId, role: 'member', enabled: true }),
+                loadAccountIdentity: async (userId) => {
+                    if (simulateTerminalDuringDbLookup) {
+                        activeDelegatedAccountId = null;
+                    }
+                    return userId === 'acct_admin_dispatcher' ? adminIdentity : null;
+                },
+                resolveSpecialistAllowedItemIds: () => [sqlItem.id, hubItem.id],
+                resolveSpecialistIdentityAccountId: (specId, runId) =>
+                    specId === 'sp_analytics01' && runId === 'sr_active123456' ? activeDelegatedAccountId : null,
+            });
+            try {
+                const revActive = await app.inject({
+                    method: 'GET',
+                    url: '/v1/lmc/marketplace/revisions',
+                    headers: { authorization: 'Bearer tok_spec_run' },
+                });
+                const resActive = await app.inject({
+                    method: 'GET',
+                    url: '/v1/lmc/marketplace/runtime',
+                    headers: { authorization: 'Bearer tok_spec_run' },
+                });
+                expect(resActive.statusCode).toBe(200);
+                const bodyActive = resActive.json();
+                expect(bodyActive.specialistServiceOnly).toBe(true);
+                expect(bodyActive.mcpServers.map((s: any) => s.serverName).sort()).toEqual(['team-content-hub', 'team-sql-query']);
+                expect(bodyActive.mcpServers.map((s: any) => s.serverName)).not.toContain(targetedDeptItem.mcp?.serverName);
+                expect(revActive.json().mcpRevision).toBe(bodyActive.mcpRevision);
+
+                // Verify signed identity token payload clamps admin dispatcher role strictly to `member`
+                const hubServer = bodyActive.mcpServers.find((s: any) => s.serverName === 'team-content-hub');
+                const signedTok = String(hubServer?.headers?.['X-Yulor-Identity'] ?? '');
+                expect(signedTok.startsWith('yulor_id_v1.')).toBe(true);
+                const payloadJson = JSON.parse(Buffer.from(signedTok.split('.')[1]!, 'base64url').toString('utf8'));
+                expect(payloadJson.sub).toBe('acct_admin_dispatcher');
+                expect(payloadJson.role).toBe('member');
+
+                // Async TOCTOU guard: if run becomes terminal while loadAccountIdentity is awaiting DB, fail closed
+                simulateTerminalDuringDbLookup = true;
+                const resRace = await app.inject({
+                    method: 'GET',
+                    url: '/v1/lmc/marketplace/runtime',
+                    headers: { authorization: 'Bearer tok_spec_run' },
+                });
+                expect(resRace.statusCode).toBe(200);
+                expect(resRace.json().mcpServers).toEqual([]);
+                simulateTerminalDuringDbLookup = false;
+
+                // Once run ends (resolver returns null), delegated identity is revoked and /revisions mcpRevision moves
+                activeDelegatedAccountId = null;
+                const revEnded = await app.inject({
+                    method: 'GET',
+                    url: '/v1/lmc/marketplace/revisions',
+                    headers: { authorization: 'Bearer tok_spec_run' },
+                });
+                const resEnded = await app.inject({
+                    method: 'GET',
+                    url: '/v1/lmc/marketplace/runtime',
+                    headers: { authorization: 'Bearer tok_spec_run' },
+                });
+                expect(resEnded.statusCode).toBe(200);
+                expect(resEnded.json().mcpServers).toEqual([]);
+                expect(revEnded.json().mcpRevision).toBe(resEnded.json().mcpRevision);
+                expect(revEnded.json().mcpRevision).not.toBe(revActive.json().mcpRevision);
+            } finally {
+                await app.close();
+            }
+        } finally {
+            if (prevIdentitySecret === undefined) delete process.env.LMC_MCP_IDENTITY_SECRET;
+            else process.env.LMC_MCP_IDENTITY_SECRET = prevIdentitySecret;
+        }
     });
 });

@@ -47,6 +47,28 @@ describe('findActiveWord', () => {
             expect(result).toBeUndefined();
         });
 
+        it('should detect @ immediately after CJK text or Chinese punctuation without triggering on emails', () => {
+            const content = '帮我问下@林明';
+            expect(findActiveWord(content, { start: content.length, end: content.length })).toEqual({
+                word: '@林明',
+                activeWord: '@林明',
+                offset: 4,
+                length: 3,
+                activeLength: 3,
+                endOffset: 7,
+            });
+            const punct = '请@专员，查一下';
+            expect(findActiveWord(punct, { start: 4, end: 4 })).toEqual({
+                word: '@专员',
+                activeWord: '@专员',
+                offset: 1,
+                length: 3,
+                activeLength: 3,
+                endOffset: 4,
+            });
+            expect(findActiveWord('user.name+1@example.com', { start: 23, end: 23 })).toBeUndefined();
+        });
+
         it('should detect prefix after space', () => {
             const content = 'Hello @user';
             const selection = { start: 11, end: 11 };

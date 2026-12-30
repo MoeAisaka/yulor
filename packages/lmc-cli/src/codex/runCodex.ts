@@ -237,6 +237,11 @@ export function reconcileImplicitDefaultCodexModel(
 // gave full access to anyone who never touched the picker.
 const DEFAULT_CODEX_PERMISSION_MODE: PermissionMode = 'auto';
 
+export function hasActiveCodexTurn(client: { turnId?: string | null } | null | undefined): boolean {
+    const turnId = client?.turnId;
+    return typeof turnId === 'string' && turnId.length > 0;
+}
+
 /**
  * Main entry point for the codex command with ink UI
  */
@@ -622,7 +627,7 @@ export async function runCodex(opts: {
         const intent = readMessageIntent(message.meta);
         const queueKey = message.localKey;
         doneNotifier.cancel();
-        const turnRunning = activeTurnModeHash !== null || thinking || client.turnId !== null;
+        const turnRunning = activeTurnModeHash !== null || thinking || hasActiveCodexTurn(client);
         if (intent === 'interrupt') {
             // Goes next: head of the queue, and the running turn is stopped.
             // An idle engine just picks it up. The queue survives the abort.
@@ -640,7 +645,8 @@ export async function runCodex(opts: {
         // steers, and an explicit 'steer' that cannot be honoured says why.
         const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(message.content.text);
         const routineCoalesceKey = deriveRoutineCoalesceKey(message.meta, message.content.text);
-        const steerEligible = !isMissionMsg
+        const steerEligible = Boolean(client)
+            && !isMissionMsg
             && !(intent === undefined && routineCoalesceKey)
             && canSteerMode(enhancedMode)
             // Preserve legacy automatic steering only with unchanged model
@@ -704,7 +710,6 @@ export async function runCodex(opts: {
         });
         if (message.meta?.queueKey) session.sendSessionEvent({ type: 'message', message: '消息未能排入队列，请重试。' });
     });
-    session.onUserMessage(handleUserMessage);
     let currentTurnId: string | null = null;
     let codexStartedSubagents = new Set<string>();
     let codexActiveSubagents = new Set<string>();
@@ -799,6 +804,10 @@ export async function runCodex(opts: {
     // Turn cancellation uses client.interruptTurn() — no AbortController hack needed.
     let abortController = new AbortController();
     let shouldExit = false;
+    // Register inbound user-message handling only after `doneNotifier` and `shouldExit`
+    // are initialized (and guard `client` via `hasActiveCodexTurn` because `client` is
+    // constructed later after Marketplace/policy startup).
+    session.onUserMessage(handleUserMessage);
     const configurationQueue = new SessionRefreshQueue();
     let configurationBlocked = false;
     let refreshHandoff = false;
@@ -814,7 +823,7 @@ export async function runCodex(opts: {
     let publishedWait: string | null | undefined;
     const publishRefreshWait = () => {
         if (!configurationQueue.hasPendingRefresh || refreshHandoff) { publishedWait = undefined; return; }
-        const reason = (thinking || client.turnId !== null) ? '等当前回合结束' : messageQueue.size() > 0 ? `等 ${messageQueue.size()} 条排队消息` : null;
+        const reason = (thinking || hasActiveCodexTurn(client)) ? '等当前回合结束' : messageQueue.size() > 0 ? `等 ${messageQueue.size()} 条排队消息` : null;
         if (publishedWait !== undefined && publishedWait === reason) return;
         publishedWait = reason;
         session.updateMetadata(m => m.sessionConfigState === 'queued' ? { ...m, sessionConfigError: reason ?? undefined } : m);
@@ -837,7 +846,7 @@ export async function runCodex(opts: {
         if (params?.refreshCli === true && configurationQueue.hasPendingRefresh && !configurationBlocked) return { status: 'queued' };
         if (!switchEngine && params?.refreshCli === true && readAutoReloadRequest(params)) {
             const guard = await evaluateAutoReloadGuard(params, {
-                isIdle: () => !thinking && client.turnId === null && messageQueue.size() === 0 && !permissionHandler?.hasPendingRequests?.(),
+                isIdle: () => !thinking && !hasActiveCodexTurn(client) && messageQueue.size() === 0 && !permissionHandler?.hasPendingRequests?.(),
                 isWorkerSession: session.getMetadata?.()?.orchestration?.role === 'worker',
                 appliedMcpRevision: session.getMetadata?.()?.appliedMcpRevision ?? null,
                 preExistingFailedMcpIds: session.getMetadata?.()?.preExistingFailedMcpIds
@@ -859,7 +868,7 @@ export async function runCodex(opts: {
             sessionConfigRequestedAt: isPendingState(m.sessionConfigState) ? m.sessionConfigRequestedAt : Date.now() }));
         publishedWait = undefined;
         publishRefreshWait();
-        if (!thinking && client.turnId === null) { abortController.abort(); abortController = new AbortController(); }
+        if (!thinking && !hasActiveCodexTurn(client)) { abortController.abort(); abortController = new AbortController(); }
         return { status: 'queued' };
     });
 
@@ -981,14 +990,14 @@ export async function runCodex(opts: {
     session.rpcHandlerManager.registerHandler('abort', handleAbort);
     // The queue strip's withdraw / go-next buttons.
     registerQueueControlHandlers(session, messageQueue, {
-        isBusy: () => thinking || activeTurnModeHash !== null || client.turnId !== null,
+        isBusy: () => thinking || activeTurnModeHash !== null || hasActiveCodexTurn(client),
         interrupt: handleAbort,
         // Same conditions the send path checks before steering: the running
         // turn must still be the one this prompt was written against, and the
         // prompt may include supported images. Each refusal names itself so the app can
         // say which condition failed rather than "not possible".
         steer: async (item) => {
-            if (activeTurnModeHash === null) return { steered: false, reason: 'idle' };
+            if (!client || activeTurnModeHash === null) return { steered: false, reason: 'idle' };
             if (!canSteerMode(item.mode)) return { steered: false, reason: 'settings' };
             if (item.isolate || item.message.trimStart().startsWith('/')) return { steered: false, reason: 'command' };
             const acceptedMessage = steerAcceptedMessage(item.mode);

@@ -1,4 +1,12 @@
 import { expandWorkspaceSkillPrompt, getCachedWorkspaceSkills } from '@/sync/workspaceSkillsStore';
+import {
+    consumeSessionSelectedMentions,
+    ensureCollaborationMentionsReady,
+    expandCollaborationMentionsPrompt,
+    prefetchCollaborationMentions,
+    restoreSessionSelectedMentions,
+    subscribeCollaborationMentions,
+} from '@/sync/collaborationMentionStore';
 import { isSessionTurnRunning, resolveSessionSendIntent } from '@/sync/sessionState';
 import { iconActionFrame } from '@/components/interactionGeometry';
 import { openSessionFiles } from '@/components/lmc/SessionFilesDialog';
@@ -2303,6 +2311,13 @@ export function SessionViewLoaded({
             // Fixed here, before any wait, so whatever happens there is one copy of this message.
             const clientMessageId = randomUUID();
             const willQueue = intent === 'queue' && queueSupported;
+            const isQuickAskTarget = ((session.metadata as Record<string, unknown> | null | undefined)?.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask';
+            const allowCollabMentions = !session.shared
+                && !isQuickAskTarget
+                && session.metadata?.orchestration?.role !== 'worker';
+            // Snapshot and clear this draft's selected mentions synchronously before clearing the composer
+            // so concurrent later drafts stay independent and failures/cancellations restore cleanly.
+            const sendSelectedMentions = allowCollabMentions ? consumeSessionSelectedMentions(sendSessionId) : [];
 
             composerHandleRef.current?.clearMessage();
             clearImages();
@@ -2316,6 +2331,7 @@ export function SessionViewLoaded({
                 if (liveMessage) composerHandle.restoreMessage(liveMessage);
                 if (attachments) addImages(attachments);
                 if (pendingQuotes.length > 0) bus.restoreComposerQuotes(sendSessionId, pendingQuotes);
+                if (sendSelectedMentions.length > 0) restoreSessionSelectedMentions(sendSessionId, sendSelectedMentions);
                 return true;
             };
             // A cancelled message always comes back, ahead of anything typed since.
@@ -2332,6 +2348,9 @@ export function SessionViewLoaded({
                 if (pendingQuotes.length > 0) {
                     const bus = useWorkspaceBus.getState();
                     bus.restoreComposerQuotes(sendSessionId, [...pendingQuotes, ...(bus.quotesBySessionId[sendSessionId] ?? [])]);
+                }
+                if (sendSelectedMentions.length > 0) {
+                    restoreSessionSelectedMentions(sendSessionId, sendSelectedMentions);
                 }
             };
             if (pendingQuotes.length > 0) {
@@ -2389,7 +2408,21 @@ export function SessionViewLoaded({
                     // blocked, then dismiss the forms. This keeps the regular text
                     // available as the user's custom response before the agent is
                     // allowed to continue its turn.
-                    const send = () => sync.sendMessage(sendSessionId, expandWorkspaceSkillPrompt(finalMessage, getCachedWorkspaceSkills()), {
+                    const withSkills = expandWorkspaceSkillPrompt(finalMessage, getCachedWorkspaceSkills());
+                    if (allowCollabMentions && liveMessage.includes('@')) {
+                        await ensureCollaborationMentionsReady().catch(() => undefined);
+                    }
+                    // Parse mentions strictly from the user's own typed message (never from quoted blocks
+                    // or auto-appended skill directives), verifying every candidate against the live roster.
+                    const expandedMentions = allowCollabMentions
+                        ? expandCollaborationMentionsPrompt(liveMessage, { selectedMentions: sendSelectedMentions })
+                        : { wireText: liveMessage, directiveBlock: null, hasMentions: false, specialists: [], colleagues: [] };
+                    const wireMessage = expandedMentions.directiveBlock
+                        ? `${withSkills}\n\n${expandedMentions.directiveBlock}`
+                        : withSkills;
+                    const cleanDisplayText = wireMessage !== finalMessage ? finalMessage : undefined;
+                    const send = () => sync.sendMessage(sendSessionId, wireMessage, {
+                        ...(cleanDisplayText ? { displayText: cleanDisplayText } : {}),
                         source: 'chat',
                         attachments,
                         awaitDelivery: communicationsToDismiss.length > 0,
@@ -2657,9 +2690,25 @@ export function SessionViewLoaded({
         openSessionFiles(sessionId);
     }, [router, sessionId]);
 
+    const canMentionCollaborators = React.useMemo(() => {
+        const metaObj = session.metadata as Record<string, unknown> | null | undefined;
+        const isQuickAsk = (metaObj?.loungeQuickAsk as { mode?: unknown } | null | undefined)?.mode === 'quick_ask';
+        return !session.shared && !isQuickAsk && session.metadata?.orchestration?.role !== 'worker';
+    }, [session.shared, session.metadata]);
+
+    const [collabMentionRev, setCollabMentionRev] = React.useState(0);
+
+    React.useEffect(() => {
+        if (!canMentionCollaborators) return;
+        prefetchCollaborationMentions();
+        return subscribeCollaborationMentions(() => {
+            setCollabMentionRev((n) => n + 1);
+        });
+    }, [canMentionCollaborators, sessionId]);
+
     const handleAutocompleteSuggestions = React.useCallback((query: string) => (
-        getSuggestions(sessionId, query)
-    ), [sessionId]);
+        getSuggestions(sessionId, query, { enableCollaborators: canMentionCollaborators })
+    ), [sessionId, canMentionCollaborators, collabMentionRev]);
 
     const connectionStatus = React.useMemo(() => ({
         text: sessionStatus.statusText,

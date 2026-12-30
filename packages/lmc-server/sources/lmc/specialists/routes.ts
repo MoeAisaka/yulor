@@ -76,6 +76,8 @@ export interface SpecialistRouteDeps {
     listAccountNames?: (accountIds: string[]) => Promise<Record<string, string>>;
     listMachineNames?: (machineIds: string[]) => Promise<Record<string, string>>;
     listAdminOptions?: () => Promise<SpecialistAdminOptions>;
+    /** Maps Marketplace allowlist item IDs to their mounted MCP `serverName` for clearer dispatch prompts. */
+    resolveAllowedItemServerNames?: (itemIds: readonly string[]) => Record<string, string>;
     dispatchSpecialistSession: (input: {
         specialist: DigitalSpecialist;
         run: SpecialistRun;
@@ -181,9 +183,14 @@ export function buildSpecialistDispatchPrompt(
     specialist: DigitalSpecialist,
     run: SpecialistRun,
     webhookEvent?: NormalizedWebhookEvent,
+    allowedItemServerNames?: Readonly<Record<string, string>>,
 ): string {
-    const allowedInfo = specialist.execution.allowedMarketplaceItemIds.length > 0
-        ? `当前专员已启用最小权限能力白名单（${specialist.execution.allowedMarketplaceItemIds.join(', ')}），请仅在授权能力范围内工作。`
+    const allowedLabels = specialist.execution.allowedMarketplaceItemIds.map((id) => {
+        const srv = allowedItemServerNames?.[id]?.trim();
+        return srv && srv !== id ? `${id}（MCP服务名: ${srv}）` : id;
+    });
+    const allowedInfo = allowedLabels.length > 0
+        ? `当前专员已启用最小权限能力白名单（${allowedLabels.join(', ')}），请仅在授权能力范围内工作；调用 MCP 工具时请以当前会话实际挂载的 MCP 服务名（ServerName）为准，勿直接传入能力条目 ID。`
         : '请仅使用当前岗位所需工具与最小权限完成任务。';
 
     const orderPayload = webhookEvent
@@ -427,7 +434,8 @@ export function registerSpecialistRoutes(
         run: SpecialistRun,
         webhookEvent?: NormalizedWebhookEvent,
     ): Promise<SpecialistRun> => {
-        const prompt = buildSpecialistDispatchPrompt(specialist, run, webhookEvent);
+        const allowedServerNames = deps.resolveAllowedItemServerNames?.(specialist.execution.allowedMarketplaceItemIds);
+        const prompt = buildSpecialistDispatchPrompt(specialist, run, webhookEvent, allowedServerNames);
         const title = `【${specialist.name}】${run.inputTitle}`.slice(0, 80);
         let res: { ok: true; sessionId: string } | { ok: false; error: string };
         try {

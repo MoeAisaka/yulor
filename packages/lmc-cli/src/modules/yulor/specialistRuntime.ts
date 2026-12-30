@@ -148,6 +148,15 @@ export function buildSpecialistEnvVars(ctx: SpecialistBirthContext): Record<stri
 
 const EXACT_READONLY_MCP_TOOLS = new Set([
     'run_sql',
+    'run_readonly_sql',
+    'execute_readonly_sql',
+    'query_sql',
+    'sql_query',
+    'ask_data',
+    'reply_clarification',
+    'inspect_schema',
+    'get_query_result',
+    'list_my_queries',
     'otable_ask',
     'otable_pg_list_tables',
     'otable_pg_describe_table',
