@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.215 — 修复共享记忆防火墙拦截 MCP 通知、消息盒子底部空白与长猫气泡拉伸色块",
+  "latestTitle": "Yulor 2.10.216 — 资源中心已确认公开资源后续 AI 覆盖免重复确认（扩大权限仍 fail-closed 确认）",
   "entries": [
+    {
+      "title": "Yulor 2.10.216 — 资源中心已确认公开资源后续 AI 覆盖免重复确认（扩大权限仍 fail-closed 确认）",
+      "summary": "2026-12-30 · 服务端与 Agent CLI（`1.2.362`）资源中心协作体验优化（零数据库迁移）：在资源中心原生存储 `updateResource` 中新增权限扩大检测（`isResourceAccessWidened`），首次由 AI 创建的非私密资源仍需作者本人「确认公开」把关；一旦资源已确认公开（`reviewStatus === 'approved'`），后续通过 AI 原地覆盖更新文件（`resource_hub_sync` `update_resource` 或自动同步 HTML）且未扩大阅读或下载可见范围时，直接保持公开生效并自动留存历史版本快照（上限 20 版，支持一键回滚），避免同事暂时失权与重复点击确认；未确认（`pending`）、已设为仅本人（`rejected`）、扩大阅读/下载范围或恢复受限历史快照时仍严格 fail-closed 要求确认。",
+      "markdown": "- **资源中心 AI 覆盖更新免重复确认与权限扩大 fail-closed 守卫（`lmc-server/sources/lmc/resourceHub/{nativeStore.ts,nativeResourceHub.spec.ts}`）**：\n  - 新增 `isResourceAccessWidened`，覆盖未审核目录项提升、阅读范围扩大（`private → selected/all`、`selected → all` 或新增读者/权限组）及下载范围扩大（`private → selected/readers`、`selected → readers` 或新增下载人/权限组）。\n  - 在 `updateResource` 中，对已确认公开（`prevReview === 'approved'` 且原有效阅读范围非 `private`）的资源，若 AI 发起的原地覆盖更新未扩大有效权限，则直接保持 `approved` 生效且不触发多余待确认通知；未确认（`pending`）、已退回仅本人（`rejected`）或发生任何权限扩大的更新仍严格拦截。\n  - 补充全维度回归用例覆盖首次新建待确认、未确认态覆盖刷新（含管理员覆盖他人待审条目）、已确认公开态 AI 覆盖直通、自动同步保持公开、已设仅本人防静默公开，以及读者/权限组/下载人/下载组与跨项目默认策略扩权 fail-closed 回归。\n- **Agent CLI 工具描述对齐（`lmc-cli 1.2.362`：`src/modules/yulor/toolSchemas.ts`）**：\n  - 同步更新 `resource_hub_sync` 工具说明，明确首次非私密创建与扩权更新需本人确认公开，已确认公开资源的后续原地覆盖保持公开并保留至多 20 个历史版本。\n- **验证范围**：覆盖 `lmc-server` 与 `lmc-cli` `tsc --noEmit`、资源中心全套 Vitest 回归测试、独立跨模型 Codex Code Review 与纯 MIT 隐私扫描。"
+    },
     {
       "title": "Yulor 2.10.215 — 修复共享记忆防火墙拦截 MCP 通知、消息盒子底部空白与长猫气泡拉伸色块",
       "summary": "2026-12-30 · Agent CLI（`1.2.361`）与网页端体验修复（零服务端与数据库改动）：（1）在 `nmemReadOnlyFirewall` 的只读与成员路由白名单中放行无参标准 MCP 握手通知 `notifications/roots/list_changed`，统一剥离客户端附带 `params` 并严格拒绝携带任意 `id` 字段（含 `null`）的伪通知，同时维持对 `notifications/cancelled`、`notifications/progress` 等未放行通知与写工具的拒绝边界，修复 Antigravity 初始化 `nowledge-mem` MCP 握手期间发送 `notifications/roots/list_changed` 被返回 `403 Forbidden` 导致数字员工、群聊机器人或共享成员会话断开共享记忆连接的问题；（2）移除消息盒子（`NotificationInboxDialog`）根容器硬编码的 `maxHeight: 620`，消除大屏弹窗底部出现空白遮罩并截断列表的问题；（3）将长猫 9-Slice 气泡底图（橘猫/暹罗/奶橘/奶牛）的肚子拉伸区统一打平为 0 偏差纯色并改用无损 WebP 编码，消除大图消息竖向高倍拉伸后出现有损压缩色块的问题。",

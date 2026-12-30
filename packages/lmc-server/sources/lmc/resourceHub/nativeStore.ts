@@ -932,6 +932,38 @@ export function resolveEffectivePermissions(
     return record.permissions ?? SYSTEM_DEFAULT_PERMISSIONS;
 }
 
+/**
+ * Fail-closed check whether an update widens effective read or download visibility.
+ * Used so already-confirmed public resources can be overwritten in place by AI without
+ * re-entering `pending`, while any access expansion (or unreviewed catalog promotion)
+ * still forces explicit owner confirmation.
+ */
+function isResourceAccessWidened(
+    prev: ResourcePermissions | null,
+    next: ResourcePermissions | null,
+): boolean {
+    if (!next || next.read === 'private') return false;
+    if (!prev || prev.read === 'private') return true;
+    if (prev.read === 'selected') {
+        if (next.read === 'all') return true;
+        const prevReaders = new Set(prev.readers);
+        const prevGroups = new Set(prev.readGroups);
+        if (next.readers.some((id) => !prevReaders.has(id))) return true;
+        if (next.readGroups.some((g) => !prevGroups.has(g))) return true;
+    }
+    if (next.download !== 'private') {
+        if (prev.download === 'private') return true;
+        if (prev.download === 'selected') {
+            if (next.download === 'readers') return true;
+            const prevDownloaders = new Set(prev.downloaders);
+            const prevDownloadGroups = new Set(prev.downloadGroups);
+            if (next.downloaders.some((id) => !prevDownloaders.has(id))) return true;
+            if (next.downloadGroups.some((g) => !prevDownloadGroups.has(g))) return true;
+        }
+    }
+    return false;
+}
+
 /** Matches strictly by immutable `group.id` (never mutable display name). */
 function viewerGroupIds(state: PersistedNativeResourceHubState, accountId: string): Set<string> {
     const out = new Set<string>();
@@ -2469,10 +2501,16 @@ export const nativeResourceHubStore = {
             if (nextPermissions) updatedCandidate.permissions = nextPermissions;
             else delete updatedCandidate.permissions;
 
-            // Owner self-approval on AI-initiated updates: non-private AI updates enter `pending` so the owner
-            // verifies the new version before colleagues see it; manual Web updates by the owner stay approved
-            // (and switching a pending resource to private clears its pending state).
+            // Owner self-approval on AI-initiated updates:
+            // - Switching a pending resource to private clears its pending state.
+            // - Once a non-private resource has already been confirmed (`prevReview === 'approved'`),
+            //   subsequent in-place AI updates that do NOT widen effective access stay approved so
+            //   colleagues keep uninterrupted access and the owner does not have to re-confirm on
+            //   every file overwrite (full revision history is still preserved for rollback).
+            // - Unapproved (`pending`/`rejected`) resources or any update that widens visibility
+            //   or download access still enter `pending` for explicit owner confirmation.
             if (touchesContentOrAcl) {
+                const prevEffective = resolveEffectivePermissions(draft, current);
                 const nextEffective = resolveEffectivePermissions(draft, updatedCandidate) ?? SYSTEM_DEFAULT_PERMISSIONS;
                 const prevReview = current.reviewStatus ?? 'approved';
                 if (nextEffective.read === 'private') {
@@ -2481,12 +2519,18 @@ export const nativeResourceHubStore = {
                         delete updatedCandidate.reviewRequestedAt;
                     }
                 } else if (patch.requireOwnerReview === true) {
-                    updatedCandidate.reviewStatus = 'pending';
-                    updatedCandidate.reviewRequestedAt = nowMs;
-                    delete updatedCandidate.reviewNote;
-                    delete updatedCandidate.reviewedAt;
-                    delete updatedCandidate.reviewedBy;
-                    delete updatedCandidate.reviewedByName;
+                    const alreadyConfirmedVisible = prevReview === 'approved'
+                        && prevEffective !== null
+                        && prevEffective.read !== 'private'
+                        && !isResourceAccessWidened(prevEffective, nextEffective);
+                    if (!alreadyConfirmedVisible) {
+                        updatedCandidate.reviewStatus = 'pending';
+                        updatedCandidate.reviewRequestedAt = nowMs;
+                        delete updatedCandidate.reviewNote;
+                        delete updatedCandidate.reviewedAt;
+                        delete updatedCandidate.reviewedBy;
+                        delete updatedCandidate.reviewedByName;
+                    }
                 }
             }
 
