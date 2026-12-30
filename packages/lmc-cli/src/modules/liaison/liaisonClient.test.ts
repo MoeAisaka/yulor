@@ -140,6 +140,32 @@ describe('LiaisonClient & Yulor team_liaison / executive_intel_search tools', ()
         vi.advanceTimersByTime(61_000);
         vi.mocked(axios.put).mockResolvedValueOnce({ data: { published: true } } as any);
         expect(await client.publishDigest({ title: 'Recovered' })).toBe(true);
+
+        // Repeated 404 on pollInbox backs off exponentially (60s -> 120s -> 240s -> 480s -> 900s cap) and resets to 60s on 200
+        const expectedDelaysSec = [60, 120, 240, 480, 900, 900];
+        for (const delaySec of expectedDelaysSec) {
+            const before = vi.mocked(axios.get).mock.calls.length;
+            vi.mocked(axios.get).mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } });
+            await client.pollInbox();
+            expect(vi.mocked(axios.get).mock.calls.length).toBe(before + 1);
+            vi.advanceTimersByTime((delaySec - 1) * 1000);
+            await client.pollInbox();
+            expect(vi.mocked(axios.get).mock.calls.length).toBe(before + 1);
+            vi.advanceTimersByTime(2_000);
+        }
+        // 200 recovery resets consecutiveNotFound back to 0 so the next 404 backs off 60s (not 900s)
+        const beforeRecover = vi.mocked(axios.get).mock.calls.length;
+        vi.mocked(axios.get).mockResolvedValueOnce({ data: { inboundTasks: [], outboundReplies: [], digestPresent: true } } as any);
+        await client.pollInbox();
+        expect(vi.mocked(axios.get).mock.calls.length).toBe(beforeRecover + 1);
+
+        vi.mocked(axios.get).mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } });
+        await client.pollInbox();
+        expect(vi.mocked(axios.get).mock.calls.length).toBe(beforeRecover + 2);
+        vi.advanceTimersByTime(61_000);
+        vi.mocked(axios.get).mockResolvedValueOnce({ data: { inboundTasks: [], outboundReplies: [], digestPresent: true } } as any);
+        await client.pollInbox();
+        expect(vi.mocked(axios.get).mock.calls.length).toBe(beforeRecover + 3);
     });
 
     it('excludes team_liaison and executive_intel_search from public group bots and routes MCP tool calls accurately', async () => {

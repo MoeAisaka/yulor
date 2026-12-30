@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
 import {
     isGroupSafeMcpPermissionRequest,
@@ -213,6 +215,84 @@ describe('isGroupSafeMcpPermissionRequest', () => {
             expect(isSafeChangeTitlePermissionRequest({
                 toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: blockedTool, Arguments: {} } },
             }), blockedTool).toBe(false);
+        }
+    });
+
+    it('permits confined lazy MCP schema reads, scoped MCP resources, and update_steps in group-bot mode while blocking workspace/skill/secret reads', () => {
+        const root = mkdtempSync(join(tmpdir(), 'yulor-group-safe-'));
+        try {
+            const agyHome = join(root, 'agy-home');
+            const workspace = join(root, 'workspace');
+            mkdirSync(join(agyHome, 'mcp', 'team-data-query'), { recursive: true });
+            mkdirSync(join(agyHome, 'mcp', 'nowledge-mem'), { recursive: true });
+            mkdirSync(join(agyHome, 'mcp', 'lmc'), { recursive: true });
+            mkdirSync(join(agyHome, 'mcp', 'unlisted-mcp'), { recursive: true });
+            mkdirSync(join(agyHome, 'skills', 'demo-skill'), { recursive: true });
+            mkdirSync(workspace, { recursive: true });
+
+            const allowedSchema = join(agyHome, 'mcp', 'team-data-query', 'run_sql.json');
+            const nmemSchema = join(agyHome, 'mcp', 'nowledge-mem', 'memory_search.json');
+            const nmemWriteSchema = join(agyHome, 'mcp', 'nowledge-mem', 'memory_add.json');
+            const lmcTitleSchema = join(agyHome, 'mcp', 'lmc', 'change_title.json');
+            const lmcAdminSchema = join(agyHome, 'mcp', 'lmc', 'spawn_worker.json');
+            const unlistedSchema = join(agyHome, 'mcp', 'unlisted-mcp', 'secret.json');
+            const skillFile = join(agyHome, 'skills', 'demo-skill', 'SKILL.md');
+            const workspaceFile = join(workspace, 'README.md');
+            const escapeLink = join(agyHome, 'mcp', 'team-data-query', 'escape.json');
+            writeFileSync(allowedSchema, '{}', 'utf8');
+            writeFileSync(nmemSchema, '{}', 'utf8');
+            writeFileSync(nmemWriteSchema, '{}', 'utf8');
+            writeFileSync(lmcTitleSchema, '{}', 'utf8');
+            writeFileSync(lmcAdminSchema, '{}', 'utf8');
+            writeFileSync(unlistedSchema, '{}', 'utf8');
+            writeFileSync(skillFile, '# skill', 'utf8');
+            writeFileSync(workspaceFile, '# ws', 'utf8');
+            symlinkSync(workspaceFile, escapeLink);
+
+            const allowed = new Set(['team-data-query']);
+            const allowedWithNmem = new Set(['team-data-query', 'nowledge-mem']);
+            const none = new Set<string>();
+            const pathOpts = { agyHomeDir: agyHome, workspaceRoot: workspace };
+            const rf = (p: string) => ({ toolCall: { name: 'read_file', args: { Path: p }, rawInput: { Path: p } } });
+
+            expect(isGroupSafeMcpPermissionRequest(rf(allowedSchema), allowed, none, true, pathOpts)).toBe(true);
+            expect(isGroupSafeMcpPermissionRequest(rf(nmemSchema), allowed, none, true, pathOpts)).toBe(true);
+            expect(isGroupSafeMcpPermissionRequest(rf(nmemWriteSchema), allowed, none, true, pathOpts)).toBe(false);
+            expect(isGroupSafeMcpPermissionRequest(rf(nmemSchema), allowed, none, false, pathOpts)).toBe(false);
+            // Listing nowledge-mem in allowedServers must NEVER bypass readOnlyNmem=false
+            expect(isGroupSafeMcpPermissionRequest(rf(nmemSchema), allowedWithNmem, none, false, pathOpts)).toBe(false);
+            // Group mode permits only change_title (and direct SQL schemas when configured) under lmc/, blocking admin/worker schemas
+            expect(isGroupSafeMcpPermissionRequest(rf(lmcTitleSchema), allowed, none, true, pathOpts)).toBe(true);
+            expect(isGroupSafeMcpPermissionRequest(rf(lmcAdminSchema), allowed, none, true, pathOpts)).toBe(false);
+            expect(isGroupSafeMcpPermissionRequest(rf(unlistedSchema), allowed, none, true, pathOpts)).toBe(false);
+            expect(isGroupSafeMcpPermissionRequest(rf(skillFile), allowed, none, true, pathOpts)).toBe(false);
+            expect(isGroupSafeMcpPermissionRequest(rf(workspaceFile), allowed, none, true, pathOpts)).toBe(false);
+            expect(isGroupSafeMcpPermissionRequest(rf(escapeLink), allowed, none, true, pathOpts)).toBe(false);
+
+            // Scoped MCP resources (including raw control-char / whitespace URI rejection) & pure-UI update_steps
+            expect(isGroupSafeMcpPermissionRequest({
+                toolCall: { name: 'read_resource', rawInput: { ServerName: 'nowledge-mem', Uri: 'nowledgemem://memory/m-1' } },
+            }, allowed, none, true, pathOpts)).toBe(true);
+            expect(isGroupSafeMcpPermissionRequest({
+                toolCall: { name: 'read_resource', rawInput: { ServerName: 'nowledge-mem', Uri: 'nowledgemem://memory/m-1\n' } },
+            }, allowed, none, true, pathOpts)).toBe(false);
+            expect(isGroupSafeMcpPermissionRequest({
+                toolCall: { name: 'read_resource', rawInput: { ServerName: 'team-data-query', Uri: '\tquery://1' } },
+            }, allowed, none, true, pathOpts)).toBe(false);
+            expect(isGroupSafeMcpPermissionRequest({
+                toolCall: { name: 'read_resource', rawInput: { ServerName: 'nowledge-mem', Uri: 'nowledgemem://thread/t-1' } },
+            }, allowed, none, true, pathOpts)).toBe(false);
+            expect(isGroupSafeMcpPermissionRequest({
+                toolCall: { name: 'list_resources', rawInput: { ServerName: 'team-data-query' } },
+            }, allowed, none, true, pathOpts)).toBe(true);
+            expect(isGroupSafeMcpPermissionRequest({
+                toolCall: { name: 'list_resources', rawInput: { ServerName: 'nowledge-mem' } },
+            }, allowed, none, true, pathOpts)).toBe(false);
+            expect(isGroupSafeMcpPermissionRequest({
+                toolCall: { name: 'update_steps', rawInput: { steps: [{ title: 'Query data', status: 'in_progress' }] } },
+            }, allowed, none, true, pathOpts)).toBe(true);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
         }
     });
 });

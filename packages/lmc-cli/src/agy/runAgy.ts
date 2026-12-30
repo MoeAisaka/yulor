@@ -1182,10 +1182,18 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         msg.payload && typeof msg.payload === 'object'
           ? (msg.payload as Record<string, unknown>)
           : null;
+      const safeIdRe = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
       const toolCallId = typeof payload?.toolCallId === 'string' ? payload.toolCallId : null;
-      const reason = typeof payload?.reason === 'string' ? payload.reason : 'policy_denied';
+      const reason = payload?.reason === 'permission_cancelled' ? 'permission_cancelled' : 'policy_denied';
+      const rawToolName = typeof payload?.toolName === 'string' ? payload.toolName.trim() : '';
+      const toolName = safeIdRe.test(rawToolName) ? rawToolName : 'unknown';
+      const rawMcpServer = typeof payload?.mcpServer === 'string' ? payload.mcpServer.trim() : '';
+      const rawMcpTool = typeof payload?.mcpTool === 'string' ? payload.mcpTool.trim() : '';
+      const mcpTarget = safeIdRe.test(rawMcpServer) && safeIdRe.test(rawMcpTool)
+        ? ` (${rawMcpServer}/${rawMcpTool})`
+        : '';
       specialistTurnTracker.onPermissionDenied(toolCallId);
-      log(`[specialist] Permission not granted (${reason}): ${typeof payload?.toolName === 'string' ? payload.toolName : 'unknown'}`);
+      log(`[specialist] Permission not granted (${reason}): ${toolName}${mcpTarget}`);
       return;
     }
     if (msg.type === 'event' && (msg.name === 'agy-auto-review' || msg.name === 'agy-media-fallback')) {

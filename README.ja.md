@@ -114,7 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.219`（`Agent 1.2.365`）の新機能**：**入力欄 `@` メンション連携＆実行概要のデジタル専員社員証表示**（デジタル専員・同僚 AI 連携のグループ別 `@` 補完、認証済みアバター・状態バッジ・送信時構造化ルーティングヒント、自動化センター「実行概要」へのポートレートアバター＋ミニ社員証＋`NO.xxxx` モーダル統合）、**部門＋全社 2 階層共有メモリ＆MCP プロキシ強化**（個人書込＋部門読取専用＋全社読取専用の 3 層透過検索、MCP/Capture プロキシでの SSE 即時 `flushHeaders()`、`notifications/roots/list_changed` 準拠通過）、**デジタル専員の最小権限委任とヘッドレス安定化**（実パス制限付き `read_file` 許可と権限拒否時の誤完了防止、ディレクトリ認証チーム MCP 向けの `member` 権限委任、厳格監査済み読取専用ツール許可リスト）、**リソースセンターの公開保護と上書き継続**（`internal_app` プロキシのパブリック IPv4/IPv6 デフォルト遮断、権限拡張を伴わない AI 上書き更新での公開状態維持と最大 20 履歴保持）、および **Agent `1.2.365`＆UX 改善**（`runtime-releases`／`agent-*` と Windows NTFS ジャンクション対応の重複プロセス起動防止、Codex 新規セッション初回メッセージ競合修正、`<options>` 連打防止、メッセージボックス全高表示、ロスレス 9-Slice 猫バブル）。
+> **`v2.10.226` マイルストーン新機能（`Agent 1.2.368`）**：**デジタル専任のアクセス階層管理・フレームレス社員証・読取専用MCP拡充**（公開/専属アクセス階層を名簿・稼働一覧・`@` メンション・閲覧室に統一適用、サーバー永続化の連番 `NO.0001` ID、外枠なしのフロート社員証モーダルとカード下部ディスパッチ、SQL コスト見積り・検証済 SQL・メタデータ・Figma REST・DevOps の監査済読取専用 MCP 許可リスト拡充と `server/tool` 拒否ログ強化）、**ゼロ依存読取専用 Figma REST MCP と Bridge `create_page`**（トークン分離 LRU キャッシュと SSRF 保護を備えたコンテナ化 Figma REST MCP、個人/チーム Figma の明確な命名分離、Bridge への `create_page` と `figma.new` ガイド追加）、**共有ホスト保護と大容量テキスト OOM 防止プレビュー**（共有 Linux での本人 Plan ディレクトリ `--ro-bind` 読取専用プレビュー、2 MiB 分割読込と 100 MiB 超向け 256 KiB `prefixOnly` プレビュー・単一 fd 8 MiB 制限、`preview_start`/`preview_inspect` の割当 localhost ポート固定とプロキシ/全NIC待機遮断、`internal_app` のプロキシポート制限）、**フェデレーション利用統計の無痕統合と Codex クォータ自動適応**（`__specialist__*` を人数分母から除外、純数値フェデレーション統合と Codex `7d`/`5h` コンパクト表示）、および **DingTalk グループ FIFO キューと UI 改善**（グループ別 FIFO キューと再認可、引用コンテキスト補完、`/marketplace` 統一遷移、カプセル型メンバーバッジ、メニュー整理）。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -475,10 +475,11 @@ describe('stale pre-boot review-accepted auto-archive guard', () => {
         expect(mockLiaisonRevoke).not.toHaveBeenCalled();
         gLoop.stop();
 
-        // Confidential and Quick Ask sessions never call publishDigest or revokeDigest (zero 403 spam)
+        // Confidential, Quick Ask, and Digital Specialist sessions never call publishDigest or revokeDigest (zero 403 spam)
         for (const meta of [
             { confidential: { mode: 'executive' } },
             { loungeQuickAsk: { mode: 'quick_ask' } },
+            { specialist: { specialistId: 'sp_demo0001', runId: 'sr_1234567890ab', permissionMode: 'read-only' } },
         ]) {
             mockLiaisonPublish.mockClear();
             mockLiaisonPoll.mockClear();

@@ -12,6 +12,7 @@ import {
     type MarketplaceRuntimeBundle,
 } from '@/modules/marketplace/marketplaceRuntime';
 import {
+    buildSpecialistPermissionDeniedPayload,
     evaluateSpecialistPermissionOutcome,
     isSpecialistAuthorizedPermissionRequest,
 } from '@/agy/AgyAcpSession';
@@ -651,6 +652,38 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             'local_image_job_status',
             'memory_search',
             'smart_list_pipelines',
+            'estimate_sql_cost',
+            'search_verified_sql',
+            'sql_describe_table',
+            'sql_explain',
+            'sql_get_audit_trail',
+            'sql_list_tables',
+            'analyze_result',
+            'regression_items',
+            'preview_manual_evaluation_batch',
+            'find_task_operation_log',
+            'get_pipeline_job_step_log',
+            'get_pipeline_job_step_log_url',
+            'get_pipeline_job_steps',
+            'get_latest_pipeline_run',
+            'get_vm_deploy_machine_log',
+            'get_vm_deploy_order',
+            'get_application',
+            'list_applications',
+            'list_app_release_stage_runs',
+            'list_appstack_change_requests',
+            'list_pipeline_job_historys',
+            'list_resource_members',
+            'figma_get_me',
+            'figma_get_file',
+            'figma_get_nodes',
+            'figma_search_nodes',
+            'figma_export_images',
+            'figma_get_styles',
+            'figma_get_components',
+            'figma_get_comments',
+            'figma_get_versions',
+            'figma_list_project_files',
         ]) {
             expect(isSpecialistSafeMcpToolName(safeTool, 'read-only')).toBe(true);
         }
@@ -658,6 +691,24 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             'run_command',
             'execute_sql',
             'reply_comment',
+            'save_verified_sql',
+            'save_knowledge_note',
+            'submit_sql_order',
+            'undo_sql_order',
+            'update_knowledge_base',
+            'get_global_var',
+            'list_global_vars',
+            'get_variable_group',
+            'get_env_variable_groups',
+            'get_app_variable_groups',
+            'get_app_variable_groups_revision',
+            'get_flow_variable_group',
+            'list_flow_variable_groups',
+            'list_appstack_change_request_executions',
+            'figma_create_frame',
+            'figma_delete_node',
+            'get_upload_url',
+            'get_magic_operation',
             'getAndDelete',
             'get_and_run',
             'getThenPatch',
@@ -718,5 +769,78 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         ]) {
             expect(isSpecialistSafeMcpToolName(unsafeTool, 'read-only')).toBe(false);
         }
+    });
+
+    it('sanitizes denied toolName/MCP targets and permits scoped MCP resources and update_steps without loosening boundaries', () => {
+        // Denial payload sanitizer: valid identifiers pass; malformed/injected text falls back to unknown
+        expect(buildSpecialistPermissionDeniedPayload({
+            name: 'call_mcp_tool',
+            toolCallId: 'tc_1',
+            rawInput: { ServerName: 'dataworks-lan-readonly', ToolName: 'search_verified_sql', Arguments: { secret: 'nope' } },
+        }, 'policy_denied')).toEqual({
+            toolName: 'call_mcp_tool',
+            mcpServer: 'dataworks-lan-readonly',
+            mcpTool: 'search_verified_sql',
+            toolCallId: 'tc_1',
+            reason: 'policy_denied',
+        });
+        expect(buildSpecialistPermissionDeniedPayload({
+            name: 'evil_tool\nINJECTED_SECRET=sk-123',
+            toolCallId: 'tc_2',
+            rawInput: { ServerName: 'bad server\n', ToolName: 'bad/tool', Arguments: {} },
+        }, 'policy_denied')).toEqual({
+            toolName: 'unknown',
+            toolCallId: 'tc_2',
+            reason: 'policy_denied',
+        });
+
+        const baseOpts = {
+            mode: 'read-only' as const,
+            allowedServers: new Set(['yunxiao']),
+            readOnlyNmem: true,
+        };
+
+        // Allowed: nmem memory resource URI, allowlisted server resources, valid update_steps
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'read_resource', rawInput: { ServerName: 'nowledge-mem', Uri: 'nowledgemem://memory/abc-123_def' } },
+        }, baseOpts)).toBe(true);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'list_resources', rawInput: { ServerName: 'yunxiao' } },
+        }, baseOpts)).toBe(true);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'read_resource', rawInput: { ServerName: 'yunxiao', Uri: 'yunxiao://workitem/WI-42' } },
+        }, baseOpts)).toBe(true);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'update_steps', rawInput: { steps: [{ title: 'Check schema', status: 'in_progress' }] } },
+        }, baseOpts)).toBe(true);
+
+        // Denied: nmem thread/artifact/traversal/readOnlyNmem=false/list_resources, lmc/unlisted resources, malformed update_steps
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'read_resource', rawInput: { ServerName: 'nowledge-mem', Uri: 'nowledgemem://memory/abc-123' } },
+        }, { ...baseOpts, readOnlyNmem: false })).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'read_resource', rawInput: { ServerName: 'nowledge-mem', Uri: 'nowledgemem://thread/t-1' } },
+        }, baseOpts)).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'read_resource', rawInput: { ServerName: 'nowledge-mem', Uri: 'nowledgemem://memory/../thread/t-1' } },
+        }, baseOpts)).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'list_resources', rawInput: { ServerName: 'nowledge-mem' } },
+        }, baseOpts)).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'list_resources', rawInput: { ServerName: 'lmc' } },
+        }, baseOpts)).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'read_resource', rawInput: { ServerName: 'unlisted-srv', Uri: 'x://1' } },
+        }, baseOpts)).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'read_resource', rawInput: { ServerName: 'yunxiao', Uri: 'yunxiao://repo/../secrets' } },
+        }, baseOpts)).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'update_steps', rawInput: { steps: [{ title: 'x', status: 'invalid' }] } },
+        }, baseOpts)).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'update_steps', rawInput: { steps: [{ title: 'x', status: 'done' }], extra: true } },
+        }, baseOpts)).toBe(false);
     });
 });

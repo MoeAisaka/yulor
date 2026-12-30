@@ -846,21 +846,101 @@ function parseMcpToolCall(
   return { server: parts[1], tool: parts[2], args: input };
 }
 
+const SAFE_RESOURCE_URI_MAX_LEN = 512;
+const NMEM_MEMORY_RESOURCE_URI_RE = /^nowledgemem:\/\/memory\/[A-Za-z0-9._-]{1,128}$/;
+const UPDATE_STEPS_STATUSES = new Set(['pending', 'in_progress', 'done', 'skipped', 'failed']);
+
+function extractVerifiedToolInput(toolCall: Record<string, any>): Record<string, any> | null {
+  // agy repeats the arguments as `args` and `rawInput`; anything but two equal plain objects is refused.
+  const payloads = [toolCall.args, toolCall.rawInput].filter((value) => value !== undefined);
+  if (payloads.length === 0 || !payloads.every(isPlainObject)) return null;
+  if (payloads.length === 2 && !isDeepStrictEqual(payloads[0], payloads[1])) return null;
+  return asPlainObject(payloads[0]);
+}
+
+function isSafeMcpResourcePermissionRequest(
+  toolCall: Record<string, any>,
+  opts: { allowedServers: ReadonlySet<string>; readOnlyNmem?: boolean },
+): boolean {
+  const name = toolCall.name;
+  if (name !== 'list_resources' && name !== 'read_resource') return false;
+  const input = extractVerifiedToolInput(toolCall);
+  if (!input) return false;
+  const keys = Object.keys(input);
+  const server = typeof input.ServerName === 'string' ? input.ServerName.trim() : '';
+  if (!server || !MCP_TOOL_NAME_RE.test(server)) return false;
+  if (server === 'lmc' || server === 'happy') return false;
+
+  if (name === 'list_resources') {
+    if (keys.length !== 1 || keys[0] !== 'ServerName') return false;
+    if (server === 'nowledge-mem') return false;
+    return opts.allowedServers.has(server);
+  }
+
+  if (keys.length !== 2 || !keys.every((k) => k === 'ServerName' || k === 'Uri')) return false;
+  if (typeof input.Uri !== 'string') return false;
+  const rawUri = input.Uri;
+  if (!rawUri || rawUri.length > SAFE_RESOURCE_URI_MAX_LEN || /[\x00-\x1f\x7f]/.test(rawUri) || rawUri !== rawUri.trim()) {
+    return false;
+  }
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawUri)) return false;
+
+  if (server === 'nowledge-mem') {
+    return opts.readOnlyNmem === true && NMEM_MEMORY_RESOURCE_URI_RE.test(rawUri);
+  }
+  return opts.allowedServers.has(server);
+}
+
+function isSafeUpdateStepsPermissionRequest(toolCall: Record<string, any>): boolean {
+  if (toolCall.name !== 'update_steps') return false;
+  const input = extractVerifiedToolInput(toolCall);
+  if (!input) return false;
+  const keys = Object.keys(input);
+  if (keys.length !== 1 || keys[0] !== 'steps') return false;
+  const steps = input.steps;
+  if (!Array.isArray(steps) || steps.length === 0 || steps.length > 20) return false;
+  for (const step of steps) {
+    if (!isPlainObject(step)) return false;
+    const stepKeys = Object.keys(step);
+    if (stepKeys.length !== 2 || !stepKeys.every((k) => k === 'title' || k === 'status')) return false;
+    if (typeof step.title !== 'string' || !step.title.trim() || step.title.length > 200) return false;
+    if (typeof step.status !== 'string' || !UPDATE_STEPS_STATUSES.has(step.status)) return false;
+  }
+  return true;
+}
+
 /**
- * Approves a tool call on one of the team MCP servers the center attested for a group-chat session.
- * Everything else is refused here: shell, file tools, unlisted servers and malformed requests.
+ * Approves a tool call on one of the team MCP servers the center attested for a group-chat session,
+ * plus strictly confined reads of those servers' lazy MCP schemas (`<agyHome>/mcp/<server>/*.json|md`),
+ * read-only MCP resources (`nowledge-mem` memory URIs & allowlisted servers), and pure UI `update_steps`.
+ * Everything else is refused here: shell, workspace/skill file tools, unlisted servers and malformed requests.
  * The built-in read-only SQL tools are the only ones approved on `lmc` by this rule, and only for
  * the databases in `directSqlServers`. `nowledge-mem` is never approved as a whole server: with
- * `readOnlyNmem` its read-only tools pass, and every write, thread or file tool is still refused.
+ * `readOnlyNmem` its read-only tools and `nowledgemem://memory/*` resource URIs pass, and every
+ * write, thread or file tool is still refused.
  */
 export function isGroupSafeMcpPermissionRequest(
   params: Record<string, any>,
   allowedServers: ReadonlySet<string>,
   directSqlServers: ReadonlySet<string> = new Set(),
   readOnlyNmem = false,
+  opts?: { agyHomeDir?: string; workspaceRoot?: string },
 ): boolean {
   if (allowedServers.size === 0 && directSqlServers.size === 0 && !readOnlyNmem) return false;
-  const call = parseMcpToolCall(asPlainObject(params.toolCall));
+  const toolCall = asPlainObject(params.toolCall);
+  if (isSafeUpdateStepsPermissionRequest(toolCall)) return true;
+  if (isSafeMcpResourcePermissionRequest(toolCall, { allowedServers, readOnlyNmem })) return true;
+  if (toolCall.name === 'read_file') {
+    return isSpecialistSafeReadFileRequest(toolCall, {
+      allowedServers,
+      directSqlServers,
+      readOnlyNmem,
+      agyHomeDir: opts?.agyHomeDir,
+      workspaceRoot: opts?.workspaceRoot,
+      mcpSchemasOnly: true,
+    });
+  }
+  const call = parseMcpToolCall(toolCall);
   if (!call || !MCP_TOOL_NAME_RE.test(call.tool)) return false;
   if (call.server === 'lmc') {
     const database = call.args.database;
@@ -906,9 +986,11 @@ function isSpecialistSafeReadFileRequest(
   toolCall: Record<string, any>,
   opts: {
     allowedServers: ReadonlySet<string>;
+    directSqlServers?: ReadonlySet<string>;
     readOnlyNmem?: boolean;
     workspaceRoot?: string;
     agyHomeDir?: string;
+    mcpSchemasOnly?: boolean;
   },
 ): boolean {
   if (toolCall.name !== 'read_file') return false;
@@ -957,13 +1039,29 @@ function isSpecialistSafeReadFileRequest(
       const segments = rel.split(/[\\/]+/).filter(Boolean);
       const serverSeg = segments[0] ?? '';
       if (!serverSeg || serverSeg.startsWith('.') || hasSensitiveReadPathComponent(rel)) return false;
-      const serverAllowed = serverSeg === 'lmc'
-        || serverSeg === 'happy'
-        || (serverSeg === 'nowledge-mem' && opts.readOnlyNmem === true)
-        || opts.allowedServers.has(serverSeg);
-      if (!serverAllowed) return false;
       const fileLower = basename(realTarget).toLowerCase();
       if (!fileLower.endsWith('.json') && !fileLower.endsWith('.md')) return false;
+      const toolStem = fileLower.endsWith('.json') ? basename(realTarget).slice(0, -5) : '';
+      let serverAllowed = false;
+      if (serverSeg === 'nowledge-mem') {
+        serverAllowed = opts.readOnlyNmem === true
+          && (
+            !opts.mcpSchemasOnly
+            || fileLower === 'instructions.md'
+            || (fileLower.endsWith('.json') && GROUP_SAFE_NMEM_READONLY_TOOLS.has(toolStem))
+          );
+      } else if (serverSeg === 'lmc' || serverSeg === 'happy') {
+        if (!opts.mcpSchemasOnly) {
+          serverAllowed = true;
+        } else {
+          const hasSql = (opts.directSqlServers?.size ?? 0) > 0;
+          serverAllowed = fileLower === 'instructions.md'
+            || (fileLower.endsWith('.json') && (toolStem === 'change_title' || (hasSql && SQL_READONLY_TOOLS.has(toolStem))));
+        }
+      } else {
+        serverAllowed = opts.allowedServers.has(serverSeg);
+      }
+      if (!serverAllowed) return false;
       try {
         const realMcpRoot = realpathSync(mcpRoot);
         const serverDir = join(mcpRoot, serverSeg);
@@ -975,6 +1073,10 @@ function isSpecialistSafeReadFileRequest(
       } catch {
         return false;
       }
+    }
+
+    if (opts.mcpSchemasOnly) {
+      return false;
     }
 
     // 2. Synced skills (`<agyHome>/skills/<skill>/...` or `<agyHome>/builtin/skills/<skill>/...`).
@@ -1016,6 +1118,10 @@ function isSpecialistSafeReadFileRequest(
     }
   }
 
+  if (opts.mcpSchemasOnly) {
+    return false;
+  }
+
   // 3. Non-sensitive files strictly confined inside the specialist's workspace directory.
   if (baseDir && isPathLexicallyInside(resolvedTarget, baseDir)) {
     const lexicalRel = relative(baseDir, resolvedTarget);
@@ -1051,6 +1157,13 @@ export function isSpecialistAuthorizedPermissionRequest(
 ): boolean {
   if (!opts.mode) return false;
   const toolCall = asPlainObject(params.toolCall);
+  if (isSafeUpdateStepsPermissionRequest(toolCall)) return true;
+  if (isSafeMcpResourcePermissionRequest(toolCall, {
+    allowedServers: opts.allowedServers,
+    readOnlyNmem: opts.readOnlyNmem === true,
+  })) {
+    return true;
+  }
   if (toolCall.name === 'read_file') {
     return isSpecialistSafeReadFileRequest(toolCall, opts);
   }
@@ -1086,6 +1199,31 @@ export function isSpecialistAuthorizedPermissionRequest(
   }
 
   return false;
+}
+
+export function buildSpecialistPermissionDeniedPayload(
+  permToolCall: Record<string, any>,
+  reason: 'policy_denied' | 'permission_cancelled' | null,
+): {
+  toolName: string;
+  mcpServer?: string;
+  mcpTool?: string;
+  toolCallId?: string;
+  reason: 'policy_denied' | 'permission_cancelled' | null;
+} {
+  const rawName = typeof permToolCall.name === 'string' ? permToolCall.name.trim() : '';
+  const toolName = rawName && MCP_TOOL_NAME_RE.test(rawName) ? rawName : 'unknown';
+  const deniedMcp = parseMcpToolCall(permToolCall);
+  const deniedMcpServer = deniedMcp && MCP_TOOL_NAME_RE.test(deniedMcp.server) ? deniedMcp.server : undefined;
+  const deniedMcpTool = deniedMcp && MCP_TOOL_NAME_RE.test(deniedMcp.tool) ? deniedMcp.tool : undefined;
+  return {
+    toolName,
+    ...(deniedMcpServer && deniedMcpTool ? { mcpServer: deniedMcpServer, mcpTool: deniedMcpTool } : {}),
+    toolCallId: typeof permToolCall.toolCallId === 'string' && permToolCall.toolCallId.trim()
+      ? permToolCall.toolCallId.trim()
+      : undefined,
+    reason,
+  };
 }
 
 export function evaluateSpecialistPermissionOutcome(
@@ -3193,6 +3331,10 @@ export class AgyAcpSession {
               this.groupSafeMcpServers,
               this.groupSafeDirectSqlServers,
               this.groupSafeReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
+              {
+                agyHomeDir: this.agyHomeDir ?? resolveDefaultAgyHomeDir(),
+                workspaceRoot: this.cwd,
+              },
             )
           );
       const permDecision = effectiveSpecialistMode
@@ -3204,15 +3346,7 @@ export class AgyAcpSession {
         this.emit({
           type: 'event',
           name: 'specialist-permission-denied',
-          payload: {
-            toolName: typeof permToolCall.name === 'string' && permToolCall.name.trim()
-              ? permToolCall.name.trim()
-              : 'unknown',
-            toolCallId: typeof permToolCall.toolCallId === 'string' && permToolCall.toolCallId.trim()
-              ? permToolCall.toolCallId.trim()
-              : undefined,
-            reason: permDecision.denyReason,
-          },
+          payload: buildSpecialistPermissionDeniedPayload(permToolCall, permDecision.denyReason),
         });
       }
       this.noteAutoReviewReason(

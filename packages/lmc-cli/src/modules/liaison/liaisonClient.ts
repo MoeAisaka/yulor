@@ -159,9 +159,11 @@ export function formatOutboundLiaisonReply(rec: LiaisonInboxTask): string {
 }
 
 const BACKOFF_MS = 60_000;
+const NOT_FOUND_MAX_BACKOFF_MS = 15 * 60_000;
 
 export class LiaisonClient {
     private backoffUntil = 0;
+    private consecutiveNotFound = 0;
 
     constructor(private readonly token: string, private readonly sessionId: string) {}
 
@@ -171,9 +173,16 @@ export class LiaisonClient {
 
     private handleError(stage: string, error: unknown): void {
         const status = extractStatus(error);
-        // Time-bounded backoff (60s) instead of permanent disable so rolling deploys or re-enabled policies self-heal.
-        this.backoffUntil = Date.now() + BACKOFF_MS;
-        logger.debug(`[liaison] ${stage} failed (${status ? `HTTP ${status}` : (error instanceof Error ? error.message : String(error))}); backing off 60s`);
+        let delayMs = BACKOFF_MS;
+        if (status === 404) {
+            this.consecutiveNotFound = Math.min(this.consecutiveNotFound + 1, 5);
+            delayMs = Math.min(BACKOFF_MS * (2 ** (this.consecutiveNotFound - 1)), NOT_FOUND_MAX_BACKOFF_MS);
+        } else {
+            this.consecutiveNotFound = 0;
+        }
+        // Time-bounded backoff (exponential up to 15m on repeated 404, 60s otherwise) so deleted sessions stop spamming while transient errors self-heal.
+        this.backoffUntil = Date.now() + delayMs;
+        logger.debug(`[liaison] ${stage} failed (${status ? `HTTP ${status}` : (error instanceof Error ? error.message : String(error))}); backing off ${Math.round(delayMs / 1000)}s`);
     }
 
     async publishDigest(input: LiaisonDigestInput, timeoutMs = 10_000): Promise<boolean> {
@@ -192,6 +201,7 @@ export class LiaisonClient {
                 },
                 { headers: this.headers(), timeout: timeoutMs },
             );
+            this.consecutiveNotFound = 0;
             return res.data?.published === true;
         } catch (error) {
             this.handleError('publishDigest', error);
@@ -238,6 +248,7 @@ export class LiaisonClient {
                 `${configuration.serverUrl}/v1/lmc/liaison/inbox`,
                 { headers: this.headers(), params: { sessionId: this.sessionId }, timeout: 10_000 },
             );
+            this.consecutiveNotFound = 0;
             return {
                 inboundTasks: Array.isArray(res.data?.inboundTasks) ? res.data.inboundTasks : [],
                 outboundReplies: Array.isArray(res.data?.outboundReplies) ? res.data.outboundReplies : [],

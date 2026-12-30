@@ -19,12 +19,16 @@ import { acknowledgeProcessedMail, processReliableMail, type ReliableMailLifecyc
 import { createIdleSessionDetacher, createWorkerAutoArchive, type WorkerAutoArchiveController } from '@/modules/orchestration/workerAutoArchive';
 import { configuration } from '@/configuration';
 import { isConfidentialSessionMetadata } from '@/modules/security/confidentialCleanup';
+import { isSpecialistSessionEnv } from '@/modules/yulor/specialistRuntime';
 
 const POLL_MS = 10_000;
 
 function isConfidentialOrQuickAskMeta(meta: Metadata | null | undefined): boolean {
     if (isConfidentialSessionMetadata(meta)) return true;
-    const qa = (meta as Record<string, unknown> | null | undefined)?.loungeQuickAsk;
+    if (isSpecialistSessionEnv()) return true;
+    const raw = meta as Record<string, unknown> | null | undefined;
+    if (raw?.specialist && typeof raw.specialist === 'object' && !Array.isArray(raw.specialist)) return true;
+    const qa = raw?.loungeQuickAsk;
     return Boolean(qa && typeof qa === 'object' && !Array.isArray(qa) && (qa as Record<string, unknown>).mode === 'quick_ask');
 }
 
