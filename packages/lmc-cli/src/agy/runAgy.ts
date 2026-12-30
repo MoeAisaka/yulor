@@ -50,8 +50,10 @@ import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import {
   clampSpecialistRuntimePermissionMode,
+  createSpecialistTurnOutputTracker,
   createSpecialistUnreportedTurnGuard,
   readSpecialistBirthFromEnv,
+  settleSpecialistTurnOutput,
   type SpecialistUnreportedTurnGuard,
 } from '@/modules/yulor/specialistRuntime';
 import { connectionState } from '@/utils/serverConnectionErrors';
@@ -1047,6 +1049,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     isRoutineTurn: () => lastTurnWasRoutine,
   });
   let lastTurnAssistantText = '';
+  const specialistTurnTracker = createSpecialistTurnOutputTracker();
   let workerFailures: ReturnType<typeof createWorkerFailureReporter> | null = null;
   let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
 
@@ -1055,10 +1058,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       log(`Backend message: ${JSON.stringify(msg).slice(0, 200)}`);
     }
     if (msg.type === 'tool-call') {
+      specialistTurnTracker.onToolCall(msg.callId);
       nativeSchedules.observeToolCall(msg.toolName, msg.args, msg.callId);
       turnNotifications.observeToolCall(msg.toolName, msg.callId, msg.args);
     }
     if (msg.type === 'tool-result') {
+      specialistTurnTracker.onToolResult(msg.callId);
       nativeSchedules.observeToolResult(msg.callId, msg.result);
       turnNotifications.observeToolResult(msg.callId, msg.result);
     }
@@ -1172,6 +1177,17 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       }
       return;
     }
+    if (msg.type === 'event' && msg.name === 'specialist-permission-denied') {
+      const payload =
+        msg.payload && typeof msg.payload === 'object'
+          ? (msg.payload as Record<string, unknown>)
+          : null;
+      const toolCallId = typeof payload?.toolCallId === 'string' ? payload.toolCallId : null;
+      const reason = typeof payload?.reason === 'string' ? payload.reason : 'policy_denied';
+      specialistTurnTracker.onPermissionDenied(toolCallId);
+      log(`[specialist] Permission not granted (${reason}): ${typeof payload?.toolName === 'string' ? payload.toolName : 'unknown'}`);
+      return;
+    }
     if (msg.type === 'event' && (msg.name === 'agy-auto-review' || msg.name === 'agy-media-fallback')) {
       const payload =
         msg.payload && typeof msg.payload === 'object'
@@ -1208,6 +1224,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     if (msg.type === 'model-output' && msg.textDelta) {
       lastUpstreamRetrySummary = null;
       lastTurnAssistantText = (lastTurnAssistantText + msg.textDelta).slice(-8000);
+      specialistTurnTracker.onAssistantText(msg.textDelta);
       messageBuffer.addMessage(msg.textDelta, 'assistant');
     } else if (msg.type === 'status') {
       const nextThinking = msg.status === 'running';
@@ -1706,6 +1723,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       clearIdleAcpHibernateTimer();
       turnNotifications.onTurnStarted();
       lastTurnAssistantText = '';
+      specialistTurnTracker.resetTurn();
       turnActive = true;
       lastUpstreamRetrySummary = null;
       progressMonitor.setBusy(true);
@@ -1865,7 +1883,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));
         await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
-        await specialistUnreportedGuard?.onTurnCompleted(lastTurnAssistantText);
+        const specialistSnap = specialistTurnTracker.getSnapshot();
+        await settleSpecialistTurnOutput(specialistUnreportedGuard, {
+          lastTurnAssistantText,
+          postToolAssistantText: specialistSnap.postToolAssistantText,
+          deniedPermissionInTurn: specialistSnap.deniedPermissionInTurn,
+        });
         if (liveMissionRuntime) {
           await liveMissionRuntime.onTurnCompleted({
             lastAssistantText: lastTurnAssistantText,

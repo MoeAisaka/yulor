@@ -5,16 +5,18 @@ import {
   closeSync,
   fstatSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { PermissionMode } from '@/api/types';
 import type { AgentMessage } from '@/agent/core/AgentBackend';
@@ -871,10 +873,170 @@ export function isGroupSafeMcpPermissionRequest(
 }
 
 const SPECIALIST_READONLY_HUB_ACTIONS = new Set(['search', 'read', 'list_categories', 'list_bindings']);
+const SPECIALIST_READ_FILE_ALLOWED_KEYS = new Set([
+  'Path',
+  'StartLine',
+  'EndLine',
+  'ByteOffset',
+  'DocumentOptions',
+  'ImageOptions',
+  'SpreadsheetOptions',
+  'AudioOptions',
+  'VideoOptions',
+]);
+const SPECIALIST_SENSITIVE_SEGMENT_RE = /^\.(?:env(?:\..+)?|git|ssh|lmc|codex|claude|gemini|aws|gnupg|npmrc|netrc|pypirc|docker|kube)$/i;
+const SPECIALIST_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|(?:id_rsa|id_dsa|id_ecdsa|id_ed25519)(?:\..+)?|(?:mcp_config|credentials|secrets|auth(?:\..+)?)\.json|.*\.(?:pem|key|p12|pfx|jks|kdbx|token|secret))$/i;
+
+function isPathLexicallyInside(targetPath: string, rootPath: string): boolean {
+  const rel = relative(rootPath, targetPath);
+  return rel.length > 0 && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel);
+}
+
+function hasSensitiveReadPathComponent(relativePath: string): boolean {
+  const segments = relativePath.split(/[\\/]+/).filter(Boolean);
+  if (segments.length === 0) return true;
+  for (const seg of segments) {
+    if (SPECIALIST_SENSITIVE_SEGMENT_RE.test(seg)) return true;
+  }
+  const base = segments[segments.length - 1];
+  return SPECIALIST_SENSITIVE_BASENAME_RE.test(base);
+}
+
+function isSpecialistSafeReadFileRequest(
+  toolCall: Record<string, any>,
+  opts: {
+    allowedServers: ReadonlySet<string>;
+    readOnlyNmem?: boolean;
+    workspaceRoot?: string;
+    agyHomeDir?: string;
+  },
+): boolean {
+  if (toolCall.name !== 'read_file') return false;
+  const payloads = [toolCall.args, toolCall.rawInput].filter((value) => value !== undefined);
+  if (payloads.length === 0 || !payloads.every(isPlainObject)) return false;
+  if (payloads.length === 2 && !isDeepStrictEqual(payloads[0], payloads[1])) return false;
+  const input = asPlainObject(payloads[0]);
+  const keys = Object.keys(input);
+  if (keys.length === 0 || !keys.every((k) => SPECIALIST_READ_FILE_ALLOWED_KEYS.has(k))) return false;
+  if (typeof input.Path !== 'string') return false;
+  const rawPath = input.Path.trim();
+  if (!rawPath || rawPath.includes('\0')) return false;
+
+  const baseDir = opts.workspaceRoot?.trim() ? resolve(opts.workspaceRoot) : null;
+  if (!isAbsolute(rawPath) && !baseDir) return false;
+  const resolvedTarget = isAbsolute(rawPath) ? resolve(rawPath) : resolve(baseDir!, rawPath);
+
+  if (toolCall.locations !== undefined) {
+    if (!Array.isArray(toolCall.locations)) return false;
+    for (const loc of toolCall.locations) {
+      if (!isPlainObject(loc) || typeof loc.path !== 'string' || !loc.path.trim() || loc.path.includes('\0')) {
+        return false;
+      }
+      const locResolved = isAbsolute(loc.path.trim())
+        ? resolve(loc.path.trim())
+        : (baseDir ? resolve(baseDir, loc.path.trim()) : null);
+      if (!locResolved || locResolved !== resolvedTarget) return false;
+    }
+  }
+
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(resolvedTarget);
+    if (!statSync(realTarget).isFile()) return false;
+  } catch {
+    return false;
+  }
+
+  const agyHome = opts.agyHomeDir?.trim() ? resolve(opts.agyHomeDir) : null;
+  if (agyHome) {
+    // 1. Specialist's own lazy MCP schema directory (`<agyHome>/mcp/<allowedServer>/*.json|md`).
+    // Realpath must remain confined strictly inside THAT specific authorized server directory.
+    const mcpRoot = resolve(agyHome, 'mcp');
+    if (isPathLexicallyInside(resolvedTarget, mcpRoot)) {
+      const rel = relative(mcpRoot, resolvedTarget);
+      const segments = rel.split(/[\\/]+/).filter(Boolean);
+      const serverSeg = segments[0] ?? '';
+      if (!serverSeg || serverSeg.startsWith('.') || hasSensitiveReadPathComponent(rel)) return false;
+      const serverAllowed = serverSeg === 'lmc'
+        || serverSeg === 'happy'
+        || (serverSeg === 'nowledge-mem' && opts.readOnlyNmem === true)
+        || opts.allowedServers.has(serverSeg);
+      if (!serverAllowed) return false;
+      const fileLower = basename(realTarget).toLowerCase();
+      if (!fileLower.endsWith('.json') && !fileLower.endsWith('.md')) return false;
+      try {
+        const realMcpRoot = realpathSync(mcpRoot);
+        const serverDir = join(mcpRoot, serverSeg);
+        if (lstatSync(serverDir).isSymbolicLink()) return false;
+        const realServerDir = realpathSync(serverDir);
+        if (!isPathLexicallyInside(realServerDir, realMcpRoot)) return false;
+        if (!isPathLexicallyInside(realTarget, realServerDir)) return false;
+        return !hasSensitiveReadPathComponent(relative(realServerDir, realTarget));
+      } catch {
+        return false;
+      }
+    }
+
+    // 2. Synced skills (`<agyHome>/skills/<skill>/...` or `<agyHome>/builtin/skills/<skill>/...`).
+    // Skill entries may be top-level symlinks created by isolation; realTarget must stay inside that entry's realpath.
+    const skillsRoot = resolve(agyHome, 'skills');
+    if (isPathLexicallyInside(resolvedTarget, skillsRoot)) {
+      const rel = relative(skillsRoot, resolvedTarget);
+      const segments = rel.split(/[\\/]+/).filter(Boolean);
+      const entryName = segments[0] ?? '';
+      if (!entryName || entryName.startsWith('.') || hasSensitiveReadPathComponent(rel)) return false;
+      try {
+        const entryPath = join(skillsRoot, entryName);
+        lstatSync(entryPath);
+        const realEntryRoot = realpathSync(entryPath);
+        if (!isPathLexicallyInside(realTarget, realEntryRoot)) return false;
+        return !hasSensitiveReadPathComponent(relative(realEntryRoot, realTarget));
+      } catch {
+        return false;
+      }
+    }
+
+    const builtinSkillsRoot = resolve(agyHome, 'builtin', 'skills');
+    if (isPathLexicallyInside(resolvedTarget, builtinSkillsRoot)) {
+      const rel = relative(builtinSkillsRoot, resolvedTarget);
+      const segments = rel.split(/[\\/]+/).filter(Boolean);
+      const entryName = segments[0] ?? '';
+      if (!entryName || entryName.startsWith('.') || hasSensitiveReadPathComponent(rel)) return false;
+      try {
+        const realBuiltinSkillsRoot = realpathSync(builtinSkillsRoot);
+        const entryPath = join(builtinSkillsRoot, entryName);
+        if (lstatSync(entryPath).isSymbolicLink()) return false;
+        const realEntryRoot = realpathSync(entryPath);
+        if (!isPathLexicallyInside(realEntryRoot, realBuiltinSkillsRoot)) return false;
+        if (!isPathLexicallyInside(realTarget, realEntryRoot)) return false;
+        return !hasSensitiveReadPathComponent(relative(realEntryRoot, realTarget));
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  // 3. Non-sensitive files strictly confined inside the specialist's workspace directory.
+  if (baseDir && isPathLexicallyInside(resolvedTarget, baseDir)) {
+    const lexicalRel = relative(baseDir, resolvedTarget);
+    if (hasSensitiveReadPathComponent(lexicalRel)) return false;
+    try {
+      const realWorkspace = realpathSync(baseDir);
+      if (!isPathLexicallyInside(realTarget, realWorkspace)) return false;
+      return !hasSensitiveReadPathComponent(relative(realWorkspace, realTarget));
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
 
 /**
- * Authorizes safe MCP tool calls for headless Digital Specialist sessions (`read-only` or `default`)
- * without exposing shell, file edits, admin governance, or unapproved MCP servers.
+ * Authorizes safe MCP tool calls and confined read-only file inspection (`read_file` for
+ * own MCP schemas, synced skills, and non-sensitive workspace files) for headless Digital
+ * Specialist sessions (`read-only` or `default`) without exposing shell, file edits, admin
+ * governance, or unapproved MCP servers.
  */
 export function isSpecialistAuthorizedPermissionRequest(
   params: Record<string, any>,
@@ -883,10 +1045,16 @@ export function isSpecialistAuthorizedPermissionRequest(
     allowedServers: ReadonlySet<string>;
     directSqlServers?: ReadonlySet<string>;
     readOnlyNmem?: boolean;
+    workspaceRoot?: string;
+    agyHomeDir?: string;
   },
 ): boolean {
   if (!opts.mode) return false;
-  const call = parseMcpToolCall(asPlainObject(params.toolCall));
+  const toolCall = asPlainObject(params.toolCall);
+  if (toolCall.name === 'read_file') {
+    return isSpecialistSafeReadFileRequest(toolCall, opts);
+  }
+  const call = parseMcpToolCall(toolCall);
   if (!call || !MCP_TOOL_NAME_RE.test(call.tool)) return false;
 
   if (call.server === 'lmc' || call.server === 'happy') {
@@ -918,6 +1086,23 @@ export function isSpecialistAuthorizedPermissionRequest(
   }
 
   return false;
+}
+
+export function evaluateSpecialistPermissionOutcome(
+  allow: boolean,
+  rawOptions: unknown,
+): {
+  outcome: { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' };
+  granted: boolean;
+  denyReason: 'policy_denied' | 'permission_cancelled' | null;
+} {
+  const outcome = selectAuthorizedPermissionOption(rawOptions, allow);
+  const granted = allow && outcome.outcome === 'selected';
+  return {
+    outcome,
+    granted,
+    denyReason: granted ? null : (allow ? 'permission_cancelled' : 'policy_denied'),
+  };
 }
 
 function selectAuthorizedPermissionOption(
@@ -2994,6 +3179,8 @@ export class AgyAcpSession {
             allowedServers: this.specialistAllowedMcpServers,
             directSqlServers: this.specialistDirectSqlServers,
             readOnlyNmem: this.specialistReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
+            workspaceRoot: this.cwd,
+            agyHomeDir: this.agyHomeDir ?? resolveDefaultAgyHomeDir(),
           })
         : (
             isSkipPermissionsMode(this.currentPermissionMode) ||
@@ -3008,12 +3195,30 @@ export class AgyAcpSession {
               this.groupSafeReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
             )
           );
-      const outcome = selectAuthorizedPermissionOption(params.options, allow);
+      const permDecision = effectiveSpecialistMode
+        ? evaluateSpecialistPermissionOutcome(allow, params.options)
+        : null;
+      const outcome = permDecision ? permDecision.outcome : selectAuthorizedPermissionOption(params.options, allow);
       const permToolCall = asPlainObject(params.toolCall);
+      if (effectiveSpecialistMode && permDecision && !permDecision.granted) {
+        this.emit({
+          type: 'event',
+          name: 'specialist-permission-denied',
+          payload: {
+            toolName: typeof permToolCall.name === 'string' && permToolCall.name.trim()
+              ? permToolCall.name.trim()
+              : 'unknown',
+            toolCallId: typeof permToolCall.toolCallId === 'string' && permToolCall.toolCallId.trim()
+              ? permToolCall.toolCallId.trim()
+              : undefined,
+            reason: permDecision.denyReason,
+          },
+        });
+      }
       this.noteAutoReviewReason(
         params,
         typeof permToolCall.toolCallId === 'string' ? permToolCall.toolCallId : '',
-        !allow,
+        permDecision ? !permDecision.granted : !allow,
       );
 
       this.writeJsonRpc(proc, {

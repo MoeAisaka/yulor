@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GROUP_BOT_EXCLUDED_TOOL_NAMES, startHappyServer } from '@/claude/utils/startHappyServer';
 import { resolveCodexApprovalDecision, resolveCodexExecutionPolicy } from '@/codex/executionPolicy';
@@ -8,13 +11,18 @@ import {
     PROTECTED_MANAGED_ENV_KEYS,
     type MarketplaceRuntimeBundle,
 } from '@/modules/marketplace/marketplaceRuntime';
-import { isSpecialistAuthorizedPermissionRequest } from '@/agy/AgyAcpSession';
+import {
+    evaluateSpecialistPermissionOutcome,
+    isSpecialistAuthorizedPermissionRequest,
+} from '@/agy/AgyAcpSession';
 import {
     buildSpecialistEnvVars,
     clampSpecialistRuntimePermissionMode,
+    createSpecialistTurnOutputTracker,
     createSpecialistUnreportedTurnGuard,
     isSpecialistSafeMcpToolName,
     readSpecialistBirthFromEnv,
+    settleSpecialistTurnOutput,
     SPECIALIST_EXCLUDED_TOOL_NAMES,
 } from './specialistRuntime';
 import { YULOR_ACCOUNT_TOKEN_TOOL_NAMES, YULOR_COMMON_TOOL_NAMES } from './toolSchemas';
@@ -422,5 +430,187 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         });
         expect(await errGuard.onTurnFailed('E'.repeat(700))).toBe(true);
         expect(errPosts[0].error.length).toBe(500);
+    });
+
+    it('authorizes confined read_file for specialist MCP schemas, synced skills, and non-sensitive workspace files while blocking escapes and false-complete turns', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'lmc-spec-read-'));
+        try {
+            const agyHome = join(root, 'profile', '.gemini', 'antigravity-cli');
+            const configDir = join(root, 'profile', '.gemini', 'config');
+            const workspace = join(root, 'workspace');
+            const hostSkill = join(root, 'host-skills', 'nowledge-memory');
+            const outsideDir = join(root, 'outside');
+            mkdirSync(join(agyHome, 'mcp', 'lmc'), { recursive: true });
+            mkdirSync(join(agyHome, 'mcp', 'nowledge-mem'), { recursive: true });
+            mkdirSync(join(agyHome, 'mcp', 'yunxiao'), { recursive: true });
+            mkdirSync(join(agyHome, 'mcp', 'secret-mcp'), { recursive: true });
+            mkdirSync(join(agyHome, 'skills'), { recursive: true });
+            mkdirSync(join(agyHome, 'builtin', 'skills', 'demo'), { recursive: true });
+            mkdirSync(join(agyHome, 'builtin', 'skills', 'other'), { recursive: true });
+            mkdirSync(configDir, { recursive: true });
+            mkdirSync(join(workspace, '.git'), { recursive: true });
+            mkdirSync(join(workspace, 'docs'), { recursive: true });
+            mkdirSync(hostSkill, { recursive: true });
+            mkdirSync(outsideDir, { recursive: true });
+
+            const lmcSchema = join(agyHome, 'mcp', 'lmc', 'team_specialist.json');
+            const lmcTxt = join(agyHome, 'mcp', 'lmc', 'notes.txt');
+            const lmcEnvJson = join(agyHome, 'mcp', 'lmc', 'credentials.json');
+            const nmemSchema = join(agyHome, 'mcp', 'nowledge-mem', 'memory_search.json');
+            const yunxiaoSchema = join(agyHome, 'mcp', 'yunxiao', 'search.json');
+            const unlistedSchema = join(agyHome, 'mcp', 'secret-mcp', 'tool.json');
+            const mcpConfig = join(configDir, 'mcp_config.json');
+            const hostSkillMd = join(hostSkill, 'SKILL.md');
+            const builtinSkillMd = join(agyHome, 'builtin', 'skills', 'demo', 'SKILL.md');
+            const otherBuiltinSkillMd = join(agyHome, 'builtin', 'skills', 'other', 'SKILL.md');
+            const wsReadme = join(workspace, 'docs', 'README.md');
+            const wsEnv = join(workspace, '.env');
+            const wsGitConfig = join(workspace, '.git', 'config');
+            const wsPem = join(workspace, 'docs', 'server.pem');
+            const outsideSecret = join(outsideDir, 'secret.json');
+
+            for (const f of [lmcSchema, lmcTxt, lmcEnvJson, nmemSchema, yunxiaoSchema, unlistedSchema, mcpConfig, hostSkillMd, builtinSkillMd, otherBuiltinSkillMd, wsReadme, wsEnv, wsGitConfig, wsPem, outsideSecret]) {
+                writeFileSync(f, '{}', 'utf8');
+            }
+
+            // Symlinked top-level skill dir (mirrors sharedAccountIsolation ensureSharedSkillsDirLinks)
+            symlinkSync(hostSkill, join(agyHome, 'skills', 'nowledge-memory'));
+            // Hostile symlinks escaping mcp/, cross-server inside mcp/, cross-builtin-skill, skill/, and workspace/
+            const mcpEscape = join(agyHome, 'mcp', 'lmc', 'escape.json');
+            const mcpCrossServer = join(agyHome, 'mcp', 'lmc', 'cross-server.json');
+            const builtinCrossSkill = join(agyHome, 'builtin', 'skills', 'demo', 'cross-skill.md');
+            const skillEscape = join(hostSkill, 'escape.md');
+            const wsEscape = join(workspace, 'docs', 'escape.md');
+            symlinkSync(outsideSecret, mcpEscape);
+            symlinkSync(unlistedSchema, mcpCrossServer);
+            symlinkSync(otherBuiltinSkillMd, builtinCrossSkill);
+            symlinkSync(outsideSecret, skillEscape);
+            symlinkSync(outsideSecret, wsEscape);
+
+            const baseOpts = {
+                mode: 'read-only' as const,
+                allowedServers: new Set(['yunxiao']),
+                readOnlyNmem: true,
+                workspaceRoot: workspace,
+                agyHomeDir: agyHome,
+            };
+            const req = (filePath: string, extra?: Record<string, unknown>) => ({
+                toolCall: {
+                    name: 'read_file',
+                    args: { Path: filePath },
+                    rawInput: { Path: filePath },
+                    ...(extra ?? {}),
+                },
+            });
+
+            // Allowed: own MCP schemas (lmc, allowed server, read-only nowledge-mem), synced/builtin skills, non-sensitive workspace files
+            expect(isSpecialistAuthorizedPermissionRequest(req(lmcSchema), baseOpts)).toBe(true);
+            expect(isSpecialistAuthorizedPermissionRequest(req(yunxiaoSchema), baseOpts)).toBe(true);
+            expect(isSpecialistAuthorizedPermissionRequest(req(nmemSchema), baseOpts)).toBe(true);
+            expect(isSpecialistAuthorizedPermissionRequest(req(join(agyHome, 'skills', 'nowledge-memory', 'SKILL.md')), baseOpts)).toBe(true);
+            expect(isSpecialistAuthorizedPermissionRequest(req(builtinSkillMd), baseOpts)).toBe(true);
+            expect(isSpecialistAuthorizedPermissionRequest(req(wsReadme), baseOpts)).toBe(true);
+            expect(isSpecialistAuthorizedPermissionRequest(req('docs/README.md'), baseOpts)).toBe(true);
+
+            // Denied: readOnlyNmem=false blocks nowledge-mem schema; unlisted MCP server; non-schema ext; config/secrets; symlink/cross-server/cross-skill escapes; malformed locations/payload mismatch
+            expect(isSpecialistAuthorizedPermissionRequest(req(nmemSchema), { ...baseOpts, readOnlyNmem: false })).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(unlistedSchema), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(lmcTxt), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(lmcEnvJson), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(mcpConfig), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(wsEnv), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(wsGitConfig), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(wsPem), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(outsideSecret), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(mcpEscape), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(mcpCrossServer), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(builtinCrossSkill), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(join(agyHome, 'skills', 'nowledge-memory', 'escape.md')), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(wsEscape), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(lmcSchema, { locations: [{ path: outsideSecret }] }), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(lmcSchema, { locations: 'not-an-array' }), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(lmcSchema, { locations: null }), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest(req(lmcSchema, { locations: { path: lmcSchema } }), baseOpts)).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest({
+                toolCall: { name: 'read_file', args: { Path: lmcSchema }, rawInput: { Path: outsideSecret } },
+            }, baseOpts)).toBe(false);
+
+            // P2-2: policy allowed but ACP offered no valid allow option -> cancelled must NOT count as granted
+            const cancelledDecision = evaluateSpecialistPermissionOutcome(true, [{ optionId: 'r1', kind: 'reject_once' }]);
+            expect(cancelledDecision.granted).toBe(false);
+            expect(cancelledDecision.outcome).toEqual({ outcome: 'cancelled' });
+            expect(cancelledDecision.denyReason).toBe('permission_cancelled');
+            const grantedDecision = evaluateSpecialistPermissionOutcome(true, [{ optionId: 'a1', kind: 'allow_once' }]);
+            expect(grantedDecision.granted).toBe(true);
+            expect(grantedDecision.denyReason).toBeNull();
+
+            // P1-2: concurrent tool calls + mid-flight progress text after one denial must still settle as `fail`
+            const tracker = createSpecialistTurnOutputTracker();
+            tracker.resetTurn();
+            tracker.onAssistantText('开始执行自检...');
+            tracker.onToolCall('call_a');
+            tracker.onToolCall('call_b');
+            tracker.onPermissionDenied('call_a');
+            // Progress chatter while call_b is still in flight MUST NOT count as final post-tool conclusion
+            tracker.onAssistantText('正在等待另一个工具');
+            tracker.onToolResult('call_b');
+            const failPosts: any[] = [];
+            const failGuard = createSpecialistUnreportedTurnGuard({
+                runId: 'sr_1234567890abcdef',
+                sessionId: 'sess_spec_denied',
+                serverUrl: 'https://yulor.example.test',
+                getAuthToken: () => 'tok_spec',
+                httpClient: {
+                    get: async () => ({ data: { run: { status: 'running' } } }),
+                    post: async (_url, body) => { failPosts.push(body); },
+                },
+            });
+            expect(await settleSpecialistTurnOutput(failGuard, tracker.getSnapshot())).toBe(true);
+            expect(failPosts[0]).toMatchObject({ action: 'fail' });
+
+            // Once all tool calls have completed, genuine post-tool conclusion settles cleanly as `complete`
+            tracker.onAssistantText('已完成核对');
+            const recoverPosts: any[] = [];
+            const recoverGuard = createSpecialistUnreportedTurnGuard({
+                runId: 'sr_1234567890abcdef',
+                sessionId: 'sess_spec_recovered',
+                serverUrl: 'https://yulor.example.test',
+                getAuthToken: () => 'tok_spec',
+                httpClient: {
+                    get: async () => ({ data: { run: { status: 'running' } } }),
+                    post: async (_url, body) => { recoverPosts.push(body); },
+                },
+            });
+            expect(await settleSpecialistTurnOutput(recoverGuard, tracker.getSnapshot())).toBe(true);
+            expect(recoverPosts[0]).toEqual({
+                sessionId: 'sess_spec_recovered',
+                action: 'complete',
+                summary: '已完成核对',
+            });
+
+            // Permission-cancelled (allow=true but ACP returned cancelled) with only opening text settles as `fail`
+            const cancelTracker = createSpecialistTurnOutputTracker();
+            cancelTracker.resetTurn();
+            cancelTracker.onAssistantText('收到派单，开始读取 schema');
+            cancelTracker.onToolCall('call_cancel');
+            if (!cancelledDecision.granted) {
+                cancelTracker.onPermissionDenied('call_cancel');
+            }
+            const cancelPosts: any[] = [];
+            const cancelGuard = createSpecialistUnreportedTurnGuard({
+                runId: 'sr_1234567890abcdef',
+                sessionId: 'sess_spec_cancelled',
+                serverUrl: 'https://yulor.example.test',
+                getAuthToken: () => 'tok_spec',
+                httpClient: {
+                    get: async () => ({ data: { run: { status: 'running' } } }),
+                    post: async (_url, body) => { cancelPosts.push(body); },
+                },
+            });
+            expect(await settleSpecialistTurnOutput(cancelGuard, cancelTracker.getSnapshot())).toBe(true);
+            expect(cancelPosts[0]).toMatchObject({ action: 'fail' });
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 });

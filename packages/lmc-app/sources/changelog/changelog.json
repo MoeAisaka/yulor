@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.213 — 数字员工动态花名册与全员 AI 互联主动协同触发、专员只读共享记忆支持",
+  "latestTitle": "Yulor 2.10.214 — 修复数字员工无头会话只读文件与 MCP Schema 读取拦截及误判结单",
   "entries": [
+    {
+      "title": "Yulor 2.10.214 — 修复数字员工无头会话只读文件与 MCP Schema 读取拦截及误判结单",
+      "summary": "2026-12-30 · Agent CLI（`1.2.360`）与服务端数字员工稳定性修复（零数据库迁移）：（1）修复 `agy` 无头数字专员会话读取自身授权 MCP Schema、已同步技能文档与工作区非敏感源码时被权限网关误拦截的问题，严格通过实路径防逃逸与敏感文件黑名单锁定只读边界；（2）修复专员回合内工具权限被拦截且未产出工具后结论时，回合结束守卫将开场进展文本误判为 `completed` 结单的问题，改为准确标记 `failed` 并在正常产出时优先采纳工具后最终结论；（3）在服务端只读专员派单提示中补充无终端只读沙箱说明，避免模型首轮误触 `run_command` 导致并发批次受阻。",
+      "markdown": "- **数字员工受控 `read_file` 权限放行与防误判结单（`lmc-cli 1.2.360`：`src/agy/{AgyAcpSession.ts,runAgy.ts}`、`src/modules/yulor/{specialistRuntime.ts,teamSpecialist.test.ts}`）**：\n  - 扩展 `isSpecialistAuthorizedPermissionRequest`，仅在双载荷一致、无 `locations` 夹带、`realpath` 严格不越界且命中敏感文件黑名单以外的前提下，放行 `read_file` 读取专员隔离目录下的授权 MCP Schema（`<agyHome>/mcp/<allowedServer>/*.json|md`）、已同步/内置技能文档与工作区非敏感文件，彻底打通无头 `agy` 专员的懒加载 MCP 工具调用链路。\n  - 新增 `specialist-permission-denied` 内部事件与 `settleSpecialistTurnOutput` 结单判定：若回合内出现未授权工具拦截且工具后无新结论文本，准确回传 `failed` 而不再误将开场白记为 `completed`。\n- **只读专员派单提示加固（`lmc-server/sources/lmc/specialists/{routes.ts,serviceAccount.spec.ts}`）**：\n  - 在 `buildSpecialistDispatchPrompt` 为 `permissionMode === 'read-only'` 的专员注入无终端只读沙箱约束，引导模型直接使用 `read_file` 与授权只读 MCP 工具并通过 `team_specialist` 结单。\n- **验证范围**：覆盖 `lmc-cli` 与 `lmc-server` `tsc --noEmit`、真实文件系统符号链接越界/敏感文件拦截与防误判结单 Vitest 回归测试、独立跨模型 Codex Code Review、四端 Agent 与双中心实机派单联调及纯 MIT 隐私扫描。"
+    },
     {
       "title": "Yulor 2.10.213 — 数字员工动态花名册与全员 AI 互联主动协同触发、专员只读共享记忆支持",
       "summary": "2026-12-29 · 服务端与 Agent CLI（`1.2.359`）团队协同体验升级（零数据库迁移）：（1）数字员工动态花名册自动注入：服务端向所有非受限人类会话的动态能力包与修订号接口实时注入按可见范围过滤的在线可派单数字员工花名册（`activeSpecialistsDigest`，单行清洗且上限 16 位），CLI 在会话首轮即渲染于能力目录并支持增量热同步，使各 AI 引擎无需额外探测即可按职责自动派单并点亮会话顶部「群组协同头像栈」；（2）全员 AI 互联与数字员工主动触发规范：在全局规范新增 `YULOR-TEAM-COLLABORATION` 协作准则，指导 AI 在遇到专员职责域问题时主动调用 `team_specialist`，在依赖同事服务/接口/配置/指标或进度时主动通过 `team_liaison` 发起无打扰只读查询；同步修正遗留「Yulor 阅览室」文案为「Yulor 决策台」；（3）数字专员独立账号只读共享记忆：为专员非人类服务账号补齐受控只读 `shared-all` 团队共享记忆通道（`specialistSharedMemorySpace`），受服务端白名单与宿主机只读防火墙双重锁定，严禁写入或挂载个人记忆，同步修复 `agy` 无头专员会话对只读共享记忆工具的授权核验。",

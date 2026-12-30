@@ -329,3 +329,107 @@ export function createSpecialistUnreportedTurnGuard(opts: {
         },
     };
 }
+
+/**
+ * Tracks per-turn tool execution by `callId` alongside permission denials so mid-flight
+ * progress chatter emitted while concurrent tool calls are still running is never mistaken
+ * for a final post-tool conclusion at turn end.
+ */
+export interface SpecialistTurnOutputTracker {
+    resetTurn: () => void;
+    onToolCall: (callId?: string | null) => void;
+    onToolResult: (callId?: string | null) => void;
+    onPermissionDenied: (callId?: string | null) => void;
+    onAssistantText: (delta: string) => void;
+    getSnapshot: () => {
+        lastTurnAssistantText: string;
+        postToolAssistantText: string;
+        deniedPermissionInTurn: boolean;
+        inFlightToolCalls: number;
+    };
+}
+
+export function createSpecialistTurnOutputTracker(): SpecialistTurnOutputTracker {
+    let sawAnyToolCall = false;
+    let deniedPermissionInTurn = false;
+    let lastTurnAssistantText = '';
+    let postToolAssistantText = '';
+    let anonymousCallCounter = 0;
+    const inFlightCallIds = new Set<string>();
+
+    return {
+        resetTurn() {
+            sawAnyToolCall = false;
+            deniedPermissionInTurn = false;
+            lastTurnAssistantText = '';
+            postToolAssistantText = '';
+            anonymousCallCounter = 0;
+            inFlightCallIds.clear();
+        },
+        onToolCall(callId?: string | null) {
+            sawAnyToolCall = true;
+            const key = typeof callId === 'string' && callId.trim()
+                ? callId.trim()
+                : `__anon_${++anonymousCallCounter}`;
+            inFlightCallIds.add(key);
+            postToolAssistantText = '';
+        },
+        onToolResult(callId?: string | null) {
+            let removed = false;
+            if (typeof callId === 'string' && callId.trim()) {
+                removed = inFlightCallIds.delete(callId.trim());
+            } else if (inFlightCallIds.size > 0) {
+                const first = inFlightCallIds.values().next().value;
+                if (first !== undefined) removed = inFlightCallIds.delete(first);
+            }
+            if (removed && inFlightCallIds.size === 0) {
+                postToolAssistantText = '';
+            }
+        },
+        onPermissionDenied(callId?: string | null) {
+            deniedPermissionInTurn = true;
+            const removed = typeof callId === 'string' && callId.trim()
+                ? inFlightCallIds.delete(callId.trim())
+                : false;
+            if (removed && inFlightCallIds.size === 0) {
+                postToolAssistantText = '';
+            }
+        },
+        onAssistantText(delta: string) {
+            if (!delta) return;
+            lastTurnAssistantText = (lastTurnAssistantText + delta).slice(-8000);
+            if (sawAnyToolCall && inFlightCallIds.size === 0) {
+                postToolAssistantText = (postToolAssistantText + delta).slice(-8000);
+            }
+        },
+        getSnapshot() {
+            return {
+                lastTurnAssistantText,
+                postToolAssistantText,
+                deniedPermissionInTurn,
+                inFlightToolCalls: inFlightCallIds.size,
+            };
+        },
+    };
+}
+
+/**
+ * Resolves turn-end fallback settlement for headless specialist turns so opening pre-tool
+ * or mid-flight progress chatter is never misreported as `completed` when unauthorized tool
+ * calls were blocked/cancelled and no post-tool final conclusion was produced.
+ */
+export async function settleSpecialistTurnOutput(
+    guard: SpecialistUnreportedTurnGuard | null | undefined,
+    state: {
+        lastTurnAssistantText: string;
+        postToolAssistantText: string;
+        deniedPermissionInTurn: boolean;
+    },
+): Promise<boolean> {
+    if (!guard) return false;
+    const postTool = state.postToolAssistantText.trim();
+    if (state.deniedPermissionInTurn && !postTool) {
+        return guard.onTurnFailed('专员调用未授权工具被安全策略拦截，未产出最终结论。');
+    }
+    return guard.onTurnCompleted(postTool || state.lastTurnAssistantText);
+}

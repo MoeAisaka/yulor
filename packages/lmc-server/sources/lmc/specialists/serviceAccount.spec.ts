@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { normalizeAndValidateUsername } from '../auth';
 import { allowsRuntimeHttp, parseRuntimeScope } from '../access/runtimeScope';
 import { marketplaceStore } from '../marketplace/store';
+import { buildSpecialistDispatchPrompt } from './routes';
 import {
     HUMAN_ACCOUNT_WHERE,
     isSpecialistServiceUsername,
@@ -169,5 +170,67 @@ describe('specialist non-human service account boundaries', () => {
         });
         expect(groupBundle.activeSpecialistsDigest).toBeUndefined();
         expect(confBundle.activeSpecialistsDigest).toBeUndefined();
+    });
+
+    it('injects explicit no-shell read-only sandbox guidance into read-only specialist dispatch prompts only', () => {
+        const makeSpec = (permissionMode: 'read-only' | 'default') => ({
+            id: 'sp_xiaorui0002',
+            slug: 'xiaorui',
+            name: '数分小瑞',
+            role: '数据播报',
+            duty: '核验业务指标',
+            description: 'desc',
+            icon: 'analytics' as const,
+            avatarFile: null,
+            enabled: true,
+            ownerAccountId: 'acct_owner',
+            serviceAccountId: 'acct_svc',
+            approverAccountIds: ['acct_owner'],
+            audience: { mode: 'all' as const, deptIds: [], accountIds: [], excludeAccountIds: [] },
+            execution: {
+                machineId: 'mach_1',
+                directory: '/workspace',
+                agent: 'agy' as const,
+                useWorktree: false,
+                permissionMode,
+                allowedMarketplaceItemIds: ['nowledge-mem'],
+                systemInstructions: '',
+            },
+            triggers: { manualEnabled: true, schedule: null, webhook: null },
+            delivery: { showInReadingRoom: true, notifyOwnerOnComplete: false },
+            createdAt: 1,
+            updatedAt: 1,
+            createdBy: 'acct_admin',
+        });
+        const run = {
+            id: 'sr_1234567890abcdef',
+            specialistId: 'sp_xiaorui0002',
+            specialistName: '数分小瑞',
+            specialistRole: '数据播报',
+            specialistIcon: 'analytics' as const,
+            triggerKind: 'manual' as const,
+            triggeredByAccountId: 'acct_admin',
+            triggeredByName: 'Admin',
+            inputTitle: '自检',
+            inputPrompt: '检查共享记忆',
+            contextSummary: null,
+            status: 'running' as const,
+            machineId: 'mach_1',
+            sessionId: 'sess_1',
+            progressNote: null,
+            summary: null,
+            error: null,
+            deliverables: [],
+            pendingApproval: null,
+            approvalHistory: [],
+            createdAt: 1,
+            updatedAt: 1,
+            completedAt: null,
+        };
+        const roPrompt = buildSpecialistDispatchPrompt(makeSpec('read-only'), run);
+        const defPrompt = buildSpecialistDispatchPrompt(makeSpec('default'), run);
+        expect(roPrompt).toContain('严禁调用 run_command');
+        expect(roPrompt).toContain('read_file');
+        expect(defPrompt).not.toContain('当前为无终端只读沙箱');
     });
 });
