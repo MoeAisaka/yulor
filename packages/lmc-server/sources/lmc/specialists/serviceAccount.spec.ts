@@ -489,6 +489,42 @@ describe('specialist non-human service account boundaries', () => {
                 expect(resEnded.json().mcpServers).toEqual([]);
                 expect(revEnded.json().mcpRevision).toBe(resEnded.json().mcpRevision);
                 expect(revEnded.json().mcpRevision).not.toBe(revActive.json().mcpRevision);
+
+                // Verify specialist bundle never exposes memberTopDeptId
+                expect(bodyActive.memberTopDeptId).toBeUndefined();
+                // Active human bundle exposes sanitized topDeptId and moves mcpRevision on dept transfer; offboarded omits it
+                const humanDeptA = marketplaceStore.resolveRuntimeBundle('acct_human_dept', 'member', {
+                    accountId: 'acct_human_dept',
+                    role: 'member',
+                    topDeptId: '111052165',
+                    dingtalkOffboarded: false,
+                }, { skipCommunityUsage: true });
+                expect(humanDeptA.memberTopDeptId).toBe('111052165');
+
+                const humanDeptB = marketplaceStore.resolveRuntimeBundle('acct_human_dept', 'member', {
+                    accountId: 'acct_human_dept',
+                    role: 'member',
+                    topDeptId: '661265133',
+                    dingtalkOffboarded: false,
+                }, { skipCommunityUsage: true });
+                expect(humanDeptB.memberTopDeptId).toBe('661265133');
+                expect(humanDeptB.mcpRevision).not.toBe(humanDeptA.mcpRevision);
+
+                const humanOffboarded = marketplaceStore.resolveRuntimeBundle('acct_human_dept', 'member', {
+                    accountId: 'acct_human_dept',
+                    role: 'member',
+                    topDeptId: '111052165',
+                    dingtalkOffboarded: true,
+                }, { skipCommunityUsage: true });
+                expect(humanOffboarded.memberTopDeptId).toBeUndefined();
+
+                const confidentialBundle = marketplaceStore.resolveRuntimeBundle('acct_human_dept', 'member', {
+                    accountId: 'acct_human_dept',
+                    role: 'member',
+                    topDeptId: '111052165',
+                    dingtalkOffboarded: false,
+                }, { skipCommunityUsage: true, confidentialOnly: true });
+                expect(confidentialBundle.memberTopDeptId).toBeUndefined();
             } finally {
                 await app.close();
             }

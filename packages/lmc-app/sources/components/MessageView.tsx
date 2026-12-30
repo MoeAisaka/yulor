@@ -7,7 +7,7 @@ import { Platform, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
-import { MarkdownView } from "./markdown/MarkdownView";
+import { MarkdownView, type OptionPressContext } from "./markdown/MarkdownView";
 import { t, getDateLocale } from '@/text';
 import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage } from "@/sync/typesMessage";
 import { Metadata } from "@/sync/storageTypes";
@@ -244,8 +244,44 @@ function UserTextBlockBody(props: {
   sessionShared: boolean;
   sessionOwnerAccountId: string | null;
 }) {
-  const handleOptionPress = React.useCallback((option: Option) => {
-    sync.sendMessage(props.sessionId, option.title, { source: 'option' });
+  const optionSendLocksRef = React.useRef<Map<string, { inFlight: boolean; lastKey: string; lastAt: number }>>(new Map());
+  React.useEffect(() => {
+    optionSendLocksRef.current.clear();
+  }, [props.sessionId, props.message.id]);
+  const handleOptionPress = React.useCallback(async (option: Option, context?: OptionPressContext): Promise<boolean> => {
+    const text = option.title;
+    const blockId = context?.blockId ?? 'default';
+    let lock = optionSendLocksRef.current.get(blockId);
+    if (!lock) {
+      lock = { inFlight: false, lastKey: '', lastAt: 0 };
+      optionSendLocksRef.current.set(blockId, lock);
+    }
+    const now = Date.now();
+    if (lock.inFlight || (lock.lastKey === text && now - lock.lastAt < 2500)) {
+      return false;
+    }
+    lock.inFlight = true;
+    let rejected = false;
+    try {
+      await sync.sendMessage(props.sessionId, text, {
+        source: 'option',
+        onRejected: () => {
+          rejected = true;
+          lock.lastKey = '';
+          lock.lastAt = 0;
+          context?.onRejected?.();
+          return false;
+        },
+      });
+      if (rejected) return false;
+      lock.lastKey = text;
+      lock.lastAt = Date.now();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      lock.inFlight = false;
+    }
   }, [props.sessionId]);
 
   const userMessageBubbleColor = useSetting('userMessageBubbleColor');
@@ -653,8 +689,44 @@ function AgentTextBlock(props: {
   // A reply drawn outside the main list (a turn timeline, a tool group) finds its files here.
   const turnSavedFiles = React.useContext(TurnSavedFilesIndexContext);
   const savedFiles = props.savedFiles ?? turnSavedFiles?.get(props.message.id);
-  const handleOptionPress = React.useCallback((option: Option) => {
-    sync.sendMessage(props.sessionId, option.prompt ?? option.title, { source: 'option' });
+  const optionSendLocksRef = React.useRef<Map<string, { inFlight: boolean; lastKey: string; lastAt: number }>>(new Map());
+  React.useEffect(() => {
+    optionSendLocksRef.current.clear();
+  }, [props.sessionId, props.message.id]);
+  const handleOptionPress = React.useCallback(async (option: Option, context?: OptionPressContext): Promise<boolean> => {
+    const text = option.prompt ?? option.title;
+    const blockId = context?.blockId ?? 'default';
+    let lock = optionSendLocksRef.current.get(blockId);
+    if (!lock) {
+      lock = { inFlight: false, lastKey: '', lastAt: 0 };
+      optionSendLocksRef.current.set(blockId, lock);
+    }
+    const now = Date.now();
+    if (lock.inFlight || (lock.lastKey === text && now - lock.lastAt < 2500)) {
+      return false;
+    }
+    lock.inFlight = true;
+    let rejected = false;
+    try {
+      await sync.sendMessage(props.sessionId, text, {
+        source: 'option',
+        onRejected: () => {
+          rejected = true;
+          lock.lastKey = '';
+          lock.lastAt = 0;
+          context?.onRejected?.();
+          return false;
+        },
+      });
+      if (rejected) return false;
+      lock.lastKey = text;
+      lock.lastAt = Date.now();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      lock.inFlight = false;
+    }
   }, [props.sessionId]);
 
   const dateLocale = getDateLocale();

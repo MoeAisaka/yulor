@@ -713,7 +713,16 @@ export async function startOwnerMarketplaceBlindProxy(opts: {
                         return;
                     }
 
+                    if (res.destroyed) {
+                        upstreamRes.resume();
+                        upstreamReq.destroy();
+                        done();
+                        return;
+                    }
                     res.writeHead(status, responseHeaders);
+                    // Flush headers immediately so idle SSE streams (e.g. HTTP 200/202 text/event-stream
+                    // with zero initial bytes) deliver status+headers to clients without hanging.
+                    res.flushHeaders();
                     upstreamRes.pipe(res);
                     upstreamRes.on('end', done);
                     upstreamRes.on('error', () => {

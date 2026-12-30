@@ -66,6 +66,7 @@ import { canOpenSessionFileExternally, copySessionFilePreviewLink, isHtmlFilePat
 import { stripInlineComposerPrediction } from 'lmc-wire';
 import { toSessionRelativePath } from '@/utils/lmc/sessionRelativePath';
 import { FileLinkContextMenu, type FileLinkContextAction, type FileLinkContextMenuState } from './FileLinkContextMenu';
+import { createOptionPressLock, type OptionPressLockState } from './optionPressGuard';
 
 interface MarkdownLinkWebHandlers {
     sessionId?: string;
@@ -82,11 +83,16 @@ export type Option = {
     prompt?: string;
 };
 
+export type OptionPressContext = {
+    blockId: string;
+    onRejected: () => void;
+};
+
 export const MarkdownView = React.memo((props: {
     markdown: string;
     /** Static whole-reply export: expand disclosures and omit live embedded apps. */
     imageExport?: boolean;
-    onOptionPress?: (option: Option) => void;
+    onOptionPress?: (option: Option, context?: OptionPressContext) => boolean | void | Promise<boolean | void>;
     /** Recover brief answer lists in assistant prose, never in documents/tool output. */
     inferOptions?: boolean;
     sessionId?: string;
@@ -1006,30 +1012,68 @@ function RenderMarkdownImage(props: RenderImageBlockProps) {
     );
 }
 
+let nextOptionBlockSeq = 0;
+
 function RenderOptionsBlock(props: {
     items: (string | Option)[],
     first: boolean,
     last: boolean,
     selectable: boolean,
-    onOptionPress?: (option: Option) => void
+    onOptionPress?: (option: Option, context?: OptionPressContext) => boolean | void | Promise<boolean | void>
 }) {
+    const blockIdRef = React.useRef<string | null>(null);
+    if (!blockIdRef.current) {
+        nextOptionBlockSeq += 1;
+        blockIdRef.current = `opt-${nextOptionBlockSeq}`;
+    }
+    const [lockState, setLockState] = React.useState<OptionPressLockState>({ selectedIndex: null, inFlight: false });
+    const mountedRef = React.useRef(true);
+    React.useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+    const lockRef = React.useRef<ReturnType<typeof createOptionPressLock> | null>(null);
+    if (!lockRef.current) {
+        lockRef.current = createOptionPressLock((next) => {
+            if (mountedRef.current) {
+                setLockState(next);
+            }
+        });
+    }
+    const isLocked = lockState.inFlight || lockState.selectedIndex !== null;
+
     return (
         <View style={[style.optionsContainer, props.first && style.first, props.last && style.last]}>
             {props.items.map((item, index) => {
                 const option = typeof item === 'string' ? { title: item } : item;
                 if (props.onOptionPress) {
+                    const isSelected = lockState.selectedIndex === index;
+                    const isDimmed = isLocked && !isSelected;
                     return (
                         <Pressable
                             key={index}
                             accessibilityRole="button"
                             accessibilityLabel={option.title}
                             accessibilityHint={option.prompt}
+                            accessibilityState={{ disabled: isLocked, selected: isSelected }}
+                            disabled={isLocked}
                             style={({ pressed }) => [
                                 style.optionPressable,
                                 style.optionButton,
-                                pressed && style.optionButtonPressed
+                                pressed && !isLocked && style.optionButtonPressed,
+                                isSelected && style.optionButtonSelected,
+                                isDimmed && style.optionButtonDimmed,
                             ]}
-                            onPress={() => props.onOptionPress?.(option)}
+                            onPress={() => {
+                                const handler = props.onOptionPress;
+                                if (!handler) return;
+                                const blockId = blockIdRef.current!;
+                                void lockRef.current?.tryTrigger(index, ({ unlock }) =>
+                                    handler(option, { blockId, onRejected: unlock }),
+                                );
+                            }}
                         >
                             <Text selectable={props.selectable} style={style.optionButtonText}><ChatSearchHighlightText text={option.title} selectable={props.selectable} /></Text>
                             {option.prompt && <Text selectable={props.selectable} style={style.optionDescription}><ChatSearchHighlightText text={option.prompt} selectable={props.selectable} /></Text>}
@@ -1906,6 +1950,14 @@ const style = StyleSheet.create((theme) => ({
     },
     optionButtonPressed: {
         opacity: 0.7,
+    },
+    optionButtonSelected: {
+        borderWidth: 1,
+        borderColor: theme.colors.textLink,
+        opacity: 0.9,
+    },
+    optionButtonDimmed: {
+        opacity: 0.45,
     },
     optionButtonText: {
         ...Typography.default(),

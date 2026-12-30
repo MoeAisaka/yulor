@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -739,5 +739,237 @@ describe('blindMcpProxy (Owner & Shared-Host short-TTL silent refresh)', () => {
             body: '{}',
         });
         expect(lockedRes.status).toBe(400);
+    });
+
+    it('flushes headers immediately for idle SSE GET streams (200/202, zero initial bytes) and cleans up upstream sockets on early abort across Owner, Shared MCP, and Capture proxies', async () => {
+        let closedUpstreamStreams = 0;
+        let abortedBeforeHeaders = 0;
+        let captureClosedBeforeHeaders = 0;
+        let captureClosedAfterHeaders = 0;
+        const upstream = http.createServer((req, res) => {
+            const url = req.url ?? '/';
+            if (url === '/hang-before-headers') {
+                req.once('close', () => {
+                    if (!res.headersSent) abortedBeforeHeaders += 1;
+                });
+                return;
+            }
+            if (url === '/capture/health') {
+                res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+                res.flushHeaders();
+                res.once('close', () => {
+                    captureClosedAfterHeaders += 1;
+                });
+                return;
+            }
+            if (url === '/capture/threads') {
+                req.once('close', () => {
+                    if (!res.headersSent) captureClosedBeforeHeaders += 1;
+                });
+                return;
+            }
+            if (req.method === 'GET') {
+                const status = url === '/sse-200' ? 200 : 202;
+                res.writeHead(status, {
+                    'Content-Type': 'text/event-stream',
+                    'Cache-Control': 'no-cache',
+                    'Mcp-Session-Id': 'sess_idle_sse',
+                });
+                res.flushHeaders();
+                res.once('close', () => {
+                    closedUpstreamStreams += 1;
+                });
+                return;
+            }
+            const chunks: Buffer[] = [];
+            req.on('data', (c) => chunks.push(c));
+            req.on('end', () => {
+                const body = Buffer.concat(chunks).toString('utf8');
+                if (body.includes('notifications/initialized')) {
+                    res.writeHead(202, { 'Content-Length': '0' });
+                    res.end();
+                    return;
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'sess_idle_sse' });
+                res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [] } }));
+            });
+        });
+        await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', () => r()));
+        cleanups.push(() => new Promise<void>((r) => { upstream.close(() => r()); upstream.closeAllConnections?.(); }));
+        const base = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+        const assertIdleSseFlushes = async (targetUrl: string, headers: Record<string, string>, expectedStatus: number) => {
+            const ac = new AbortController();
+            const timer = setTimeout(() => ac.abort(), 1500);
+            try {
+                const res = await fetch(targetUrl, {
+                    method: 'GET',
+                    headers: { ...headers, Accept: 'text/event-stream', 'Mcp-Session-Id': 'sess_idle_sse' },
+                    signal: ac.signal,
+                });
+                expect(res.status).toBe(expectedStatus);
+                expect(res.headers.get('content-type')).toContain('text/event-stream');
+                expect(res.headers.get('mcp-session-id')).toBe('sess_idle_sse');
+                await res.body?.cancel();
+            } finally {
+                clearTimeout(timer);
+            }
+            const notifRes = await fetch(targetUrl, {
+                method: 'POST',
+                headers: { ...headers, 'Content-Type': 'application/json', 'Mcp-Session-Id': 'sess_idle_sse' },
+                body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }),
+            });
+            expect(notifRes.status).toBe(202);
+            const listRes = await fetch(targetUrl, {
+                method: 'POST',
+                headers: { ...headers, 'Content-Type': 'application/json', 'Mcp-Session-Id': 'sess_idle_sse' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+            });
+            expect(listRes.status).toBe(200);
+            expect(await listRes.json()).toEqual({ jsonrpc: '2.0', id: 1, result: { tools: [] } });
+        };
+
+        // 1. Owner blind proxy (both 202 and 200 idle SSE)
+        const ownerProxy = await startOwnerMarketplaceBlindProxy({
+            servers: [
+                {
+                    itemId: 'obs-logs',
+                    name: 'Obs Logs',
+                    serverName: 'obs-logs',
+                    transport: 'http',
+                    adminManaged: true,
+                    locked: false,
+                    blindProxy: true,
+                    url: `${base}/mcp`,
+                },
+                {
+                    itemId: 'obs-logs-200',
+                    name: 'Obs Logs 200',
+                    serverName: 'obs-logs-200',
+                    transport: 'http',
+                    adminManaged: true,
+                    locked: false,
+                    blindProxy: true,
+                    url: `${base}/sse-200`,
+                },
+            ],
+            engine: 'agy',
+        });
+        proxies.push(ownerProxy!);
+        await assertIdleSseFlushes(ownerProxy!.rewrittenServers[0]!.url!, ownerProxy!.rewrittenServers[0]!.headers ?? {}, 202);
+        await assertIdleSseFlushes(ownerProxy!.rewrittenServers[1]!.url!, ownerProxy!.rewrittenServers[1]!.headers ?? {}, 200);
+
+        // 2. Shared-account policy proxy (202/200 SSE + early abort before headers + capture proxy disconnect cleanup)
+        const tmpRoot = mkdtempSync(join(os.tmpdir(), 'yulor-shared-sse-'));
+        cleanups.push(() => rmSync(tmpRoot, { recursive: true, force: true }));
+        const lmcDir = join(tmpRoot, 'lmc');
+        mkdirSync(lmcDir, { recursive: true });
+        writeFileSync(
+            join(lmcDir, 'shared-account-policies.json'),
+            JSON.stringify({
+                schemaVersion: 2,
+                accounts: {
+                    acct_member_sse: {
+                        agyCapture: {
+                            enabled: true,
+                            apiUrl: `${base}/capture`,
+                            spaceId: 'member-sse',
+                        },
+                    },
+                },
+            }),
+            'utf8',
+        );
+        const runtime = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_member_sse',
+            accountUsername: 'sse-user',
+            engine: 'agy',
+            lmcHomeDir: lmcDir,
+            hostHomeDir: join(tmpRoot, 'host'),
+            marketplaceBundle: {
+                ...makeBundle([
+                    {
+                        itemId: 'obs-logs',
+                        name: 'Obs Logs',
+                        serverName: 'obs-logs',
+                        transport: 'http',
+                        adminManaged: true,
+                        locked: false,
+                        blindProxy: false,
+                        url: `${base}/mcp`,
+                    },
+                    {
+                        itemId: 'obs-logs-200',
+                        name: 'Obs Logs 200',
+                        serverName: 'obs-logs-200',
+                        transport: 'http',
+                        adminManaged: true,
+                        locked: false,
+                        blindProxy: false,
+                        url: `${base}/sse-200`,
+                    },
+                    {
+                        itemId: 'obs-hang',
+                        name: 'Obs Hang',
+                        serverName: 'obs-hang',
+                        transport: 'http',
+                        adminManaged: true,
+                        locked: false,
+                        blindProxy: false,
+                        url: `${base}/hang-before-headers`,
+                    },
+                ]),
+                builtinRequiredMcps: ['lmc', 'nowledge-mem'],
+            },
+        });
+        sharedRuntimes.push(runtime);
+        const sharedSpec202 = runtime.mcpServers['obs-logs'];
+        const sharedSpec200 = runtime.mcpServers['obs-logs-200'];
+        const sharedSpecHang = runtime.mcpServers['obs-hang'];
+        expect(sharedSpec202 && 'url' in sharedSpec202).toBe(true);
+        expect(sharedSpec200 && 'url' in sharedSpec200).toBe(true);
+        expect(sharedSpecHang && 'url' in sharedSpecHang).toBe(true);
+        if (!sharedSpec202 || !('url' in sharedSpec202) || !sharedSpec200 || !('url' in sharedSpec200) || !sharedSpecHang || !('url' in sharedSpecHang)) return;
+        await assertIdleSseFlushes(sharedSpec202.url, sharedSpec202.headers ?? {}, 202);
+        await assertIdleSseFlushes(sharedSpec200.url, sharedSpec200.headers ?? {}, 200);
+
+        // Early abort before upstream sends headers on Shared MCP proxy tears down upstream request
+        const abortMcp = new AbortController();
+        setTimeout(() => abortMcp.abort(), 80);
+        await expect(fetch(sharedSpecHang.url, {
+            method: 'GET',
+            headers: { ...sharedSpecHang.headers, Accept: 'text/event-stream' },
+            signal: abortMcp.signal,
+        })).rejects.toThrow();
+
+        // Capture proxy: idle streaming response flushes headers immediately and cleans up on cancel
+        const captureUrl = runtime.env.NMEM_API_URL;
+        const captureKey = runtime.env.NMEM_API_KEY;
+        expect(captureUrl).toBeTruthy();
+        expect(captureKey).toBeTruthy();
+        const capRes = await fetch(`${captureUrl}/health`, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${captureKey}` },
+        });
+        expect(capRes.status).toBe(200);
+        expect(capRes.headers.get('content-type')).toContain('text/event-stream');
+        await capRes.body?.cancel();
+
+        // Capture proxy: client disconnect before upstream headers arrive destroys upstream request
+        const abortCap = new AbortController();
+        setTimeout(() => abortCap.abort(), 80);
+        await expect(fetch(`${captureUrl}/threads`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${captureKey}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ thread_id: 'th_abort_test', messages: [] }),
+            signal: abortCap.signal,
+        })).rejects.toThrow();
+
+        // Give socket close events a brief tick and verify upstream sockets closed cleanly
+        await new Promise((r) => setTimeout(r, 120));
+        expect(closedUpstreamStreams).toBeGreaterThanOrEqual(4);
+        expect(abortedBeforeHeaders).toBeGreaterThanOrEqual(1);
+        expect(captureClosedAfterHeaders).toBeGreaterThanOrEqual(1);
+        expect(captureClosedBeforeHeaders).toBeGreaterThanOrEqual(1);
     });
 });

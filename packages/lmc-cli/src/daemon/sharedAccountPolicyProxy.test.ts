@@ -19,6 +19,7 @@ import {
     type SharedAccountPolicyRuntime,
 } from './sharedAccountPolicyProxy';
 import {
+    combineNmemMultiReplies,
     guardNmemMemberRequest,
     guardNmemReadOnlyRequest,
 } from './nmemReadOnlyFirewall';
@@ -2236,5 +2237,346 @@ describe('sharedAccountPolicyProxy', () => {
             params: { name: 'memory_add', arguments: { title: 'x', content: 'y', space_id: 'shared-all' } },
         }), 'utf8');
         expect(guardNmemReadOnlyRequest(writeCall, 'shared-all').ok).toBe(false);
+    });
+
+    it('supports three-tier read-only memory overlay (personal + top-level department + company) with strict cross-department and write isolation', async () => {
+        const spaces = {
+            memberSpaceId: 'member-alice',
+            extraReadOnlySpaceIds: ['dept-111052165'],
+            sharedAllSpaceId: 'shared-all',
+        };
+        // 1. Omitted space_id on memory_search emits parallel lookups for dept first, then company
+        const searchVerdict = guardNmemMemberRequest(Buffer.from(JSON.stringify({
+            jsonrpc: '2.0',
+            id: 10,
+            method: 'tools/call',
+            params: { name: 'memory_search', arguments: { query: 'release checklist', limit: 4 } },
+        }), 'utf8'), spaces);
+        expect(searchVerdict.ok).toBe(true);
+        if (!searchVerdict.ok) return;
+        expect(searchVerdict.spaceId).toBe('member-alice');
+        expect(searchVerdict.sharedLookups?.map((l) => l.spaceId)).toEqual(['dept-111052165', 'shared-all']);
+
+        // Merge hits across all 3 tiers: personal, dept, company (dedup + tie-break own -> dept -> company)
+        const mkReply = (id: number, results: any[]) => ({
+            jsonrpc: '2.0',
+            id,
+            result: { content: [{ type: 'text', text: JSON.stringify({ results, total: results.length }) }] },
+        });
+        const merged = combineNmemMultiReplies(
+            mkReply(10, [{ memory_id: 'm_own', title: 'Own', relevance_score: 0.9 }]),
+            [
+                { lookup: searchVerdict.sharedLookups![0]!, reply: mkReply(11, [{ memory_id: 'm_dept', title: 'Dept', relevance_score: 0.9 }, { memory_id: 'm_dup', title: 'DeptDup', relevance_score: 0.8 }]) },
+                { lookup: searchVerdict.sharedLookups![1]!, reply: mkReply(12, [{ memory_id: 'm_co', title: 'Company', relevance_score: 0.9 }, { memory_id: 'm_dup', title: 'CompanyDup', relevance_score: 0.8 }]) },
+            ],
+            'member-alice',
+        );
+        const mergedPayload = JSON.parse((merged as any).result.content[0].text);
+        expect(mergedPayload.retrieval_space_ids).toEqual(['member-alice', 'dept-111052165', 'shared-all']);
+        expect(mergedPayload.results.map((r: any) => [r.memory_id, r.space_id])).toEqual([
+            ['m_own', 'member-alice'],
+            ['m_dept', 'dept-111052165'],
+            ['m_co', 'shared-all'],
+            ['m_dup', 'dept-111052165'],
+        ]);
+
+        // 2. Explicit reads allowed for own dept + company, REFUSED for any other dept or member
+        expect(guardNmemMemberRequest(Buffer.from(JSON.stringify({
+            jsonrpc: '2.0', id: 20, method: 'tools/call',
+            params: { name: 'memory_search', arguments: { query: 'x', space_id: 'dept-111052165' } },
+        }), 'utf8'), spaces).ok).toBe(true);
+        expect(guardNmemMemberRequest(Buffer.from(JSON.stringify({
+            jsonrpc: '2.0', id: 21, method: 'tools/call',
+            params: { name: 'memory_search', arguments: { query: 'x', space_id: 'shared-all' } },
+        }), 'utf8'), spaces).ok).toBe(true);
+        expect(guardNmemMemberRequest(Buffer.from(JSON.stringify({
+            jsonrpc: '2.0', id: 22, method: 'tools/call',
+            params: { name: 'memory_search', arguments: { query: 'x', space_id: 'dept-999999' } },
+        }), 'utf8'), spaces).ok).toBe(false);
+        expect(guardNmemMemberRequest(Buffer.from(JSON.stringify({
+            jsonrpc: '2.0', id: 23, method: 'tools/call',
+            params: { name: 'memory_search', arguments: { query: 'x', space_id: 'member-bob' } },
+        }), 'utf8'), spaces).ok).toBe(false);
+
+        // 3. Writes to dept or company Space strictly REFUSED
+        expect(guardNmemMemberRequest(Buffer.from(JSON.stringify({
+            jsonrpc: '2.0', id: 24, method: 'tools/call',
+            params: { name: 'memory_add', arguments: { title: 't', content: 'c', space_id: 'dept-111052165' } },
+        }), 'utf8'), spaces).ok).toBe(false);
+        expect(guardNmemMemberRequest(Buffer.from(JSON.stringify({
+            jsonrpc: '2.0', id: 25, method: 'tools/call',
+            params: { name: 'memory_add', arguments: { title: 't', content: 'c', space_id: 'shared-all' } },
+        }), 'utf8'), spaces).ok).toBe(false);
+
+        // 4. End-to-end auto-provision & live HTTP proxy merge across all 3 spaces
+        const createdSpaces: Array<{ id: string; mode: unknown; shared: unknown }> = [];
+        const upstream = await startMockUpstreamServer((req, body, res) => {
+            if (req.url === '/spaces' && req.method === 'GET') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ spaces: createdSpaces.map((s) => ({ id: s.id, defaultRetrievalMode: s.mode, sharedSpaceIds: s.shared })) }));
+                return;
+            }
+            if (req.url === '/spaces' && req.method === 'POST') {
+                const parsed = JSON.parse(body || '{}');
+                createdSpaces.push({ id: parsed.id, mode: parsed.defaultRetrievalMode, shared: parsed.sharedSpaceIds });
+                res.writeHead(201, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true }));
+                return;
+            }
+            if (req.url === '/settings/agent-profiles' && req.method === 'GET') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ agentProfiles: [] }));
+                return;
+            }
+            if (req.url === '/settings/agent-profiles' && req.method === 'POST') {
+                res.writeHead(201, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true }));
+                return;
+            }
+            if (req.url === '/settings/rules' && req.method === 'GET') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ rules: [] }));
+                return;
+            }
+            if (req.url === '/settings/rules' && req.method === 'POST') {
+                res.writeHead(201, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true }));
+                return;
+            }
+            if (req.url === '/mcp' && req.method === 'POST') {
+                const parsed = JSON.parse(body || '{}');
+                const sid = String(req.headers['x-nmem-space-id'] ?? '');
+                const payload = sid === 'member-alice'
+                    ? { results: [{ memory_id: 'own_1', title: 'Own', relevance_score: 0.9 }], total: 1 }
+                    : sid === 'dept-111052165'
+                        ? { results: [{ memory_id: 'dept_1', title: 'Dept', relevance_score: 0.85 }], total: 1 }
+                        : { results: [{ memory_id: 'co_1', title: 'Company', relevance_score: 0.8 }], total: 1 };
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: parsed.id,
+                    result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+                }));
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end('{}');
+        });
+        const tmp = mkdtempSync(join(os.tmpdir(), 'yulor-dept-tier-'));
+        let runtime: SharedAccountPolicyRuntime | null = null;
+        try {
+            const lmcDir = join(tmp, 'lmc');
+            const hostDir = join(tmp, 'host');
+            mkdirSync(lmcDir, { recursive: true });
+            mkdirSync(hostDir, { recursive: true });
+            writeFileSync(join(lmcDir, 'shared-account-policies.json'), JSON.stringify({
+                schemaVersion: 2,
+                defaultPolicy: {
+                    nmemAutoProvision: {
+                        enabled: true,
+                        apiUrl: upstream.url,
+                        mcpUrl: `${upstream.url}/mcp`,
+                        spaceIdTemplate: 'member-{accountSlug}',
+                        sharedAllSpaceId: 'shared-all',
+                        deptSpaceIdTemplate: 'dept-{topDeptId}',
+                    },
+                },
+                accounts: {},
+            }));
+            runtime = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_alice_dept',
+                accountUsername: 'alice',
+                engine: 'agy',
+                lmcHomeDir: lmcDir,
+                hostHomeDir: hostDir,
+                marketplaceBundle: {
+                    revision: 1,
+                    accountId: 'acct_alice_dept',
+                    memberTopDeptId: '111052165',
+                    builtinRequiredMcps: ['lmc', 'nowledge-mem'],
+                    mcpServers: [],
+                    skills: [],
+                    workflows: [],
+                    managedEnv: {},
+                    summary: { revision: 1, mcpCount: 0, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [] },
+                },
+            });
+
+            expect(runtime.sharedReadOnlySpaceIds).toEqual(['dept-111052165', 'shared-all']);
+            expect(createdSpaces.map((s) => s.id)).toEqual(['shared-all', 'dept-111052165', 'member-alice']);
+            expect(createdSpaces.every((s) => s.mode === 'strict' && Array.isArray(s.shared) && s.shared.length === 0)).toBe(true);
+
+            const nmemSpec = runtime.mcpServers['nowledge-mem'];
+            expect(nmemSpec && 'url' in nmemSpec).toBe(true);
+            if (!nmemSpec || !('url' in nmemSpec)) return;
+            const resp = await fetch(nmemSpec.url, {
+                method: 'POST',
+                headers: { ...nmemSpec.headers, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 99,
+                    method: 'tools/call',
+                    params: { name: 'memory_search', arguments: { query: 'sop' } },
+                }),
+            });
+            expect(resp.status).toBe(200);
+            const rpc = await resp.json() as any;
+            const body = JSON.parse(rpc.result.content[0].text);
+            expect(body.retrieval_space_ids).toEqual(['member-alice', 'dept-111052165', 'shared-all']);
+            expect(body.results.map((r: any) => r.memory_id)).toEqual(['own_1', 'dept_1', 'co_1']);
+        } finally {
+            await runtime?.stop();
+            await upstream.close();
+            rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
+    it('preserves completed dept/company shared tiers under one unified deadline when personal Space times out, while failing closed on 403 auth errors', async () => {
+        const tmp = mkdtempSync(join(os.tmpdir(), 'lmc-nmem-deadline-'));
+        let ownBehavior: 'hang' | 'forbidden' = 'hang';
+        const upstream = await startMockUpstreamServer((req, body, res) => {
+            if (req.url === '/spaces' && req.method === 'GET') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ spaces: [] }));
+                return;
+            }
+            if (req.url === '/spaces' && req.method === 'POST') {
+                res.writeHead(201, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true }));
+                return;
+            }
+            if (req.url === '/settings/agent-profiles' && req.method === 'GET') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ agentProfiles: [] }));
+                return;
+            }
+            if (req.url === '/settings/agent-profiles' && req.method === 'POST') {
+                res.writeHead(201, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true }));
+                return;
+            }
+            if (req.url === '/settings/rules' && req.method === 'GET') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ rules: [] }));
+                return;
+            }
+            if (req.url === '/settings/rules' && req.method === 'POST') {
+                res.writeHead(201, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true }));
+                return;
+            }
+            if (req.url !== '/mcp' || req.method !== 'POST') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end('{}');
+                return;
+            }
+            const rpc = JSON.parse(body || '{}');
+            const spaceId = String(req.headers['x-nmem-space-id'] || '');
+            if (spaceId === 'member-bob') {
+                if (ownBehavior === 'forbidden') {
+                    res.writeHead(403, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: 'upstream_auth_denied' }));
+                    return;
+                }
+                // Deliberately hang until client aborts past the unified deadline
+                const timer = setTimeout(() => {
+                    if (!res.destroyed) {
+                        res.writeHead(200, { 'Content-Type': 'application/json' });
+                        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: JSON.stringify({ results: [] }) }] } }));
+                    }
+                }, 5_000);
+                req.on('close', () => clearTimeout(timer));
+                return;
+            }
+            const hit = spaceId === 'dept-111052165'
+                ? { memory_id: 'dept_only_1', title: 'Dept SOP', relevance_score: 0.91 }
+                : { memory_id: 'co_only_1', title: 'Company SOP', relevance_score: 0.85 };
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                jsonrpc: '2.0',
+                id: rpc.id,
+                result: { content: [{ type: 'text', text: JSON.stringify({ results: [hit], total: 1 }) }] },
+            }));
+        });
+        let runtime: SharedAccountPolicyRuntime | null = null;
+        try {
+            const lmcDir = join(tmp, 'lmc');
+            const hostDir = join(tmp, 'host');
+            mkdirSync(lmcDir, { recursive: true });
+            mkdirSync(hostDir, { recursive: true });
+            writeFileSync(join(lmcDir, 'shared-account-policies.json'), JSON.stringify({
+                schemaVersion: 2,
+                defaultPolicy: {
+                    nmemAutoProvision: {
+                        enabled: true,
+                        apiUrl: upstream.url,
+                        mcpUrl: `${upstream.url}/mcp`,
+                        spaceIdTemplate: 'member-{accountSlug}',
+                        sharedAllSpaceId: 'shared-all',
+                        deptSpaceIdTemplate: 'dept-{topDeptId}',
+                    },
+                },
+                accounts: {},
+            }));
+            runtime = await startSharedAccountPolicyRuntime({
+                accountId: 'acct_bob',
+                accountUsername: 'bob',
+                engine: 'agy',
+                lmcHomeDir: lmcDir,
+                hostHomeDir: hostDir,
+                sharedLookupDeadlineMs: 120,
+                marketplaceBundle: {
+                    revision: 1,
+                    accountId: 'acct_bob',
+                    memberTopDeptId: '111052165',
+                    builtinRequiredMcps: ['lmc', 'nowledge-mem'],
+                    mcpServers: [],
+                    skills: [],
+                    workflows: [],
+                    managedEnv: {},
+                    summary: { revision: 1, mcpCount: 0, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [] },
+                },
+            });
+            const nmemSpec = runtime.mcpServers['nowledge-mem'];
+            expect(nmemSpec && 'url' in nmemSpec).toBe(true);
+            if (!nmemSpec || !('url' in nmemSpec)) return;
+
+            const startedAt = Date.now();
+            const degradedResp = await fetch(nmemSpec.url, {
+                method: 'POST',
+                headers: { ...nmemSpec.headers, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 101,
+                    method: 'tools/call',
+                    params: { name: 'memory_search', arguments: { query: 'sop' } },
+                }),
+            });
+            expect(Date.now() - startedAt).toBeLessThan(1_500);
+            expect(degradedResp.status).toBe(200);
+            const degradedRpc = await degradedResp.json() as any;
+            expect(degradedRpc.id).toBe(101);
+            const degradedBody = JSON.parse(degradedRpc.result.content[0].text);
+            expect(degradedBody.retrieval_space_ids).toEqual(['dept-111052165', 'shared-all']);
+            expect(degradedBody.results.map((r: any) => r.memory_id)).toEqual(['dept_only_1', 'co_only_1']);
+
+            // Auth failure on personal Space still fails closed immediately with 403
+            ownBehavior = 'forbidden';
+            const forbiddenResp = await fetch(nmemSpec.url, {
+                method: 'POST',
+                headers: { ...nmemSpec.headers, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 102,
+                    method: 'tools/call',
+                    params: { name: 'memory_search', arguments: { query: 'sop' } },
+                }),
+            });
+            expect(forbiddenResp.status).toBe(403);
+        } finally {
+            await runtime?.stop();
+            await upstream.close();
+            rmSync(tmp, { recursive: true, force: true });
+        }
     });
 });

@@ -791,4 +791,24 @@ describe('Resource Hub isolated apps origin, static bundles, internal app proxy 
         });
         expect(emptySuffix.ok).toBe(false);
     });
+
+    it('blocks public IPv4, public IPv6, and IPv4-mapped public addresses by default while permitting RFC1918/CGNAT/ULA intranet ranges', () => {
+        for (const pubIp of ['8.8.8.8', '1.1.1.1', '93.184.216.34', '172.32.0.1', '100.128.0.1', '2606:4700:4700::1111', '::ffff:8.8.8.8', '::ffff:0808:0808']) {
+            expect(isBlockedProxyIp(pubIp)).toBe('public_ip_blocked');
+        }
+        expect(validateInternalAppUpstreamUrl('http://8.8.8.8:8080/').ok).toBe(false);
+        expect(validateInternalAppUpstreamUrl('https://[2606:4700:4700::1111]:8443/').ok).toBe(false);
+
+        for (const privateIp of ['10.0.0.5', '172.16.0.2', '172.24.10.3', '172.31.255.1', '192.168.20.15', '100.64.0.1', '100.64.20.10', 'fd00::1', 'fc12::abcd']) {
+            expect(isBlockedProxyIp(privateIp)).toBeNull();
+        }
+        expect(validateInternalAppUpstreamUrl('http://192.168.20.15:8080/').ok).toBe(true);
+        expect(validateInternalAppUpstreamUrl('http://100.64.20.10:8080/').ok).toBe(true);
+
+        // Explicit opt-in allows public IPs while still blocking loopback and metadata endpoints
+        expect(isBlockedProxyIp('8.8.8.8', { allowPublicIps: true })).toBeNull();
+        expect(isBlockedProxyIp('127.0.0.1', { allowPublicIps: true })).toBe('loopback_blocked');
+        expect(isBlockedProxyIp('169.254.169.254', { allowPublicIps: true })).toBe('link_local_metadata');
+        expect(isBlockedProxyIp('::1', { allowPublicIps: true })).toBe('loopback_blocked');
+    });
 });

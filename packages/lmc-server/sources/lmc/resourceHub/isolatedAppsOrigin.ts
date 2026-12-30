@@ -232,13 +232,30 @@ function parseIpv4Parts(ip: string): [number, number, number, number] | null {
     return nums as [number, number, number, number];
 }
 
+function isPrivateIntranetIpv4(parts: [number, number, number, number]): boolean {
+    const [a, b] = parts;
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    // RFC 6598 CGNAT / Tailscale / internal overlay networks.
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+}
+
 export function isBlockedProxyIp(
     rawIp: string,
-    opts?: { allowLoopback?: boolean; targetPort?: number; yulorPorts?: ReadonlySet<number>; localIps?: ReadonlySet<string> },
+    opts?: {
+        allowLoopback?: boolean;
+        allowPublicIps?: boolean;
+        targetPort?: number;
+        yulorPorts?: ReadonlySet<number>;
+        localIps?: ReadonlySet<string>;
+    },
 ): string | null {
     const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
     const zoneIdx = ip.indexOf('%');
     const cleanIp = zoneIdx >= 0 ? ip.slice(0, zoneIdx) : ip;
+    const allowPublicIps = opts?.allowPublicIps ?? (process.env.LMC_INTERNAL_APP_ALLOW_PUBLIC_IPS === '1');
 
     // Recursively unwrap IPv4-mapped IPv6 (`::ffff:a.b.c.d` or hex form `::ffff:7f00:1`).
     if (cleanIp.startsWith('::ffff:')) {
@@ -267,14 +284,20 @@ export function isBlockedProxyIp(
         if (a >= 224) return 'multicast_or_reserved';
         if (a === 127) {
             if (!opts?.allowLoopback) return 'loopback_blocked';
+        } else if (!allowPublicIps && !isPrivateIntranetIpv4(p)) {
+            return 'public_ip_blocked';
         }
     } else if (net.isIPv6(cleanIp)) {
         if (cleanIp === '::' || cleanIp === '0:0:0:0:0:0:0:0') return 'unspecified_network';
         if (cleanIp === '::1') {
             if (!opts?.allowLoopback) return 'loopback_blocked';
+        } else {
+            if (/^fe[89ab][0-9a-f]:/i.test(cleanIp)) return 'link_local_metadata';
+            if (/^ff[0-9a-f]{2}:/i.test(cleanIp)) return 'multicast_or_reserved';
+            if (!allowPublicIps && !/^f[cd][0-9a-f]{2}:/i.test(cleanIp)) {
+                return 'public_ip_blocked';
+            }
         }
-        if (/^fe[89ab][0-9a-f]:/i.test(cleanIp)) return 'link_local_metadata';
-        if (/^ff[0-9a-f]{2}:/i.test(cleanIp)) return 'multicast_or_reserved';
     } else {
         return 'invalid_ip';
     }
@@ -394,7 +417,7 @@ export function checkInternalAppTargetAuthorization(
 
 export function validateInternalAppUpstreamUrl(
     rawUrl: string | undefined,
-    opts?: { allowLoopback?: boolean; yulorPort?: number },
+    opts?: { allowLoopback?: boolean; allowPublicIps?: boolean; yulorPort?: number },
 ): { ok: true; url: URL; port: number } | { ok: false; code: string; message: string } {
     if (!rawUrl?.trim()) {
         return { ok: false, code: 'invalid_url', message: '请填写有效的内网应用地址（http:// 或 https://）' };
@@ -429,9 +452,21 @@ export function validateInternalAppUpstreamUrl(
     }
     const yulorPorts = new Set<number>([80, 443, 11455, ...(Number.isInteger(yulorPort) ? [yulorPort] : [])]);
     if (net.isIP(hostname.replace(/^\[|\]$/g, ''))) {
-        const ipErr = isBlockedProxyIp(hostname, { allowLoopback, targetPort: port, yulorPorts, localIps: getLocalInterfaceIps() });
+        const ipErr = isBlockedProxyIp(hostname, {
+            allowLoopback,
+            allowPublicIps: opts?.allowPublicIps,
+            targetPort: port,
+            yulorPorts,
+            localIps: getLocalInterfaceIps(),
+        });
         if (ipErr) {
-            return { ok: false, code: 'upstream_host_blocked', message: '目标主机地址受安全策略限制，无法作为内网应用上游' };
+            return {
+                ok: false,
+                code: 'upstream_host_blocked',
+                message: ipErr === 'public_ip_blocked'
+                    ? '内网应用禁止代理公网地址（仅允许内网私网地址或隔离沙箱容器）'
+                    : '目标主机地址受安全策略限制，无法作为内网应用上游',
+            };
         }
     }
     return { ok: true, url: parsed, port };

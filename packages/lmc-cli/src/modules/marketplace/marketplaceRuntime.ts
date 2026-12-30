@@ -378,6 +378,8 @@ export interface MarketplaceRuntimeBundle {
     specialistServiceOnly?: boolean;
     /** Shared company memory Space (`shared-all`) a Digital Specialist session may read without ever writing back. */
     specialistSharedMemorySpace?: string;
+    /** Server-attested top-level organization department ID for active human members (omitted on restricted/offboarded bundles). */
+    memberTopDeptId?: string;
     builtinRequiredMcps: string[];
     mcpServers: RuntimeMcpServerSpec[];
     failedPreflightMcpIds?: string[];

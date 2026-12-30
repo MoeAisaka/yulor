@@ -1251,6 +1251,13 @@ export interface MarketplaceRuntimeBundle {
      * (double-locked by host policy's `nmemAutoProvision.sharedAllSpaceId` and read-only firewall).
      */
     specialistSharedMemorySpace?: string;
+    /**
+     * Server-attested top-level organization department ID for active human members (sanitized,
+     * omitted on restricted/confidential/specialist/offboarded bundles) so shared hosts with an
+     * opted-in `deptSpaceIdTemplate` can layer a read-only department knowledge Space alongside
+     * the company-wide knowledge Space.
+     */
+    memberTopDeptId?: string;
     summary: {
         revision: number;
         mcpCount: number;

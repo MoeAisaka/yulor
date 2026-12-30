@@ -5888,6 +5888,10 @@ export const marketplaceStore = {
             : null;
         const restrictedBundle = groupSafeOnly || quickAskOnly || specialistServiceOnly;
         const resolvedAudienceCtx = specialistServiceOnly ? null : audienceContextFromIdentity(options?.audienceContext, identity);
+        const rawTopDeptId = !restrictedBundle && !confidentialOnly && identity && identity.dingtalkOffboarded !== true
+            ? (identity.topDeptId !== null && identity.topDeptId !== undefined ? String(identity.topDeptId).trim() : '')
+            : '';
+        const memberTopDeptId = /^[A-Za-z0-9._-]{1,64}$/.test(rawTopDeptId) ? rawTopDeptId : undefined;
         const sanitizedAllowedPersonalPrivateIps: string[] = [];
         if (!restrictedBundle && Array.isArray(options?.allowedPersonalPrivateIps)) {
             const seenPrivateIps = new Set<string>();
@@ -6392,6 +6396,7 @@ export const marketplaceStore = {
             ...(confidentialSharedMemorySpace ? { confidentialSharedMemorySpace } : {}),
             ...(specialistServiceOnly ? { specialistServiceOnly: true } : {}),
             ...(specialistSharedMemorySpace ? { specialistSharedMemorySpace } : {}),
+            ...(memberTopDeptId ? { memberTopDeptId } : {}),
             failedPreflightMcpIds: sortedFailedPreflight,
             mcpServers: sortedMcps.map((s) => ({
                 serverName: s.serverName,
@@ -6467,6 +6472,7 @@ export const marketplaceStore = {
             ...(confidentialSharedMemorySpace ? { confidentialSharedMemorySpace } : {}),
             ...(specialistServiceOnly ? { specialistServiceOnly: true as const } : {}),
             ...(specialistSharedMemorySpace ? { specialistSharedMemorySpace } : {}),
+            ...(memberTopDeptId ? { memberTopDeptId } : {}),
             summary: {
                 revision: state.revision,
                 mcpCount: activeMcpsSummary.length,
@@ -6510,6 +6516,10 @@ export const marketplaceStore = {
             const deptKey = resolvedAudienceCtx?.deptIds?.length
                 ? [...resolvedAudienceCtx.deptIds].sort().join(',')
                 : '';
+            const rawMemoTopDeptId = !restrictedBundle && !confidentialOnly && identity && identity.dingtalkOffboarded !== true
+                ? (identity.topDeptId !== null && identity.topDeptId !== undefined ? String(identity.topDeptId).trim() : '')
+                : '';
+            const topDeptKey = /^[A-Za-z0-9._-]{1,64}$/.test(rawMemoTopDeptId) ? rawMemoTopDeptId : '';
             let ipKey = '';
             if (!restrictedBundle && !confidentialOnly && Array.isArray(options?.allowedPersonalPrivateIps) && options.allowedPersonalPrivateIps.length > 0) {
                 const seen = new Set<string>();
@@ -6530,7 +6540,7 @@ export const marketplaceStore = {
             const activeSpecKey = normalizedActiveSpecs.length > 0
                 ? createHash('sha256').update(JSON.stringify(normalizedActiveSpecs)).digest('hex').slice(0, 16)
                 : '';
-            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\x000\0${deptKey}\0${ipKey}\0${activeSpecKey}\0${getMarketplaceSecretEnvDigest()}`;
+            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\x000\0${deptKey}\0${topDeptKey}\0${ipKey}\0${activeSpecKey}\0${getMarketplaceSecretEnvDigest()}`;
             const cached = revisionsMemoCache.get(memoKey);
             if (cached) {
                 return { ...cached };

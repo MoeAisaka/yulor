@@ -146,10 +146,25 @@ export function buildSpecialistEnvVars(ctx: SpecialistBirthContext): Record<stri
     };
 }
 
+/**
+ * Explicitly audited read-only MCP tool names across standard SQL/BI, observability (SLS),
+ * analytics tracking inspection, spreadsheet, knowledge-graph, and catalog servers whose
+ * read-only semantics are enforced upstream even when their names do not follow
+ * `<readonly_verb>_<audited_resource_noun>`.
+ */
 const EXACT_READONLY_MCP_TOOLS = new Set([
     'run_sql',
     'run_readonly_sql',
     'execute_readonly_sql',
+    'execute_sql_workbench_query',
+    'sls_execute_sql',
+    'sls_get_context_logs',
+    'sls_list_logstores',
+    'sls_list_projects',
+    'sls_log_compare',
+    'sls_log_explore',
+    'trans_tracking_schema',
+    'trans_read_tracking_events',
     'query_sql',
     'sql_query',
     'ask_data',
@@ -162,6 +177,35 @@ const EXACT_READONLY_MCP_TOOLS = new Set([
     'otable_pg_describe_table',
     'table_get',
     'compare',
+    'catalog',
+    'platform_capabilities',
+    'stock_guide',
+    'local_image_job_status',
+    'local_inference_quota_status',
+    'smart_list_pipelines',
+    'get_architecture_and_star_topology',
+    'get_incremental_and_dictionary_overview',
+    'get_safety_dual_channel_guide_and_runs',
+    'get_data',
+    'memory_search',
+    'memory_neighbors',
+    'memory_identity_read',
+    'memory_evolves_chain',
+    'memory_relation_list',
+    'artifact_list',
+    'artifact_read',
+    'artifact_search',
+    'artifact_search_chunks',
+    'entity_aliases',
+    'entity_search',
+    'explore_graph',
+    'graph_stats',
+    'ontology_read',
+    'thread_fetch_messages',
+    'thread_search',
+    'visibility_reason',
+    'obsidian_get_note',
+    'obsidian_search',
     'read_schema',
     'search_schema',
     'read_knowledge_base',
@@ -172,17 +216,90 @@ const EXACT_READONLY_MCP_TOOLS = new Set([
 ]);
 const READONLY_PREFIX_TOKENS = new Set([
     'get', 'list', 'search', 'read', 'query', 'find', 'describe',
-    'inspect', 'view', 'count', 'stats', 'status', 'check', 'verify', 'lookup',
+    'inspect', 'view', 'count', 'stats', 'status', 'check', 'verify', 'lookup', 'validate',
 ]);
-const READONLY_FORBIDDEN_TOKENS = new Set([
-    'browser', 'playwright', 'desktop', 'terminal', 'shell', 'command', 'script', 'code',
-    'exec', 'execute', 'eval', 'evaluate', 'click', 'type', 'fill', 'press', 'drag', 'hover', 'navigate',
-    'create', 'update', 'delete', 'remove', 'drop', 'insert', 'write', 'edit', 'patch', 'put', 'post',
-    'merge', 'push', 'commit', 'revert', 'revoke', 'submit', 'send', 'notify', 'reply', 'transfer',
-    'approve', 'reject', 'cancel', 'kill', 'stop', 'start', 'restart', 'deploy', 'publish', 'upload',
-    'import', 'set', 'add', 'copy', 'move', 'rename', 'clear', 'reset', 'apply', 'run', 'call',
-    'upsert', 'append', 'sort', 'unmerge', 'purge',
+/**
+ * Positive vocabulary of audited passive resource nouns, qualifiers, and prepositions
+ * permitted after a leading read-only verb. Any unknown token fails closed (`false`)
+ * so unreviewed tools such as `get_magic_action`, `list_trigger_build`, or
+ * `get_doc_attachment_upload_info` are never auto-approved in read-only mode.
+ */
+const AUDITED_READONLY_RESOURCE_TOKENS = new Set([
+    // DevOps / Git / CI / Work-item / Org resources
+    'work', 'item', 'items', 'workitem', 'workitems',
+    'project', 'projects', 'program', 'programs',
+    'repo', 'repos', 'repository', 'repositories', 'branch', 'branches',
+    'change', 'request', 'requests', 'comment', 'comments',
+    'file', 'files', 'blob', 'blobs', 'sprint', 'sprints',
+    'version', 'versions', 'pipeline', 'pipelines', 'job', 'jobs', 'stage', 'stages',
+    'machine', 'machines', 'host', 'hosts', 'group', 'groups', 'log', 'logs',
+    'organization', 'organizations', 'department', 'departments', 'ancestor', 'ancestors',
+    'member', 'members', 'role', 'roles', 'user', 'users',
+    'test', 'testcase', 'testcases', 'plan', 'plans', 'progress',
+    'directory', 'directories', 'tag', 'tags', 'activity', 'activities',
+    'relation', 'relations', 'effort', 'efforts', 'estimated',
+    'service', 'connection', 'connections', 'attachment', 'attachments',
+    // Data / SQL / BI / Docs / Sheets / Tables
+    'schema', 'schemas', 'table', 'tables', 'column', 'columns',
+    'row', 'rows', 'cell', 'cells', 'range', 'sheet', 'sheets',
+    'base', 'bases', 'record', 'records', 'view', 'views',
+    'dashboard', 'dashboards', 'board', 'boards', 'chart', 'charts',
+    'widget', 'widgets', 'page', 'pages', 'doc', 'docs', 'document', 'documents',
+    'block', 'blocks', 'node', 'nodes', 'folder', 'folders', 'template', 'templates',
+    'permission', 'permissions', 'recent', 'query', 'queries', 'result', 'results',
+    'stat', 'stats', 'status', 'metric', 'metrics', 'event', 'events',
+    'tracking', 'data', 'readonly', 'governed', 'database', 'databases',
+    'catalog', 'dataset', 'datasets', 'partition', 'partitions',
+    'option', 'options', 'filter', 'filters', 'cond', 'format', 'dropdown',
+    'float', 'pivot', 'changeset', 'revision', 'revisions', 'formula',
+    'form', 'forms', 'submission', 'submissions', 'empty', 'hidden', 'style',
+    'datasource', 'sources', 'plugin', 'plugins', 'builtin', 'component', 'components',
+    'usage', 'structure', 'theme', 'example', 'examples', 'dsl', 'capability',
+    'flow', 'primary', 'entity', 'entities', 'ai', 'app', 'guide',
+    // Workflow / Content / Regression / Knowledge resources
+    'workflow', 'workflows', 'manifest', 'manifests', 'runtime',
+    'definition', 'definitions', 'manager', 'draft', 'drafts',
+    'mechanism', 'mechanisms', 'reference', 'references',
+    'baseline', 'baselines', 'candidate', 'candidates',
+    'regression', 'regressions', 'correction', 'sample', 'samples', 'set', 'sets',
+    'asset', 'assets', 'image', 'images', 'artifact', 'artifacts',
+    'package', 'packages', 'material', 'offline', 'external', 'governance',
+    'incremental', 'unified', 'dictionary', 'overview', 'infra', 'health',
+    'knowledge', 'graph', 'output', 'contract', 'bi', 'analytics',
+    'stock', 'hierarchy', 'recovery', 'q4', 'local', 'dossier',
+    // Memory / Graph / Skills resources
+    'memory', 'memories', 'space', 'spaces', 'label', 'labels',
+    'crystal', 'crystals', 'community', 'communities', 'timeline',
+    'review', 'reviews', 'skill', 'skills', 'context', 'bundle',
+    'thread', 'threads', 'message', 'messages', 'wiki', 'note', 'notes',
+    'claim', 'claims', 'working', 'profile', 'bridge', 'shortest', 'path',
+    // Passive qualifiers & prepositions (strictly excluding conjunctions and/or/then/to)
+    'all', 'current', 'my', 'id', 'ids', 'info', 'infos', 'detail', 'details',
+    'config', 'field', 'fields', 'list', 'by', 'of', 'as', 'csv',
 ]);
+/**
+ * Audited passive DevOps/workflow resource-noun suffixes that legitimately contain a token
+ * otherwise excluded from `AUDITED_READONLY_RESOURCE_TOKENS` (`commit`, `type`, `run`, `deploy`,
+ * `patch`, `copy`), permitted strictly under leading `get` / `list` when every preceding token
+ * is also in `AUDITED_READONLY_RESOURCE_TOKENS`.
+ */
+const READONLY_GET_LIST_PASSIVE_TAILS: readonly (readonly string[])[] = [
+    ['commit'],
+    ['commits'],
+    ['type'],
+    ['types'],
+    ['type', 'field', 'config'],
+    ['run'],
+    ['runs'],
+    ['run', 'log'],
+    ['deploy', 'log'],
+    ['deploy', 'machine', 'log'],
+    ['deploy', 'order'],
+    ['deploy', 'orders'],
+    ['patch', 'sets'],
+    ['working', 'copy'],
+];
+const READONLY_CONJUNCTION_TOKENS = new Set(['and', 'then', 'or', 'to']);
 const DEFAULT_FORBIDDEN_TOKENS = new Set([
     'browser', 'playwright', 'desktop', 'terminal', 'shell', 'exec', 'execute', 'eval', 'evaluate',
     'delete', 'remove', 'drop', 'purge', 'kill', 'revoke', 'transfer', 'reset', 'clear', 'revert',
@@ -197,11 +314,32 @@ function splitMcpToolTokens(toolName: string): string[] {
         .filter(Boolean);
 }
 
+function stripAuditedGetListPassiveTail(tokens: readonly string[]): readonly string[] | null {
+    if (tokens[0] !== 'get' && tokens[0] !== 'list') return null;
+    if (tokens.some((tok) => READONLY_CONJUNCTION_TOKENS.has(tok))) return null;
+    for (const tail of READONLY_GET_LIST_PASSIVE_TAILS) {
+        if (tokens.length <= tail.length) continue;
+        let matches = true;
+        const offset = tokens.length - tail.length;
+        for (let i = 0; i < tail.length; i += 1) {
+            if (tokens[offset + i] !== tail[i]) {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) {
+            return tokens.slice(0, offset);
+        }
+    }
+    return null;
+}
+
 /**
  * Determines whether an MCP tool name on an allowlisted team server is safe to auto-approve
  * in a headless Digital Specialist session without interactive human approval.
- * Splits both separator-delimited (`_`, `-`, `.`) and camelCase tokens so compound names
- * like `getAndDelete` or `browserClick` are reliably classified.
+ * Splits both separator-delimited (`_`, `-`, `.`) and camelCase tokens; in `read-only` mode,
+ * only explicitly audited exact tool names or `<readonly_verb>` + strictly audited passive
+ * resource tokens / DevOps passive tails pass, so all unknown tools fail closed (`false`).
  */
 export function isSpecialistSafeMcpToolName(
     toolName: string,
@@ -213,8 +351,14 @@ export function isSpecialistSafeMcpToolName(
         if (EXACT_READONLY_MCP_TOOLS.has(clean)) return true;
         const tokens = splitMcpToolTokens(clean);
         if (tokens.length < 2) return false;
-        if (!READONLY_PREFIX_TOKENS.has(tokens[0])) return false;
-        return !tokens.some((tok) => READONLY_FORBIDDEN_TOKENS.has(tok));
+        if (!READONLY_PREFIX_TOKENS.has(tokens[0]!)) return false;
+        const resourceTokens = tokens.slice(1);
+        if (resourceTokens.every((tok) => AUDITED_READONLY_RESOURCE_TOKENS.has(tok))) {
+            return true;
+        }
+        const prefixWithoutPassiveTail = stripAuditedGetListPassiveTail(tokens);
+        return prefixWithoutPassiveTail !== null
+            && prefixWithoutPassiveTail.slice(1).every((tok) => AUDITED_READONLY_RESOURCE_TOKENS.has(tok));
     }
     const tokens = splitMcpToolTokens(clean);
     if (tokens.length === 0) return false;

@@ -60,6 +60,7 @@ import {
 } from '@/modules/marketplace/invocationTracker';
 import { getSharedRuntime } from './sharedRuntime';
 import {
+    combineNmemMultiReplies,
     combineNmemReplies,
     createNmemToolsListSseFilter,
     filterNmemToolsListJson,
@@ -232,6 +233,13 @@ export interface SharedAccountNmemAutoProvisionConfig {
      * cross-space wildcard by Nowledge Mem), and never a member Space.
      */
     sharedAllSpaceId?: string;
+    /**
+     * Opt-in template for a read-only top-level department knowledge Space (e.g. `dept-{topDeptId}`).
+     * Requires both this host template and a server-attested `memberTopDeptId` on the account's
+     * Marketplace runtime bundle; every Space stays `strict` upstream and this host proxy merges
+     * reads across `[memberSpace, deptSpace, sharedAllSpace]` while locking writes to `memberSpace`.
+     */
+    deptSpaceIdTemplate?: string;
     /** Enable Antigravity scoped conversation capture proxy (default: true). */
     agyCaptureEnabled?: boolean;
     /** Optional host capture plugin directory override. */
@@ -304,6 +312,8 @@ export interface SharedAccountPolicyRuntime {
     spaceId?: string;
     /** Shared company knowledge Space this session may read but never write (when active). */
     sharedReadOnlySpaceId?: string;
+    /** Ordered list of all read-only shared Spaces (e.g. `[deptSpace, sharedAllSpace]`) layered for this session. */
+    sharedReadOnlySpaceIds?: string[];
     /** True only when the read-only `nowledge-mem` route of a group-chat session is mounted. */
     groupSafeReadOnlyNmemMounted: boolean;
     /** Configured personal LAN devices for this account. */
@@ -346,6 +356,8 @@ export interface StartSharedAccountPolicyRuntimeOptions {
     confidentialOnly?: boolean;
     /** Explicit Digital Specialist service-account signal from birth env/metadata (keeps personal memory fail-closed even if bundle fetch fails). */
     specialistServiceOnly?: boolean;
+    /** Optional unified multi-tier Nowledge Mem lookup deadline override (ms; defaults to SHARED_LOOKUP_GRACE_MS). */
+    sharedLookupDeadlineMs?: number;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -553,6 +565,42 @@ function parseSharedAllSpaceId(raw: unknown, spaceIdTemplate: string): string | 
     return spaceId;
 }
 
+const SAFE_TOP_DEPT_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * Accepts a department shared Space template (e.g. `dept-{topDeptId}`) only when it embeds
+ * `{topDeptId}` and cannot render a reserved wildcard or personal member Space.
+ */
+function parseDeptSpaceIdTemplate(raw: unknown, spaceIdTemplate: string): string | undefined {
+    const tpl = typeof raw === 'string' ? raw.trim() : '';
+    if (!tpl || !tpl.includes('{topDeptId}')) return undefined;
+    const probe = tpl.replace(/\{topDeptId\}/g, 'probe1');
+    if (!SAFE_SPACE_ID.test(probe)) return undefined;
+    const lower = probe.toLowerCase();
+    const memberPrefixes = ['member-', spaceIdTemplate.split('{')[0].toLowerCase()].filter(Boolean);
+    if (lower === 'default' || lower === 'all' || memberPrefixes.some((prefix) => lower.startsWith(prefix))) {
+        logger.debug('[sharedAccountPolicyProxy] Ignoring deptSpaceIdTemplate: it could name a reserved or personal memory Space');
+        return undefined;
+    }
+    return tpl;
+}
+
+function resolveMemberDeptSpaceId(
+    deptTemplate: string | undefined,
+    rawTopDeptId: string | undefined,
+    memberSpaceTemplate: string,
+    sharedAllSpaceId?: string,
+): string | undefined {
+    if (!deptTemplate || !rawTopDeptId) return undefined;
+    const topDeptId = rawTopDeptId.trim();
+    if (!SAFE_TOP_DEPT_ID_RE.test(topDeptId)) return undefined;
+    const rendered = deptTemplate.replace(/\{topDeptId\}/g, topDeptId);
+    const validated = parseSharedAllSpaceId(rendered, memberSpaceTemplate);
+    if (!validated) return undefined;
+    if (sharedAllSpaceId && validated.toLowerCase() === sharedAllSpaceId.toLowerCase()) return undefined;
+    return validated;
+}
+
 function parsePolicyEnv(raw: unknown): Record<string, string> | undefined {
     if (!isPlainRecord(raw)) return undefined;
     const env: Record<string, string> = {};
@@ -721,6 +769,8 @@ export function loadSharedAccountDefaultPolicy(lmcHomeDir?: string): SharedAccou
             }
             const sharedAllSpaceId = parseSharedAllSpaceId(cfg.sharedAllSpaceId, auto.spaceIdTemplate ?? DEFAULT_SPACE_ID_TEMPLATE);
             if (sharedAllSpaceId) auto.sharedAllSpaceId = sharedAllSpaceId;
+            const deptSpaceIdTemplate = parseDeptSpaceIdTemplate(cfg.deptSpaceIdTemplate, auto.spaceIdTemplate ?? DEFAULT_SPACE_ID_TEMPLATE);
+            if (deptSpaceIdTemplate) auto.deptSpaceIdTemplate = deptSpaceIdTemplate;
             if (typeof cfg.agyCaptureEnabled === 'boolean') auto.agyCaptureEnabled = cfg.agyCaptureEnabled;
             if (typeof cfg.agyCapturePluginDir === 'string' && cfg.agyCapturePluginDir.trim().length > 0) {
                 auto.agyCapturePluginDir = cfg.agyCapturePluginDir.trim();
@@ -833,7 +883,23 @@ function directJsonRequest(
 /** Last configuration this process provisioned, per upstream and account. */
 const autoProvisionedCache = new Map<string, string>();
 
-function starterSharedWorkspaceAgentsMd(spaceId: string, sharedAllSpaceId?: string): string {
+function starterSharedWorkspaceAgentsMd(
+    spaceId: string,
+    sharedAllSpaceId?: string,
+    deptSpaceId?: string,
+): string {
+    const readOnlySpaces = [deptSpaceId, sharedAllSpaceId].filter((s): s is string => Boolean(s));
+    const sharedLines = readOnlySpaces.length === 0
+        ? ['- Keep all context strictly scoped to this account and workspace.']
+        : deptSpaceId && sharedAllSpaceId
+            ? [
+                `- You may also read your department knowledge Space (\`${deptSpaceId}\`) and the shared company knowledge Space (\`${sharedAllSpaceId}\`). Both are read-only: searches include them automatically, save everything to \`${spaceId}\`, and never write private or sensitive data to shared Spaces.`,
+                '- Never reference or blend context from any other member\'s or other department\'s Space.',
+            ]
+            : [
+                `- You may also read the shared ${deptSpaceId ? 'department' : 'company'} knowledge Space (\`${readOnlySpaces[0]}\`). It is read-only: searches include it automatically, save everything to \`${spaceId}\`, and never write private or sensitive data to \`${readOnlySpaces[0]}\`.`,
+                '- Never reference or blend context from any other member\'s Space.',
+            ];
     return [
         '# Workspace Memory & Session Guidelines',
         '',
@@ -841,12 +907,7 @@ function starterSharedWorkspaceAgentsMd(spaceId: string, sharedAllSpaceId?: stri
         '',
         '- Use `memory_search` and `thread_search` when recalling prior notes, preferences, or earlier conversations.',
         '- Use `memory_add` to save concise, verified outcomes, preferences, or reusable decisions.',
-        ...(sharedAllSpaceId
-            ? [
-                `- You may also read the shared company knowledge Space (\`${sharedAllSpaceId}\`). It is read-only: searches include it automatically, save everything to \`${spaceId}\`, and never write private or sensitive data to \`${sharedAllSpaceId}\`.`,
-                '- Never reference or blend context from any other member\'s Space.',
-            ]
-            : ['- Keep all context strictly scoped to this account and workspace.']),
+        ...sharedLines,
         '',
     ].join('\n');
 }
@@ -857,17 +918,29 @@ interface MemberSpaceGuidance {
     ruleBody: string;
 }
 
-function renderMemberSpaceGuidance(spaceId: string, sharedAllSpaceId?: string): MemberSpaceGuidance {
-    if (!sharedAllSpaceId) {
+function renderMemberSpaceGuidance(
+    spaceId: string,
+    sharedAllSpaceId?: string,
+    deptSpaceId?: string,
+): MemberSpaceGuidance {
+    if (!sharedAllSpaceId && !deptSpaceId) {
         return {
             spaceInstructions: `Operate strictly within Space ${spaceId}. Never reference or blend context from any other account or space.`,
             profileInstructions: `Operate strictly within Space ${spaceId}. Never reference or assume context from other accounts or spaces.`,
             ruleBody: `Operate strictly inside Space "${spaceId}". Do not reference, query, or blend context from any other account or space.`,
         };
     }
-    const shared = `Operate in personal Space "${spaceId}", with read-only access to the shared company Space "${sharedAllSpaceId}". `
+    if (deptSpaceId && sharedAllSpaceId) {
+        const shared = `Operate in personal Space "${spaceId}", with read-only access to department Space "${deptSpaceId}" and shared company Space "${sharedAllSpaceId}". `
+            + `Save every memory and thread to "${spaceId}". Never reference or blend context from any other member's or other department's Space, `
+            + `and never write private or sensitive data to "${deptSpaceId}" or "${sharedAllSpaceId}".`;
+        return { spaceInstructions: shared, profileInstructions: shared, ruleBody: shared };
+    }
+    const onlyShared = sharedAllSpaceId ?? deptSpaceId!;
+    const kindLabel = sharedAllSpaceId ? 'shared company Space' : 'department Space';
+    const shared = `Operate in personal Space "${spaceId}", with read-only access to the ${kindLabel} "${onlyShared}". `
         + `Save every memory and thread to "${spaceId}". Never reference or blend context from any other member's Space, `
-        + `and never write private or sensitive data to "${sharedAllSpaceId}".`;
+        + `and never write private or sensitive data to "${onlyShared}".`;
     return { spaceInstructions: shared, profileInstructions: shared, ruleBody: shared };
 }
 
@@ -875,27 +948,34 @@ function isSuccessStatus(status: number): boolean {
     return status >= 200 && status < 300;
 }
 
-/** Creates the shared company Space, or closes it again if it was made to search other Spaces. */
-async function ensureSharedAllSpace(
+/** Creates a read-only shared Space (company or department), or tightens it back to `strict` isolation. */
+async function ensureSharedReadOnlySpace(
     baseUrl: URL,
     apiKey: string | null,
     spaces: unknown[],
-    sharedAllSpaceId: string,
+    targetSpaceId: string,
+    kind: 'company' | 'department' = 'company',
 ): Promise<void> {
     const found = spaces.find(
-        (item): item is Record<string, unknown> => isPlainRecord(item) && (item.id === sharedAllSpaceId || item.key === sharedAllSpaceId),
+        (item): item is Record<string, unknown> => isPlainRecord(item) && (item.id === targetSpaceId || item.key === targetSpaceId),
     );
     if (!found) {
+        const description = kind === 'department'
+            ? 'Shared department knowledge that members in this top-level department can read'
+            : 'Shared company knowledge that every member can read';
+        const instructions = kind === 'department'
+            ? `Space ${targetSpaceId} holds shared knowledge for its top-level department. Never store private, personal, or sensitive data here.`
+            : `Space ${targetSpaceId} holds company-wide knowledge every member can read. Never store private, personal, or sensitive data here.`;
         const created = await directJsonRequest(baseUrl, 'POST', '/spaces', apiKey, {
-            id: sharedAllSpaceId,
-            name: sharedAllSpaceId,
+            id: targetSpaceId,
+            name: targetSpaceId,
             defaultRetrievalMode: 'strict',
             sharedSpaceIds: [],
-            description: 'Shared company knowledge that every member can read',
-            instructions: `Space ${sharedAllSpaceId} holds company-wide knowledge every member can read. Never store private, personal, or sensitive data here.`,
+            description,
+            instructions,
         });
         if (created.status !== 409 && !isSuccessStatus(created.status)) {
-            throw new Error(`POST /spaces (${sharedAllSpaceId}) failed (HTTP ${created.status})`);
+            throw new Error(`POST /spaces (${targetSpaceId}) failed (HTTP ${created.status})`);
         }
         return;
     }
@@ -905,12 +985,12 @@ async function ensureSharedAllSpace(
     const tightened = await directJsonRequest(
         baseUrl,
         'PATCH',
-        `/spaces/${encodeURIComponent(sharedAllSpaceId)}`,
+        `/spaces/${encodeURIComponent(targetSpaceId)}`,
         apiKey,
         { defaultRetrievalMode: 'strict', sharedSpaceIds: [] },
     );
     if (!isSuccessStatus(tightened.status)) {
-        throw new Error(`PATCH /spaces/${sharedAllSpaceId} failed (HTTP ${tightened.status})`);
+        throw new Error(`PATCH /spaces/${targetSpaceId} failed (HTTP ${tightened.status})`);
     }
 }
 
@@ -942,6 +1022,7 @@ async function resolveAutoProvisionedPolicyEntry(
     lmcHomeDir: string,
     hostHomeDir: string,
     codexHomeDir: string,
+    deptSpaceId?: string,
 ): Promise<SharedAccountPolicyEntry> {
     const entry: SharedAccountPolicyEntry = {
         ...(defaultPolicy.env ? { env: { ...defaultPolicy.env } } : {}),
@@ -975,29 +1056,37 @@ async function resolveAutoProvisionedPolicyEntry(
     if (sharedAllSpaceId && sharedAllSpaceId.toLowerCase() === spaceId.toLowerCase()) {
         throw new Error(`Invalid auto-provisioned spaceId: ${JSON.stringify(spaceId)} is the shared company Space`);
     }
-    const guidance = renderMemberSpaceGuidance(spaceId, sharedAllSpaceId);
+    const resolvedDeptSpaceId = deptSpaceId && deptSpaceId.toLowerCase() !== spaceId.toLowerCase()
+        ? deptSpaceId
+        : undefined;
+    const guidance = renderMemberSpaceGuidance(spaceId, sharedAllSpaceId, resolvedDeptSpaceId);
 
     // Text this function wrote for the other sharing mode. Anything else was edited by an administrator.
     const knownSharedSpaceIds = new Set<string | undefined>([undefined, sharedAllSpaceId]);
+    const knownDeptSpaceIds = new Set<string | undefined>([undefined, resolvedDeptSpaceId]);
     const isOutdatedGuidance = (current: unknown, field: keyof MemberSpaceGuidance): boolean =>
         typeof current === 'string'
         && current !== guidance[field]
-        && [...knownSharedSpaceIds].some((id) => renderMemberSpaceGuidance(spaceId, id)[field] === current);
+        && [...knownSharedSpaceIds].some((sid) =>
+            [...knownDeptSpaceIds].some((did) => renderMemberSpaceGuidance(spaceId, sid, did)[field] === current),
+        );
 
     const cacheKey = `${auto.apiUrl}::${safeAccountId}`;
-    const provisionFingerprint = JSON.stringify([spaceId, agentId, sharedAllSpaceId ?? null]);
+    const provisionFingerprint = JSON.stringify([spaceId, agentId, sharedAllSpaceId ?? null, resolvedDeptSpaceId ?? null]);
     const markerPath = join(lmcHomeDir, 'shared-accounts', safeAccountId, '.nmem-provisioned.json');
     let alreadyProvisioned = autoProvisionedCache.get(cacheKey) === provisionFingerprint;
     if (!alreadyProvisioned && existsSync(markerPath)) {
         const marker = readJsonRecord(markerPath);
         if (typeof marker?.sharedAllSpaceId === 'string') knownSharedSpaceIds.add(marker.sharedAllSpaceId);
+        if (typeof marker?.deptSpaceId === 'string') knownDeptSpaceIds.add(marker.deptSpaceId);
         if (
             marker &&
             marker.apiUrl === auto.apiUrl &&
             marker.spaceId === spaceId &&
             marker.agentId === agentId &&
             // A change here, in either direction, reconciles the Space before the session starts.
-            marker.sharedAllSpaceId === sharedAllSpaceId
+            marker.sharedAllSpaceId === sharedAllSpaceId &&
+            marker.deptSpaceId === resolvedDeptSpaceId
         ) {
             alreadyProvisioned = true;
             autoProvisionedCache.set(cacheKey, provisionFingerprint);
@@ -1006,7 +1095,7 @@ async function resolveAutoProvisionedPolicyEntry(
 
     if (!alreadyProvisioned) {
         try {
-            // 1. Ensure Space exists with strict isolation (`shared_space_ids: []`). The shared Space is
+            // 1. Ensure Space exists with strict isolation (`shared_space_ids: []`). Shared Spaces are
             //    never linked here: exact Space routing does not support linked Spaces.
             const spacesRes = await directJsonRequest(baseUrl, 'GET', '/spaces', apiKey);
             if (spacesRes.status < 200 || spacesRes.status >= 300) {
@@ -1014,7 +1103,8 @@ async function resolveAutoProvisionedPolicyEntry(
             }
             const spacesBody = isPlainRecord(spacesRes.body) ? spacesRes.body : {};
             const spaces = Array.isArray(spacesBody.spaces) ? spacesBody.spaces : [];
-            if (sharedAllSpaceId) await ensureSharedAllSpace(baseUrl, apiKey, spaces, sharedAllSpaceId);
+            if (sharedAllSpaceId) await ensureSharedReadOnlySpace(baseUrl, apiKey, spaces, sharedAllSpaceId, 'company');
+            if (resolvedDeptSpaceId) await ensureSharedReadOnlySpace(baseUrl, apiKey, spaces, resolvedDeptSpaceId, 'department');
             const foundSpace = spaces.find(
                 (item) => isPlainRecord(item) && (item.id === spaceId || item.key === spaceId),
             ) as Record<string, unknown> | undefined;
@@ -1143,6 +1233,7 @@ async function resolveAutoProvisionedPolicyEntry(
                     spaceId,
                     agentId,
                     ...(sharedAllSpaceId ? { sharedAllSpaceId } : {}),
+                    ...(resolvedDeptSpaceId ? { deptSpaceId: resolvedDeptSpaceId } : {}),
                     provisionedAt: new Date().toISOString(),
                 }, null, 2) + '\n',
                 { mode: 0o600 },
@@ -1167,7 +1258,7 @@ async function resolveAutoProvisionedPolicyEntry(
             if (!existsSync(agentsMdPath)) {
                 try {
                     mkdirSync(wsDir, { recursive: true, mode: 0o700 });
-                    writeFileSync(agentsMdPath, starterSharedWorkspaceAgentsMd(spaceId, sharedAllSpaceId), { mode: 0o600 });
+                    writeFileSync(agentsMdPath, starterSharedWorkspaceAgentsMd(spaceId, sharedAllSpaceId, resolvedDeptSpaceId), { mode: 0o600 });
                 } catch (error) {
                     logger.debug('[sharedAccountPolicyProxy] Failed to seed workspace AGENTS.md:', error);
                 }
@@ -1230,6 +1321,8 @@ interface ResolvedUpstreamMcpTarget extends RefreshableUpstreamTarget {
     readOnlyNmemSpace?: string;
     /** When set, calls are confined to the member's own Space, plus reads of the shared one. */
     memberNmemSpaces?: NmemMemberSpaces;
+    /** Optional unified multi-tier Nowledge Mem lookup deadline (ms). */
+    sharedLookupDeadlineMs?: number;
     /** Resolver used for the public-address check; defaults to dns.lookup. */
     hostLookup?: HostLookup;
 }
@@ -1411,8 +1504,10 @@ async function proxyGuardedNmemRequest(
     const verdict = route.guard(rawBody);
     if (!verdict.ok) {
         sendJson(res, verdict.status, verdict.payload);
+    } else if (verdict.sharedLookups && verdict.sharedLookups.length > 0) {
+        await relayCombinedNmemLookup(req, res, target, engine, verdict, verdict.sharedLookups);
     } else if (verdict.sharedLookup) {
-        await relayCombinedNmemLookup(req, res, target, engine, verdict, verdict.sharedLookup);
+        await relayCombinedNmemLookup(req, res, target, engine, verdict, [verdict.sharedLookup]);
     } else {
         await forwardMcpRequest(req, res, target, engine, verdict);
     }
@@ -1563,8 +1658,11 @@ async function fetchMcpReply(
 }
 
 /**
- * Runs a member's lookup on their own Space and on the shared one in parallel and answers with both.
- * The member's own reply decides the outcome: a slow, failed or empty shared lookup leaves it as it is.
+ * Runs a member's lookup on their own Space and on every layered read-only shared Space (e.g.
+ * department + company) in parallel under a single shared deadline. Auth failures (`401`/`403`)
+ * fail closed immediately; if the member's own Space times out or hits a transient upstream error
+ * while one or more shared tiers already completed with valid HTTP 200 results, those completed
+ * shared-tier results are preserved rather than discarded with a 502.
  */
 async function relayCombinedNmemLookup(
     req: IncomingMessage,
@@ -1572,50 +1670,170 @@ async function relayCombinedNmemLookup(
     target: ResolvedUpstreamMcpTarget,
     engine: SharedAccountEngine,
     own: CheckedNmemRequest,
-    lookup: NmemSharedLookup,
+    lookups: readonly NmemSharedLookup[],
 ): Promise<void> {
     const pinned = await pinUpstreamMcpTarget(target);
     if (!pinned.ok) {
         sendUpstreamHostBlocked(res, pinned.detail);
         return;
     }
+    const deadlineMs = typeof target.sharedLookupDeadlineMs === 'number'
+        && Number.isFinite(target.sharedLookupDeadlineMs)
+        && target.sharedLookupDeadlineMs > 0
+        ? target.sharedLookupDeadlineMs
+        : SHARED_LOOKUP_GRACE_MS;
     const abort = new AbortController();
-    res.on('close', () => abort.abort());
-    const sharedReply = fetchMcpReply(target, buildUpstreamMcpHeaders(req, target, engine, lookup), lookup.body, abort.signal, pinned.pin)
-        .then((reply) => (reply.status === 200 ? parseMcpReply(reply.contentType, reply.body) : null))
-        .catch((error: unknown) => {
-            logger.debug('[sharedAccountPolicyProxy] Shared memory lookup failed; using personal results only:', error);
-            return null;
-        });
+    const onClientClose = () => abort.abort();
+    res.on('close', onClientClose);
 
-    let ownReply: BufferedMcpReply;
+    type TierOutcome =
+        | { ok: true; reply: BufferedMcpReply; parsed: Record<string, unknown> | null }
+        | { ok: false; error: unknown };
+
+    const isAuthFailureStatus = (status: number): boolean => status === 401 || status === 403;
+
+    const ownPromise: Promise<TierOutcome> = fetchMcpReply(
+        target,
+        buildUpstreamMcpHeaders(req, target, engine, own),
+        own.body,
+        abort.signal,
+        pinned.pin,
+    ).then((reply): TierOutcome => {
+        if (isAuthFailureStatus(reply.status)) {
+            // Upstream rejected credentials/authorization: fail closed without waiting for slow tiers.
+            abort.abort();
+        }
+        return {
+            ok: true,
+            reply,
+            parsed: reply.status === 200 ? parseMcpReply(reply.contentType, reply.body) : null,
+        };
+    }).catch((error: unknown): TierOutcome => ({ ok: false, error }));
+
+    const sharedPromises: Promise<TierOutcome>[] = lookups.map((lookup) =>
+        fetchMcpReply(target, buildUpstreamMcpHeaders(req, target, engine, lookup), lookup.body, abort.signal, pinned.pin)
+            .then((reply): TierOutcome => ({
+                ok: true,
+                reply,
+                parsed: reply.status === 200 ? parseMcpReply(reply.contentType, reply.body) : null,
+            }))
+            .catch((error: unknown): TierOutcome => {
+                logger.debug(`[sharedAccountPolicyProxy] Shared memory lookup (${lookup.spaceId}) failed; skipping tier:`, error);
+                return { ok: false, error };
+            }),
+    );
+
+    let deadlineTimer: NodeJS.Timeout | undefined;
     try {
-        ownReply = await fetchMcpReply(target, buildUpstreamMcpHeaders(req, target, engine, own), own.body, abort.signal, pinned.pin);
-    } catch (error) {
-        logger.debug('[sharedAccountPolicyProxy] Upstream MCP error:', error);
-        sendJson(res, 502, { error: 'upstream_mcp_unreachable' });
-        abort.abort();
-        return;
-    }
-
-    const ownMessage = ownReply.status === 200 ? parseMcpReply(ownReply.contentType, ownReply.body) : null;
-    let combined: Record<string, unknown> | null = null;
-    if (ownMessage) {
-        let graceTimer: NodeJS.Timeout | undefined;
-        const gaveUp = new Promise<null>((resolveWait) => {
-            graceTimer = setTimeout(() => resolveWait(null), SHARED_LOOKUP_GRACE_MS);
+        const deadlineReached = new Promise<'timeout'>((resolveWait) => {
+            deadlineTimer = setTimeout(() => resolveWait('timeout'), deadlineMs);
         });
-        combined = combineNmemReplies(ownMessage, await Promise.race([sharedReply, gaveUp]), lookup, own.spaceId);
-        clearTimeout(graceTimer);
+        const [ownSettled, ...sharedSettled] = await Promise.all([
+            Promise.race([ownPromise, deadlineReached]),
+            ...sharedPromises.map((promise) => Promise.race([promise, deadlineReached])),
+        ]);
+        clearTimeout(deadlineTimer);
+        deadlineTimer = undefined;
+
+        if (res.destroyed) return;
+
+        // Upstream auth rejection on personal or shared tier always fails closed.
+        if (ownSettled !== 'timeout' && ownSettled.ok && isAuthFailureStatus(ownSettled.reply.status)) {
+            res.writeHead(ownSettled.reply.status, ownSettled.reply.headers);
+            res.end(ownSettled.reply.body);
+            return;
+        }
+        const authFailedShared = sharedSettled.find(
+            (entry): entry is Extract<TierOutcome, { ok: true }> =>
+                entry !== 'timeout' && entry.ok && isAuthFailureStatus(entry.reply.status),
+        );
+        if (authFailedShared) {
+            res.writeHead(authFailedShared.reply.status, authFailedShared.reply.headers);
+            res.end(authFailedShared.reply.body);
+            return;
+        }
+
+        // Normal path: personal Space answered with HTTP 200.
+        if (ownSettled !== 'timeout' && ownSettled.ok && ownSettled.reply.status === 200) {
+            let combined: Record<string, unknown> | null = null;
+            if (ownSettled.parsed) {
+                const settledEntries = lookups.map((lookup, idx) => {
+                    const entry = sharedSettled[idx];
+                    return {
+                        lookup,
+                        reply: entry && entry !== 'timeout' && entry.ok ? entry.parsed : null,
+                    };
+                });
+                combined = settledEntries.length === 1
+                    ? combineNmemReplies(ownSettled.parsed, settledEntries[0]!.reply, settledEntries[0]!.lookup, own.spaceId)
+                    : combineNmemMultiReplies(ownSettled.parsed, settledEntries, own.spaceId);
+            }
+            const message = combined ? JSON.stringify(combined) : null;
+            res.writeHead(ownSettled.reply.status, ownSettled.reply.headers);
+            res.end(message === null
+                ? ownSettled.reply.body
+                : isEventStream(ownSettled.reply.contentType) ? `event: message\ndata: ${message}\n\n` : message);
+            return;
+        }
+
+        // Non-5xx client/validation error on personal Space fails closed directly.
+        if (ownSettled !== 'timeout' && ownSettled.ok && ownSettled.reply.status < 500) {
+            res.writeHead(ownSettled.reply.status, ownSettled.reply.headers);
+            res.end(ownSettled.reply.body);
+            return;
+        }
+
+        // Degraded path: personal Space timed out, errored, or returned 5xx — preserve completed valid shared tiers
+        // and restore the client's original JSON-RPC `id` (shared tier probes use synthetic IDs).
+        const validShared = lookups
+            .map((lookup, idx) => {
+                const entry = sharedSettled[idx];
+                if (!entry || entry === 'timeout' || !entry.ok || !entry.parsed) return null;
+                return { lookup, reply: entry.reply, parsed: entry.parsed };
+            })
+            .filter((item): item is { lookup: NmemSharedLookup; reply: BufferedMcpReply; parsed: Record<string, unknown> } => item !== null);
+
+        if (validShared.length > 0) {
+            let ownRequestId: unknown = undefined;
+            let hasOwnRequestId = false;
+            try {
+                const parsedOwnReq = JSON.parse(own.body.toString('utf8')) as unknown;
+                if (parsedOwnReq && typeof parsedOwnReq === 'object' && !Array.isArray(parsedOwnReq) && Object.hasOwn(parsedOwnReq, 'id')) {
+                    ownRequestId = (parsedOwnReq as Record<string, unknown>).id;
+                    hasOwnRequestId = true;
+                }
+            } catch {
+                // ignore
+            }
+            const primaryShared = validShared[0]!;
+            const basePayload = validShared.length >= 2
+                ? (combineNmemMultiReplies(
+                    primaryShared.parsed,
+                    validShared.slice(1).map((item) => ({ lookup: item.lookup, reply: item.parsed })),
+                    primaryShared.lookup.spaceId,
+                ) ?? primaryShared.parsed)
+                : primaryShared.parsed;
+            const restoredPayload = hasOwnRequestId ? { ...basePayload, id: ownRequestId } : basePayload;
+            const message = JSON.stringify(restoredPayload);
+            res.writeHead(primaryShared.reply.status, primaryShared.reply.headers);
+            res.end(isEventStream(primaryShared.reply.contentType) ? `event: message\ndata: ${message}\n\n` : message);
+            return;
+        }
+
+        if (ownSettled !== 'timeout' && ownSettled.ok) {
+            res.writeHead(ownSettled.reply.status, ownSettled.reply.headers);
+            res.end(ownSettled.reply.body);
+            return;
+        }
+        if (ownSettled !== 'timeout' && !ownSettled.ok) {
+            logger.debug('[sharedAccountPolicyProxy] Upstream MCP error:', ownSettled.error);
+        }
+        sendJson(res, 502, { error: 'upstream_mcp_unreachable' });
+    } finally {
+        if (deadlineTimer) clearTimeout(deadlineTimer);
+        res.off('close', onClientClose);
+        abort.abort();
     }
-    if (!res.destroyed) {
-        const message = combined ? JSON.stringify(combined) : null;
-        res.writeHead(ownReply.status, ownReply.headers);
-        res.end(message === null
-            ? ownReply.body
-            : isEventStream(ownReply.contentType) ? `event: message\ndata: ${message}\n\n` : message);
-    }
-    abort.abort();
 }
 
 async function forwardMcpRequest(
@@ -1863,7 +2081,16 @@ async function forwardMcpRequest(
                             });
                             return;
                         }
+                        if (res.destroyed) {
+                            upstreamRes.resume();
+                            upstreamReq.destroy();
+                            finish();
+                            return;
+                        }
                         res.writeHead(status, responseHeaders);
+                        // Flush headers immediately so idle SSE streams (e.g. HTTP 200/202 text/event-stream
+                        // with zero initial bytes) deliver status+headers to clients without hanging.
+                        res.flushHeaders();
                         upstreamRes.pipe(res);
                         upstreamRes.on('end', finish);
                         upstreamRes.on('error', () => {
@@ -2063,7 +2290,22 @@ async function proxyScopedCaptureRequest(
     const fullPath = `${basePrefix}${upstreamPath}`;
     const transport = target.baseUrl.protocol === 'https:' ? https : http;
 
+    if (res.destroyed) {
+        return;
+    }
+
     let upstreamReq: http.ClientRequest;
+    let cleaned = false;
+    let onResClose: (() => void) | null = null;
+    const cleanup = () => {
+        if (!cleaned) {
+            cleaned = true;
+            if (onResClose) {
+                res.off('close', onResClose);
+                onResClose = null;
+            }
+        }
+    };
     try {
         upstreamReq = transport.request(
             {
@@ -2081,10 +2323,19 @@ async function proxyScopedCaptureRequest(
                     const val = upstreamRes.headers[headerName];
                     if (val !== undefined) responseHeaders[headerName] = val;
                 }
+                if (res.destroyed) {
+                    upstreamRes.resume();
+                    upstreamReq.destroy();
+                    cleanup();
+                    return;
+                }
                 res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
+                res.flushHeaders();
                 upstreamRes.pipe(res);
-                upstreamRes.on('error', () => {
+                upstreamRes.once('end', cleanup);
+                upstreamRes.once('error', () => {
                     if (!res.writableEnded) res.end();
+                    cleanup();
                 });
             },
         );
@@ -2094,9 +2345,20 @@ async function proxyScopedCaptureRequest(
         return;
     }
 
+    onResClose = () => {
+        if (!res.writableEnded) {
+            upstreamReq.destroy();
+        }
+        cleanup();
+    };
+    res.once('close', onResClose);
+
     upstreamReq.on('error', (error) => {
-        logger.debug('[sharedAccountPolicyProxy] Upstream capture error:', error);
-        sendJson(res, 502, { error: 'upstream_capture_unreachable' });
+        cleanup();
+        if (!res.destroyed && !res.headersSent) {
+            logger.debug('[sharedAccountPolicyProxy] Upstream capture error:', error);
+            sendJson(res, 502, { error: 'upstream_capture_unreachable' });
+        }
     });
 
     if (bodyBuffer) {
@@ -2157,6 +2419,7 @@ export async function startSharedAccountPolicyRuntime(
         ? nmemAutoProvision.sharedAllSpaceId
         : undefined;
     let memberSharedSpaceId: string | undefined;
+    let memberDeptSpaceId: string | undefined;
     let policy = loadSharedAccountPolicy(safeAccountId, lmcHomeDir);
     if (!policy) {
         if (defaultPolicy) {
@@ -2166,6 +2429,14 @@ export async function startSharedAccountPolicyRuntime(
                     ...(defaultPolicy.mcpServers ? { mcpServers: { ...defaultPolicy.mcpServers } } : {}),
                 };
             } else {
+                const candidateDeptSpaceId = !restrictedBundle && !confidentialOnly
+                    ? resolveMemberDeptSpaceId(
+                        nmemAutoProvision?.deptSpaceIdTemplate,
+                        opts.marketplaceBundle?.memberTopDeptId,
+                        nmemAutoProvision?.spaceIdTemplate ?? DEFAULT_SPACE_ID_TEMPLATE,
+                        nmemAutoProvision?.sharedAllSpaceId,
+                    )
+                    : undefined;
                 policy = await resolveAutoProvisionedPolicyEntry(
                     defaultPolicy,
                     safeAccountId,
@@ -2173,12 +2444,17 @@ export async function startSharedAccountPolicyRuntime(
                     lmcHomeDir,
                     hostHomeDir,
                     codexHomeDir,
+                    candidateDeptSpaceId,
                 );
                 memberSharedSpaceId = nmemAutoProvision?.sharedAllSpaceId;
+                memberDeptSpaceId = candidateDeptSpaceId;
             }
         }
     }
     const sharedReadOnlySpaceId = restrictedSharedSpaceId ?? memberSharedSpaceId;
+    const sharedReadOnlySpaceIds = restrictedSharedSpaceId
+        ? [restrictedSharedSpaceId]
+        : [memberDeptSpaceId, memberSharedSpaceId].filter((s): s is string => Boolean(s));
 
     // Baseline fail-closed guard so non-owner sessions cannot read host ~/.config/nowledge-mem via CLI.
     const env: Record<string, string> = {
@@ -2659,7 +2935,14 @@ export async function startSharedAccountPolicyRuntime(
             revoked: false,
             ...(readOnlyNmemSpace !== undefined ? { readOnlyNmemSpace } : {}),
             ...(isNmemRoute && readOnlyNmemSpace === undefined && memberSpaceId
-                ? { memberNmemSpaces: { memberSpaceId, ...(memberSharedSpaceId ? { sharedAllSpaceId: memberSharedSpaceId } : {}) } }
+                ? {
+                    memberNmemSpaces: {
+                        memberSpaceId,
+                        ...(memberSharedSpaceId ? { sharedAllSpaceId: memberSharedSpaceId } : {}),
+                        ...(memberDeptSpaceId ? { extraReadOnlySpaceIds: [memberDeptSpaceId] } : {}),
+                    },
+                    ...(opts.sharedLookupDeadlineMs ? { sharedLookupDeadlineMs: opts.sharedLookupDeadlineMs } : {}),
+                }
                 : {}),
         });
     }
@@ -3265,6 +3548,7 @@ export async function startSharedAccountPolicyRuntime(
         userSshConfigPath,
         spaceId: resolvedSpaceId,
         sharedReadOnlySpaceId,
+        ...(sharedReadOnlySpaceIds.length > 0 ? { sharedReadOnlySpaceIds } : {}),
         groupSafeReadOnlyNmemMounted,
         lanDevices,
         portRange,

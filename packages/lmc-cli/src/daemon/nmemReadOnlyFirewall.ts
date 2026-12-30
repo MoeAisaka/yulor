@@ -54,13 +54,42 @@ export interface NmemSharedLookup {
 }
 
 export type NmemFirewallVerdict =
-    | { ok: true; body: Buffer; spaceId: string; filterToolsList: boolean; sharedLookup?: NmemSharedLookup }
+    | {
+        ok: true;
+        body: Buffer;
+        spaceId: string;
+        filterToolsList: boolean;
+        sharedLookup?: NmemSharedLookup;
+        sharedLookups?: NmemSharedLookup[];
+    }
     | { ok: false; status: number; payload: Record<string, unknown> };
 
 export interface NmemMemberSpaces {
     memberSpaceId: string;
     /** Shared company Space the member may read but never write. */
     sharedAllSpaceId?: string;
+    /** Additional read-only shared Spaces (e.g. top-level department Space), searched in order ahead of `sharedAllSpaceId`. */
+    extraReadOnlySpaceIds?: readonly string[];
+}
+
+export function resolveMemberReadOnlySpaces(spaces: NmemMemberSpaces): string[] {
+    const memberLower = spaces.memberSpaceId.trim().toLowerCase();
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const candidates = [
+        ...(spaces.extraReadOnlySpaceIds ?? []),
+        ...(spaces.sharedAllSpaceId ? [spaces.sharedAllSpaceId] : []),
+    ];
+    for (const raw of candidates) {
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        if (!trimmed) continue;
+        const lower = trimmed.toLowerCase();
+        if (lower === 'default' || lower === 'all' || lower === memberLower) continue;
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        out.push(trimmed);
+    }
+    return out;
 }
 
 /**
@@ -161,7 +190,8 @@ export function guardNmemReadOnlyRequest(rawBody: Buffer, spaceId: string): Nmem
  * any other Space, and any write outside the member's own Space, is refused rather than redirected.
  */
 export function guardNmemMemberRequest(rawBody: Buffer, spaces: NmemMemberSpaces): NmemFirewallVerdict {
-    const { memberSpaceId, sharedAllSpaceId } = spaces;
+    const { memberSpaceId } = spaces;
+    const readOnlySpaces = resolveMemberReadOnlySpaces(spaces);
     const message = parseMcpMessage(rawBody, MEMBER_MCP_METHODS);
     if (!message.ok) return message;
     const { id, method, params } = message;
@@ -175,7 +205,7 @@ export function guardNmemMemberRequest(rawBody: Buffer, spaces: NmemMemberSpaces
     const selected = requested.space_id;
     const omitted = selected === undefined || selected === null || selected === '';
     const readOnly = GROUP_SAFE_NMEM_READONLY_TOOLS.has(name);
-    const readsShared = readOnly && sharedAllSpaceId !== undefined && selected === sharedAllSpaceId;
+    const readsShared = readOnly && typeof selected === 'string' && readOnlySpaces.includes(selected);
     if (!omitted && selected !== memberSpaceId && !readsShared) {
         return refuse(id, -32602, readOnly
             ? 'space_id is not readable from this account'
@@ -188,20 +218,29 @@ export function guardNmemMemberRequest(rawBody: Buffer, spaces: NmemMemberSpaces
         name,
         arguments: { ...safeArguments, space_id: spaceId },
     });
-    const spaceId = readsShared ? sharedAllSpaceId : memberSpaceId;
-    // Search results are previews, so reading a shared hit in full must find it without a Space too.
-    const sharedLookup: NmemSharedLookup | undefined = omitted
-        && sharedAllSpaceId !== undefined
+    const spaceId = readsShared ? (selected as string) : memberSpaceId;
+    // Search results are previews, so reading a shared/department hit in full must find it without a Space too.
+    const limit = Number.isInteger(requested.limit) && Number(requested.limit) > 0 ? Number(requested.limit) : undefined;
+    const sharedLookups: NmemSharedLookup[] | undefined = omitted
+        && readOnlySpaces.length > 0
         && (name === 'memory_search' || name === 'get_memory_by_id')
-        ? {
+        ? readOnlySpaces.map((sharedSpaceId) => ({
             toolName: name,
-            spaceId: sharedAllSpaceId,
-            // Both requests run in one MCP session, where two pending requests must not share an id.
-            body: callOn(`yulor-shared-${randomUUID()}`, sharedAllSpaceId),
-            ...(Number.isInteger(requested.limit) && Number(requested.limit) > 0 ? { limit: Number(requested.limit) } : {}),
-        }
+            spaceId: sharedSpaceId,
+            // Parallel requests run in one MCP session, where pending requests must not share an id.
+            body: callOn(`yulor-shared-${randomUUID()}`, sharedSpaceId),
+            ...(limit !== undefined ? { limit } : {}),
+        }))
         : undefined;
-    return { ok: true, body: callOn(id, spaceId), spaceId, filterToolsList: false, ...(sharedLookup ? { sharedLookup } : {}) };
+    return {
+        ok: true,
+        body: callOn(id, spaceId),
+        spaceId,
+        filterToolsList: false,
+        ...(sharedLookups && sharedLookups.length > 0
+            ? { sharedLookup: sharedLookups[0], sharedLookups }
+            : {}),
+    };
 }
 
 /** Finds the JSON-RPC response in a complete MCP reply, sent either as JSON or as an SSE stream. */
@@ -252,8 +291,97 @@ function writeToolBody(source: ToolBody, body: Record<string, unknown>): Record<
 }
 
 /**
- * Combines the member's own reply with the one from the shared Space. Returns `null` when there is
- * nothing to add, and the caller then relays the member's reply untouched.
+ * Combines the member's own reply with one or more read-only shared Spaces (e.g. department Space +
+ * company-wide Space) in priority order. Returns `null` when there is nothing to add, and the caller
+ * then relays the member's reply untouched.
+ */
+export function combineNmemMultiReplies(
+    own: Record<string, unknown>,
+    sharedEntries: ReadonlyArray<{ lookup: NmemSharedLookup; reply: Record<string, unknown> | null }>,
+    memberSpaceId: string,
+): Record<string, unknown> | null {
+    if (sharedEntries.length === 0) return null;
+    const toolName = sharedEntries[0]!.lookup.toolName;
+
+    if (toolName === 'get_memory_by_id') {
+        const ownResult = own?.result;
+        const ownIsError = isPlainRecord(ownResult) && ownResult.isError === true;
+        const ownBody = readToolBody(own);
+        const ownMissed = ownIsError || Boolean(ownBody && ownBody.body.error !== undefined);
+        if (!ownMissed) return null;
+        for (const entry of sharedEntries) {
+            const sharedBody = readToolBody(entry.reply);
+            if (!sharedBody || sharedBody.body.error !== undefined) continue;
+            return { ...own, result: writeToolBody(sharedBody, { space_id: entry.lookup.spaceId, ...sharedBody.body }) };
+        }
+        return null;
+    }
+
+    const ownBody = readToolBody(own);
+    if (!ownBody || !Array.isArray(ownBody.body.results)) return null;
+
+    const label = (hits: unknown[], spaceId: string): Array<Record<string, unknown>> => hits
+        .filter(isPlainRecord)
+        .map((hit) => ({ ...hit, space_id: typeof hit.space_id === 'string' && hit.space_id ? hit.space_id : spaceId }));
+
+    const ownHits = label(ownBody.body.results, memberSpaceId);
+    const validShared: Array<{ spaceId: string; body: ToolBody; hits: Array<Record<string, unknown>> }> = [];
+    for (const entry of sharedEntries) {
+        const body = readToolBody(entry.reply);
+        if (!body || !Array.isArray(body.body.results)) continue;
+        validShared.push({
+            spaceId: entry.lookup.spaceId,
+            body,
+            hits: label(body.body.results, entry.lookup.spaceId),
+        });
+    }
+    if (!validShared.some((s) => s.hits.length > 0)) return null;
+
+    const seen = new Set<unknown>();
+    const allGroups = [ownHits, ...validShared.map((s) => s.hits)];
+    const unique: Array<Record<string, unknown>> = [];
+    for (const group of allGroups) {
+        for (const hit of group) {
+            const hitId = hit.memory_id ?? hit.id;
+            if (hitId !== undefined) {
+                if (seen.has(hitId)) continue;
+                seen.add(hitId);
+            }
+            unique.push(hit);
+        }
+    }
+
+    const score = (hit: Record<string, unknown>): number => (typeof hit.relevance_score === 'number' ? hit.relevance_score : 0);
+    // Top scores often tie at the upstream maximum. Equal scores alternate by rank (`own`, then each
+    // read-only shared Space in priority order), so a small limit does not starve any tier.
+    const rank = new Map<Record<string, unknown>, number>();
+    for (const hits of allGroups) hits.forEach((hit, index) => rank.set(hit, index));
+    const limit = sharedEntries[0]!.lookup.limit;
+    const results = [...unique]
+        .sort((a, b) => score(b) - score(a) || (rank.get(a) ?? 0) - (rank.get(b) ?? 0))
+        .slice(0, limit);
+    const { search_guidance: ownGuidance, ...rest } = ownBody.body;
+    const allHaveGuidance = ownGuidance !== undefined
+        && validShared.every((s) => s.body.body.search_guidance !== undefined);
+    return {
+        ...own,
+        result: writeToolBody(ownBody, {
+            ...rest,
+            results,
+            total: results.length,
+            retrieval_space_ids: [memberSpaceId, ...validShared.map((s) => s.spaceId)],
+            _nmem_has_more: ownBody.body._nmem_has_more === true
+                || validShared.some((s) => s.body.body._nmem_has_more === true)
+                || results.length < unique.length,
+            // "Nothing matches" advice about one Space is wrong once another Space has matches.
+            ...(allHaveGuidance ? { search_guidance: ownGuidance } : {}),
+        }),
+    };
+}
+
+/**
+ * Combines the member's own reply with the one from a single shared Space. Returns `null` when
+ * there is nothing to add, and the caller then relays the member's reply untouched.
  */
 export function combineNmemReplies(
     own: Record<string, unknown>,
@@ -261,59 +389,7 @@ export function combineNmemReplies(
     lookup: NmemSharedLookup,
     memberSpaceId: string,
 ): Record<string, unknown> | null {
-    const sharedBody = readToolBody(shared);
-    if (!sharedBody) return null;
-
-    if (lookup.toolName === 'get_memory_by_id') {
-        const ownResult = own?.result;
-        const ownIsError = isPlainRecord(ownResult) && ownResult.isError === true;
-        const ownBody = readToolBody(own);
-        const ownMissed = ownIsError || Boolean(ownBody && ownBody.body.error !== undefined);
-        if (!ownMissed || sharedBody.body.error !== undefined) return null;
-        return { ...own, result: writeToolBody(sharedBody, { space_id: lookup.spaceId, ...sharedBody.body }) };
-    }
-
-    const ownBody = readToolBody(own);
-    if (!ownBody) return null;
-
-    if (!Array.isArray(ownBody.body.results) || !Array.isArray(sharedBody.body.results)) return null;
-    const label = (hits: unknown[], spaceId: string): Array<Record<string, unknown>> => hits
-        .filter(isPlainRecord)
-        .map((hit) => ({ ...hit, space_id: typeof hit.space_id === 'string' && hit.space_id ? hit.space_id : spaceId }));
-    const ownHits = label(ownBody.body.results, memberSpaceId);
-    const sharedHits = label(sharedBody.body.results, lookup.spaceId);
-    if (sharedHits.length === 0) return null;
-    const seen = new Set<unknown>();
-    const unique = [...ownHits, ...sharedHits].filter((hit) => {
-        const hitId = hit.memory_id ?? hit.id;
-        if (hitId === undefined) return true;
-        if (seen.has(hitId)) return false;
-        seen.add(hitId);
-        return true;
-    });
-    const score = (hit: Record<string, unknown>): number => (typeof hit.relevance_score === 'number' ? hit.relevance_score : 0);
-    // Top scores often tie at the upstream maximum. Equal scores alternate by rank, own hit first, so a
-    // small limit does not cut off one Space entirely.
-    const rank = new Map<Record<string, unknown>, number>();
-    for (const hits of [ownHits, sharedHits]) hits.forEach((hit, index) => rank.set(hit, index));
-    const results = [...unique]
-        .sort((a, b) => score(b) - score(a) || (rank.get(a) ?? 0) - (rank.get(b) ?? 0))
-        .slice(0, lookup.limit);
-    const { search_guidance: ownGuidance, ...rest } = ownBody.body;
-    return {
-        ...own,
-        result: writeToolBody(ownBody, {
-            ...rest,
-            results,
-            total: results.length,
-            retrieval_space_ids: [memberSpaceId, lookup.spaceId],
-            _nmem_has_more: ownBody.body._nmem_has_more === true
-                || sharedBody.body._nmem_has_more === true
-                || results.length < unique.length,
-            // "Nothing matches" advice about one Space is wrong once the other Space has matches.
-            ...(ownGuidance !== undefined && sharedBody.body.search_guidance !== undefined ? { search_guidance: ownGuidance } : {}),
-        }),
-    };
+    return combineNmemMultiReplies(own, [{ lookup, reply: shared }], memberSpaceId);
 }
 
 function filterToolsListMessage(message: unknown): unknown {
