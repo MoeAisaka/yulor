@@ -14,12 +14,16 @@ import { revealInStrip } from '@/hooks/usePaneMotion';
 import { useSpecialistsStore, type SpecialistRun } from '@/sync/apiSpecialists';
 import type { ScheduledRoutine } from '@/sync/settings';
 import { t } from '@/text';
+import { staffNumber } from '@/utils/lmc/cyberBadge';
 import { playListSwap } from '@/utils/lmc/sessionListMotion';
 import { CrewPresetChips, CrewTagEditor } from './CyberEmployeeTagPicker';
 import { crewDetailLine, crewGlyph, crewScheduleText, crewSourceLabel, crewStatusView } from './crewText';
 import { CREW_FILTERS, buildDigitalCrewRoster, crewFilterPill, matchesCrewFilter, matchesCrewQuery, partitionCrew, type CrewFilter, type CrewFilterPill, type CrewMember, type CrewPersona, type CrewPresetId, type CrewSummary } from './digitalCrew';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
+import { CyberEmployeeAvatarWithBadge, openCyberEmployeeBadge } from './specialists/CyberEmployeeBadgeCard';
+import { badgeOfSpecialist, type BadgeTone } from './specialists/cyberBadgeModel';
 import { openSpecialistDispatch } from './specialists/SpecialistDispatchDialog';
+import { activeTriggers } from './specialists/specialistsModel';
 
 /** From here the readout, the filters and the search share one line. */
 const ONE_LINE_BAR_FROM = 1000;
@@ -76,6 +80,29 @@ const CrewRow = React.memo(function CrewRow({ member, first, narrow, now, canTag
     const canTag = member.source === 'routine' || (member.source === 'mission' && canTagMission);
     const line = crewDetailLine(member, now);
     const source = crewSourceLabel(member.source);
+    const specialistBadge = React.useMemo(() => {
+        if (member.source !== 'specialist') return null;
+        const { specialist } = member;
+        const { stats } = specialist;
+        const waiting = stats.pendingApprovals > 0;
+        const working = stats.activeRuns > stats.pendingApprovals;
+        const badgeState: { tone: BadgeTone; label: string } = !specialist.enabled
+            ? { tone: 'idle', label: t('lmc.specialists.paused') }
+            : waiting
+                ? { tone: 'attention', label: t('lmc.specialists.waitingCount', { count: stats.pendingApprovals }) }
+                : working
+                    ? { tone: 'active', label: t('lmc.specialists.workingCount', { count: stats.activeRuns }) }
+                    : { tone: 'scheduled', label: t('lmc.specialists.standby') };
+        const triggers = activeTriggers(specialist);
+        const canOrder = specialist.triggers.manualEnabled && specialist.canDispatch;
+        return {
+            tone: badgeState.tone,
+            open: () => openCyberEmployeeBadge(
+                badgeOfSpecialist(specialist, badgeState, triggers),
+                canOrder ? { label: t('lmc.specialists.dispatch'), icon: 'paper-plane-outline', onPress: () => openSpecialistDispatch(specialist, onDispatched) } : null,
+            ),
+        };
+    }, [member, onDispatched]);
     const state = (
         <View testID={`crew-state-${member.key}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tone.fg, opacity: status.tone === 'neutral' ? 0.6 : 1 }} />
@@ -94,21 +121,60 @@ const CrewRow = React.memo(function CrewRow({ member, first, narrow, now, canTag
                     onPress={() => onDetails(member)}
                     style={StyleSheet.absoluteFill}
                 />
-                <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', gap: narrow ? 10 : 12, minHeight: 60, paddingVertical: 8, paddingLeft: narrow ? 12 : 14, paddingRight: narrow ? 6 : 12 }}>
-                    <View pointerEvents="none" style={{ width: 32, height: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: lit ? colors.brandSoft : colors.subtle }}>
-                        <Ionicons name={crewGlyph(member)} size={16} color={lit ? colors.brandInk : theme.colors.textSecondary} />
-                    </View>
-                    <View pointerEvents="none" style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                            <Text numberOfLines={1} style={{ ...uiFont.body, flexShrink: 1, color: lit ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{member.name}</Text>
+                <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', gap: narrow ? 10 : 12, minHeight: 60, paddingVertical: specialistBadge ? 9 : 8, paddingLeft: narrow ? 12 : 14, paddingRight: narrow ? 6 : 12 }}>
+                    {member.source === 'specialist' && specialistBadge ? (
+                        <CyberEmployeeAvatarWithBadge
+                            testID={`crew-badge-${member.key}`}
+                            id={member.specialist.id}
+                            name={member.specialist.name}
+                            avatarUrl={member.specialist.avatarUrl}
+                            tone={specialistBadge.tone}
+                            size={narrow ? 36 : 42}
+                            muted={!member.specialist.enabled}
+                            showMiniBadge
+                            onOpen={specialistBadge.open}
+                        />
+                    ) : (
+                        <View pointerEvents="none" style={{ width: 32, height: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundColor: lit ? colors.brandSoft : colors.subtle }}>
+                            <Ionicons name={crewGlyph(member)} size={16} color={lit ? colors.brandInk : theme.colors.textSecondary} />
+                        </View>
+                    )}
+                    <View pointerEvents="box-none" style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                        <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <Text pointerEvents="none" numberOfLines={1} style={{ ...uiFont.body, flexShrink: 1, color: lit ? theme.colors.text : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{member.name}</Text>
+                            {member.source === 'specialist' && specialistBadge && !narrow ? (
+                                <Pressable
+                                    testID={`crew-badge-id-${member.key}`}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.staffBadge.open', { name: member.name })}
+                                    tooltip={t('lmc.staffBadge.title')}
+                                    onPress={specialistBadge.open}
+                                    style={({ pressed }) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 3,
+                                        flexShrink: 0,
+                                        paddingHorizontal: 6,
+                                        paddingVertical: 1.5,
+                                        borderRadius: uiRadius.pill,
+                                        borderWidth: 1,
+                                        borderColor: colors.border,
+                                        backgroundColor: colors.subtle,
+                                        opacity: pressed ? 0.72 : 1,
+                                    })}
+                                >
+                                    <Ionicons name="id-card-outline" size={11} color={colors.brandInk} />
+                                    <Text style={{ fontSize: 10, lineHeight: 14, color: theme.colors.textSecondary, ...Typography.mono('semiBold') }}>{`NO.${staffNumber(member.specialist.id)}`}</Text>
+                                </Pressable>
+                            ) : null}
                             {member.role ? (
-                                <View style={{ flexShrink: 0, maxWidth: narrow ? 96 : 160, paddingHorizontal: 7, paddingVertical: 1, borderRadius: uiRadius.pill, backgroundColor: lit ? colors.brandSoft : colors.subtle }}>
+                                <View pointerEvents="none" style={{ flexShrink: 0, maxWidth: narrow ? 96 : 160, paddingHorizontal: 7, paddingVertical: 1, borderRadius: uiRadius.pill, backgroundColor: lit ? colors.brandSoft : colors.subtle }}>
                                     <Text numberOfLines={1} style={{ ...uiFont.micro, color: lit ? colors.brandInk : theme.colors.textSecondary, ...Typography.default('semiBold') }}>{member.role}</Text>
                                 </View>
                             ) : null}
-                            {narrow ? null : <Text numberOfLines={1} style={{ ...uiFont.micro, flexShrink: 0, color: theme.colors.textSecondary, ...Typography.default() }}>{source}</Text>}
+                            {narrow ? null : <Text pointerEvents="none" numberOfLines={1} style={{ ...uiFont.micro, flexShrink: 0, color: theme.colors.textSecondary, ...Typography.default() }}>{source}</Text>}
                         </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <View pointerEvents="none" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                             {narrow ? state : null}
                             <Text numberOfLines={1} style={{ ...uiFont.caption, flex: 1, minWidth: 0, color: theme.colors.textSecondary, ...Typography.default() }}>{line}</Text>
                         </View>
