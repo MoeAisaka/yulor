@@ -240,9 +240,13 @@ describe('one card shape for every engine', () => {
             .toEqual([['gemini', 'Gemini', ['five_hour', 'seven_day']], ['claude_gpt', 'Claude / GPT', ['seven_day']]]);
     });
 
-    it('keeps both columns for Claude and Codex when a window has not been read, and never invents one for a pool', () => {
+    it('keeps both columns for Claude when a window has not been read, adapts Codex to reported windows, and never invents one for a pool', () => {
         const partial = provider(98, 100, { windows: [{ id: 'seven_day', remaining: 40, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }] });
         expect(quotaMeterGroups(partial)[0].slots.map((slot) => [slot.id, slot.window?.remaining ?? null])).toEqual([['five_hour', null], ['seven_day', 40]]);
+        const codexPro = provider(98, 100, { engine: 'codex', plan: 'pro', windows: [{ id: 'seven_day', remaining: 92, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }] });
+        expect(quotaMeterGroups(codexPro)[0].slots.map((slot) => [slot.id, slot.window?.remaining ?? null])).toEqual([['seven_day', 92]]);
+        const codexEmpty = provider(98, 100, { engine: 'codex', windows: [] });
+        expect(quotaMeterGroups(codexEmpty)[0].slots.map((slot) => [slot.id, slot.window?.remaining ?? null])).toEqual([['seven_day', null]]);
         expect(quotaMeterGroups(agy({ groups: undefined }))).toEqual([]);
     });
 
@@ -253,9 +257,11 @@ describe('one card shape for every engine', () => {
         expect(exhaustedSlot(quotaMeterGroups(provider(0, 60))[0].slots, now)).toBe('five_hour');
     });
 
-    it('summarises a collapsed card: C/F weekly pools for Claude, both windows for Codex, and weekly pool figures for Antigravity', () => {
+    it('summarises a collapsed card: C/F weekly pools for Claude, adaptive windows for Codex (7d-only on Pro or 5h+7d), and weekly pool figures for Antigravity', () => {
         expect(quotaSummaryFigures(provider(98, 100), now)).toEqual([{ id: 'claude_week', remaining: 100 }, { id: 'fable_week', remaining: 1 }]);
         expect(quotaSummaryFigures(provider(98, 100, { engine: 'codex' }), now)).toEqual([{ id: 'five_hour', remaining: 98 }, { id: 'seven_day', remaining: 100 }]);
+        expect(quotaSummaryFigures(provider(98, 100, { engine: 'codex', plan: 'pro', windows: [{ id: 'seven_day', remaining: 92, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }] }), now))
+            .toEqual([{ id: 'seven_day', remaining: 92 }]);
         expect(quotaSummaryFigures(agy(), now)).toEqual([{ id: 'gemini', remaining: 95.5 }, { id: 'claude_gpt', remaining: 0 }]);
     });
 

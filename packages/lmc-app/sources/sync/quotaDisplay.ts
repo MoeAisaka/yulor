@@ -101,6 +101,14 @@ export function quotaMeterGroups(provider: AccountQuotaProvider): QuotaMeterGrou
             }),
         }));
     }
+    if (provider.engine === 'codex') {
+        // Codex Pro only reports a weekly window while Plus/Team may report both 5h and 7d; show only what the plan reports.
+        const slots = METER_ORDER.flatMap((id) => {
+            const window = provider.windows.find((w) => w.id === id);
+            return window ? [{ id, window }] : [];
+        });
+        return [{ id: 'all', label: null, slots: slots.length > 0 ? slots : [{ id: 'seven_day', window: undefined }] }];
+    }
     return [{ id: 'all', label: null, slots: METER_ORDER.map((id) => ({ id, window: provider.windows.find((w) => w.id === id) })) }];
 }
 
@@ -131,10 +139,19 @@ export function quotaSummaryFigures(provider: AccountQuotaProvider, now: number)
             { id: 'fable_week', remaining: live ? usableRemaining(provider.windows.find((w) => w.id === 'fable_week'), now) : null },
         ];
     }
-    return [
-        { id: 'five_hour', remaining: live ? usableRemaining(provider.windows.find((w) => w.id === 'five_hour'), now) : null },
-        { id: 'seven_day', remaining: weeklyRemaining(provider, now) },
-    ];
+    // Codex adapts to the windows reported by the active plan (e.g. Pro has 7d only, Plus/Team may report 5h + 7d).
+    const hasFiveHour = provider.windows.some((w) => w.id === 'five_hour');
+    const hasSevenDay = provider.windows.some((w) => w.id === 'seven_day');
+    if (hasFiveHour && hasSevenDay) {
+        return [
+            { id: 'five_hour', remaining: live ? usableRemaining(provider.windows.find((w) => w.id === 'five_hour'), now) : null },
+            { id: 'seven_day', remaining: weeklyRemaining(provider, now) },
+        ];
+    }
+    if (hasFiveHour && !hasSevenDay) {
+        return [{ id: 'five_hour', remaining: live ? usableRemaining(provider.windows.find((w) => w.id === 'five_hour'), now) : null }];
+    }
+    return [{ id: 'seven_day', remaining: weeklyRemaining(provider, now) }];
 }
 
 /**

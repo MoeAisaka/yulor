@@ -1,0 +1,12 @@
+{
+  "name": "yulor-figma-rest-mcp",
+  "version": "1.0.0",
+  "description": "Zero-dependency, read-only Figma REST API Streamable HTTP MCP server with bounded LRU caching, single-flight coalescing, and rate-limit protection for Yulor Server relay.",
+  "license": "MIT",
+  "type": "module",
+  "main": "server/index.mjs",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test tests/rest-mcp.test.mjs"
+  }
+}

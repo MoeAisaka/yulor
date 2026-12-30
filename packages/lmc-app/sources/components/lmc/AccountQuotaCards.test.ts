@@ -63,6 +63,7 @@ vi.mock('./SmoothCollapsible', () => ({
     SmoothChevron: ({ expanded }: { expanded: boolean }) => React.createElement('SmoothChevron', { expanded }),
 }));
 vi.mock('./lmcColors', () => ({ lmcColors: () => ({ brand: '#2B62CF', brandInk: '#70A7FF', placeholder: '#666' }) }));
+vi.mock('./MemberResourceCard', () => ({ formatWeeklyQuotaReset: () => '周二重置' }));
 const machineRPC = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 vi.mock('@/sync/apiSocket', () => ({ apiSocket: { machineRPC } }));
 vi.mock('@/sync/storage', () => ({
@@ -504,7 +505,7 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         // Folded: the figures stay; above 80 % of the limit a mark in the meter's tone goes in front, with no text.
         await act(async () => { tree = render({ collapsible: true }); });
         const codexSummary = tree.root.findByProps({ testID: 'quota-codex-summary' });
-        expect(text(codexSummary)).toBe('localFeatures.quotaFiveHourShort 0%localFeatures.quotaWeeklyShort 0%');
+        expect(text(codexSummary)).toBe('5h 0%7d 0%');
         const mark = tree.root.findByProps({ testID: 'quota-codex-summary-concurrency' });
         expect(text(mark)).toBe('');
         expect(mark.findByType('Ionicons').props).toMatchObject({ size: 11, color: '#F07378' });
@@ -515,6 +516,38 @@ describe('AccountQuotaCards and QuotaRings visibility controls', () => {
         expect(codexSummary.props.accessibilityLabel).toBe('5 小时剩余 0.0% · 本周剩余 0.0% · localFeatures.quotaConcurrency 5 / 4');
         expect(tree.root.findAllByProps({ testID: 'quota-claude-summary-concurrency' })).toHaveLength(0);
         expect(text(tree.root.findByProps({ testID: 'quota-claude-summary' }))).toBe('C 75%F —');
+        await act(async () => tree.unmount());
+
+        // Codex Pro without a 5h window adapts both folded summary (`7d 92%`) and expanded meters (single weekly bar, no dead 5h placeholder).
+        const codexProOnly: AccountQuotaSnapshot = {
+            refreshing: false,
+            providers: [
+                {
+                    ...codex,
+                    poolId: 'codex-pro-test',
+                    refreshFailed: false,
+                    windows: [{ id: 'seven_day', remaining: 92, resetsAt: now + 86_400_000, durationMins: 10080, pending: false }],
+                },
+                claude,
+                agy,
+            ],
+        };
+        await act(async () => {
+            tree = create(React.createElement(AccountQuotaCards, {
+                snapshot: codexProOnly, loading: false, failed: false, available: true, now, onRefresh: vi.fn(), collapsible: true,
+            } as any));
+        });
+        const proSummary = tree.root.findByProps({ testID: 'quota-codex-summary' });
+        expect(text(proSummary)).toBe('7d 92%');
+        expect(proSummary.props.accessibilityLabel).toBe('本周剩余 92.0%');
+        await act(async () => tree.unmount());
+        await act(async () => {
+            tree = create(React.createElement(AccountQuotaCards, {
+                snapshot: codexProOnly, loading: false, failed: false, available: true, now, onRefresh: vi.fn(),
+            } as any));
+        });
+        const proBars = tree.root.findByProps({ testID: 'quota-codex' }).findAllByProps({ accessibilityRole: 'progressbar' });
+        expect(proBars.map((bar: any) => bar.props.accessibilityLabel)).toEqual(['本周剩余']);
         await act(async () => tree.unmount());
 
         // An old agent: nothing new anywhere.

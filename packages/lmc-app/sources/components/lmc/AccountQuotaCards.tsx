@@ -331,7 +331,8 @@ export function AccountQuotaCards({ snapshot, loading, failed, available, now, o
         : id === 'claude_gpt' ? (long ? 'Claude / GPT' : 'C/G')
         : id === 'claude_week' ? (long ? 'Claude' : 'C')
         : id === 'fable_week' ? (long ? 'Fable' : 'F')
-        : t(id === 'five_hour' ? (long ? 'localFeatures.quotaFiveHour' : 'localFeatures.quotaFiveHourShort') : (long ? 'localFeatures.quotaWeekly' : 'localFeatures.quotaWeeklyShort'));
+        : id === 'five_hour' ? (long ? t('localFeatures.quotaFiveHour') : '5h')
+        : (long ? t('localFeatures.quotaWeekly') : '7d');
     return <View style={styles.section} testID="account-quota-cards" onLayout={e => setContainerWidth(e.nativeEvent.layout.width)}>
         <View style={styles.heading}>
             <View style={styles.headingLeft}>
