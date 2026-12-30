@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.219 — 自动化中心「运行总览」数字专员人物头像与工牌直览、Agent CLI 托管目录与 Windows 联接防重复进程加固",
+  "latestTitle": "Yulor 2.10.220 — 侧栏「运行总览」快捷浮窗数字专员人物头像与工牌直览、决策台拓扑三列算力与出口卡片等高对齐",
   "entries": [
+    {
+      "title": "Yulor 2.10.220 — 侧栏「运行总览」快捷浮窗数字专员人物头像与工牌直览、决策台拓扑三列算力与出口卡片等高对齐",
+      "summary": "2026-12-30 · 网页端视觉一致性与拓扑排版优化（零服务端、Agent CLI 与数据库改动）：（1）将侧栏悬停/快捷「运行总览」浮窗（`AutomationCrewPopover.web.tsx`）的数字专员行升级为人物头像与迷你挂绳工牌（`CyberEmployeeAvatarWithBadge`），点击头像直接收起浮窗并弹出完整工牌与一键派单入口，点击行其余区域照常跳转数字专员页签，与自动化中心「运行总览」保持一致；（2）重构决策台拓扑多列算力层（`ExecutiveTopologyBoard.tsx`），将每行拆分为「算力节点等高带 → 竖向连线带 → 出口卡片等高带」三层独立水平带，彻底解决含流量行的出口卡片更高时反向压缩上方算力节点导致同行卡片高低参差、连线错位的问题，移动端单列继续保持每个算力节点紧接对应出口卡。",
+      "markdown": "- **侧栏「运行总览」快捷浮窗接入数字专员人物头像与工牌直览（`lmc-app/sources/components/lmc/{AutomationCrewPopover.web.tsx,AutomationCrewPopover.web.test.ts}`）**：\n  - 为 `member.source === 'specialist'` 的快捷行接入 36px `CyberEmployeeAvatarWithBadge`（含状态色迷你挂牌），通过兄弟 `<Pressable>` 避免嵌套按钮；点击头像即时收起浮窗并打开 `CyberEmployeeBadgeDialog`（含授权派单按钮），点击行其余区域继续跳转数字专员中心，普通定时/自主任务行维持原有紧凑图标样式。\n  - 补充 `AutomationCrewPopover.web.test.ts` 回归单测，断言零嵌套按钮、人物头像与挂牌渲染、点击头像弹工牌与点击行跳转互不干扰。\n- **决策台拓扑算力节点与出口卡片同行等高拉平（`lmc-app/sources/components/lmc/briefings/{ExecutiveTopologyBoard.tsx,ExecutiveLounge.test.ts}`）**：\n  - 将多列算力节点按列数分行，每行拆分为三个独立水平带：算力节点行（`alignItems: 'stretch'`）、统一基准的竖向出口连线行（`height: 20`）与出口卡片行（`alignItems: 'stretch'`，流量统计贴底对齐），同时为多网关行补齐 `alignItems: 'stretch'`；单列窄屏保持每节点紧邻自身出口卡的纵向配对结构。\n  - 补充 `ExecutiveLounge.test.ts` 多列分带等高与窄屏单列配对回归断言。\n- **验证范围**：覆盖 `lmc-app` `tsc --noEmit`、65 项定向 Vitest 回归测试与纯 MIT 隐私扫描。"
+    },
     {
       "title": "Yulor 2.10.219 — 自动化中心「运行总览」数字专员人物头像与工牌直览、Agent CLI 托管目录与 Windows 联接防重复进程加固",
       "summary": "2026-12-30 · 网页端/客户端与 Agent CLI（`1.2.365`）视觉一致性与跨平台会话守卫升级（零服务端与数据库改动）：（1）在自动化中心「运行总览」（`DigitalCrewOverviewPane`）中，为数字专员行统一接入人物头像与悬挂迷你工牌组件（`CyberEmployeeAvatarWithBadge`），并在桌面端名称旁展示 `NO.xxxx` 工牌胶囊；点击头像或工牌编号即可原地弹出完整挂绳实体工牌与一键派单入口，点击行其余区域仍照常跳转数字专员详情，定时巡检与自主任务行保持紧凑图标样式不变；（2）Agent CLI `1.2.365` 加固守护进程防重复拉起守卫（`sessionSpawnGuard` 与 `daemon/run.ts`）：完整覆盖 `agent/runtime-releases`、`agent-company/(runtime-)?releases` 等多套托管发布目录与 Windows NTFS 目录联接（Junction）/大小写混合盘符路径，在路径规范化前前置拒绝 `.` / `..` 原始遍历段，并在遇到 `EACCES`/`EBUSY`/`EIO` 等瞬时文件系统异常时区分「不可验证」延后恢复（同时将启动接管改为逐会话隔离异常），彻底消除软重启升级期间同一会话被重复拉起导致收发消息多份重复的问题。",

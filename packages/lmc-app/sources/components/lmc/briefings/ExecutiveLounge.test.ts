@@ -61,6 +61,8 @@ function dom(tag: string) {
             'data-padding': s.padding !== undefined ? String(s.padding) : undefined,
             'data-border-top-width': s.borderTopWidth !== undefined ? String(s.borderTopWidth) : undefined,
             'data-height': s.height !== undefined ? String(s.height) : undefined,
+            'data-flex-direction': s.flexDirection !== undefined ? String(s.flexDirection) : undefined,
+            'data-align-items': s.alignItems !== undefined ? String(s.alignItems) : undefined,
         }, children);
     };
 }
@@ -684,6 +686,25 @@ describe('the executive home', () => {
         for (const expected of ['spine', 'trunk', 'bus-l', 'bus-r', 'drop-c', 'drop-o', 'egress-c', 'egress-o']) {
             expect(segs).toContain(expected);
         }
+        // Compute cards and egress cards sit in separate stretch-aligned bands so taller egress content cannot compress sibling compute nodes.
+        const nodesBand = $('topology-agents-nodes-0')!;
+        const egressBand = $('topology-agents-egress-0')!;
+        expect([nodesBand.dataset.flexDirection, nodesBand.dataset.alignItems]).toEqual(['row', 'stretch']);
+        expect([egressBand.dataset.flexDirection, egressBand.dataset.alignItems]).toEqual(['row', 'stretch']);
+        for (const id of ['n1', 'n2', 'n3']) {
+            expect(nodesBand.contains($(`infra-server-${id}`))).toBe(true);
+            expect(egressBand.contains($(`topology-egress-${id}`))).toBe(true);
+            expect(nodesBand.contains($(`topology-egress-${id}`))).toBe(false);
+        }
+
+        // Single-column narrow screens keep each compute node paired directly above its own egress card.
+        act(() => root.render(null));
+        state.width = 390;
+        await lounge();
+        expect($('topology-agents-nodes-0')).toBeNull();
+        expect($('topology-agents-row-0')!.contains($('infra-server-n1'))).toBe(true);
+        expect($('topology-agents-row-0')!.contains($('topology-egress-n1'))).toBe(true);
+        expect($('topology-agents-row-0')!.contains($('infra-server-n2'))).toBe(false);
     });
 
     it('keeps the top card for live figures or digital staff alone when there are no department seats', async () => {

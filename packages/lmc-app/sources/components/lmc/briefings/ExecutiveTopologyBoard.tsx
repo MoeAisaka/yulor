@@ -79,6 +79,20 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
     const topFlow: ConnectorFlow = !gatewayOnline ? 'off' : masterPace;
     const midFlow: ConnectorFlow = !anyAgentOnline ? 'off' : masterPace;
     const splitCenterX = gateway.length > 0 && gatewayCenters.length === 1 ? gatewayCenters[0] : middle[0];
+    const agentRows = React.useMemo(() => {
+        const rows: ExecutiveInfraServer[][] = [];
+        for (let i = 0; i < agent.length; i += agents) rows.push(agent.slice(i, i + agents));
+        return rows;
+    }, [agent, agents]);
+    const agentNodeFlow = (server: ExecutiveInfraServer): ConnectorFlow => {
+        const nodeOnline = server.liveStatus === 'online' || server.liveStatus === 'degraded';
+        const egressDown = server.egressStatus === 'down';
+        const nodeActive = (server.activeConcurrency ?? 0) > 0
+            || (server.activeSessions ?? 0) > 0
+            || (server.traffic1hBytes ?? 0) > 0
+            || (server.cpuPercent ?? 0) >= 15;
+        return !nodeOnline || egressDown ? 'off' : nodeActive ? 'live' : 'idle';
+    };
 
     return (
         <View testID="executive-topology" style={{ gap: 28 }}>
@@ -87,7 +101,7 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
                     {hasSurface ? <CommandSurface seats={seats} throughput={throughput} staff={staff} width={width} onSelectDepartment={onSelectDepartment} onOpenSpecialist={onOpenSpecialist} /> : null}
                     {hasSurface && gateway.length > 0 ? <Connector width={width} from={middle} to={gatewayCenters} flow={topFlow} pace={masterPace} stage="top" /> : null}
                     {gateway.length > 0 ? (
-                        <View testID="topology-gateway" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: GAP }}>
+                        <View testID="topology-gateway" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', justifyContent: 'center', gap: GAP }}>
                             {gateway.map((server) => (
                                 <GatewayNode key={server.id} server={server} width={gatewayWidth} onPress={() => onOpenServer(server)} />
                             ))}
@@ -95,32 +109,58 @@ export const ExecutiveTopologyBoard = React.memo(function ExecutiveTopologyBoard
                     ) : null}
                     {(hasSurface || gateway.length > 0) && agent.length > 0 ? <Connector width={width} from={gateway.length > 0 ? gatewayCenters : middle} to={agentCenters} flow={midFlow} pace={masterPace} stage="fanout" /> : null}
                     {agent.length > 0 ? (
-                        <View testID="topology-agents" style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: GAP, rowGap: 24 }}>
-                            {agent.map((server, idx) => {
-                                const nodeOnline = server.liveStatus === 'online' || server.liveStatus === 'degraded';
-                                const egressDown = server.egressStatus === 'down';
-                                const nodeActive = (server.activeConcurrency ?? 0) > 0
-                                    || (server.activeSessions ?? 0) > 0
-                                    || (server.traffic1hBytes ?? 0) > 0
-                                    || (server.cpuPercent ?? 0) >= 15;
-                                const nodeFlow: ConnectorFlow = !nodeOnline || egressDown
-                                    ? 'off'
-                                    : nodeActive ? 'live' : 'idle';
-                                const colCenter = agentCenters.length === agent.length ? agentCenters[idx] : middle[0];
-                                const isCenterCol = agent.length === 1 || Math.abs(colCenter - splitCenterX) <= 2;
+                        <View testID="topology-agents" style={{ gap: 24 }}>
+                            {agentRows.map((rowServers, rowIdx) => {
+                                if (agents === 1) {
+                                    const server = rowServers[0];
+                                    return (
+                                        <View key={server.id} testID={`topology-agents-row-${rowIdx}`} style={{ width: agentWidth, alignSelf: 'center' }}>
+                                            <AgentNode server={server} width={agentWidth} onPress={() => onOpenServer(server)} />
+                                            <Connector
+                                                width={agentWidth}
+                                                height={20}
+                                                from={[Math.round(agentWidth / 2)]}
+                                                to={[Math.round(agentWidth / 2)]}
+                                                flow={agentNodeFlow(server)}
+                                                pace={masterPace}
+                                                stage="egress-center"
+                                            />
+                                            <EgressCard server={server} width={agentWidth} />
+                                        </View>
+                                    );
+                                }
                                 return (
-                                    <View key={server.id} style={{ width: agentWidth }}>
-                                        <AgentNode server={server} onPress={() => onOpenServer(server)} />
-                                        <Connector
-                                            width={agentWidth}
-                                            height={20}
-                                            from={[Math.round(agentWidth / 2)]}
-                                            to={[Math.round(agentWidth / 2)]}
-                                            flow={nodeFlow}
-                                            pace={masterPace}
-                                            stage={isCenterCol ? 'egress-center' : 'egress-outer'}
-                                        />
-                                        <EgressCard server={server} />
+                                    <View key={`row-${rowIdx}`} testID={`topology-agents-row-${rowIdx}`}>
+                                        {/* Separate equal-height bands keep compute cards, connectors, and egress cards aligned across sibling columns. */}
+                                        <View testID={`topology-agents-nodes-${rowIdx}`} style={{ flexDirection: 'row', alignItems: 'stretch', justifyContent: 'center', gap: GAP }}>
+                                            {rowServers.map((server) => (
+                                                <AgentNode key={server.id} server={server} width={agentWidth} onPress={() => onOpenServer(server)} />
+                                            ))}
+                                        </View>
+                                        <View style={{ flexDirection: 'row', justifyContent: 'center', gap: GAP }}>
+                                            {rowServers.map((server, colIdx) => {
+                                                const globalIdx = rowIdx * agents + colIdx;
+                                                const colCenter = agentCenters.length === agent.length ? agentCenters[globalIdx] : middle[0];
+                                                const isCenterCol = agent.length === 1 || Math.abs(colCenter - splitCenterX) <= 2;
+                                                return (
+                                                    <Connector
+                                                        key={server.id}
+                                                        width={agentWidth}
+                                                        height={20}
+                                                        from={[Math.round(agentWidth / 2)]}
+                                                        to={[Math.round(agentWidth / 2)]}
+                                                        flow={agentNodeFlow(server)}
+                                                        pace={masterPace}
+                                                        stage={isCenterCol ? 'egress-center' : 'egress-outer'}
+                                                    />
+                                                );
+                                            })}
+                                        </View>
+                                        <View testID={`topology-agents-egress-${rowIdx}`} style={{ flexDirection: 'row', alignItems: 'stretch', justifyContent: 'center', gap: GAP }}>
+                                            {rowServers.map((server) => (
+                                                <EgressCard key={server.id} server={server} width={agentWidth} />
+                                            ))}
+                                        </View>
                                     </View>
                                 );
                             })}
@@ -567,18 +607,17 @@ function Meters({ server, cpu = true }: { server: ExecutiveInfraServer; cpu?: bo
     );
 }
 
-function NodeCard({ server, width, onPress, children, fill = false, strong = false }: {
+function NodeCard({ server, width, onPress, children, strong = false }: {
     server: ExecutiveInfraServer;
     width?: number;
     onPress: () => void;
     children: React.ReactNode;
-    fill?: boolean;
     strong?: boolean;
 }) {
     const c = useLoungePalette();
     return (
         <Pressable testID={`infra-server-${server.id}`} accessibilityRole="button" onPress={onPress} {...webData({ lmcLoungeCard: 'true' })}
-            style={{ width, flexGrow: fill ? 1 : 0, borderRadius: 14, padding: strong ? 18 : 14, gap: 12, backgroundColor: c.paper, borderWidth: 1, borderColor: strong ? c.ink : c.line }}>
+            style={{ width, flexGrow: 0, flexShrink: width !== undefined ? 0 : undefined, borderRadius: 14, padding: strong ? 18 : 14, gap: 12, backgroundColor: c.paper, borderWidth: 1, borderColor: strong ? c.ink : c.line }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <View style={{ flex: 1, minWidth: 0 }}>
                     <Text numberOfLines={1} style={{ fontSize: strong ? 18 : 15, lineHeight: strong ? 26 : 22, color: c.ink, ...(strong ? serif : Typography.default('semiBold')) }}>{server.name}</Text>
@@ -666,12 +705,12 @@ function GatewayNode({ server, width, onPress }: { server: ExecutiveInfraServer;
     );
 }
 
-function AgentNode({ server, onPress }: { server: ExecutiveInfraServer; onPress: () => void }) {
+function AgentNode({ server, width, onPress }: { server: ExecutiveInfraServer; width?: number; onPress: () => void }) {
     const hasMeters = hasTelemetryMeters(server);
     const hasServices = Boolean(server.services?.length);
     const hasStability = server.stability24h.length > 0;
     return (
-        <NodeCard fill server={server} onPress={onPress}>
+        <NodeCard server={server} width={width} onPress={onPress}>
             {hasMeters || (!hasServices && !hasStability) ? <Meters server={server} /> : null}
             <NodeConcurrencyLine server={server} />
             <ServicePills services={server.services} testID={`topology-agent-services-${server.id}`} />
@@ -693,7 +732,7 @@ function IntranetNode({ server, width, onPress }: { server: ExecutiveInfraServer
     );
 }
 
-function EgressCard({ server }: { server: ExecutiveInfraServer }) {
+function EgressCard({ server, width }: { server: ExecutiveInfraServer; width?: number }) {
     const c = useLoungePalette();
     const zh = isZh();
     const ink = server.egressStatus === 'ok' ? c.live : server.egressStatus === 'warn' ? c.caution : server.egressStatus === 'down' ? c.danger : c.mute;
@@ -703,14 +742,14 @@ function EgressCard({ server }: { server: ExecutiveInfraServer }) {
         ? (zh ? `流量 1h ${formatTrafficBytes(t1h)} · 24h ${formatTrafficBytes(t24h)}` : `Traffic 1h ${formatTrafficBytes(t1h)} · 24h ${formatTrafficBytes(t24h)}`)
         : null;
     return (
-        <View testID={`topology-egress-${server.id}`} style={{ minHeight: 82, borderRadius: 12, padding: 12, gap: 4, backgroundColor: c.soft }}>
+        <View testID={`topology-egress-${server.id}`} style={{ width, flexGrow: 0, flexShrink: width !== undefined ? 0 : undefined, minHeight: 82, borderRadius: 12, padding: 12, gap: 4, backgroundColor: c.soft }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
                 <Ionicons name="globe-outline" size={14} color={c.sub} />
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 19, color: server.egressLabel ? c.ink : c.mute, ...Typography.default('semiBold') }}>{server.egressLabel || (zh ? '出口未登记' : 'Egress not recorded')}</Text>
                 <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: ink }} />
             </View>
             {server.egressNote ? <Text numberOfLines={2} style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{server.egressNote}</Text> : null}
-            {trafficText ? <Text testID={`topology-egress-traffic-${server.id}`} numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: c.mute, fontVariant: ['tabular-nums'] }}>{trafficText}</Text> : null}
+            {trafficText ? <Text testID={`topology-egress-traffic-${server.id}`} numberOfLines={1} style={{ marginTop: 'auto', paddingTop: 2, fontSize: 11, lineHeight: 16, color: c.mute, fontVariant: ['tabular-nums'] }}>{trafficText}</Text> : null}
         </View>
     );
 }

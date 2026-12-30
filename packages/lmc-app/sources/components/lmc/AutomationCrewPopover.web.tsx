@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { ScrollView, View, type ViewStyle } from 'react-native';
+import { ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -9,7 +9,7 @@ import { uiFont, uiRadius, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
-import { useSpecialistsStore } from '@/sync/apiSpecialists';
+import { useSpecialistsStore, type DigitalSpecialist } from '@/sync/apiSpecialists';
 import { useMissions } from '@/sync/missionsStore';
 import { useSetting } from '@/sync/storage';
 import { t } from '@/text';
@@ -21,6 +21,10 @@ import { buildDigitalCrewRoster, selectCrewGlance, type CrewMember } from './dig
 import { lmcPopoverSurface } from './elevation';
 import { lmcColors } from './lmcColors';
 import { openCrewHub, openCrewRecruit, openMissionsDashboard, openSpecialistsHub } from './ScheduledRoutinesDialog';
+import { CyberEmployeeAvatarWithBadge, openCyberEmployeeBadge } from './specialists/CyberEmployeeBadgeCard';
+import { badgeOfSpecialist, type BadgeTone } from './specialists/cyberBadgeModel';
+import { openSpecialistDispatch } from './specialists/SpecialistDispatchDialog';
+import { activeTriggers } from './specialists/specialistsModel';
 
 export const CREW_POPOVER_REPLACES_TOOLTIP = true;
 
@@ -228,6 +232,25 @@ const CrewCard = React.forwardRef<View, { placement: 'bottom' | 'right'; closing
         else if (member.source === 'mission') openMissionsDashboard(member.id);
         else openCrewHub('routine');
     };
+    const openSpecialistBadge = React.useCallback((specialist: DigitalSpecialist) => {
+        onDone();
+        const { stats } = specialist;
+        const waiting = stats.pendingApprovals > 0;
+        const working = stats.activeRuns > stats.pendingApprovals;
+        const badgeState: { tone: BadgeTone; label: string } = !specialist.enabled
+            ? { tone: 'idle', label: t('lmc.specialists.paused') }
+            : waiting
+                ? { tone: 'attention', label: t('lmc.specialists.waitingCount', { count: stats.pendingApprovals }) }
+                : working
+                    ? { tone: 'active', label: t('lmc.specialists.workingCount', { count: stats.activeRuns }) }
+                    : { tone: 'scheduled', label: t('lmc.specialists.standby') };
+        const triggers = activeTriggers(specialist);
+        const canOrder = specialist.triggers.manualEnabled && specialist.canDispatch;
+        openCyberEmployeeBadge(
+            badgeOfSpecialist(specialist, badgeState, triggers),
+            canOrder ? { label: t('lmc.specialists.dispatch'), icon: 'paper-plane-outline', onPress: () => openSpecialistDispatch(specialist, (run) => openSpecialistsHub(run.id)) } : null,
+        );
+    }, [onDone]);
     return (
         <View
             ref={ref}
@@ -255,7 +278,7 @@ const CrewCard = React.forwardRef<View, { placement: 'bottom' | 'right'; closing
                             <Text style={{ ...uiFont.bodySm, color: colors.onBrand, ...Typography.default('semiBold') }}>{t('lmc.crew.newRoutine')}</Text>
                         </Pressable>
                     </View>
-                ) : glance.map((member) => <GlanceRow key={member.key} member={member} now={now} onOpen={openMember} />)}
+                ) : glance.map((member) => <GlanceRow key={member.key} member={member} now={now} onOpen={openMember} onOpenBadge={openSpecialistBadge} />)}
             </ScrollView>
             <View style={{ padding: 6, borderTopWidth: 1, borderTopColor: colors.border, flexShrink: 0 }}>
                 <Pressable testID="automation-crew-all" accessibilityRole="button" accessibilityLabel={t('lmc.crew.viewAll')} onPress={then(() => openCrewHub())} style={{ height: 34, borderRadius: uiRadius.control, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10 }}>
@@ -267,17 +290,76 @@ const CrewCard = React.forwardRef<View, { placement: 'bottom' | 'right'; closing
     );
 });
 
-const GlanceRow = React.memo(function GlanceRow({ member, now, onOpen }: { member: CrewMember; now: number; onOpen: (member: CrewMember, event: unknown) => void }) {
+const GlanceRow = React.memo(function GlanceRow({ member, now, onOpen, onOpenBadge }: {
+    member: CrewMember;
+    now: number;
+    onOpen: (member: CrewMember, event: unknown) => void;
+    onOpenBadge: (specialist: DigitalSpecialist) => void;
+}) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const status = crewStatusView(member);
     const tone = uiTones(theme)[status.tone];
     const line = member.source === 'routine' && member.status === 'standby' ? crewScheduleText(member, now) : member.summary || crewScheduleText(member, now);
+    const label = [member.name, member.role, status.label, line].filter(Boolean).join(', ');
+    const textBlock = (
+        <View pointerEvents="none" style={{ flex: 1, minWidth: 0 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text numberOfLines={1} style={{ ...uiFont.bodySm, flexShrink: 1, color: theme.colors.text, ...Typography.default('semiBold') }}>{member.name}</Text>
+                {member.role ? (
+                    <View style={{ flexShrink: 0, maxWidth: 120, paddingHorizontal: 6, borderRadius: uiRadius.pill, backgroundColor: colors.brandSoft }}>
+                        <Text numberOfLines={1} style={{ ...uiFont.micro, color: colors.brandInk, ...Typography.default('semiBold') }}>{member.role}</Text>
+                    </View>
+                ) : null}
+            </View>
+            <Text numberOfLines={1} style={{ ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>
+                <Text style={{ ...uiFont.micro, color: status.tone === 'neutral' ? theme.colors.textSecondary : tone.fg, ...Typography.default('semiBold') }}>{status.label}</Text>
+                {line ? ` · ${line}` : ''}
+            </Text>
+        </View>
+    );
+    if (member.source === 'specialist') {
+        const { specialist } = member;
+        const { stats } = specialist;
+        const badgeTone: BadgeTone = !specialist.enabled
+            ? 'idle'
+            : stats.pendingApprovals > 0
+                ? 'attention'
+                : stats.activeRuns > stats.pendingApprovals
+                    ? 'active'
+                    : 'scheduled';
+        return (
+            <View style={{ position: 'relative', borderRadius: 10 }}>
+                {/* Sibling row trigger keeps the avatar badge button outside any outer button. */}
+                <Pressable
+                    testID={`automation-crew-row-${member.key}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={label}
+                    onPress={(event) => onOpen(member, event)}
+                    style={[StyleSheet.absoluteFill, { borderRadius: 10 }]}
+                />
+                <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 54, paddingHorizontal: 8, paddingVertical: 6 }}>
+                    <CyberEmployeeAvatarWithBadge
+                        testID={`automation-crew-badge-${member.key}`}
+                        id={specialist.id}
+                        name={specialist.name}
+                        avatarUrl={specialist.avatarUrl}
+                        tone={badgeTone}
+                        size={36}
+                        muted={!specialist.enabled}
+                        showMiniBadge
+                        onOpen={() => onOpenBadge(specialist)}
+                    />
+                    {textBlock}
+                </View>
+            </View>
+        );
+    }
     return (
         <Pressable
             testID={`automation-crew-row-${member.key}`}
             accessibilityRole="button"
-            accessibilityLabel={[member.name, member.role, status.label, line].filter(Boolean).join(', ')}
+            accessibilityLabel={label}
             onPress={(event) => onOpen(member, event)}
             style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 50, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 10 }}
         >
@@ -285,20 +367,7 @@ const GlanceRow = React.memo(function GlanceRow({ member, now, onOpen }: { membe
                 <Ionicons name={crewGlyph(member)} size={16} color={colors.brandInk} />
                 <View style={{ position: 'absolute', right: -1, bottom: -1, width: 11, height: 11, borderRadius: 6, borderWidth: 2, borderColor: theme.colors.surface, backgroundColor: tone.fg }} />
             </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Text numberOfLines={1} style={{ ...uiFont.bodySm, flexShrink: 1, color: theme.colors.text, ...Typography.default('semiBold') }}>{member.name}</Text>
-                    {member.role ? (
-                        <View style={{ flexShrink: 0, maxWidth: 120, paddingHorizontal: 6, borderRadius: uiRadius.pill, backgroundColor: colors.brandSoft }}>
-                            <Text numberOfLines={1} style={{ ...uiFont.micro, color: colors.brandInk, ...Typography.default('semiBold') }}>{member.role}</Text>
-                        </View>
-                    ) : null}
-                </View>
-                <Text numberOfLines={1} style={{ ...uiFont.micro, color: theme.colors.textSecondary, ...Typography.default() }}>
-                    <Text style={{ ...uiFont.micro, color: status.tone === 'neutral' ? theme.colors.textSecondary : tone.fg, ...Typography.default('semiBold') }}>{status.label}</Text>
-                    {line ? ` · ${line}` : ''}
-                </Text>
-            </View>
+            {textBlock}
         </Pressable>
     );
 });
