@@ -470,13 +470,44 @@ process.stdin.on('end', () => {
 
     if (req.op === 'readFile') {
       const real = resolveConfined(req.targetPath);
-      const st = fs.statSync(real);
-      if (!st.isFile()) {
-        process.stdout.write(JSON.stringify({ success: false, error: '仅支持普通文件' }));
-        return;
+      const maxBytes = Number(req.maxBytes) || (8 * 1024 * 1024);
+      const fd = fs.openSync(real, 'r');
+      try {
+        const st = fs.fstatSync(fd);
+        if (!st.isFile()) {
+          process.stdout.write(JSON.stringify({ success: false, error: '仅支持普通文件' }));
+          return;
+        }
+        if (st.size > maxBytes) {
+          process.stdout.write(JSON.stringify({
+            success: false,
+            error: '文件过大，请使用分段预览或下载（单次读取上限 ' + Math.round(maxBytes / (1024 * 1024)) + ' MB）',
+          }));
+          return;
+        }
+        const chunks = [];
+        let totalRead = 0;
+        const step = 64 * 1024;
+        while (true) {
+          const toRead = Math.min(step, maxBytes + 1 - totalRead);
+          const part = Buffer.alloc(toRead);
+          const n = fs.readSync(fd, part, 0, toRead, totalRead);
+          if (n === 0) break;
+          totalRead += n;
+          if (totalRead > maxBytes) {
+            process.stdout.write(JSON.stringify({
+              success: false,
+              error: '文件过大，请使用分段预览或下载（单次读取上限 ' + Math.round(maxBytes / (1024 * 1024)) + ' MB）',
+            }));
+            return;
+          }
+          chunks.push(n === toRead ? part : part.subarray(0, n));
+        }
+        const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalRead);
+        process.stdout.write(JSON.stringify({ success: true, content: buf.toString('base64') }));
+      } finally {
+        fs.closeSync(fd);
       }
-      const buf = fs.readFileSync(real);
-      process.stdout.write(JSON.stringify({ success: true, content: buf.toString('base64') }));
       return;
     }
 
@@ -553,13 +584,20 @@ process.stdin.on('end', () => {
 
     if (req.op === 'readResourceChunk') {
       const limit = Number(req.limit) || (100 * 1024 * 1024);
+      const prefixOnly = req.prefixOnly === true;
       const offset = Number(req.offset) || 0;
-      const chunkSize = Number(req.chunkSize) || (192 * 1024);
-      if (!Number.isSafeInteger(offset) || offset < 0 || offset > limit) {
+      const rawChunkSize = Number(req.chunkSize) || (prefixOnly ? (256 * 1024) : (192 * 1024));
+      const chunkSize = prefixOnly ? Math.min(Math.max(1, rawChunkSize), 256 * 1024) : rawChunkSize;
+      if (prefixOnly) {
+        if (offset !== 0) {
+          process.stdout.write(JSON.stringify({ success: false, error: '头部预览仅支持从文件起始位置读取' }));
+          return;
+        }
+      } else if (!Number.isSafeInteger(offset) || offset < 0 || offset > limit) {
         process.stdout.write(JSON.stringify({ success: false, error: '无效的下载位置' }));
         return;
       }
-      if (offset > 0 && (!req.expectedRevision || !String(req.expectedRevision).trim())) {
+      if (!prefixOnly && offset > 0 && (!req.expectedRevision || !String(req.expectedRevision).trim())) {
         process.stdout.write(JSON.stringify({ success: false, error: '分段下载必须提供有效文件版本校验' }));
         return;
       }
@@ -571,7 +609,7 @@ process.stdin.on('end', () => {
           process.stdout.write(JSON.stringify({ success: false, error: '仅支持普通文件' }));
           return;
         }
-        if (info.size > limit) {
+        if (!prefixOnly && info.size > limit) {
           process.stdout.write(JSON.stringify({ success: false, error: '文件过大，请在会话设备上打开（下载上限 ' + Math.round(limit / (1024 * 1024)) + ' MB）' }));
           return;
         }
@@ -598,7 +636,7 @@ process.stdin.on('end', () => {
           content: buf.subarray(0, bytesRead).toString('base64'),
           size: info.size,
           revision,
-          nextOffset: offset + bytesRead < info.size ? offset + bytesRead : null,
+          nextOffset: (!prefixOnly && offset + bytesRead < info.size) ? offset + bytesRead : null,
         }));
       } finally {
         fs.closeSync(fd);
@@ -618,15 +656,19 @@ export async function runSandboxedLinuxFsReadOp(opts: {
     targetPath: string;
     workingDirectory: string;
     allowedRoots: string[];
+    extraReadOnlyMemberPlanRoots?: string[];
+    maxBytes?: number;
     maxDepth?: number;
     offset?: number;
     expectedRevision?: string;
     chunkSize?: number;
     limit?: number;
+    prefixOnly?: boolean;
     env?: NodeJS.ProcessEnv;
 }): Promise<any> {
     const cleanHostEnv = stripSharedMemberPathsFromEnv(opts.env ?? process.env);
     const sandboxEnv = scrubSharedSandboxEnv(cleanHostEnv);
+    const allowPlanRoMounts = opts.op === 'readFile' || opts.op === 'readResourceChunk';
     const wrapped = wrapCommandForSharedLinuxSandbox(
         process.execPath,
         ['-e', SANDBOXED_FS_READ_HELPER],
@@ -634,6 +676,9 @@ export async function runSandboxedLinuxFsReadOp(opts: {
             engine: 'terminal',
             cwd: opts.workingDirectory,
             env: sandboxEnv,
+            ...(allowPlanRoMounts && opts.extraReadOnlyMemberPlanRoots?.length
+                ? { extraReadOnlyMemberPlanRoots: opts.extraReadOnlyMemberPlanRoots }
+                : {}),
         },
     );
     if (!wrapped.sandboxed) {
@@ -681,11 +726,13 @@ export async function runSandboxedLinuxFsReadOp(opts: {
             targetPath: opts.targetPath,
             workingDirectory: opts.workingDirectory,
             allowedRoots: opts.allowedRoots,
+            maxBytes: opts.maxBytes,
             maxDepth: opts.maxDepth,
             offset: opts.offset,
             expectedRevision: opts.expectedRevision,
             chunkSize: opts.chunkSize,
             limit: opts.limit,
+            prefixOnly: opts.prefixOnly,
         }));
     });
 }

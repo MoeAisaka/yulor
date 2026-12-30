@@ -1,12 +1,25 @@
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { realpath, stat, open } from 'node:fs/promises';
-import { basename, extname, resolve, relative, isAbsolute } from 'node:path';
+import { basename, extname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { configuration } from '@/configuration';
 import { isAbsoluteAnyOsPath, tryReadPersonalPcFile } from './personalPcFileFallback';
 import { runSandboxedLinuxFsReadOp } from './sharedRpcGuards';
 const execFileAsync = promisify(execFile);
 export const RESOURCE_LIMIT = 100 * 1024 * 1024;
+/** Maximum leading bytes returned by a `prefixOnly` resource-file head preview (even when file > RESOURCE_LIMIT). */
+export const RESOURCE_PREFIX_PREVIEW_LIMIT = 256 * 1024;
+/** Maximum single-shot base64 `readFile` RPC payload; larger files fall back to chunked/prefix reads. */
+export const READ_FILE_SINGLE_SHOT_MAX_BYTES = 8 * 1024 * 1024;
+
+const SAFE_MEMBER_ACCOUNT_ID_RE = /^[A-Za-z0-9._-]+$/;
+export const SHARED_MEMBER_PLAN_ARTIFACT_REL_PATHS = [
+    'agy-home/.gemini/antigravity-cli/brain',
+    'claude-home/plans',
+    'codex-home/plans',
+] as const;
 const BLOCKED_SHARED_OPEN_EXTENSIONS = new Set([
     '.app', '.command', '.terminal', '.webloc', '.scpt', '.applescript',
     '.sh', '.bash', '.zsh', '.bat', '.cmd', '.ps1', '.exe', '.msi', '.vbs', '.pkg', '.dmg', '.jar',
@@ -32,6 +45,8 @@ export function isWithinCanonicalRoot(candidatePath: string, canonicalRoot: stri
 export interface ResourceConfinementOptions {
     confineToRoot?: boolean;
     allowedRoots?: string[];
+    /** When true, reads at most RESOURCE_PREFIX_PREVIEW_LIMIT leading bytes from offset 0 even if file > RESOURCE_LIMIT. */
+    prefixOnly?: boolean;
 }
 export function getSharedConfinementRoots(): string[] {
     return [
@@ -40,8 +55,98 @@ export function getSharedConfinementRoots(): string[] {
     ].filter((v): v is string => Boolean(v));
 }
 
-export function isSharedIsolatedProcess(): boolean {
-    return getSharedConfinementRoots().length > 0 || Boolean(process.env.LMC_USER_SSH_BIN_DIR?.trim());
+export function isSharedIsolatedProcess(env: NodeJS.ProcessEnv = process.env): boolean {
+    const roots = [
+        env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
+        env.LMC_SHARED_USER_ROOT?.trim(),
+    ].filter((v): v is string => Boolean(v));
+    return roots.length > 0 || Boolean(env.LMC_USER_SSH_BIN_DIR?.trim());
+}
+
+function extractSharedMemberAccountId(env: NodeJS.ProcessEnv, canonicalProfilesRoot: string): string | null {
+    const explicit = env.LMC_SHARED_ACCOUNT_ID?.trim() || env.LMC_ISOLATED_BROWSER_ACCOUNT_ID?.trim();
+    if (explicit && explicit !== '.' && explicit !== '..' && SAFE_MEMBER_ACCOUNT_ID_RE.test(explicit)) {
+        return explicit;
+    }
+    for (const rawPath of [env.CLAUDE_CONFIG_DIR, env.CODEX_HOME, env.HOME, env.USERPROFILE]) {
+        const trimmed = rawPath?.trim();
+        if (!trimmed || !isAbsolute(trimmed)) continue;
+        const candidate = resolve(trimmed);
+        if (!isWithinCanonicalRoot(candidate, canonicalProfilesRoot) || candidate === canonicalProfilesRoot) continue;
+        const rel = relative(canonicalProfilesRoot, candidate).split(sep).join('/');
+        const seg = rel.split('/')[0];
+        if (seg && seg !== '.' && seg !== '..' && SAFE_MEMBER_ACCOUNT_ID_RE.test(seg)) {
+            return seg;
+        }
+    }
+    return null;
+}
+
+/**
+ * Returns the narrow read-only plan/artifact subdirectories belonging strictly to the current
+ * shared-account member (e.g., Antigravity `brain/` and Claude `plans/`), verifying every path
+ * component beneath `shared-profiles/<accountId>` is a non-symlink directory so profile-level
+ * credentials (`oauth_creds.json`, `mcp_config.json`, `.credentials.json`) and sibling profiles
+ * are never exposed.
+ */
+export function getSharedMemberPlanArtifactReadOnlyRoots(
+    env: NodeJS.ProcessEnv = process.env,
+    lmcHomeDir?: string,
+): string[] {
+    if (!isSharedIsolatedProcess(env)) return [];
+    const effectiveLmcHome = lmcHomeDir?.trim() || env.LMC_HOME_DIR?.trim() || configuration.lmcHomeDir;
+    let canonicalProfilesRoot: string;
+    try {
+        const profilesRoot = resolve(join(effectiveLmcHome, 'shared-profiles'));
+        if (!existsSync(profilesRoot)) return [];
+        canonicalProfilesRoot = realpathSync(profilesRoot);
+    } catch {
+        return [];
+    }
+    const accountId = extractSharedMemberAccountId(env, canonicalProfilesRoot);
+    if (!accountId) return [];
+
+    const profileDir = join(canonicalProfilesRoot, accountId);
+    let canonicalProfileDir: string;
+    try {
+        const st = lstatSync(profileDir);
+        if (st.isSymbolicLink() || !st.isDirectory()) return [];
+        canonicalProfileDir = realpathSync(profileDir);
+        if (!isWithinCanonicalRoot(canonicalProfileDir, canonicalProfilesRoot) || canonicalProfileDir === canonicalProfilesRoot) {
+            return [];
+        }
+    } catch {
+        return [];
+    }
+
+    const roots: string[] = [];
+    for (const relSub of SHARED_MEMBER_PLAN_ARTIFACT_REL_PATHS) {
+        let cur = canonicalProfileDir;
+        let ok = true;
+        for (const seg of relSub.split('/')) {
+            cur = join(cur, seg);
+            try {
+                const st = lstatSync(cur);
+                if (st.isSymbolicLink() || !st.isDirectory()) {
+                    ok = false;
+                    break;
+                }
+            } catch {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) continue;
+        try {
+            const realSub = realpathSync(cur);
+            if (isWithinCanonicalRoot(realSub, canonicalProfileDir) && !roots.includes(realSub)) {
+                roots.push(realSub);
+            }
+        } catch {
+            // Skip unreadable directory.
+        }
+    }
+    return roots;
 }
 
 export async function resolveResourceFile(
@@ -102,39 +207,50 @@ export async function readResourceChunk(
     chunkSize = 192 * 1024,
     opts?: ResourceConfinementOptions,
 ) {
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > RESOURCE_LIMIT) throw new Error('无效的下载位置');
-    if (opts?.confineToRoot && offset > 0 && (!expectedRevision || !expectedRevision.trim())) {
+    const prefixOnly = opts?.prefixOnly === true;
+    if (prefixOnly) {
+        if (offset !== 0) throw new Error('头部预览仅支持从文件起始位置读取');
+    } else if (!Number.isSafeInteger(offset) || offset < 0 || offset > RESOURCE_LIMIT) {
+        throw new Error('无效的下载位置');
+    }
+    if (!prefixOnly && opts?.confineToRoot && offset > 0 && (!expectedRevision || !expectedRevision.trim())) {
         throw new Error('分段下载必须提供有效文件版本校验');
     }
+    const effectiveChunkSize = prefixOnly
+        ? Math.min(Math.max(1, chunkSize), RESOURCE_PREFIX_PREVIEW_LIMIT)
+        : chunkSize;
     const path = await resolveResourceFile(root, target, opts);
     const handle = await open(path, 'r');
     try {
         const info = await handle.stat();
         const revision = `${info.ino}:${info.mtimeMs}:${info.size}`;
-        if (!info.isFile() || info.size > RESOURCE_LIMIT) throw new Error(`文件过大，请在会话设备上打开（下载上限 ${Math.round(RESOURCE_LIMIT / (1024 * 1024))} MB）`);
+        if (!info.isFile()) throw new Error('仅支持普通文件');
+        if (!prefixOnly && info.size > RESOURCE_LIMIT) throw new Error(`文件过大，请在会话设备上打开（下载上限 ${Math.round(RESOURCE_LIMIT / (1024 * 1024))} MB）`);
         if (expectedRevision !== undefined && expectedRevision !== revision) throw new Error('文件已变化，请重新下载');
         if (offset > info.size) throw new Error('无效的下载位置');
-        const buffer = Buffer.alloc(Math.min(chunkSize, info.size - offset));
+        const buffer = Buffer.alloc(Math.min(effectiveChunkSize, info.size - offset));
         let bytesRead = 0;
         while (bytesRead < buffer.length) {
             const part = await handle.read(buffer, bytesRead, buffer.length - bytesRead, offset + bytesRead);
-            if (part.bytesRead === 0) throw new Error('文件读取中断');
+            if (part.bytesRead === 0) break;
             bytesRead += part.bytesRead;
         }
-        const after = await handle.stat();
-        if (after.mtimeMs !== info.mtimeMs || after.size !== info.size) throw new Error('文件已变化，请重新下载');
-        if (bytesRead === 0 && offset < info.size) throw new Error('文件读取中断');
+        if (!prefixOnly) {
+            const after = await handle.stat();
+            if (after.mtimeMs !== info.mtimeMs || after.size !== info.size) throw new Error('文件已变化，请重新下载');
+            if (bytesRead === 0 && offset < info.size) throw new Error('文件读取中断');
+        }
         return {
             name: basename(path),
             content: buffer.subarray(0, bytesRead).toString('base64'),
             size: info.size,
             revision,
-            nextOffset: offset + bytesRead < info.size ? offset + bytesRead : null,
+            nextOffset: (!prefixOnly && offset + bytesRead < info.size) ? offset + bytesRead : null,
         };
     } finally { await handle.close(); }
 }
 export function registerResourceHandlers(manager: RpcHandlerManager, root: string | null) {
-    manager.registerHandler('resource-file', async (data: { path: string; action: 'download' | 'open-host'; offset?: number; revision?: string; __lmcSharedScope?: boolean; __lmcCallerIsOwner?: boolean }) => {
+    manager.registerHandler('resource-file', async (data: { path: string; action: 'download' | 'open-host'; offset?: number; revision?: string; prefixOnly?: boolean; __lmcSharedScope?: boolean; __lmcCallerIsOwner?: boolean }) => {
         try {
             const sharedEnvRoots = [
                 process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
@@ -150,12 +266,20 @@ export function registerResourceHandlers(manager: RpcHandlerManager, root: strin
             if (root === null && (data?.action !== 'download' || typeof data.path !== 'string' || !isAbsolute(data.path))) {
                 throw new Error('设备文件接口仅支持绝对路径下载');
             }
+            const allowOwnPlanArtifactRead = !data?.__lmcSharedScope || data?.__lmcCallerIsOwner === true;
+            const planArtifactRoots = isSharedIsolated && allowOwnPlanArtifactRead
+                ? getSharedMemberPlanArtifactReadOnlyRoots()
+                : [];
             const confineOpts: ResourceConfinementOptions | undefined = confined
                 ? { confineToRoot: true, allowedRoots: sharedEnvRoots }
                 : undefined;
+            const prefixOnly = data?.prefixOnly === true;
+            const downloadConfineOpts: ResourceConfinementOptions | undefined = confined
+                ? { confineToRoot: true, allowedRoots: [...sharedEnvRoots, ...planArtifactRoots], ...(prefixOnly ? { prefixOnly: true } : {}) }
+                : (prefixOnly ? { prefixOnly: true } : undefined);
             if (data?.action === 'download') {
                 const offset = data.offset ?? 0;
-                const chunkSize = 192 * 1024;
+                const chunkSize = prefixOnly ? RESOURCE_PREFIX_PREVIEW_LIMIT : 192 * 1024;
                 try {
                     if (isSharedIsolated && process.platform === 'linux') {
                         if (typeof data.path !== 'string' || !data.path || data.path.length > 4096 || data.path.includes('\0') || isUrlLike(data.path)) {
@@ -165,18 +289,20 @@ export function registerResourceHandlers(manager: RpcHandlerManager, root: strin
                             op: 'readResourceChunk',
                             targetPath: data.path,
                             workingDirectory: root!,
-                            allowedRoots: [root!, ...sharedEnvRoots],
+                            allowedRoots: [root!, ...sharedEnvRoots, ...planArtifactRoots],
+                            extraReadOnlyMemberPlanRoots: planArtifactRoots,
                             offset,
                             expectedRevision: data.revision,
                             chunkSize,
                             limit: RESOURCE_LIMIT,
+                            prefixOnly,
                         });
                         if (!sandboxed.success) {
                             throw new Error(sandboxed.error || '文件读取失败');
                         }
                         return sandboxed;
                     }
-                    return { success: true, ...await readResourceChunk(root ?? '/', data.path, offset, data.revision, chunkSize, confineOpts) };
+                    return { success: true, ...await readResourceChunk(root ?? '/', data.path, offset, data.revision, chunkSize, downloadConfineOpts) };
                 } catch (localErr) {
                     // Only the session owner may fall back to their own personal-PC Companion;
                     // shared collaborators stay strictly confined to the session root.

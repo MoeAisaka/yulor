@@ -3,7 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { lmcColors } from '@/components/lmc/lmcColors';
-import { detectExternalScriptRefs, interactiveHtmlPreview, readTableSample, staticHtmlPreview, type FilePreviewData } from '@/utils/lmc/filePreview';
+import { clampPlainTextForDom, detectExternalScriptRefs, interactiveHtmlPreview, readTableSample, staticHtmlPreview, type FilePreviewData } from '@/utils/lmc/filePreview';
 import type { DocxBlock } from '@/utils/lmc/officePreview';
 import { PdfCanvasPreview } from '@/components/preview/PdfCanvasPreview';
 import { PptxPreviewView } from '@/components/preview/PptxPreviewView';
@@ -83,6 +83,7 @@ function JsonPreview({ file, theme, fill }: { file: Extract<FilePreviewData, { k
     const copy = getV280CopyA(getCurrentLanguage()).preview;
     const [mode, setMode] = React.useState<'tree' | 'raw'>(file.valid ? 'tree' : 'raw');
     const [openAll, setOpenAll] = React.useState(0);
+    const clampedRaw = React.useMemo(() => clampPlainTextForDom(file.text), [file.text]);
     const mono: React.CSSProperties = { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5, lineHeight: '19px', color: theme.colors.text };
     const button = (label: string, onClick: () => void) => <button type="button" onClick={onClick} style={{ minHeight: 28, padding: '3px 10px', borderRadius: 8, border: `1px solid ${lmcColors(theme).border}`, background: theme.colors.surface, color: theme.colors.textSecondary, cursor: 'pointer', fontSize: 12.5, fontFamily: 'inherit' }}>{label}</button>;
     return <div style={{ display: 'flex', flexDirection: 'column', height: fill ? '100%' : undefined, minHeight: 0 }}>
@@ -94,7 +95,10 @@ function JsonPreview({ file, theme, fill }: { file: Extract<FilePreviewData, { k
         <div style={{ ...scrollBox(fill), ...mono, flex: fill ? 1 : undefined }}>
             {mode === 'tree' && file.valid
                 ? <JsonNode value={file.value} depth={0} openAll={openAll} theme={theme} />
-                : <Text selectable style={{ ...Typography.mono(), color: theme.colors.text, fontSize: 12.5, lineHeight: 19 }}>{file.text}</Text>}
+                : <>
+                    {clampedRaw.truncated && <div style={{ marginBottom: 8, color: theme.colors.textSecondary }}>{copy.truncated}</div>}
+                    <Text selectable style={{ ...Typography.mono(), color: theme.colors.text, fontSize: 12.5, lineHeight: 19 }}>{clampedRaw.text}</Text>
+                </>}
         </div>
     </div>;
 }

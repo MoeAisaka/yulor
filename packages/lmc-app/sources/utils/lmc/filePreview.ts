@@ -8,8 +8,28 @@ import type { ArchivePreview } from './archivePreview';
 import type { EpubPreview } from './epubPreview';
 import type { XmindPreview } from './xmindPreview';
 
-export { FILE_PREVIEW_LIMITS, formatPreviewLimit, resolveFilePreviewLimit } from './filePreviewLimits';
+import {
+    PLAIN_TEXT_RENDER_MAX_CHARS,
+    PLAIN_TEXT_RENDER_MAX_LINES,
+} from './filePreviewLimits';
+export {
+    CODE_EDITOR_MAX_LINES,
+    FILE_PREVIEW_LIMITS,
+    LARGE_FILE_RICH_FEATURES_MAX_BYTES,
+    PLAIN_TEXT_RENDER_MAX_CHARS,
+    PLAIN_TEXT_RENDER_MAX_LINES,
+    TEXT_PREFIX_PREVIEW_BYTES,
+    formatPreviewLimit,
+    resolveFilePreviewLimit,
+} from './filePreviewLimits';
 export { looksLikeSvg };
+
+export interface TextPreviewTruncation {
+    shownBytes: number;
+    totalBytes: number;
+    shownLines: number;
+    reason: 'file_size' | 'line_count' | 'char_count';
+}
 
 type UrlKind = 'image' | 'pdf' | 'svg' | 'audio' | 'video';
 type DocumentKind = 'xlsx' | 'docx' | 'pptx' | 'xls' | 'doc' | 'ppt' | 'odt' | 'ods' | 'odp' | 'rtf';
@@ -29,10 +49,10 @@ export type Model3dFormat = 'glb' | 'gltf' | 'stl' | 'obj';
  * the workspace panel can show the same preview for text being edited.
  */
 export type FilePreviewData =
-    | { kind: TextKind; text: string }
-    | { kind: 'json'; text: string; value: unknown; valid: boolean; lines: boolean }
+    | { kind: TextKind; text: string; truncation?: TextPreviewTruncation }
+    | { kind: 'json'; text: string; value: unknown; valid: boolean; lines: boolean; truncation?: TextPreviewTruncation }
     | { kind: UrlKind; url: string; mime?: string; blob?: Blob }
-    | { kind: RichTextKind; text: string; bytes?: Uint8Array }
+    | { kind: RichTextKind; text: string; bytes?: Uint8Array; truncation?: TextPreviewTruncation }
     | { kind: 'lottie' | 'font'; data: ArrayBuffer }
     | { kind: 'psd'; data: ArrayBuffer; thumbnailOnly?: boolean; fileSizeBytes?: number }
     | { kind: 'tiff' | 'sqlite' | 'parquet'; data: ArrayBuffer }
@@ -62,6 +82,95 @@ const BINARY_KINDS: ReadonlySet<FilePreviewKind> = new Set<FilePreviewKind>([
 /** Kinds read as bytes (not UTF-8 text): callers must not route them through a text viewer. */
 export function isBinaryPreviewKind(kind: FilePreviewKind | null | undefined): boolean {
     return Boolean(kind && BINARY_KINDS.has(kind));
+}
+
+/**
+ * Text-like formats that can safely render a bounded leading head slice when a
+ * multi-megabyte file exceeds the full-load browser text budget. Excludes HTML
+ * (needs intact markup for sandboxed iframe rendering) and SVG/binary/media.
+ */
+export function isPrefixPreviewableTextKind(kind: FilePreviewKind | null | undefined): boolean {
+    if (!kind || kind === 'html' || isBinaryPreviewKind(kind)) return false;
+    return true;
+}
+
+/**
+ * Clamps any string for safe rendering inside a non-virtualized DOM `<Text>` node,
+ * scanning in O(renderedChars) without allocating a million-element `.split('\n')` array.
+ */
+export function clampPlainTextForDom(
+    text: string,
+    maxChars: number = PLAIN_TEXT_RENDER_MAX_CHARS,
+    maxLines: number = PLAIN_TEXT_RENDER_MAX_LINES,
+): { text: string; truncated: boolean; shownLines: number; reason?: 'char_count' | 'line_count' } {
+    if (!text) return { text: '', truncated: false, shownLines: 1 };
+    const limit = Math.min(text.length, Math.max(1, maxChars));
+    let lines = 1;
+    let cutAt = limit;
+    let truncatedByLines = false;
+    for (let i = 0; i < limit; i += 1) {
+        if (text.charCodeAt(i) === 10) {
+            if (lines >= maxLines) {
+                cutAt = i;
+                truncatedByLines = true;
+                break;
+            }
+            lines += 1;
+        }
+    }
+    const truncatedByChars = !truncatedByLines && text.length > limit;
+    if (!truncatedByLines && !truncatedByChars) {
+        return { text, truncated: false, shownLines: lines };
+    }
+    let slice = text.slice(0, cutAt);
+    if (truncatedByChars) {
+        // Trim partial trailing line when cutting by character budget so lines stay readable.
+        const lastNl = slice.lastIndexOf('\n');
+        if (lastNl > Math.floor(slice.length * 0.5)) {
+            slice = slice.slice(0, lastNl);
+        }
+    }
+    let shownLines = 1;
+    for (let i = slice.indexOf('\n'); i >= 0; i = slice.indexOf('\n', i + 1)) shownLines += 1;
+    return {
+        text: slice,
+        truncated: true,
+        shownLines,
+        reason: truncatedByLines ? 'line_count' : 'char_count',
+    };
+}
+
+/**
+ * Decodes a leading byte prefix of an oversized text file cleanly (dropping any
+ * trailing broken multi-byte UTF-8 rune and partial final line) and clamps to safe
+ * DOM char/line limits so multi-million-line files never hang or OOM the browser.
+ */
+export function buildTruncatedTextPreview(
+    prefixBytes: Uint8Array,
+    totalBytes: number,
+    maxChars: number = PLAIN_TEXT_RENDER_MAX_CHARS,
+    maxLines: number = PLAIN_TEXT_RENDER_MAX_LINES,
+): { text: string; truncation: TextPreviewTruncation } {
+    let decoded = decodeTextBytes(prefixBytes);
+    // Drop trailing replacement characters produced by slicing mid-UTF-8 codepoint.
+    decoded = decoded.replace(/\uFFFD+$/, '');
+    if (totalBytes > prefixBytes.byteLength) {
+        const lastNl = decoded.lastIndexOf('\n');
+        if (lastNl > 0) {
+            decoded = decoded.slice(0, lastNl);
+        }
+    }
+    const clamped = clampPlainTextForDom(decoded, maxChars, maxLines);
+    const shownBytes = Math.min(totalBytes, new TextEncoder().encode(clamped.text).byteLength);
+    return {
+        text: clamped.text,
+        truncation: {
+            shownBytes,
+            totalBytes: Math.max(totalBytes, shownBytes),
+            shownLines: clamped.shownLines,
+            reason: totalBytes > prefixBytes.byteLength ? 'file_size' : (clamped.reason ?? 'file_size'),
+        },
+    };
 }
 
 const DOCUMENT_MIMES: Record<string, DocumentKind> = {

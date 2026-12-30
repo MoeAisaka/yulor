@@ -123,6 +123,7 @@ export const FIGMA_BRIDGE_PRESET_READ_TOOLS: readonly string[] = [
 ];
 
 export const FIGMA_BRIDGE_PRESET_WRITE_TOOLS: readonly string[] = [
+    'create_page',
     'create_component_instance',
     'clone_node',
     'create_frame',

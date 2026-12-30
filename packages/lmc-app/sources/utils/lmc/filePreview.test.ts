@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 // @ts-ignore - jsdom types are not installed in this workspace
 import { JSDOM } from 'jsdom';
 import {
+    buildTruncatedTextPreview,
+    clampPlainTextForDom,
     detectExternalScriptRefs,
     formatPreviewLimit,
     resolveFilePreviewLimit,
@@ -9,6 +11,7 @@ import {
     INTERACTIVE_HTML_CSP,
     interactiveHtmlPreview,
     isBinaryPreviewKind,
+    isPrefixPreviewableTextKind,
     looksLikeSvg,
     parseJsonPreview,
     readFilePreview,
@@ -64,12 +67,13 @@ describe('getFilePreviewKind', () => {
         expect(getFilePreviewKind('report.docx', 'application/zip')).toBe('docx');
         expect(getFilePreviewKind('notes.txt', 'text/xml')).toBe('text');
         expect(resolveFilePreviewLimit('archive')).toBe(48 * 1024 * 1024);
-        expect(resolveFilePreviewLimit('log')).toBe(32 * 1024 * 1024);
+        expect(resolveFilePreviewLimit('log')).toBe(2 * 1024 * 1024);
     });
 
     it('tiers the size limits and lets an explicit limit win', () => {
         const mib = 1024 * 1024;
-        expect(['markdown', 'rtf', 'json', null].map(kind => resolveFilePreviewLimit(kind as never))).toEqual([32, 32, 32, 32].map(n => n * mib));
+        expect(['markdown', 'rtf', 'json', null].map(kind => resolveFilePreviewLimit(kind as never))).toEqual([2, 2, 2, 2].map(n => n * mib));
+        expect(resolveFilePreviewLimit('html')).toBe(16 * mib);
         expect(['docx', 'xls', 'odp'].map(kind => resolveFilePreviewLimit(kind as never))).toEqual([48, 48, 48].map(n => n * mib));
         expect(['pdf', 'image', 'svg', 'audio', 'video'].map(kind => resolveFilePreviewLimit(kind as never))).toEqual([100, 100, 100, 100, 100].map(n => n * mib));
         expect(resolveFilePreviewLimit('pdf', 16 * mib)).toBe(16 * mib);
@@ -295,5 +299,50 @@ describe('detectExternalScriptRefs', () => {
         expect(detectExternalScriptRefs('<script data-src="https://example.com/a.js"></script>')).toBe(false);
         expect(detectExternalScriptRefs('<img src="https://example.com/a.png"><a href="https://example.com">x</a>')).toBe(false);
         expect(detectExternalScriptRefs('')).toBe(false);
+    });
+});
+
+describe('large text preview anti-OOM guards', () => {
+    it('classifies prefix-previewable text kinds accurately', () => {
+        for (const kind of ['text', 'markdown', 'csv', 'json', 'log', 'diff', 'structured', 'subtitle', 'mermaid'] as const) {
+            expect(isPrefixPreviewableTextKind(kind), String(kind)).toBe(true);
+        }
+        for (const kind of ['html', 'pdf', 'image', 'svg', 'docx', 'xlsx', 'archive', 'audio', 'video', null] as const) {
+            expect(isPrefixPreviewableTextKind(kind), String(kind)).toBe(false);
+        }
+    });
+
+    it('clamps multi-million-line text in linear bounded time without splitting the whole file', () => {
+        const big = '12345678\n'.repeat(1_500_000); // ~13.5 MiB, 1.5M lines
+        const t0 = Date.now();
+        const clamped = clampPlainTextForDom(big, 200_000, 2_000);
+        const elapsed = Date.now() - t0;
+        expect(clamped.truncated).toBe(true);
+        expect(clamped.reason).toBe('line_count');
+        expect(clamped.shownLines).toBe(2_000);
+        expect(clamped.text.length).toBeLessThanOrEqual(200_000);
+        expect(elapsed).toBeLessThan(200);
+
+        const singleHugeLine = 'A'.repeat(500_000);
+        const clampedLine = clampPlainTextForDom(singleHugeLine, 200_000, 2_000);
+        expect(clampedLine.truncated).toBe(true);
+        expect(clampedLine.reason).toBe('char_count');
+        expect(clampedLine.text.length).toBe(200_000);
+
+        const small = 'line1\nline2';
+        expect(clampPlainTextForDom(small, 200_000, 2_000)).toEqual({ text: small, truncated: false, shownLines: 2 });
+    });
+
+    it('builds UTF-8-safe truncated prefix previews dropping partial trailing lines', () => {
+        const sample = new TextEncoder().encode('100001\n100002\n中文行测试\n100004\n100005\n');
+        // Slice right in the middle of a multi-byte UTF-8 char on line 3
+        const sliced = sample.subarray(0, 17);
+        const preview = buildTruncatedTextPreview(sliced, 12_900_000);
+        expect(preview.text).toBe('100001\n100002');
+        expect(preview.truncation).toMatchObject({
+            shownBytes: new TextEncoder().encode('100001\n100002').byteLength,
+            totalBytes: 12_900_000,
+            shownLines: 2,
+        });
     });
 });

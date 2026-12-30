@@ -1030,4 +1030,68 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
         expect(escapeJoined).not.toContain('access.key');
         expect(escapeJoined).not.toContain(`${v292}/node_modules`);
     });
+
+    it('ro-binds only allowlisted own member plan/artifact subdirs and rejects sibling, credential, and symlinked plan roots', () => {
+        const hostHome = '/home/host';
+        const lmcHome = '/home/host/.lmc/agent-company';
+        const memberRoot = '/data/shared-users/alice';
+        const ownProfile = `${lmcHome}/shared-profiles/acct-alice`;
+        const siblingProfile = `${lmcHome}/shared-profiles/acct-bob`;
+        const ownAgyBrain = `${ownProfile}/agy-home/.gemini/antigravity-cli/brain`;
+        const ownClaudePlans = `${ownProfile}/claude-home/plans`;
+        const ownCodexPlans = `${ownProfile}/codex-home/plans`;
+        const ownCreds = `${ownProfile}/agy-home/.gemini`;
+        const siblingBrain = `${siblingProfile}/agy-home/.gemini/antigravity-cli/brain`;
+        const fsProbe = createVirtualFs(
+            [
+                hostHome,
+                lmcHome,
+                `${lmcHome}/shared-profiles`,
+                '/data/shared-users',
+                memberRoot,
+                ownProfile,
+                `${ownProfile}/agy-home`,
+                ownCreds,
+                `${ownProfile}/agy-home/.gemini/antigravity-cli`,
+                ownAgyBrain,
+                `${ownProfile}/claude-home`,
+                ownClaudePlans,
+                `${ownProfile}/codex-home`,
+                siblingProfile,
+                `${siblingProfile}/agy-home`,
+                `${siblingProfile}/agy-home/.gemini`,
+                `${siblingProfile}/agy-home/.gemini/antigravity-cli`,
+                siblingBrain,
+            ],
+            {
+                // Symlinked codex-home/plans attempting to escape to credentials dir
+                [ownCodexPlans]: ownCreds,
+            },
+        );
+
+        const args = buildSharedLinuxSandboxArgs('/usr/bin/node', ['-v'], {
+            platform: 'linux',
+            hostHomeDir: hostHome,
+            lmcHomeDir: lmcHome,
+            runtimeReleaseDirs: [],
+            extraReadOnlyMemberPlanRoots: [ownAgyBrain, ownClaudePlans, ownCodexPlans, ownCreds, siblingBrain, '/etc'],
+            env: {
+                LMC_SHARED_WORKSPACE_ROOT: memberRoot,
+                LMC_SHARED_USER_ROOT: memberRoot,
+                LMC_SHARED_ACCOUNT_ID: 'acct-alice',
+            },
+            fsProbe,
+        });
+
+        expect(args).not.toBeNull();
+        const joined = args!.join(' ');
+        expect(joined).toContain(`--ro-bind ${ownAgyBrain} ${ownAgyBrain}`);
+        expect(joined).toContain(`--ro-bind ${ownClaudePlans} ${ownClaudePlans}`);
+        expect(joined).not.toContain(`--bind ${ownAgyBrain} `);
+        expect(joined).not.toContain(`--bind ${ownClaudePlans} `);
+        expect(joined).not.toContain(`--ro-bind ${ownCodexPlans} `);
+        expect(joined).not.toContain(`--ro-bind ${ownCreds} `);
+        expect(joined).not.toContain(`--ro-bind ${siblingBrain} `);
+        expect(joined).not.toContain('--ro-bind /etc /etc');
+    });
 });

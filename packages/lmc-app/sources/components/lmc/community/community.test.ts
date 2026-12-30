@@ -62,7 +62,7 @@ vi.mock('./CommunityMarkdown', () => {
 });
 
 import { CommunityPanel, communityFeedQuery, communitySegments, enabledCommunityBoards } from './CommunityPanel';
-import { CommunityAuthorHero, CommunityCommentThread } from './CommunityIdentity';
+import { CommunityAuthor, CommunityAuthorHero, CommunityCommentThread } from './CommunityIdentity';
 import { pinnedFirst, PlazaComposer } from './PlazaBoard';
 import { communityCopy } from './communityCopy';
 import { clipboardImageFiles } from '../useImagePaste';
@@ -258,6 +258,19 @@ describe('community identity', () => {
         expect(ui.tree.root.findAllByType('HonorBadgePill' as any)).toHaveLength(3);
         await ui.press('community-author-hero');
         expect(state.profile).toHaveBeenCalledWith('a');
+
+        const compactAuthor = await mount(React.createElement(CommunityAuthor, { accountId: 'a', name: 'Ann', department: 'Research', meta: 'now', compact: true, testID: 'author-compact' }));
+        expect(compactAuthor.all('author-compact')[0].props.style).toMatchObject({
+            borderRadius: 999,
+            paddingLeft: 4,
+            paddingRight: 12,
+        });
+        const fullAuthor = await mount(React.createElement(CommunityAuthor, { accountId: 'a', name: 'Ann', department: 'Research', meta: 'now', testID: 'author-full' }));
+        expect(fullAuthor.all('author-full')[0].props.style).toMatchObject({
+            borderRadius: 999,
+            paddingLeft: 4,
+            paddingRight: 12,
+        });
     });
 
     it('numbers floors, quotes one level of reply, and sends the reply target', async () => {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
     account: { isAdmin: false, accountId: 'me' as string | null },
     copy: vi.fn(async () => true),
+    openUrl: vi.fn(async () => undefined),
     confirm: vi.fn(async () => true),
     resources: vi.fn(),
     update: vi.fn(),
@@ -19,7 +20,7 @@ const api = vi.hoisted(() => ({
     refreshStore: vi.fn(async () => undefined),
 }));
 
-vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, TextInput: 'TextInput', View: 'View' }));
+vi.mock('react-native', () => ({ Linking: { openURL: api.openUrl }, Platform: { OS: 'ios' }, TextInput: 'TextInput', View: 'View' }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme: { dark: false, colors: { surface: 'surface', text: 'text', textSecondary: 'secondary', divider: 'divider' } } }) }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: api.copy }));
@@ -80,7 +81,9 @@ describe('McpRelayPolicySection', () => {
         expect(text(one(tree, 'mcp-relay-bridge-status'))).toBe('桥接在线 · 2 个频道');
         expect(has(tree, 'mcp-relay-guide')).toBe(false);
         await press(tree, 'mcp-relay-guide-toggle');
-        expect(text(one(tree, 'mcp-relay-guide'))).toMatch(/manifest\.json[\s\S]*yfb1[\s\S]*wss:\/\/bridge\.example\/ws/);
+        expect(text(one(tree, 'mcp-relay-guide'))).toMatch(/figma\.new[\s\S]*manifest\.json[\s\S]*yfb1[\s\S]*create_page[\s\S]*wss:\/\/bridge\.example\/ws/);
+        await press(tree, 'mcp-relay-open-figma-new');
+        expect(api.openUrl.mock.calls).toEqual([['https://figma.new']]);
         await press(tree, 'mcp-relay-download-plugin');
         expect(api.download.mock.calls).toEqual([['mcp1']]);
         await press(tree, 'mcp-relay-refresh');

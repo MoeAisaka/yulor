@@ -15,6 +15,7 @@ export const BRIDGE_READ_TOOLS = new Set([
 ]);
 
 export const BRIDGE_WRITE_TOOLS = new Set([
+  'create_page',
   'create_component_instance',
   'clone_node',
   'create_frame',
@@ -164,6 +165,20 @@ export const MCP_TOOLS = [
     },
   },
   // ── Write tools (all require explicit `channel`, routed serially to the channel primary plugin) ──
+  {
+    name: 'create_page',
+    description: 'Create a new top-level Page in the connected Figma document. Leave `switchToPage` false on shared files to avoid changing the host active tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Optional name for the new Figma page.' },
+        switchToPage: { type: 'boolean', description: 'Set true to switch the connected Figma client to the newly created page (default false).' },
+        channel: CHANNEL_PROP,
+      },
+      required: ['channel'],
+      additionalProperties: false,
+    },
+  },
   {
     name: 'create_component_instance',
     description: 'Create an instance of an existing local or library component by componentId or componentKey.',

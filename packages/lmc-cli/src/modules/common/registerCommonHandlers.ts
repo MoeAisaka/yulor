@@ -1,11 +1,16 @@
-import { registerResourceHandlers, isWithinCanonicalRoot } from './resourceFiles';
+import {
+    getSharedMemberPlanArtifactReadOnlyRoots,
+    isWithinCanonicalRoot,
+    READ_FILE_SINGLE_SHOT_MAX_BYTES,
+    registerResourceHandlers,
+} from './resourceFiles';
 import { isAbsoluteAnyOsPath, tryReadPersonalPcFile } from './personalPcFileFallback';
 import type { CodexServiceTier } from '@/codex/serviceTier';
 import type { CodexContextLimits } from '@/codex/contextLimits';
 import { logger } from '@/ui/logger';
 import { exec, execFile, ExecOptions } from 'child_process';
 import { promisify } from 'util';
-import { readFile, writeFile, readdir, stat, lstat, realpath } from 'fs/promises';
+import { open, readFile, writeFile, readdir, stat, lstat, realpath } from 'fs/promises';
 import { createHash } from 'crypto';
 import { basename, dirname, join, resolve } from 'path';
 import { getRipgrepRunnerPath, run as runRipgrep } from '@/modules/ripgrep/index';
@@ -236,7 +241,11 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
      * (`__lmcSharedScope === true`) and isolated shared-account sessions are
      * strictly realpath-confined to the session/member workspace root.
      */
-    const checkReadPath = async (targetPath: string, sharedScope?: boolean): Promise<PathValidationResult> => {
+    const checkReadPath = async (
+        targetPath: string,
+        sharedScope?: boolean,
+        extraReadOnlyRoots?: readonly string[],
+    ): Promise<PathValidationResult> => {
         const sharedRoots = [
             process.env.LMC_SHARED_WORKSPACE_ROOT?.trim(),
             process.env.LMC_SHARED_USER_ROOT?.trim(),
@@ -249,7 +258,7 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
         if (workingDirectory === null) {
             return { valid: false, error: '共享访问仅允许读取当前会话工作目录内的文件' };
         }
-        const rawRoots = [workingDirectory, ...sharedRoots];
+        const rawRoots = [workingDirectory, ...sharedRoots, ...(extraReadOnlyRoots ?? [])];
         const canonicalRoots: string[] = [];
         for (const r of rawRoots) {
             try {
@@ -538,6 +547,9 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
             process.env.LMC_SHARED_USER_ROOT?.trim(),
         ].filter((v): v is string => Boolean(v));
         const isSharedIsolated = sharedRoots.length > 0 || Boolean(process.env.LMC_USER_SSH_BIN_DIR?.trim());
+        const planArtifactRoots = isSharedIsolated && allowPersonalPcFallback
+            ? getSharedMemberPlanArtifactReadOnlyRoots()
+            : [];
 
         if (isSharedIsolated && process.platform === 'linux') {
             if (workingDirectory === null) {
@@ -547,24 +559,57 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
                 op: 'readFile',
                 targetPath: data.path,
                 workingDirectory,
-                allowedRoots: [workingDirectory, ...sharedRoots],
+                allowedRoots: [workingDirectory, ...sharedRoots, ...planArtifactRoots],
+                extraReadOnlyMemberPlanRoots: planArtifactRoots,
+                maxBytes: READ_FILE_SINGLE_SHOT_MAX_BYTES,
             });
-            if (!res.success && allowPersonalPcFallback && isAbsoluteAnyOsPath(data.path)) {
+            if (!res.success && !res.error?.includes('文件过大') && allowPersonalPcFallback && isAbsoluteAnyOsPath(data.path)) {
                 return await tryPersonalPcFallback(res.error || 'Access denied');
             }
             return res;
         }
 
         // Validate path is within working directory when shared/isolated
-        const validation = await checkReadPath(data.path, data.__lmcSharedScope);
+        const validation = await checkReadPath(data.path, data.__lmcSharedScope, planArtifactRoots);
         if (!validation.valid) {
             return await tryPersonalPcFallback(validation.error || 'Access denied');
         }
 
         try {
-            const buffer = await readFile(validation.resolvedPath!);
-            const content = buffer.toString('base64');
-            return { success: true, content };
+            const fh = await open(validation.resolvedPath!, 'r');
+            try {
+                const info = await fh.stat();
+                if (!info.isFile()) {
+                    return { success: false, error: '仅支持普通文件' };
+                }
+                if (info.size > READ_FILE_SINGLE_SHOT_MAX_BYTES) {
+                    return {
+                        success: false,
+                        error: `文件过大，请使用分段预览或下载（单次读取上限 ${Math.round(READ_FILE_SINGLE_SHOT_MAX_BYTES / (1024 * 1024))} MB）`,
+                    };
+                }
+                const chunks: Buffer[] = [];
+                let totalRead = 0;
+                const step = 64 * 1024;
+                while (true) {
+                    const toRead = Math.min(step, READ_FILE_SINGLE_SHOT_MAX_BYTES + 1 - totalRead);
+                    const part = Buffer.alloc(toRead);
+                    const { bytesRead } = await fh.read(part, 0, toRead, totalRead);
+                    if (bytesRead === 0) break;
+                    totalRead += bytesRead;
+                    if (totalRead > READ_FILE_SINGLE_SHOT_MAX_BYTES) {
+                        return {
+                            success: false,
+                            error: `文件过大，请使用分段预览或下载（单次读取上限 ${Math.round(READ_FILE_SINGLE_SHOT_MAX_BYTES / (1024 * 1024))} MB）`,
+                        };
+                    }
+                    chunks.push(bytesRead === toRead ? part : part.subarray(0, bytesRead));
+                }
+                const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalRead);
+                return { success: true, content: buffer.toString('base64') };
+            } finally {
+                await fh.close();
+            }
         } catch (error) {
             const code = (error as NodeJS.ErrnoException | undefined)?.code;
             const localErr = error instanceof Error ? error.message : 'Failed to read file';

@@ -626,17 +626,37 @@ export async function registerOAuthClient(opts: {
         const detailPart = safeCode
             ? (safeDesc ? `${safeCode}: ${safeDesc}` : safeCode)
             : safeDesc;
+        let regHost = '';
+        let regPath = '';
+        try {
+            const parsedReg = new URL(opts.registrationEndpoint);
+            regHost = parsedReg.hostname.toLowerCase();
+            regPath = parsedReg.pathname.toLowerCase();
+        } catch {
+            regHost = '';
+            regPath = '';
+        }
+        const looksLikeClientAllowlist = res.status === 403 && !redirectUriRejected && (
+            (regHost === 'api.figma.com' && regPath === '/v1/oauth/mcp/register')
+            || /(?:client\s+(?:allowlist|whitelist)|(?:allowlist|whitelist)(?:ed)?\s+clients?|unapproved\s+client|approved\s+clients?\s+only|client\s+(?:is\s+)?not\s+(?:in\s+)?(?:the\s+)?(?:allowlist|whitelist|approved))/i.test(`${safeCode} ${safeDesc}`)
+        );
+        const allowlistHint = looksLikeClientAllowlist && !detailPart
+            ? '动态客户端注册被目标服务拒绝 (HTTP 403)：该官方 MCP（如 Figma mcp.figma.com）仅向白名单客户端开放动态 OAuth 注册，请改用团队中转服务或填写自有 OAuth Client ID/Secret'
+            : (res.status === 403 && !detailPart
+                ? '动态客户端注册被目标服务拒绝 (HTTP 403)：远端服务拒绝了动态 OAuth 客户端注册（可能受客户端白名单或访问策略限制），请改用团队中转服务或填写自有 OAuth Client ID/Secret'
+                : (detailPart
+                    ? `动态客户端注册失败 (HTTP ${res.status} · ${detailPart})`
+                    : `动态客户端注册失败 (HTTP ${res.status})`));
         throw new AccessError(
             502,
             'oauth_dcr_failed',
-            detailPart
-                ? `动态客户端注册失败 (HTTP ${res.status} · ${detailPart})`
-                : `动态客户端注册失败 (HTTP ${res.status})`,
+            allowlistHint,
             {
                 upstreamStatus: res.status,
                 ...(safeCode ? { upstreamError: safeCode } : {}),
                 ...(safeDesc ? { upstreamDescription: safeDesc } : {}),
                 ...(redirectUriRejected ? { redirectUriRejected: true } : {}),
+                ...(looksLikeClientAllowlist ? { clientAllowlistRejected: true } : {}),
             },
         );
     }

@@ -38,6 +38,8 @@ export async function readSessionFileChunks(sessionId: string, path: string, max
  * oversized file — used for extracting PSD headers and embedded JPEG thumbnails
  * without pulling multi-hundred-megabyte binaries into browser memory.
  */
+const RESOURCE_PREFIX_ONLY_MAX_BYTES = 256 * 1024;
+
 export async function readSessionFilePrefix(
     sessionId: string,
     path: string,
@@ -49,9 +51,12 @@ export async function readSessionFilePrefix(
     let totalSize: number | undefined;
     let offset: number | undefined;
     let revision: string | undefined;
+    const usePrefixOnly = maxPrefixBytes <= RESOURCE_PREFIX_ONLY_MAX_BYTES;
     while (true) {
         const part: ResourceChunk = await readSessionResource<ResourceChunk>(sessionId, {
-            path, action: 'download', ...(offset === undefined ? {} : { offset, revision }),
+            path,
+            action: 'download',
+            ...(offset === undefined ? (usePrefixOnly ? { prefixOnly: true } : {}) : { offset, revision }),
         });
         if (!part.success) throw new Error(part.error || 'Download failed');
         if (typeof part.size === 'number') totalSize = part.size;
@@ -67,7 +72,8 @@ export async function readSessionFilePrefix(
         chunks.push(content);
         total += chunkBytes;
         if (typeof part.nextOffset !== 'number' || isCancelled()) {
-            return { chunks, totalSize, truncated: false };
+            const truncated = typeof totalSize === 'number' && total < totalSize;
+            return { chunks, totalSize, truncated };
         }
         if (part.nextOffset <= (offset ?? 0)) throw new Error('Download did not advance');
         offset = part.nextOffset;

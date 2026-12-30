@@ -5,7 +5,7 @@ const WINDOWS_DRIVE = /^[a-z]:[\\/]/i;
 /** The Agent's refusal for a malformed path, see resolveResourceFile in lmc-cli. */
 const INVALID_PATH = '无效的文件路径';
 
-type DownloadRequest = { path: string; action: 'download'; offset?: number; revision?: string };
+type DownloadRequest = { path: string; action: 'download'; offset?: number; revision?: string; prefixOnly?: boolean };
 
 /** Read-only fallback to the original host when a session's process has exited.
  * Never restart a session, select another machine, or replay an open-host action.

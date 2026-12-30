@@ -41,8 +41,13 @@ import {
     BOT_COMPLETION_GUARD,
     BOT_GROUP_BUSY_TEXT,
     BOT_GROUP_HOST_UNAVAILABLE_TEXT,
+    BOT_GROUP_NEW_BUSY_TEXT,
     BOT_GROUP_NOT_EMPLOYEE_TEXT,
+    BOT_GROUP_QUEUE_FULL_TEXT,
+    BOT_GROUP_QUEUE_SPEAKER_LIMIT_TEXT,
+    BOT_GROUP_QUEUE_TTL_MS,
     BOT_GROUP_UNVERIFIED_TEXT,
+    extractBotQuoteMeta,
     botSpeakerTag,
     selectGroupBotRouting,
     landingSessionKey,
@@ -986,25 +991,32 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
         const first = w.bridge.handleMessage(from('staff001', 'Alice', '第一条'));
         await settle();
         expect(w.posted).toHaveLength(1);
-        // Same group, another speaker: refused while the first turn runs; nothing is stored or attributed.
+        // Same group, another speaker: enqueued in FIFO order while the first turn runs; /new is still refused while busy/queued.
         await w.bridge.handleMessage(from('staff002', 'Bob', '插一句'));
         expect(w.posted).toHaveLength(1);
-        expect(w.replies().pop()).toBe(BOT_GROUP_BUSY_TEXT);
+        expect(w.replies().pop()).toBe('已加入本群排队（前方还有 1 条），轮到你时会自动回复。');
         await w.bridge.handleMessage(from('staff002', 'Bob', '/new'));
-        expect(w.replies().pop()).toBe(BOT_GROUP_BUSY_TEXT);
+        expect(w.replies().pop()).toBe(BOT_GROUP_NEW_BUSY_TEXT);
         expect(w.sessions.get('group:cidGROUP0001')?.sessionId).toBe('sess-1');
         // Another group is independent.
         const other = w.bridge.handleMessage(from('staff002', 'Bob', '另一个群', { conversationId: 'cidGROUP0002' }));
         await settle();
         expect(w.posted.map((entry) => entry.sessionId)).toEqual(['sess-1', 'sess-2']);
         expect(w.bridge.status().activeTurns).toBe(2);
-        for (const entry of w.posted) w.emit(entry.sessionId, turnEnd);
+        // Finishing sess-1 automatically drains Bob's queued turn onto sess-1; finish that and sess-2 too.
+        w.emit('sess-1', turnEnd);
+        await settle();
+        expect(w.posted.map((entry) => entry.sessionId)).toEqual(['sess-1', 'sess-2', 'sess-1']);
+        expect(w.posted[2].record.content.text).toContain('插一句');
+        w.emit('sess-1', turnEnd);
+        w.emit('sess-2', turnEnd);
         await Promise.all([first, other]);
         expect(w.bridge.activeTurns()).toBe(0);
 
         // Free again: the next speaker continues the same shared session.
+        w.advance(5_000);
         await w.turn(from('staff002', 'Bob', '现在可以了'));
-        expect(w.posted.map((entry) => entry.sessionId)).toEqual(['sess-1', 'sess-2', 'sess-1']);
+        expect(w.posted.map((entry) => entry.sessionId)).toEqual(['sess-1', 'sess-2', 'sess-1', 'sess-1']);
         w.advance(2_000);
         await w.turn(from('staff002', 'Bob', '/new'));
         expect(w.sessions.get('group:cidGROUP0001')).toBeNull();
@@ -2881,5 +2893,234 @@ describe('single-chat AI Cards are bound to their sender (v2.10.55 attempt 2)', 
         baseWorld.emit(sid, { role: 'session', content: { id: 'c1', time: 1, role: 'agent', ev: { t: 'text', text: '好的。' } } });
         baseWorld.emit(sid, { role: 'session', content: { id: 'c2', time: 2, role: 'agent', ev: { t: 'turn-end', status: 'completed' } } });
         await dmAudio;
+    });
+});
+
+describe('group FIFO queue & quoted bot context hydration (v2.10.224)', () => {
+    const allowlisted = {
+        botAllowGroup: true,
+        botAllowedGroups: ['cidGROUP0001', 'cidGROUP0002'],
+        botUserCooldownSec: 0,
+        botGroupRateLimitPerMin: 30,
+        botMaxConcurrent: 4,
+    };
+    const from = (staffId: string, nick: string, text: string, extra: Record<string, unknown> = {}) =>
+        group(text, { senderStaffId: staffId, senderNick: nick, ...extra });
+
+    it('drains concurrent group messages strictly in FIFO order and enforces per-speaker and group queue caps', async () => {
+        const w = world({ runtime: allowlisted });
+        for (const id of ['s1', 's2', 's3', 's4', 's5', 's6', 's7']) w.member(id);
+
+        const first = w.bridge.handleMessage(from('s1', 'U1', '问题1'));
+        await settle();
+        expect(w.posted).toHaveLength(1);
+
+        // Enqueue 2 from s2 -> succeeds; 3rd from s2 -> hits per-speaker cap (2)
+        await w.bridge.handleMessage(from('s2', 'U2', '问题2'));
+        expect(w.replies().pop()).toBe('已加入本群排队（前方还有 1 条），轮到你时会自动回复。');
+        await w.bridge.handleMessage(from('s2', 'U2', '问题3'));
+        expect(w.replies().pop()).toBe('已加入本群排队（前方还有 2 条），轮到你时会自动回复。');
+        await w.bridge.handleMessage(from('s2', 'U2', '问题3-超限'));
+        expect(w.replies().pop()).toBe(BOT_GROUP_QUEUE_SPEAKER_LIMIT_TEXT);
+
+        // Fill remaining 3 slots (total 5 queued) with s3, s4, s5
+        await w.bridge.handleMessage(from('s3', 'U3', '问题4'));
+        await w.bridge.handleMessage(from('s4', 'U4', '问题5'));
+        await w.bridge.handleMessage(from('s5', 'U5', '问题6'));
+        expect(w.replies().pop()).toBe('已加入本群排队（前方还有 5 条），轮到你时会自动回复。');
+
+        // 6th queued message hits global per-group queue cap (5)
+        await w.bridge.handleMessage(from('s6', 'U6', '问题7-满队'));
+        expect(w.replies().pop()).toBe(BOT_GROUP_QUEUE_FULL_TEXT);
+
+        // Drain all 6 turns strictly in FIFO order
+        for (let i = 0; i < 6; i += 1) {
+            w.emit('sess-1', turnEnd);
+            await settle();
+        }
+        await first;
+        expect(w.posted.map((entry) => entry.record.content.text)).toEqual([
+            `${BOT_GROUP_PREFIX}[群成员：U1] 问题1`,
+            `${BOT_GROUP_PREFIX}[群成员：U2] 问题2`,
+            `${BOT_GROUP_PREFIX}[群成员：U2] 问题3`,
+            `${BOT_GROUP_PREFIX}[群成员：U3] 问题4`,
+            `${BOT_GROUP_PREFIX}[群成员：U4] 问题5`,
+            `${BOT_GROUP_PREFIX}[群成员：U5] 问题6`,
+        ]);
+    });
+
+    it('expires stale queued turns past TTL, continues to fresh items, and clears queues on stop()', async () => {
+        const w = world({ runtime: allowlisted });
+        w.member('s1');
+        w.member('s2');
+        w.member('s3');
+
+        const first = w.bridge.handleMessage(from('s1', 'U1', '慢问题'));
+        await settle();
+        await w.bridge.handleMessage(from('s2', 'U2', '早排队'));
+        w.advance(BOT_GROUP_QUEUE_TTL_MS + 1_000);
+        await w.bridge.handleMessage(from('s3', 'U3', '新排队'));
+
+        w.emit('sess-1', turnEnd);
+        await settle();
+        // s2 expired and got notice; s3 ran next
+        expect(w.replies().some((r) => r.includes('已过期'))).toBe(true);
+        expect(w.posted).toHaveLength(2);
+        expect(w.posted[1].record.content.text).toContain('新排队');
+
+        // Enqueue another item then stop() -> queued item must not execute
+        await w.bridge.handleMessage(from('s2', 'U2', '停机前排队'));
+        w.bridge.stop();
+        await first;
+        expect(w.posted).toHaveLength(2);
+    });
+
+    it('extracts extended DingTalk quote fields and hydrates empty bot/card quotes strictly within the same group', async () => {
+        expect(extractBotQuote({
+            quoteMessage: { senderNick: 'Alice', content: JSON.stringify({ title: '周报结论', markdown: '本周留存 +3%' }) },
+        })).toBe('[引用消息 · Alice]\n> 周报结论\n> 本周留存 +3%');
+        expect(extractBotQuote({
+            content: { quote: { senderName: 'Bob', msgContent: '{"text":"确认发布 v2.10"}' } },
+        })).toBe('[引用消息 · Bob]\n> 确认发布 v2.10');
+        expect(extractBotQuoteMeta({
+            chatbotUserId: 'bot-1',
+            repliedMsg: { msgType: 'interactiveCard', outTrackId: 'card-42', senderId: 'bot-1' },
+        })).toEqual({ msgId: 'card-42', senderNick: 'Yulor', isRobot: true, hasText: false });
+
+        const w = world({ runtime: { ...allowlisted, botCardTemplateId: 'tpl-ai-card' } });
+        w.member('s1');
+        w.member('s2');
+
+        // Turn 1 in group 1: bot replies with specific answer via AI Card
+        const turn1 = w.bridge.handleMessage(from('s1', 'Alice', '昨天 GMV 是多少'));
+        await settle();
+        w.emit('sess-1', { role: 'session', content: { id: 'a1', time: 1, role: 'agent', ev: { t: 'text', text: '昨日 GMV 为 128 万，环比增长 12%。' } } });
+        w.emit('sess-1', turnEnd);
+        await turn1;
+
+        // Turn 2 in group 1: Bob quotes the bot's AI Card whose payload has no text body -> hydrated!
+        const turn2 = w.bridge.handleMessage(from('s2', 'Bob', '这个口径包含海外站吗', {
+            chatbotUserId: 'bot-1',
+            text: {
+                content: '这个口径包含海外站吗',
+                isReplyMsg: true,
+                repliedMsg: { msgType: 'interactiveCard', senderId: 'bot-1' },
+            },
+        }));
+        await settle();
+        w.emit('sess-1', turnEnd);
+        await turn2;
+        expect(w.posted[1].record.content.text).toContain('[引用消息 · Yulor]\n> 昨日 GMV 为 128 万，环比增长 12%。\n\n这个口径包含海外站吗');
+
+        // Turn 3 in group 2: quoting a robot card MUST NOT leak group 1's exchange!
+        const turn3 = w.bridge.handleMessage(from('s2', 'Bob', '那这里呢', {
+            conversationId: 'cidGROUP0002',
+            chatbotUserId: 'bot-1',
+            text: {
+                content: '那这里呢',
+                isReplyMsg: true,
+                repliedMsg: { msgType: 'interactiveCard', senderId: 'bot-1' },
+            },
+        }));
+        await settle();
+        w.emit('sess-2', turnEnd);
+        await turn3;
+        expect(w.posted[2].record.content.text).not.toContain('128 万');
+
+        // /new in group 1 clears group 1's recent exchange buffer
+        await w.bridge.handleMessage(from('s1', 'Alice', '/new'));
+        const turn4 = w.bridge.handleMessage(from('s2', 'Bob', '再问一次', {
+            chatbotUserId: 'bot-1',
+            text: {
+                content: '再问一次',
+                isReplyMsg: true,
+                repliedMsg: { msgType: 'interactiveCard', senderId: 'bot-1' },
+            },
+        }));
+        await settle();
+        w.emit('sess-3', turnEnd);
+        await turn4;
+        expect(w.posted[3].record.content.text).not.toContain('128 万');
+    });
+
+    it('re-authenticates queued speakers on dequeue and skips accounts disabled while waiting (P1)', async () => {
+        const w = world({ runtime: allowlisted });
+        w.member('s1');
+        const bob = w.member('s2');
+        w.member('s3');
+
+        const first = w.bridge.handleMessage(from('s1', 'Alice', '先问一条'));
+        await settle();
+        await w.bridge.handleMessage(from('s2', 'Bob', '我排第二个'));
+        await w.bridge.handleMessage(from('s3', 'Carol', '我排第三个'));
+
+        // Disable Bob while his message is waiting in the queue
+        bob.enabled = false;
+
+        w.emit('sess-1', turnEnd);
+        await settle();
+        // Bob is rejected on dequeue; Carol runs immediately as the 2nd posted turn
+        expect(w.posted).toHaveLength(2);
+        expect(w.posted[1].record.content.text).toContain('我排第三个');
+        expect(w.replies().some((r) => r.includes('不可用'))).toBe(true);
+        w.emit('sess-1', turnEnd);
+        await first;
+    });
+
+    it('treats [卡片消息] as non-substantive, never falls back on unmatched explicit msgId, and skips recording failed deliveries (P2-5/P2-6)', async () => {
+        expect(extractBotQuoteMeta({
+            chatbotUserId: 'bot-1',
+            repliedMsg: { senderId: 'bot-1', content: { text: '[卡片消息]' } },
+        })).toEqual({ msgId: null, senderNick: 'Yulor', isRobot: true, hasText: false });
+
+        const w = world({ runtime: { ...allowlisted, botCardTemplateId: 'tpl-ai-card' } });
+        w.member('s1');
+        w.member('s2');
+
+        const turn1 = w.bridge.handleMessage(from('s1', 'Alice', '查一下昨天数据'));
+        await settle();
+        w.emit('sess-1', { role: 'session', content: { id: 'a1', time: 1, role: 'agent', ev: { t: 'text', text: '昨日转化率 9.5%。' } } });
+        w.emit('sess-1', turnEnd);
+        await turn1;
+
+        // Explicit non-matching outTrackId MUST NOT hydrate the unrelated latest reply
+        const turn2 = w.bridge.handleMessage(from('s2', 'Bob', '这是哪一版', {
+            chatbotUserId: 'bot-1',
+            text: {
+                content: '这是哪一版',
+                isReplyMsg: true,
+                repliedMsg: { msgType: 'interactiveCard', outTrackId: 'card-does-not-exist', senderId: 'bot-1' },
+            },
+        }));
+        await settle();
+        w.emit('sess-1', turnEnd);
+        await turn2;
+        expect(w.posted[1].record.content.text).not.toContain('9.5%');
+
+        // Turn 3 fails to deliver reply (webhook + card rejected) -> must NOT overwrite recent exchange history
+        const failWorld = world({
+            runtime: allowlisted,
+            dingtalk: { createStatus: 500, webhookStatus: 500 },
+        });
+        failWorld.member('s1');
+        failWorld.member('s2');
+        const failTurn = failWorld.bridge.handleMessage(from('s1', 'Alice', '发不出去的问题'));
+        await settle();
+        failWorld.emit('sess-1', { role: 'session', content: { id: 'f1', time: 1, role: 'agent', ev: { t: 'text', text: '未送达的机密草稿' } } });
+        failWorld.emit('sess-1', turnEnd);
+        await failTurn;
+
+        const followTurn = failWorld.bridge.handleMessage(from('s2', 'Bob', '引用未送达', {
+            chatbotUserId: 'bot-1',
+            text: {
+                content: '引用未送达',
+                isReplyMsg: true,
+                repliedMsg: { msgType: 'interactiveCard', senderId: 'bot-1' },
+            },
+        }));
+        await settle();
+        failWorld.emit('sess-1', turnEnd);
+        await followTurn;
+        expect(failWorld.posted[1].record.content.text).not.toContain('未送达的机密草稿');
     });
 });

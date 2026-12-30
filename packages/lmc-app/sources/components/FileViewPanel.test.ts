@@ -18,6 +18,9 @@ const state = vi.hoisted(() => ({
     git: null as any,
     commands: [] as string[],
     patch: '',
+    writes: [] as Array<{ path: string; content: string; expectedHash?: string | null }>,
+    writeResponse: null as null | { success: boolean; error?: string; hash?: string },
+    alerts: [] as Array<[string, string]>,
 }));
 
 vi.mock('react-native', () => ({
@@ -48,10 +51,13 @@ vi.mock('@/sync/ops', () => ({
         }
         return state.response ?? { success: true, content: btoa(state.content) };
     },
-    sessionWriteFile: async () => ({ success: true }),
+    sessionWriteFile: async (_id: string, filePath: string, content: string, expectedHash?: string | null) => {
+        state.writes.push({ path: filePath, content, expectedHash });
+        return state.writeResponse ?? { success: true };
+    },
     sessionBash: async (_id: string, request: { command: string }) => { state.commands.push(request.command); return { success: true, stdout: state.patch }; },
 }));
-vi.mock('@/modal', () => ({ Modal: { alert: () => {} } }));
+vi.mock('@/modal', () => ({ Modal: { alert: (title: string, message: string) => { state.alerts.push([title, message]); } } }));
 vi.mock('@/text', () => ({ t: (key: string, args?: any) => (args?.limit ? `${key}:${args.limit}` : args?.name ? `${key}:${args.name}` : key), getCurrentLanguage: () => 'en' }));
 vi.mock('@/components/layout', () => ({ layout: { maxWidth: 800 } }));
 vi.mock('@/sync/storage', () => ({
@@ -79,11 +85,21 @@ vi.mock('@/components/RichFilePreview', () => ({
         return React.createElement('div', { 'data-testid': 'rich' }, htmlActions ?? null);
     },
 }));
-vi.mock('@/utils/lmc/filePreview', () => ({
-    getFilePreviewKind: () => state.kind,
-    isBinaryPreviewKind: () => state.kind === 'docx',
-    readFilePreview: async (blob: Blob) => { state.previewed = blob; return { kind: 'docx', blocks: [], truncated: false }; },
-    revokeFilePreviewUrls: () => {},
+vi.mock('@/utils/lmc/filePreview', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/lmc/filePreview')>();
+    return {
+        ...actual,
+        getFilePreviewKind: () => state.kind,
+        isBinaryPreviewKind: () => state.kind === 'docx',
+        readFilePreview: async (blob: Blob) => { state.previewed = blob; return { kind: 'docx', blocks: [], truncated: false }; },
+        revokeFilePreviewUrls: () => {},
+    };
+});
+vi.mock('@/components/preview/CodeTextPreview', () => ({
+    CodeTextPreview: ({ text, truncation }: any) => React.createElement('pre', {
+        'data-testid': 'truncated-preview',
+        'data-truncated': String(Boolean(truncation)),
+    }, text),
 }));
 vi.mock('@/utils/readSessionResource', () => ({ readSessionResource: async (_id: string, request: any) => state.resource!(request) }));
 vi.mock('@/sync/apiFileAssets', () => ({ FILE_PREVIEW_LIMIT: 32 * 1024 * 1024 }));
@@ -143,6 +159,9 @@ describe('FileViewPanel', () => {
         state.root = '/repo';
         state.commands = [];
         state.patch = '';
+        state.writes = [];
+        state.writeResponse = null;
+        state.alerts = [];
     });
     afterEach(() => act(() => root.unmount()));
 
@@ -375,5 +394,103 @@ describe('FileViewPanel', () => {
             HTMLAnchorElement.prototype.click = origClick;
             Object.assign(URL, { createObjectURL: originals.create, revokeObjectURL: originals.revoke });
         }
+    });
+
+    it('blocks editing and saving when multibyte UTF-8 edits exceed 512 KiB', async () => {
+        const header = await mountWithHeader('notes.txt');
+        expect(header().canWrite).toBe(true);
+        // 180,000 CJK chars = 180,000 UTF-16 code units (< 512K chars) but 540,000 UTF-8 bytes (> 512 KiB).
+        act(() => state.change!('中'.repeat(180_000)));
+        expect(header().canWrite).toBe(false);
+        await act(async () => {
+            await header().onSave();
+        });
+        expect(state.writes).toEqual([]);
+    });
+
+    it('reloads clean files into bounded prefix preview when growing past 2 MiB, while preserving unsaved local drafts', async () => {
+        let oversized = false;
+        state.resource = (req) => {
+            if (!oversized) {
+                return { success: true, content: btoa('small-v1'), nextOffset: null, size: 8, revision: 'r1' };
+            }
+            if (req.prefixOnly) {
+                return { success: true, content: btoa('HEAD-PREFIX-LINE'), nextOffset: null, size: 3 * 1024 * 1024, revision: 'r2' };
+            }
+            return { success: true, content: btoa('HEAD-CHUNK'), nextOffset: 10, size: 3 * 1024 * 1024, revision: 'r2' };
+        };
+
+        // 1. Clean file: 5s poll detects >2 MiB growth and automatically switches to bounded prefix preview.
+        vi.useFakeTimers();
+        try {
+            act(() => root.render(React.createElement(FileViewPanel, { key: 'clean.log', sessionId: 's1', filePath: 'clean.log' })));
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(50);
+                await vi.dynamicImportSettled();
+                await vi.advanceTimersByTimeAsync(50);
+            });
+            expect(byTestId('editor')!.textContent).toBe('small-v1');
+
+            oversized = true;
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(5050);
+                await vi.dynamicImportSettled();
+                await vi.advanceTimersByTimeAsync(50);
+            });
+            expect(byTestId('truncated-preview')).not.toBeNull();
+            expect(byTestId('truncated-preview')!.textContent).toContain('HEAD-PREFIX-LINE');
+
+            // 2. Dirty file: 5s poll detects >2 MiB growth but preserves unsaved local draft until user explicitly reloads.
+            oversized = false;
+            act(() => root.render(React.createElement(FileViewPanel, { key: 'dirty.log', sessionId: 's1', filePath: 'dirty.log' })));
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(50);
+                await vi.dynamicImportSettled();
+                await vi.advanceTimersByTimeAsync(50);
+            });
+            act(() => state.change!('my-unsaved-draft'));
+            expect(byTestId('editor')!.textContent).toBe('my-unsaved-draft');
+
+            oversized = true;
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(5050);
+                await vi.dynamicImportSettled();
+                await vi.advanceTimersByTimeAsync(50);
+            });
+            expect(byTestId('editor')!.textContent).toBe('my-unsaved-draft');
+            expect(byTestId('external-change-banner')).not.toBeNull();
+            expect(byTestId('truncated-preview')).toBeNull();
+
+            // Explicit user reload discards local draft and switches to bounded prefix preview.
+            await act(async () => {
+                byTestId('external-change-reload')!.click();
+                await vi.advanceTimersByTimeAsync(50);
+                await vi.dynamicImportSettled();
+                await vi.advanceTimersByTimeAsync(50);
+            });
+            expect(byTestId('truncated-preview')).not.toBeNull();
+            expect(byTestId('truncated-preview')!.textContent).toContain('HEAD-PREFIX-LINE');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('preserves unsaved local draft and alerts on save conflict when disk file exceeds 2 MiB', async () => {
+        let oversized = false;
+        state.resource = () => (oversized
+            ? { success: true, content: btoa('HUGE'), nextOffset: 4, size: 3 * 1024 * 1024, revision: 'r2' }
+            : { success: true, content: btoa('initial'), nextOffset: null, size: 7, revision: 'r1' });
+        const header = await mountWithHeader('conflict.log');
+        act(() => state.change!('important-local-edit'));
+        oversized = true;
+        state.writeResponse = { success: false, error: 'File hash mismatch' };
+
+        await act(async () => {
+            await header().onSave();
+        });
+        expect(state.writes).toHaveLength(1);
+        expect(byTestId('editor')!.textContent).toBe('important-local-edit');
+        expect(byTestId('external-change-banner')).not.toBeNull();
+        expect(state.alerts).toHaveLength(1);
     });
 });

@@ -270,4 +270,62 @@ describe('registerCommonHandlers security & host PATH isolation', () => {
         try { readFileSync(markerFile, 'utf8'); ran = true; } catch {}
         expect(ran).toBe(false);
     });
+
+    it('lets shared-member owner read own plan/artifact files via readFile while blocking writes, credentials, siblings, non-owners, and >8MiB single-shot reads', async () => {
+        const memberDir = makeTempDir('yulor-plan-member-');
+        const lmcHome = makeTempDir('yulor-plan-lmchome-');
+        const ownBrain = join(lmcHome, 'shared-profiles', 'acct-zrd', 'agy-home', '.gemini', 'antigravity-cli', 'brain', 'conv-plan');
+        const siblingBrain = join(lmcHome, 'shared-profiles', 'acct-other', 'agy-home', '.gemini', 'antigravity-cli', 'brain', 'conv-x');
+        mkdirSync(ownBrain, { recursive: true });
+        mkdirSync(siblingBrain, { recursive: true });
+
+        const planFile = join(ownBrain, 'implementation_plan.md');
+        const oauthFile = join(lmcHome, 'shared-profiles', 'acct-zrd', 'agy-home', '.gemini', 'oauth_creds.json');
+        const siblingPlan = join(siblingBrain, 'implementation_plan.md');
+        const escapeSym = join(ownBrain, 'escape.md');
+        const hugeFile = join(memberDir, 'huge-ids.txt');
+        writeFileSync(planFile, '# Implementation Plan\nStep 1: OK\n');
+        writeFileSync(oauthFile, '{"access_token":"secret"}');
+        writeFileSync(siblingPlan, '# Sibling Plan\n');
+        symlinkSync(oauthFile, escapeSym);
+        // 9 MiB file exceeds READ_FILE_SINGLE_SHOT_MAX_BYTES (8 MiB)
+        writeFileSync(hugeFile, Buffer.alloc(9 * 1024 * 1024, 65));
+
+        process.env.LMC_HOME_DIR = lmcHome;
+        process.env.LMC_SHARED_ACCOUNT_ID = 'acct-zrd';
+        process.env.LMC_SHARED_USER_ROOT = memberDir;
+        process.env.LMC_SHARED_WORKSPACE_ROOT = memberDir;
+        process.env.LMC_SHARED_LINUX_SANDBOX = 'off';
+
+        const handlers = createHarness(memberDir);
+
+        // Positive: owner reads own plan file via readFile
+        const okRead = await handlers.get('readFile')!({ path: planFile, __lmcSharedScope: true, __lmcCallerIsOwner: true });
+        expect(okRead.success).toBe(true);
+        expect(Buffer.from(okRead.content, 'base64').toString('utf8')).toContain('Implementation Plan');
+
+        // Negative: writing to plan file is strictly denied
+        const writePlan = await handlers.get('writeFile')!({
+            path: planFile,
+            content: Buffer.from('overwrite').toString('base64'),
+            __lmcSharedScope: true,
+            __lmcCallerIsOwner: true,
+        });
+        expect(writePlan.success).toBe(false);
+
+        // Negative: non-owner collaborator cannot read owner's plan file
+        const collabRead = await handlers.get('readFile')!({ path: planFile, __lmcSharedScope: true, __lmcCallerIsOwner: false });
+        expect(collabRead.success).toBe(false);
+
+        // Negative: credentials, sibling profile, and symlink escapes are denied
+        for (const badPath of [oauthFile, siblingPlan, escapeSym]) {
+            const badRes = await handlers.get('readFile')!({ path: badPath, __lmcSharedScope: true, __lmcCallerIsOwner: true });
+            expect(badRes.success, badPath).toBe(false);
+        }
+
+        // Negative: >8 MiB single-shot readFile fails cleanly with size notice (prevents OOM)
+        const hugeRes = await handlers.get('readFile')!({ path: hugeFile, __lmcSharedScope: true, __lmcCallerIsOwner: true });
+        expect(hugeRes.success).toBe(false);
+        expect(String(hugeRes.error ?? '')).toContain('文件过大');
+    });
 });

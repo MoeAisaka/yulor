@@ -2,29 +2,45 @@ import type { FilePreviewKind } from './filePreview';
 
 const MIB = 1024 * 1024;
 
-/** Default text tier. Kept as one number for callers that predate the tiers. */
+/** Default legacy single limit (kept for callers that pass an explicit legacy constant). */
 export const DEFAULT_FILE_PREVIEW_LIMIT = 32 * MIB;
 
 /** Prefix bytes read for oversized PSD files to extract embedded thumbnails without loading full binaries. */
 export const PSD_PREFIX_THUMBNAIL_BYTES = 2 * MIB;
 
+/** Safe leading prefix read for oversized text/code/log/csv/json files so previews stay instant without OOM. */
+export const TEXT_PREFIX_PREVIEW_BYTES = 256 * 1024;
+
+/** Hard DOM safety caps whenever text falls back to a non-virtualized plain `<Text>` node. */
+export const PLAIN_TEXT_RENDER_MAX_CHARS = 200_000;
+export const PLAIN_TEXT_RENDER_MAX_LINES = 2_000;
+
+/** Maximum line count handed to CodeMirror before falling back to bounded head preview. */
+export const CODE_EDITOR_MAX_LINES = 30_000;
+
+/** Above this size, skip 5-second background polling, regex symbol outlines, and full Markdown AST rendering. */
+export const LARGE_FILE_RICH_FEATURES_MAX_BYTES = 512 * 1024;
+
 /**
- * How much of a file the browser is asked to hold for a preview. Text is laid
- * out whole, documents are unpacked under their own caps, media is handed to a
- * native decoder that streams from a Blob, and WASM/JS-heap decoders (`wasmHeavy`)
- * hold tighter desktop/mobile caps so Safari/iOS PWA tabs never get OOM-killed.
+ * How much of a file the browser is asked to hold for a full preview. Text is
+ * bounded at 2 MiB (larger text files automatically switch to a 256 KiB head
+ * preview so multi-million-line logs/ID dumps never freeze or OOM the tab),
+ * self-contained HTML reports get 16 MiB, documents 48 MiB, streaming media
+ * 100 MiB, and WASM/JS-heap decoders (`wasmHeavy`) tighter desktop/mobile caps.
  */
 export const FILE_PREVIEW_LIMITS = {
-    text: DEFAULT_FILE_PREVIEW_LIMIT,
+    text: 2 * MIB,
+    html: 16 * MIB,
     document: 48 * MIB,
     media: 100 * MIB,
     wasmHeavyDesktop: 32 * MIB,
     wasmHeavyMobile: 16 * MIB,
 } as const;
 
-type PreviewTier = 'text' | 'document' | 'media' | 'wasmHeavy';
+type PreviewTier = 'text' | 'html' | 'document' | 'media' | 'wasmHeavy';
 
 const TIERS: Partial<Record<FilePreviewKind, PreviewTier>> = {
+    html: 'html',
     docx: 'document', xlsx: 'document', pptx: 'document', xls: 'document',
     doc: 'document', ppt: 'document',
     odt: 'document', ods: 'document', odp: 'document',

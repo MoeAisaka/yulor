@@ -531,4 +531,67 @@ describe('yulor-figma-bridge concurrency & auth', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('exposes create_page in tools/list, executes it on writable channels, and invalidates get_document_info cache', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yulor-fb-page-'));
+    const srv = createBridgeServer({
+      secret: SECRET,
+      port: 0,
+      host: '127.0.0.1',
+      stateFile: path.join(tmpDir, 'revocations.json'),
+    });
+    const addr = await srv.listen();
+    const base = `http://127.0.0.1:${addr.port}`;
+    const ws = `ws://127.0.0.1:${addr.port}/ws`;
+    const tok = signBridgePluginToken(SECRET, { channel: 'u-page-demo', kind: 'personal', ownerAccountId: 'acct-alice' });
+    let docCalls = 0;
+    const pages = [{ id: '0:1', name: 'Page 1' }];
+    const plugin = await connectMockPlugin(ws, tok, 'Page Demo', async (cmd, params) => {
+      if (cmd === 'get_document_info') {
+        docCalls += 1;
+        return { name: 'Page Demo', pages: [...pages] };
+      }
+      if (cmd === 'create_page') {
+        const next = { id: `0:${pages.length + 1}`, name: params.name, switched: Boolean(params.switchToPage) };
+        pages.push({ id: next.id, name: next.name });
+        return next;
+      }
+      return { ok: true };
+    });
+    try {
+      const listRes = await mcpPost(base, { jsonrpc: '2.0', id: 800, method: 'tools/list' });
+      assert.equal(listRes.status, 200);
+      assert.ok(listRes.json.result.tools.some((tool) => tool.name === 'create_page'));
+
+      const doc1 = await mcpPost(base, {
+        jsonrpc: '2.0',
+        id: 801,
+        method: 'tools/call',
+        params: { name: 'get_document_info', arguments: { channel: 'u-page-demo' } },
+      });
+      assert.equal(JSON.parse(doc1.json.result.content[0].text).pages.length, 1);
+
+      const created = await mcpPost(base, {
+        jsonrpc: '2.0',
+        id: 802,
+        method: 'tools/call',
+        params: { name: 'create_page', arguments: { channel: 'u-page-demo', name: 'Mobile Spec', switchToPage: true } },
+      });
+      assert.equal(created.json.result.isError, false);
+      assert.deepEqual(JSON.parse(created.json.result.content[0].text), { id: '0:2', name: 'Mobile Spec', switched: true });
+
+      const doc2 = await mcpPost(base, {
+        jsonrpc: '2.0',
+        id: 803,
+        method: 'tools/call',
+        params: { name: 'get_document_info', arguments: { channel: 'u-page-demo' } },
+      });
+      assert.equal(docCalls, 2);
+      assert.equal(JSON.parse(doc2.json.result.content[0].text).pages.length, 2);
+    } finally {
+      plugin.ws.close();
+      await srv.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

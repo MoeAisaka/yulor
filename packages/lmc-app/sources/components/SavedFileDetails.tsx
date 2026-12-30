@@ -9,24 +9,42 @@ import { FileIcon } from '@/components/FileIcon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RichFilePreview } from '@/components/RichFilePreview';
 import { CodeTextPreview } from '@/components/preview/CodeTextPreview';
-import { formatPreviewLimit, resolveFilePreviewLimit } from '@/utils/lmc/filePreviewLimits';
-import { getFilePreviewKind, readFilePreview, revokeFilePreviewUrls, type FilePreviewData } from '@/utils/lmc/filePreview';
+import {
+    LARGE_FILE_RICH_FEATURES_MAX_BYTES,
+    TEXT_PREFIX_PREVIEW_BYTES,
+    formatPreviewLimit,
+    resolveFilePreviewLimit,
+} from '@/utils/lmc/filePreviewLimits';
+import {
+    buildTruncatedTextPreview,
+    getFilePreviewKind,
+    isPrefixPreviewableTextKind,
+    readFilePreview,
+    revokeFilePreviewUrls,
+    type FilePreviewData,
+} from '@/utils/lmc/filePreview';
 import { SettingsMenuHost, SettingsSelect } from '@/components/lmc/SettingsSelect';
 import { SegmentedTabs } from '@/components/lmc/SegmentedTabs';
 import { useAllSessions } from '@/sync/storage';
 import { sessionCapabilities } from '@/sync/sessionCapabilities';
-import { getFileAsset, downloadFileAsset, fileAssetBlob, deliverFileAsset, getFileDeliveries, decryptFileReceipt, createFileShare, getFileShares, revokeFileShare, FILE_PREVIEW_LIMIT, type OpenFileAsset } from '@/sync/apiFileAssets';
+import { getFileAsset, downloadFileAsset, fileAssetBlob, fileAssetPrefixBytes, deliverFileAsset, getFileDeliveries, decryptFileReceipt, createFileShare, getFileShares, revokeFileShare, FILE_PREVIEW_LIMIT, type OpenFileAsset } from '@/sync/apiFileAssets';
 import type { FileDelivery, FileShare } from 'lmc-wire';
 import { accountMe } from '@/sync/apiAccounts';
 import { openDownloadToMachineDialog } from '@/components/lmc/DownloadToMachineDialog';
 import { openResourceSharing } from '@/components/lmc/lazyDialogs';
 import { isChineseLanguage, t, getDateLocale } from '@/text';
 
-async function readPreview(file: OpenFileAsset, signal: AbortSignal) {
-    const { name, mimeType } = file.manifest;
+async function readPreview(file: OpenFileAsset, signal: AbortSignal): Promise<FilePreviewData> {
+    const { name, mimeType, size } = file.manifest;
     const kind = getFilePreviewKind(name, mimeType);
     if (!kind) throw new Error(t('lmc.savedFiles.previewUnsupported'));
-    const blob = await fileAssetBlob(file, resolveFilePreviewLimit(kind, FILE_PREVIEW_LIMIT), undefined, signal);
+    const limit = resolveFilePreviewLimit(kind, FILE_PREVIEW_LIMIT);
+    if (size > limit && isPrefixPreviewableTextKind(kind)) {
+        const prefix = await fileAssetPrefixBytes(file, TEXT_PREFIX_PREVIEW_BYTES, signal);
+        const { text, truncation } = buildTruncatedTextPreview(prefix.bytes, prefix.totalBytes);
+        return { kind: 'text', text, truncation };
+    }
+    const blob = await fileAssetBlob(file, limit, undefined, signal);
     return readFilePreview(blob, kind, name, mimeType);
 }
 
@@ -101,7 +119,8 @@ export function SavedFileDetails({ id }: { id: string }) {
     const previewType = file && getFilePreviewKind(file.manifest.name, file.manifest.mimeType);
     const previewLimit = resolveFilePreviewLimit(previewType, FILE_PREVIEW_LIMIT);
     const previewLimitText = { limit: formatPreviewLimit(previewLimit) };
-    const tooLarge = Boolean(file && file.manifest.size > previewLimit);
+    const canPrefixPreview = Boolean(previewType && isPrefixPreviewableTextKind(previewType));
+    const tooLarge = Boolean(file && file.manifest.size > previewLimit && !canPrefixPreview);
     React.useEffect(() => {
         if (!file || !previewType || Platform.OS !== 'web' || tooLarge) return;
         const abort = new AbortController();
@@ -151,10 +170,10 @@ export function SavedFileDetails({ id }: { id: string }) {
                             .filter(([value]) => !file.shared || value === 'preview').map(([value, label]) => ({ value, label }))} />
                 </View>
                 {tab === 'preview' && <View nativeID={`${tabsId}-panel-preview`} role={Platform.OS === 'web' ? 'tabpanel' : undefined} aria-labelledby={`${tabsId}-tab-preview`} style={{ gap: 16, minHeight: 180 }}>
-                    {preview && Platform.OS === 'web' && (preview.kind === 'markdown'
+                    {preview && Platform.OS === 'web' && (preview.kind === 'markdown' && !preview.truncation && preview.text.length <= LARGE_FILE_RICH_FEATURES_MAX_BYTES
                         ? <MarkdownView markdown={preview.text} presentation="prose" inferOptions={false} />
-                        : preview.kind === 'text'
-                            ? <CodeTextPreview key={file.manifest.id} text={preview.text} name={file.manifest.name} />
+                        : preview.kind === 'text' || preview.kind === 'markdown'
+                            ? <CodeTextPreview key={file.manifest.id} text={preview.text} name={file.manifest.name} truncation={preview.truncation ?? null} />
                             : <RichFilePreview key={file.manifest.id} file={preview} name={file.manifest.name} />)}
                     {previewType && Platform.OS === 'web' && !tooLarge && !preview && !busy && button(t('lmc.savedFiles.loadPreview'), () => void run(loadingPreviewLabel, async () => {
                         if (Platform.OS !== 'web') throw new Error(t('lmc.savedFiles.previewWebOnlyError'));

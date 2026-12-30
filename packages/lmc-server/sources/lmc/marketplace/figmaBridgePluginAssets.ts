@@ -256,6 +256,20 @@ async function executeCommand(command, params = {}) {
       if (params.name) cloned.name = String(params.name);
       return serializeNode(cloned, 1);
     }
+    case 'create_page': {
+      const page = figma.createPage();
+      page.name = params.name ? String(params.name) : \`Page \${figma.root.children.length}\`;
+      if (params.switchToPage === true) {
+        await figma.setCurrentPageAsync(page);
+      }
+      sendDocMeta();
+      return {
+        id: page.id,
+        name: page.name,
+        type: page.type,
+        isCurrent: figma.currentPage.id === page.id,
+      };
+    }
     case 'create_frame': {
       const frame = figma.createFrame();
       frame.name = params.name ? String(params.name) : 'Frame';
@@ -391,6 +405,7 @@ async function executeCommand(command, params = {}) {
 }
 
 const WRITE_COMMANDS = new Set([
+  'create_page',
   'create_component_instance',
   'clone_node',
   'create_frame',

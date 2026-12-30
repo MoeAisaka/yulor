@@ -29,10 +29,27 @@ import { deliverResourceFile } from '@/utils/deliverResourceFile';
 import { showToast } from '@/components/lmc/Toast';
 import { RichFilePreview, type StandaloneHtmlControls } from '@/components/RichFilePreview';
 import { FileDiffPane, useFileGitChange } from '@/components/FileDiffPane';
-import { getFilePreviewKind, isBinaryPreviewKind, parseJsonPreview, readFilePreview, revokeFilePreviewUrls, type FilePreviewData } from '@/utils/lmc/filePreview';
+import {
+    buildTruncatedTextPreview,
+    getFilePreviewKind,
+    isBinaryPreviewKind,
+    isPrefixPreviewableTextKind,
+    parseJsonPreview,
+    readFilePreview,
+    revokeFilePreviewUrls,
+    type FilePreviewData,
+    type TextPreviewTruncation,
+} from '@/utils/lmc/filePreview';
 import { FILE_PREVIEW_LIMIT } from '@/sync/apiFileAssets';
 import { getFileLanguage } from '@/utils/lmc/codeLanguage';
-import { formatPreviewLimit, PSD_PREFIX_THUMBNAIL_BYTES, resolveFilePreviewLimit } from '@/utils/lmc/filePreviewLimits';
+import {
+    formatPreviewLimit,
+    LARGE_FILE_RICH_FEATURES_MAX_BYTES,
+    PSD_PREFIX_THUMBNAIL_BYTES,
+    resolveFilePreviewLimit,
+    TEXT_PREFIX_PREVIEW_BYTES,
+} from '@/utils/lmc/filePreviewLimits';
+import { CodeTextPreview } from '@/components/preview/CodeTextPreview';
 import { decodeTextBytes } from '@/utils/lmc/textBytes';
 import { isRichTextKind, type RichTextKind } from '@/utils/lmc/richTextKinds';
 import { formatSessionFileError, isMissingFileError } from '@/utils/lmc/sessionFileErrors';
@@ -124,10 +141,14 @@ type FileState =
     | { kind: 'binary'; message?: string }
     | { kind: 'media'; preview: FilePreviewData }
     /** `bytes` is the file as read, for formats whose parts declare their own encodings. */
-    | { kind: 'loaded'; content: string; originalHash: string | null; bytes?: Uint8Array };
+    | { kind: 'loaded'; content: string; byteLength: number; originalHash: string | null; bytes?: Uint8Array; truncation?: TextPreviewTruncation };
 
 function decodeUtf8Bytes(bytes: Uint8Array): string {
     return new TextDecoder().decode(bytes);
+}
+
+function utf8ByteLength(str: string): number {
+    return new TextEncoder().encode(str).byteLength;
 }
 
 function encodeStringToBase64(str: string): string {
@@ -146,24 +167,33 @@ const HOST_LIMIT_ERROR = /文件过大|too large/i;
 const hostReadLimit = (message: string) => Number(/(\d+)\s*MB/i.exec(message)?.[1] ?? 32) * 1024 * 1024;
 
 /**
- * One `readFile` reply carries the file in a single message, which is quickest
- * and works with every Agent. When that fails for any reason but a missing
- * file, the reply was likely too big to carry, so read it in chunks.
+ * Reads a session file bounded strictly to `maxBytes`. Prefers chunked
+ * `resource-file` reads so oversized files are rejected on the first chunk
+ * (via exact server-reported `size`) without transferring megabytes over RPC,
+ * falling back to single-shot `readFile` only when chunked reads are unavailable.
  */
 async function readWholeFile(sessionId: string, filePath: string, maxBytes: number, isCancelled?: () => boolean): Promise<string[]> {
-    const response = await sessionReadFile(sessionId, filePath);
-    if (response.success && response.content !== undefined) return [response.content];
-    const error = new Error(response.error || t('files.failedToRead'));
-    if (isMissingFileError(response.error)) throw error;
     const { readSessionFileChunks, SessionFileTooLargeError } = await import('@/utils/lmc/readSessionFileChunks');
+    let chunkErr: Error | null = null;
     try {
         return await readSessionFileChunks(sessionId, filePath, maxBytes, isCancelled);
-    } catch (chunkError) {
-        if (chunkError instanceof SessionFileTooLargeError) throw new PreviewLimitError(maxBytes);
-        if (chunkError instanceof Error && HOST_LIMIT_ERROR.test(chunkError.message)) throw new PreviewLimitError(Math.min(maxBytes, hostReadLimit(chunkError.message)));
-        // The first failure describes the file; the retry's may only describe the transport.
-        throw error;
+    } catch (error) {
+        if (error instanceof SessionFileTooLargeError) throw new PreviewLimitError(maxBytes);
+        if (error instanceof Error && HOST_LIMIT_ERROR.test(error.message)) {
+            throw new PreviewLimitError(Math.min(maxBytes, hostReadLimit(error.message)));
+        }
+        if (error instanceof Error && isMissingFileError(error.message)) throw error;
+        chunkErr = error instanceof Error ? error : new Error(t('files.failedToRead'));
     }
+    const response = await sessionReadFile(sessionId, filePath);
+    if (response.success && response.content !== undefined) {
+        if (base64Bytes(response.content) > maxBytes) throw new PreviewLimitError(maxBytes);
+        return [response.content];
+    }
+    if (response.error && HOST_LIMIT_ERROR.test(response.error)) {
+        throw new PreviewLimitError(Math.min(maxBytes, hostReadLimit(response.error)));
+    }
+    throw new Error(response.error || chunkErr?.message || t('files.failedToRead'));
 }
 
 class PreviewLimitError extends Error {
@@ -180,15 +210,28 @@ function joinBytes(parts: Uint8Array[]): Uint8Array {
 
 const base64Bytes = (content: string) => content.length * 3 / 4 - (content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0);
 
-/** Read file and decode to string, returns null on failure */
-async function readFileContent(sessionId: string, filePath: string): Promise<string | null> {
-    const res = await sessionReadFile(sessionId, filePath);
-    if (!res.success || res.content === undefined) return null;
+type ReadFileContentResult =
+    | { kind: 'ok'; content: string }
+    | { kind: 'too_large' }
+    | { kind: 'error' };
+
+/** Read bounded text file content (up to `maxBytes`), distinguishing oversize from transport errors. */
+async function readFileContentStatus(sessionId: string, filePath: string, maxBytes: number = resolveFilePreviewLimit('text')): Promise<ReadFileContentResult> {
     try {
-        return decodeUtf8Bytes(decodeBase64ToBytes(res.content));
-    } catch {
-        return null;
+        const chunks = await readWholeFile(sessionId, filePath, maxBytes);
+        const bytes = joinBytes(chunks.map(decodeBase64ToBytes));
+        if (bytes.byteLength > maxBytes) return { kind: 'too_large' };
+        return { kind: 'ok', content: decodeUtf8Bytes(bytes) };
+    } catch (error) {
+        if (error instanceof PreviewLimitError) return { kind: 'too_large' };
+        return { kind: 'error' };
     }
+}
+
+/** Read bounded text file content (up to `maxBytes`), returning null on failure or oversize. */
+async function readFileContent(sessionId: string, filePath: string, maxBytes: number = resolveFilePreviewLimit('text')): Promise<string | null> {
+    const res = await readFileContentStatus(sessionId, filePath, maxBytes);
+    return res.kind === 'ok' ? res.content : null;
 }
 
 /** Compute SHA-256 hash of a UTF-8 string (matches server's crypto.createHash('sha256').update(str).digest('hex')) */
@@ -259,6 +302,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
     // External change detection
     const [externalChange, setExternalChange] = React.useState<string | null>(null);
+    const [externalTooLarge, setExternalTooLarge] = React.useState(false);
     const [showConflictDiff, setShowConflictDiff] = React.useState(false);
     const [reloadSeq, setReloadSeq] = React.useState(0);
 
@@ -327,6 +371,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         setFileState({ kind: 'loading' });
         setDisplayMode(defaultDisplayMode);
         setExternalChange(null);
+        setExternalTooLarge(false);
         setShowConflictDiff(false);
         setSelection(null);
         setSymbolLookup(null);
@@ -392,11 +437,38 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                     return;
                 }
 
+                const textLimit = resolveFilePreviewLimit(previewKind ?? 'text');
                 let content: string[];
                 try {
-                    content = await readWholeFile(sessionId, filePath, resolveFilePreviewLimit('text'), () => cancelled);
+                    content = await readWholeFile(sessionId, filePath, textLimit, () => cancelled);
+                    if (content.reduce((total, chunk) => total + base64Bytes(chunk), 0) > textLimit) {
+                        throw new PreviewLimitError(textLimit);
+                    }
                 } catch (error) {
                     if (cancelled) return;
+                    if (error instanceof PreviewLimitError && previewKind !== 'html' && (!previewKind || isPrefixPreviewableTextKind(previewKind))) {
+                        try {
+                            const { readSessionFilePrefix } = await import('@/utils/lmc/readSessionFileChunks');
+                            const prefix = await readSessionFilePrefix(sessionId, filePath, TEXT_PREFIX_PREVIEW_BYTES, () => cancelled);
+                            if (cancelled) return;
+                            const prefixBytes = joinBytes(prefix.chunks.map(decodeBase64ToBytes));
+                            const rawDecoded = decodeUtf8Bytes(prefixBytes);
+                            if (looksBinary(prefixBytes, rawDecoded)) {
+                                setFileState({ kind: 'binary' });
+                                return;
+                            }
+                            const { text: truncatedText, truncation } = buildTruncatedTextPreview(
+                                prefixBytes,
+                                prefix.totalSize ?? prefixBytes.byteLength,
+                            );
+                            setDisplayMode('code');
+                            setFileState({ kind: 'loaded', content: truncatedText, byteLength: truncation.totalBytes, originalHash: null, truncation });
+                            setEditContent(truncatedText);
+                            return;
+                        } catch {
+                            // Fall through to standard file-too-large message.
+                        }
+                    }
                     setFileState(error instanceof PreviewLimitError
                         ? { kind: 'binary', message: t('lmc.savedFiles.previewTooLarge', { limit: formatPreviewLimit(error.limit) }) }
                         : { kind: 'error', message: formatSessionFileError(error instanceof Error ? error.message : undefined, fileName) });
@@ -422,14 +494,17 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                 const hash = await computeSHA256(decodedContent);
                 if (cancelled) return;
                 const draft = draftKey ? fileDrafts.get(draftKey) : undefined;
-                if (draftKey && draft) {
+                if (draftKey && draft && rawBytes.byteLength <= LARGE_FILE_RICH_FEATURES_MAX_BYTES) {
                     fileDrafts.delete(draftKey);
-                    setFileState({ kind: 'loaded', content: decodedContent, originalHash: draft.baseHash });
+                    setFileState({ kind: 'loaded', content: decodedContent, byteLength: rawBytes.byteLength, originalHash: draft.baseHash });
                     setEditContent(draft.content);
                     setDisplayMode('edit');
                     return;
                 }
-                setFileState({ kind: 'loaded', content: decodedContent, originalHash: hash, bytes: isRichTextKind(previewKind) ? rawBytes : undefined });
+                if (rawBytes.byteLength > LARGE_FILE_RICH_FEATURES_MAX_BYTES && isMarkdown) {
+                    setDisplayMode('code');
+                }
+                setFileState({ kind: 'loaded', content: decodedContent, byteLength: rawBytes.byteLength, originalHash: hash, bytes: isRichTextKind(previewKind) ? rawBytes : undefined });
                 setEditContent(decodedContent);
             } catch {
                 if (!cancelled) {
@@ -444,22 +519,38 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         };
     }, [sessionId, filePath, fileName, previewKind, hasRichPreview, reloadSeq]);
 
-    // Poll for external changes every 5s
+    // Poll for external changes every 5s (skipped for large or truncated read-only previews to avoid OOM/stalls).
     React.useEffect(() => {
-        if (fileState.kind !== 'loaded' || !fileState.originalHash) return;
+        if (fileState.kind !== 'loaded' || !fileState.originalHash || fileState.truncation) return;
+        if (fileState.byteLength > LARGE_FILE_RICH_FEATURES_MAX_BYTES) return;
         const originalHash = fileState.originalHash;
+        const textLimit = resolveFilePreviewLimit(previewKind ?? 'text');
 
         const interval = setInterval(async () => {
-            const content = await readFileContent(sessionId, filePath);
-            if (!content) return;
-            const currentHash = await computeSHA256(content);
+            const res = await readFileContentStatus(sessionId, filePath, textLimit);
+            if (res.kind === 'too_large') {
+                if (draftRef.current) {
+                    setExternalChange(null);
+                    setShowConflictDiff(false);
+                    setExternalTooLarge(true);
+                } else {
+                    setExternalChange(null);
+                    setExternalTooLarge(false);
+                    setShowConflictDiff(false);
+                    setReloadSeq((v) => v + 1);
+                }
+                return;
+            }
+            if (res.kind !== 'ok') return;
+            const currentHash = await computeSHA256(res.content);
             if (currentHash !== originalHash) {
-                setExternalChange(content);
+                setExternalTooLarge(false);
+                setExternalChange(res.content);
             }
         }, 5000);
 
         return () => clearInterval(interval);
-    }, [sessionId, filePath, fileState]);
+    }, [sessionId, filePath, fileState, previewKind]);
 
     // Cmd/Ctrl+Shift+O toggles Symbol Outline on Web
     React.useEffect(() => {
@@ -474,31 +565,52 @@ export const FileViewPanel = React.memo(function FileViewPanel({
         return () => window.removeEventListener('keydown', onKeyDown, true);
     }, [fileState.kind]);
 
+    const editByteLength = React.useMemo(
+        () => (fileState.kind === 'loaded' && (fileState.truncation || fileState.byteLength > LARGE_FILE_RICH_FEATURES_MAX_BYTES)
+            ? fileState.byteLength
+            : utf8ByteLength(editContent)),
+        [fileState.kind, fileState.kind === 'loaded' ? fileState.truncation : null, fileState.kind === 'loaded' ? fileState.byteLength : 0, editContent],
+    );
+
     const symbols = React.useMemo(
-        () => (fileState.kind === 'loaded' ? extractFileSymbols(editContent, language) : []),
-        [fileState.kind, editContent, language],
+        () => (fileState.kind === 'loaded' && !fileState.truncation && fileState.byteLength <= LARGE_FILE_RICH_FEATURES_MAX_BYTES && editByteLength <= LARGE_FILE_RICH_FEATURES_MAX_BYTES
+            ? extractFileSymbols(editContent, language)
+            : []),
+        [fileState.kind, fileState.kind === 'loaded' ? fileState.truncation : null, fileState.kind === 'loaded' ? fileState.byteLength : 0, editByteLength, editContent, language],
     );
 
     const handleReload = React.useCallback(() => {
         if (!externalChange) return;
         const reloaded = externalChange;
+        const reloadedBytes = utf8ByteLength(reloaded);
+        const textLimit = resolveFilePreviewLimit(previewKind ?? 'text');
         setExternalChange(null);
+        setExternalTooLarge(false);
         setShowConflictDiff(false);
+        if (reloadedBytes > textLimit) {
+            setReloadSeq((v) => v + 1);
+            return;
+        }
         (async () => {
             const hash = await computeSHA256(reloaded);
-            setFileState({ kind: 'loaded', content: reloaded, originalHash: hash });
+            if (reloadedBytes > LARGE_FILE_RICH_FEATURES_MAX_BYTES) {
+                setDisplayMode('code');
+            }
+            setFileState({ kind: 'loaded', content: reloaded, byteLength: reloadedBytes, originalHash: hash });
             setEditContent(reloaded);
         })();
-    }, [externalChange]);
+    }, [externalChange, previewKind]);
 
     const handleForceReloadFromDisk = React.useCallback(() => {
         setExternalChange(null);
+        setExternalTooLarge(false);
         setShowConflictDiff(false);
         setReloadSeq((v) => v + 1);
     }, []);
 
     const handleDismissWarning = React.useCallback(() => {
         setExternalChange(null);
+        setExternalTooLarge(false);
     }, []);
 
     const handleShowDiff = React.useCallback(() => {
@@ -506,7 +618,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     }, []);
 
     const handleSave = React.useCallback(async () => {
-        if (!canWrite || fileState.kind !== 'loaded' || !hasChanges) return;
+        if (!canWrite || fileState.kind !== 'loaded' || fileState.truncation || fileState.byteLength > LARGE_FILE_RICH_FEATURES_MAX_BYTES || editByteLength > LARGE_FILE_RICH_FEATURES_MAX_BYTES || !hasChanges) return;
         setIsSaving(true);
 
         try {
@@ -520,9 +632,15 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
             if (!response.success) {
                 if (response.error?.includes('hash') || response.error?.includes('mismatch')) {
-                    const serverContent = await readFileContent(sessionId, filePath);
-                    if (serverContent) {
-                        setExternalChange(serverContent);
+                    const serverRes = await readFileContentStatus(sessionId, filePath, resolveFilePreviewLimit(previewKind ?? 'text'));
+                    if (serverRes.kind === 'too_large') {
+                        setExternalChange(null);
+                        setShowConflictDiff(false);
+                        setExternalTooLarge(true);
+                        Modal.alert(t('files.fileConflict'), t('files.fileConflictDescription'));
+                    } else if (serverRes.kind === 'ok') {
+                        setExternalTooLarge(false);
+                        setExternalChange(serverRes.content);
                         setShowConflictDiff(true);
                     } else {
                         Modal.alert(t('files.fileConflict'), t('files.fileConflictDescription'));
@@ -536,23 +654,32 @@ export const FileViewPanel = React.memo(function FileViewPanel({
             setFileState({
                 kind: 'loaded',
                 content: editContent,
+                byteLength: utf8ByteLength(editContent),
                 originalHash: response.hash ?? null,
             });
             setExternalChange(null);
+            setExternalTooLarge(false);
             setShowConflictDiff(false);
             showToast(t('files.saveFile'));
         } finally {
             setIsSaving(false);
         }
-    }, [sessionId, filePath, editContent, fileState, hasChanges, canWrite]);
+    }, [sessionId, filePath, editContent, editByteLength, fileState, hasChanges, canWrite, previewKind]);
 
     const handleForceSave = React.useCallback(async () => {
-        if (!canWrite || fileState.kind !== 'loaded') return;
+        if (!canWrite || fileState.kind !== 'loaded' || fileState.truncation || fileState.byteLength > LARGE_FILE_RICH_FEATURES_MAX_BYTES || editByteLength > LARGE_FILE_RICH_FEATURES_MAX_BYTES) return;
         setIsSaving(true);
 
         try {
-            const serverContent = await readFileContent(sessionId, filePath);
-            const currentHash = serverContent ? await computeSHA256(serverContent) : undefined;
+            const serverRes = await readFileContentStatus(sessionId, filePath, resolveFilePreviewLimit(previewKind ?? 'text'));
+            if (serverRes.kind === 'too_large') {
+                setExternalChange(null);
+                setShowConflictDiff(false);
+                setExternalTooLarge(true);
+                Modal.alert(t('files.fileConflict'), t('files.fileConflictDescription'));
+                return;
+            }
+            const currentHash = serverRes.kind === 'ok' ? await computeSHA256(serverRes.content) : undefined;
 
             const base64 = encodeStringToBase64(editContent);
             const response = await sessionWriteFile(sessionId, filePath, base64, currentHash);
@@ -565,14 +692,16 @@ export const FileViewPanel = React.memo(function FileViewPanel({
             setFileState({
                 kind: 'loaded',
                 content: editContent,
+                byteLength: utf8ByteLength(editContent),
                 originalHash: response.hash ?? null,
             });
             setExternalChange(null);
+            setExternalTooLarge(false);
             setShowConflictDiff(false);
         } finally {
             setIsSaving(false);
         }
-    }, [sessionId, filePath, editContent, fileState, canWrite]);
+    }, [sessionId, filePath, editContent, editByteLength, fileState, canWrite, previewKind]);
 
     const handleLookupSymbol = React.useCallback((symbol: string) => {
         const clean = symbol.trim();
@@ -641,10 +770,14 @@ export const FileViewPanel = React.memo(function FileViewPanel({
 
     // Publish controls to hosting dialog
     const isLoaded = fileState.kind === 'loaded';
-    const showDownload = fileState.kind === 'media' || (isLoaded && (['svg', 'html', 'csv', 'tsv'].includes(previewKind ?? '') || isRichTextKind(previewKind)));
+    const isTruncatedPreview = fileState.kind === 'loaded' && Boolean(fileState.truncation);
+    const isLargeReadOnlyText = isLoaded && (isTruncatedPreview || fileState.byteLength > LARGE_FILE_RICH_FEATURES_MAX_BYTES);
+    const effectiveCanWrite = canWrite && !isLargeReadOnlyText && editByteLength <= LARGE_FILE_RICH_FEATURES_MAX_BYTES;
+    const effectiveHasRichPreview = hasRichPreview && !isTruncatedPreview && (!isMarkdown || (!isLargeReadOnlyText && editByteLength <= LARGE_FILE_RICH_FEATURES_MAX_BYTES));
+    const showDownload = fileState.kind === 'media' || isTruncatedPreview || (isLoaded && (['svg', 'html', 'csv', 'tsv'].includes(previewKind ?? '') || isRichTextKind(previewKind)));
     const isCodeView = displayMode === 'code' || displayMode === 'edit';
     const isZh = getCurrentLanguage().toLowerCase().startsWith('zh');
-    const showExternalPreviewActions = Platform.OS === 'web' && (isLoaded || fileState.kind === 'media') && (previewKind === 'html' || hasRichPreview);
+    const showExternalPreviewActions = Platform.OS === 'web' && !isTruncatedPreview && (isLoaded || fileState.kind === 'media') && (previewKind === 'html' || effectiveHasRichPreview);
     const previewLinkMode: 'preview' | 'code' = displayMode === 'code' || displayMode === 'edit' ? 'code' : 'preview';
 
     const handleOpenInNewTab = React.useCallback(() => {
@@ -665,15 +798,15 @@ export const FileViewPanel = React.memo(function FileViewPanel({
             <FileHeaderRight
                 isLoaded={isLoaded}
                 displayMode={displayMode}
-                hasRichPreview={hasRichPreview}
+                hasRichPreview={effectiveHasRichPreview}
                 previewLabel={previewKind === 'html' ? t('lmc.resources.preview') : t('lmc.savedFiles.tabPreview')}
                 outlineInPreview={previewKind !== 'svg'}
                 onDisplayModeChange={setDisplayMode}
-                onToggleDiff={gitChange ? toggleDiff : undefined}
+                onToggleDiff={gitChange && !isTruncatedPreview ? toggleDiff : undefined}
                 hasChanges={hasChanges}
                 isSaving={isSaving}
                 onSave={handleSave}
-                canWrite={canWrite}
+                canWrite={effectiveCanWrite}
                 onDownload={showDownload ? download : undefined}
                 onOpenNewTab={showExternalPreviewActions && !hideNewTabAction && canOpenSessionFileExternally() ? handleOpenInNewTab : undefined}
                 onCopyPreviewLink={showExternalPreviewActions ? handleCopyPreviewLink : undefined}
@@ -682,20 +815,21 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                 onToggleOutline={() => setOutlineOpen((v) => !v)}
                 wordWrap={wordWrap}
                 onToggleWordWrap={() => setWordWrap((v) => !v)}
-                onOpenSearch={isCodeView && Platform.OS === 'web' ? () => editorRef.current?.openSearch() : undefined}
-                onOpenGotoLine={isCodeView && Platform.OS === 'web' ? () => editorRef.current?.openGotoLine() : undefined}
+                onOpenSearch={isCodeView && !isTruncatedPreview && Platform.OS === 'web' ? () => editorRef.current?.openSearch() : undefined}
+                onOpenGotoLine={isCodeView && !isTruncatedPreview && Platform.OS === 'web' ? () => editorRef.current?.openGotoLine() : undefined}
             />,
         );
         return () => onHeaderRightSlotChange(null);
     }, [
         isLoaded,
+        isTruncatedPreview,
         displayMode,
-        hasRichPreview,
+        effectiveHasRichPreview,
         hasChanges,
         isSaving,
         handleSave,
         onHeaderRightSlotChange,
-        canWrite,
+        effectiveCanWrite,
         showDownload,
         download,
         showExternalPreviewActions,
@@ -718,17 +852,21 @@ export const FileViewPanel = React.memo(function FileViewPanel({
     return (
         <View style={styles.outer}>
             {/* External change warning bar (suppressed in standalone HTML mode; surfaced inside the floating pill instead) */}
-            {externalChange && !showConflictDiff && !(standaloneHtml && displayMode === 'preview' && previewKind === 'html') && (
-                <View style={[styles.warningBar, { backgroundColor: theme.colors.warning + '18', borderBottomColor: theme.colors.divider }]}>
+            {(externalChange || externalTooLarge) && !showConflictDiff && !(standaloneHtml && displayMode === 'preview' && previewKind === 'html') && (
+                <View testID="external-change-banner" style={[styles.warningBar, { backgroundColor: theme.colors.warning + '18', borderBottomColor: theme.colors.divider }]}>
                     <Ionicons name="alert-circle" size={16} color={theme.colors.warning} />
                     <Text style={[styles.warningText, { color: theme.colors.text }]}>
-                        {t('files.fileConflict')}
+                        {externalTooLarge
+                            ? (isZh ? '磁盘文件已变更且超过大文件预览阈值，已保留本地草稿' : 'Disk file changed and exceeds full preview limit; local draft kept')
+                            : t('files.fileConflict')}
                     </Text>
                     <View style={{ flex: 1 }} />
-                    <Pressable onPress={handleShowDiff} style={[styles.warningAction, { borderColor: theme.colors.divider }]}>
-                        <Text style={[styles.warningActionText, { color: theme.colors.textLink }]}>Diff</Text>
-                    </Pressable>
-                    <Pressable onPress={handleReload} style={[styles.warningAction, { borderColor: theme.colors.divider }]}>
+                    {externalChange && (
+                        <Pressable onPress={handleShowDiff} style={[styles.warningAction, { borderColor: theme.colors.divider }]}>
+                            <Text style={[styles.warningActionText, { color: theme.colors.textLink }]}>Diff</Text>
+                        </Pressable>
+                    )}
+                    <Pressable testID="external-change-reload" onPress={externalTooLarge ? handleForceReloadFromDisk : handleReload} style={[styles.warningAction, { borderColor: theme.colors.divider }]}>
                         <Text style={[styles.warningActionText, { color: theme.colors.textLink }]}>{t('files.reload')}</Text>
                     </Pressable>
                     <Pressable style={iconActionFrame} onPress={handleDismissWarning} hitSlop={8}>
@@ -745,7 +883,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                             {t('files.fileConflictDescription')}
                         </Text>
                         <View style={{ flex: 1 }} />
-                        {canWrite && (
+                        {effectiveCanWrite && (
                             <Pressable
                                 onPress={handleForceSave}
                                 disabled={isSaving}
@@ -812,13 +950,15 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                         </Text>
                     </Pressable>
                 </View>
+            ) : fileState.kind === 'loaded' && fileState.truncation ? (
+                <CodeTextPreview key={filePath} text={fileState.content} name={fileName} fill truncation={fileState.truncation} />
             ) : displayMode === 'diff' && gitChange ? (
                 <FileDiffPane sessionId={sessionId} change={gitChange} />
             ) : displayMode === 'blame' ? (
                 <GitBlameView sessionId={sessionId} filePath={filePath} onJumpToLine={jumpToLineLocal} />
             ) : displayMode === 'history' ? (
                 <GitHistoryView sessionId={sessionId} filePath={filePath} />
-            ) : isMarkdown && displayMode === 'preview' ? (
+            ) : isMarkdown && displayMode === 'preview' && !isLargeReadOnlyText && editByteLength <= LARGE_FILE_RICH_FEATURES_MAX_BYTES ? (
                 <View style={{ flex: 1, minHeight: 0 }}>
                     <View style={styles.reviewToggleRow}>
                         <Pressable
@@ -876,7 +1016,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                     hideNewTabAction={hideNewTabAction}
                     standalone={Boolean(standaloneHtml)}
                     standaloneDisplayPath={standaloneDisplayPath}
-                    hasExternalChange={Boolean(externalChange)}
+                    hasExternalChange={Boolean(externalChange || externalTooLarge)}
                     onReload={handleForceReloadFromDisk}
                     onOpenNewTab={handleOpenInNewTab}
                     onCopyPreviewLink={handleCopyPreviewLink}
@@ -894,7 +1034,7 @@ export const FileViewPanel = React.memo(function FileViewPanel({
                                 value={editContent}
                                 onChange={setEditContent}
                                 language={language}
-                                readOnly={!canWrite || displayMode !== 'edit'}
+                                readOnly={!canWrite || isLargeReadOnlyText || displayMode !== 'edit'}
                                 wordWrap={wordWrap}
                                 targetLine={effectiveTargetLine}
                                 targetLineSeq={effectiveTargetSeq}

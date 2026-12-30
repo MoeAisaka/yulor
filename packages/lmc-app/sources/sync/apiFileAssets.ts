@@ -69,6 +69,49 @@ export async function fileAssetBlob(file: OpenFileAsset, limit = FILE_DOWNLOAD_M
     await readFileAssetParts(file, async bytes => { chunks.push(new Uint8Array(bytes).buffer); }, progress, signal);
     return new Blob(chunks, { type: file.manifest.mimeType });
 }
+/**
+ * Reads, decrypts, and SHA-256 verifies only the leading encrypted parts needed to
+ * obtain `maxBytes`, stopping immediately without fetching remaining parts so
+ * previewing oversized text/log/CSV files never downloads multi-megabyte payloads into RAM.
+ */
+export async function fileAssetPrefixBytes(
+    file: OpenFileAsset,
+    maxBytes: number,
+    signal?: AbortSignal,
+): Promise<{ bytes: Uint8Array; totalBytes: number; truncated: boolean }> {
+    const cap = Math.max(1, Math.floor(maxBytes));
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    for (let index = 0; index < file.manifest.parts.length; index += 1) {
+        signal?.throwIfAborted();
+        const response = await request('/v1/files/' + file.manifest.id + '/parts/' + index, { signal });
+        const bytes = decryptBlob(new Uint8Array(await response.arrayBuffer()), file.key);
+        const part = file.manifest.parts[index];
+        if (!bytes || bytes.length !== part.size) throw new Error(t('lmc.savedFiles.errPartIncomplete'));
+        const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes).buffer));
+        if (Array.from(hash, b => b.toString(16).padStart(2, '0')).join('') !== part.sha256) throw new Error(t('lmc.savedFiles.errPartHashMismatch'));
+        signal?.throwIfAborted();
+        const remaining = cap - received;
+        if (bytes.length >= remaining) {
+            chunks.push(bytes.subarray(0, remaining));
+            received += remaining;
+            break;
+        }
+        chunks.push(bytes);
+        received += bytes.length;
+    }
+    const merged = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return {
+        bytes: merged,
+        totalBytes: file.manifest.size,
+        truncated: file.manifest.size > received,
+    };
+}
 export async function downloadFileAsset(file: OpenFileAsset, progress?: (received: number) => void, signal?: AbortSignal) {
     if (typeof window === 'undefined') throw new Error(t('lmc.savedFiles.errDownloadWebOnly'));
     // Within the in-memory limit (<= 128 MiB), always fetch, decrypt, and verify SHA-256

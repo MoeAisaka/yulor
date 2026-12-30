@@ -1014,4 +1014,137 @@ describe('Remote MCP Standard OAuth 2.0 (RFC 9728 / 8414 / 7591 / PKCE S256 / Au
             await app.close();
         }
     });
+
+    it('sets clientAllowlistRejected only for explicit allowlist/Figma HTTP 403 rejections and stays generic otherwise', async () => {
+        let dcrCalls = 0;
+        const oauthHttpDeps: OAuthHttpDeps = {
+            lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+            requestImpl: async (req: PinnedProbeHttpRequest): Promise<PinnedProbeHttpResponse> => {
+                const full = req.url.toString();
+                if (full === 'https://mcp.figma.com/.well-known/oauth-protected-resource/mcp' || full === 'https://mcp.figma.com/.well-known/oauth-protected-resource') {
+                    return {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            resource: 'https://mcp.figma.com/mcp',
+                            authorization_servers: ['https://api.figma.com'],
+                        }),
+                    };
+                }
+                if (full === 'https://api.figma.com/.well-known/oauth-authorization-server') {
+                    return {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            issuer: 'https://api.figma.com',
+                            authorization_endpoint: 'https://www.figma.com/oauth/mcp',
+                            token_endpoint: 'https://api.figma.com/v1/oauth/token',
+                            registration_endpoint: 'https://api.figma.com/v1/oauth/mcp/register',
+                            code_challenge_methods_supported: ['S256'],
+                        }),
+                    };
+                }
+                if (full === 'https://generic-403.example.com/.well-known/oauth-authorization-server') {
+                    return {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            issuer: 'https://generic-403.example.com',
+                            authorization_endpoint: 'https://generic-403.example.com/authorize',
+                            token_endpoint: 'https://generic-403.example.com/token',
+                            registration_endpoint: 'https://generic-403.example.com/register',
+                            code_challenge_methods_supported: ['S256'],
+                        }),
+                    };
+                }
+                if (full === 'https://api.figma.com/v1/oauth/mcp/register' && req.method === 'POST') {
+                    dcrCalls += 1;
+                    return {
+                        status: 403,
+                        headers: { 'content-type': 'text/plain' },
+                        body: 'Forbidden',
+                    };
+                }
+                if (full === 'https://generic-403.example.com/register' && req.method === 'POST') {
+                    dcrCalls += 1;
+                    return {
+                        status: 403,
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({
+                            error: 'unauthorized_client',
+                            error_description: 'redirect_uri not in allowlist for client_name',
+                        }),
+                    };
+                }
+                return { status: 404, headers: {}, body: 'not found' };
+            },
+        };
+
+        const app = createApp(oauthHttpDeps);
+        await app.ready();
+        try {
+            const createFigma = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {
+                    id: 'my-figma-dcr-mcp',
+                    kind: 'mcp',
+                    name: 'Figma DCR MCP',
+                    category: 'design',
+                    mcp: {
+                        serverName: 'figma-dcr-mcp',
+                        transport: 'http',
+                        url: 'https://mcp.figma.com/mcp',
+                        fields: [],
+                    },
+                },
+            });
+            expect(createFigma.statusCode).toBe(200);
+
+            const figmaRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-figma-dcr-mcp/oauth/start',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {},
+            });
+            expect(figmaRes.statusCode).toBe(502);
+            expect(figmaRes.json().code).toBe('oauth_dcr_failed');
+            expect(figmaRes.json().clientAllowlistRejected).toBe(true);
+            expect(figmaRes.json().error).toContain('白名单');
+
+            const createGeneric = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/custom',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {
+                    id: 'my-generic-403-mcp',
+                    kind: 'mcp',
+                    name: 'Generic 403 MCP',
+                    category: 'design',
+                    mcp: {
+                        serverName: 'generic-403-mcp',
+                        transport: 'http',
+                        url: 'https://generic-403.example.com/mcp',
+                        fields: [],
+                    },
+                },
+            });
+            expect(createGeneric.statusCode).toBe(200);
+
+            const genericRes = await app.inject({
+                method: 'POST',
+                url: '/v1/lmc/marketplace/items/my-generic-403-mcp/oauth/start',
+                headers: { authorization: 'Bearer member-web' },
+                payload: {},
+            });
+            expect(genericRes.statusCode).toBe(502);
+            expect(dcrCalls).toBe(2);
+            expect(genericRes.json().code).toBe('oauth_dcr_failed');
+            expect(genericRes.json().clientAllowlistRejected).toBeUndefined();
+            expect(genericRes.json().error).toContain('HTTP 403');
+        } finally {
+            await app.close();
+        }
+    });
 });

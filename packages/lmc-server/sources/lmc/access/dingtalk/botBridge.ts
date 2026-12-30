@@ -57,6 +57,14 @@ export const BOT_FLUSH_GRACE_MS = 1_200;
 export const BOT_MAX_INBOUND_CHARS = 8_000;
 export const BOT_PERMISSION_NOTICE_COOLDOWN_MS = 5 * 60_000;
 export const BOT_GROUP_BUSY_TEXT = '本群上一条消息还在处理中，请稍后再试。';
+export const BOT_GROUP_QUEUE_MAX = 5;
+export const BOT_GROUP_QUEUE_PER_SPEAKER_MAX = 2;
+export const BOT_GROUP_QUEUE_TTL_MS = 10 * 60_000;
+export const BOT_GROUP_QUEUE_FULL_TEXT = `本群排队消息已达上限（${BOT_GROUP_QUEUE_MAX} 条），请稍等前面处理完再发。`;
+export const BOT_GROUP_QUEUE_SPEAKER_LIMIT_TEXT = `你在本群已有 ${BOT_GROUP_QUEUE_PER_SPEAKER_MAX} 条消息排队中，请等回复后再继续发送。`;
+export const BOT_GROUP_NEW_BUSY_TEXT = '本群当前有消息正在处理或排队中，请等队列处理完成后再发送 /new。';
+export const BOT_GROUP_RECENT_EXCHANGES_MAX = 8;
+export const BOT_GROUP_RECENT_EXCHANGE_TTL_MS = 30 * 60_000;
 export const BOT_GROUP_NOT_EMPLOYEE_TEXT = '仅限本企业当前在职同事使用群机器人。';
 export const BOT_GROUP_UNVERIFIED_TEXT = '暂时无法确认你的企业成员身份，请稍后再试。';
 export const BOT_GROUP_HOST_UNAVAILABLE_TEXT = '群机器人暂时不可用，请联系管理员。';
@@ -104,7 +112,7 @@ export const BOT_SILENT_TURN_NOTE = '（工具已执行完毕，但这一轮没�
  * Group framing. Everything personal stays off limits; the one memory source a group turn may read
  * is the shared company knowledge space the runtime bundle names in `groupSafeSharedMemorySpace`.
  */
-export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题，但只限该共享空间：不得查询或引用任何个人空间，也不得新增或改动任何记忆；除此之外仅基于本条提问与公司公共只读能力作答。禁止输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签。' + BOT_COMPLETION_GUARD + '\n---\n';
+export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若消息开头包含「[引用消息...]」，请优先以该引用内容作为上下文直接回应当前「[群成员：...]」，避免混淆群内不同成员的发言。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题，但只限该共享空间：不得查询或引用任何个人空间，也不得新增或改动任何记忆；除此之外仅基于本条提问与公司公共只读能力作答。禁止输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签。' + BOT_COMPLETION_GUARD + '\n---\n';
 
 /** Fast, well-mannered models tried in order when the admin has not fixed one. */
 export const BOT_PREFERRED_MODELS: Record<DingtalkBotEngine, readonly string[]> = {
@@ -141,8 +149,17 @@ export type BotInbound = {
     audioDownloadCode?: string | null;
     /** Single chat: user asked for (or triggered via audio message) an outbound `sampleAudio` voice reply. */
     wantsVoiceReply?: boolean;
+    /** Optional metadata about the message being replied to (for group quote hydration when DingTalk omits card/bot text). */
+    quoteMeta?: BotQuoteMeta | null;
     /** Set while a control panel is being built: what the robot would have said goes here instead. */
     sink?: string[];
+};
+
+export type BotQuoteMeta = {
+    msgId: string | null;
+    senderNick: string | null;
+    isRobot: boolean;
+    hasText: boolean;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -228,20 +245,113 @@ export function botPanelParams(panel: BotPanel): Record<string, string> {
 const asString = (value: unknown, max: number): string | null =>
     typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
 
-const QUOTE_PLACEHOLDERS: Record<string, string> = { picture: '[图片]', image: '[图片]', file: '[文件]', audio: '[语音]', video: '[视频]' };
+const QUOTE_PLACEHOLDERS: Record<string, string> = {
+    picture: '[图片]',
+    image: '[图片]',
+    file: '[文件]',
+    audio: '[语音]',
+    video: '[视频]',
+};
+const QUOTE_PLACEHOLDER_VALUES = new Set([...Object.values(QUOTE_PLACEHOLDERS), '[卡片消息]']);
+
+function tryParseNestedJson(value: unknown): unknown {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 16 * 1024) return value;
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+        try {
+            return JSON.parse(trimmed);
+        } catch {
+            return value;
+        }
+    }
+    return value;
+}
 
 /** Readable text of a quoted message. Its shape depends on what was quoted, so this reads the known fields a few levels deep. */
 function quotedText(value: unknown, depth = 0): string {
-    if (typeof value === 'string') return value;
-    if (!value || typeof value !== 'object' || depth > 3) return '';
+    if (typeof value === 'string') {
+        const parsed = depth < 3 ? tryParseNestedJson(value) : value;
+        if (parsed !== value) return quotedText(parsed, depth + 1);
+        return value;
+    }
+    if (!value || typeof value !== 'object' || depth > 4) return '';
     if (Array.isArray(value)) return value.slice(0, 50).map((run) => quotedText(run, depth + 1)).join('');
     const item = value as Record<string, unknown>;
-    for (const field of ['text', 'content', 'richText', 'summary', 'recognition', 'title', 'fileName'] as const) {
-        const text = quotedText(item[field], depth + 1);
-        if (text.trim()) return text;
+    const title = typeof item.title === 'string' ? item.title.trim() : '';
+    const primaryFields = ['text', 'markdown', 'body', 'content', 'richText', 'sampleMarkdown', 'sampleText', 'cardData', 'cardParamMap', 'msgContent', 'summary', 'recognition', 'fileName'] as const;
+    for (const field of primaryFields) {
+        if (item[field] === undefined || item[field] === null) continue;
+        const raw = quotedText(item[field], depth + 1);
+        const trimmed = raw.trim();
+        if (trimmed && !QUOTE_PLACEHOLDER_VALUES.has(trimmed)) {
+            if (title && !trimmed.startsWith(title)) return `${title}\n${trimmed}`;
+            return raw;
+        }
     }
+    if (title) return title;
     const type = item.msgType ?? item.msgtype ?? item.type;
     return (typeof type === 'string' && Object.hasOwn(QUOTE_PLACEHOLDERS, type) && QUOTE_PLACEHOLDERS[type]) || '';
+}
+
+function findQuotedSource(payload: Record<string, unknown>): unknown {
+    const object = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null);
+    const textObj = object(payload.text);
+    const contentObj = object(payload.content);
+    const candidates = [
+        payload.repliedMsg,
+        payload.quoteMessage,
+        payload.quotedMessage,
+        payload.originalMsg,
+        textObj?.repliedMsg,
+        textObj?.quoteMessage,
+        contentObj?.repliedMsg,
+        contentObj?.quote,
+        contentObj?.quoteMessage,
+        contentObj?.quoteContent,
+    ];
+    return candidates.find((value) => value !== undefined && value !== null);
+}
+
+function formatBotQuoteBlock(rawText: string, senderLabel: string | null): string {
+    const clean = rawText
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, ' ')
+        .replace(/\n\s*\n+/g, '\n')
+        .trim();
+    if (!clean) return '';
+    const chars = Array.from(clean);
+    const body = chars.length > BOT_QUOTE_MAX_CHARS ? `${chars.slice(0, BOT_QUOTE_MAX_CHARS).join('').trimEnd()}…` : clean;
+    return `[引用消息${senderLabel ? ` · ${senderLabel}` : ''}]\n${body.split('\n').map((line) => `> ${line}`).join('\n')}`;
+}
+
+/**
+ * Metadata of a quoted message (`msgId`/`outTrackId`, robot sender flag, whether text was already extracted).
+ * Allows group turns to hydrate quoted bot replies/AI Cards when DingTalk omits their body in webhook payloads.
+ */
+export function extractBotQuoteMeta(payload: Record<string, unknown>): BotQuoteMeta | null {
+    const object = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null);
+    const replied = findQuotedSource(payload);
+    const repliedObj = object(replied);
+    const rawMsgId = asString(repliedObj?.msgId, 256)
+        ?? asString(repliedObj?.originalMsgId, 256)
+        ?? asString(repliedObj?.outTrackId, 256)
+        ?? asString(payload.originalMsgId, 256)
+        ?? asString(payload.repliedMsgId, 256);
+    if (!replied && !rawMsgId) return null;
+    const isRobot = repliedObj?.isBot === true
+        || repliedObj?.senderType === 'robot'
+        || (typeof repliedObj?.senderId === 'string' && Boolean(repliedObj.senderId) && repliedObj.senderId === payload.chatbotUserId)
+        || (typeof payload.originalProcessQueryKey === 'string' && payload.originalProcessQueryKey.length > 0);
+    const senderNick = cleanTagName(repliedObj?.senderNick ?? repliedObj?.senderName ?? repliedObj?.nick) || (isRobot ? 'Yulor' : null);
+    const rawText = replied !== undefined ? quotedText(replied).trim() : '';
+    const hasText = Boolean(rawText && !QUOTE_PLACEHOLDER_VALUES.has(rawText));
+    return {
+        msgId: rawMsgId,
+        senderNick,
+        isRobot,
+        hasText,
+    };
 }
 
 /**
@@ -250,18 +360,14 @@ function quotedText(value: unknown, depth = 0): string {
  */
 export function extractBotQuote(payload: Record<string, unknown>): string {
     const object = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null);
-    const replied = [payload.repliedMsg, object(payload.text)?.repliedMsg, object(payload.content)?.repliedMsg].find((value) => value !== undefined && value !== null);
+    const replied = findQuotedSource(payload);
     if (replied === undefined) return '';
-    const clean = quotedText(replied)
-        .replace(/\r\n?/g, '\n')
-        .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, ' ')
-        .replace(/\n\s*\n+/g, '\n')
-        .trim();
-    if (!clean) return '';
-    const chars = Array.from(clean);
-    const body = chars.length > BOT_QUOTE_MAX_CHARS ? `${chars.slice(0, BOT_QUOTE_MAX_CHARS).join('').trimEnd()}…` : clean;
-    const nick = cleanTagName(object(replied)?.senderNick);
-    return `[引用消息${nick ? ` · ${nick}` : ''}]\n${body.split('\n').map((line) => `> ${line}`).join('\n')}`;
+    const repliedObj = object(replied);
+    const isRobot = repliedObj?.isBot === true
+        || repliedObj?.senderType === 'robot'
+        || (typeof repliedObj?.senderId === 'string' && Boolean(repliedObj.senderId) && repliedObj.senderId === payload.chatbotUserId);
+    const nick = cleanTagName(repliedObj?.senderNick ?? repliedObj?.senderName ?? repliedObj?.nick) || (isRobot ? 'Yulor' : null);
+    return formatBotQuoteBlock(quotedText(replied), nick);
 }
 
 /**
@@ -317,6 +423,7 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
     const audioDownloadCode = isAudioMessage
         ? asString((payload.content as { downloadCode?: unknown } | null | undefined)?.downloadCode, 2_048)
         : null;
+    const quoteMeta = extractBotQuoteMeta(payload);
     return {
         senderStaffId,
         senderNick: sanitizeDingtalkDisplayName(payload.senderNick),
@@ -333,6 +440,7 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
         mediaTruncated: truncated,
         ...(isAudioMessage ? { isAudioMessage: true } : {}),
         ...(audioDownloadCode ? { audioDownloadCode } : {}),
+        ...(quoteMeta ? { quoteMeta } : {}),
     };
 }
 
@@ -969,6 +1077,24 @@ export function createDingtalkBotBridge(deps: {
     const activeVoiceTranscriptions = new Set<string>();
     /** Unified group turns in flight, by conversation: one at a time per group. */
     const activeGroups = new Set<string>();
+    type QueuedGroupTurn = {
+        inbound: BotInbound;
+        speaker: BotGroupSpeaker;
+        text: string;
+        enqueuedAt: number;
+    };
+    type GroupExchangeRecord = {
+        outTrackId: string | null;
+        speakerName: string | null;
+        question: string;
+        answer: string;
+        at: number;
+    };
+    /** Bounded per-group FIFO queue so concurrent @mentions in a group queue instead of being dropped. */
+    const groupQueues = new Map<string, QueuedGroupTurn[]>();
+    /** Bounded per-group recent public exchanges used to hydrate quoted bot/card replies when DingTalk omits text. */
+    const groupRecentExchanges = new Map<string, GroupExchangeRecord[]>();
+    let bridgeStopped = false;
     const totalInFlight = () => activeUsers.size + activeGroups.size + activeVoiceTranscriptions.size;
     const employees = new Map<string, { at: number; name: string | null; department: AccountDepartmentInfo | null }>();
     const lastTurnAt = new Map<string, number>();
@@ -1731,6 +1857,15 @@ export function createDingtalkBotBridge(deps: {
                 + (mediaNote ? `\n\n> 附件提示：${mediaNote}。` : '');
             const channel = await reply.finish(finalText);
             if (!channel) log('DingTalk robot reply could not be delivered');
+            if (inbound.isGroup && speaker && channel && !bridgeStopped && body.trim()) {
+                recordGroupExchange(inbound.conversationId, {
+                    outTrackId: reply.outTrackId(),
+                    speakerName: speaker.name,
+                    question: inbound.typed,
+                    answer: body.trim(),
+                    at: now(),
+                });
+            }
             const shouldSendVoice = !inbound.isGroup && !speaker && (inbound.isAudioMessage === true || inbound.wantsVoiceReply === true);
             const voiceRobotCode = inbound.robotCode ?? runtime.credentials?.appKey ?? '';
             if (shouldSendVoice && voiceRobotCode && body.trim() && outcome !== 'timeout') {
@@ -2325,7 +2460,47 @@ export function createDingtalkBotBridge(deps: {
         return { accountId: null, staffId, name: inbound.senderNick ?? live.name, department: live.department };
     }
 
-    /** Company robot in an allowlisted group: one shared session, one turn at a time. */
+    function recordGroupExchange(groupId: string, entry: GroupExchangeRecord): void {
+        if (bridgeStopped) return;
+        const at = now();
+        const existing = (groupRecentExchanges.get(groupId) ?? []).filter((item) => at - item.at < BOT_GROUP_RECENT_EXCHANGE_TTL_MS);
+        existing.push({
+            outTrackId: entry.outTrackId,
+            speakerName: entry.speakerName,
+            question: entry.question.slice(0, 300),
+            answer: entry.answer.slice(0, BOT_QUOTE_MAX_CHARS),
+            at: entry.at,
+        });
+        while (existing.length > BOT_GROUP_RECENT_EXCHANGES_MAX) existing.shift();
+        setBounded(groupRecentExchanges, groupId, existing);
+    }
+
+    /**
+     * When a group message quotes a prior robot/AI-Card message whose text DingTalk omitted or
+     * reduced to a bare placeholder (`[卡片消息]`), hydrate the quoted body from this group's own
+     * bounded recent-exchange ring buffer. Strictly scoped to the same `groupId`.
+     */
+    function hydrateGroupQuoteContext(inbound: BotInbound, text: string): string {
+        const meta = inbound.quoteMeta;
+        if (!meta || meta.hasText) return text;
+        const at = now();
+        const history = (groupRecentExchanges.get(inbound.conversationId) ?? []).filter((item) => at - item.at < BOT_GROUP_RECENT_EXCHANGE_TTL_MS);
+        if (history.length === 0) return text;
+        let matched: GroupExchangeRecord | undefined;
+        if (meta.msgId) {
+            matched = [...history].reverse().find((item) => item.outTrackId && item.outTrackId === meta.msgId);
+            // Never hydrate an unrelated latest answer when an explicit msgId/outTrackId did not match.
+            if (!matched) return text;
+        } else if (meta.isRobot) {
+            matched = history[history.length - 1];
+        }
+        if (!matched || !matched.answer) return text;
+        const quoteBlock = formatBotQuoteBlock(matched.answer, meta.senderNick ?? 'Yulor');
+        if (!quoteBlock) return text;
+        return `${quoteBlock}\n\n${inbound.typed || text}`;
+    }
+
+    /** Company robot in an allowlisted group: one shared session, serialized via per-group FIFO queue. */
     async function handleUnifiedGroupMessage(inbound: BotInbound, runtime: DingtalkRuntime, corpId: string): Promise<void> {
         const speaker = await authenticateGroupSpeaker(inbound, corpId);
         if (!speaker) return;
@@ -2354,21 +2529,18 @@ export function createDingtalkBotBridge(deps: {
             if (!once(`command:${who}`, 1_000)) return;
             if (command === '/help') {
                 await say(inbound, helpText(true));
-            } else if (activeGroups.has(groupId)) {
-                await say(inbound, BOT_GROUP_BUSY_TEXT);
+            } else if (activeGroups.has(groupId) || (groupQueues.get(groupId)?.length ?? 0) > 0) {
+                await say(inbound, BOT_GROUP_NEW_BUSY_TEXT);
             } else {
                 sessions.delete(unifiedGroupSessionKey(groupId));
+                groupRecentExchanges.delete(groupId);
                 await say(inbound, '已开启新的会话上下文，下一条消息将从头开始。');
             }
             return;
         }
 
-        // One turn per group, a cooldown per speaker, the group window and the global cap: checked and
-        // taken together, synchronously, so two messages arriving at once can never both pass.
-        if (activeGroups.has(groupId)) {
-            await notice(inbound, `group-busy:${groupId}:${who}`, BOT_GROUP_BUSY_TEXT);
-            return;
-        }
+        // Admission: cooldown per speaker, per-group minute window, and either immediate run
+        // (respecting global concurrency) or bounded per-group FIFO enqueue when this group is busy.
         const at = now();
         const cooldownMs = runtime.botUserCooldownSec * 1_000;
         const previous = lastTurnAt.get(who);
@@ -2382,6 +2554,32 @@ export function createDingtalkBotBridge(deps: {
             await notice(inbound, `group-rate:${groupId}`, '本群提问有点密集，请稍后再试。', 60_000);
             return;
         }
+
+        if (activeGroups.has(groupId)) {
+            const queue = groupQueues.get(groupId) ?? [];
+            if (queue.length >= BOT_GROUP_QUEUE_MAX) {
+                await notice(inbound, `group-queue-full:${groupId}:${who}`, BOT_GROUP_QUEUE_FULL_TEXT);
+                return;
+            }
+            const speakerPending = queue.filter((item) => item.speaker.staffId === speaker.staffId).length;
+            if (speakerPending >= BOT_GROUP_QUEUE_PER_SPEAKER_MAX) {
+                await notice(inbound, `group-queue-speaker:${groupId}:${who}`, BOT_GROUP_QUEUE_SPEAKER_LIMIT_TEXT);
+                return;
+            }
+            lastTurnAt.delete(who);
+            lastTurnAt.set(who, at);
+            trim(lastTurnAt);
+            window.push(at);
+            groupWindows.delete(groupId);
+            groupWindows.set(groupId, window);
+            trim(groupWindows);
+            queue.push({ inbound, speaker, text: inbound.text, enqueuedAt: at });
+            setBounded(groupQueues, groupId, queue);
+            const ahead = queue.length;
+            await say(inbound, `已加入本群排队（前方还有 ${ahead} 条），轮到你时会自动回复。`);
+            return;
+        }
+
         if (totalInFlight() >= runtime.botMaxConcurrent) {
             await notice(inbound, `capacity:${who}`, '当前使用的人较多，请稍后再试。');
             return;
@@ -2394,12 +2592,55 @@ export function createDingtalkBotBridge(deps: {
         groupWindows.delete(groupId);
         groupWindows.set(groupId, window);
         trim(groupWindows);
+
+        let current: QueuedGroupTurn | undefined = { inbound, speaker, text: inbound.text, enqueuedAt: at };
+        let currentRuntime: DingtalkRuntime = runtime;
         try {
-            await runGroupTurn(inbound, speaker, runtime, inbound.text);
-        } catch (error) {
-            await say(inbound, error instanceof AccessError ? error.message : '处理这条消息时出了点问题，请稍后重试。');
-            if (!(error instanceof AccessError)) log('DingTalk robot turn failed');
+            while (current && !bridgeStopped) {
+                try {
+                    const turnText = hydrateGroupQuoteContext(current.inbound, current.text);
+                    await runGroupTurn(current.inbound, current.speaker, currentRuntime, turnText);
+                } catch (error) {
+                    await say(current.inbound, error instanceof AccessError ? error.message : '处理这条消息时出了点问题，请稍后重试。');
+                    if (!(error instanceof AccessError)) log('DingTalk robot turn failed');
+                }
+                if (bridgeStopped) break;
+                const queue = groupQueues.get(groupId);
+                if (!queue || queue.length === 0) {
+                    groupQueues.delete(groupId);
+                    break;
+                }
+                const latestRuntime = deps.runtime();
+                if (!latestRuntime.botActive || !latestRuntime.credentials || !(latestRuntime.botAllowGroup && latestRuntime.botAllowedGroups.includes(groupId))) {
+                    groupQueues.delete(groupId);
+                    break;
+                }
+                currentRuntime = latestRuntime;
+                const latestCorpId = latestRuntime.credentials.corpId;
+                current = undefined;
+                while (queue.length > 0) {
+                    if (bridgeStopped) break;
+                    const candidate = queue.shift()!;
+                    if (now() - candidate.enqueuedAt > BOT_GROUP_QUEUE_TTL_MS) {
+                        await say(candidate.inbound, '排队等待时间较长，本条消息已过期，请重新 @ 我提问。');
+                        continue;
+                    }
+                    if (candidate.inbound.senderCorpId !== latestCorpId) {
+                        continue;
+                    }
+                    // Re-verify account status, employment, and department on dequeue so accounts
+                    // disabled or offboarded while queued can never run with stale credentials.
+                    const freshSpeaker = await authenticateGroupSpeaker(candidate.inbound, latestCorpId);
+                    if (!freshSpeaker) {
+                        continue;
+                    }
+                    current = { ...candidate, speaker: freshSpeaker };
+                    break;
+                }
+                if (queue.length === 0) groupQueues.delete(groupId);
+            }
         } finally {
+            groupQueues.delete(groupId);
             activeGroups.delete(groupId);
         }
     }
@@ -2764,6 +3005,9 @@ export function createDingtalkBotBridge(deps: {
         handleCardCallback,
         /** Closes the connection and releases every waiting turn; no timer survives. */
         stop(): void {
+            bridgeStopped = true;
+            groupQueues.clear();
+            groupRecentExchanges.clear();
             stopStream();
             for (const abort of [...aborts]) abort();
         },

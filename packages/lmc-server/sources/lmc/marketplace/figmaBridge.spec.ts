@@ -554,6 +554,27 @@ describe('Figma Bridge Governance, Token Interop & Plugin ZIP', () => {
                 },
             });
             expect(receivedMcpHeaders[receivedMcpHeaders.length - 1]['x-yulor-channel-min-revs']).toBe('u-alice-lab:1,u-alice-temp:2');
+
+            // 11. create_page is classified as write: blocked on read_only team channel, allowed on writable personal channel
+            expect(classifyRelayTool('create_page', FIGMA_BRIDGE_POLICY)).toBe('write');
+            const createPageDenied = evaluateRelayToolCall(
+                FIGMA_BRIDGE_POLICY,
+                {},
+                { accountId: 'alice', role: 'member', department: 'Engineering' },
+                'create_page',
+                { channel: 'corp-design-system', name: 'Illegal Page' },
+            );
+            expect(createPageDenied.allowed).toBe(false);
+            expect(createPageDenied.reason).toBe('resource_read_only');
+
+            const createPageAllowed = evaluateRelayToolCall(
+                FIGMA_BRIDGE_POLICY,
+                { 'u-alice-lab': { resourceKey: 'u-alice-lab', ownerAccountId: 'alice', ownerName: 'Alice', label: 'Alice Lab', createdAt: Date.now() } },
+                { accountId: 'alice', role: 'member', department: 'Engineering' },
+                'create_page',
+                { channel: 'u-alice-lab', name: 'Draft Page' },
+            );
+            expect(createPageAllowed.allowed).toBe(true);
         } finally {
             await app.close();
             await new Promise<void>((r) => mockBridge.close(() => r()));

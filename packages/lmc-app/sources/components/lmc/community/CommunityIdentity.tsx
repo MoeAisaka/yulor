@@ -81,10 +81,22 @@ export function CommunityAuthor({ accountId, name, department, avatar = 36, meta
                 accessibilityRole="button"
                 accessibilityLabel={copy.profileOf(name)}
                 onPress={(event) => { event?.stopPropagation?.(); openMemberMiniProfile(accountId); }}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 9, minWidth: 0, flexShrink: 1, borderRadius: 10 }}
+                style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 9,
+                    minWidth: 0,
+                    flexShrink: 1,
+                    paddingVertical: 4,
+                    paddingLeft: 4,
+                    paddingRight: 12,
+                    marginLeft: -4,
+                    marginVertical: -4,
+                    borderRadius: 999,
+                }}
             >
                 <MemberFramedAvatar name={name} avatarUrl={member?.avatarUrl} level={member?.highestTierLevel ?? 1} size={avatar} frameId={member?.equippedFrameId} holidayFramesEnabled={communityConfig.holidayFramesEnabled} />
-                <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 5, rowGap: 2 }}>
+                <View style={{ flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 5, rowGap: 2 }}>
                     <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: theme.colors.text, flexShrink: 1, ...Typography.default('semiBold') }}>{name}</Text>
                     {resolvedDept ? <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, flexShrink: 1, ...Typography.default() }}>{resolvedDept}</Text> : null}
                     {resolvedDept && meta ? <Text style={{ fontSize: 11, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() }}>·</Text> : null}
@@ -99,7 +111,19 @@ export function CommunityAuthor({ accountId, name, department, avatar = 36, meta
             accessibilityRole="button"
             accessibilityLabel={copy.profileOf(name)}
             onPress={(event) => { event?.stopPropagation?.(); openMemberMiniProfile(accountId); }}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0, flexShrink: 1, borderRadius: 10 }}
+            style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                minWidth: 0,
+                flexShrink: 1,
+                paddingVertical: 4,
+                paddingLeft: 4,
+                paddingRight: 12,
+                marginLeft: -4,
+                marginVertical: -4,
+                borderRadius: 999,
+            }}
         >
             <MemberFramedAvatar name={name} avatarUrl={member?.avatarUrl} level={member?.highestTierLevel ?? 1} size={avatar} frameId={member?.equippedFrameId} holidayFramesEnabled={communityConfig.holidayFramesEnabled} />
             <View style={{ flex: 1, minWidth: 0, gap: 3 }}>

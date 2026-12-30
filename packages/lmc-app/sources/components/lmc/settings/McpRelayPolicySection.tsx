@@ -4,7 +4,7 @@
  * A freshly signed token lives only in this component's state; it is never written anywhere.
  */
 import * as React from 'react';
-import { Platform, TextInput, View } from 'react-native';
+import { Linking, Platform, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
@@ -45,6 +45,16 @@ export interface RelayRuleDraft { resourceKey: string; label: string; mode: Rule
 export interface RelayPolicyDraft { enabled: boolean; preset: McpRelayPreset; wsPublicUrl: string; allowPersonal: boolean; rules: RelayRuleDraft[] }
 
 const listOf = (text: string): string[] => [...new Set(text.split(/[,，\n]/).map((part) => part.trim()).filter(Boolean))];
+
+const FIGMA_NEW_BLANK_FILE_URL = 'https://figma.new';
+
+function openFigmaNewBlankFile(): void {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(FIGMA_NEW_BLANK_FILE_URL, '_blank', 'noopener,noreferrer');
+        return;
+    }
+    void Linking.openURL(FIGMA_NEW_BLANK_FILE_URL).catch(() => {});
+}
 
 export function relayDraftOf(resources: McpRelayResourcesResponse): RelayPolicyDraft {
     return {
@@ -296,21 +306,24 @@ export function McpRelayPolicySection({ item, zh, compact = false, card }: { ite
                 <View style={{ gap: 8 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                         <DialogButton testID="mcp-relay-download-plugin" primary icon="download-outline" label={zh ? '下载预配置插件 (.zip)' : 'Download pre-configured plugin (.zip)'} busy={busy === 'download'} onPress={() => void run('download', async () => { await downloadFigmaBridgePluginZip(itemId); })} />
+                        <DialogButton testID="mcp-relay-open-figma-new" icon="add-circle-outline" label={zh ? '新建空白设计稿' : 'New blank Figma file'} onPress={openFigmaNewBlankFile} />
                         <Pressable testID="mcp-relay-guide-toggle" accessibilityRole="button" accessibilityState={{ expanded: guideOpen }} onPress={() => setGuideOpen((open) => !open)} style={{ minHeight: 32, borderRadius: 16, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                            <Text style={body}>{zh ? '三步导入指引' : 'Import in 3 steps'}</Text>
+                            <Text style={body}>{zh ? '导入与新建指引' : 'Import & new file guide'}</Text>
                             <SmoothChevron expanded={guideOpen} size={13} color={theme.colors.textSecondary} />
                         </Pressable>
                     </View>
                     <SmoothCollapsible expanded={guideOpen} unmountWhenCollapsed>
                         <View testID="mcp-relay-guide" style={{ ...box, padding: 12, gap: 6 }}>
                             {(zh ? [
-                                '解压下载的 .zip 到本机任意文件夹。',
-                                '打开 Figma 桌面端：Plugins → Development → Import plugin from manifest…，选择解压目录里的 manifest.json。',
-                                '运行插件，粘贴以 yfb1 开头的口令并点击 Connect。',
+                                '解压下载的 .zip 到本机任意文件夹；如需从零新建设计稿，先点击「新建空白设计稿」（figma.new）打开空白画布。',
+                                '在 Figma 桌面端执行：Plugins → Development → Import plugin from manifest…，选择解压目录里的 manifest.json（仅首次需要）。',
+                                '运行插件，粘贴下方「个人频道」或团队口令（以 yfb1 开头）并点击 Connect。',
+                                '连接成功后，回到 Yulor 对话直接让 AI 调用 create_page / create_frame / create_text 等工具生成或编辑设计稿。',
                             ] : [
-                                'Unzip the download into any folder on this computer.',
-                                'In Figma Desktop: Plugins → Development → Import plugin from manifest…, and pick manifest.json in that folder.',
-                                'Run the plugin, paste the token that starts with yfb1 and press Connect.',
+                                'Unzip the download into any folder. To start a brand-new design from scratch, click New blank Figma file (figma.new) first.',
+                                'In Figma Desktop: Plugins → Development → Import plugin from manifest…, and pick manifest.json in that folder (first time only).',
+                                'Run the plugin, paste a personal or team token starting with yfb1, and press Connect.',
+                                'Once connected, ask Yulor in chat to create pages, frames, text, or edit the file via create_page / create_frame.',
                             ]).map((step, index) => <Text key={index} style={body}>{`${index + 1}. ${step}`}</Text>)}
                             <Text selectable style={mono}>{wsPublicUrl}</Text>
                         </View>

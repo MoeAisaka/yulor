@@ -38,6 +38,12 @@ export interface SharedLinuxSandboxOptions {
     runtimeReleaseDirs?: string[];
     /** Optional extra allowed host read-only plugin roots (in addition to standard plugin directories). */
     allowedPluginRoots?: string[];
+    /**
+     * Optional narrow read-only plan/artifact subdirectories belonging strictly to this member's
+     * isolated profile (e.g., `agy-home/.gemini/antigravity-cli/brain`, `claude-home/plans`).
+     * Validated against a fixed allowlist of relative subpaths and mounted `--ro-bind` only.
+     */
+    extraReadOnlyMemberPlanRoots?: readonly string[];
     /** Set true for interactive PTY terminals so the child keeps the PTY controlling session. */
     attachTty?: boolean;
     /** Override bwrap binary path (defaults to `bwrap`). */
@@ -325,6 +331,12 @@ const SENSITIVE_HOST_REL_PREFIXES = [
     '.gemini/antigravity-cli/conversations',
     '.gemini/antigravity-cli/mcp_config.json',
     '.gemini/antigravity-cli/brain',
+] as const;
+
+const ALLOWED_SHARED_MEMBER_PLAN_REL_PATHS = [
+    'agy-home/.gemini/antigravity-cli/brain',
+    'claude-home/plans',
+    'codex-home/plans',
 ] as const;
 
 const SAFE_ACCOUNT_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
@@ -1290,6 +1302,78 @@ function buildSharedLinuxSandboxLayout(
         roMounts.delete(rw);
     }
 
+    // Validate optional narrow read-only plan/artifact subdirectories belonging strictly to this
+    // member's isolated profile. Overlaid `--ro-bind` AFTER `prunedRw` so read helpers never gain
+    // access to sibling credentials (`oauth_creds.json`, `mcp_config.json`, `.credentials.json`).
+    const verifiedMemberPlanRoMounts: string[] = [];
+    if (
+        opts.scrubMissionCreds !== true
+        && memberAccountId
+        && opts.extraReadOnlyMemberPlanRoots
+        && opts.extraReadOnlyMemberPlanRoots.length > 0
+    ) {
+        const profilesRootRaw = join(lmcHomeDir, 'shared-profiles');
+        const profileDirRaw = join(profilesRootRaw, memberAccountId);
+        let profileDirSafe = false;
+        let canonicalProfileDir: string | null = null;
+        try {
+            const canonicalProfilesRoot = existsFn(profilesRootRaw) ? strictRealpath(profilesRootRaw, realFn) : null;
+            if (canonicalProfilesRoot && existsFn(profileDirRaw) && !lstatFn(profileDirRaw).isSymbolicLink()) {
+                canonicalProfileDir = strictRealpath(profileDirRaw, realFn);
+                profileDirSafe = Boolean(
+                    canonicalProfileDir
+                    && canonicalProfileDir !== canonicalProfilesRoot
+                    && isPathInsideOrEqual(canonicalProfileDir, canonicalProfilesRoot),
+                );
+            }
+        } catch {
+            profileDirSafe = false;
+        }
+        if (profileDirSafe && canonicalProfileDir) {
+            for (const rawCandidate of opts.extraReadOnlyMemberPlanRoots) {
+                const trimmed = rawCandidate?.trim();
+                if (!trimmed || !isAbsolute(trimmed)) continue;
+                const normCandidate = resolve(trimmed);
+                if (!existsFn(normCandidate)) continue;
+                let matchedRel: string | null = null;
+                for (const relSub of ALLOWED_SHARED_MEMBER_PLAN_REL_PATHS) {
+                    const expectedPath = resolve(join(canonicalProfileDir, relSub));
+                    if (normCandidate === expectedPath) {
+                        matchedRel = relSub;
+                        break;
+                    }
+                }
+                if (!matchedRel) continue;
+                // Verify every intermediate segment from profile root down to the plan subdir is a non-symlink directory.
+                let cur = canonicalProfileDir;
+                let segmentsSafe = true;
+                for (const seg of matchedRel.split('/')) {
+                    cur = join(cur, seg);
+                    try {
+                        const st = lstatFn(cur);
+                        if (st.isSymbolicLink() || !st.isDirectory()) {
+                            segmentsSafe = false;
+                            break;
+                        }
+                    } catch {
+                        segmentsSafe = false;
+                        break;
+                    }
+                }
+                if (!segmentsSafe) continue;
+                const realPlanDir = strictRealpath(normCandidate, realFn);
+                if (
+                    realPlanDir
+                    && realPlanDir === normCandidate
+                    && isPathInsideOrEqual(realPlanDir, canonicalProfileDir)
+                    && !verifiedMemberPlanRoMounts.includes(realPlanDir)
+                ) {
+                    verifiedMemberPlanRoMounts.push(realPlanDir);
+                }
+            }
+        }
+    }
+
     // Prune redundant child RW mounts already covered by an existing RW ancestor
     // (unless a deeper tmpfs mask sits strictly between ancestor and child).
     const sortedRw = sortPathsByDepth(rwMounts);
@@ -1388,6 +1472,9 @@ function buildSharedLinuxSandboxLayout(
     }
     for (const rwPath of prunedRw) {
         bwrapArgs.push('--bind', rwPath, rwPath);
+    }
+    for (const planRoPath of sortPathsByDepth(verifiedMemberPlanRoMounts)) {
+        bwrapArgs.push('--ro-bind', planRoPath, planRoPath);
     }
     if (sharedReadOnlySshBinDir) {
         bwrapArgs.push('--ro-bind', sharedReadOnlySshBinDir, sharedReadOnlySshBinDir);
